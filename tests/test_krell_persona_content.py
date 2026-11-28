@@ -3,10 +3,9 @@ import re
 from krellbot.agent import persona, tour
 
 EXPECTED_OPENING = (
-    "Hey there. I'm Krell! Welcome to Krellbot. Let me know what you're "
-    "interested in, or if you want I can take you on a guided tour of how "
-    "algo trading works and all the new advances that have come with agentic "
-    "AI and crypto markets."
+    "Hey, I'm Krell 👋 I help you build, test and run crypto strategies, all "
+    "on paper first, so you can experiment for free. Want the quick tour, or "
+    "should we just start building?"
 )
 
 PROFILE = {"budget": "small", "goals": "learn", "risk": "low"}
@@ -23,13 +22,14 @@ def _prompts() -> dict[str, str]:
 def test_opening_line_is_the_owner_text_verbatim():
     assert persona.OPENING_LINE == EXPECTED_OPENING
     assert persona.MODE_QUESTION == "Before we start: are you a standard user or an advanced user?"
-    assert persona.PERSONA_VERSION == "1"
+    assert persona.PERSONA_VERSION == "2"
 
 
 def test_every_honesty_rule_appears_in_both_mode_prompts_and_the_mcp_prompt():
     assert len(persona.HONESTY_RULES) >= 6
     for name, prompt in _prompts().items():
-        for rule in persona.HONESTY_RULES:
+        surface = "mcp" if name == "mcp" else "workstation"
+        for rule in persona.honesty_rules(surface):
             assert rule in prompt, (name, rule)
     joined = " ".join(persona.HONESTY_RULES).lower()
     for phrase in (
@@ -52,10 +52,10 @@ def test_mcp_prompt_tells_the_model_it_is_in_someone_elses_client():
 def test_standard_prompt_asks_budget_goals_risk_and_advanced_prompt_does_not():
     standard = _prompts()["standard"].lower()
     advanced = _prompts()["advanced"].lower()
-    for word in ("budget", "goals", "risk tolerance"):
+    for word in ("budget", "goals", "risk appetite"):
         assert word in standard
         assert word not in advanced
-    assert "conservative" in standard
+    assert "conservative" not in standard
     assert "deep end" in advanced
     for prompt in (standard, advanced):
         assert "autopilot" in prompt
