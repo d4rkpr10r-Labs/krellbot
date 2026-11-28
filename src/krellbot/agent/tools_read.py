@@ -56,13 +56,13 @@ from krellbot.agent.core import (
     invalid_request,
     read_regular_file_bounded,
 )
-from krellbot.agent.tools_research import native_pair
 from krellbot.application import alerts as alerts_app
 from krellbot.application import operations, pack_library
 from krellbot.application import packs as packs_app
 from krellbot.application.paper import project_owned_position
 from krellbot.config import ArmedPack, load_config
 from krellbot.data import cache
+from krellbot.data.instruments import native_pair
 from krellbot.domain.trace import paper_decision_trace
 
 MAX_RESULT_BYTES = 32 * 1024
@@ -365,17 +365,19 @@ def _market_snapshot(ctx: ToolContext, params: dict) -> dict:
         return refusal
     asked = bars if bars is not None else SNAPSHOT_DEFAULT_BARS
     wanted = min(asked, SNAPSHOT_MAX_BARS)
-    cached = _read_cached(ctx, venue, pair, tf)
+    served = pair  # the symbol the cache file is filed under, and the one an arm is keyed by
+    cached = _read_cached(ctx, venue, served, tf)
     if cached is None:
         # load_candles files a market under the venue's own symbol; a pair written BTC/USD finds it too.
         symbol = native_pair(venue, pair)
         if symbol is not None and symbol != pair:
             cached = _read_cached(ctx, venue, symbol, tf)
+            served = symbol
     if cached is None:
         return _refused(tool, CODE_MARKET_SNAPSHOT_NOT_FOUND, MESSAGE_MARKET_SNAPSHOT_NOT_FOUND)
     candles, digest = cached
 
-    armed, _live = _paper_arm_of(ctx, venue, pair)
+    armed, _live = _paper_arm_of(ctx, venue, served)
     if armed is not None:
         ticks = alerts_app.current_arm_ticks(journal.read_records_lenient(ctx.home), armed)
         timeframe_seconds = alerts_app.pack_timeframe_seconds(armed.pack_path)

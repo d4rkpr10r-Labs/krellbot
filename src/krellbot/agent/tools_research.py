@@ -42,8 +42,10 @@ import math
 import os
 import re
 import tempfile
+import time
 import urllib.error
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -63,9 +65,9 @@ from krellbot.application import research
 from krellbot.application.research import ResearchRequest, ResearchService
 from krellbot.application.strategy import RevisionNotFound, StrategyDraftService
 from krellbot.data import cache as candle_cache
-from krellbot.data.candles import TF_MS
+from krellbot.data.candles import TF_MS, drop_forming
 from krellbot.data.gaps import dedupe
-from krellbot.data.instruments import PAPER_WAVE_KRAKEN_BTC_USD
+from krellbot.data.instruments import human_pair, native_pair
 from krellbot.pack.model import Candle
 
 TOOL_BACKTEST = "backtest"
@@ -501,6 +503,8 @@ MESSAGE_LOAD_VENUE = f"venue is not supported; use one of {', '.join(LOAD_VENUES
 MESSAGE_LOAD_PAIR = "pair is not supported; write it like BTC/USD (base and quote, letters and digits)"
 MESSAGE_LOAD_TIMEFRAME = f"timeframe is not supported; use one of {', '.join(LOAD_TIMEFRAMES)}"
 MESSAGE_LOAD_BARS = f"bars must be a whole number from {LOAD_MIN_BARS} to {LOAD_MAX_BARS}"
+MESSAGE_LOAD_REPLACE_FLAG = "replace_disjoint must be true or false"
+CODE_LOAD_CANDLES_WOULD_REPLACE = "load_candles_would_replace"
 MESSAGE_LOAD_UNAVAILABLE = (
     "The venue could not be reached just now. Nothing was loaded and nothing was retried. "
     "Tell the person, and try again only if they ask."
@@ -513,44 +517,6 @@ MESSAGE_LOAD_NO_DATA = (
     "The venue returned no candles for this pair and timeframe. Check that the venue lists the pair; "
     "Binance and MEXC list USDT pairs."
 )
-
-_HUMAN_PAIR = re.compile(r"([A-Z0-9]{2,12})[/-]([A-Z0-9]{2,12})")
-# A venue's own spot symbol, accepted as is where the venue writes one without a separator.
-_BARE_SYMBOL = re.compile(r"[A-Z0-9]{4,20}")
-_KRAKEN_BASES = {"BTC": "XBT", "DOGE": "XDG"}
-_BARE_SYMBOL_VENUES = frozenset({"kraken", "binance", "mexc"})
-
-
-def native_pair(venue: str, pair: object) -> str | None:
-    """The venue's own symbol for a human pair such as ``BTC/USD``, or ``None`` when it is not a pair.
-
-    Kraken ``XXBTZUSD`` for BTC/USD (the symbol Krellbot's paper arms use, so
-    the cache is the one an armed strategy reads) or the altname form
-    (``XBTEUR``), Coinbase ``BTC-USD``, Binance and MEXC ``BTCUSDT``. A venue's
-    own bare symbol passes through where that venue writes one. Only ``A-Z``
-    and ``0-9`` ever reach a fetcher or a file name.
-    """
-    if not isinstance(pair, str):
-        return None
-    text = pair.strip().upper()
-    match = _HUMAN_PAIR.fullmatch(text)
-    if match is None:
-        return text if venue in _BARE_SYMBOL_VENUES and _BARE_SYMBOL.fullmatch(text) else None
-    base, quote = match.groups()
-    if venue == "coinbase":
-        return f"{base}-{quote}"
-    if venue == "kraken":
-        if (base, quote) == ("BTC", "USD"):
-            return PAPER_WAVE_KRAKEN_BTC_USD
-        return f"{_KRAKEN_BASES.get(base, base)}{quote}"
-    return f"{base}{quote}"
-
-
-def _human_pair(pair: str) -> str:
-    """``BTC/USD`` from ``btc-usd``; a bare symbol is only upper-cased."""
-    text = pair.strip().upper()
-    match = _HUMAN_PAIR.fullmatch(text)
-    return f"{match.group(1)}/{match.group(2)}" if match else text
 
 
 def public_transport_for(venue: str) -> Any:
@@ -577,7 +543,9 @@ def default_public_fetch(venue: str, pair: str, timeframe: str) -> list[Candle]:
         return fetch_kraken_ohlc(pair, timeframe)
     transport = public_transport_for(venue)
     if venue == "coinbase":
-        return fetch_coinbase_candles(pair, timeframe, transport)
+        # Coinbase pages include the bar still forming; the other fetchers already drop it.
+        candles = fetch_coinbase_candles(pair, timeframe, transport)
+        return drop_forming(candles, timeframe, time.time_ns() // 1_000_000)
     if venue == "binance":
         from krellbot.data.binance_public import fetch_binance_candles
 
@@ -611,12 +579,36 @@ def _missing_bars(candles: list[Candle], timeframe: str) -> int:
     return max(0, expected - len(candles))
 
 
-def _cached_candles(home: Path, venue: str, symbol: str, timeframe: str) -> list[Candle]:
+def _cached_candles(home: Path, venue: str, symbol: str, timeframe: str) -> tuple[list[Candle], str]:
+    """``(candles, sha256)`` of the cached series, or ``([], "")`` when there is none or it is unreadable."""
     try:
         cached = candle_cache.read_cache(home, venue, symbol, timeframe)
     except (OSError, ValueError, KeyError, TypeError):
-        return []
-    return [] if cached is None else cached[0]
+        return [], ""
+    return ([], "") if cached is None else cached
+
+
+def _day(ts_ms: int) -> str:
+    return datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+
+
+def _would_replace_message(cached: list[Candle], fresh: list[Candle]) -> str:
+    return (
+        f"A longer series is already cached for this market: {len(cached)} bars from {_day(cached[0].ts_ms)} to "
+        f"{_day(cached[-1].ts_ms)}. The {len(fresh)} bars from {_day(fresh[0].ts_ms)} to {_day(fresh[-1].ts_ms)} "
+        "do not overlap it, so loading them would replace it. Nothing was changed. Ask the person before "
+        "replacing it; if they agree, call load_candles again with replace_disjoint true."
+    )
+
+
+def _kept_version(home: Path, venue: str, symbol: str, timeframe: str, cached: list[Candle], digest: str) -> str:
+    """Home-relative path of the version-store copy of the cached bytes about to be replaced."""
+    path = candle_cache.dataset_version_path(home, venue, symbol, timeframe, digest)
+    if not path.exists():
+        # A cache written before the version store existed: keep its candles there first.
+        _csv, digest = candle_cache.write_cache(home, venue, symbol, timeframe, cached)
+        path = candle_cache.dataset_version_path(home, venue, symbol, timeframe, digest)
+    return path.relative_to(home).as_posix()
 
 
 def _joins(cached: list[Candle], fresh: list[Candle], timeframe: str) -> bool:
@@ -640,6 +632,11 @@ def _load_candles(ctx: ToolContext, params: dict) -> dict:
         bars = LOAD_DEFAULT_BARS
     if type(bars) is not int or not LOAD_MIN_BARS <= bars <= LOAD_MAX_BARS:
         return invalid_request(TOOL_LOAD_CANDLES, MESSAGE_LOAD_BARS).to_dict()
+    replace_disjoint = params.get("replace_disjoint")
+    if replace_disjoint is None:
+        replace_disjoint = False
+    if type(replace_disjoint) is not bool:
+        return invalid_request(TOOL_LOAD_CANDLES, MESSAGE_LOAD_REPLACE_FLAG).to_dict()
 
     # One public call: no keys, no retry.
     fetch = ctx.fetch or default_public_fetch
@@ -650,18 +647,30 @@ def _load_candles(ctx: ToolContext, params: dict) -> dict:
     if not fresh:
         return _load_refusal(CODE_LOAD_CANDLES_NO_DATA, MESSAGE_LOAD_NO_DATA)
 
-    # New bars extend what is cached when they join it, so a long import is not cut short. A
-    # disjoint load replaces it: a hole in the middle would fail a backtest's gap check.
-    cached = _cached_candles(ctx.home, venue, symbol, timeframe)
-    keep = dedupe([*cached, *fresh]) if _joins(cached, fresh, timeframe) else fresh
+    # New bars extend what is cached when they join it, so a long import is not cut short. Bars
+    # that do not join it would leave a hole a backtest's gap check refuses, so they replace it,
+    # but never a longer series unless the person agreed (replace_disjoint).
+    cached, cached_digest = _cached_candles(ctx.home, venue, symbol, timeframe)
+    replaced = None
+    if _joins(cached, fresh, timeframe):
+        keep = dedupe([*cached, *fresh])
+    else:
+        keep = fresh
+        if cached:
+            if len(cached) > len(fresh) and not replace_disjoint:
+                return _load_refusal(CODE_LOAD_CANDLES_WOULD_REPLACE, _would_replace_message(cached, fresh))
+            replaced = {
+                "bars": len(cached),
+                "dataset_csv": _kept_version(ctx.home, venue, symbol, timeframe, cached, cached_digest),
+            }
     path, _digest = candle_cache.write_cache(ctx.home, venue, symbol, timeframe, keep)
-    return {
+    result = {
         "schema_version": SCHEMA_VERSION,
         "ok": True,
         "effect": "changed",
         "tool": TOOL_LOAD_CANDLES,
         "venue": venue,
-        "pair": _human_pair(str(params["pair"])),
+        "pair": human_pair(str(params["pair"])),
         "symbol": symbol,
         "timeframe": timeframe,
         "bars_loaded": len(fresh),
@@ -671,6 +680,9 @@ def _load_candles(ctx: ToolContext, params: dict) -> dict:
         "bars_cached": len(keep),
         "dataset_csv": path.relative_to(ctx.home).as_posix(),
     }
+    if replaced is not None:
+        result["replaced"] = replaced
+    return result
 
 
 # ---- specs --------------------------------------------------------------------
@@ -776,6 +788,10 @@ def load_candles_spec() -> ToolSpec:
                         "A venue may hold fewer."
                     ),
                 },
+                "replace_disjoint": {
+                    "type": "boolean",
+                    "description": "True only after the person agrees to the replacement.",
+                },
             },
             "required": ["venue", "pair", "timeframe"],
         },
@@ -784,9 +800,11 @@ def load_candles_spec() -> ToolSpec:
             "Load public price candles for a venue, pair and timeframe into the local cache, using no keys. "
             "Do this first when market_snapshot or backtest finds no cached candles. Returns what loaded "
             "(bars_loaded, first_ts, last_ts, gaps) and dataset_csv, the cache file to pass to backtest. "
-            "Kraken serves at most 720 recent bars, MEXC 500 and Binance 1000. Market data, not a simulation."
+            "Kraken serves at most 720 recent bars, MEXC 500 and Binance 1000. It will not replace a longer "
+            "cached series unless replace_disjoint is true. Market data, not a simulation."
         ),
         handler=_load_candles,
+        param_defaults={"bars": LOAD_DEFAULT_BARS},
     )
 
 
@@ -806,6 +824,7 @@ __all__ = [
     "CODE_LOAD_CANDLES_NO_DATA",
     "CODE_LOAD_CANDLES_UNAVAILABLE",
     "CODE_LOAD_CANDLES_UNSUPPORTED",
+    "CODE_LOAD_CANDLES_WOULD_REPLACE",
     "CODE_RESEARCH_REFUSED",
     "COMPARE_MAX_REVISIONS",
     "COMPARE_MIN_REVISIONS",
@@ -833,7 +852,6 @@ __all__ = [
     "dataset_bars",
     "default_public_fetch",
     "load_candles_spec",
-    "native_pair",
     "public_transport_for",
     "read_dataset_input",
     "read_pack_input",

@@ -10,6 +10,7 @@ synthetic.
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 from decimal import Decimal
 from pathlib import Path
@@ -37,6 +38,7 @@ from krellbot.data import cache as cache_mod
 from krellbot.data.cache import read_cache, write_cache
 from krellbot.mcp import stdio as mcp_stdio
 from krellbot.pack.model import Candle
+from tests.test_agent_read_tools import _arm
 from tests.test_krell_loop_api import Client as LoopClient
 from tests.test_krell_loop_api import ScriptedModel, reply_text, reply_tools
 from tests.test_krell_loop_api import _connect as connect_model
@@ -256,6 +258,20 @@ def test_market_snapshot_succeeds_after_the_candles_load(home: Path, monkeypatch
     assert native["ok"] is True and native["dataset_sha256"] == snapshot["dataset_sha256"]
 
 
+def test_a_snapshot_asked_by_human_pair_finds_the_arm_of_the_serving_symbol(home: Path, monkeypatch):
+    _arm(home, venue="kraken", pair="XXBTZUSD")
+    write_cache(home, "kraken", "XXBTZUSD", "4h", _candles(60))
+    core = _core(home)
+
+    human = core.call(CURSOR, "market_snapshot", {"venue": "kraken", "pair": "BTC/USD", "timeframe": "4h"})
+    native = core.call(CURSOR, "market_snapshot", {"venue": "kraken", "pair": "XXBTZUSD", "timeframe": "4h"})
+
+    assert human["ok"] is True and native["ok"] is True
+    assert native["armed_on_paper"] is True
+    assert human["armed_on_paper"] is True
+    assert human["pair"] == "BTC/USD"
+
+
 def test_the_result_names_a_cache_file_backtest_can_read(home: Path, monkeypatch):
     _use_transport(monkeypatch, FakeGetTransport(_mexc_rows(60)))
 
@@ -265,7 +281,7 @@ def test_the_result_names_a_cache_file_backtest_can_read(home: Path, monkeypatch
     assert tools_research.dataset_bars(home, result["dataset_csv"]) == 50
 
 
-def test_new_candles_extend_an_overlapping_cache_and_replace_a_disjoint_one(home: Path, monkeypatch):
+def test_new_candles_extend_an_overlapping_cache(home: Path, monkeypatch):
     write_cache(home, "mexc", "BTCUSDT", "4h", _candles(60))  # bars 0..59
     _use_transport(monkeypatch, FakeGetTransport(_mexc_rows(60, start=30)))  # bars 30..89
 
@@ -273,13 +289,76 @@ def test_new_candles_extend_an_overlapping_cache_and_replace_a_disjoint_one(home
 
     assert result["ok"] is True
     assert (result["bars_loaded"], result["first_ts"], result["last_ts"]) == (60, _ts(30), _ts(89))
+    assert "replaced" not in result
     merged, _digest = read_cache(home, "mexc", "BTCUSDT", "4h")
     assert [c.ts_ms for c in merged] == [_ts(i) for i in range(90)]
 
+
+def test_a_disjoint_load_never_silently_replaces_a_longer_cached_series(home: Path, monkeypatch):
+    write_cache(home, "mexc", "BTCUSDT", "4h", _candles(200))  # bars 0..199
+    before = cache_mod.cache_path(home, "mexc", "BTCUSDT", "4h").read_bytes()
     _use_transport(monkeypatch, FakeGetTransport(_mexc_rows(60, start=500)))  # a hole far from the cache
-    _load(home, bars=60)
+
+    result = _load(home, bars=60)
+
+    assert result["ok"] is False
+    assert result["code"] == "load_candles_would_replace"
+    assert "200 bars from 2023-11-14 to 2023-12-17" in result["message"]
+    assert "60 bars from" in result["message"]
+    assert "ask the person" in result["message"].lower() and "replace_disjoint" in result["message"]
+    assert cache_mod.cache_path(home, "mexc", "BTCUSDT", "4h").read_bytes() == before
+
+
+def test_replace_disjoint_replaces_after_the_person_agrees_and_names_the_kept_copy(home: Path, monkeypatch):
+    write_cache(home, "mexc", "BTCUSDT", "4h", _candles(200))
+    old_bytes = cache_mod.cache_path(home, "mexc", "BTCUSDT", "4h").read_bytes()
+    _use_transport(monkeypatch, FakeGetTransport(_mexc_rows(60, start=500)))
+
+    result = _load(home, bars=60, replace_disjoint=True)
+
+    assert result["ok"] is True, result
+    assert result["replaced"]["bars"] == 200
+    kept = home / result["replaced"]["dataset_csv"]
+    assert kept.read_bytes() == old_bytes
+    assert result["replaced"]["dataset_csv"].startswith("datasets/imported/")
     replaced, _digest = read_cache(home, "mexc", "BTCUSDT", "4h")
     assert [c.ts_ms for c in replaced] == [_ts(i) for i in range(500, 560)]
+
+
+def test_a_disjoint_load_of_at_least_as_many_bars_replaces_a_shorter_series_without_asking(home: Path, monkeypatch):
+    write_cache(home, "mexc", "BTCUSDT", "4h", _candles(50))
+    _use_transport(monkeypatch, FakeGetTransport(_mexc_rows(60, start=500)))
+
+    result = _load(home, bars=60)
+
+    assert result["ok"] is True
+    assert result["replaced"]["bars"] == 50
+    assert read_cache(home, "mexc", "BTCUSDT", "4h")[0][0].ts_ms == _ts(500)
+
+
+def test_replace_disjoint_must_be_a_boolean(home: Path):
+    result = build_agent_core(home, fetch=lambda *_a: _candles(80)).call(
+        CURSOR, TOOL_LOAD_CANDLES, {"venue": "mexc", "pair": "BTC/USDT", "timeframe": "4h", "replace_disjoint": "yes"}
+    )
+
+    assert result["code"] == "mcp_invalid_request"
+    assert "replace_disjoint" in result["message"]
+
+
+def test_coinbase_load_drops_the_bar_still_forming(home: Path, monkeypatch):
+    now_ms = time.time_ns() // 1_000_000
+    forming = now_ms - now_ms % H4
+    rows = [
+        {"start": str((forming - i * H4) // 1000), "low": "9", "high": "12", "open": "10", "close": "11", "volume": "5"}
+        for i in range(60)
+    ]
+    _use_transport(monkeypatch, FakeCoinbaseTransport(rows))
+
+    result = _load(home, venue="coinbase", pair="BTC/USD", bars=50)
+
+    assert result["ok"] is True, result
+    assert result["last_ts"] == forming - H4
+    assert read_cache(home, "coinbase", "BTC-USD", "4h")[0][-1].ts_ms == forming - H4
 
 
 # ---- refusals ----------------------------------------------------------------
@@ -508,6 +587,22 @@ def test_krell_gets_a_confirm_ticket_and_nothing_loads_until_it_is_spent(home: P
     assert done["ok"] is True and done["bars_loaded"] == 60
     assert len(fetched) == 1
     assert read_cache(home, "kraken", "XXBTZUSD", "4h") is not None
+
+
+def test_the_confirm_card_shows_the_default_bars_and_a_heavy_estimate(home: Path):
+    fetched: list[tuple] = []
+    core = build_agent_core(home, fetch=lambda *a: fetched.append(a) or _candles(900), confirm=ConfirmLedger())
+    sent = {"venue": "kraken", "pair": "BTC/USD", "timeframe": "4h"}
+
+    asked = core.call(KRELL, TOOL_LOAD_CANDLES, sent)
+
+    assert asked["effect"] == "needs_confirm"
+    assert asked["confirm"]["params"] == {**sent, "bars": LOAD_DEFAULT_BARS}
+    assert (asked["confirm"]["estimate"]["cost"], asked["confirm"]["estimate"]["bars"]) == ("heavy", 500)
+    assert fetched == []
+    # The ticket is bound to the filled params, and the same call as sent spends it.
+    done = core.call(KRELL, TOOL_LOAD_CANDLES, sent, confirm_token=asked["confirm"]["ticket_id"])
+    assert done["ok"] is True and done["bars_loaded"] == 500
 
 
 def test_the_workstation_shows_a_confirm_card_then_loads_on_confirm(home: Path, monkeypatch):

@@ -299,6 +299,9 @@ class ToolSpec:
     the policy step and before the confirm step, on a copy of the params: it
     returns a refusal result to stop the call, or ``None`` to continue. It
     must not change state; the handler re-checks whatever it relies on.
+    ``param_defaults`` are filled into a call's params (the ones it did not
+    send) before the policy, confirm and handler steps, so a confirm card
+    shows the value the call will really use.
     """
 
     name: str
@@ -310,6 +313,7 @@ class ToolSpec:
     handler: Callable[[ToolContext, dict], dict]
     actors: frozenset[str] = frozenset({"krell", "mcp"})
     precheck: Callable[[ToolContext, dict], dict | None] | None = None
+    param_defaults: dict = field(default_factory=dict, compare=False)
 
 
 # ---- hard key / live markers (M22.1) ------------------------------------
@@ -484,6 +488,8 @@ class AgentToolCore:
         if refusal is not None:
             return refusal, None, False
 
+        if spec.param_defaults:
+            params = {**spec.param_defaults, **params}
         ctx = ToolContext(home=self._home, actor=actor, clock=self._clock, fetch=self._fetch)
         ticket: str | None = None
         # Steps 4-7 share one guard: an exception in a seam or a handler, or a
