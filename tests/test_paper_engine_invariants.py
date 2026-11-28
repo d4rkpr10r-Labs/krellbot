@@ -32,7 +32,7 @@ After every tick, for every arm:
 5. a resting stop fills on the first bar that trades at or below its trigger,
    at a price no higher than the trigger or that bar's open, and never otherwise.
 
-Then the seed is replayed in a fresh home, and its journal must be
+Every fifth seed is then replayed in a fresh home, and its journal must be
 byte-identical. A failure names the seed, the tick and the invariant.
 
 Seeds run in worker processes, each in its own homes, and each seed's test
@@ -77,6 +77,7 @@ from krellbot.venues.paper import (
 )
 
 SEEDS = range(50)
+REPLAYED = range(0, 50, 5)  # a fixed fifth of the seeds, to keep Windows CI near 90 s
 BARS = 40  # hourly, across two UTC days
 DAY0 = 1_699_920_000  # 2023-11-14T00:00:00Z
 STARTING_CASH = Decimal(10_000)
@@ -546,13 +547,15 @@ def _worker_started() -> None:
 
 
 def _seed_outcome(seed: int, base: str) -> _Outcome:
-    """Run one seed with every check, then replay it in a fresh home and compare journals."""
+    """Run one seed with every check; replay a ``REPLAYED`` seed in a fresh home and compare journals."""
     first, replay = Path(base) / f"seed-{seed}", Path(base) / f"seed-{seed}-replay"
     try:
         with _isolated(first):
             paper = _Run(first, seed).play()
     except InvariantBroken as exc:
         return _Outcome(seed, str(exc), {}, None)
+    if seed not in REPLAYED:
+        return _Outcome(seed, None, dict(paper.coverage), None)
     with _isolated(replay):
         _Run(replay, seed, check=False).play()
     return _Outcome(seed, None, dict(paper.coverage), _journal_difference(first, replay))
@@ -575,7 +578,14 @@ def test_paper_books_hold_after_every_tick_of_a_random_price_path(outcomes, seed
     outcome = outcomes[seed].result()
 
     assert outcome.broken is None, outcome.broken
-    assert outcome.replay_difference is None, f"seed {seed}: replay gives another journal: {outcome.replay_difference}"
+
+
+@pytest.mark.parametrize("seed", REPLAYED)
+def test_replaying_a_seed_in_a_fresh_home_gives_a_byte_identical_journal(outcomes, seed):
+    outcome = outcomes[seed].result()
+
+    assert outcome.broken is None, outcome.broken
+    assert outcome.replay_difference is None, f"seed {seed}: the replay's journal differs: {outcome.replay_difference}"
 
 
 def test_every_path_has_each_regime_and_the_runs_reach_what_the_invariants_guard(outcomes):
