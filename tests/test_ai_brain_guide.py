@@ -180,3 +180,23 @@ def test_route_serves_the_guide_behind_the_gate(home):
     assert body["guide"] == RAW
     assert client.call("GET", "/api/v1/ai/brain-guide", cookie=False)[0] == 403
     assert client.call("GET", "/api/v1/ai/brain-guide", origin="https://evil.example")[0] == 403
+
+
+def test_frozen_build_collects_the_ai_package_data():
+    import importlib.util
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location("freeze_under_test", repo_root / "scripts" / "freeze.py")
+    assert spec is not None and spec.loader is not None
+    freeze = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(freeze)
+    args = freeze._build_args(
+        entry=repo_root / "scripts" / "frozen_main.py",
+        dist_root=repo_root / "dist",
+        work_root=repo_root / "build" / "pyinstaller",
+        spec_root=repo_root / "build" / "spec",
+        repo_root=repo_root,
+    )
+    collected = [args[i + 1] for i, token in enumerate(args) if token == "--collect-data" and i + 1 < len(args)]
+    assert "krellbot.ai" in collected, collected
