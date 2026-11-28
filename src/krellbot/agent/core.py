@@ -489,7 +489,8 @@ class AgentToolCore:
             return refusal, None, False
 
         if spec.param_defaults:
-            params = {**spec.param_defaults, **params}
+            # A null is "not sent": the card and estimate must show what the handler runs.
+            params = {**spec.param_defaults, **{k: v for k, v in params.items() if v is not None}}
         ctx = ToolContext(home=self._home, actor=actor, clock=self._clock, fetch=self._fetch)
         ticket: str | None = None
         # Steps 4-7 share one guard: an exception in a seam or a handler, or a

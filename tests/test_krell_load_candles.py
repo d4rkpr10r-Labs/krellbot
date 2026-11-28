@@ -605,6 +605,47 @@ def test_the_confirm_card_shows_the_default_bars_and_a_heavy_estimate(home: Path
     assert done["ok"] is True and done["bars_loaded"] == 500
 
 
+def test_a_null_bars_is_not_sent_so_the_card_shows_the_default_that_runs(home: Path):
+    core = build_agent_core(home, fetch=lambda *_a: _candles(900), confirm=ConfirmLedger())
+    sent = {"venue": "kraken", "pair": "BTC/USD", "timeframe": "4h", "bars": None}
+
+    asked = core.call(KRELL, TOOL_LOAD_CANDLES, sent)
+
+    assert asked["confirm"]["params"]["bars"] == 500
+    assert asked["confirm"]["estimate"]["bars"] == 500
+    done = core.call(KRELL, TOOL_LOAD_CANDLES, sent, confirm_token=asked["confirm"]["ticket_id"])
+    assert done["ok"] is True and done["bars_loaded"] == 500
+
+
+def test_the_confirm_card_carries_replace_disjoint_when_krell_sets_it(home: Path):
+    core = build_agent_core(home, fetch=lambda *_a: _candles(80), confirm=ConfirmLedger())
+    sent = {"venue": "kraken", "pair": "BTC/USD", "timeframe": "4h", "replace_disjoint": True}
+
+    asked = core.call(KRELL, TOOL_LOAD_CANDLES, sent)
+
+    assert asked["confirm"]["params"]["replace_disjoint"] is True
+    assert asked["confirm"]["params"]["bars"] == 500
+
+
+@pytest.mark.parametrize(
+    ("fresh", "joins"),
+    [
+        ((20, 25), True),  # starts one step after the cached last bar: adjacent
+        ((19, 25), True),  # one-bar overlap at the high end
+        ((21, 25), False),  # a one-bar gap at the high end
+        ((4, 9), True),  # ends one step before the cached first bar: adjacent
+        ((4, 10), True),  # one-bar overlap at the low end
+        ((4, 8), False),  # a one-bar gap at the low end
+        ((0, 100), True),  # contains the cache
+    ],
+)
+def test_new_bars_join_a_cached_series_only_when_they_touch_or_overlap_it(fresh: tuple[int, int], joins: bool):
+    cached = _candles(10, start=10)  # bars 10..19
+    first, last = fresh
+
+    assert tools_research._joins(cached, _candles(last - first + 1, start=first), "4h") is joins
+
+
 def test_the_workstation_shows_a_confirm_card_then_loads_on_confirm(home: Path, monkeypatch):
     fetched: list[tuple] = []
 
