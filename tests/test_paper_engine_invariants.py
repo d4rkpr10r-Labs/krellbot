@@ -37,8 +37,9 @@ byte-identical. A failure names the seed, the tick and the invariant.
 
 Seeds run in worker processes, each in its own homes, and each seed's test
 reads its result: one engine tick is milliseconds of disk work on Linux and
-far more on Windows. These are fixture paths, never market data or
-performance.
+far more on Windows. The workers skip ``os.fsync``; durability is not under
+test here, and every byte still goes through the engine's own writers. These
+are fixture paths, never market data or performance.
 """
 
 from __future__ import annotations
@@ -534,6 +535,16 @@ def _isolated(home: Path) -> Iterator[None]:
                 os.environ[name] = value
 
 
+def _worker_started() -> None:
+    """Skip the disk flush in this worker only.
+
+    Durability is not what this test checks, and every engine tick flushes
+    the journal and each state file it rewrites: tens of milliseconds a flush
+    on Windows CI disks. Every byte still goes through the engine's own writers.
+    """
+    os.fsync = lambda _fd: None
+
+
 def _seed_outcome(seed: int, base: str) -> _Outcome:
     """Run one seed with every check, then replay it in a fresh home and compare journals."""
     first, replay = Path(base) / f"seed-{seed}", Path(base) / f"seed-{seed}-replay"
@@ -551,7 +562,8 @@ def _seed_outcome(seed: int, base: str) -> _Outcome:
 def outcomes(tmp_path_factory) -> Iterator[dict[int, Future]]:
     """Every seed's outcome, worked out in spawned processes while the tests read them in turn."""
     base = tmp_path_factory.mktemp("paper-engine-invariants")
-    with ProcessPoolExecutor(max_workers=WORKERS, mp_context=multiprocessing.get_context("spawn")) as pool:
+    spawn = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=WORKERS, mp_context=spawn, initializer=_worker_started) as pool:
         futures = {seed: pool.submit(_seed_outcome, seed, str(base)) for seed in SEEDS}
         yield futures
         for future in futures.values():
