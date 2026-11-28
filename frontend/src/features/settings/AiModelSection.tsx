@@ -269,6 +269,7 @@ export function AiModelSection(): JSX.Element {
         </button>
       )}
 
+      <div className="kbot-settings__card">
       <label className="kbot-settings__toggle-row">
         <input
           type="checkbox"
@@ -283,6 +284,7 @@ export function AiModelSection(): JSX.Element {
           </span>
         </span>
       </label>
+      </div>
     </section>
   );
 }
