@@ -1,12 +1,15 @@
 /**
- * Krell's Keep going quick reply (M39.3). Contract: KRELL-SIGNAL-20261010.
+ * Krell's Keep going quick reply (M39.3, stored since M39.7). Contract: KRELL-SIGNAL-20261010.
  *
  * When a turn uses up its tool budget, the engine refuses the calls over it
  * (`agent_tool_cap_reached`), Krell writes her own summary, and the engine
- * offers "Keep going". The reply shows while that summary is the latest
- * thing in the conversation, live or after a reload, and sends "Keep going"
- * as an ordinary message. It is a secondary button, like the mode replies.
- * When the turn ends on the cap error instead, there is no Keep going.
+ * offers "Keep going": it stores it as the summary's suggested reply with the
+ * action send (`quick_replies`) and sends M39.3's live event after it. The
+ * workstation reads it, never infers it. The reply shows while that summary
+ * is the latest thing in the conversation, live or after a reload, and sends
+ * "Keep going" as an ordinary message. It is a secondary button, like the
+ * mode replies. When the turn ends on the cap error instead, there is no Keep
+ * going.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -65,15 +68,21 @@ function greeted() {
   ];
 }
 
-/** A stored turn that used up its tool budget and ended with Krell's summary. */
-function cappedTurn() {
+/** Keep going as the engine stores it on the summary: an engine reply that sends. */
+const KEEP_GOING_STORED: unknown[] = [{ text: "Keep going", action: "send" }];
+
+/**
+ * A stored turn that used up its tool budget and ended with Krell's summary, stored with Keep
+ * going (`replies`: the summary's stored replies; null for a summary stored without any).
+ */
+function cappedTurn({ replies = KEEP_GOING_STORED }: { replies?: unknown[] | null } = {}) {
   return [
     stored("user", { text: "Build me a strategy." }),
     stored("assistant", { text: "", tool_calls: [{ id: "call_1", name: "tour_step", arguments: {} }] }),
     stored("tool", { tool_call_id: "call_1", name: "tour_step", result: TOUR_OK }),
     stored("assistant", { text: "", tool_calls: [{ id: "call_2", name: "tour_step", arguments: {} }] }),
     stored("tool", { tool_call_id: "call_2", name: "tour_step", result: CAP_REFUSAL }),
-    stored("assistant", { text: SUMMARY, tool_calls: [] }),
+    stored("assistant", { text: SUMMARY, tool_calls: [], ...(replies ? { quick_replies: replies } : {}) }),
   ];
 }
 
@@ -211,6 +220,30 @@ describe("Krell's Keep going quick reply", () => {
     renderTab();
     await screen.findByText(SUMMARY);
     await waitFor(() => expect(keepGoing().disabled).toBe(false));
+  });
+
+  it("reads a summary stored with a plain Keep going, as first stored, as a reply that fills", async () => {
+    // Plain stored strings were written by Krell too, so none of them sends; only the live event's does.
+    const calls = installFetch(() =>
+      jsonResponse(conversation([...greeted(), ...cappedTurn({ replies: ["Keep going"] })])),
+    );
+    renderTab();
+    await screen.findByText(SUMMARY);
+    const chips = await screen.findByRole("group", { name: "Suggested replies" });
+    expect(keepGoingGroup()).toBeNull();
+
+    fireEvent.click(within(chips).getByRole("button", { name: "Keep going" }));
+
+    expect((screen.getByTestId("krell-input") as HTMLTextAreaElement).value).toBe("Keep going");
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+  });
+
+  it("offers no Keep going for a summary stored without it: nothing infers it from the refused call", async () => {
+    installFetch(() => jsonResponse(conversation([...greeted(), ...cappedTurn({ replies: null })])));
+    renderTab();
+    await screen.findByText(SUMMARY);
+    expect(screen.getByText(CAP_MESSAGE, { exact: false })).toBeDefined();
+    expect(keepGoingGroup()).toBeNull();
   });
 
   it("offers no Keep going when the turn ends on the tool budget error", async () => {
