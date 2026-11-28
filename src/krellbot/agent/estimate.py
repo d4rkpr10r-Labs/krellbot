@@ -2,8 +2,8 @@
 
 Heavy work can require a human confirm (M38.7). A backtest's size is its
 bars times its packs, where ``bars`` is the count of data rows in the dataset
-CSV the call names: above :data:`HEAVY_BAR_PACKS` it is heavy. ``compare``
-and ``paper_arm`` are always heavy. A backtest whose dataset cannot be
+CSV the call names: above :data:`HEAVY_BAR_PACKS` it is heavy. ``compare``,
+``paper_arm`` and ``load_candles`` are always heavy. A backtest whose dataset cannot be
 counted (none named, so the run would fetch; or one the research tools would
 refuse) has an unknown size and is heavy.
 
@@ -21,11 +21,11 @@ from pathlib import Path
 
 from krellbot.agent.core import Cost, normalize_tool_name
 from krellbot.agent.limits import TOOL_PAPER_ARM
-from krellbot.agent.tools_research import TOOL_BACKTEST, TOOL_COMPARE, dataset_bars
+from krellbot.agent.tools_research import TOOL_BACKTEST, TOOL_COMPARE, TOOL_LOAD_CANDLES, dataset_bars
 
 # Work above this many bars x packs is heavy.
 HEAVY_BAR_PACKS = 20000
-ALWAYS_HEAVY_TOOLS: frozenset[str] = frozenset({TOOL_COMPARE, TOOL_PAPER_ARM})
+ALWAYS_HEAVY_TOOLS: frozenset[str] = frozenset({TOOL_COMPARE, TOOL_PAPER_ARM, TOOL_LOAD_CANDLES})
 
 
 @dataclass(frozen=True)
@@ -55,6 +55,10 @@ def estimate(tool: str, params: dict, *, home: Path) -> CostEstimate:
         ids = params.get("revision_ids")
         packs = len(ids) if isinstance(ids, list | tuple) else 0
         return CostEstimate("heavy", dataset_bars(home, params.get("dataset_csv")), packs)
+    if name == TOOL_LOAD_CANDLES:
+        # A network fetch, not CPU work: the bars it will keep are the one size worth showing.
+        asked = params.get("bars")
+        return CostEstimate("heavy", asked if type(asked) is int else None, 1)
     if name in ALWAYS_HEAVY_TOOLS:
         return CostEstimate("heavy", None, 1)
     return CostEstimate("light", None, 0)
