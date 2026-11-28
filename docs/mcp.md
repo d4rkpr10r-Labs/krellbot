@@ -123,6 +123,7 @@ strategies only. Cost `heavy` work can take a while.
 | `validate` | research | none | light | Lint a draft revision (`revision_id`); a clean pack becomes runnable on paper |
 | `backtest` | research | `simulated` | heavy | Offline backtest of a pack or draft revision against a local `dataset_csv`; returns the receipt and run identity |
 | `compare` | research | `simulated` | heavy | Backtest 2 to 4 draft revisions on one local dataset, side by side |
+| `load_candles` | research | none | heavy | Load public candles for a `venue`, `pair` and `timeframe` into the local cache (`bars` 50 to 1500, default 500); public requests only, no keys, never retried (Coinbase pages 350 bars at a time, at most 100 requests; Kraken keeps 720 bars, MEXC 500, Binance 1000); refuses to replace a longer cached series unless `replace_disjoint` is true; the only tool that reaches a venue, and market data, not a simulation |
 | `paper_arm` | change | `paper` | heavy | Arm a validated draft or pack on paper within the agent limits (`mode` must be `paper`) |
 | `pause_entries` | change | `paper` | light | Pause new entries on an armed paper strategy; off for MCP agents unless the operator allows it |
 | `resume_entries` | change | `paper` | light | Resume entries on a paused paper strategy (also lifts a close-by-operator entry hold); off for MCP agents unless the operator allows it |

@@ -411,6 +411,39 @@ describe("Activity in plain words", () => {
     expect(screen.getByText("Loaded BTC/USD 4h prices")).toBeTruthy();
   });
 
+  it("says what load_candles loaded from the result's own fields, and names its refusals plainly", () => {
+    const loaded = {
+      ...OK,
+      tool: "load_candles",
+      venue: "kraken",
+      pair: "BTC/USD",
+      timeframe: "4h",
+      bars_loaded: 500,
+    };
+    const { rerender } = render(<ToolResultCard name="load_candles" result={loaded} />);
+    expect(screen.getByText("Loaded 500 BTC/USD 4h candles from Kraken")).toBeTruthy();
+    // A venue the engine did not name is left out rather than echoed.
+    rerender(<ToolResultCard name="load_candles" result={{ ...loaded, venue: "<b>evil</b>" }} />);
+    expect(screen.getByText("Loaded 500 BTC/USD 4h candles")).toBeTruthy();
+
+    const refused = (code: string) => ({
+      ok: false,
+      effect: "refused",
+      code,
+      message: "engine text",
+      tool: "load_candles",
+      labels: [],
+    });
+    rerender(<ToolResultCard name="load_candles" result={refused("load_candles_unavailable")} />);
+    expect(screen.getByText("Couldn't reach the venue to load price data")).toBeTruthy();
+    rerender(<ToolResultCard name="load_candles" result={refused("load_candles_no_data")} />);
+    expect(screen.getByText("The venue has no price data for that market")).toBeTruthy();
+    rerender(<ToolResultCard name="load_candles" result={refused("load_candles_unsupported")} />);
+    expect(screen.getByText("Krell can't load that venue, pair or timeframe")).toBeTruthy();
+    rerender(<ToolResultCard name="load_candles" result={refused("agent_tool_error")} />);
+    expect(screen.getByText("Couldn't load price data")).toBeTruthy();
+  });
+
   it("reads a missing-data refusal in plain words and keeps the engine's message and code", () => {
     render(
       <ToolResultCard
