@@ -102,6 +102,7 @@ backtests in-process; `change` acts on **paper** strategies only.
 | `validate` | research | none | Lint a draft revision | `revision_id` |
 | `backtest` | research | `simulated` | Offline research; returns the receipt and the run identity (`run_id`, receipt digest) the workstation records for the same inputs | `revision_id` **or** `pack_path`, `dataset_csv`, optional `venue`, `pair`, `timeframe`, costs and window |
 | `compare` | research | `simulated` | Backtest 2 to 4 draft revisions on one dataset, side by side | `revision_ids`, `dataset_csv` |
+| `load_candles` | research | none | Load public candles into the local cache with one public request and no keys; returns the cache file to pass as `dataset_csv` | `venue`, `pair`, `timeframe`, optional `bars` (50 to 1500) |
 | `paper_arm` | change | `paper` | Paper-arm a pack or validated revision within the agent limits | `venue`, `mode="paper"`, `pack_path` **or** `revision_id`, optional `paper_balance`, `daily_loss_limit_pct` |
 | `pause_entries`, `resume_entries`, `disarm` | change | `paper` | Pause or resume entries on, or disarm, an armed **paper** strategy; a live (or non-paper) one is refused (`agent_live_change_refused`) | `venue`, `pair` |
 

@@ -57,6 +57,14 @@ function onMarket(result: KrellToolResult): string {
   return market ? ` on ${market}` : "";
 }
 
+/** How the venues `load_candles` reaches are named on screen; any other name is left out, never echoed. */
+const VENUE_NAMES = new Map<string, string>([
+  ["kraken", "Kraken"],
+  ["coinbase", "Coinbase"],
+  ["binance", "Binance"],
+  ["mexc", "MEXC"],
+]);
+
 const PHRASES = new Map<string, Phrase>([
   [
     "set_profile",
@@ -204,6 +212,20 @@ const PHRASES = new Map<string, Phrase>([
     },
   ],
   [
+    "load_candles",
+    {
+      doing: "loading price data",
+      done: (r) => {
+        const bars = typeof r.bars_loaded === "number" && Number.isFinite(r.bars_loaded) ? r.bars_loaded : null;
+        const market = [str(r.pair), str(r.timeframe)].filter(Boolean).join(" ");
+        const venue = VENUE_NAMES.get(str(r.venue));
+        const what = [bars === null ? "" : String(bars), market, "candles"].filter(Boolean).join(" ");
+        return `Loaded ${what}${venue ? ` from ${venue}` : ""}`;
+      },
+      refused: "Couldn't load price data",
+    },
+  ],
+  [
     "catalogue",
     {
       doing: "looking through strategy packs",
@@ -253,6 +275,9 @@ const REFUSAL_LINES = new Map<string, (asked?: AskedMarket) => string>([
       return market ? `No price data for ${market} yet` : "No price data for that market yet";
     },
   ],
+  ["load_candles_unsupported", () => "Krell can't load that venue, pair or timeframe"],
+  ["load_candles_unavailable", () => "Couldn't reach the venue to load price data"],
+  ["load_candles_no_data", () => "The venue has no price data for that market"],
   ["explain_bar_not_found", () => "No decision stored for that bar"],
   ["tour_step_not_found", () => "No such tour step"],
   ["agent_live_read_refused", () => "Live markets stay out of Krell's sight"],

@@ -1,4 +1,4 @@
-"""Agent research tools: ``backtest`` and ``compare``, with the M29.1 run identity.
+"""Agent research tools: ``backtest``, ``compare`` and ``load_candles``, with the M29.1 run identity.
 
 Both run in-process through :class:`~krellbot.application.research.ResearchService`
 and never create a research job: roadmap decision 16 forbids a second
@@ -27,16 +27,25 @@ names the param but never echoes the path, and research refusals carry a
 fixed message per code, never engine text that may quote the file. A hard
 link inside an allowed folder, or a swap between the check and the read,
 needs write access inside the home, which is out of scope.
+
+``load_candles`` (M39.2) is the one research tool that reaches the network. It
+asks a venue's public candle endpoint, through the existing fetchers in
+``krellbot.data``, and writes the local cache the other tools read. It uses no
+keys and tries once: it never retries. The core's injected ``fetch`` stands in
+for the network in tests; otherwise :func:`default_public_fetch` is used.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
 import tempfile
+import urllib.error
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from krellbot.agent.core import (
     LABEL_SIMULATED,
@@ -53,9 +62,15 @@ from krellbot.api.jobs import JOB_STATE_SUCCEEDED, build_run_record, receipt_can
 from krellbot.application import research
 from krellbot.application.research import ResearchRequest, ResearchService
 from krellbot.application.strategy import RevisionNotFound, StrategyDraftService
+from krellbot.data import cache as candle_cache
+from krellbot.data.candles import TF_MS
+from krellbot.data.gaps import dedupe
+from krellbot.data.instruments import PAPER_WAVE_KRAKEN_BTC_USD
+from krellbot.pack.model import Candle
 
 TOOL_BACKTEST = "backtest"
 TOOL_COMPARE = "compare"
+TOOL_LOAD_CANDLES = "load_candles"
 
 COMPARE_MIN_REVISIONS = 2
 COMPARE_MAX_REVISIONS = 4
@@ -97,7 +112,10 @@ _REFUSAL_MESSAGES: dict[str, str] = {
         "the dataset has out-of-order or missing candles; allow_gaps true accepts missing ones"
     ),
     research.CODE_EMPTY_DATASET: "no candles for this pair in the dataset and window",
-    research.CODE_NO_DATASET_AND_NO_FETCH: "backtest needs dataset_csv",
+    research.CODE_NO_DATASET_AND_NO_FETCH: (
+        "backtest needs dataset_csv. No cached candles for this venue, pair and timeframe yet? "
+        "Load them with load_candles first, then pass the cache file it names as dataset_csv."
+    ),
     research.CODE_INVALID_DATASET: "the dataset could not be read as candles",
     research.CODE_INVALID_HOLDOUT: "holdout_from_ms and holdout_to_ms must be sent together",
     research.CODE_HOLDOUT_OVERLAP: "the scored window overlaps the holdout window",
@@ -466,6 +484,195 @@ def _compare(ctx: ToolContext, params: dict) -> dict:
     }
 
 
+# ---- load_candles ---------------------------------------------------------------
+
+# Venues with a public candle fetcher in ``krellbot.data``, and the engine's timeframes.
+LOAD_VENUES: tuple[str, ...] = ("kraken", "coinbase", "binance", "mexc")
+LOAD_TIMEFRAMES: tuple[str, ...] = tuple(TF_MS)
+LOAD_MIN_BARS = 50
+LOAD_DEFAULT_BARS = 500
+LOAD_MAX_BARS = 1500
+
+CODE_LOAD_CANDLES_UNSUPPORTED = "load_candles_unsupported"
+CODE_LOAD_CANDLES_UNAVAILABLE = "load_candles_unavailable"
+CODE_LOAD_CANDLES_NO_DATA = "load_candles_no_data"
+
+MESSAGE_LOAD_VENUE = f"venue is not supported; use one of {', '.join(LOAD_VENUES)}"
+MESSAGE_LOAD_PAIR = "pair is not supported; write it like BTC/USD (base and quote, letters and digits)"
+MESSAGE_LOAD_TIMEFRAME = f"timeframe is not supported; use one of {', '.join(LOAD_TIMEFRAMES)}"
+MESSAGE_LOAD_BARS = f"bars must be a whole number from {LOAD_MIN_BARS} to {LOAD_MAX_BARS}"
+MESSAGE_LOAD_UNAVAILABLE = (
+    "The venue could not be reached just now. Nothing was loaded and nothing was retried. "
+    "Tell the person, and try again only if they ask."
+)
+MESSAGE_LOAD_RATE_LIMITED = (
+    "The venue is rate-limiting requests right now. Nothing was loaded and nothing was retried. "
+    "Tell the person, and try again only if they ask."
+)
+MESSAGE_LOAD_NO_DATA = (
+    "The venue returned no candles for this pair and timeframe. Check that the venue lists the pair; "
+    "Binance and MEXC list USDT pairs."
+)
+
+_HUMAN_PAIR = re.compile(r"([A-Z0-9]{2,12})[/-]([A-Z0-9]{2,12})")
+# A venue's own spot symbol, accepted as is where the venue writes one without a separator.
+_BARE_SYMBOL = re.compile(r"[A-Z0-9]{4,20}")
+_KRAKEN_BASES = {"BTC": "XBT", "DOGE": "XDG"}
+_BARE_SYMBOL_VENUES = frozenset({"kraken", "binance", "mexc"})
+
+
+def native_pair(venue: str, pair: object) -> str | None:
+    """The venue's own symbol for a human pair such as ``BTC/USD``, or ``None`` when it is not a pair.
+
+    Kraken ``XXBTZUSD`` for BTC/USD (the symbol Krellbot's paper arms use, so
+    the cache is the one an armed strategy reads) or the altname form
+    (``XBTEUR``), Coinbase ``BTC-USD``, Binance and MEXC ``BTCUSDT``. A venue's
+    own bare symbol passes through where that venue writes one. Only ``A-Z``
+    and ``0-9`` ever reach a fetcher or a file name.
+    """
+    if not isinstance(pair, str):
+        return None
+    text = pair.strip().upper()
+    match = _HUMAN_PAIR.fullmatch(text)
+    if match is None:
+        return text if venue in _BARE_SYMBOL_VENUES and _BARE_SYMBOL.fullmatch(text) else None
+    base, quote = match.groups()
+    if venue == "coinbase":
+        return f"{base}-{quote}"
+    if venue == "kraken":
+        if (base, quote) == ("BTC", "USD"):
+            return PAPER_WAVE_KRAKEN_BTC_USD
+        return f"{_KRAKEN_BASES.get(base, base)}{quote}"
+    return f"{base}{quote}"
+
+
+def _human_pair(pair: str) -> str:
+    """``BTC/USD`` from ``btc-usd``; a bare symbol is only upper-cased."""
+    text = pair.strip().upper()
+    match = _HUMAN_PAIR.fullmatch(text)
+    return f"{match.group(1)}/{match.group(2)}" if match else text
+
+
+def public_transport_for(venue: str) -> Any:
+    """The real public-data transport of ``venue`` (urllib behind the TLS seam). Tests replace this.
+
+    Coinbase's fetcher sends its query as ``params``, so it needs its own
+    transport; Binance and MEXC take Krellbot's plain ``get(url, headers)``
+    one. Kraken's fetcher talks to its endpoint itself and takes none.
+    """
+    if venue == "coinbase":
+        from krellbot.data.coinbase_public import HttpTransport
+
+        return HttpTransport()
+    from krellbot.venues.kraken import HttpTransport as GetTransport
+
+    return GetTransport()
+
+
+def default_public_fetch(venue: str, pair: str, timeframe: str) -> list[Candle]:
+    """Closed public candles for ``venue``'s own symbol ``pair``: one call to the existing public fetcher."""
+    from krellbot.data import fetch_coinbase_candles, fetch_kraken_ohlc
+
+    if venue == "kraken":
+        return fetch_kraken_ohlc(pair, timeframe)
+    transport = public_transport_for(venue)
+    if venue == "coinbase":
+        return fetch_coinbase_candles(pair, timeframe, transport)
+    if venue == "binance":
+        from krellbot.data.binance_public import fetch_binance_candles
+
+        return fetch_binance_candles(pair, timeframe, transport)
+    if venue == "mexc":
+        from krellbot.data.mexc_public import fetch_mexc_candles
+
+        return fetch_mexc_candles(pair, timeframe, transport)
+    raise ValueError(f"unsupported venue for fetch: {venue!r}")
+
+
+def _load_refusal(code: str, message: str) -> dict:
+    return ToolRefusal(code, message, TOOL_LOAD_CANDLES).to_dict()
+
+
+def _fetch_refusal(exc: Exception) -> dict:
+    """A fixed-message refusal for a failed public fetch; the exception text never reaches the agent."""
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code == 429:
+            return _load_refusal(CODE_LOAD_CANDLES_UNAVAILABLE, MESSAGE_LOAD_RATE_LIMITED)
+        if exc.code in (400, 404):
+            return _load_refusal(CODE_LOAD_CANDLES_NO_DATA, MESSAGE_LOAD_NO_DATA)
+    elif isinstance(exc, ValueError | TypeError | KeyError) and not isinstance(exc, json.JSONDecodeError):
+        # The venue answered, but not with candles for this market (Kraken answers an unknown pair this way).
+        return _load_refusal(CODE_LOAD_CANDLES_NO_DATA, MESSAGE_LOAD_NO_DATA)
+    return _load_refusal(CODE_LOAD_CANDLES_UNAVAILABLE, MESSAGE_LOAD_UNAVAILABLE)
+
+
+def _missing_bars(candles: list[Candle], timeframe: str) -> int:
+    expected = (candles[-1].ts_ms - candles[0].ts_ms) // TF_MS[timeframe] + 1
+    return max(0, expected - len(candles))
+
+
+def _cached_candles(home: Path, venue: str, symbol: str, timeframe: str) -> list[Candle]:
+    try:
+        cached = candle_cache.read_cache(home, venue, symbol, timeframe)
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return [] if cached is None else cached[0]
+
+
+def _joins(cached: list[Candle], fresh: list[Candle], timeframe: str) -> bool:
+    """True when ``fresh`` overlaps or touches ``cached``, so merging them leaves no hole."""
+    step = TF_MS[timeframe]
+    return bool(cached) and fresh[0].ts_ms <= cached[-1].ts_ms + step and fresh[-1].ts_ms >= cached[0].ts_ms - step
+
+
+def _load_candles(ctx: ToolContext, params: dict) -> dict:
+    venue = params.get("venue")
+    if not isinstance(venue, str) or venue not in LOAD_VENUES:
+        return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, MESSAGE_LOAD_VENUE)
+    symbol = native_pair(venue, params.get("pair"))
+    if symbol is None:
+        return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, MESSAGE_LOAD_PAIR)
+    timeframe = params.get("timeframe")
+    if not isinstance(timeframe, str) or timeframe not in LOAD_TIMEFRAMES:
+        return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, MESSAGE_LOAD_TIMEFRAME)
+    bars = params.get("bars")
+    if bars is None:
+        bars = LOAD_DEFAULT_BARS
+    if type(bars) is not int or not LOAD_MIN_BARS <= bars <= LOAD_MAX_BARS:
+        return invalid_request(TOOL_LOAD_CANDLES, MESSAGE_LOAD_BARS).to_dict()
+
+    # One public call: no keys, no retry.
+    fetch = ctx.fetch or default_public_fetch
+    try:
+        fresh = dedupe(list(fetch(venue, symbol, timeframe) or []))[-bars:]
+    except Exception as exc:  # noqa: BLE001 - only a fixed message leaves; the text may quote the venue.
+        return _fetch_refusal(exc)
+    if not fresh:
+        return _load_refusal(CODE_LOAD_CANDLES_NO_DATA, MESSAGE_LOAD_NO_DATA)
+
+    # New bars extend what is cached when they join it, so a long import is not cut short. A
+    # disjoint load replaces it: a hole in the middle would fail a backtest's gap check.
+    cached = _cached_candles(ctx.home, venue, symbol, timeframe)
+    keep = dedupe([*cached, *fresh]) if _joins(cached, fresh, timeframe) else fresh
+    path, _digest = candle_cache.write_cache(ctx.home, venue, symbol, timeframe, keep)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "ok": True,
+        "effect": "changed",
+        "tool": TOOL_LOAD_CANDLES,
+        "venue": venue,
+        "pair": _human_pair(str(params["pair"])),
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "bars_loaded": len(fresh),
+        "first_ts": fresh[0].ts_ms,
+        "last_ts": fresh[-1].ts_ms,
+        "gaps": _missing_bars(fresh, timeframe),
+        "bars_cached": len(keep),
+        "dataset_csv": path.relative_to(ctx.home).as_posix(),
+    }
+
+
 # ---- specs --------------------------------------------------------------------
 
 
@@ -548,21 +755,66 @@ def compare_spec() -> ToolSpec:
     )
 
 
+def load_candles_spec() -> ToolSpec:
+    """The ``load_candles`` tool: public candles for a market into the local cache."""
+    return ToolSpec(
+        name=TOOL_LOAD_CANDLES,
+        effect="research",
+        cost="heavy",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "venue": {"type": "string", "enum": list(LOAD_VENUES), "description": "Where to load from."},
+                "pair": {"type": "string", "description": "A pair written like BTC/USD."},
+                "timeframe": {"type": "string", "enum": list(LOAD_TIMEFRAMES), "description": "Bar size."},
+                "bars": {
+                    "type": "integer",
+                    "minimum": LOAD_MIN_BARS,
+                    "maximum": LOAD_MAX_BARS,
+                    "description": (
+                        f"Newest bars to keep, {LOAD_MIN_BARS} to {LOAD_MAX_BARS}; {LOAD_DEFAULT_BARS} when unsent. "
+                        "A venue may hold fewer."
+                    ),
+                },
+            },
+            "required": ["venue", "pair", "timeframe"],
+        },
+        labels=(),
+        description=(
+            "Load public price candles for a venue, pair and timeframe into the local cache, using no keys. "
+            "Do this first when market_snapshot or backtest finds no cached candles. Returns what loaded "
+            "(bars_loaded, first_ts, last_ts, gaps) and dataset_csv, the cache file to pass to backtest. "
+            "Kraken serves at most 720 recent bars, MEXC 500 and Binance 1000. Market data, not a simulation."
+        ),
+        handler=_load_candles,
+    )
+
+
 def register_research_tools(core: AgentToolCore) -> None:
-    """Add ``compare`` to ``core`` unless it is already there; ``backtest`` is a built-in verb.
+    """Add ``compare`` and ``load_candles`` to ``core`` unless already there; ``backtest`` is a built-in verb.
 
     Idempotent, so every front door (the MCP server, Krell) can call it on a
     shared core. A malformed spec still raises from ``register``.
     """
     if not core.has(TOOL_COMPARE):
         core.register(compare_spec())
+    if not core.has(TOOL_LOAD_CANDLES):
+        core.register(load_candles_spec())
 
 
 __all__ = [
+    "CODE_LOAD_CANDLES_NO_DATA",
+    "CODE_LOAD_CANDLES_UNAVAILABLE",
+    "CODE_LOAD_CANDLES_UNSUPPORTED",
     "CODE_RESEARCH_REFUSED",
     "COMPARE_MAX_REVISIONS",
     "COMPARE_MIN_REVISIONS",
     "DATASET_ROOTS",
+    "LOAD_DEFAULT_BARS",
+    "LOAD_MAX_BARS",
+    "LOAD_MIN_BARS",
+    "LOAD_TIMEFRAMES",
+    "LOAD_VENUES",
     "MAX_DATASET_BYTES",
     "MESSAGE_AMBIGUOUS_PACK",
     "MESSAGE_COMPARE_COUNT",
@@ -573,11 +825,16 @@ __all__ = [
     "PACK_ROOTS",
     "TOOL_BACKTEST",
     "TOOL_COMPARE",
+    "TOOL_LOAD_CANDLES",
     "RunInputs",
     "backtest_spec",
     "compare_spec",
     "count_csv_bars",
     "dataset_bars",
+    "default_public_fetch",
+    "load_candles_spec",
+    "native_pair",
+    "public_transport_for",
     "read_dataset_input",
     "read_pack_input",
     "register_research_tools",
