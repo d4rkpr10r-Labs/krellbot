@@ -1,12 +1,15 @@
 /**
- * Krell's Keep going quick reply (M39.3). Contract: KRELL-SIGNAL-20261010.
+ * Krell's Keep going reply (M39.3, stored since M39.7). Contract: KRELL-SIGNAL-20261010.
  *
  * When a turn uses up its tool budget, the engine refuses the calls over it
  * (`agent_tool_cap_reached`), Krell writes her own summary, and the engine
- * offers "Keep going". The reply shows while that summary is the latest
- * thing in the conversation, live or after a reload, and sends "Keep going"
- * as an ordinary message. It is a secondary button, like the mode replies.
- * When the turn ends on the cap error instead, there is no Keep going.
+ * stores "Keep going" as that summary's suggested reply (`quick_replies`) and
+ * sends it live after it. The workstation reads it, never infers it: it shows
+ * as a suggested-reply chip while that summary is Krell's latest message, live
+ * or after a reload, and a press fills the composer with "Keep going" for the
+ * person to send as an ordinary message. It is a secondary button, like the
+ * mode replies. When the turn ends on the cap error instead, there is no Keep
+ * going.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -65,15 +68,18 @@ function greeted() {
   ];
 }
 
-/** A stored turn that used up its tool budget and ended with Krell's summary. */
-function cappedTurn() {
+/**
+ * A stored turn that used up its tool budget and ended with Krell's summary, which the engine
+ * stores with Keep going as its suggested reply (`keepGoing: false`: a summary stored without it).
+ */
+function cappedTurn({ keepGoing = true }: { keepGoing?: boolean } = {}) {
   return [
     stored("user", { text: "Build me a strategy." }),
     stored("assistant", { text: "", tool_calls: [{ id: "call_1", name: "tour_step", arguments: {} }] }),
     stored("tool", { tool_call_id: "call_1", name: "tour_step", result: TOUR_OK }),
     stored("assistant", { text: "", tool_calls: [{ id: "call_2", name: "tour_step", arguments: {} }] }),
     stored("tool", { tool_call_id: "call_2", name: "tour_step", result: CAP_REFUSAL }),
-    stored("assistant", { text: SUMMARY, tool_calls: [] }),
+    stored("assistant", { text: SUMMARY, tool_calls: [], ...(keepGoing ? { quick_replies: ["Keep going"] } : {}) }),
   ];
 }
 
@@ -150,7 +156,7 @@ function renderTab() {
 }
 
 function keepGoingGroup(): HTMLElement | null {
-  return screen.queryByRole("group", { name: "Carry on" });
+  return screen.queryByRole("group", { name: "Suggested replies" });
 }
 
 function keepGoing(): HTMLButtonElement {
@@ -162,7 +168,7 @@ function type(text: string): void {
 }
 
 describe("Krell's Keep going quick reply", () => {
-  it("follows Krell's summary at the tool budget, and a press sends Keep going as a message", async () => {
+  it("follows Krell's summary at the tool budget, and a press fills the composer with Keep going to send", async () => {
     let turn = 0;
     const calls = installFetch((call) => {
       if (call.path === "/api/v1/krell/messages") {
@@ -193,6 +199,11 @@ describe("Krell's Keep going quick reply", () => {
 
     fireEvent.click(keepGoing());
 
+    // The press fills the composer and sends nothing; the person's Send sends it as an ordinary message.
+    expect((screen.getByTestId("krell-input") as HTMLTextAreaElement).value).toBe("Keep going");
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("krell-send"));
+
     await screen.findByText("On it: running the backtest.");
     const posts = calls.filter((c) => c.method === "POST");
     expect(posts.map((c) => [c.path, c.body])).toEqual([
@@ -211,6 +222,14 @@ describe("Krell's Keep going quick reply", () => {
     renderTab();
     await screen.findByText(SUMMARY);
     await waitFor(() => expect(keepGoing().disabled).toBe(false));
+  });
+
+  it("offers no Keep going for a summary stored without it: nothing infers it from the refused call", async () => {
+    installFetch(() => jsonResponse(conversation([...greeted(), ...cappedTurn({ keepGoing: false })])));
+    renderTab();
+    await screen.findByText(SUMMARY);
+    expect(screen.getByText(CAP_MESSAGE, { exact: false })).toBeDefined();
+    expect(keepGoingGroup()).toBeNull();
   });
 
   it("offers no Keep going when the turn ends on the tool budget error", async () => {
@@ -252,7 +271,7 @@ describe("Krell's Keep going quick reply", () => {
     expect(keepGoingGroup()).toBeNull();
   });
 
-  it("goes away once pressed, and keeps what the person was typing", async () => {
+  it("fills the composer in place of the draft on a press, and goes away once the person sends", async () => {
     let answer: (response: Response) => void = () => {};
     const calls = installFetch((call) => {
       if (call.path === "/api/v1/krell/messages") {
@@ -268,15 +287,23 @@ describe("Krell's Keep going quick reply", () => {
 
     fireEvent.click(keepGoing());
 
-    // The press is the person's message now, so the reply is spent; the composer keeps its draft.
+    // A press only fills the composer: nothing is sent, and Keep going stays until something is.
+    const input = screen.getByTestId("krell-input") as HTMLTextAreaElement;
+    expect(input.value).toBe("Keep going");
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+    expect(keepGoing().disabled).toBe(false);
+    type("Keep going, then compare it with BTC");
+    fireEvent.click(screen.getByTestId("krell-send"));
+
+    // The person's message follows the summary now, so the reply is spent.
     await waitFor(() => expect(keepGoingGroup()).toBeNull());
     expect(screen.getByText("Krell is answering…")).toBeDefined();
-    expect((screen.getByTestId("krell-input") as HTMLTextAreaElement).value).toBe("and then compare it with BTC");
-    expect(calls.filter((c) => c.method === "POST").map((c) => c.body)).toEqual([{ text: "Keep going" }]);
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.body)).toEqual([
+      { text: "Keep going, then compare it with BTC" },
+    ]);
 
     answer(sseResponse([{ type: "message_done", text: "Backtest done." }, { type: "done" }]));
     await screen.findByText("Backtest done.");
     expect(keepGoingGroup()).toBeNull();
-    expect((screen.getByTestId("krell-input") as HTMLTextAreaElement).value).toBe("and then compare it with BTC");
   });
 });

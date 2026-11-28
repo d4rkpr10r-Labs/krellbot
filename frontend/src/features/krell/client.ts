@@ -51,6 +51,8 @@ export type KrellEvent =
   | { type: "tool_result"; id: string; name: string; result: KrellToolResult }
   | { type: "highlight"; test_id: string }
   | { type: "confirm_request"; id: string; confirm: Record<string, unknown> }
+  /** The suggested replies of the Krell message just done (M39.7): model text the engine cleaned. */
+  | { type: "quick_replies"; quick_replies: unknown }
   /** `provider`: a provider error's status, code, param and request id (M38.23); never its body. */
   | { type: "error"; code: string; message: string; provider?: Record<string, unknown> }
   | { type: "done" };
@@ -230,6 +232,30 @@ export function toBudget(raw: unknown): KrellBudget | null {
     month_limit: monthLimit,
     exhausted: raw.exhausted === true,
   };
+}
+
+/** At most this many suggested replies show (the engine's `MAX_SUGGESTED_REPLIES`). */
+export const MAX_SUGGESTED_REPLIES = 3;
+/** The longest suggested reply shown (the engine's `MAX_SUGGESTED_REPLY_CHARS`). */
+export const MAX_SUGGESTED_REPLY_CHARS = 60;
+
+/**
+ * Suggested replies from a `quick_replies` event or a stored Krell message.
+ * The engine has cleaned them; this keeps only short, distinct, non-empty
+ * text, at most three, so nothing else can reach a chip.
+ */
+export function toSuggestions(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const kept: string[] = [];
+  for (const value of raw) {
+    if (typeof value !== "string") continue;
+    const text = value.trim();
+    // Characters as the engine counts them (code points), so an emoji is one.
+    if (!text || [...text].length > MAX_SUGGESTED_REPLY_CHARS || kept.includes(text)) continue;
+    kept.push(text);
+    if (kept.length === MAX_SUGGESTED_REPLIES) break;
+  }
+  return kept;
 }
 
 /** A mode the engine sent: standard or advanced, else null. */

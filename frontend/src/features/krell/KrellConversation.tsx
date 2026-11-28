@@ -14,12 +14,14 @@
  * The opening's Standard and Advanced quick replies (M38.18) show only while
  * no mode is set.
  *
- * When a turn uses up its tool budget (M39.3), the engine refuses the calls
- * over it (`agent_tool_cap_reached`, shown as their cards), Krell sums up in
- * her own words and the engine offers Keep going. The quick reply shows while
- * that summary is the latest thing in the log, live or after a reload, and
- * sends "Keep going" as an ordinary message; the composer keeps its draft.
- * When the turn ends on the cap error instead, there is no Keep going.
+ * Suggested replies (M39.7): Krell may offer up to three short replies. The
+ * engine stores them on her message and sends them live after it, and only
+ * the latest Krell message's show, as plain-text chips above the composer. A
+ * press fills the composer and sends nothing; the chips go once the person
+ * sends anything. Keep going, after Krell's summary at the tool budget
+ * (M39.3), is that summary's stored suggestion, so it comes the same way:
+ * nothing here infers it from the log. The composer's placeholder shows only
+ * before the person's first message.
  *
  * On a Sign in with ChatGPT connection (M38.23) "Using ChatGPT plan" sits
  * near the composer with a Manage usage link to ChatGPT settings. When the
@@ -103,38 +105,20 @@ function ChatgptPlan({ paused, resume }: { paused: boolean; resume(): void }): J
 
 const MODES: readonly KrellMode[] = ["standard", "advanced"];
 
-/** The quick reply after Krell's summary at the tool budget (the engine's `KEEP_GOING`). */
-const KEEP_GOING = "Keep going";
-/** The engine's code for a call refused over the turn's tool budget. */
-const CODE_TOOL_CAP = "agent_tool_cap_reached";
+/** The composer's placeholder, until the person's first message. */
+const PLACEHOLDER = "Ask Krell about Krellbot";
 
 /** The opening, with its mode question, is in the log. */
 function modeAsked(items: KrellItem[]): boolean {
   return items.some((item) => item.kind === "krell" && Boolean(item.question));
 }
 
-/**
- * The latest turn used up its tool budget and ended with Krell's summary: her
- * message is the last item, and the item before her run of messages is a call
- * refused over the budget. A cap error after it, or the person's next message,
- * means there is nothing to keep going from.
- */
-function keepGoingOffered(items: KrellItem[]): boolean {
-  const last = items[items.length - 1];
-  if (last?.kind !== "krell" || last.streaming) return false;
-  for (let i = items.length - 2; i >= 0; i -= 1) {
-    const item = items[i];
-    if (item.kind === "krell") continue;
-    return item.kind === "tool" && item.result?.code === CODE_TOOL_CAP;
-  }
-  return false;
-}
-
 type QuickReply = { label: string; choose(): void };
 
 /**
- * Quick replies above the composer. Secondary buttons, so an open confirm
- * card's Confirm stays the conversation's one sage primary.
+ * Quick replies and suggested-reply chips above the composer. Secondary
+ * buttons, so an open confirm card's Confirm stays the conversation's one sage
+ * primary. Labels render as plain text.
  */
 function QuickReplies({
   name,
@@ -276,6 +260,7 @@ export function KrellConversation(): JSX.Element {
   const krell = useKrell();
   const inputId = useId();
   const logRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     const log = logRef.current;
@@ -310,12 +295,12 @@ export function KrellConversation(): JSX.Element {
     event?.preventDefault();
     if (canSend) krell.send(krell.draft);
   };
-  // Keep going is an ordinary message. Sending clears the composer, so what the person was typing goes back.
-  const keepGoing = (): void => {
-    const draft = krell.draft;
-    krell.send(KEEP_GOING);
-    if (draft) krell.setDraft(draft);
+  // A suggested reply only fills the composer: the person reads, edits and sends it.
+  const fill = (reply: string): void => {
+    krell.setDraft(reply);
+    inputRef.current?.focus();
   };
+  const spoken = krell.messages.some((item) => item.kind === "user");
   const outcomes = confirmOutcomes(krell.messages);
   const cards: Cards = {
     outcomes,
@@ -352,12 +337,12 @@ export function KrellConversation(): JSX.Element {
           replies={MODES.map((mode) => ({ label: MODE_REPLIES[mode], choose: () => krell.setMode(mode) }))}
         />
       ) : null}
-      {keepGoingOffered(krell.messages) ? (
+      {!krell.pending && krell.suggestions.length > 0 ? (
         <QuickReplies
-          name="Carry on"
-          testId="krell-keep-going"
-          busy={krell.pending || paused}
-          replies={[{ label: KEEP_GOING, choose: keepGoing }]}
+          name="Suggested replies"
+          testId="krell-suggestions"
+          busy={paused}
+          replies={krell.suggestions.map((reply) => ({ label: reply, choose: () => fill(reply) }))}
         />
       ) : null}
       {krell.connection?.plan === "chatgpt" ? (
@@ -368,13 +353,14 @@ export function KrellConversation(): JSX.Element {
           Message Krell
         </label>
         <textarea
+          ref={inputRef}
           id={inputId}
           className="kbot-krell__input"
           data-testid="krell-input"
           data-krell-composer=""
           rows={2}
           maxLength={MAX_MESSAGE_CHARS}
-          placeholder="Ask Krell about Krellbot"
+          placeholder={spoken ? "" : PLACEHOLDER}
           value={krell.draft}
           onChange={(event) => krell.setDraft(event.target.value)}
           onKeyDown={(event) => {
