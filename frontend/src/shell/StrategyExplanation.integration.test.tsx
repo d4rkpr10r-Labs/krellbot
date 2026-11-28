@@ -4,6 +4,7 @@ import type { PaperClient } from "../features/paper/client";
 import type { ResearchClient } from "../features/research/client";
 import type { StrategyClient } from "../features/strategies/client";
 import type { Pack } from "../features/strategies/client";
+import { chooseAdvancedRunMode } from "../features/run-guided/runModeTestUtils";
 import { WorkstationShell } from "./WorkstationShell";
 import { clickShellNav } from "./navTestUtils";
 
@@ -107,6 +108,7 @@ describe("WorkstationShell strategies explanation", () => {
   });
 
   it("does not render the explanation outside the strategies view", async () => {
+    chooseAdvancedRunMode();
     render(
       <WorkstationShell
         paperClient={makePaperClient()}

@@ -68,3 +68,4 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - `krellbot.__version__` on main is 0.9.7 while v0.9.8 shipped from `release/signal-night-0.9.8`, so merge-queue candidates built from main (for example `be24f76`) report 0.9.7.
 - The Windows installed-preview evidence for `be24f76` records `GET /api/v1/catalogue` → 502; the evidence does not say whether the catalogue was unreachable or its signature was rejected.
 - The `/api/v1/ai/models` draft path duplicates `ConnectionStore._add`'s endpoint and credential checks and calls the private `_clean_credential`; a shared `validate_draft(preset, base_url, credential)` helper would stop them drifting.
+- `npx tsc -p frontend/e2e/tsconfig.json` fails on main: `ns20-100k-rows.spec.ts:180` (a `Promise<string>` passed as `hasText`) and `workspace-setup-tour.spec.ts:11,53` (`Page` imported from the journey harness, which does not export it). CI never typechecks `e2e/`, so nothing catches it.

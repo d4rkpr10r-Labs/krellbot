@@ -4,6 +4,7 @@
  * & header compactness, and zero console 404s.
  */
 import { test, expect } from "./journey-harness/journey-harness";
+import { chooseAdvancedRunMode } from "../journeys/helpers/journey-steps";
 
 test.use({ wizardColdOpen: "fresh" });
 
@@ -33,6 +34,7 @@ test("desktop first-run wizard stays roomy, hands off running paper strategy to 
     }
   });
 
+  await chooseAdvancedRunMode(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(journey.workstation.baseURL);
   await expect(page.getByTestId("first-run-wizard")).toHaveAttribute(

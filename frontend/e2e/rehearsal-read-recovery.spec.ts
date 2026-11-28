@@ -1,10 +1,11 @@
 import { test, expect } from "./journey-harness/journey-harness";
-import { clickNav } from "../journeys/helpers/journey-steps";
+import { chooseAdvancedRunMode, clickNav } from "../journeys/helpers/journey-steps";
 import { expandRehearsalDisclosure } from "../journeys/helpers/paper-steps";
 
 for (const width of [1440, 390]) {
   test(`rehearsal refresh recovers from a stalled read at width ${width}`, async ({ journey }) => {
     const page = journey.page;
+    await chooseAdvancedRunMode(page);
     await page.setViewportSize({ width, height: 900 });
     await page.goto(journey.workstation.baseURL);
     await journey.waitForSessionReady(page);

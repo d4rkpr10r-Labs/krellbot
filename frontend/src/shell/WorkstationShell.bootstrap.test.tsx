@@ -18,6 +18,7 @@ import type { JSX } from "react";
 import type { PaperClient } from "../features/paper/client";
 import type { ResearchClient } from "../features/research/client";
 import type { StrategyClient } from "../features/strategies/client";
+import { chooseAdvancedRunMode } from "../features/run-guided/runModeTestUtils";
 import { WorkstationShell } from "./WorkstationShell";
 import { clickShellNav } from "./navTestUtils";
 
@@ -163,6 +164,7 @@ describe("WorkstationShell — M2-CE bootstrap guard", () => {
   });
 
   it("navigating to Workstation after bootstrap resolves mounts the StatusPanel", async () => {
+    chooseAdvancedRunMode();
     setBootstrapMeta("test-token-home-3");
     const paper = makePaperClient();
     render(
@@ -183,6 +185,7 @@ describe("WorkstationShell — M2-CE bootstrap guard", () => {
   });
 
   it("does not call paperClient.getStatus before redeemBootstrap resolves", () => {
+    chooseAdvancedRunMode();
     setBootstrapMeta("test-token-1");
     const paper = makePaperClient();
     render(
@@ -201,6 +204,7 @@ describe("WorkstationShell — M2-CE bootstrap guard", () => {
   });
 
   it("calls paperClient.getStatus once after redeemBootstrap resolves", async () => {
+    chooseAdvancedRunMode();
     setBootstrapMeta("test-token-2");
     const paper = makePaperClient();
     render(
@@ -224,6 +228,7 @@ describe("WorkstationShell — M2-CE bootstrap guard", () => {
   });
 
   it("with no bootstrap meta tag present, still renders StatusPanel once mount completes", async () => {
+    chooseAdvancedRunMode();
     document.head.innerHTML = "";
     const paper = makePaperClient();
     render(
