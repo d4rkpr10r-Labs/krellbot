@@ -15,13 +15,18 @@
  * no mode is set.
  *
  * Suggested replies (M39.7): Krell may offer up to three short replies. The
- * engine stores them on her message and sends them live after it, and only
- * the latest Krell message's show, as plain-text chips above the composer. A
- * press fills the composer and sends nothing; the chips go once the person
- * sends anything. Keep going, after Krell's summary at the tool budget
- * (M39.3), is that summary's stored suggestion, so it comes the same way:
- * nothing here infers it from the log. The composer's placeholder shows only
- * before the person's first message.
+ * engine stores them on her message, each with an action, and sends them live
+ * after it; only the latest Krell message's show. Hers always fill: lighter
+ * "Suggested:" plain-text chips, so model text never passes for a control. A
+ * press adds the reply to the composer (after the draft and one space, if
+ * there is one) and sends nothing. They hide while a confirm card can still
+ * be pressed, so none can stand in for its buttons. Keep going, after Krell's
+ * summary at the tool budget (M39.3), is that summary's stored suggestion
+ * with the action send: an engine button like the mode replies, whose press
+ * sends "Keep going" as an ordinary message and keeps the composer's draft.
+ * Nothing here infers it from the log. All of them go once the person sends
+ * anything. The composer's placeholder shows only before the person's first
+ * message.
  *
  * On a Sign in with ChatGPT connection (M38.23) "Using ChatGPT plan" sits
  * near the composer with a Manage usage link to ChatGPT settings. When the
@@ -116,9 +121,9 @@ function modeAsked(items: KrellItem[]): boolean {
 type QuickReply = { label: string; choose(): void };
 
 /**
- * Quick replies and suggested-reply chips above the composer. Secondary
- * buttons, so an open confirm card's Confirm stays the conversation's one sage
- * primary. Labels render as plain text.
+ * The engine's quick replies above the composer (the mode replies, Keep
+ * going). Secondary buttons, so an open confirm card's Confirm stays the
+ * conversation's one sage primary.
  */
 function QuickReplies({
   name,
@@ -140,6 +145,42 @@ function QuickReplies({
       ))}
     </div>
   );
+}
+
+/**
+ * Krell's suggested replies: lighter chips after a "Suggested:" label, so a
+ * reply she wrote never looks like one of the engine's buttons. Plain text.
+ */
+function SuggestedReplies({
+  replies,
+  busy,
+  choose,
+}: {
+  replies: readonly string[];
+  busy: boolean;
+  choose(reply: string): void;
+}): JSX.Element {
+  return (
+    <div className="kbot-krell__suggested" role="group" aria-label="Suggested replies" data-testid="krell-suggestions">
+      <span className="kbot-krell__suggested-label" aria-hidden="true">
+        Suggested:
+      </span>
+      {replies.map((reply) => (
+        <button key={reply} type="button" className="kbot-krell__chip" disabled={busy} onClick={() => choose(reply)}>
+          {reply}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A confirm card that can still be pressed: not decided, and not past its `expires_at`. */
+function cardWaiting(items: KrellItem[], outcomes: Map<string, ConfirmOutcome>, now: number): boolean {
+  return items.some((item) => {
+    if (item.kind !== "confirm" || !isPressable(outcomes.get(item.callId))) return false;
+    const at = item.confirm.expires_at;
+    return typeof at !== "number" || !Number.isFinite(at) || now < at * 1000;
+  });
 }
 
 /** What the confirm cards in the log need from the conversation. */
@@ -261,11 +302,21 @@ export function KrellConversation(): JSX.Element {
   const inputId = useId();
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  // A suggestion just went into the composer: put the caret after it, ready to type on.
+  const filled = useRef(false);
 
   useEffect(() => {
     const log = logRef.current;
     if (log) log.scrollTop = log.scrollHeight;
   }, [krell.messages]);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!filled.current || !input) return;
+    filled.current = false;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }, [krell.draft]);
 
   if (krell.status === "failed") {
     return (
@@ -295,13 +346,28 @@ export function KrellConversation(): JSX.Element {
     event?.preventDefault();
     if (canSend) krell.send(krell.draft);
   };
-  // A suggested reply only fills the composer: the person reads, edits and sends it.
+  // Krell's reply only fills the composer, after what the person typed: they read, edit and send it.
   const fill = (reply: string): void => {
-    krell.setDraft(reply);
+    const draft = krell.draft;
+    const next = (draft.trim() ? `${draft.trimEnd()} ${reply}` : reply).slice(0, MAX_MESSAGE_CHARS);
+    filled.current = next !== draft;
+    krell.setDraft(next);
     inputRef.current?.focus();
+  };
+  // The engine's Keep going is an ordinary message. Sending clears the composer, so the draft goes back.
+  const sendReply = (reply: string): void => {
+    const draft = krell.draft;
+    krell.send(reply);
+    if (draft) krell.setDraft(draft);
   };
   const spoken = krell.messages.some((item) => item.kind === "user");
   const outcomes = confirmOutcomes(krell.messages);
+  const sends = krell.pending ? [] : krell.suggestions.filter((reply) => reply.action === "send");
+  // Hers hide while a card can be pressed, so none of them can stand in for its buttons.
+  const fills =
+    krell.pending || cardWaiting(krell.messages, outcomes, Date.now())
+      ? []
+      : krell.suggestions.filter((reply) => reply.action === "fill");
   const cards: Cards = {
     outcomes,
     primary: primaryCard(krell.messages, outcomes),
@@ -337,13 +403,16 @@ export function KrellConversation(): JSX.Element {
           replies={MODES.map((mode) => ({ label: MODE_REPLIES[mode], choose: () => krell.setMode(mode) }))}
         />
       ) : null}
-      {!krell.pending && krell.suggestions.length > 0 ? (
+      {sends.length > 0 ? (
         <QuickReplies
-          name="Suggested replies"
-          testId="krell-suggestions"
-          busy={paused}
-          replies={krell.suggestions.map((reply) => ({ label: reply, choose: () => fill(reply) }))}
+          name="Carry on"
+          testId="krell-keep-going"
+          busy={krell.pending || paused}
+          replies={sends.map((reply) => ({ label: reply.text, choose: () => sendReply(reply.text) }))}
         />
+      ) : null}
+      {fills.length > 0 ? (
+        <SuggestedReplies replies={fills.map((reply) => reply.text)} busy={paused} choose={fill} />
       ) : null}
       {krell.connection?.plan === "chatgpt" ? (
         <ChatgptPlan paused={paused} resume={() => limit !== null && krell.resumeAfterLimit(limit)} />

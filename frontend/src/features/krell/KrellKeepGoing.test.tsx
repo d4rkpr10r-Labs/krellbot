@@ -1,13 +1,13 @@
 /**
- * Krell's Keep going reply (M39.3, stored since M39.7). Contract: KRELL-SIGNAL-20261010.
+ * Krell's Keep going quick reply (M39.3, stored since M39.7). Contract: KRELL-SIGNAL-20261010.
  *
  * When a turn uses up its tool budget, the engine refuses the calls over it
  * (`agent_tool_cap_reached`), Krell writes her own summary, and the engine
- * stores "Keep going" as that summary's suggested reply (`quick_replies`) and
- * sends it live after it. The workstation reads it, never infers it: it shows
- * as a suggested-reply chip while that summary is Krell's latest message, live
- * or after a reload, and a press fills the composer with "Keep going" for the
- * person to send as an ordinary message. It is a secondary button, like the
+ * offers "Keep going": it stores it as the summary's suggested reply with the
+ * action send (`quick_replies`) and sends M39.3's live event after it. The
+ * workstation reads it, never infers it. The reply shows while that summary
+ * is the latest thing in the conversation, live or after a reload, and sends
+ * "Keep going" as an ordinary message. It is a secondary button, like the
  * mode replies. When the turn ends on the cap error instead, there is no Keep
  * going.
  */
@@ -68,18 +68,21 @@ function greeted() {
   ];
 }
 
+/** Keep going as the engine stores it on the summary: an engine reply that sends. */
+const KEEP_GOING_STORED: unknown[] = [{ text: "Keep going", action: "send" }];
+
 /**
- * A stored turn that used up its tool budget and ended with Krell's summary, which the engine
- * stores with Keep going as its suggested reply (`keepGoing: false`: a summary stored without it).
+ * A stored turn that used up its tool budget and ended with Krell's summary, stored with Keep
+ * going (`replies`: the summary's stored replies; null for a summary stored without any).
  */
-function cappedTurn({ keepGoing = true }: { keepGoing?: boolean } = {}) {
+function cappedTurn({ replies = KEEP_GOING_STORED }: { replies?: unknown[] | null } = {}) {
   return [
     stored("user", { text: "Build me a strategy." }),
     stored("assistant", { text: "", tool_calls: [{ id: "call_1", name: "tour_step", arguments: {} }] }),
     stored("tool", { tool_call_id: "call_1", name: "tour_step", result: TOUR_OK }),
     stored("assistant", { text: "", tool_calls: [{ id: "call_2", name: "tour_step", arguments: {} }] }),
     stored("tool", { tool_call_id: "call_2", name: "tour_step", result: CAP_REFUSAL }),
-    stored("assistant", { text: SUMMARY, tool_calls: [], ...(keepGoing ? { quick_replies: ["Keep going"] } : {}) }),
+    stored("assistant", { text: SUMMARY, tool_calls: [], ...(replies ? { quick_replies: replies } : {}) }),
   ];
 }
 
@@ -156,7 +159,7 @@ function renderTab() {
 }
 
 function keepGoingGroup(): HTMLElement | null {
-  return screen.queryByRole("group", { name: "Suggested replies" });
+  return screen.queryByRole("group", { name: "Carry on" });
 }
 
 function keepGoing(): HTMLButtonElement {
@@ -168,7 +171,7 @@ function type(text: string): void {
 }
 
 describe("Krell's Keep going quick reply", () => {
-  it("follows Krell's summary at the tool budget, and a press fills the composer with Keep going to send", async () => {
+  it("follows Krell's summary at the tool budget, and a press sends Keep going as a message", async () => {
     let turn = 0;
     const calls = installFetch((call) => {
       if (call.path === "/api/v1/krell/messages") {
@@ -199,11 +202,6 @@ describe("Krell's Keep going quick reply", () => {
 
     fireEvent.click(keepGoing());
 
-    // The press fills the composer and sends nothing; the person's Send sends it as an ordinary message.
-    expect((screen.getByTestId("krell-input") as HTMLTextAreaElement).value).toBe("Keep going");
-    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
-    fireEvent.click(screen.getByTestId("krell-send"));
-
     await screen.findByText("On it: running the backtest.");
     const posts = calls.filter((c) => c.method === "POST");
     expect(posts.map((c) => [c.path, c.body])).toEqual([
@@ -224,8 +222,15 @@ describe("Krell's Keep going quick reply", () => {
     await waitFor(() => expect(keepGoing().disabled).toBe(false));
   });
 
+  it("shows Keep going after a reload of a summary stored with a plain Keep going, as first stored", async () => {
+    installFetch(() => jsonResponse(conversation([...greeted(), ...cappedTurn({ replies: ["Keep going"] })])));
+    renderTab();
+    await screen.findByText(SUMMARY);
+    await waitFor(() => expect(keepGoing().disabled).toBe(false));
+  });
+
   it("offers no Keep going for a summary stored without it: nothing infers it from the refused call", async () => {
-    installFetch(() => jsonResponse(conversation([...greeted(), ...cappedTurn({ keepGoing: false })])));
+    installFetch(() => jsonResponse(conversation([...greeted(), ...cappedTurn({ replies: null })])));
     renderTab();
     await screen.findByText(SUMMARY);
     expect(screen.getByText(CAP_MESSAGE, { exact: false })).toBeDefined();
@@ -271,7 +276,7 @@ describe("Krell's Keep going quick reply", () => {
     expect(keepGoingGroup()).toBeNull();
   });
 
-  it("fills the composer in place of the draft on a press, and goes away once the person sends", async () => {
+  it("goes away once pressed, and keeps what the person was typing", async () => {
     let answer: (response: Response) => void = () => {};
     const calls = installFetch((call) => {
       if (call.path === "/api/v1/krell/messages") {
@@ -287,23 +292,15 @@ describe("Krell's Keep going quick reply", () => {
 
     fireEvent.click(keepGoing());
 
-    // A press only fills the composer: nothing is sent, and Keep going stays until something is.
-    const input = screen.getByTestId("krell-input") as HTMLTextAreaElement;
-    expect(input.value).toBe("Keep going");
-    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
-    expect(keepGoing().disabled).toBe(false);
-    type("Keep going, then compare it with BTC");
-    fireEvent.click(screen.getByTestId("krell-send"));
-
-    // The person's message follows the summary now, so the reply is spent.
+    // The press is the person's message now, so the reply is spent; the composer keeps its draft.
     await waitFor(() => expect(keepGoingGroup()).toBeNull());
     expect(screen.getByText("Krell is answering…")).toBeDefined();
-    expect(calls.filter((c) => c.method === "POST").map((c) => c.body)).toEqual([
-      { text: "Keep going, then compare it with BTC" },
-    ]);
+    expect((screen.getByTestId("krell-input") as HTMLTextAreaElement).value).toBe("and then compare it with BTC");
+    expect(calls.filter((c) => c.method === "POST").map((c) => c.body)).toEqual([{ text: "Keep going" }]);
 
     answer(sseResponse([{ type: "message_done", text: "Backtest done." }, { type: "done" }]));
     await screen.findByText("Backtest done.");
     expect(keepGoingGroup()).toBeNull();
+    expect((screen.getByTestId("krell-input") as HTMLTextAreaElement).value).toBe("and then compare it with BTC");
   });
 });

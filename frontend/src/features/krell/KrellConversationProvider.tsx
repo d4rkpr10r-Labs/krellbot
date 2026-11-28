@@ -28,10 +28,11 @@
  *
  * M39.7: `suggestions` are the latest Krell message's suggested replies, as
  * the engine stored them on that message (`quick_replies`) or sent them live
- * after it (a `quick_replies` event). Anything that follows her message, other
- * than its own tool calls, takes them away: the person's message, a decision,
- * an error, or a newer message of hers. Krell's own `suggest_replies` call is
- * not shown as a step; it changes nothing.
+ * after it (a `quick_replies` event), each with the action the engine gave it
+ * (fill, or send for its own Keep going). Anything that follows her message,
+ * other than its own tool calls, takes them away: the person's message, a
+ * decision, an error, or a newer message of hers. Krell's own
+ * `suggest_replies` call is not shown as a step; it changes nothing.
  */
 import {
   createContext,
@@ -58,6 +59,7 @@ import {
   type KrellEventHandler,
   type KrellMode,
   type KrellStoredMessage,
+  type KrellSuggestion,
   type KrellToolResult,
 } from "./client";
 import { useKrellHighlight } from "./useKrellHighlight";
@@ -97,7 +99,7 @@ export type KrellContextValue = {
   /** The stored mode; null until one is chosen (the quick replies show until then). */
   mode: KrellMode | null;
   /** The latest Krell message's suggested replies; empty once anything follows it. */
-  suggestions: string[];
+  suggestions: KrellSuggestion[];
   status: KrellStatus;
   loadError: string | null;
   /** The composer's text, shared by the tab and the panel. */
@@ -254,7 +256,7 @@ function isSuggestionAnswer(payload: Record<string, unknown>): boolean {
  * The suggested replies a reload shows: those stored on Krell's latest message, when nothing but
  * that message's own tool answers follows it.
  */
-function suggestionsFromHistory(messages: KrellStoredMessage[]): string[] {
+function suggestionsFromHistory(messages: KrellStoredMessage[]): KrellSuggestion[] {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
     if (message.role === "tool") continue;
@@ -264,7 +266,7 @@ function suggestionsFromHistory(messages: KrellStoredMessage[]): string[] {
 }
 
 /** The suggested replies after a live event: a new message, notice or error takes the old ones away. */
-function suggestionsAfter(current: string[], event: KrellEvent): string[] {
+function suggestionsAfter(current: KrellSuggestion[], event: KrellEvent): KrellSuggestion[] {
   switch (event.type) {
     case "quick_replies":
       return toSuggestions(event.quick_replies);
@@ -401,7 +403,7 @@ type State = {
   /** The latest highlight event; `nonce` tells a repeat of the same test id apart. */
   highlight: { testId: string; nonce: number } | null;
   messages: KrellItem[];
-  suggestions: string[];
+  suggestions: KrellSuggestion[];
   pending: boolean;
   draft: string;
   resumedLimit: string | null;
@@ -410,7 +412,7 @@ type State = {
 /** What a conversation read sets. */
 type Thread = {
   messages: KrellItem[];
-  suggestions: string[];
+  suggestions: KrellSuggestion[];
   connection: KrellConnection | null;
   budget: KrellBudget | null;
   mode: KrellMode | null;

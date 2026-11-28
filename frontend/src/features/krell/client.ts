@@ -239,20 +239,38 @@ export const MAX_SUGGESTED_REPLIES = 3;
 /** The longest suggested reply shown (the engine's `MAX_SUGGESTED_REPLY_CHARS`). */
 export const MAX_SUGGESTED_REPLY_CHARS = 60;
 
+/** The engine's Keep going reply (its `KEEP_GOING`), offered after Krell's summary at the tool budget. */
+export const KEEP_GOING = "Keep going";
+
 /**
- * Suggested replies from a `quick_replies` event or a stored Krell message.
- * The engine has cleaned them; this keeps only short, distinct, non-empty
- * text, at most three, so nothing else can reach a chip.
+ * What pressing a suggested reply does, as the engine stored it: `fill` puts
+ * it in the composer (every reply Krell wrote), `send` sends it as a message
+ * (only the engine's own Keep going).
  */
-export function toSuggestions(raw: unknown): string[] {
+export type KrellSuggestionAction = "fill" | "send";
+export type KrellSuggestion = { text: string; action: KrellSuggestionAction };
+
+/**
+ * Suggested replies from a `quick_replies` event or a stored Krell message:
+ * each `{text, action}`. The engine has cleaned them; this keeps only short,
+ * distinct, non-empty text, at most three, so nothing else can reach a chip.
+ *
+ * A plain string is a reply from before actions were stored, and fills,
+ * except a lone plain "Keep going": M39.3's live event and the summary's
+ * first stored form, which sends.
+ */
+export function toSuggestions(raw: unknown): KrellSuggestion[] {
   if (!Array.isArray(raw)) return [];
-  const kept: string[] = [];
+  if (raw.length === 1 && raw[0] === KEEP_GOING) return [{ text: KEEP_GOING, action: "send" }];
+  const kept: KrellSuggestion[] = [];
   for (const value of raw) {
-    if (typeof value !== "string") continue;
-    const text = value.trim();
+    const entry: Record<string, unknown> | null =
+      typeof value === "string" ? { text: value } : isRecord(value) ? value : null;
+    if (!entry || typeof entry.text !== "string") continue;
+    const text = entry.text.trim();
     // Characters as the engine counts them (code points), so an emoji is one.
-    if (!text || [...text].length > MAX_SUGGESTED_REPLY_CHARS || kept.includes(text)) continue;
-    kept.push(text);
+    if (!text || [...text].length > MAX_SUGGESTED_REPLY_CHARS || kept.some((s) => s.text === text)) continue;
+    kept.push({ text, action: entry.action === "send" ? "send" : "fill" });
     if (kept.length === MAX_SUGGESTED_REPLIES) break;
   }
   return kept;
