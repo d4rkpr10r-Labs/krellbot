@@ -269,7 +269,7 @@ function suggestionsFromHistory(messages: KrellStoredMessage[]): KrellSuggestion
 function suggestionsAfter(current: KrellSuggestion[], event: KrellEvent): KrellSuggestion[] {
   switch (event.type) {
     case "quick_replies":
-      return toSuggestions(event.quick_replies);
+      return toSuggestions(event.quick_replies, { live: true });
     case "message_done":
     case "notice":
     case "opening":

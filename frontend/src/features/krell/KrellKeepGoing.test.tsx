@@ -222,11 +222,20 @@ describe("Krell's Keep going quick reply", () => {
     await waitFor(() => expect(keepGoing().disabled).toBe(false));
   });
 
-  it("shows Keep going after a reload of a summary stored with a plain Keep going, as first stored", async () => {
-    installFetch(() => jsonResponse(conversation([...greeted(), ...cappedTurn({ replies: ["Keep going"] })])));
+  it("reads a summary stored with a plain Keep going, as first stored, as a reply that fills", async () => {
+    // Plain stored strings were written by Krell too, so none of them sends; only the live event's does.
+    const calls = installFetch(() =>
+      jsonResponse(conversation([...greeted(), ...cappedTurn({ replies: ["Keep going"] })])),
+    );
     renderTab();
     await screen.findByText(SUMMARY);
-    await waitFor(() => expect(keepGoing().disabled).toBe(false));
+    const chips = await screen.findByRole("group", { name: "Suggested replies" });
+    expect(keepGoingGroup()).toBeNull();
+
+    fireEvent.click(within(chips).getByRole("button", { name: "Keep going" }));
+
+    expect((screen.getByTestId("krell-input") as HTMLTextAreaElement).value).toBe("Keep going");
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
   });
 
   it("offers no Keep going for a summary stored without it: nothing infers it from the refused call", async () => {

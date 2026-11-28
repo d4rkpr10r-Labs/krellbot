@@ -251,17 +251,20 @@ export type KrellSuggestionAction = "fill" | "send";
 export type KrellSuggestion = { text: string; action: KrellSuggestionAction };
 
 /**
- * Suggested replies from a `quick_replies` event or a stored Krell message:
- * each `{text, action}`. The engine has cleaned them; this keeps only short,
- * distinct, non-empty text, at most three, so nothing else can reach a chip.
+ * Suggested replies from a `quick_replies` event (`live`) or a stored Krell
+ * message: each `{text, action}`. The engine has cleaned them; this keeps
+ * only short, distinct, non-empty text, at most three, so nothing else can
+ * reach a chip.
  *
- * A plain string is a reply from before actions were stored, and fills,
- * except a lone plain "Keep going": M39.3's live event and the summary's
- * first stored form, which sends.
+ * A plain string fills. The one exception is live: the engine's Keep going
+ * event keeps M39.3's shape, a lone plain "Keep going", and sends. Stored,
+ * the engine's Keep going is `{text, action: "send"}`, so a stored plain
+ * string (only ever written before actions were stored, by Krell too) always
+ * fills.
  */
-export function toSuggestions(raw: unknown): KrellSuggestion[] {
+export function toSuggestions(raw: unknown, { live = false }: { live?: boolean } = {}): KrellSuggestion[] {
   if (!Array.isArray(raw)) return [];
-  if (raw.length === 1 && raw[0] === KEEP_GOING) return [{ text: KEEP_GOING, action: "send" }];
+  if (live && raw.length === 1 && raw[0] === KEEP_GOING) return [{ text: KEEP_GOING, action: "send" }];
   const kept: KrellSuggestion[] = [];
   for (const value of raw) {
     const entry: Record<string, unknown> | null =
