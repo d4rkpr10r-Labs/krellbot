@@ -89,7 +89,10 @@ The local application shell is **compact, horizontal and product-led**
 2. Workspace home (`AppHome`) is one hero panel, plus the starter chooser
    when it is open, in a centred column (`--page-column-max`) that Settings
    shares, for orientation only — never fabricated portfolio equity or
-   sample bots.
+   sample bots. With the chooser closed, the hero sits at the optical
+   centre of the height under the brand bar (a little above the middle),
+   never pinned to the top over an empty viewport; the chooser stacks
+   from the top.
 3. Real content panels below: readable `--panel-bg-translucent` panels with
    `--line` borders and a consistent radius. Paper workstation may use a
    main + aside split so the inspector sits as a rail, not a marketing
@@ -106,15 +109,19 @@ and a radius.
   inside a panel use a coloured rule on the left, not a box.
 - Status chips and pills are not surfaces. Controls (buttons, fields,
   read-only code fields) keep their own chrome inside the panel.
-- The page gradient runs the full viewport behind content: the shell root
-  is at least one viewport tall and its gradient is pinned to the viewport.
+- The page gradient runs the full viewport behind content. It is the
+  shell's fixed `::before` layer under all content, not a
+  `background-attachment: fixed` background, so scrolling stays on the
+  compositor and iOS shows the same field. The shell root is at least one
+  viewport tall.
 - Panels may be translucent over the gradient. They must not be opaque
   matte slabs that cut it off. A view's own wrapper is page, not panel.
 - Sibling panels share one surface. No panel gets a background its
   siblings lack.
 
 `frontend/e2e/flat-surfaces.spec.ts` pins this for Workspace home and every
-Settings section at 1440×900 and 390×844.
+Settings section at 1440×900 and 390×844, along with the home hero's
+balance and, on the phone, ≥44px controls on home.
 
 Rules:
 

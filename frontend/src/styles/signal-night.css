@@ -29,13 +29,14 @@
   background-color: var(--navy);
 }
 
-[data-theme="signal-night"] :is(.kbot-shell, .kbot-first-run-wizard) {
+[data-theme="signal-night"] .kbot-first-run-wizard {
   background: var(--ambient-field), var(--navy);
 }
 
-/* Pinned to the viewport: the field runs behind content on every view. */
-[data-theme="signal-night"] .kbot-shell {
-  background-attachment: fixed;
+/* The field is the shell's fixed layer (shell.css), so it runs behind
+   content on every view and never scrolls away. */
+[data-theme="signal-night"] .kbot-shell::before {
+  background: var(--ambient-field);
 }
 
 [data-theme="signal-night"] .kbot-shell__brandbar {

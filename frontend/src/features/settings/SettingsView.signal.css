@@ -501,7 +501,8 @@ pre.kbot-settings__code {
     padding: 6px;
   }
 
-  .kbot-settings__nav-item {
+  /* Scoped like the base rule above, which would otherwise outrank it. */
+  .kbot-settings .kbot-settings__nav-item {
     flex: 0 1 auto;
     padding: 8px 12px;
     min-height: 44px;

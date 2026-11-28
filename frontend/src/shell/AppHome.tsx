@@ -122,7 +122,7 @@ export function AppHome({
 
   return (
     <section
-      className="app-home"
+      className={chooserOpen ? "app-home app-home--chooser-open" : "app-home"}
       data-testid="app-home"
       aria-labelledby="app-home-title"
     >
