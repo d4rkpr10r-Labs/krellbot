@@ -21,13 +21,15 @@
  * the slippage, the decision timeframe, the stop rule and the pretend
  * balance. A value the backend does not give reads 'unavailable'.
  *
- * Meet Krell (M38.19): the welcome step's secondary choice opens the AI
- * connect form in the wizard frame. Only a usable, active connection
- * (`onConnected`) marks the wizard complete and calls `onMeetKrell`; the
- * App gate then opens the Krell tab, whose own start says the opening.
- * Cancel, Back, or an add that is not usable leaves the wizard state as it
- * was, and an answer that arrives after Back is ignored, even once Meet
- * Krell is open again (each open has its own token).
+ * Meet Krell (M38.19): the welcome step's secondary choice opens the
+ * connect wizard (M39.11) in the wizard frame. Only Finish, which leaves the
+ * new connection active and usable (`onConnected`), marks the wizard
+ * complete and calls `onMeetKrell`; the App gate then opens the Krell tab,
+ * whose own start says the opening. The connect wizard's Skip, Back to
+ * welcome, or a check that fails leaves the wizard state as it was, and an
+ * answer that arrives after Back is ignored, even once Meet Krell is open
+ * again (each open has its own token). The connect wizard removes any
+ * connection it stored but did not finish.
  */
 import {
   useCallback,
@@ -46,7 +48,7 @@ import type {
 } from "../paper/client";
 import { paperMarketAvailability } from "../paper/marketAvailability";
 import { paperHealthSentence, usePaperHealth } from "../paper/paperHealth";
-import { AiConnectForm } from "../settings/AiConnectForm";
+import { ConnectWizard } from "../ai-connect/ConnectWizard";
 import type { StrategyClient } from "../strategies/client";
 import {
   CONSUMER_STARTER_CARD_ORDER,
@@ -1228,10 +1230,10 @@ export function FirstRunWizard({
           {connectGen !== null ? (
             <>
               <div className="kbot-first-run-wizard__connect">
-                <AiConnectForm
+                <ConnectWizard
                   key={connectGen}
                   onConnected={() => handleKrellConnected(connectGen)}
-                  onCancel={closeMeetKrell}
+                  onSkip={closeMeetKrell}
                 />
               </div>
               <button
@@ -1240,7 +1242,7 @@ export function FirstRunWizard({
                 data-testid="first-run-wizard-meet-krell-back"
                 onClick={closeMeetKrell}
               >
-                Back
+                Back to welcome
               </button>
             </>
           ) : activeStep.id === "choose" ? (

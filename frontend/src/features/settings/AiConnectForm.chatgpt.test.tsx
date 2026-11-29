@@ -1,17 +1,21 @@
 /**
- * Continue with ChatGPT from the connect form (M38.23). Contract:
+ * Continue with ChatGPT from the connect wizard (M38.23, M39.11). Contract:
  * KRELL-SIGNAL-20261010.
  *
- * The button sits beside Connect for the OpenAI provider and follows Sign in
- * with OpenRouter's start, waiting, cancel and done pattern. The engine
- * returns its own loopback launch address (which redirects to OpenAI), so
- * the form opens only that. A sign-in that did not allow ChatGPT plan use is
- * kept but not probed, and the form explains the API-key alternative. A
- * connection's first plan-enabled sign-in shows "You're using your ChatGPT
- * plan" with Got it, once: the engine records it. Fetch is a fake.
+ * The button sits beside Next on the provider screen for OpenAI; the model
+ * screen takes the model ID and the test screen starts the sign-in, with
+ * Sign in with OpenRouter's start, waiting, cancel and done pattern. The
+ * engine returns its own loopback launch address (which redirects to
+ * OpenAI), so the wizard opens only that. A sign-in that did not allow
+ * ChatGPT plan use is kept but not probed, and the wizard explains the
+ * API-key alternative. A connection's first plan-enabled sign-in shows
+ * "You're using your ChatGPT plan" with Got it, once: the engine records it.
+ * The ChatGPT re-sign-in form (`AiConnectForm` with `reauth`) is unchanged.
+ * Fetch is a fake.
  */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConnectWizard } from "../ai-connect/ConnectWizard";
 import { AiConnectForm } from "./AiConnectForm";
 
 vi.mock("../../session", () => ({
@@ -98,10 +102,10 @@ async function advance(ms: number): Promise<void> {
   });
 }
 
-async function renderForm(props: Partial<Parameters<typeof AiConnectForm>[0]> = {}) {
+async function renderForm(props: Partial<Parameters<typeof ConnectWizard>[0]> = {}) {
   const onConnected = vi.fn();
   const onAdded = vi.fn();
-  const view = render(<AiConnectForm onConnected={onConnected} onAdded={onAdded} {...props} />);
+  const view = render(<ConnectWizard startAt={2} onConnected={onConnected} onAdded={onAdded} {...props} />);
   await advance(0);
   return { onConnected, onAdded, view };
 }
@@ -110,10 +114,24 @@ function continueButton(): HTMLButtonElement | null {
   return screen.queryByRole("button", { name: "Continue with ChatGPT" }) as HTMLButtonElement | null;
 }
 
-async function continueWithChatgpt(model = "gpt-plan-a"): Promise<void> {
-  fireEvent.change(screen.getByLabelText(/^model$/i), { target: { value: model } });
-  fireEvent.click(continueButton() as HTMLButtonElement);
+/** A sign-in button on the provider screen, the model ID, then Next starts the sign-in. */
+async function continueWithChatgpt(model = "gpt-plan-a", button?: HTMLElement): Promise<void> {
+  fireEvent.click(button ?? (continueButton() as HTMLButtonElement));
+  fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: model } });
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
   await advance(0);
+}
+
+async function finish(): Promise<void> {
+  fireEvent.click(screen.getByRole("button", { name: "Finish" }));
+  await advance(0);
+}
+
+/** From the test screen back to the provider screen. */
+async function backToProviders(): Promise<void> {
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  await advance(0);
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
 }
 
 /** The engine's answers for one sign-in that connects with `plan`. */
@@ -144,6 +162,10 @@ function engine(plan: "enabled" | "disabled", chatgpt: Record<string, unknown> =
       return ok({ effect: "changed", active: CONN_ID, connection: conn({ active: true }, { welcome: false }) });
     }
     if (c.path === `/api/v1/ai/connections/${CONN_ID}/welcome`) return ok({ effect: "changed" });
+    // The wizard removes a sign-in's connection it did not finish (Back, another account).
+    if (c.path === `/api/v1/ai/connections/${CONN_ID}` && c.method === "DELETE") {
+      return ok({ effect: "changed", removed: CONN_ID, revocation: "confirmed" });
+    }
     throw new Error(`unexpected ${c.method} ${c.path}`);
   };
 }
@@ -164,18 +186,18 @@ afterEach(() => {
 });
 
 describe("AiConnectForm Continue with ChatGPT", () => {
-  it("offers Continue with ChatGPT beside Connect for OpenAI only, as a text label", async () => {
+  it("offers Continue with ChatGPT beside Next for OpenAI only, as a text label", async () => {
     installFetch(engine("enabled"));
     await renderForm();
     const button = continueButton();
     expect(button).toBeTruthy();
     expect(button?.textContent).toBe("Continue with ChatGPT");
     expect(button?.querySelector("img, svg")).toBeNull();
-    expect(button?.parentElement?.contains(screen.getByRole("button", { name: "Connect" }))).toBe(true);
+    expect(button?.parentElement?.contains(screen.getByRole("button", { name: "Next" }))).toBe(true);
     expect(screen.getByTestId("ai-chatgpt-note").textContent).toContain("ChatGPT plan");
     expect(screen.queryByRole("button", { name: /sign in with openrouter/i })).toBeNull();
 
-    fireEvent.change(screen.getByLabelText(/^provider$/i), { target: { value: "openrouter" } });
+    fireEvent.click(screen.getByRole("radio", { name: "OpenRouter" }));
     expect(continueButton()).toBeNull();
   });
 
@@ -262,15 +284,16 @@ describe("AiConnectForm Continue with ChatGPT", () => {
     expect(dialog.hasAttribute("aria-modal")).toBe(false);
     const gotIt = screen.getByRole("button", { name: "Got it" });
     expect(gotIt.className).toContain("kbot-settings__btn--primary");
-    // The dialog is the surface's only primary, and the form waits behind it.
+    // The dialog is the surface's only primary, and the wizard waits behind it.
     expect(document.querySelectorAll(".kbot-settings__btn--primary")).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Finish" })).toBeNull();
     expect(onConnected).not.toHaveBeenCalled();
 
     fireEvent.click(gotIt);
     await advance(0);
     expect(calls.filter((c) => c.method === "POST" && c.path === `/api/v1/ai/connections/${CONN_ID}/welcome`)).toHaveLength(1);
     expect(screen.queryByRole("dialog")).toBeNull();
+    await finish();
     expect(onConnected).toHaveBeenCalledTimes(1);
     expect(onConnected.mock.calls[0][0]).toMatchObject({ id: CONN_ID, active: true });
     expect(screen.getByTestId("ai-capability-tools")).toBeTruthy();
@@ -283,6 +306,7 @@ describe("AiConnectForm Continue with ChatGPT", () => {
     await advance(2000);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls.some((c) => c.path.endsWith("/welcome"))).toBe(false);
+    await finish();
     expect(onConnected).toHaveBeenCalledTimes(1);
   });
 
@@ -300,15 +324,15 @@ describe("AiConnectForm Continue with ChatGPT", () => {
     const different = screen.getByRole("button", { name: "Use a different ChatGPT account" }) as HTMLButtonElement;
     expect(continueAs.textContent).toBe("Continue as trader@example.com");
 
-    fireEvent.change(screen.getByLabelText(/^model$/i), { target: { value: "gpt-plan-a" } });
-    fireEvent.click(continueAs);
-    await advance(0);
+    await continueWithChatgpt("gpt-plan-a", continueAs);
     const starts = (): Call[] => calls.filter((c) => c.path === "/api/v1/ai/signin/chatgpt");
     expect(starts()[0].body).toEqual({ model: "gpt-plan-a", account: ACCOUNT });
     expect(openSpy).toHaveBeenCalledWith(LAUNCH_URL, "_blank", "noopener,noreferrer");
     await advance(2000);
 
+    await backToProviders();
     fireEvent.click(screen.getByRole("button", { name: "Use a different ChatGPT account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await advance(0);
     expect(starts()[1].body).toEqual({ model: "gpt-plan-a" });
     expect(different).toBeTruthy();
@@ -340,9 +364,7 @@ describe("AiConnectForm Continue with ChatGPT", () => {
     ]);
     expect(new Set(labels).size).toBe(labels.length);
 
-    fireEvent.change(screen.getByLabelText(/^model$/i), { target: { value: "gpt-plan-a" } });
-    fireEvent.click(screen.getByRole("button", { name: "Continue as trader@example.com (bbbbbb)" }));
-    await advance(0);
+    await continueWithChatgpt("gpt-plan-a", screen.getByRole("button", { name: "Continue as trader@example.com (bbbbbb)" }));
     expect(calls.find((c) => c.path === "/api/v1/ai/signin/chatgpt")?.body).toEqual({
       model: "gpt-plan-a",
       account: "bbbbbb0000000002",
