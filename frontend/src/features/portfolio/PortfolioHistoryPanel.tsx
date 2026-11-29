@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type JSX } from "react";
 import "./PortfolioHistoryPanel.signal.css";
+import { LEFT_IN_PLACE_LABEL, leftInPlaceSentence } from "../paper/leftInPlace";
 import type {
   PortfolioClient,
   PortfolioDeployment,
@@ -314,8 +315,16 @@ function DeploymentCard({
 }: {
   deployment: PortfolioDeployment;
 }): JSX.Element {
+  // A stopped run that left its position in the wallet is not "closed": say
+  // what is still there. A running deployment manages its own position.
+  const left =
+    deployment.status === "active" ? null : (deployment.left_in_place ?? null);
   const statusTone =
-    deployment.status === "active" ? "kbot-portfolio__status--active" : "";
+    deployment.status === "active"
+      ? "kbot-portfolio__status--active"
+      : left !== null
+        ? "kbot-portfolio__status--left"
+        : "";
   const pnlText =
     deployment.last_pnl !== null && deployment.last_pnl !== ""
       ? (formatQuoteCents(deployment.last_pnl) ?? deployment.last_pnl)
@@ -327,8 +336,11 @@ function DeploymentCard({
       data-testid="portfolio-deployment-card"
       aria-label={`${deployment.pair} ${deployment.pack_id}`}
     >
-      <span className={`kbot-portfolio__status ${statusTone}`}>
-        {deployment.status}
+      <span
+        className={`kbot-portfolio__status ${statusTone}`}
+        data-testid="portfolio-deployment-status"
+      >
+        {left !== null ? LEFT_IN_PLACE_LABEL : deployment.status}
       </span>
       <p className="kbot-portfolio__card-pair">{deployment.pair}</p>
       <p className="kbot-portfolio__card-meta">
@@ -350,6 +362,14 @@ function DeploymentCard({
           P&L unavailable
         </p>
       )}
+      {left !== null ? (
+        <p
+          className="kbot-portfolio__card-left"
+          data-testid="portfolio-deployment-left"
+        >
+          {leftInPlaceSentence(left)}
+        </p>
+      ) : null}
     </article>
   );
 }
