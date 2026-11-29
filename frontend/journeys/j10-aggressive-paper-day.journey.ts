@@ -823,10 +823,7 @@ test("J10.5 After Stop paper run on one of two strategies, Paper status shows th
   await expect(fleetRow(page, BTC)).toHaveCount(1);
   await test.info().attach("paper-status-after-stop", {body: await page.getByTestId("paper-status-panel").innerText(), contentType: "text/plain"});
 
-  const SHOWS_BTC = "Paper status shows BTC, still running";
-  await pinned("After Stop paper run from Paper status, the panel shows the Start a paper run form although another strategy still runs (docs/milestones/PARKING.md; M39.30)", [SHOWS_BTC], async () => {
-    await expect(page.getByTestId("paper-status-pack"), SHOWS_BTC).toHaveText(`${BTC.packId} on ${BTC.venue} ${BTC.pair}`, {timeout: 5_000});
-  });
+  await expect(page.getByTestId("paper-status-pack"), "Paper status shows BTC, still running").toHaveText(`${BTC.packId} on ${BTC.venue} ${BTC.pair}`, {timeout: 5_000});
 });
 
 test("J10.6 After Stop paper run, the open position and resting stop it leaves in place still show on screen", async ({journey}) => {
