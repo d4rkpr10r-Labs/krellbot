@@ -33,6 +33,12 @@ asks a venue's public candle endpoint, through the existing fetchers in
 ``krellbot.data``, and writes the local cache the other tools read. It uses no
 keys and tries once: it never retries. The core's injected ``fetch`` stands in
 for the network in tests; otherwise :func:`default_public_fetch` is used.
+
+What a model reads (M39.22). A backtest's ``detail.trace`` has one row per
+bar, so a model (Krell's, or an MCP client's) reads :func:`research_view` of
+a ``backtest`` or ``compare`` result: the same result without the trace,
+through :func:`krellbot.agent.tools_read.bounded_result`. The person's cards
+keep the whole result.
 """
 
 from __future__ import annotations
@@ -486,6 +492,40 @@ def _compare(ctx: ToolContext, params: dict) -> dict:
     }
 
 
+# ---- what a model reads of a run (M39.22) ----------------------------------------
+
+
+def _run_view(run: Any) -> Any:
+    """A backtest result or compare row without ``detail.trace``; ``detail.trace_omitted`` counts its bars."""
+    detail = run.get("detail") if isinstance(run, dict) else None
+    if not isinstance(detail, dict) or "trace" not in detail:
+        return run
+    trace = detail["trace"]
+    kept = {key: value for key, value in detail.items() if key != "trace"}
+    kept["trace_omitted"] = {"bars": len(trace) if isinstance(trace, list | tuple) else None}
+    return {**run, "detail": kept}
+
+
+def research_view(result: dict) -> dict:
+    """What a model reads of a ``backtest`` result, or of each ``compare`` row: all of it but the per-bar trace.
+
+    The trace is one row per bar (about 600 bytes each), so a few backtests
+    would outgrow a model's context window; the person's cards show it. The
+    metrics, trade counts, labels, run ids, cost assumptions and the rest of
+    ``detail`` stay as they are, and ``trace_omitted: {"bars": N}`` tells the
+    model the trace exists. The result carries no list of trades, only their
+    count. Any other result is returned as it is. The view is a new dict: the
+    person's result is never changed.
+    """
+    tool = result.get("tool")
+    if tool == TOOL_BACKTEST:
+        return _run_view(result)
+    rows = result.get("rows")
+    if tool == TOOL_COMPARE and isinstance(rows, list):
+        return {**result, "rows": [_run_view(row) for row in rows]}
+    return result
+
+
 # ---- load_candles ---------------------------------------------------------------
 
 # Venues with a public candle fetcher in ``krellbot.data``, and the engine's timeframes.
@@ -856,5 +896,6 @@ __all__ = [
     "read_dataset_input",
     "read_pack_input",
     "register_research_tools",
+    "research_view",
     "run_identity",
 ]

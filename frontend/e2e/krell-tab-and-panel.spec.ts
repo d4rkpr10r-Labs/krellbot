@@ -100,6 +100,11 @@ async function mockKrell(page: Page, mock: Mock): Promise<void> {
         ],
       });
     }
+    // The connect wizard (M39.11): the engine's own brain guide, and the provider's model list.
+    if (path === "/api/v1/ai/brain-guide") return route.continue();
+    if (path === "/api/v1/ai/models" && request.method() === "POST") {
+      return json(route, { ok: true, models: [{ id: "claude-test" }], listed: true });
+    }
     if (path === "/api/v1/ai/connections" && request.method() === "POST") {
       return json(route, {
         ok: true,
@@ -131,7 +136,7 @@ async function expectTextOnly(page: Page): Promise<void> {
   }
 }
 
-test("Krell is the first tab and shows the connect form until a model connects", async ({ journey }) => {
+test("Krell is the first tab and shows the connect wizard until a model connects", async ({ journey }) => {
   const { page } = journey;
   const mock: Mock = { connected: false, conversationReads: 0, sent: [] };
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -148,16 +153,20 @@ test("Krell is the first tab and shows the connect form until a model connects",
 
   await clickNav(page, "Krell");
   await expect(page).toHaveURL(/[?&]view=krell(?:&|$)/);
-  await expect(page.getByTestId("ai-connect-form")).toBeVisible();
+  const wizard = page.getByTestId("ai-connect-wizard");
+  await expect(wizard).toBeVisible();
   await expect(page.getByTestId("krell-input")).toHaveCount(0);
 
-  await page.getByLabel("API key").fill("sk-test-not-a-real-key");
-  await page.getByLabel("Model", { exact: true }).fill("claude-test");
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await wizard.getByRole("button", { name: "Next", exact: true }).click();
+  await wizard.getByLabel("API key").fill("sk-test-not-a-real-key");
+  await wizard.getByRole("button", { name: "Next", exact: true }).click();
+  await wizard.getByRole("radio", { name: "claude-test" }).check();
+  await wizard.getByRole("button", { name: "Next", exact: true }).click();
+  await wizard.getByRole("button", { name: "Finish", exact: true }).click();
 
   const view = page.getByTestId("krell-view");
   await expect(view.getByTestId("krell-input")).toBeVisible();
-  await expect(page.getByTestId("ai-connect-form")).toHaveCount(0);
+  await expect(page.getByTestId("ai-connect-wizard")).toHaveCount(0);
   await expect(view.getByText(OPENING)).toBeVisible();
   await expect(view.getByText(DISCLOSURE)).toBeVisible();
   await expect(view.getByTestId("krell-avatar")).toHaveCount(1);

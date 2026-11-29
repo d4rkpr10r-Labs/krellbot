@@ -55,6 +55,7 @@ import {
   cacheFile,
   confirmedResults,
   firstSessionScript,
+  promptTokens,
   seenCalls,
   type SeenCall,
   type SessionFacts,
@@ -539,21 +540,28 @@ test("J9.2 The Armed card after a confirmed paper arm reads as a plain line, wit
 test("J9.3 The same session fits a real model: no request outgrows its 128,000-token context window, and Krell's token budget has room left after it", async ({
   journey,
 }) => {
-  // Each backtest result carries its whole per-bar trace to the model (about 180 KiB for 300 bars), so the
-  // request after the three backtests is about 185,000 tokens and the session spends about 395,000 of the
-  // 250,000-token conversation budget. M39.22 bounds results to the model, which flips this test.
-  try {
-    await replayFirstSession(journey, { contextWindow: CONTEXT_WINDOW }, async ({ scene }) => {
-      const budget = scene.view.getByTestId("krell-budget");
-      await expect(budget).toBeVisible();
-      await expect(budget).not.toContainText("Token budget reached");
-    });
-  } catch (error) {
-    // Only the context-window refusal is the pinned failure. Anything else (a broken seed, a script step that
-    // no longer matches, a missing card) is a real failure and is rethrown before `test.fail()` is called.
-    const message = error instanceof Error ? error.message : String(error);
-    if (!/was refused: .*over the model's \d+-token context window/s.test(message)) throw error;
-    test.fail(true, "Backtest results reach the model unbounded (docs/milestones/PARKING.md; M39.22)");
-    throw error;
-  }
+  // Backtest results reach the model bounded (M39.22): metrics, labels and ids, never the per-bar trace. The
+  // scripted model refuses any request over the window as a real provider would, so the replay finishing at all
+  // means every request fit; the sizes are checked again here from what the model was sent.
+  await replayFirstSession(journey, { contextWindow: CONTEXT_WINDOW }, async ({ scene }) => {
+    const { page, model } = scene;
+    const answered = model.requests().filter((r) => r.kind === "chat" && r.step !== null);
+    const sizes = answered.map((r) => promptTokens(viewRequest(r.body as Record<string, unknown>)));
+    expect(sizes.length).toBeGreaterThan(0);
+    expect(Math.max(...sizes), "the biggest request, in the scripted model's estimate").toBeLessThanOrEqual(CONTEXT_WINDOW);
+
+    // The budget lives in Settings → Usage since M39.8, as "<used> of <limit> tokens" for this conversation; what
+    // is left is the limit less the used count, both as the screen shows them.
+    await clickNav(page, "Settings");
+    await page.getByTestId("settings-nav-usage").click();
+    const budget = page.getByTestId("settings-section-usage").getByTestId("krell-budget");
+    await expect(budget).toBeVisible();
+    await expect(budget).not.toContainText("Token budget reached");
+    const conversation = await budget.getByRole("meter", { name: /^This conversation: / }).getAttribute("aria-label");
+    const shown = /^This conversation: (.+) of (.+) tokens$/.exec(conversation ?? "");
+    expect(shown, `the conversation's budget line: ${conversation}`).not.toBeNull();
+    const [used, limit] = [shown![1], shown![2]].map((n) => Number(n.replace(/\D/g, "")));
+    expect(used, "the session's reported tokens count toward the budget").toBeGreaterThan(0);
+    expect(limit - used, "the budget has room left after the session").toBeGreaterThan(0);
+  });
 });

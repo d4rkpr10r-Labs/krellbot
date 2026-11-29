@@ -1,5 +1,6 @@
 /**
  * AI model settings: connect, check, activate and remove (M38.13).
+ * Connecting walks the connect wizard (M39.11) from its provider screen.
  */
 import {
   cleanup,
@@ -7,9 +8,10 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AiConnectForm } from "./AiConnectForm";
+import { ConnectWizard } from "../ai-connect/ConnectWizard";
 import { AiModelSection } from "./AiModelSection";
 
 vi.mock("../../session", () => ({
@@ -110,14 +112,25 @@ function ok(body: Record<string, unknown>): { json: unknown } {
   return { json: { schema_version: "1", ok: true, effect: "unchanged", ...body } };
 }
 
-function fillAndSubmit(model = "claude-test", key = SECRET): void {
+/** The provider's model list for the wizard's model screen (M39.9's draft listing). */
+const MODELS = ok({ models: [{ id: "claude-test" }, { id: "llama" }], listed: true });
+
+/** Key on the provider screen, Next, the model from the list, Next: the wizard's test screen. */
+async function fillAndSubmit(model = "claude-test", key = SECRET): Promise<void> {
   fireEvent.change(screen.getByLabelText(/api key/i), {
     target: { value: key },
   });
-  fireEvent.change(screen.getByLabelText(/^model$/i), {
-    target: { value: model },
-  });
-  fireEvent.click(screen.getByRole("button", { name: /connect/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  fireEvent.click(await screen.findByRole("radio", { name: model }));
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+}
+
+async function finish(): Promise<void> {
+  fireEvent.click(await screen.findByRole("button", { name: "Finish" }));
+}
+
+function chooseProvider(name: string): void {
+  fireEvent.click(screen.getByRole("radio", { name }));
 }
 
 beforeEach(() => {
@@ -134,6 +147,8 @@ describe("AiModelSection", () => {
     const created = conn();
     const calls = installFetch((c) => {
       if (c.path === "/api/v1/ai/providers") return ok({ providers: PROVIDERS });
+      if (c.path === "/api/v1/ai/brain-guide") return { status: 404, json: { ok: false } };
+      if (c.path === "/api/v1/ai/models") return MODELS;
       if (c.path === "/api/v1/ai/connections" && c.method === "GET") {
         return ok({ active: null, connections: [] });
       }
@@ -160,7 +175,8 @@ describe("AiModelSection", () => {
     expect(field.type).toBe("password");
     expect(field.autocomplete).toBe("off");
 
-    fillAndSubmit();
+    await fillAndSubmit();
+    await finish();
 
     await waitFor(() => {
       expect(calls.some((c) => c.path.endsWith("/activate"))).toBe(true);
@@ -177,7 +193,10 @@ describe("AiModelSection", () => {
     );
     expect(post?.headers.get("X-Krellbot-CSRF")).toBe("test-csrf");
     expect((post?.body as { credential: string }).credential).toBe(SECRET);
-    // The key is sent once; the activate call carries no body.
+    // The key goes to the draft model listing and the add only; the activate call carries no body.
+    expect(
+      calls.filter((c) => JSON.stringify(c.body ?? "").includes(SECRET)).map((c) => `${c.method} ${c.path}`),
+    ).toEqual(["POST /api/v1/ai/models", "POST /api/v1/ai/connections"]);
     const activate = calls.find((c) => c.path.endsWith("/activate"));
     expect(activate?.body).toBeUndefined();
   });
@@ -186,6 +205,7 @@ describe("AiModelSection", () => {
     installFetch((c) => {
       if (c.path === "/api/v1/ai/providers") return ok({ providers: PROVIDERS });
       if (c.method === "GET") return ok({ active: null, connections: [] });
+      if (c.path === "/api/v1/ai/models") return MODELS;
       return {
         status: 400,
         json: {
@@ -199,10 +219,13 @@ describe("AiModelSection", () => {
     });
     render(<AiModelSection />);
     await screen.findByLabelText(/api key/i);
-    fillAndSubmit();
+    await fillAndSubmit();
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("That endpoint is not allowed.");
     expect(alert.textContent).toContain("ai_endpoint_refused");
+    // Back to the key: its field is empty.
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect((screen.getByLabelText(/api key/i) as HTMLInputElement).value).toBe("");
     expect(document.body.innerHTML).not.toContain(SECRET);
   });
@@ -211,6 +234,7 @@ describe("AiModelSection", () => {
     const created = conn({ capability: "chat_only" });
     installFetch((c) => {
       if (c.path === "/api/v1/ai/providers") return ok({ providers: PROVIDERS });
+      if (c.path === "/api/v1/ai/models") return MODELS;
       if (c.path === "/api/v1/ai/connections" && c.method === "GET") {
         return ok({ active: null, connections: [] });
       }
@@ -229,7 +253,7 @@ describe("AiModelSection", () => {
     });
     render(<AiModelSection />);
     await screen.findByLabelText(/api key/i);
-    fillAndSubmit();
+    await fillAndSubmit();
     const status = await screen.findAllByText(
       "Chat only: Krell can explain but not use tools",
     );
@@ -240,6 +264,7 @@ describe("AiModelSection", () => {
     const created = conn({ capability: "failed" });
     const calls = installFetch((c) => {
       if (c.path === "/api/v1/ai/providers") return ok({ providers: PROVIDERS });
+      if (c.path === "/api/v1/ai/models") return MODELS;
       if (c.path === "/api/v1/ai/connections" && c.method === "GET") {
         return ok({ active: null, connections: [] });
       }
@@ -255,7 +280,7 @@ describe("AiModelSection", () => {
     });
     render(<AiModelSection />);
     await screen.findByLabelText(/api key/i);
-    fillAndSubmit();
+    await fillAndSubmit();
     expect(
       (await screen.findAllByText("The provider rejected the key.")).length,
     ).toBeGreaterThan(0);
@@ -272,9 +297,7 @@ describe("AiModelSection", () => {
     expect(disclosure.textContent).toContain("api.anthropic.com");
     expect(disclosure.textContent).toContain("Nothing is sent to krellbot.dev");
 
-    fireEvent.change(screen.getByLabelText(/provider/i), {
-      target: { value: "openai" },
-    });
+    chooseProvider("OpenAI");
     expect(screen.getByTestId("ai-egress-disclosure").textContent).toContain(
       "api.openai.com",
     );
@@ -292,9 +315,7 @@ describe("AiModelSection", () => {
     );
     expect(note.textContent?.toLowerCase()).not.toContain("subscription");
 
-    fireEvent.change(screen.getByLabelText(/provider/i), {
-      target: { value: "openai" },
-    });
+    chooseProvider("OpenAI");
     expect(screen.queryByTestId("ai-claude-note")).toBeNull();
   });
 
@@ -302,6 +323,7 @@ describe("AiModelSection", () => {
     const calls = installFetch((c) => {
       if (c.path === "/api/v1/ai/providers") return ok({ providers: PROVIDERS });
       if (c.method === "GET") return ok({ active: null, connections: [] });
+      if (c.path === "/api/v1/ai/models") return MODELS;
       return ok({
         connection: conn({ preset: "custom_openai", capability: "tools" }),
         probe: { capability: "tools", models: [], message: "", error: null },
@@ -310,23 +332,20 @@ describe("AiModelSection", () => {
     render(<AiModelSection />);
     await screen.findByLabelText(/provider/i);
     expect(screen.queryByLabelText(/base url/i)).toBeNull();
-    fireEvent.change(screen.getByLabelText(/provider/i), {
-      target: { value: "custom_openai" },
-    });
+    chooseProvider("Custom OpenAI-compatible endpoint");
     expect(screen.getByTestId("ai-base-url-hint").textContent).toContain(
       "127.0.0.1",
     );
     fireEvent.change(screen.getByLabelText(/base url/i), {
       target: { value: "http://127.0.0.1:11434/v1" },
     });
-    fireEvent.change(screen.getByLabelText(/^model$/i), {
-      target: { value: "llama" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /connect/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "llama" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await waitFor(() => {
-      expect(calls.some((c) => c.method === "POST")).toBe(true);
+      expect(calls.some((c) => c.method === "POST" && c.path === "/api/v1/ai/connections")).toBe(true);
     });
-    const post = calls.find((c) => c.method === "POST");
+    const post = calls.find((c) => c.method === "POST" && c.path === "/api/v1/ai/connections");
     expect(post?.body).toEqual({
       preset: "custom_openai",
       model: "llama",
@@ -411,12 +430,16 @@ describe("AiConnectForm contract", () => {
   }) {
     const created = conn({ id: NEW, capability: opts.capability });
     let added = false;
+    // Which connection the engine has active: activating NEW moves it.
+    let active = opts.active;
     const calls = installFetch((c) => {
       if (c.path === "/api/v1/ai/providers") return ok({ providers: PROVIDERS });
+      if (c.path === "/api/v1/ai/brain-guide") return { status: 404, json: { ok: false } };
+      if (c.path === "/api/v1/ai/models") return MODELS;
       if (c.path === "/api/v1/ai/connections" && c.method === "GET") {
-        const rows = added ? [created] : [];
-        if (opts.active === OTHER) rows.unshift(conn({ id: OTHER, active: true }));
-        return ok({ active: opts.active, connections: rows });
+        const rows: Conn[] = added ? [{ ...created, active: active === NEW }] : [];
+        if (opts.active === OTHER) rows.unshift(conn({ id: OTHER, active: active === OTHER }));
+        return ok({ active, connections: rows });
       }
       if (c.path.endsWith("/activate")) {
         if (opts.activateFails) {
@@ -430,6 +453,7 @@ describe("AiConnectForm contract", () => {
             },
           };
         }
+        active = NEW;
         return ok({ connection: { ...created, active: true } });
       }
       added = true;
@@ -450,36 +474,44 @@ describe("AiConnectForm contract", () => {
 
   it("calls onAdded but not onConnected for a failed probe", async () => {
     const { onConnected, onAdded } = setup({ capability: "failed", active: null });
-    render(<AiConnectForm onConnected={onConnected} onAdded={onAdded} />);
+    render(<ConnectWizard startAt={2} onConnected={onConnected} onAdded={onAdded} />);
     await screen.findByLabelText(/api key/i);
-    fillAndSubmit();
+    await fillAndSubmit();
     await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
     expect(onAdded.mock.calls[0][1].capability).toBe("failed");
     expect(onConnected).not.toHaveBeenCalled();
   });
 
-  it("does not call onConnected when another connection stays active", async () => {
+  it("before Finish, neither activates nor calls onConnected while another connection is active", async () => {
     const { calls, onConnected, onAdded } = setup({
       capability: "tools",
       active: OTHER,
     });
-    render(<AiConnectForm onConnected={onConnected} onAdded={onAdded} />);
+    render(<ConnectWizard startAt={2} onConnected={onConnected} onAdded={onAdded} />);
     await screen.findByLabelText(/api key/i);
-    fillAndSubmit();
+    await fillAndSubmit();
     await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
     expect(onConnected).not.toHaveBeenCalled();
     expect(calls.some((c) => c.path.endsWith("/activate"))).toBe(false);
+    // The other connection is still the active one, so nothing reads as ready.
+    expect(screen.queryByText("Ready for Krell")).toBeNull();
   });
 
-  it("offers Activate in the section when another connection is active", async () => {
+  it("after Finish the new model is the active one, and the model that was active offers Activate", async () => {
     setup({ capability: "tools", active: OTHER });
     render(<AiModelSection />);
     fireEvent.click(
       await screen.findByRole("button", { name: /add another model/i }),
     );
     await screen.findByLabelText(/api key/i);
-    fillAndSubmit();
-    expect(await screen.findByRole("button", { name: /^activate/i })).toBeTruthy();
+    await fillAndSubmit();
+    await finish();
+    const added = await screen.findByTestId(`ai-connection-${NEW}`);
+    expect(within(added).getByTestId("ai-active-badge")).toBeTruthy();
+    expect(within(added).queryByRole("button", { name: /^activate/i })).toBeNull();
+    const other = screen.getByTestId(`ai-connection-${OTHER}`);
+    expect(within(other).queryByTestId("ai-active-badge")).toBeNull();
+    expect(within(other).getByRole("button", { name: /^activate/i })).toBeTruthy();
   });
 
   it("does not call onConnected and shows the error when activation fails", async () => {
@@ -488,26 +520,88 @@ describe("AiConnectForm contract", () => {
       active: null,
       activateFails: true,
     });
-    render(<AiConnectForm onConnected={onConnected} />);
+    render(<ConnectWizard startAt={2} onConnected={onConnected} />);
     await screen.findByLabelText(/api key/i);
-    fillAndSubmit();
+    await fillAndSubmit();
+    await finish();
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Could not save the active model.");
     expect(alert.textContent).toContain("ai_store_failed");
     expect(onConnected).not.toHaveBeenCalled();
   });
 
-  it("calls onConnected once the new connection is auto-activated", async () => {
+  it("calls onConnected once Finish activates the new connection", async () => {
     const { onConnected, onAdded } = setup({
       capability: "chat_only",
       active: null,
     });
-    render(<AiConnectForm onConnected={onConnected} onAdded={onAdded} />);
+    render(<ConnectWizard startAt={2} onConnected={onConnected} onAdded={onAdded} />);
     await screen.findByLabelText(/api key/i);
-    fillAndSubmit();
+    await fillAndSubmit();
+    await finish();
     await waitFor(() => expect(onConnected).toHaveBeenCalledTimes(1));
     expect(onConnected.mock.calls[0][0]).toMatchObject({ id: NEW, active: true });
     expect(onAdded).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("AiModelSection while the wizard has a connection unfinished", () => {
+  const OLD1 = "c_111111111111";
+  const OLD2 = "c_222222222222";
+  const NEW = "c_333333333333";
+
+  it("keeps the wizard's connection out of the list, and Cancel keeps one that became active some other way", async () => {
+    const stored = new Map<string, boolean>([[OLD1, true], [OLD2, false]]);
+    let active: string | null = OLD1;
+    const calls = installFetch((c) => {
+      if (c.path === "/api/v1/ai/providers") return ok({ providers: PROVIDERS });
+      if (c.path === "/api/v1/ai/brain-guide") return { status: 404, json: { ok: false } };
+      if (c.path === "/api/v1/ai/models") return MODELS;
+      if (c.path === "/api/v1/ai/connections" && c.method === "GET") {
+        return ok({ active, connections: [...stored.keys()].map((id) => conn({ id, active: id === active })) });
+      }
+      if (c.path === "/api/v1/ai/connections" && c.method === "POST") {
+        stored.set(NEW, false);
+        return ok({
+          effect: "changed",
+          connection: conn({ id: NEW }),
+          probe: { capability: "tools", models: [], message: "", error: null },
+        });
+      }
+      const match = /^\/api\/v1\/ai\/connections\/(c_\w+)(\/activate)?$/.exec(c.path);
+      if (match && match[2]) {
+        active = match[1]!;
+        return ok({ effect: "changed", connection: conn({ id: match[1], active: true }) });
+      }
+      if (match && c.method === "DELETE") {
+        stored.delete(match[1]!);
+        if (active === match[1]) active = null;
+        return ok({ effect: "changed", removed: match[1] });
+      }
+      throw new Error(`unexpected ${c.method} ${c.path}`);
+    });
+    render(<AiModelSection />);
+    fireEvent.click(await screen.findByRole("button", { name: /add another model/i }));
+    fireEvent.change(await screen.findByLabelText(/api key/i), { target: { value: SECRET } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "claude-test" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("button", { name: "Finish" });
+
+    // A row action refreshes the list; the wizard's unfinished connection stays out of it.
+    fireEvent.click(within(screen.getByTestId(`ai-connection-${OLD2}`)).getByRole("button", { name: "Activate" }));
+    await waitFor(() => expect(active).toBe(OLD2));
+    await waitFor(() => expect(within(screen.getByTestId(`ai-connection-${OLD2}`)).getByTestId("ai-active-badge")).toBeTruthy());
+    expect(screen.queryByTestId(`ai-connection-${NEW}`)).toBeNull();
+
+    // It becomes the active one some other way (another window); Cancel then keeps it.
+    active = NEW;
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const row = await screen.findByTestId(`ai-connection-${NEW}`);
+    expect(within(row).getByTestId("ai-active-badge")).toBeTruthy();
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(active).toBe(NEW);
+    expect(stored.has(NEW)).toBe(true);
   });
 });
 

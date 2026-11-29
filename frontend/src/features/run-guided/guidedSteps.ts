@@ -6,7 +6,8 @@
  * venues, and the arm form's balance default and decimal check. Nothing is
  * invented: a value that cannot be read is said to be unreadable.
  *
- * M39.13 adds the arm and watch steps after review; add their ids here.
+ * M39.13: review arms the run, then the watch step shows it. Watch is not a
+ * setup step, so "Step n of 4" still counts only the four decisions.
  */
 import type { PaperArmDraftSummary } from "../paper/client";
 import { isValidPaperBalance } from "../paper/StatusPanel";
@@ -15,6 +16,12 @@ import { VENUES } from "../strategies/ownedStrategy";
 export const GUIDED_STEPS = ["strategy", "market", "limits", "review"] as const;
 
 export type GuidedStepId = (typeof GUIDED_STEPS)[number];
+
+/** The step after a confirmed arm, and the one shown while paper runs are going. */
+export const WATCH_STEP = "watch";
+
+/** What `data-guided-step` names: a setup step, the watch step, or the first runs read. */
+export type GuidedViewId = GuidedStepId | typeof WATCH_STEP | "loading";
 
 /** The venues the Advanced arm form offers (pinned equal by a test). */
 export const GUIDED_VENUES: readonly string[] = VENUES;
@@ -133,6 +140,18 @@ export function initialGuidedBalance(): string {
     // Storage may be unavailable; fall back to the default.
   }
   return DEFAULT_PAPER_BALANCE;
+}
+
+/** After a confirmed arm, offer this balance next time, as the Advanced form does. */
+export function rememberArmedBalance(balance: string): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    window.localStorage.setItem(LAST_ARMED_BALANCE_STORAGE_KEY, balance);
+  } catch {
+    // Best-effort only: storage may be unavailable, and it never blocks arming.
+  }
 }
 
 const PLAIN_DECIMAL = /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
