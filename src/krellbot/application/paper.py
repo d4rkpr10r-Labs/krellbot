@@ -358,6 +358,12 @@ def _position_series_from_journal(
     return _downsample_points(points)
 
 
+def _recorded_fee(item: dict) -> Decimal | None:
+    """The fee the paper venue recorded with a fill, or None for a fill written before it did."""
+    fee = _chart_decimal(item.get("fee"))
+    return Decimal(fee) if fee is not None else None
+
+
 def _fills_for_pair(state: dict, pair: str) -> list[dict]:
     """Return fill rows for ``pair`` with finite qty/price/ts_ms, sorted."""
     raw = state.get("recent_fills")
@@ -383,6 +389,7 @@ def _fills_for_pair(state: dict, pair: str) -> list[dict]:
                 "qty": Decimal(qty),
                 "price": Decimal(price),
                 "ts_ms": int(ts_ms),
+                "fee": _recorded_fee(item),
             }
         )
     fills.sort(key=lambda row: row["ts_ms"])
@@ -437,9 +444,10 @@ def _pnl_and_mark_series(
 
     P&L at each fill is ``cash + qty * fill_price − starting_cash`` after
     that fill is applied the way the paper venue applied it. The fee is the
-    venue's taker bps, rounded down to the pair's price step
-    (``price_decimals``, from ``_paper_fee_price_decimals``), so a flat P&L
-    equals the wallet's cash change exactly. Marks are the fill prices
+    one the venue recorded with the fill; a fill written before it recorded
+    fees is charged the venue's taker bps, rounded down to the pair's price
+    step (``price_decimals``, from ``_paper_fee_price_decimals``). Either way
+    a flat P&L equals the wallet's cash change exactly. Marks are the fill prices
     themselves: evidence, never a made-up candle series.
     """
     fee_bps = Decimal(_PAPER_TAKER_BPS.get(venue, 40))
@@ -450,7 +458,8 @@ def _pnl_and_mark_series(
 
     for fill in fills:
         notional = fill["qty"] * fill["price"]
-        fee = _paper_fee(notional, fee_bps, price_decimals)
+        # The fee the venue recorded, else (an older fill) the fee as the venue charges it.
+        fee = fill["fee"] if fill.get("fee") is not None else _paper_fee(notional, fee_bps, price_decimals)
         # Same order of operations as the venue's balance update.
         if fill["side"] == "buy":
             cash = cash - notional - fee
@@ -670,6 +679,7 @@ def _all_fills(state: dict) -> list[dict]:
                 "qty": Decimal(qty),
                 "price": Decimal(price),
                 "ts_ms": int(ts_ms),
+                "fee": _recorded_fee(item),
             }
         )
     fills.sort(key=lambda row: row["ts_ms"])
@@ -698,7 +708,11 @@ def _venue_equity_series(
     for fill in fills:
         pair = fill["pair"]
         notional = fill["qty"] * fill["price"]
-        fee = _paper_fee(notional, fee_bps, price_decimals_by_pair.get(pair))
+        fee = (
+            fill["fee"]
+            if fill.get("fee") is not None
+            else _paper_fee(notional, fee_bps, price_decimals_by_pair.get(pair))
+        )
         held = qty_by_pair.get(pair, Decimal(0))
         if fill["side"] == "buy":
             cash = cash - notional - fee
@@ -1096,11 +1110,14 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
     oldest first. Each row carries:
 
     * ``qty`` and ``price`` — the wallet's exact Decimal strings.
-    * ``fee`` — what the wallet charged, in the quote asset, or ``None`` when
-      the pair's instrument rules are unknown.
+    * ``fee`` — what the wallet charged, in the quote asset: the fee the
+      venue recorded with the fill, or for a fill written before it did, the
+      fee priced as the venue charges it (``_paper_fee``). ``None`` when the
+      fill has none and the pair's instrument rules are unknown.
     * ``kind`` — ``"stop"`` for a resting stop that fired, else ``"market"``.
-    * ``trigger`` — a stop fill's trigger price when the wallet records one
-      with the fill, else ``None``. Never guessed from the fill price.
+    * ``trigger`` — a stop fill's trigger, the ``stop_price`` the venue
+      records with it, else (an older stop fill) ``None``. Never guessed
+      from the fill price.
 
     Balances (owned cash) and other pairs' fills are never in the body. The
     caller validates ``venue`` and ``pair``; nothing here writes.
@@ -1144,9 +1161,10 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
         qty = _fill_decimal(item.get("qty"))
         price = _fill_decimal(item.get("price"))
         stop = item.get("kind") == "stop"
-        # No price step means no fee as charged: null, never the unrounded fee.
-        fee = None
-        if qty is not None and price is not None and price_decimals is not None and fee_bps is not None:
+        # The fee the venue recorded with the fill. An older fill has none: price it as the
+        # venue charges it, and with no price step show none, never the unrounded fee.
+        fee = _fill_decimal(item.get("fee"))
+        if fee is None and qty is not None and price is not None and price_decimals is not None and fee_bps is not None:
             fee = _paper_fee(qty * price, Decimal(fee_bps), price_decimals)
         rows.append(
             {

@@ -17,11 +17,13 @@ The contract pinned here:
      ``fee``, ``trigger``, ``ts_ms``), the same fills Paper runs lists. No
      balance and no other pair's fill is in it.
   4. Values are exact Decimal strings. ``qty`` and ``price`` are the wallet's
-     own. ``fee`` is what the paper wallet charged: the venue's taker bps,
-     rounded down to the instrument's price step, so cash moves by exactly
-     notional plus or minus fee. It is null when the pair's rules are not
-     known. ``trigger`` is a stop fill's trigger price when the wallet
-     records one, and null otherwise; it is never guessed.
+     own. ``fee`` is what the paper wallet charged, as it recorded it with
+     the fill, so cash moves by exactly notional plus or minus fee. A fill
+     written before the wallet recorded fees is priced as the venue charges
+     it (taker bps rounded down to the instrument's price step), and its fee
+     is null when the pair's rules are not known. ``trigger`` is the
+     ``stop_price`` the wallet records with a stop fill: the resting stop
+     that fired. An older stop fill has none, and none is ever guessed.
   5. Reading writes nothing.
 
 Fills come from a real ``PaperVenue`` replay, and from the engine's own tick
@@ -29,11 +31,9 @@ path (``krellbot tick --offline-candles``), over fixture candles under an
 isolated home. No exchange, key or network is touched, and the numbers are
 fixture data, not market performance.
 
-A fired stop's trigger is not kept anywhere once it fires: the venue drops
-the resting order with its ``stop_price``, the journal's tick records carry
-no stop price, and the stop trails upward tick by tick, so the entry's
-initial stop is not the price that fired. The engine-path test below pins
-that the route then shows no trigger rather than a guessed one.
+A stop trails upward tick by tick, so the entry's initial stop is not the
+price that fired; only the wallet's own record of the fired stop is. The
+engine-path tests below pin that the route shows exactly that trigger.
 """
 
 from __future__ import annotations
@@ -225,20 +225,40 @@ def test_each_fill_shows_side_quantity_price_and_the_fee_the_paper_wallet_charge
     assert Decimal(stop["price"]) <= Decimal("3350.55"), "the gap-down stop filled below its trigger"
 
 
-def test_a_stop_fill_shows_its_trigger_only_when_the_wallet_records_one(home: Path) -> None:
+def _strip(home: Path, venue: str, *keys: str) -> None:
+    """Rewrite a wallet as one written before the venue recorded ``keys`` on its fills."""
+
+    path = home / "run" / f"paper-{venue}.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    for fill in state["recent_fills"]:
+        for key in keys:
+            fill.pop(key, None)
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+
+def test_a_stop_fill_shows_the_trigger_the_wallet_recorded_and_an_older_one_shows_none(home: Path) -> None:
     wallet = _eth_day(home)
+    assert [f.get("stop_price") for f in wallet.state()["recent_fills"]] == [None, "3350.55"]
     app = _build_app(home)
     session = _session(app)
 
-    # Today the paper wallet does not keep a fired stop's trigger with its fill, so none is shown.
+    # The resting stop that fired, as the wallet recorded it; a market fill has no trigger.
+    assert [f["trigger"] for f in _fills(app, session, "coinbase", "ETH-USD")["fills"]] == [None, "3350.55"]
+
+    # A stop fill written before the wallet recorded triggers shows none, never a guess.
+    _strip(home, "coinbase", "stop_price")
     assert [f["trigger"] for f in _fills(app, session, "coinbase", "ETH-USD")["fills"]] == [None, None]
 
-    # A stop fill that carries its trigger shows it exactly; a market fill never has one.
-    state = wallet.state()
-    state["recent_fills"][1]["stop_price"] = "3350.55"
-    state["recent_fills"][0]["stop_price"] = "3350.55"
-    (home / "run" / "paper-coinbase.json").write_text(json.dumps(state), encoding="utf-8")
-    assert [f["trigger"] for f in _fills(app, session, "coinbase", "ETH-USD")["fills"]] == [None, "3350.55"]
+
+def test_an_older_fill_without_a_recorded_fee_is_priced_as_the_wallet_charged_it(home: Path) -> None:
+    wallet = _eth_day(home)
+    _strip(home, "coinbase", "fee")
+    app = _build_app(home)
+
+    fills = _fills(app, _session(app), "coinbase", "ETH-USD")["fills"]
+
+    assert [Decimal(f["fee"]) for f in fills] == wallet.fees
+    assert [f["fee"] for f in fills] == ["4.36", "3.92"]
 
 
 def test_a_suiusd_fill_without_a_snapshot_shows_the_fee_the_wallet_charged(home: Path) -> None:
@@ -256,13 +276,17 @@ def test_a_suiusd_fill_without_a_snapshot_shows_the_fee_the_wallet_charged(home:
     assert [f["fee"] for f in fills] == ["0.0950", "0.0984"]
 
 
-def test_the_fee_is_null_when_the_pairs_instrument_rules_are_unknown(home: Path) -> None:
+def test_a_recorded_fee_needs_no_rules_and_an_older_fill_without_rules_shows_none(home: Path) -> None:
     _eth_day(home)
     (home / "run" / "instrument-rules.json").unlink()
     app = _build_app(home)
+    session = _session(app)
 
-    fills = _fills(app, _session(app), "coinbase", "ETH-USD")["fills"]
+    assert [f["fee"] for f in _fills(app, session, "coinbase", "ETH-USD")["fills"]] == ["4.36", "3.92"]
 
+    # Without a recorded fee or the pair's rules, there is no fee as charged to show.
+    _strip(home, "coinbase", "fee")
+    fills = _fills(app, session, "coinbase", "ETH-USD")["fills"]
     assert [f["fee"] for f in fills] == [None, None]
     assert [f["price"] for f in fills] == ["3402.81", "3059.98"]
 
@@ -360,7 +384,7 @@ def _tick(home: Path, header: str, rows: list[str]) -> dict:
 
 
 @pytest.mark.parametrize("fire", ["gap_through", "touch"])
-def test_an_engine_stop_fill_shows_its_price_and_never_a_guessed_trigger(home: Path, fire: str) -> None:
+def test_an_engine_stop_fill_shows_the_trigger_that_fired_and_its_lower_price(home: Path, fire: str) -> None:
     _seed_rules(home, "coinbase", "ETH-USD", "ETH", "USD")
     pack_path = home / "eth-breakout.json"
     pack_path.write_text(json.dumps(ETH_BREAKOUT), encoding="utf-8")
@@ -399,10 +423,9 @@ def test_an_engine_stop_fill_shows_its_price_and_never_a_guessed_trigger(home: P
         fill["qty"],
         fill["price"],
     )
-    assert Decimal(stop["price"]) <= Decimal(trigger)
-    # Nothing in the home keeps the trigger that fired, so the route shows none rather than a guess.
-    assert not [p for p in home.rglob("*") if p.is_file() and trigger.encode() in p.read_bytes()]
-    assert stop["trigger"] is None
+    # The trigger shown is the trailed stop that fired (not the entry's), recorded by the wallet.
+    assert fill["stop_price"] == stop["trigger"] == trigger
+    assert Decimal(stop["price"]) < Decimal(stop["trigger"])
 
 
 # ---- 1, 2 and 5: gate, input checks, read-only ------------------------------

@@ -784,7 +784,7 @@ test("J10.3 Each strategy's status shows its own P&L and position charts, not an
   }, {message: OWN_POSITION, timeout: 5_000}).toBe("SOL's held quantity");
 });
 
-test("J10.4 A resting stop's fill shows its price on screen, next to that fill", async ({journey}) => {
+test("J10.4 A resting stop's fill shows its price on screen, at or below the trigger it rested at", async ({journey}) => {
   const page = journey.page;
   const day = await armStrategies(journey, [ETH], {lossLimit: false});
   await tickTo(day, 9);
@@ -810,6 +810,11 @@ test("J10.4 A resting stop's fill shows its price on screen, next to that fill",
       els.map((el) => el.textContent ?? "").filter((text) => text.includes(coid as string)), stopRow![2]);
     return rows.some((text) => price.test(text));
   }, {message: PRICE_SHOWN, timeout: 5_000}).toBe(true);
+  // That row's Stop trigger cell shows the trigger its status showed before the crash, and its Price a lower fill.
+  const shown = (await tableRows(detail.getByTestId("paper-last-runs-fills-table"))).find((r) => column(r, "coid") === stopRow![2])!;
+  expect(cmp(amountIn(column(shown, "stop trigger")), dec(trigger!)), `Stop trigger cell: ${column(shown, "stop trigger")}`).toBe(0);
+  expect(cmp(amountIn(column(shown, "price")), dec(engine.price)), `Price cell: ${column(shown, "price")}`).toBe(0);
+  expect(cmp(amountIn(column(shown, "price")), amountIn(column(shown, "stop trigger")))).toBe(-1);
 });
 
 test("J10.5 After Stop paper run on one of two strategies, Paper status shows the one still running", async ({journey}) => {
