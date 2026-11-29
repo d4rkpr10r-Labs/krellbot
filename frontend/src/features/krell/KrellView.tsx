@@ -1,12 +1,18 @@
 /**
- * The Krell tab (M38.16). With no usable model it shows only the M38.13
- * connect form; once a usable model is active (connected here, or in
+ * The Krell tab (M38.16). With no usable model it shows only the connect
+ * wizard (M39.11); once a usable model is active (connected here, or in
  * Settings and the tab shown again), it shows the shared conversation.
+ * The wizard's Skip leaves Krell unconnected and changes nothing; the tab
+ * then offers to open the wizard again. While the welcome shows, its Skip
+ * (which also turns the welcome off) does that, and the wizard shows no Skip
+ * of its own. Past the wizard's first screen the welcome folds away, so the
+ * tab keeps one primary button and no Skip that could drop work in
+ * progress; it returns on Back to the first screen, and after Finish.
  * Contract: KRELL-SIGNAL-20261010.
  */
 import { useEffect, useId, useRef, useState, type JSX } from "react";
 import { useGuidedPrompts, writeGuidedPrompts } from "../onboarding/guidedPromptsPersistence";
-import { AiConnectForm } from "../settings/AiConnectForm";
+import { ConnectWizard, type Step } from "../ai-connect/ConnectWizard";
 import { KrellConversation } from "./KrellConversation";
 import { useKrell } from "./KrellConversationProvider";
 import "./krell.css";
@@ -18,8 +24,12 @@ export function focusKrellComposer(): void {
   target?.focus();
 }
 
-/** The first-visit welcome (M39.5): flat, no box, two buttons. */
-function KrellWelcome({ onTakeTour }: { onTakeTour?: () => void }): JSX.Element {
+/**
+ * The first-visit welcome (M39.5): flat, no box, two buttons. Its Skip also
+ * stands for the connect wizard's Skip below it (`onSkip`), so the tab never
+ * shows two Skips.
+ */
+function KrellWelcome({ onTakeTour, onSkip }: { onTakeTour?: () => void; onSkip?: () => void }): JSX.Element {
   return (
     <div className="kbot-krell__welcome" data-testid="krell-welcome">
       <h2 className="kbot-krell__welcome-title">Welcome to Krellbot!</h2>
@@ -33,7 +43,14 @@ function KrellWelcome({ onTakeTour }: { onTakeTour?: () => void }): JSX.Element 
             Take the tour
           </button>
         ) : null}
-        <button type="button" className="kbot-krell__btn" onClick={() => writeGuidedPrompts(false)}>
+        <button
+          type="button"
+          className="kbot-krell__btn"
+          onClick={() => {
+            writeGuidedPrompts(false);
+            onSkip?.();
+          }}
+        >
           Skip
         </button>
       </div>
@@ -46,6 +63,12 @@ export function KrellView({ onTakeTour }: { onTakeTour?: () => void } = {}): JSX
   const guided = useGuidedPrompts();
   const headingId = useId();
   const [confirmingClear, setConfirmingClear] = useState(false);
+  // Skip on the wizard: no model, nothing changed, the wizard folded away until asked for.
+  const [skipped, setSkipped] = useState(false);
+  const [reopened, setReopened] = useState(false);
+  // The connect wizard's screen, as it reports it.
+  const [wizardStep, setWizardStep] = useState<Step>(1);
+  const reopenRef = useRef<HTMLButtonElement>(null);
   const clearRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   /** Where focus goes when the clear question closes. */
@@ -53,8 +76,15 @@ export function KrellView({ onTakeTour }: { onTakeTour?: () => void } = {}): JSX
   const noModel = krell.status === "ready" && krell.connection === null;
   // The welcome shows until the first message; after it, only a small Tour button.
   const started = krell.messages.some((item) => item.kind === "user");
-  const showWelcome = guided && krell.status === "ready" && !started;
+  // Past the wizard's first screen, the welcome steps aside.
+  const wizardUnderway = noModel && !skipped && wizardStep > 1;
+  const showWelcome = guided && krell.status === "ready" && !started && !wizardUnderway;
   const showTourButton = guided && krell.status === "ready" && started && onTakeTour !== undefined;
+
+  useEffect(() => {
+    // Skip removes the button that had focus; the button that brings the wizard back takes it.
+    if (skipped) reopenRef.current?.focus();
+  }, [skipped]);
 
   useEffect(() => {
     // Opening the question focuses Cancel, the safe choice. Closing it puts
@@ -128,12 +158,35 @@ export function KrellView({ onTakeTour }: { onTakeTour?: () => void } = {}): JSX
           )
         ) : null}
       </div>
-      {showWelcome ? <KrellWelcome onTakeTour={onTakeTour} /> : null}
-      {noModel ? (
-        <div className="kbot-krell__connect">
-          <p className="kbot-krell__line">Connect an AI model to start talking to Krell.</p>
-          <AiConnectForm onConnected={krell.reload} onAdded={krell.reload} />
+      {showWelcome ? <KrellWelcome onTakeTour={onTakeTour} onSkip={() => setSkipped(true)} /> : null}
+      {noModel && skipped ? (
+        <div className="kbot-krell__connect" data-testid="krell-no-brain">
+          <p className="kbot-krell__line">Krell needs your AI to talk. Connect it whenever you like.</p>
+          <div className="kbot-krell__welcome-actions">
+            <button
+              type="button"
+              ref={reopenRef}
+              className="kbot-krell__btn"
+              onClick={() => {
+                setReopened(true);
+                setSkipped(false);
+              }}
+            >
+              Connect your AI
+            </button>
+          </div>
         </div>
+      ) : noModel ? (
+        <ConnectWizard
+          // Only Finish (the new connection now active) can make Krell ready; an earlier read would
+          // still be running when Finish asks for the next one, and the provider folds the two together.
+          onConnected={krell.reload}
+          // With the welcome above, its Skip is the one Skip and its Take the tour the one primary.
+          onSkip={showWelcome ? undefined : () => setSkipped(true)}
+          quietStart={showWelcome}
+          onStep={setWizardStep}
+          focusOnShow={reopened}
+        />
       ) : (
         <KrellConversation />
       )}

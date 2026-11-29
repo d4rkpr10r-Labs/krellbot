@@ -1452,7 +1452,7 @@ export function WorkstationShell({
             {runMode !== "advanced" ? (
               runMode === "guided" && bootstrapDone ? (
                 <GuidedRun
-                  paperClient={paper}
+                  paperClient={paperFleet}
                   packsClient={packs}
                   libraryClient={library}
                   armedRunCount={armedPaperRuns.length}
@@ -1461,6 +1461,8 @@ export function WorkstationShell({
                   onOpenAgentLimits={() => navigateTo("settings", "agents")}
                   onWatchInAdvanced={openRunAdvanced}
                   onOpenRehearsal={openRunAdvanced}
+                  onPaperArmed={handlePaperArmed}
+                  onOpenRunInAdvanced={handleFleetOpenDetail}
                 />
               ) : (
                 <p
