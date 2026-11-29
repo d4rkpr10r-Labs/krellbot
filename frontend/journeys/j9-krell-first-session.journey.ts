@@ -23,9 +23,9 @@
  * strategy with the person's 50% limit inside their agent limits; and
  * Operations → Agent activity lists every call Krell made.
  *
- * J9.2 pins the one activity line that is not plain yet: the Armed card
- * still reads "Tool: paper_arm" (M39.6 kept its wording). It is expected to
- * fail until that card reads as a plain line too.
+ * J9.2 checks that the Armed card after a confirmed paper arm reads as a
+ * plain line (M39.24), on screen and to a screen reader: no "Tool:" label
+ * and no "outcome:" text.
  */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -173,9 +173,15 @@ async function say(scene: Scene, text: string, says: string): Promise<void> {
   );
 }
 
-/** The confirm card for `tool`: the newest one. */
+/** The confirm card for `tool`, the newest one: found by the exact tool id its Details disclosure names. */
 function card(view: Locator, tool: string): Locator {
-  return view.getByTestId("krell-item-confirm").filter({ hasText: `Run ${tool}?` }).last();
+  const exactly = new RegExp(`^${tool}$`);
+  return view.getByTestId("krell-item-confirm").filter({ has: view.page().locator("details code", { hasText: exactly }) }).last();
+}
+
+/** A parameter value exactly as the confirm card shows it: a string as sent, anything else as JSON. */
+function exactValue(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value);
 }
 
 /** The name and value pairs of one `<dl>` on a card, as shown. */
@@ -336,10 +342,10 @@ async function replayFirstSession(
     await say(scene, PERSON.draft, SAYS.offerLoad);
     const load = card(view, "load_candles");
     await expect(load).toBeVisible();
-    expect(await facts(load.locator("dl").first())).toEqual({ venue: "kraken", pair: "BTC/USD", timeframe: MISSING_TIMEFRAME, bars: "500" });
+    expect(await facts(load.locator("dl").first())).toEqual({ Venue: "kraken", Pair: "BTC/USD", Timeframe: MISSING_TIMEFRAME, Candles: "500" });
     await krellAnswers(scene, () => load.getByRole("button", { name: "Not now", exact: true }).click(), SAYS.results);
     await expect(load.getByRole("status")).toHaveText("Not now. Nothing ran.");
-    await expect(view.getByTestId("krell-item-decision").filter({ hasText: "You chose Not now on load_candles." })).toBeVisible();
+    await expect(view.getByTestId("krell-item-decision").filter({ hasText: "You chose Not now for loading price data." })).toBeVisible();
 
     // Nothing was fetched: no new cache file, the seeded ones unchanged, and no off-loopback attempt.
     expect(cacheListing(home)).toEqual(cachedBefore);
@@ -354,16 +360,23 @@ async function replayFirstSession(
     await expect(arm).toBeVisible();
     const [paramsList, limitsList] = await arm.locator("dl").all();
     expect(await facts(paramsList)).toEqual({
-      revision_id: String(offered.params.revision_id),
-      venue: "kraken",
-      paper_balance: PAPER_BALANCE,
-      daily_loss_limit_pct: DAILY_LOSS_LIMIT_PCT,
+      Strategy: String(offered.params.revision_id),
+      Venue: "kraken",
+      "Paper balance": PAPER_BALANCE,
+      "Daily loss limit (%)": DAILY_LOSS_LIMIT_PCT,
     });
+    // Details, opened: the raw parameters that will run, exactly as Krell sent them.
+    const details = arm.locator("details");
+    await details.locator("summary").click();
+    await expect(details).toHaveAttribute("open", "");
+    expect(await facts(details.locator("dl"))).toEqual(
+      Object.fromEntries(Object.entries(offered.params).map(([name, value]) => [name, exactValue(value)])),
+    );
     const limits = await facts(limitsList);
-    expect(limits["require daily loss limit"]).toBe("yes");
-    expect(Number(PAPER_BALANCE)).toBeLessThanOrEqual(Number(limits["max paper balance"]));
-    expect(Number(limits["max risk cap pct"])).toBe(krell.riskCap);
-    expect(Number(limits["max agent arms"])).toBeGreaterThanOrEqual(1);
+    expect(limits["Daily loss limit required"]).toBe("yes");
+    expect(Number(PAPER_BALANCE)).toBeLessThanOrEqual(Number(limits["Largest paper balance"]));
+    expect(Number(limits["Most risk per trade (%)"])).toBe(krell.riskCap);
+    expect(Number(limits["Agent arms running at once"])).toBeGreaterThanOrEqual(1);
     await krellAnswers(scene, () => arm.getByRole("button", { name: "Confirm", exact: true }).click(), SAYS.armed);
     await expect(arm.getByRole("status")).toHaveText("Confirmed. Krellbot ran it once, exactly as shown.");
     model.assertScriptDone();
@@ -445,7 +458,8 @@ test("J9.1 The owner's first session replays end to end: profile, three drafts a
     expect(lines[0]).toEqual(["Saved your profile"]);
     expect(lines[1]).toEqual(["Saved your profile"]);
     expect(lines[2]).toEqual(["Checked your workspace: 0 drafts, 0 armed strategies", "Saved your profile"]);
-    expect(rows[3].text).toMatch(/^No price data for BTC\/USD 4h yet Refused .*load_candles.* market_snapshot_not_found$/);
+    // The outcome first; `visibleText` puts a space at each element edge, so the colon may follow one.
+    expect(rows[3].text).toMatch(/^Refused ?: No price data for BTC\/USD 4h yet .*load_candles.* market_snapshot_not_found$/);
     expect(rows[4].text).toBe("Asked before loading price data");
     // After Not now: the cached prices and the workspace check, then (after Krell's next words) the drafts and backtests.
     expect(lines[5]).toEqual([...MARKETS.map((m) => `Loaded ${m.pair} 1h prices`), "Checked your workspace: 0 drafts, 0 armed strategies"]);
@@ -453,8 +467,8 @@ test("J9.1 The owner's first session replays end to end: profile, three drafts a
     expect(rows[6].pills).toEqual(["Simulated"]);
     expect(rows[7].text).toBe("Asked before arming on paper Paper");
     expect(rows[8].text).toContain("Armed on paper");
-    // The Armed card keeps "Tool: paper_arm" (M39.6); J9.2 pins it. Every other line is plain.
-    for (const row of rows.slice(0, 8)) {
+    // Every line is plain, the Armed card's included (M39.24); J9.2 also checks what a screen reader hears.
+    for (const row of rows) {
       expect(row.text, "an activity line reads like a raw tool record").not.toMatch(/Tool:|outcome:/i);
     }
 
