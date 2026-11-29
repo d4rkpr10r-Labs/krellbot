@@ -11,6 +11,7 @@ import "./FleetArmedList.signal.css";
 import { UnresolvedOrdersList } from "../operations/UnresolvedOrdersList";
 import type { OperationsClient } from "../operations/client";
 import { PAUSE_NEW_BUYS_DISCLOSURE, STOP_RUN_DISCLOSURE } from "./stopRunDisclosure";
+import { summaryWithPlainRefusal } from "./refusalWords";
 import type {
   FleetArmedClient,
   FleetArmedDeployment,
@@ -54,6 +55,12 @@ export type FleetArmedListProps = {
    * after StatusPanel confirms an arm, pause, resume, or stop).
    */
   refreshKey?: number;
+  /**
+   * Incrementing this key re-runs the fleet's Refresh once (the person
+   * selected Run again). A bump while a row command or a Refresh is in
+   * flight is skipped: that work ends with its own read.
+   */
+  runRefreshKey?: number;
 };
 
 type LoadState =
@@ -160,6 +167,11 @@ function entriesChipTone(entries_paused: boolean): string {
   return entries_paused ? "coral" : "sage";
 }
 
+/** The served tick result, with its refusal code as what held the buy (the refusal is history). */
+function tickResultText(row: FleetArmedDeployment): string {
+  return summaryWithPlainRefusal(row.last_tick_result, row.last_refusal_code);
+}
+
 /** UTC ISO stamp; missing/invalid → "—" (never invent a time). */
 function formatTickTime(ts_ms: number | null): string {
   if (ts_ms === null || !Number.isFinite(ts_ms)) {
@@ -188,6 +200,7 @@ export function FleetArmedList({
   onSelectionChange,
   unresolvedClient,
   refreshKey = 0,
+  runRefreshKey = 0,
 }: FleetArmedListProps): JSX.Element {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [inFlight, setInFlight] = useState(false);
@@ -258,17 +271,25 @@ export function FleetArmedList({
     };
   }, [loadFreshness]);
 
+  /**
+   * Bumped by every fleet list read (mount, after a command, Refresh,
+   * selecting Run again): only the newest read's answer is shown, whichever
+   * order the answers land in.
+   */
+  const listReadRef = useRef(0);
+
   useEffect(() => {
     if (!canListFleet) {
       setState({ kind: "unavailable" });
       return;
     }
     let cancelled = false;
+    const read = ++listReadRef.current;
     setState({ kind: "loading" });
     client
       .listFleet()
       .then((view) => {
-        if (cancelled) {
+        if (cancelled || read !== listReadRef.current) {
           return;
         }
         setState({
@@ -282,7 +303,7 @@ export function FleetArmedList({
         setLastError(null);
       })
       .catch((err: unknown) => {
-        if (cancelled) {
+        if (cancelled || read !== listReadRef.current) {
           return;
         }
         setState({ kind: "unavailable" });
@@ -327,10 +348,12 @@ export function FleetArmedList({
     }
     loadFreshness();
     let cancelled = false;
+    const read = ++listReadRef.current;
+    const current = (): boolean => !cancelled && read === listReadRef.current;
     client
       .listFleet()
       .then((view) => {
-        if (cancelled) {
+        if (!current()) {
           return;
         }
         setState({
@@ -344,16 +367,18 @@ export function FleetArmedList({
         setLastError(null);
       })
       .catch((err: unknown) => {
-        if (cancelled) {
+        if (!current()) {
           return;
         }
+        // The read it replaced is dropped, so never leave the list loading.
+        setState((shown) => (shown.kind === "ready" ? shown : { kind: "unavailable" }));
         setLastError(err instanceof Error ? err.message : String(err));
       });
     const listUnresolved = unresolvedClient?.listUnresolvedOrders;
     if (typeof listUnresolved === "function") {
       listUnresolved()
         .then((rows) => {
-          if (!cancelled) {
+          if (current()) {
             setUnresolvedCount(rows.length);
           }
         })
@@ -409,28 +434,50 @@ export function FleetArmedList({
     }
     setInFlight(true);
     loadFreshness();
+    const read = ++listReadRef.current;
     try {
       const view = await client.listFleet();
+      if (read !== listReadRef.current) {
+        return;
+      }
       applyReadyView(view);
       setLastError(null);
       const listUnresolved = unresolvedClient?.listUnresolvedOrders;
       if (typeof listUnresolved === "function") {
         try {
           const rows = await listUnresolved();
-          setUnresolvedCount(rows.length);
+          if (read === listReadRef.current) {
+            setUnresolvedCount(rows.length);
+          }
         } catch {
           // Keep the last known summary; refresh failure is surfaceable via list.
         }
       }
     } catch (err) {
-      setLastError(err instanceof Error ? err.message : String(err));
-      if (state.kind !== "ready") {
-        setState({ kind: "unavailable" });
+      if (read !== listReadRef.current) {
+        return;
       }
+      setLastError(err instanceof Error ? err.message : String(err));
+      setState((shown) => (shown.kind === "ready" ? shown : { kind: "unavailable" }));
     } finally {
       setInFlight(false);
     }
   };
+
+  // Mount is not a bump. While the first read or a row command is in
+  // flight the bump is skipped: that read is fresh, and that command ends
+  // with its own read.
+  const lastRunRefreshKeyRef = useRef(runRefreshKey);
+  useEffect(() => {
+    if (runRefreshKey === lastRunRefreshKeyRef.current) {
+      return;
+    }
+    lastRunRefreshKeyRef.current = runRefreshKey;
+    if (rowActionInFlight || state.kind === "loading") {
+      return;
+    }
+    void refresh();
+  }, [runRefreshKey]);
 
   const openDetail = (row: FleetArmedDeployment): void => {
     if (onOpenDetail) {
@@ -493,13 +540,18 @@ export function FleetArmedList({
       }
       setRowActionError(null);
       setRowActionKind(null);
+      const read = ++listReadRef.current;
       try {
         const view = await client.listFleet();
-        applyReadyView(view);
-        setLastError(null);
+        if (read === listReadRef.current) {
+          applyReadyView(view);
+          setLastError(null);
+        }
       } catch (err) {
         // A confirmed command must not be reported as failed when only its readback fails.
-        setLastError(err instanceof Error ? err.message : String(err));
+        if (read === listReadRef.current) {
+          setLastError(err instanceof Error ? err.message : String(err));
+        }
       }
     } catch (err) {
       setRowActionError(`${label} failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -685,8 +737,9 @@ export function FleetArmedList({
                           <span
                             className="kbot-fleet__tick-result"
                             data-testid="fleet-armed-last-result"
+                            title={row.last_refusal_code ?? undefined}
                           >
-                            {row.last_tick_result}
+                            {tickResultText(row)}
                           </span>
                         </td>
                         <td>
@@ -834,8 +887,11 @@ export function FleetArmedList({
                   </div>
                   <div>
                     <dt>Result</dt>
-                    <dd data-testid="fleet-armed-selected-result">
-                      {selected.last_tick_result}
+                    <dd
+                      data-testid="fleet-armed-selected-result"
+                      title={selected.last_refusal_code ?? undefined}
+                    >
+                      {tickResultText(selected)}
                     </dd>
                   </div>
                   <div>
