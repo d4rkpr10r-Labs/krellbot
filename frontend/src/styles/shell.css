@@ -241,6 +241,7 @@
 /* ============ navigation ============ */
 
 .kbot-nav {
+  position: relative;
   display: flex;
   gap: 4px;
   flex-wrap: wrap;
@@ -434,6 +435,68 @@
 
 .kbot-shell button:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--seafoam) 40%, var(--line));
+}
+
+/* Button motion (M39.16): colour and lift timed like krellbot.dev's
+ * .button (tokens.css); a quick press. Transform and colour only. */
+.kbot-shell button,
+.kbot-shell .kbot-shell__nav-root .kbot-shell__nav-item,
+.kbot-shell .kbot-shell__nav-root .kbot-nav__more-toggle {
+  transition:
+    transform var(--motion-duration-site-lift) var(--motion-ease-site),
+    background-color var(--motion-duration-site-color) var(--motion-ease-site),
+    border-color var(--motion-duration-site-color) var(--motion-ease-site),
+    color var(--motion-duration-site-color) var(--motion-ease-site);
+}
+
+/* Like the site, only filled primary actions lift on hover. A lift on every
+ * button leaves fractional transforms mid-transition, so layout boxes read
+ * 43.999px instead of 44px (the phone sheet's touch targets). */
+.kbot-shell button[class*="--primary"]:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.kbot-shell button:active:not(:disabled),
+.kbot-shell .kbot-shell__nav-root .kbot-shell__nav-item:active,
+.kbot-shell .kbot-shell__nav-root .kbot-nav__more-toggle:active {
+  transform: scale(0.97);
+  /* Darken by brightness so a filled primary keeps its own fill and text. */
+  filter: brightness(0.92);
+  transition-duration: var(--motion-duration-press);
+}
+
+/* Sliding active-tab underline (Navigation.tsx places it). */
+.kbot-nav__indicator {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 2px;
+  background: var(--seafoam);
+  transform-origin: 0 0;
+  pointer-events: none;
+  transition: transform var(--motion-duration-tab) var(--motion-ease-site);
+}
+
+/* With the indicator placed, the tab's own static underline steps aside. */
+.kbot-shell .kbot-shell__nav-root[data-indicator="on"] .kbot-shell__nav-item--active {
+  box-shadow: none;
+}
+
+/* View change: the new view's root fades in (it mounts on navigation).
+ * Opacity only, so layout never moves. Home keeps its own hero enter. */
+.kbot-shell__main > :not(.app-home) {
+  animation: kbot-shell-view-fade var(--motion-duration-view)
+    var(--motion-ease-site) backwards;
+}
+
+@keyframes kbot-shell-view-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 .kbot-shell button[aria-pressed="true"] {
@@ -953,6 +1016,15 @@
     width: 100%;
   }
 
+  /* The strip scrolls sideways here; keep the static underline. */
+  .kbot-nav__indicator {
+    display: none;
+  }
+
+  .kbot-shell .kbot-shell__nav-root[data-indicator="on"] .kbot-shell__nav-item--active {
+    box-shadow: inset 0 -2px 0 var(--seafoam);
+  }
+
   .kbot-nav__item {
     flex: 0 0 auto;
     min-height: 44px;
@@ -1012,6 +1084,29 @@
   .kbot-jobs__dialog,
   .kbot-palette,
   .kbot-palette__box {
+    animation: none;
+  }
+}
+
+/* M39.16: buttons, tabs, underline and view fade (see the Button motion
+ * and view-change rules above). */
+@media (prefers-reduced-motion: reduce) {
+  .kbot-shell button,
+  .kbot-shell .kbot-shell__nav-root .kbot-shell__nav-item,
+  .kbot-shell .kbot-shell__nav-root .kbot-nav__more-toggle,
+  .kbot-nav__indicator {
+    transition: none;
+  }
+
+  .kbot-shell button[class*="--primary"]:hover:not(:disabled),
+  .kbot-shell button:active:not(:disabled),
+  .kbot-shell .kbot-shell__nav-root .kbot-shell__nav-item:active,
+  .kbot-shell .kbot-shell__nav-root .kbot-nav__more-toggle:active {
+    transform: none;
+    transition: none;
+  }
+
+  .kbot-shell__main > :not(.app-home) {
     animation: none;
   }
 }

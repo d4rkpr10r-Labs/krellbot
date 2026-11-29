@@ -146,9 +146,18 @@ Rules:
 ## Motion
 
 Intentional motion is sparse and shell-scoped. Durations and easing live in
-`frontend/src/styles/tokens.css` (`--motion-duration-fast`,
-`--motion-duration-enter`, `--motion-ease-standard`) and are consumed by
-`frontend/src/styles/shell.css` plus primary journey surfaces:
+`frontend/src/styles/tokens.css` and are consumed by
+`frontend/src/styles/shell.css` plus primary journey surfaces. The M39.16
+values were measured on krellbot.dev (`/site-refresh/home.css`, fetched
+2026-11-28) and recorded there with their source: the site's easing is
+`cubic-bezier(.2, .7, .2, 1)` (`--motion-ease-site`), its buttons ease
+background and border over 250ms (`--motion-duration-site-color`) and
+transform over 350ms (`--motion-duration-site-lift`). The site has no press
+state, tab underline or view change, so those use the chosen durations
+`--motion-duration-press` (100ms), `--motion-duration-tab` (250ms) and
+`--motion-duration-view` (160ms). Earlier shell enters keep
+`--motion-duration-fast`, `--motion-duration-enter` and
+`--motion-ease-standard`.
 
 1. **Command palette enter** — scrim fade + panel rise (`kbot-shell-fade-in`,
    `kbot-shell-palette-enter`).
@@ -156,10 +165,17 @@ Intentional motion is sparse and shell-scoped. Durations and easing live in
    (`kbot-shell-jobs-enter`).
 3. **Home orientation** — App Home hero fade-in on first paint
    (`kbot-shell-home-enter`).
+4. **Buttons** — hover eases colour and border, and a filled primary also lifts 1px; a press scales
+   the button to 0.97 and dims it (`filter: brightness(.92)`, fill kept), in `--motion-duration-press`.
+5. **Active-tab underline** — one seafoam bar under the nav strip slides
+   between tabs (`transform` only, no jump). On phone width, where the strip
+   scrolls sideways, the tab keeps a static underline instead.
+6. **View cross-fade** — the new view's root fades in
+   (`kbot-shell-view-fade`, opacity only, at most 200ms).
 
-Hover/focus transitions on nav tabs and home cards use
-`--motion-duration-fast` only. Every animation and transition above is
-disabled under `prefers-reduced-motion: reduce`. Do not add looping chrome
+Only `transform` and `opacity` animate, never layout. Every animation and
+transition above is disabled under `prefers-reduced-motion: reduce`; the
+press still dims the button, with no scale. Do not add looping chrome
 motion, parallax, or decorative particle effects in the cockpit.
 
 ## Brand assets
