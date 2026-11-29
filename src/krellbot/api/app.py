@@ -827,6 +827,14 @@ def _tick_refusal_code(record: dict) -> str | None:
     return None
 
 
+# Tick refusal codes that are a deliberate hold the person chose, not a fault:
+# the daily loss limit holding new buys. Paper health reports them as
+# ``held`` (with the code as ``held_reason``), and such a check still counts
+# as a successful one. The pause has its own ``paused`` state from config.
+# ``loss_limit_unavailable`` (the loss could not be measured) stays a refusal.
+_DELIBERATE_HOLD_CODES = frozenset({"daily_loss_limit"})
+
+
 # ---- diagnostic Operations section (M28.15) --------------------------------
 
 _DIAGNOSTIC_STORE_CODES = frozenset({"store_error", "store_busy", "store_corrupt", "store_full"})
@@ -3916,7 +3924,7 @@ def create_app(
         successful = [
             rec
             for rec in records
-            if _tick_refusal_code(rec) is None
+            if _tick_refusal_code(rec) in {None, *_DELIBERATE_HOLD_CODES}
             and (rec.get("detail") or {}).get("reason") not in {"fetch_error", "check_incomplete", "no_candles"}
             and not any(
                 (rec.get("detail") or {}).get(flag) for flag in ("kill_switch", "entries_blocked", "ensure_stop_failed")
@@ -3929,6 +3937,7 @@ def create_app(
             has_fill = any(Decimal(str(detail.get(k, "0"))) > 0 for k in ("entry_qty", "exit_qty", "stop_qty"))
         except (InvalidOperation, ValueError):
             has_fill = False
+        held_reason: str | None = None
         if kb_config.entries_held(armed):
             state = "paused"
         elif armed.armed_at_ts <= 0:
@@ -3939,8 +3948,12 @@ def create_app(
             state = "feed_error"
         elif reason == "check_incomplete":
             state = "check_incomplete"
+        elif refusal == "metadata_stale":
+            state = "stale_rules"
+        elif refusal in _DELIBERATE_HOLD_CODES:
+            state, held_reason = "held", refusal
         elif refusal:
-            state = "stale_rules" if refusal == "metadata_stale" else "refused"
+            state = "refused"
         elif reason == "no_candles":
             state = "no_candles"
         elif latest and (timeframe_seconds is None or not isinstance(bar_ts, (int, float))):
@@ -3961,6 +3974,7 @@ def create_app(
                 "pair": armed.pair,
                 "pack_id": armed.pack_id,
                 "state": state,
+                "held_reason": held_reason,
                 "failure_code": _feed_failure_code(detail) if state == "feed_error" else None,
                 "last_check": int(latest["ts"]) if latest else None,
                 "last_success": int(successful[-1]["ts"]) if successful else None,

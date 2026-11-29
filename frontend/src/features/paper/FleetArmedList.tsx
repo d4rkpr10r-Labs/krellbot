@@ -7,6 +7,7 @@ import {
   type JSX,
   type KeyboardEvent,
 } from "react";
+import { entriesStatusText, marketKey, useLossLimitHolds } from "./entriesHold";
 import "./FleetArmedList.signal.css";
 import { UnresolvedOrdersList } from "../operations/UnresolvedOrdersList";
 import type { OperationsClient } from "../operations/client";
@@ -18,6 +19,7 @@ import type {
   FleetFreshnessClient,
   PaperClient,
   PaperCommandResult,
+  PaperDailyLossLimitClient,
 } from "./client";
 
 export type { FleetArmedClient, FleetArmedDeployment } from "./client";
@@ -32,10 +34,13 @@ export type FleetArmedListProps = {
   /**
    * ``listFleetFreshness`` is optional: without it every row's candle age
    * reads "unavailable" rather than a guessed freshness.
+   * ``getDailyLossLimit`` is optional too: without it Entries reads only
+   * ``entries_paused``, never a guessed hold.
    */
   client: FleetArmedClient &
     Partial<FleetArmedCommands> &
-    Partial<FleetFreshnessClient>;
+    Partial<FleetFreshnessClient> &
+    Partial<PaperDailyLossLimitClient>;
   /** Optional navigate hook used by the shell for in-app deep links. */
   onOpenDetail?: (href: string, venue: string, pair: string) => void;
   /**
@@ -510,6 +515,10 @@ export function FleetArmedList({
 
   const rows = state.kind === "ready" ? state.deployments : [];
   const armedCount = state.kind === "ready" ? state.armed_count : 0;
+  // Whether the daily loss limit holds each row's new buys, read for its own
+  // market once per fleet read and shown beside entries_paused (M39.36).
+  const lossLimitHolds = useLossLimitHolds(client, rows, state);
+  const holdFor = (row: FleetArmedDeployment) => lossLimitHolds.get(marketKey(row)) ?? null;
 
   return (
     <section
@@ -615,7 +624,8 @@ export function FleetArmedList({
                 </thead>
                 <tbody>
                   {rows.map((row) => {
-                    const tone = entriesChipTone(row.entries_paused);
+                    const hold = holdFor(row);
+                    const tone = entriesChipTone(row.entries_paused || hold !== null);
                     const key = rowKey(row);
                     const isSelected =
                       selected !== null && rowKey(selected) === key;
@@ -655,7 +665,7 @@ export function FleetArmedList({
                             className={`kbot-fleet__chip kbot-fleet__chip--${tone}`}
                             data-testid="fleet-armed-entries"
                           >
-                            {row.entries_paused ? "Entries paused" : "Entries active"}
+                            {entriesStatusText(row.entries_paused, hold)}
                           </span>
                         </td>
                         <td>
@@ -841,7 +851,7 @@ export function FleetArmedList({
                   <div>
                     <dt>Entries</dt>
                     <dd data-testid="fleet-armed-selected-entries">
-                      {selected.entries_paused ? "Entries paused" : "Entries active"}
+                      {entriesStatusText(selected.entries_paused, holdFor(selected))}
                     </dd>
                   </div>
                 </dl>

@@ -16,6 +16,7 @@ import { PaperPnlPositionChart } from "./PaperPnlPositionChart";
 import { RehearsalPanel } from "./RehearsalPanel";
 import { TradingViewAlertPreview } from "./TradingViewAlertPreview";
 import { PaperHealthDetails, usePaperHealth } from "./paperHealth";
+import { entriesStatusText, useLossLimitHold } from "./entriesHold";
 import type { RehearsalClient } from "./rehearsalClient";
 import { summarizePaperCommandRefusal } from "./paperCommandRefusalSummary";
 import { leftInPlaceSentence } from "./leftInPlace";
@@ -1255,6 +1256,13 @@ export function StatusPanel({
   const statusSelect =
     followed !== null && followed.propKey === propKey ? followed.market : propSelect;
   const health = usePaperHealth(client, statusSelect, state.status);
+  // Whether the daily loss limit holds new buys, read beside entries_paused
+  // for the market the status shows, once per status read (M39.36).
+  const shownMarket =
+    state.status?.armed === true && state.status.venue && state.status.pair
+      ? { venue: state.status.venue, pair: state.status.pair }
+      : null;
+  const lossLimitHold = useLossLimitHold(client, shownMarket, state.status);
 
   // The rehearsal surface is a separate client behind the same paper
   // panel: a legacy injected client without the factory renders the
@@ -1795,7 +1803,7 @@ export function StatusPanel({
               className="kbot-paper-status__entries"
               data-testid="paper-status-entries"
             >
-              {state.sentence}
+              {entriesStatusText(state.sentence === "Entries paused", lossLimitHold)}
             </p>
             <p
               className="kbot-paper-status__pack"

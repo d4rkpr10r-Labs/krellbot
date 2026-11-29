@@ -4,6 +4,7 @@ import type { DeploymentRow } from "../features/operations/client";
 import { PaperStarterChooser } from "../features/onboarding/PaperStarterChooser";
 import type { StrategyClient } from "../features/strategies/client";
 import type { PaperClient } from "../features/paper/client";
+import { lossLimitHoldText, useLossLimitHold } from "../features/paper/entriesHold";
 import { paperHealthSentence, usePaperHealth } from "../features/paper/paperHealth";
 import { CONSUMER_STARTER_CARDS } from "../features/strategies/consumerStarterCopy";
 import type { StarterCatalogue } from "../features/strategies/StarterPicker.client";
@@ -51,6 +52,15 @@ type AppHomeProps = {
 function friendlyPaperRunName(packId: string): string {
   return CONSUMER_STARTER_CARDS[packId]?.title ?? packId;
 }
+
+type HomePaperState = "running" | "waiting" | "held" | "paused";
+
+const HOME_PAPER_TITLE: Record<HomePaperState, string> = {
+  running: "Running",
+  waiting: "Waiting",
+  held: "Held",
+  paused: "Paused",
+};
 
 export function AppHome({
   onNavigate,
@@ -113,6 +123,24 @@ export function AppHome({
     venue: primaryPaperRun.venue,
     pair: primaryPaperRun.pair,
   } : undefined, primaryPaperRun);
+  // Whether the daily loss limit holds the run's new buys, read beside the
+  // health read's pause, again after each new market check (M39.36).
+  const lossLimitHold = useLossLimitHold(
+    primaryPaperRun ? paperClient : undefined,
+    primaryPaperRun ? { venue: primaryPaperRun.venue, pair: primaryPaperRun.pair } : null,
+    `${health?.state ?? ""}|${health?.last_check ?? ""}`,
+  );
+  const hold =
+    lossLimitHold ??
+    (health?.state === "held" && health.held_reason === "daily_loss_limit" ? "daily_loss_limit" : null);
+  const paperState: HomePaperState =
+    health?.state === "paused"
+      ? "paused"
+      : hold !== null || health?.state === "held"
+        ? "held"
+        : health?.state === "checked" || health?.state === "filled"
+          ? "running"
+          : "waiting";
   const hasPaperRun = primaryPaperRun !== null;
   const primaryPaperTitle = primaryPaperRun
     ? friendlyPaperRunName(primaryPaperRun.pack_id)
@@ -140,14 +168,12 @@ export function AppHome({
               <div
                 className="app-home__active-paper"
                 data-testid="app-home-active-paper"
-                data-paper-state={
-                  health?.state === "checked" || health?.state === "filled" ? "running" : "waiting"
-                }
+                data-paper-state={paperState}
                 role="status"
               >
                 <span
                   className={
-                    health?.state !== "checked" && health?.state !== "filled"
+                    paperState !== "running"
                       ? "app-home__active-paper-dot app-home__active-paper-dot--waiting"
                       : "app-home__active-paper-dot"
                   }
@@ -155,7 +181,7 @@ export function AppHome({
                 />
                 <div className="app-home__active-paper-copy">
                   <p className="app-home__active-paper-title">
-                    {health?.state === "checked" || health?.state === "filled" ? "Running" : "Waiting"}:{" "}
+                    {HOME_PAPER_TITLE[paperState]}:{" "}
                     {primaryPaperTitle}
                     {extraPaperRunCount > 0
                       ? ` (+${extraPaperRunCount} more)`
@@ -164,6 +190,11 @@ export function AppHome({
                   <p className="app-home__active-paper-note">
                     {paperClient?.getHealth ? paperHealthSentence(health) : "Paper only on this computer — pretend money, no real orders."}
                   </p>
+                  {hold !== null ? (
+                    <p className="app-home__active-paper-note" data-testid="app-home-active-paper-hold">
+                      {lossLimitHoldText(hold)}.
+                    </p>
+                  ) : null}
                 </div>
               </div>
             ) : (
