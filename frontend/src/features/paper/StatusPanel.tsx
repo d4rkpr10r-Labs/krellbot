@@ -1186,7 +1186,7 @@ export function StatusPanel({
   // Same discipline for the owned-position read, which is a separate
   // request from the status read.
   const positionEpochRef = useRef(0);
-  const statusSelect =
+  const propSelect =
     select !== null &&
     select !== undefined &&
     typeof select.venue === "string" &&
@@ -1195,6 +1195,12 @@ export function StatusPanel({
     select.pair !== ""
       ? select
       : undefined;
+  // After a stop, the panel follows another running strategy. The pick
+  // holds only while the shell's own selection is the one it replaced.
+  const propKey = propSelect ? `${propSelect.venue}\0${propSelect.pair}` : "";
+  const [followed, setFollowed] = useState<{ propKey: string; market: PaperStatusSelect } | null>(null);
+  const statusSelect =
+    followed !== null && followed.propKey === propKey ? followed.market : propSelect;
   const health = usePaperHealth(client, statusSelect, state.status);
 
   // The rehearsal surface is a separate client behind the same paper
@@ -1572,18 +1578,43 @@ export function StatusPanel({
     );
   };
 
-  const handleDisarm = (): Promise<void> => {
+  const handleDisarm = async (): Promise<void> => {
     const current = state.status;
-    return runCommand(
+    let confirmed = false;
+    await runCommand(
       "disarm",
       () => client.disarm(current?.venue ?? "", current?.pair ?? ""),
-      () => ({
-        // The backend confirmed the disarm: the workstation has no armed
-        // pack anymore, so the controls disappear.
-        status: { schema_version: "1", armed: false },
-        sentence: "Entries active" as EntriesSentence,
-      }),
+      () => {
+        confirmed = true;
+        return {
+          // The backend confirmed the disarm of this market.
+          status: { schema_version: "1", armed: false },
+          sentence: "Entries active" as EntriesSentence,
+        };
+      },
     );
+    if (!confirmed) {
+      return;
+    }
+    // Show another running strategy when there is one; the start form
+    // appears only when nothing is running.
+    const epoch = ++epochRef.current;
+    try {
+      const next = await client.getStatus(undefined);
+      if (
+        epoch !== epochRef.current ||
+        next.armed !== true ||
+        !next.venue ||
+        !next.pair ||
+        (next.venue === current?.venue && next.pair === current?.pair)
+      ) {
+        return;
+      }
+      setFollowed({ propKey, market: { venue: next.venue, pair: next.pair } });
+      dispatch({ type: "status", status: next });
+    } catch {
+      // The stop is confirmed; Refresh status reconciles the rest.
+    }
   };
 
   const [raiseStopValue, setRaiseStopValue] = useState("");
