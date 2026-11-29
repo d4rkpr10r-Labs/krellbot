@@ -4,9 +4,15 @@ A thin front door over :class:`krellbot.agent.core.AgentToolCore`: every
 ``call`` runs through the core with an ``mcp:<client>`` actor, so the hard
 live/key refusals, the secret-param refusal, result labels and the
 ``agent_action`` audit record match Krell's. The verbs bind only to
-``krellbot.application`` facades. Nothing here imports ``run``, ``venues``,
-``execution``, ``keys``, ``secrets.get``, ``live_gate``, or ``live_preflight``.
-Live arm and key read are refused with typed codes.
+``krellbot.application`` facades. This module imports none of ``run``,
+``venues``, ``execution``, ``keys``, ``secrets.get``, ``live_gate`` or
+``live_preflight`` directly; the agent modules it imports may load some of
+them. Live arm and key read are refused with typed codes.
+
+A result goes to the client's model, so it is the bounded view Krell's model
+reads too (:func:`krellbot.agent.tools_read.bounded_result`, M39.22): a
+backtest leaves out its per-bar trace, a large draft leaves out the pack it
+echoes back, and any result over 32 KiB is capped.
 """
 
 from __future__ import annotations
@@ -17,6 +23,7 @@ from typing import Any
 
 from krellbot.agent.actors import Actor
 from krellbot.agent.core import AgentToolCore
+from krellbot.agent.tools_read import bounded_result
 from krellbot.application import user_policy
 
 # Canonical tool names (underscore form matches Python kwargs; aliases accepted).
@@ -69,9 +76,10 @@ class McpTools:
 
         Refusals return ``ok=False`` typed dicts. Every result also carries
         ``actor`` (``mcp:<client>``) and ``labels``, and every call appends
-        one ``agent_action`` journal record.
+        one ``agent_action`` journal record. The result is bounded for the
+        client's model (:func:`~krellbot.agent.tools_read.bounded_result`).
         """
-        return self._core.call(self._actor, tool, params)
+        return bounded_result(self._core.call(self._actor, tool, params))
 
 
 __all__ = [
