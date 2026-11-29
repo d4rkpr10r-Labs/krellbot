@@ -221,7 +221,11 @@ class ResearchService:
         if pair is None:
             refusal = {
                 "code": CODE_PACK_HAS_NO_MARKET,
-                "message": f"pack has no market for {request.venue}",
+                "message": (
+                    f"pack has no market for {request.venue}"
+                    if request.venue
+                    else "This strategy names no market to test."
+                ),
             }
             return ResearchResult(
                 ok=False,
@@ -525,7 +529,7 @@ class ResearchService:
     def _validate_request(self, request: ResearchRequest) -> dict | None:
         if not isinstance(request.pack_path, Path):
             request = ResearchRequest(**{**request.__dict__, "pack_path": Path(request.pack_path)})
-        if request.venue not in {"kraken", "coinbase"}:
+        if request.venue and request.venue not in _paper_taker_bps():
             return {
                 "code": CODE_UNKNOWN_VENUE,
                 "message": f"unknown venue: {request.venue}",
@@ -555,7 +559,7 @@ class ResearchService:
         return None
 
     def _default_fee(self, venue: str) -> int:
-        return 40 if venue == "kraken" else 120
+        return _paper_taker_bps().get(venue, 120)
 
     def _resolve_candles(
         self,
@@ -626,6 +630,16 @@ class ResearchService:
         output, not venue execution or fill certainty.
         """
         return shared_decision_trace(pack, candles)
+
+
+# ---- venues --------------------------------------------------------------
+
+
+def _paper_taker_bps() -> dict[str, int]:
+    """Taker fee in basis points for every paper venue, the same table paper fills use."""
+    from krellbot.application.paper import _PAPER_TAKER_BPS
+
+    return _PAPER_TAKER_BPS
 
 
 # ---- costs ---------------------------------------------------------------
