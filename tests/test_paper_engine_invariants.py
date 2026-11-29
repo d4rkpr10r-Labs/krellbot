@@ -78,7 +78,7 @@ from krellbot.venues.paper import (
 
 SEEDS = range(50)
 REPLAYED = range(0, 50, 5)  # a fixed fifth of the seeds, to keep Windows CI near 90 s
-BARS = 40  # hourly, across two UTC days
+BARS = 36  # hourly, across two UTC days
 DAY0 = 1_699_920_000  # 2023-11-14T00:00:00Z
 STARTING_CASH = Decimal(10_000)
 LOSS_LIMIT_PCT = Decimal(50)
@@ -145,7 +145,7 @@ MARKETS = (
             "SUIUSD",
             indicators={
                 "fast": {"fn": "sma", "src": "close", "len": 2},
-                "slow": {"fn": "sma", "src": "close", "len": 5},
+                "slow": {"fn": "sma", "src": "close", "len": 4},
             },
             entry=["fast", "crosses_above", "slow"],
             exit=["fast", "crosses_below", "slow"],

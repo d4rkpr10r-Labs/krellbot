@@ -6,16 +6,18 @@ every platform: every draw is an integer (``randint``, ``choice``,
 ``shuffle``), and every price is computed in ``Decimal`` and rounded down to
 the pair's price step. No float reaches a price.
 
-A path is a run of regimes, each a few bars long:
+A path is a run of regimes:
 
-* ``trend_up`` / ``trend_down``: a drift of 0.3-1.5% a bar, with up to 1.8% of noise;
-* ``flat``: an unchanged price for every field, or one that moves a step or two;
+* ``trend_up`` / ``trend_down``: 4-10 bars drifting 0.3-1.5% a bar, with up
+  to 1.8% of noise;
+* ``flat``: 3-7 bars at an unchanged price for every field, or moving a step
+  or two;
 * ``gap_up`` / ``gap_down``: one bar that opens 10-30% away from the last close;
 * ``flash_crash``: a bar that trades 40% below the last close, as a gap at
-  the open or as a wick inside the bar, then a recovery of a few bars.
+  the open or as a wick inside the bar, then 2-5 bars of recovery.
 
-Every path starts with all six regimes once, in a seeded order, and then
-draws more at random. Prices stay positive: a path that wanders far from its
+Every path starts with all six regimes once, in a seeded order, which takes
+at most 35 bars, and then draws more at random. Prices stay positive: a path that wanders far from its
 start is pulled back by its next trend, and no price goes below a floor of
 1/20 of the start. These bars are test fixtures, never market data.
 """
@@ -100,13 +102,13 @@ def _regime(rng: random.Random, regime: str, last: Decimal, step: Decimal, floor
     if regime in ("trend_up", "trend_down"):
         sign = 1 if regime == "trend_up" else -1
         drift = rng.randint(30, 150)  # bps a bar
-        for _ in range(rng.randint(4, 12)):
+        for _ in range(rng.randint(4, 10)):
             close = _move(last, sign * drift + rng.randint(-180, 180), step, floor)
             yield _bar(rng, last, close, step, floor)
             last = close
     elif regime == "flat":
         exact = rng.randint(0, 1) == 0
-        for _ in range(rng.randint(3, 8)):
+        for _ in range(rng.randint(3, 7)):
             if exact:
                 yield last, last, last, last
                 continue
@@ -128,7 +130,7 @@ def _regime(rng: random.Random, regime: str, last: Decimal, step: Decimal, floor
             open_ = _move(last, rng.randint(-50, 50), step, floor)
             close = _move(last, -rng.randint(500, 2_500), step, floor)
             yield open_, max(open_, close) + step, bottom, close
-        for _ in range(rng.randint(2, 6)):
+        for _ in range(rng.randint(2, 5)):
             recovered = _move(close, rng.randint(300, 1_200), step, floor)
             yield _bar(rng, close, recovered, step, floor)
             close = recovered
