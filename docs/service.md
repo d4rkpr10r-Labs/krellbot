@@ -20,6 +20,10 @@ Operations scheduler panel). The unit fires `krellbot tick` on the hourly
 cadence; the stable package entry the install path proves importable is
 `krellbot.service.runner`.
 
+A container has no OS scheduler. There, a second container runs the
+[container scheduler](#container-scheduler) instead. The cloud lane
+([cloud.md](cloud.md)) sets it up for you.
+
 Operator actions (arm, status, kill-switch, live confirmation) stay in the
 web workstation. Keep the workstation on loopback; for private access from
 your Tailscale devices, use the Tailscale Serve + `--tailscale-origin` /
@@ -69,6 +73,60 @@ it.
 Installing from the workstation (the Operations Scheduler panel) writes and
 enables both the tick and the heartbeat units. `krellbot service install`
 writes only the tick unit. `krellbot service uninstall` removes both.
+
+## Container scheduler
+
+A container has no launchd, systemd or task scheduler, so nothing would tick
+a paper run. The cloud lane runs a second container from the workstation
+image, on the same `/data` home, with this command:
+
+```
+krellbot service run --container
+```
+
+Like the units, it is a scheduler entry, not a command to run by hand. It
+keeps the units' cadence:
+
+- `krellbot tick` every hour at :01 UTC. On start it catches up once when
+  the last tick is over an hour old, as the tick timer's `Persistent=true`
+  does. A slot missed while a tick ran long is skipped, not queued.
+- `krellbot service heartbeat` at :00, :15, :30 and :45. A check missed
+  while the loop was down is not caught up.
+
+Both run in the loop's own process, through the same entry the units run,
+so a tick takes its venue's tick lock: two loops, or a loop and a manual
+tick, never tick a venue at once. A failed tick or check is logged by
+exception type only, and the loop goes on. Only `--venue NAME` and
+`--offline-candles CSV` may follow a `--`, and they go to every tick;
+anything else exits 2. On SIGTERM (`docker stop`) the running tick finishes,
+then the loop exits 0. The compose files give it a 60-second stop grace
+period for that.
+
+The loop writes `<home>/service/scheduler_heartbeat.json`
+(`/data/service/scheduler_heartbeat.json` in the container) when it starts
+and after every tick and check. It holds `kind` (`container`),
+`updated_at`, `last_tick` and `last_heartbeat`, in unix seconds. The loop
+opens no listener and adds no route; everything below is a plain read of
+that file. Under two hours old, the file is **fresh**; older, it is
+**stale**. A missing, unreadable or foreign file counts as no file.
+
+- **Paper health** (`GET /api/v1/paper/health`). A fresh file reports the
+  scheduler as installed and enabled. A stale one reports it as installed
+  but not enabled, so while a paper run is armed, Run → Paper status says
+  "Automatic checks need attention." If OS units are installed, they decide
+  instead of a stale file, so a restored cloud backup never hides a laptop's
+  unit. With no file, the OS units decide, as before.
+- **Operations → Scheduler** (`GET /api/v1/scheduler`) and the diagnostic
+  report follow the same rules and add `kind: "container"`. The panel reads
+  "Container scheduler: running · last tick 9:01 PM · next check 10:01 PM"
+  (or "no tick yet"). When the file is stale, it reads "Container scheduler:
+  no tick for 3 hours" and "Restart the scheduler container." It shows no
+  Install or Enable button for this scheduler.
+- **`krellbot doctor`**. `service_installed` is true while the file is
+  there, and the text line reads `service installed: yes (container
+  scheduler, last seen 120s ago)`. A stale file adds the warning `container
+  scheduler last seen 9000s ago (stale)`, unless the OS unit is installed.
+  The JSON keys don't change.
 
 ## Renderers
 
@@ -155,9 +213,9 @@ There are two installs in this release and they do different things:
   anything. Run it after the release install and only when you want the
   hourly tick.
 
-`krellbot doctor --json` reports `service_installed` (the scheduler unit)
-and `install_ready` (whether the local UI can run). A fresh release
-install is `install_ready=True` even before
+`krellbot doctor --json` reports `service_installed` (the scheduler unit,
+or the container scheduler) and `install_ready` (whether the local UI can
+run). A fresh release install is `install_ready=True` even before
 `krellbot service install` has been run — the scheduler is part of
 the live arm step, not the install.
 
@@ -181,7 +239,7 @@ The checks, each a row in text and a field in JSON:
 | `home_mode_ok` | True if `KRELLBOT_HOME` is `0o700` on POSIX. `null` on Windows (skipped, not failed). |
 | `keychain_backend` | The OS keychain backend name. A `null`, `fail`, or `fake` backend is a warning. |
 | `keys` | Per venue: present or absent. With an injected permission probe, also `trade` and `withdraw`. Without a probe those keys are omitted — the key's permissions are unknown. |
-| `service_installed` | True if the unit file exists for this platform under the write root. |
+| `service_installed` | True if the unit file exists for this platform under the write root, or a [container scheduler](#container-scheduler)'s heartbeat file is present. A heartbeat file two hours old or more still counts, and adds a warning unless the unit file exists. |
 | `last_tick_age_s` | Seconds since the last `kind=tick` journal record. `null` if no record. |
 | `last_tick_stale` | True when `last_tick_age_s` is missing or `>= 2 * 3600`. |
 | `clock_skew_s` | `now - unixtime` from the injected source. `null` if no source. |

@@ -89,6 +89,10 @@ For an always-on workstation, keep the backend on loopback and let
 HTTPS. The exact launcher flags and Serve command are in
 [docs/cli.md](docs/cli.md#private-access-from-your-tailscale-devices).
 
+## Run it on a server
+
+To keep paper strategies running around the clock on your own server, such as a DigitalOcean droplet, see [docs/cloud.md](docs/cloud.md). It stays paper only and opens no public port. You reach it over Tailscale or an SSH tunnel.
+
 ## Advanced and diagnostic commands
 
 Use the terminal to install and launch the workstation. Once it opens, you can configure and arm a paper strategy in the browser. See [CLI commands](docs/cli.md) for diagnostics and scheduled ticks.
