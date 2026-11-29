@@ -1,10 +1,11 @@
 /**
  * First run, "Meet Krell (connect your AI)" (M38.19).
  *
- * The welcome step's secondary choice opens the AI connect form in the
- * wizard frame. Only a usable, active connection completes the wizard and
- * opens the Krell tab, where Krell's own start produces the opening.
- * Cancel, Back, or an add that is not usable persists nothing.
+ * The welcome step's secondary choice opens the connect wizard (M39.11) in
+ * the wizard frame. Only Finish, with the new connection active and usable,
+ * completes the wizard and opens the Krell tab, where Krell's own start
+ * produces the opening. Skip, Back, or a check that is not usable persists
+ * nothing, and the connect wizard removes a connection it did not finish.
  * Contract: KRELL-SIGNAL-20261010.
  */
 import {
@@ -145,6 +146,12 @@ function fakeEngine(
       if (path === "/api/v1/ai/providers") {
         return Response.json({ ok: true, providers: PROVIDERS });
       }
+      if (path === "/api/v1/ai/models" && method === "POST") {
+        return Response.json({ ok: true, models: [{ id: "claude-test" }], listed: true });
+      }
+      if (path === `/api/v1/ai/connections/${NEW_ID}` && method === "DELETE") {
+        return Response.json({ ok: true, effect: "changed", removed: NEW_ID });
+      }
       if (path === "/api/v1/ai/connections" && method === "POST") {
         await options.holdAdd;
         return Response.json({
@@ -200,23 +207,32 @@ function wizardStep(): string | null {
 
 async function openMeetKrell(): Promise<HTMLElement> {
   fireEvent.click(screen.getByTestId("first-run-wizard-meet-krell"));
-  return screen.findByTestId("ai-connect-form");
+  return screen.findByTestId("ai-connect-wizard");
 }
 
+/** Through the connect wizard to its test screen: Next, the key, Next, the model, Next. */
 async function connect(): Promise<void> {
-  const form = await openMeetKrell();
-  fireEvent.change(within(form).getByLabelText(/api key/i), {
+  const wizard = await openMeetKrell();
+  fireEvent.click(within(wizard).getByRole("button", { name: "Next" }));
+  fireEvent.change(await within(wizard).findByLabelText(/api key/i), {
     target: { value: "sk-test-not-a-real-key" },
   });
-  fireEvent.change(within(form).getByLabelText(/^model$/i), {
-    target: { value: "claude-test" },
-  });
-  fireEvent.click(within(form).getByRole("button", { name: /^connect$/i }));
+  fireEvent.click(within(wizard).getByRole("button", { name: "Next" }));
+  fireEvent.click(await within(wizard).findByRole("radio", { name: "claude-test" }));
+  fireEvent.click(within(wizard).getByRole("button", { name: "Next" }));
+}
+
+async function finish(): Promise<void> {
+  fireEvent.click(await screen.findByRole("button", { name: "Finish" }));
+}
+
+function deletes(engine: Engine): Call[] {
+  return engine.calls.filter((call) => call.method === "DELETE");
 }
 
 function expectWelcome(): void {
   expect(wizardStep()).toBe("welcome");
-  expect(screen.queryByTestId("ai-connect-form")).toBeNull();
+  expect(screen.queryByTestId("ai-connect-wizard")).toBeNull();
   expect(screen.getByTestId("first-run-wizard-primary").textContent).toBe(
     "Let’s go",
   );
@@ -271,6 +287,7 @@ describe("Connecting a model through Meet Krell", () => {
       expect(screen.queryByTestId("kbot-shell")).toBeNull();
 
       await connect();
+      await finish();
 
       await waitFor(() => {
         expect(screen.queryByTestId("first-run-wizard")).toBeNull();
@@ -305,13 +322,15 @@ describe("Connecting a model through Meet Krell", () => {
 
       await connect();
 
-      // The form's own message, in the wizard frame.
+      // The connect wizard's own message, in the wizard frame.
       const status = await screen.findByTestId(statusId);
       if (options.capability === "failed") {
         expect(status.textContent).toBe(FAILED_MESSAGE);
       }
+      // Not ready: the new connection is not the active one.
+      expect(status.textContent).not.toBe("Ready for Krell");
       expect(wizardStep()).toBe("welcome");
-      expect(screen.getByTestId("ai-connect-form")).toBeDefined();
+      expect(screen.getByTestId("ai-connect-wizard")).toBeDefined();
       expect(engine.calls.some((call) => call.method === "POST")).toBe(true);
       expect(onMeetKrell).not.toHaveBeenCalled();
       expect(onComplete).not.toHaveBeenCalled();
@@ -322,11 +341,13 @@ describe("Connecting a model through Meet Krell", () => {
       expectWelcome();
       expect(window.localStorage.getItem(FIRST_RUN_WIZARD_STORAGE_KEY)).toBeNull();
       expect(onMeetKrell).not.toHaveBeenCalled();
+      // Back leaves no stray connection: the unfinished one is removed.
+      await waitFor(() => expect(deletes(engine).map((call) => call.path)).toEqual([`/api/v1/ai/connections/${NEW_ID}`]));
     },
   );
 
   it.each([
-    ["the form's Cancel", () => within(screen.getByTestId("ai-connect-form")).getByRole("button", { name: "Cancel" })],
+    ["the connect wizard's Skip", () => within(screen.getByTestId("ai-connect-wizard")).getByRole("button", { name: "Skip" })],
     ["Back", () => screen.getByTestId("first-run-wizard-meet-krell-back")],
   ])("cancelling with %s returns to welcome with nothing persisted", async (_label, control) => {
     const engine = fakeEngine();
@@ -364,10 +385,11 @@ describe("Connecting a model through Meet Krell", () => {
     expectWelcome();
     release();
 
-    // The add the user made still finishes on the engine side.
+    // The add the user made still lands on the engine side, and the connect wizard removes it.
     await waitFor(() => {
-      expect(engine.calls.some((call) => call.path.endsWith("/activate"))).toBe(true);
+      expect(deletes(engine).map((call) => call.path)).toEqual([`/api/v1/ai/connections/${NEW_ID}`]);
     });
+    expect(engine.calls.some((call) => call.path.endsWith("/activate"))).toBe(false);
     expectWelcome();
     expect(onMeetKrell).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(FIRST_RUN_WIZARD_STORAGE_KEY)).toBeNull();
@@ -389,10 +411,11 @@ describe("Connecting a model through Meet Krell", () => {
     const reopened = await openMeetKrell();
     release();
 
-    // The first add still finishes on the engine side and reports usable.
+    // The first add still lands on the engine side, and its connect wizard removes it.
     await waitFor(() => {
-      expect(engine.calls.some((call) => call.path.endsWith("/activate"))).toBe(true);
+      expect(deletes(engine).map((call) => call.path)).toEqual([`/api/v1/ai/connections/${NEW_ID}`]);
     });
+    expect(engine.calls.some((call) => call.path.endsWith("/activate"))).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onMeetKrell).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
@@ -400,7 +423,7 @@ describe("Connecting a model through Meet Krell", () => {
     expect(window.location.search).toBe("");
     // The reopened frame is still the one on screen, untouched.
     expect(wizardStep()).toBe("welcome");
-    expect(screen.getByTestId("ai-connect-form")).toBe(reopened);
+    expect(screen.getByTestId("ai-connect-wizard")).toBe(reopened);
     expect(within(reopened).queryByRole("status")).toBeNull();
   });
 
@@ -423,7 +446,7 @@ describe("Connecting a model through Meet Krell", () => {
     expect(alert.textContent).toBe(
       "The local workstation session is unavailable. Press Meet Krell again to retry.",
     );
-    expect(screen.queryByTestId("ai-connect-form")).toBeNull();
+    expect(screen.queryByTestId("ai-connect-wizard")).toBeNull();
     expect(engine.calls).toEqual([]);
 
     await openMeetKrell();

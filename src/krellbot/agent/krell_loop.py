@@ -7,7 +7,7 @@ method of :class:`KrellLoop` is a generator of plain event dicts (``type``
 plus fields) that the loopback API streams as server-sent events, and every
 stream ends with ``done``.
 
-Two rules hold everywhere here:
+These rules hold everywhere here:
 
 - **Krell is never an autopilot.** A change or heavy tool call comes back
   from the core as ``needs_confirm`` with a confirm ticket. The loop shows the
@@ -36,6 +36,12 @@ Two rules hold everywhere here:
   results go back to the model wrapped as data,
   ``<tool_result tool="name">{json}</tool_result>``, with ``<``, ``>`` and
   ``&`` escaped inside the JSON so the data cannot close the wrapper.
+- **The model reads a bounded view** (M39.22). Each result is wrapped as
+  :func:`model_view` shows it, on the first send and on every re-send of the
+  history: a backtest or compare result leaves out its per-bar trace, and
+  any other result is capped at 32 KiB. The stored conversation and the
+  ``tool_result`` event keep the full result, so the person's cards do not
+  change.
 
 A turn ends with an answer (M39.3): it allows :data:`MAX_TOOL_CALLS_PER_TURN`
 tool calls. A call whose tool and arguments match one refused earlier in the
@@ -108,6 +114,7 @@ from krellbot.agent.confirm import CODE_CONFIRM_UNKNOWN, MESSAGE_CONFIRM_UNKNOWN
 from krellbot.agent.conversation_store import ConversationStore, Profile, StoredMessage, StoreError
 from krellbot.agent.core import SCHEMA_VERSION, AgentToolCore
 from krellbot.agent.persona import MODE_QUESTION, OPENING_LINE, system_prompt
+from krellbot.agent.tools_read import bounded_result
 from krellbot.ai import models as ai_models
 from krellbot.ai.connections import Connection, ConnectionRefused, ConnectionStore, provider_host
 from krellbot.ai.disclosure import egress_disclosure
@@ -409,17 +416,29 @@ def build_krell_core(home: Path, *, clock: Callable[[], float], ledger: ConfirmL
 _TICKET_KEYS = frozenset({"ticket_id", "confirm_ticket"})
 
 
+def _without_tickets(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _without_tickets(item) for key, item in value.items() if key not in _TICKET_KEYS}
+    if isinstance(value, list | tuple):
+        return [_without_tickets(item) for item in value]
+    return value
+
+
 def model_view(value: Any) -> Any:
-    """A copy of a tool result without any ``ticket_id`` or ``confirm_ticket`` key, at any depth.
+    """What the model reads of a tool result: a copy without any ``ticket_id`` or ``confirm_ticket`` key, bounded.
 
     The human's confirm card needs the ticket id; the model must never have
-    it, or it could try to confirm its own calls.
+    it, or it could try to confirm its own calls. The copy is made plain
+    JSON, as :func:`wrap_tool_result` sends it (a ``Decimal`` becomes its
+    text), and then bounded (:func:`~krellbot.agent.tools_read.bounded_result`,
+    M39.22): a backtest or compare result leaves out its per-bar trace, and
+    any other result over 32 KiB is capped. The person's result (the stored
+    message and the ``tool_result`` event) is never changed.
     """
-    if isinstance(value, dict):
-        return {key: model_view(item) for key, item in value.items() if key not in _TICKET_KEYS}
-    if isinstance(value, list | tuple):
-        return [model_view(item) for item in value]
-    return value
+    view = _without_tickets(value)
+    if not isinstance(view, dict):
+        return view
+    return bounded_result(json.loads(json.dumps(view, default=str)))
 
 
 def _tool_label(name: object) -> str:
@@ -428,7 +447,10 @@ def _tool_label(name: object) -> str:
 
 
 def wrap_tool_result(name: str, result: dict) -> str:
-    """``<tool_result tool="name">{json}</tool_result>``: the result as data, ticket ids stripped.
+    """``<tool_result tool="name">{json}</tool_result>``: the result as data, as :func:`model_view` shows it.
+
+    Every send and every later re-send of the history goes through here, so
+    the model only ever reads the bounded view.
 
     ``<``, ``>`` and ``&`` only ever occur inside JSON strings, so escaping
     them as ``\\u003c``, ``\\u003e`` and ``\\u0026`` keeps the JSON exact

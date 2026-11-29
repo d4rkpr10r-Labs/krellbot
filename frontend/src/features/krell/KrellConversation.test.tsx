@@ -462,8 +462,17 @@ describe("Krell conversation", () => {
   });
 });
 
+/** The connect wizard on the Krell tab, to its test screen: Next, the key, Next, the model, Next. */
+async function connectThroughWizard(): Promise<void> {
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  fireEvent.change(await screen.findByLabelText(/api key/i), { target: { value: "sk-test-key" } });
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  fireEvent.click(await screen.findByRole("radio", { name: "claude-test" }));
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+}
+
 describe("Krell tab", () => {
-  it("shows the connect form with no model, then the conversation once one connects", async () => {
+  it("shows the connect wizard with no model, then the conversation once Finish makes the new model active", async () => {
     let connected = false;
     const calls = installFetch((call) => {
       if (call.path === "/api/v1/krell/conversation") {
@@ -483,6 +492,9 @@ describe("Krell tab", () => {
             },
           ],
         });
+      }
+      if (call.path === "/api/v1/ai/models") {
+        return jsonResponse({ ok: true, models: [{ id: "claude-test" }], listed: true });
       }
       if (call.path === "/api/v1/ai/connections" && call.method === "POST") {
         return jsonResponse({
@@ -509,16 +521,15 @@ describe("Krell tab", () => {
     });
 
     renderTab();
-    await screen.findByTestId("ai-connect-form");
+    await screen.findByTestId("ai-connect-wizard");
     expect(screen.queryByTestId("krell-input")).toBeNull();
     expect(calls.some((c) => c.path === "/api/v1/krell/start")).toBe(false);
 
-    fireEvent.change(screen.getByLabelText(/api key/i), { target: { value: "sk-test-key" } });
-    fireEvent.change(screen.getByLabelText(/^model$/i), { target: { value: "claude-test" } });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await connectThroughWizard();
+    fireEvent.click(await screen.findByRole("button", { name: "Finish" }));
 
     await screen.findByTestId("krell-input");
-    expect(screen.queryByTestId("ai-connect-form")).toBeNull();
+    expect(screen.queryByTestId("ai-connect-wizard")).toBeNull();
     await screen.findByText("Hi, I'm Krell.");
     expect(screen.getByText(DISCLOSURE)).toBeDefined();
     expect(calls.filter((c) => c.path === "/api/v1/krell/start")).toHaveLength(1);
@@ -536,7 +547,7 @@ describe("Krell tab", () => {
       return jsonResponse({ ok: false, code: "unexpected", detail: call.path }, 404);
     });
     const { rerender } = renderTab();
-    await screen.findByTestId("ai-connect-form");
+    await screen.findByTestId("ai-connect-wizard");
     expect(screen.queryByTestId("krell-input")).toBeNull();
 
     // The person leaves the tab and activates a model in Settings.
@@ -578,13 +589,13 @@ describe("Krell tab", () => {
     );
 
     await screen.findByTestId("krell-input");
-    expect(screen.queryByTestId("ai-connect-form")).toBeNull();
+    expect(screen.queryByTestId("ai-connect-wizard")).toBeNull();
     expect(screen.getByText("Hi, I'm Krell.")).toBeDefined();
     expect(calls.filter((c) => c.path === "/api/v1/krell/conversation")).toHaveLength(2);
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
-  it("opens the conversation after an add on the connect form when another model is already active", async () => {
+  it("stays on the wizard while another model is active, and opens the conversation once Finish makes the new one active", async () => {
     let added = false;
     const calls = installFetch((call) => {
       if (call.path === "/api/v1/krell/conversation") {
@@ -605,6 +616,9 @@ describe("Krell tab", () => {
           ],
         });
       }
+      if (call.path === "/api/v1/ai/models") {
+        return jsonResponse({ ok: true, models: [{ id: "claude-test" }], listed: true });
+      }
       if (call.path === "/api/v1/ai/connections" && call.method === "POST") {
         added = true;
         return jsonResponse({
@@ -614,20 +628,29 @@ describe("Krell tab", () => {
         });
       }
       if (call.path === "/api/v1/ai/connections") {
-        // Another connection, activated in Settings, stays active: onConnected never fires.
+        // Another connection, activated in Settings, is active until Finish.
         return jsonResponse({ ok: true, connections: [], active: CONNECTION.id });
+      }
+      if (call.path === "/api/v1/ai/connections/c_bbbbbbbbbbbb/activate") {
+        return jsonResponse({ ok: true, connection: { ...CONNECTION, id: "c_bbbbbbbbbbbb", active: true } });
       }
       return jsonResponse({ ok: false, code: "unexpected", detail: call.path }, 404);
     });
     renderTab();
-    await screen.findByTestId("ai-connect-form");
-    fireEvent.change(screen.getByLabelText(/api key/i), { target: { value: "sk-test-key" } });
-    fireEvent.change(screen.getByLabelText(/^model$/i), { target: { value: "claude-test" } });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await screen.findByTestId("ai-connect-wizard");
+    await connectThroughWizard();
+    // The check passed, but the other model is still the active one: the tab stays on the wizard.
+    await screen.findByRole("button", { name: "Finish" });
+    expect(screen.queryByText("Ready for Krell")).toBeNull();
+    expect(calls.filter((c) => c.path === "/api/v1/krell/conversation")).toHaveLength(1);
+    // Finish makes the new model the active one (M39.11), and the tab opens the conversation.
+    fireEvent.click(screen.getByRole("button", { name: "Finish" }));
 
     await screen.findByTestId("krell-input");
-    expect(screen.queryByTestId("ai-connect-form")).toBeNull();
-    expect(calls.some((c) => c.path.endsWith("/activate"))).toBe(false);
+    expect(screen.queryByTestId("ai-connect-wizard")).toBeNull();
+    expect(calls.filter((c) => c.path.endsWith("/activate")).map((c) => c.path)).toEqual([
+      "/api/v1/ai/connections/c_bbbbbbbbbbbb/activate",
+    ]);
     expect(calls.filter((c) => c.path === "/api/v1/krell/conversation")).toHaveLength(2);
   });
 });

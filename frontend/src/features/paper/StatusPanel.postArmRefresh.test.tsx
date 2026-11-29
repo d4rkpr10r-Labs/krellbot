@@ -290,12 +290,13 @@ describe("StatusPanel post-arm automatic status refresh (Paper tab)", () => {
 
   it("a second confirmed Arm in the same mount performs exactly one further bounded read (epoch guard), never polling", async () => {
     // Arm -> disarm -> arm again on the same mounted panel. Disarm performs
-    // no follow-up read (existing contract), so exactly three reads happen:
-    // mount, post-arm #1, post-arm #2.
+    // one read for another running strategy, so exactly four reads happen:
+    // mount, post-arm #1, after-stop, post-arm #2.
     const getStatus = vi
       .fn()
       .mockResolvedValueOnce(unarmed()) // mount
       .mockResolvedValueOnce(armedStatus({ entries_paused: true })) // post-arm #1
+      .mockResolvedValueOnce(unarmed()) // after stop: nothing else running
       .mockResolvedValueOnce(armedStatus({ entries_paused: true })); // post-arm #2
     const client = makeClient({
       getStatus,
@@ -320,19 +321,21 @@ describe("StatusPanel post-arm automatic status refresh (Paper tab)", () => {
     await waitFor(() => {
       expect(client.disarm).toHaveBeenCalledTimes(1);
     });
-    // Disarm applies its confirmed state directly and performs no
-    // reconciliation read (the existing reducer contract): still 2 reads.
+    // Disarm applies its confirmed state, then reads once for another
+    // running strategy (none here): 3 reads.
     await screen.findByTestId("paper-arm-form");
-    expect(getStatus).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(getStatus).toHaveBeenCalledTimes(3);
+    });
 
     await armFromForm();
     await waitFor(() => {
-      expect(getStatus).toHaveBeenCalledTimes(3);
+      expect(getStatus).toHaveBeenCalledTimes(4);
     });
     const entries = await screen.findByTestId("paper-status-entries");
     expect(entries.textContent).toMatch(/Entries paused/);
 
     await settle(120);
-    expect(getStatus).toHaveBeenCalledTimes(3);
+    expect(getStatus).toHaveBeenCalledTimes(4);
   });
 });
