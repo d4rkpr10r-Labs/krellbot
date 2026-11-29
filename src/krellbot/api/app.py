@@ -3896,10 +3896,11 @@ def create_app(
             )
 
         scheduler = await asyncio.to_thread(
-            kb_supervise.scheduler_status,
+            kb_supervise.effective_scheduler_status,
             s.home,
             write_root=_scheduler_write_root(s),
             supervisor=_scheduler_supervisor(s),
+            now=_app_now(s),
         )
         records = alerts_app.current_arm_ticks(_read_journal_records(s.home), armed)
         latest = records[-1] if records else None

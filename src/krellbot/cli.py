@@ -1971,7 +1971,9 @@ def cmd_service(args):
     """`krellbot service install|uninstall [--dry-run] [--root PATH]`.
 
     `krellbot service heartbeat` is the scheduler's 15-minute check
-    (plumbing); see ``cmd_service_heartbeat``.
+    (plumbing); see ``cmd_service_heartbeat``. `krellbot service run
+    --container` is the scheduler loop for a container, which has no OS
+    scheduler (plumbing); see ``krellbot.service.container``.
     """
     from krellbot import service as kb_service
 
@@ -1987,6 +1989,10 @@ def cmd_service(args):
             print("usage: krellbot service heartbeat", file=sys.stderr)
             return 2
         return cmd_service_heartbeat(home=kb_paths.home())
+    if sub == "run":
+        from krellbot.service import container as kb_container
+
+        return kb_container.main(args[1:])
     dry_run = False
     write_root: Path | None = None
     executable: str | None = None

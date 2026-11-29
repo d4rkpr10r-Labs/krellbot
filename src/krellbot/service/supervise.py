@@ -38,6 +38,7 @@ from krellbot import doctor
 from krellbot import journal as kb_journal
 from krellbot import paths as kb_paths
 
+from . import container as kb_container
 from . import render
 
 SCHEMA_VERSION = "1"
@@ -680,6 +681,35 @@ def scheduler_status(
         "enabled": enabled,
         "last_error": get_last_error(home),
     }
+
+
+def effective_scheduler_status(
+    home: Path,
+    *,
+    write_root: Path,
+    supervisor: PlatformSupervisor,
+    now: int,
+) -> dict[str, object]:
+    """``scheduler_status``, counting a container scheduler's heartbeat file.
+
+    A container has no OS scheduler; its loop (``krellbot service run
+    --container``) writes a heartbeat file instead. Under two hours old, the
+    scheduler is installed and enabled. Older, it is stale: installed but not
+    enabled, unless OS units are installed, which then decide. With no file,
+    the OS units decide. Same closed shape as ``scheduler_status``.
+    """
+    found = kb_container.read_status(home, now=now)
+    if found is not None and found.fresh:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "installed": True,
+            "enabled": True,
+            "last_error": get_last_error(home),
+        }
+    status = scheduler_status(home, write_root=write_root, supervisor=supervisor)
+    if found is not None and not status["installed"]:
+        return {**status, "installed": True, "enabled": False}
+    return status
 
 
 def install_scheduler(

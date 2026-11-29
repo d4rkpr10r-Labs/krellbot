@@ -10,6 +10,13 @@
 # loopback only and asks for the Tailscale owner login (placeholder values;
 # no Tailscale is contacted).
 #
+# Then the scheduler: on a second fresh volume with no network, it arms a
+# paper pack, runs `krellbot service run --container` with an offline candle
+# fixture, and checks that the start-up catch-up records a tick, that doctor
+# and a workstation on the same /data report the scheduler installed and
+# enabled, that it writes only under /data, and that docker stop ends it
+# with exit 0.
+#
 # Exits non-zero on any failure. Needs a running Docker daemon. It publishes
 # no port and never pushes the image.
 #
@@ -25,6 +32,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="krellbot-smoke-$$"
 TS_NAME="krellbot-smoke-ts-$$"
 VOLUME="krellbot-smoke-data-$$"
+SCHED_NAME="krellbot-smoke-scheduler-$$"
+SCHED_WS_NAME="krellbot-smoke-scheduler-ws-$$"
+SCHED_VOLUME="krellbot-smoke-scheduler-data-$$"
 LOOPBACK_HOST="127.0.0.1:8765"
 FOREIGN_HOST="krellbot.example.com"
 
@@ -82,6 +92,74 @@ for name in ("/proc/net/tcp", "/proc/net/tcp6"):
             ip = ipaddress.IPv6Address(b"".join(raw[i:i + 4][::-1] for i in range(0, 16, 4)))
         print(f"{ip}:{int(port, 16)}")'
 
+# The scheduler fixture: a paper pack and 48 flat hourly candles ending at
+# the last closed hour, written into /data. Offline test data, not a market.
+FIXTURE='import json, time
+pack = {"schema_version": 1, "id": "smoke-scheduler", "version": "1.0.0", "label": "Smoke scheduler",
+        "author": "krellbot container smoke", "timeframe": "1h",
+        "indicators": {"sma20": {"fn": "sma", "src": "close", "len": 20}},
+        "entry": ["close", ">", "sma20"], "exit": ["close", "<", "sma20"],
+        "risk": {"max_account_pct": 25, "stop": {"type": "pct", "pct": 5}},
+        "markets": [{"venue": "kraken", "pair": "SUIUSD"}]}
+json.dump(pack, open("/data/smoke-pack.json", "w"))
+forming = int(time.time()) // 3600 * 3600
+rows = ["ts_ms,open,high,low,close,volume"]
+rows += ["%d,2.0000,2.0100,1.9900,2.0000,1000" % ((forming - i * 3600) * 1000) for i in range(48, 0, -1)]
+open("/data/smoke-candles.csv", "w").write("\n".join(rows) + "\n")
+print("fixture: /data/smoke-pack.json and", len(rows) - 1, "hourly candles")'
+
+# Exit 0 once the journal holds a tick record and the scheduler heartbeat
+# file names a last tick; print both.
+TICKED='import glob, json
+ticks = []
+for name in sorted(glob.glob("/data/journal/*.jsonl")):
+    for line in open(name, encoding="utf-8"):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if rec.get("kind") == "tick":
+            ticks.append(rec)
+try:
+    beat = json.load(open("/data/service/scheduler_heartbeat.json", encoding="utf-8"))
+except (OSError, ValueError):
+    beat = None
+if not ticks or not beat or not beat.get("last_tick"):
+    raise SystemExit(1)
+detail = ticks[-1].get("detail") or {}
+print("tick records:", len(ticks), "- last:", ticks[-1].get("venue"), detail.get("pair"), "reason=%s" % detail.get("reason"))
+print("scheduler_heartbeat.json:", json.dumps(beat, sort_keys=True))'
+
+# What doctor says about the scheduler (doctor exits 1 on the container's
+# keychain warning, so only its JSON is read).
+DOCTOR='import json, subprocess
+report = json.loads(subprocess.run(["krellbot", "doctor", "--json", "--skip-clock"], capture_output=True, text=True).stdout)
+print("service_installed:", json.dumps(report["service_installed"]))
+print("scheduler warnings:", json.dumps([w for w in report["warnings"] if "scheduler" in w]))'
+
+# Paper health as the browser reads it: redeem the bootstrap token, then GET
+# /api/v1/paper/health with the session. Prints the status, then the fields.
+HEALTH='import http.client, json, re
+HOST, ORIGIN = "127.0.0.1:8765", "http://127.0.0.1:8765"
+def call(method, path, body=None, headers=None):
+    c = http.client.HTTPConnection("127.0.0.1", 8765, timeout=60)
+    h = {"Host": HOST, **(headers or {})}
+    data = None if body is None else json.dumps(body).encode()
+    if data is not None:
+        h["Content-Type"] = "application/json"
+    c.request(method, path, body=data, headers=h)
+    r = c.getresponse()
+    return r.status, r.getheader("Set-Cookie") or "", r.read()
+_, _, html = call("GET", "/")
+token = re.search(rb"name=\"krellbot-bootstrap\" content=\"([^\"]+)\"", html).group(1).decode()
+_, cookie, _ = call("POST", "/api/v1/session/bootstrap", {"token": token}, {"Origin": ORIGIN})
+session = re.search(r"krellbot_session=([^;]+)", cookie).group(1)
+status, _, body = call("GET", "/api/v1/paper/health", headers={"Origin": ORIGIN, "Cookie": "krellbot_session=" + session})
+health = json.loads(body)
+keys = ("armed", "state", "scheduler_installed", "scheduler_enabled", "scheduler_error")
+print(status)
+print(json.dumps({k: health.get(k) for k in keys}, sort_keys=True))'
+
 status=0
 fail() {
   echo "FAIL: $*" >&2
@@ -90,14 +168,14 @@ fail() {
 
 cleanup() {
   local rc=$? c
-  for c in "$NAME" "$TS_NAME"; do
+  for c in "$NAME" "$TS_NAME" "$SCHED_NAME" "$SCHED_WS_NAME"; do
     if { [ "$rc" -ne 0 ] || [ "$status" -ne 0 ]; } && docker inspect "$c" >/dev/null 2>&1; then
       echo "--- $c logs ---" >&2
       docker logs "$c" >&2 || true
     fi
   done
-  docker rm -f -v "$NAME" "$TS_NAME" >/dev/null 2>&1 || true
-  docker volume rm "$VOLUME" >/dev/null 2>&1 || true
+  docker rm -f -v "$NAME" "$TS_NAME" "$SCHED_NAME" "$SCHED_WS_NAME" >/dev/null 2>&1 || true
+  docker volume rm "$VOLUME" "$SCHED_VOLUME" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -221,6 +299,74 @@ if docker exec "$TS_NAME" /usr/local/bin/krellbot-healthcheck; then
   echo "health check: passes"
 else
   fail "the health check fails with Tailscale settings"
+fi
+
+echo "== 4. the scheduler ticks a paper run on a shared /data (offline candles, no network)"
+docker volume create "$SCHED_VOLUME" >/dev/null
+docker run --rm --network none -v "$SCHED_VOLUME:/data" "$IMAGE" python -c "$FIXTURE"
+docker run --rm --network none -v "$SCHED_VOLUME:/data" "$IMAGE" \
+  krellbot arm /data/smoke-pack.json --venue kraken --mode paper --paper-balance 1000
+docker run -d --name "$SCHED_NAME" --network none -v "$SCHED_VOLUME:/data" "$IMAGE" \
+  krellbot service run --container -- --venue kraken --offline-candles /data/smoke-candles.csv >/dev/null
+ticked=""
+for _ in $(seq 1 60); do
+  if ticked="$(docker exec "$SCHED_NAME" python -c "$TICKED" 2>/dev/null)"; then
+    break
+  fi
+  ticked=""
+  if [ "$(docker inspect -f '{{.State.Running}}' "$SCHED_NAME")" != "true" ]; then
+    break
+  fi
+  sleep 1
+done
+if [ -z "$ticked" ]; then
+  fail "the scheduler recorded no tick"
+  exit 1
+fi
+echo "$ticked"
+
+doctor_out="$(docker exec "$SCHED_NAME" python -c "$DOCTOR")"
+echo "doctor: $(tr '\n' ' ' <<<"$doctor_out")"
+if ! grep -qx 'service_installed: true' <<<"$doctor_out" || ! grep -qx 'scheduler warnings: \[\]' <<<"$doctor_out"; then
+  fail "doctor does not report a fresh scheduler"
+fi
+
+docker run -d --name "$SCHED_WS_NAME" --network none -v "$SCHED_VOLUME:/data" "$IMAGE" >/dev/null
+health=""
+for _ in $(seq 1 60); do
+  if out="$(probe "$SCHED_WS_NAME" /api/v1/capabilities "$LOOPBACK_HOST" 2>/dev/null)" && [ "$(head -n1 <<<"$out")" = "200" ]; then
+    health="$(docker exec "$SCHED_WS_NAME" python -c "$HEALTH")"
+    break
+  fi
+  if [ "$(docker inspect -f '{{.State.Running}}' "$SCHED_WS_NAME")" != "true" ]; then
+    break
+  fi
+  sleep 1
+done
+echo "GET /api/v1/paper/health -> $(tr '\n' ' ' <<<"$health")"
+if [ "$(head -n1 <<<"$health")" != "200" ] \
+  || ! grep -q '"scheduler_installed": true' <<<"$health" \
+  || ! grep -q '"scheduler_enabled": true' <<<"$health"; then
+  fail "paper health does not report the scheduler installed and enabled"
+fi
+
+sched_diff="$(docker diff "$SCHED_NAME")"
+sched_outside="$(grep -Ev '^[ACD] /data(/|$)' <<<"$sched_diff" || true)"
+echo "scheduler docker diff outside /data: ${sched_outside:-<none>}"
+if [ -n "$sched_outside" ]; then
+  fail "the scheduler wrote outside /data"
+fi
+
+stop_started=$SECONDS
+docker stop -t 30 "$SCHED_NAME" >/dev/null
+stop_seconds=$((SECONDS - stop_started))
+sched_exit="$(docker inspect -f '{{.State.ExitCode}}' "$SCHED_NAME")"
+echo "docker stop: exit code $sched_exit after ${stop_seconds}s"
+sched_log="$(docker logs "$SCHED_NAME" 2>&1)"
+echo "--- scheduler log ---"
+echo "$sched_log"
+if [ "$sched_exit" != "0" ] || ! grep -q 'scheduler: stopped' <<<"$sched_log"; then
+  fail "the scheduler did not stop cleanly on SIGTERM"
 fi
 
 if [ "$status" -ne 0 ]; then
