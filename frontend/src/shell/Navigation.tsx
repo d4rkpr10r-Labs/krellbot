@@ -1,4 +1,12 @@
-import { useEffect, useId, useState, type JSX, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type JSX,
+  type KeyboardEvent,
+} from "react";
 import "./Navigation.signal.css";
 
 export type View =
@@ -35,6 +43,8 @@ export const MORE_VIEWS: ReadonlyArray<NavItem> = [
   { id: "operations", label: "Operations" },
   { id: "deployments", label: "Deploy" },
 ];
+
+const INDICATOR_HEIGHT = 2;
 
 const MORE_IDS = new Set<View>(MORE_VIEWS.map((view) => view.id));
 
@@ -86,6 +96,50 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
   }, [active, activeInMore]);
 
   const effectiveMoreOpen = activeInMore || moreOpen;
+
+  // Sliding active-tab underline (M39.16). One indicator for the whole strip,
+  // moved with transform only: translate to the active tab, scaleX to its
+  // width. It is placed after layout, and the transition is armed only once
+  // it has a first position, so the first paint never slides in from 0.
+  const navRef = useRef<HTMLElement | null>(null);
+  const [indicator, setIndicator] = useState<{
+    x: number;
+    y: number;
+    width: number;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!nav) {
+      return undefined;
+    }
+    const place = (): void => {
+      const tab = nav.querySelector<HTMLElement>(".kbot-nav__item--active");
+      if (!tab || tab.offsetWidth === 0) {
+        setIndicator(null);
+        return;
+      }
+      const navBox = nav.getBoundingClientRect();
+      const tabBox = tab.getBoundingClientRect();
+      const next = {
+        x: Math.round((tabBox.left - navBox.left) * 100) / 100,
+        y: Math.round((tabBox.bottom - navBox.top - INDICATOR_HEIGHT) * 100) / 100,
+        width: Math.round(tabBox.width * 100) / 100,
+      };
+      setIndicator((prev) =>
+        prev && prev.x === next.x && prev.y === next.y && prev.width === next.width
+          ? prev
+          : next,
+      );
+    };
+    place();
+    if (typeof ResizeObserver === "undefined") {
+      return undefined;
+    }
+    const observer = new ResizeObserver(place);
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [active, effectiveMoreOpen]);
 
   const focusOrder: FocusTarget[] = [
     ...PRIMARY_VIEWS.map((view) => ({ kind: "view" as const, id: view.id })),
@@ -178,7 +232,19 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
       role="navigation"
       aria-label="Workstation navigation"
       data-testid="kbot-nav"
+      data-indicator={indicator ? "on" : undefined}
+      ref={navRef}
     >
+      {indicator ? (
+        <span
+          className="kbot-nav__indicator"
+          data-testid="kbot-nav-indicator"
+          aria-hidden="true"
+          style={{
+            transform: `translate(${indicator.x}px, ${indicator.y}px) scaleX(${indicator.width})`,
+          }}
+        />
+      ) : null}
       <div className="kbot-nav__primary" data-testid="kbot-nav-primary">
         {PRIMARY_VIEWS.map((view) => renderViewButton(view))}
         <button
