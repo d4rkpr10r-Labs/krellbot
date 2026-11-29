@@ -514,16 +514,13 @@ test("J9.2 The Armed card after a confirmed paper arm reads as a plain line, wit
     await krellAnswers(scene, () => arm.getByRole("button", { name: "Confirm", exact: true }).click(), SAYS.armed);
     model.assertScriptDone();
 
-    // Preconditions, checked before the pin: the arm happened and the Armed card is on screen. An error here
-    // is thrown before `test.fail()` runs, so it fails the test as a real failure, not as the pinned one.
+    // Preconditions: the arm happened and the Armed card is on screen.
     const config = JSON.parse(readFileSync(join(journey.workstation.homeDir, "config.json"), "utf8")) as { armed: unknown[] };
     expect(config.armed, "exactly one paper strategy is armed").toHaveLength(1);
     const armed = view.getByTestId("krell-item-tool").filter({ hasText: "Armed on paper" });
     await expect(armed).toHaveCount(1);
     expect(await visibleText(armed)).toContain("Armed on paper");
 
-    // The pin. M39.6 kept the Armed card's "Tool: paper_arm" head (ToolResultCard.tsx); M39.24 puts plain words
-    // on it. Playwright applies `test.fail()` from this call on, so only what follows is expected to fail.
     // What a sighted person reads, and what a screen reader hears (the ARIA snapshot includes the
     // screen-reader-only ", outcome: " text the visible text leaves out).
     expect(await visibleText(armed), "the Armed card reads like a raw tool record").not.toMatch(/Tool:|outcome:/i);

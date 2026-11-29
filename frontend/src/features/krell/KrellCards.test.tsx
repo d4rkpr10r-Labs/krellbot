@@ -308,7 +308,7 @@ describe("Result cards", () => {
     );
     renderTab();
     const card = await screen.findByTestId("krell-item-tool");
-    expect(card.textContent).toContain("Armed on paper");
+    expect(card.textContent).not.toContain("paper_arm");
     expect(card.textContent).toContain("Armed on paper");
     expect(within(card).getAllByTestId("krell-label").map((pill) => pill.textContent)).toEqual(["Paper"]);
   });
@@ -505,8 +505,8 @@ describe("Activity in plain words", () => {
     return container.querySelector(".kbot-krell__card-line")?.textContent ?? "";
   }
 
-  it("reads the plain pair and timeframe a refused call sent, upper-cased", () => {
-    expect(refusedWith({ pair: "btc/usd", timeframe: "4h" })).toBe("No price data for BTC/USD 4h yet");
+  it("reads the plain pair and timeframe a refused call sent, exactly as sent", () => {
+    expect(refusedWith({ pair: "btc/usd", timeframe: "4h" })).toBe("No price data for btc/usd 4h yet");
   });
 
   it("falls back to the generic line when the pair is model text, not a pair", () => {

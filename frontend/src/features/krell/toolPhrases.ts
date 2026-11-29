@@ -78,9 +78,9 @@ const VENUE_NAMES = new Map<string, string>([
 const PAIR_SHAPE = /^[A-Za-z0-9]{2,12}([/:_-][A-Za-z0-9]{2,12})?$/;
 const TIMEFRAME_SHAPE = /^[0-9]{1,3}[smhdwM]$/;
 
-/** The pair the call sent, upper-cased, only if it has a plain pair shape; model text never passes. */
+/** The pair the call sent, exactly as sent, only if it has a plain pair shape; model text never passes. */
 function plainPair(pair: unknown): string {
-  return typeof pair === "string" && PAIR_SHAPE.test(pair) ? pair.toUpperCase() : "";
+  return typeof pair === "string" && PAIR_SHAPE.test(pair) ? pair : "";
 }
 
 function plainTimeframe(timeframe: string | undefined): string {
