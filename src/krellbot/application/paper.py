@@ -265,6 +265,13 @@ _PAPER_TAKER_BPS = {
 # the venue risk path; tests/test_paper_assumptions_route.py pins the two equal.
 _PAPER_SLIPPAGE_BPS = 5
 
+# The price step, in decimals, that SUIUSD's fees round down to when no
+# instrument snapshot is on disk. It comes from
+# ``krellbot.venues.paper.default_rules``, the only built-in rules the paper
+# venue has. Copied so the P&L replay never imports the venue risk path.
+# tests/test_paper_pnl_matches_wallet.py pins the two equal.
+_PAPER_BUILT_IN_PRICE_DECIMALS = {"SUIUSD": 4}
+
 
 def _chart_decimal(value: object) -> str | None:
     """Finite Decimal as a plain string (no exponent / trailing zeros)."""
@@ -382,17 +389,58 @@ def _fills_for_pair(state: dict, pair: str) -> list[dict]:
     return fills
 
 
+def _paper_fee_price_decimals(home: Path, venue: str, pair: str, fills: list[dict]) -> int | None:
+    """Decimals of the price step the paper venue rounded ``pair``'s fees down to.
+
+    Reads the rules the same way the venue's rules provider does
+    (``cli._build_paper_rules_provider``): the persisted instrument snapshot
+    through ``pairrules_from_instrument``, else SUIUSD's built-in rules. The
+    snapshot is read as of the pair's last fill, which is when the venue last
+    checked it. So a record that has aged out since then still prices the
+    fills it was used for. Returns None when no rules apply (no fills, or no
+    usable record); the replay then charges the exact fee.
+    """
+    if not fills:
+        return None
+    as_of = max(fill["ts_ms"] for fill in fills) / 1000
+    snapshot = InstrumentRulesSnapshot(home, clock=lambda: as_of)
+    try:
+        return pairrules_from_instrument(snapshot.read_pair(venue, pair, offline=True)).price_decimals
+    except InstrumentMetadataError as exc:
+        if exc.code == METADATA_UNAVAILABLE:
+            return _PAPER_BUILT_IN_PRICE_DECIMALS.get(pair)
+        return None
+    except (OSError, ValueError):
+        return None
+
+
+def _paper_fee(notional: Decimal, fee_bps: Decimal, price_decimals: int | None) -> Decimal:
+    """A fill's taker fee as the paper venue charges it: rounded down to the price step.
+
+    Mirrors the fee on ``PaperVenue``'s entry, exit and stop fills. When the
+    step is unknown (``price_decimals`` is None), the fee stays exact.
+    """
+    fee = notional * fee_bps / Decimal(10_000)
+    if price_decimals is None:
+        return fee
+    return fee.quantize(Decimal(1).scaleb(-price_decimals), rounding=ROUND_DOWN)
+
+
 def _pnl_and_mark_series(
     *,
     venue: str,
     starting_cash: Decimal,
     fills: list[dict],
+    price_decimals: int | None,
 ) -> tuple[list[dict], list[dict]]:
     """Replay fills into P&L + mark series (Decimal-as-string wire points).
 
     P&L at each fill is ``cash + qty * fill_price − starting_cash`` after
-    applying that fill with the paper venue's taker fee bps. Marks are the
-    fill prices themselves — evidence, never a fabricated candle series.
+    that fill is applied the way the paper venue applied it. The fee is the
+    venue's taker bps, rounded down to the pair's price step
+    (``price_decimals``, from ``_paper_fee_price_decimals``), so a flat P&L
+    equals the wallet's cash change exactly. Marks are the fill prices
+    themselves: evidence, never a made-up candle series.
     """
     fee_bps = Decimal(_PAPER_TAKER_BPS.get(venue, 40))
     cash = starting_cash
@@ -402,12 +450,13 @@ def _pnl_and_mark_series(
 
     for fill in fills:
         notional = fill["qty"] * fill["price"]
-        fee = notional * fee_bps / Decimal(10_000)
+        fee = _paper_fee(notional, fee_bps, price_decimals)
+        # Same order of operations as the venue's balance update.
         if fill["side"] == "buy":
-            cash -= notional + fee
+            cash = cash - notional - fee
             qty += fill["qty"]
         else:
-            cash += notional - fee
+            cash = cash + notional - fee
             qty -= fill["qty"]
         equity = cash + qty * fill["price"]
         pnl = equity - starting_cash
@@ -421,8 +470,22 @@ def _pnl_and_mark_series(
     return _downsample_points(pnl_points), _downsample_points(mark_points)
 
 
-def project_paper_pnl_position_chart(home: Path) -> dict:
-    """Closed-shape P&L + position (or mark) series for the armed paper market.
+class PaperChartMarketError(ValueError):
+    """A chart read named a market it cannot draw; ``code`` and ``detail`` go on the wire."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+
+
+def project_paper_pnl_position_chart(
+    home: Path,
+    *,
+    venue: str | None = None,
+    pair: str | None = None,
+) -> dict:
+    """Closed-shape P&L + position (or mark) series for one armed paper market.
 
     * ``position`` — journal tick ``owned_qty_after`` over time for the
       armed ``(venue, pair)``.
@@ -431,19 +494,32 @@ def project_paper_pnl_position_chart(home: Path) -> dict:
     * ``marks`` — fill prices for the same pair (the mark series the
       milestone allows when position evidence is thin).
 
-    When no pack is armed the body is ``{"schema_version", "armed": false}``.
-    Series stay empty rather than fabricated when journal/fills are absent.
-    Uses the first armed record, matching ``/api/v1/paper/position``.
+    ``venue`` and ``pair`` pick the armed record, so each strategy's status
+    draws its own series. Without either, the first armed record is used,
+    as ``/api/v1/paper/position`` does. Only one of them, or a market with
+    no armed record, raises ``PaperChartMarketError`` rather than drawing
+    another strategy's series.
+
+    When no pack is armed and no market is named, the body is
+    ``{"schema_version", "armed": false}``. Series stay empty rather than
+    fabricated when journal/fills are absent.
     """
     home = Path(home)
+    if bool(venue) != bool(pair):
+        raise PaperChartMarketError("market_incomplete", "Send both venue and pair, or neither.")
     try:
         config = kb_config.load_config(home)
     except (OSError, ValueError):
         return {"schema_version": SCHEMA_VERSION, "armed": False}
-    if not config.armed:
+    if venue and pair:
+        selected = kb_config.find_armed(config, venue, pair)
+        if selected is None:
+            raise PaperChartMarketError("not_armed", "No strategy is armed on this venue and pair.")
+        armed = selected
+    elif not config.armed:
         return {"schema_version": SCHEMA_VERSION, "armed": False}
-
-    armed = config.armed[0]
+    else:
+        armed = config.armed[0]
     starting_raw = armed.starting_cash
     starting_cash = Decimal(str(starting_raw)) if starting_raw is not None else Decimal(0)
     starting_text = _chart_decimal(starting_cash) or "0"
@@ -457,6 +533,7 @@ def project_paper_pnl_position_chart(home: Path) -> dict:
         venue=armed.venue,
         starting_cash=starting_cash,
         fills=fills,
+        price_decimals=_paper_fee_price_decimals(home, armed.venue, armed.pair, fills),
     )
 
     return {
@@ -604,11 +681,13 @@ def _venue_equity_series(
     venue: str,
     starting_cash: Decimal,
     fills: list[dict],
+    price_decimals_by_pair: dict[str, int | None],
 ) -> list[dict]:
     """Replay a venue's fills into absolute equity points (cash + marks).
 
     Tracks per-pair qty and last mark so multi-pair wallets mark correctly
-    after each fill. Fees match the paper taker bps used by the P&L chart.
+    after each fill. Fees are charged as the P&L chart charges them: the
+    venue's taker bps, rounded down to each pair's price step.
     """
     fee_bps = Decimal(_PAPER_TAKER_BPS.get(venue, 40))
     cash = starting_cash
@@ -619,13 +698,13 @@ def _venue_equity_series(
     for fill in fills:
         pair = fill["pair"]
         notional = fill["qty"] * fill["price"]
-        fee = notional * fee_bps / Decimal(10_000)
+        fee = _paper_fee(notional, fee_bps, price_decimals_by_pair.get(pair))
         held = qty_by_pair.get(pair, Decimal(0))
         if fill["side"] == "buy":
-            cash -= notional + fee
+            cash = cash - notional - fee
             held += fill["qty"]
         else:
-            cash += notional - fee
+            cash = cash + notional - fee
             held -= fill["qty"]
         qty_by_pair[pair] = held
         mark_by_pair[pair] = fill["price"]
@@ -783,6 +862,7 @@ def project_portfolio_history(home: Path) -> dict:
             venue=row["venue"],
             starting_cash=Decimal(row["starting_cash"]),
             fills=pair_fills,
+            price_decimals=_paper_fee_price_decimals(home, row["venue"], row["pair"], pair_fills),
         )
         row["pnl"] = pnl
         if pnl:
@@ -791,10 +871,18 @@ def project_portfolio_history(home: Path) -> dict:
     series_by_venue: dict[str, list[dict]] = {}
     for venue, starting in venue_start.items():
         state = venue_states.get(venue) or read_paper_state(home, venue)
+        venue_fills = _all_fills(state)
+        fills_by_pair: dict[str, list[dict]] = {}
+        for fill in venue_fills:
+            fills_by_pair.setdefault(fill["pair"], []).append(fill)
         series_by_venue[venue] = _venue_equity_series(
             venue=venue,
             starting_cash=starting,
-            fills=_all_fills(state),
+            fills=venue_fills,
+            price_decimals_by_pair={
+                pair: _paper_fee_price_decimals(home, venue, pair, pair_fills)
+                for pair, pair_fills in fills_by_pair.items()
+            },
         )
 
     body_deployments = sorted(

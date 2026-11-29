@@ -58,6 +58,7 @@ from krellbot.application import user_policy as user_policy_app
 from krellbot.application.live_preflight import build_venue_preflight_transport
 from krellbot.application.live_preflight import evaluate as live_preflight_evaluate
 from krellbot.application.paper import (
+    PaperChartMarketError,
     project_forward_paper_ledger,
     project_owned_position,
     project_paper_assumptions,
@@ -4153,7 +4154,7 @@ def create_app(
 
     @app.get("/api/v1/paper/chart")
     async def paper_chart(request: Request) -> Response:
-        """Return P&L + position (or mark) series for the armed paper market.
+        """Return P&L + position (or mark) series for one armed paper market.
 
         Same session gate as ``GET /api/v1/paper/status`` (``_gate_get``):
         session cookie + loopback Origin + loopback Host, no CSRF. The
@@ -4164,9 +4165,12 @@ def create_app(
         * ``position`` — journal ``owned_qty_after`` over time
         * ``marks`` — fill prices (mark series when position is thin)
 
-        Series stay empty when evidence is missing; nothing is fabricated.
-        When no pack is armed the body is
-        ``{"schema_version": <v>, "armed": false}``. Read-only: never
+        ``venue``+``pair`` query params pick the armed strategy to draw;
+        without them the first armed record is drawn. Only one of them, or
+        a market with no armed strategy, is a 400 with ``code`` and
+        ``detail``. Series stay empty when evidence is missing; nothing is
+        fabricated. When no pack is armed and no market is named the body
+        is ``{"schema_version": <v>, "armed": false}``. Read-only: never
         writes, arms, or flattens.
         """
 
@@ -4175,7 +4179,16 @@ def create_app(
         if denied is not None:
             return denied
 
-        body = project_paper_pnl_position_chart(s.home)
+        venue = (request.query_params.get("venue") or "").strip() or None
+        pair = (request.query_params.get("pair") or "").strip() or None
+        try:
+            body = project_paper_pnl_position_chart(s.home, venue=venue, pair=pair)
+        except PaperChartMarketError as err:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": err.code, "detail": err.detail},
+                status_code=400,
+                headers={"Cache-Control": "no-store"},
+            )
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/v1/paper/history")
