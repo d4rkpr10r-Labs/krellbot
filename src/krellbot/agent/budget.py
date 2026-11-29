@@ -1,4 +1,9 @@
-"""Token budget check against the operator's agent limits."""
+"""Token budget check against the operator's agent limits.
+
+The counts are the tokens providers reported, and nothing else: a call the
+provider did not report (an unreported usage row, M39.8) adds nothing, and no
+token count is ever estimated for it.
+"""
 
 from __future__ import annotations
 

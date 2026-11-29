@@ -36,12 +36,19 @@
  * confirm card are disabled (each card says why), and only Try again ends
  * the pause. Switching to another connection, or signing out, clears it. An
  * error that kept the provider's request id shows it, after a reload too.
+ *
+ * Usage (M39.8, owner decision 6): the chat shows no token counts. The
+ * composer footer holds the disclosure and a small context ring (the last
+ * reported request's input tokens over the model's window), shown only when
+ * the engine sent both numbers. Once a token limit is hit, the "Token budget
+ * reached" line shows above the composer. Counts live in Settings → Usage.
  */
 import { useEffect, useId, useRef, type FormEvent, type JSX } from "react";
 import krellAvatar from "../../assets/character/krell-pfp-160.webp";
-import { BudgetMeter } from "./BudgetMeter";
+import { BudgetReached } from "./BudgetMeter";
 import { MODE_REPLIES, type KrellDecision, type KrellMode } from "./client";
 import { ConfirmCard, confirmOutcomes, isPressable, type ConfirmOutcome } from "./ConfirmCard";
+import { ContextRing } from "./ContextRing";
 import { useKrell, type KrellItem } from "./KrellConversationProvider";
 import { groupToolRows, ToolSteps, type NonToolItem } from "./ToolResultCard";
 import "./krell.css";
@@ -395,7 +402,7 @@ export function KrellConversation(): JSX.Element {
           )}
         </ol>
       </div>
-      {krell.budget ? <BudgetMeter budget={krell.budget} /> : null}
+      {krell.budget?.exhausted ? <BudgetReached /> : null}
       {krell.pending ? (
         <p className="kbot-krell__line" role="status">
           Krell is answering…
@@ -449,10 +456,15 @@ export function KrellConversation(): JSX.Element {
           Send
         </button>
       </form>
-      {disclosure && disclosure.kind === "notice" ? (
-        <p className="kbot-krell__fineprint" data-testid="krell-disclosure">
-          {disclosure.text}
-        </p>
+      {(disclosure && disclosure.kind === "notice") || krell.context ? (
+        <div className="kbot-krell__composer-foot">
+          {disclosure && disclosure.kind === "notice" ? (
+            <p className="kbot-krell__fineprint" data-testid="krell-disclosure">
+              {disclosure.text}
+            </p>
+          ) : null}
+          {krell.context ? <ContextRing context={krell.context} /> : null}
+        </div>
       ) : null}
     </div>
   );

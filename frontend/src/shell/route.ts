@@ -31,6 +31,7 @@ export type SettingsSection =
   | "keys"
   | "ai"
   | "agents"
+  | "usage"
   | "safety"
   | "trust"
   | "privacy"
@@ -41,6 +42,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
   "keys",
   "ai",
   "agents",
+  "usage",
   "safety",
   "trust",
   "privacy",
