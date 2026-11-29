@@ -156,14 +156,15 @@ def test_an_identical_call_refused_earlier_in_the_turn_is_not_sent_again(home):
         ("tour_step", "refused", CODE_TOUR_STEP_NOT_FOUND),
         ("tour_step", "refused", CODE_REPEAT),
         ("tour_step", "refused", CODE_REPEAT),
+        ("set_profile", "refused", krell_loop.CODE_PROFILE_INVALID),
         ("set_profile", "refused", CODE_REPEAT),
         ("tour_step", "refused", CODE_TOUR_STEP_NOT_FOUND),
         ("tour_step", "ok", "ok"),
     ]
     rows = _agent_rows(home)
-    assert [rows[i]["params"] for i in (1, 2, 3)] == [{}, {}, {}]
+    assert [rows[i]["params"] for i in (1, 2, 4)] == [{}, {}, {}]
     assert rows[0]["params"] == MISSING_STEP
-    assert rows[4]["params"] == {"step_id": "another-missing-step"}
+    assert rows[5]["params"] == {"step_id": "another-missing-step"}
     # Krell hears the repeat refusal as data, and every call is answered.
     assert model.calls == 6
     assert _text(events) == "Those steps do not exist, so here is the list instead."
