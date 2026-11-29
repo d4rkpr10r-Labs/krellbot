@@ -16,12 +16,8 @@
  * `backtest`. Nothing here is a fixed engine value, so the journey checks
  * the engine rather than echoing it.
  *
- * One call knows more than the tools tell a model: `backtest`'s
- * `dataset_csv` is the cache file for the market, named from Krellbot's
- * cache layout (`cache/<venue>__<symbol>__<tf>.csv`). After the person
- * presses Not now on `load_candles`, no tool result names that file:
- * `market_snapshot` reports the cached series but not its path. That cache
- * path is the one gap in this script; M39.23 (dataset discovery) closes it.
+ * `backtest`'s `dataset_csv` is read from the `market_snapshot` result for the
+ * market, as a model would (M39.23), never built from the cache layout.
  * Pairs are written the way the draft tool's own example teaches
  * (`BTCUSD`), which the engine accepts, so the script holds no other
  * hidden symbol knowledge. See the J9 report's findings.
@@ -277,6 +273,8 @@ export type SessionFacts = {
   riskCap: number | null;
   requiresLossLimit: boolean;
   rowsCached: number | null;
+  /** Each coin's `dataset_csv`, as its `market_snapshot` result named it. */
+  datasets: Map<string, string>;
   revisions: Map<string, string>;
   backtests: Map<string, { returnPct: number; drawdownPct: number; trades: number }>;
   /** The coin Krell offers to arm, and the exact params of that call. */
@@ -341,7 +339,7 @@ export type SessionOptions = {
 };
 
 export function firstSessionScript(options: SessionOptions = {}): { steps: ScriptStep[]; facts: SessionFacts } {
-  const facts: SessionFacts = { riskCap: null, requiresLossLimit: false, rowsCached: null, revisions: new Map(), backtests: new Map(), armed: null };
+  const facts: SessionFacts = { riskCap: null, requiresLossLimit: false, rowsCached: null, datasets: new Map(), revisions: new Map(), backtests: new Map(), armed: null };
 
   const steps: ScriptStep[] = [
     // 1. The person pressed Standard.
@@ -476,6 +474,10 @@ export function firstSessionScript(options: SessionOptions = {}): { steps: Scrip
         need(snapshots.length === MARKETS.length, `expected ${MARKETS.length} 1h snapshots, saw ${snapshots.length}`);
         const rows = snapshots.map((c) => {
           need(c.result?.ok === true, `market_snapshot ${str(c.args.pair)} 1h was not ok: ${JSON.stringify(c.result?.code)}`);
+          const market = MARKETS.find((m) => m.pair === c.args.pair);
+          need(market, `a snapshot came back for an unknown pair ${JSON.stringify(c.args.pair)}`);
+          need(typeof c.result.dataset_csv === "string" && c.result.dataset_csv !== "", `market_snapshot ${str(c.args.pair)} 1h named no dataset_csv`);
+          facts.datasets.set(market.coin, c.result.dataset_csv);
           return Number(c.result.rows_total);
         });
         need(new Set(rows).size === 1 && rows[0] >= 100, `the cached 1h series differ or are short: ${rows.join(", ")}`);
@@ -507,7 +509,7 @@ export function firstSessionScript(options: SessionOptions = {}): { steps: Scrip
       return {
         toolCalls: MARKETS.map((m) => ({
           name: "backtest",
-          arguments: { revision_id: facts.revisions.get(m.coin), venue: "kraken", dataset_csv: cacheFile(m.symbol) },
+          arguments: { revision_id: facts.revisions.get(m.coin), venue: "kraken", dataset_csv: facts.datasets.get(m.coin) },
         })),
       };
     }),

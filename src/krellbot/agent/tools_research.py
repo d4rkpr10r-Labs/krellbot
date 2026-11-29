@@ -771,6 +771,7 @@ def backtest_spec() -> ToolSpec:
         description=(
             "Backtest a pack file or a draft revision offline against a local dataset. Returns the receipt and "
             "the run identity (run_id and receipt digest) the workstation records for the same inputs. "
+            "Pass as dataset_csv the path that market_snapshot or load_candles returned. "
             "Results are simulated, not market performance."
         ),
         handler=_backtest,
@@ -801,7 +802,8 @@ def compare_spec() -> ToolSpec:
         labels=(LABEL_SIMULATED,),
         description=(
             "Backtest 2 to 4 draft revisions one after another on one local dataset and return each one's "
-            "metrics and run identity side by side. Results are simulated, not market performance."
+            "metrics and run identity side by side. Pass as dataset_csv the path that market_snapshot or "
+            "load_candles returned. Results are simulated, not market performance."
         ),
         handler=_compare,
     )
