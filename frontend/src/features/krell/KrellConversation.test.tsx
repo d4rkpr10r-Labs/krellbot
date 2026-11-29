@@ -274,7 +274,7 @@ describe("Krell conversation", () => {
       </KrellConversationProvider>,
     );
     await screen.findByTestId("krell-item-confirm");
-    expect(screen.getByTestId("krell-item-tool").textContent).toContain("pause_strategy");
+    expect(screen.getByTestId("krell-item-tool").textContent).toContain("pause strategy");
     expect(screen.getByTestId("krell-item-confirm").textContent).toContain("pause_strategy");
     expect(document.body.textContent).not.toContain(TICKET);
     expect(document.body.innerHTML).not.toContain(TICKET);

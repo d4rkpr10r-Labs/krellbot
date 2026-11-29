@@ -1,11 +1,14 @@
 /**
  * The person's Confirm / Not now card for a call Krell asked to run
- * (M38.17). Contract: KRELL-SIGNAL-20261010.
+ * (M38.17, M39.24). Contract: KRELL-SIGNAL-20261010.
  *
  * Drawn only from a `needs_confirm` result or a `confirm_request` event the
- * engine sent. It shows the exact tool and parameters, the agent limits that
- * apply and the estimate. Confirm is the conversation's one sage primary;
- * Not now is secondary. The engine decides on every press:
+ * engine sent. It asks in plain words ("Arm on paper?") and shows the
+ * parameters, the agent limits that apply and the estimate, each named by
+ * `toolPhrases.ts` with its value exactly as the engine sent it. A Details
+ * disclosure, collapsed at first, shows the exact tool and parameters that
+ * will run, raw. Confirm is the conversation's one sage primary; Not now is
+ * secondary. The engine decides on every press:
  *
  * - Not now, or a Confirm that ran: the card settles and is disabled.
  * - A Confirm the engine refused (say a limit lowered since the card
@@ -26,6 +29,7 @@
  */
 import { Fragment, useEffect, useId, useReducer, useState, type JSX, type ReactNode } from "react";
 import type { KrellItem } from "./KrellConversationProvider";
+import { confirmTitle, limitLabel, paramLabel } from "./toolPhrases";
 
 export type ConfirmOutcome =
   | { kind: "open" }
@@ -130,25 +134,50 @@ function about(value: unknown, unit: string): string {
     : "not known";
 }
 
-type FactsProps = { label: string; rows: Array<[string, string]>; empty?: string };
+type FactRows = Array<[string, string]>;
+
+/** Name and value pairs; two names may read alike once in plain words, so rows are keyed by place. */
+function FactList({ rows, raw = false }: { rows: FactRows; raw?: boolean }): JSX.Element {
+  return (
+    <dl className={raw ? "kbot-krell__facts kbot-krell__facts--raw" : "kbot-krell__facts"}>
+      {rows.map(([name, value], index) => (
+        <Fragment key={index}>
+          <dt>{name}</dt>
+          <dd>{value}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+}
+
+type FactsProps = { label: string; rows: FactRows; empty?: string };
 
 function Facts({ label, rows, empty = "" }: FactsProps): JSX.Element {
   return (
     <>
       <p className="kbot-krell__card-sub">{label}</p>
-      {rows.length > 0 ? (
-        <dl className="kbot-krell__facts">
-          {rows.map(([name, value]) => (
-            <Fragment key={name}>
-              <dt>{name}</dt>
-              <dd>{value}</dd>
-            </Fragment>
-          ))}
-        </dl>
-      ) : (
-        <p className="kbot-krell__card-detail">{empty}</p>
-      )}
+      {rows.length > 0 ? <FactList rows={rows} /> : <p className="kbot-krell__card-detail">{empty}</p>}
     </>
+  );
+}
+
+/** Collapsed at first: the exact tool and parameters that will run, as the engine holds them. */
+function Details({ tool, params }: { tool: string; params: Record<string, unknown> }): JSX.Element {
+  const rows: FactRows = Object.entries(params).map(([name, value]) => [name, exact(value)]);
+  const call = tool ? <code className="kbot-krell__code">{tool}</code> : "this tool";
+  return (
+    <details className="kbot-krell__details">
+      <summary className="kbot-krell__details-toggle">
+        <span className="kbot-krell__details-chevron" aria-hidden="true">
+          ▸
+        </span>
+        Details
+      </summary>
+      <p className="kbot-krell__card-detail">
+        Runs {call} {rows.length > 0 ? "with exactly these parameters:" : "with no parameters."}
+      </p>
+      {rows.length > 0 ? <FactList rows={rows} raw /> : null}
+    </details>
   );
 }
 
@@ -207,6 +236,7 @@ export function ConfirmCard({
     );
   } else status = "Nothing runs until you press Confirm.";
 
+  const tool = str(request.tool);
   const params = isRecord(request.params) ? request.params : {};
   const limits = isRecord(request.limits) ? request.limits : {};
   const estimate = isRecord(request.estimate) ? request.estimate : {};
@@ -214,16 +244,16 @@ export function ConfirmCard({
   return (
     <div className="kbot-krell__card kbot-krell__card--confirm" role="group" aria-labelledby={titleId}>
       <p className="kbot-krell__card-title" id={titleId}>
-        Run <span className="kbot-krell__card-tool">{str(request.tool, "this tool")}</span>?
+        {confirmTitle(tool, params)}
       </p>
       <Facts
         label="Parameters"
-        rows={Object.entries(params).map(([name, value]) => [name, exact(value)])}
+        rows={Object.entries(params).map(([name, value]) => [paramLabel(name), exact(value)])}
         empty="No parameters."
       />
       <Facts
         label="Agent limits that apply"
-        rows={Object.entries(limits).map(([name, value]) => [name.replace(/_/g, " "), limitText(value)])}
+        rows={Object.entries(limits).map(([name, value]) => [limitLabel(name), limitText(value)])}
         empty="No agent limits apply to this tool."
       />
       <Facts
@@ -233,6 +263,7 @@ export function ConfirmCard({
           ["Tokens", about(estimate.result_tokens, "tokens")],
         ]}
       />
+      <Details tool={tool} params={params} />
       <div className="kbot-krell__card-actions">
         <button
           type="button"
