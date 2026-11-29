@@ -35,7 +35,17 @@ export type PortfolioDeployment = {
 
 export type PortfolioHistory = {
   schema_version: string;
+  /**
+   * The one currency's total equity while exactly one exists; empty with
+   * several (a sum of USD and USDT means nothing) or none.
+   */
   equity: PortfolioEquityPoint[];
+  /**
+   * Total equity per quote currency (``{"USD": [...], "USDT": [...]}``),
+   * each counted from its runs' starting cash. Absent when no paper run has
+   * a known starting cash.
+   */
+  equity_by_quote?: Record<string, PortfolioEquityPoint[]>;
   deployments: PortfolioDeployment[];
 };
 
@@ -105,23 +115,47 @@ function adaptDeployment(raw: unknown): PortfolioDeployment {
   };
 }
 
-function adaptHistory(raw: Record<string, unknown>): PortfolioHistory {
-  if (!Array.isArray(raw.equity) || !Array.isArray(raw.deployments)) {
-    throw new Error("portfolio history body missing series arrays");
+function adaptEquitySeries(raw: unknown): PortfolioEquityPoint[] {
+  if (!Array.isArray(raw)) {
+    throw new Error("portfolio equity series malformed");
   }
-  const equity: PortfolioEquityPoint[] = [];
-  for (const item of raw.equity) {
+  const series: PortfolioEquityPoint[] = [];
+  for (const item of raw) {
     const point = adaptPnlPoint(item);
     if (point === null) {
       throw new Error("portfolio equity point malformed");
     }
-    equity.push(point);
+    series.push(point);
   }
-  return {
+  return series;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function adaptHistory(raw: Record<string, unknown>): PortfolioHistory {
+  const hasEquity = Array.isArray(raw.equity);
+  const hasByQuote = isRecord(raw.equity_by_quote);
+  if ((!hasEquity && !hasByQuote) || !Array.isArray(raw.deployments)) {
+    throw new Error("portfolio history body missing series arrays");
+  }
+  const history: PortfolioHistory = {
     schema_version: str(raw.schema_version, "1"),
-    equity,
+    equity: hasEquity ? adaptEquitySeries(raw.equity) : [],
     deployments: raw.deployments.map(adaptDeployment),
   };
+  if (isRecord(raw.equity_by_quote)) {
+    const byQuote: Record<string, PortfolioEquityPoint[]> = {};
+    for (const [quote, series] of Object.entries(raw.equity_by_quote)) {
+      if (quote.trim() === "") {
+        throw new Error("portfolio equity currency malformed");
+      }
+      byQuote[quote] = adaptEquitySeries(series);
+    }
+    history.equity_by_quote = byQuote;
+  }
+  return history;
 }
 
 /**

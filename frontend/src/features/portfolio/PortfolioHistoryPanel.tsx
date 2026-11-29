@@ -4,6 +4,7 @@ import { LEFT_IN_PLACE_LABEL, leftInPlaceSentence } from "../paper/leftInPlace";
 import type {
   PortfolioClient,
   PortfolioDeployment,
+  PortfolioEquityPoint,
   PortfolioHistory,
 } from "./client";
 
@@ -11,9 +12,10 @@ import type {
  * Cross-deployment portfolio history from
  * ``GET /api/v1/portfolio/history`` (KRELL-SIGNAL-20261010).
  *
- * Renders the combined equity series and one card per deployment when
- * evidence exists. Empty or failed reads stay unavailable — never
- * fabricated sample bots or a flat zero equity path.
+ * Renders total equity as one named line per currency (USD and USDT are
+ * never added together) and one card per deployment when evidence exists.
+ * Empty or failed reads stay unavailable — never fabricated sample bots or
+ * a flat zero equity path.
  */
 
 export type PortfolioHistoryPanelProps = {
@@ -120,10 +122,6 @@ export function PortfolioHistoryPanel({
   }, [client, refreshKey]);
 
   const history = state.status === "ready" ? state.history : null;
-  const equityValues =
-    history?.equity
-      .map((point) => readFinite(point.value))
-      .filter((value): value is number => value !== null) ?? [];
   const deployments = history?.deployments ?? [];
 
   return (
@@ -168,9 +166,9 @@ export function PortfolioHistoryPanel({
         </p>
       ) : null}
 
-      {state.status === "ready" ? (
+      {state.status === "ready" && history !== null ? (
         <>
-          <EquityPanel series={equityValues.length > 0 ? equityValues : null} />
+          <EquityPanel currencies={equityCurrencies(history)} />
           <DeploymentsPanel deployments={deployments} />
         </>
       ) : null}
@@ -178,7 +176,35 @@ export function PortfolioHistoryPanel({
   );
 }
 
-function EquityPanel({ series }: { series: number[] | null }): JSX.Element {
+/** One currency's total equity: its quote (null for an unnamed legacy series), the exact last value, and the points. */
+type CurrencyEquity = {
+  quote: string | null;
+  last: string | null;
+  values: number[];
+};
+
+function currencyEquity(quote: string | null, points: PortfolioEquityPoint[]): CurrencyEquity {
+  const values = points
+    .map((point) => readFinite(point.value))
+    .filter((value): value is number => value !== null);
+  return { quote, last: points.length > 0 ? points[points.length - 1].value : null, values };
+}
+
+/**
+ * The series to draw: one per currency from ``equity_by_quote``, never a
+ * sum across currencies. A body with only ``equity`` (an older engine) draws
+ * that one line, unnamed.
+ */
+function equityCurrencies(history: PortfolioHistory): CurrencyEquity[] {
+  const byQuote = Object.entries(history.equity_by_quote ?? {});
+  if (byQuote.length > 0) {
+    return byQuote.map(([quote, points]) => currencyEquity(quote, points));
+  }
+  return history.equity.length > 0 ? [currencyEquity(null, history.equity)] : [];
+}
+
+function EquityPanel({ currencies }: { currencies: CurrencyEquity[] }): JSX.Element {
+  const drawable = currencies.some((currency) => currency.values.length > 0);
   return (
     <div
       className="kbot-portfolio__panel"
@@ -186,7 +212,7 @@ function EquityPanel({ series }: { series: number[] | null }): JSX.Element {
       aria-label="Portfolio equity"
     >
       <h3 className="kbot-portfolio__panel-title">Equity</h3>
-      {series === null ? (
+      {!drawable ? (
         <p
           className="kbot-portfolio__empty"
           data-testid="portfolio-equity-unavailable"
@@ -194,13 +220,67 @@ function EquityPanel({ series }: { series: number[] | null }): JSX.Element {
           unavailable — no fill evidence with known starting cash yet
         </p>
       ) : (
-        <EquitySvg series={series} />
+        <>
+          {currencies.length > 1 ? (
+            <p className="kbot-portfolio__note">Each currency keeps its own total.</p>
+          ) : null}
+          {currencies.map((currency) => (
+            <CurrencyChart key={currency.quote ?? ""} currency={currency} />
+          ))}
+        </>
       )}
     </div>
   );
 }
 
-function EquitySvg({ series }: { series: number[] }): JSX.Element {
+function CurrencyChart({ currency }: { currency: CurrencyEquity }): JSX.Element {
+  const lastText =
+    currency.last !== null ? (formatQuoteCents(currency.last) ?? currency.last) : null;
+  return (
+    <figure
+      className="kbot-portfolio__equity"
+      data-testid="portfolio-equity-currency"
+      data-quote={currency.quote ?? undefined}
+    >
+      {currency.quote !== null ? (
+        <figcaption className="kbot-portfolio__equity-caption">
+          <span
+            className="kbot-portfolio__equity-currency"
+            data-testid="portfolio-equity-currency-name"
+          >
+            {currency.quote}
+          </span>
+          {lastText !== null ? (
+            <span
+              className="kbot-portfolio__equity-latest"
+              data-testid="portfolio-equity-latest"
+            >
+              last {lastText}
+            </span>
+          ) : null}
+        </figcaption>
+      ) : null}
+      {currency.values.length > 0 ? (
+        <EquitySvg series={currency.values} quote={currency.quote} />
+      ) : (
+        <p
+          className="kbot-portfolio__empty"
+          data-testid="portfolio-equity-currency-empty"
+        >
+          No fills yet.
+        </p>
+      )}
+    </figure>
+  );
+}
+
+function EquitySvg({
+  series,
+  quote,
+}: {
+  series: number[];
+  quote: string | null;
+}): JSX.Element {
   const plotWidth = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
   const plotHeight = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
   let min = Math.min(...series);
@@ -228,7 +308,11 @@ function EquitySvg({ series }: { series: number[] }): JSX.Element {
       className="kbot-portfolio__svg"
       viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
       role="img"
-      aria-label={`Portfolio equity, ${series.length} points`}
+      aria-label={
+        quote !== null
+          ? `Portfolio equity in ${quote}, ${series.length} points`
+          : `Portfolio equity, ${series.length} points`
+      }
       data-testid="portfolio-equity-chart-svg"
     >
       <rect
@@ -271,7 +355,7 @@ function EquitySvg({ series }: { series: number[] }): JSX.Element {
         y={CHART_HEIGHT - 6}
         textAnchor="middle"
       >
-        fill index
+        starting cash, then each fill
       </text>
     </svg>
   );
