@@ -118,6 +118,50 @@ describe("Paper status entries line", () => {
     expect(getDailyLossLimit.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
+  it("clears the entries line as soon as the person turns the limit off, without Refresh", async () => {
+    let limitOn = true;
+    const getStatus = vi.fn(async () => status());
+    const getDailyLossLimit = vi.fn(async () =>
+      limitOn
+        ? limitRead({ code: "daily_loss_limit" })
+        : limitRead({ daily_loss_limit_pct: null, limit_amount: null, code: null }),
+    );
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "/api/v1/commands") {
+        limitOn = false;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, effect: "changed", code: "daily_loss_limit_off", message: "Limit off." }),
+        } as Response;
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const onStatusMutated = vi.fn();
+    render(
+      <StatusPanel client={client(getStatus, getDailyLossLimit)} select={SELECT} onStatusMutated={onStatusMutated} />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("paper-status-entries").textContent).toBe(HELD);
+    });
+
+    fireEvent.click(screen.getByTestId("paper-daily-loss-limit-toggle"));
+    fireEvent.click(await screen.findByTestId("paper-daily-loss-limit-off"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("paper-daily-loss-limit-state").textContent).toBe(
+        "Off. New buys are never held for a daily loss.",
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("paper-status-entries").textContent).toBe("Entries active");
+    });
+    // The shell's mutation signal re-lists the fleet and the armed records, whose holds follow.
+    expect(onStatusMutated).toHaveBeenCalled();
+    expect(getStatus).toHaveBeenCalledTimes(1);
+  });
+
   it("reads the hold again when Run is selected again, on the shell's refresh key", async () => {
     const getStatus = vi.fn(async () => status());
     const getDailyLossLimit = vi

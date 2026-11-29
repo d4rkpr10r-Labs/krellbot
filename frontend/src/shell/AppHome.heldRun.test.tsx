@@ -49,7 +49,7 @@ function health(over: Partial<PaperHealth> = {}): PaperHealth {
   };
 }
 
-function limitRead(code: string | null): PaperDailyLossLimit {
+function limitRead(code: string | null, over: Partial<PaperDailyLossLimit> = {}): PaperDailyLossLimit {
   return {
     schema_version: "1",
     armed: true,
@@ -60,14 +60,19 @@ function limitRead(code: string | null): PaperDailyLossLimit {
     limit_amount: "50",
     code,
     reason: null,
+    ...over,
   };
 }
 
-function paperClient(read: PaperHealth, code: string | null): PaperClient {
+function paperClient(
+  read: PaperHealth,
+  code: string | null,
+  over: Partial<PaperDailyLossLimit> = {},
+): PaperClient {
   return {
     getStatus: vi.fn(),
     getHealth: vi.fn().mockResolvedValue(read),
-    getDailyLossLimit: vi.fn().mockResolvedValue(limitRead(code)),
+    getDailyLossLimit: vi.fn().mockResolvedValue(limitRead(code, over)),
     pauseEntries: vi.fn(),
     resumeEntries: vi.fn(),
     disarm: vi.fn(),
@@ -127,6 +132,52 @@ describe("Home's paper run line", () => {
     expect(homeStatus().textContent).toContain("Paused: my-sol-breakout");
     expect(homeStatus().getAttribute("data-paper-state")).toBe("paused");
     expect(homeStatus().textContent).toContain("New buys are paused.");
+  });
+
+  // The last tick was held, but the engine's limit read says the hold has
+  // lifted since: the read wins, and the next tick hasn't run yet.
+  it.each([
+    ["the limit was turned off", { daily_loss_limit_pct: null, limit_amount: null }],
+    ["the limit was raised past today's loss", { daily_loss_limit_pct: "90", limit_amount: "900" }],
+    ["the UTC day turned", { day: "2026-11-30" } as Partial<PaperDailyLossLimit>],
+  ])("stops saying Held once the hold lifts: %s", async (_case, over) => {
+    const client = paperClient(health(), null, over);
+    render(<AppHome onNavigate={() => {}} armedPaperRuns={[deployment()]} paperClient={client} />);
+
+    await waitFor(() => {
+      expect(client.getDailyLossLimit).toHaveBeenCalled();
+    });
+    await waitFor(() => {
+      expect(homeStatus().textContent).toContain("Running: my-sol-breakout");
+    });
+    expect(homeStatus().getAttribute("data-paper-state")).toBe("running");
+    expect(screen.queryByTestId("app-home-active-paper-hold")).toBeNull();
+  });
+
+  it("falls back to the last check's hold when the limit can't be read", async () => {
+    const client: PaperClient = {
+      ...paperClient(health(), null),
+      getDailyLossLimit: vi.fn().mockRejectedValue(new Error("daily loss limit read failed: 503")),
+    };
+    render(<AppHome onNavigate={() => {}} armedPaperRuns={[deployment()]} paperClient={client} />);
+
+    await waitFor(() => {
+      expect(homeStatus().textContent).toContain("Held: my-sol-breakout");
+    });
+    expect(homeStatus().textContent).toContain(HELD);
+  });
+
+  it("calls a paused run Paused from the runs read even before or without the health read", async () => {
+    const client: PaperClient = {
+      ...paperClient(health(), null),
+      getHealth: vi.fn().mockRejectedValue(new Error("Paper run status unavailable")),
+    };
+    render(
+      <AppHome onNavigate={() => {}} armedPaperRuns={[deployment({ entries_paused: true })]} paperClient={client} />,
+    );
+
+    expect(homeStatus().textContent).toContain("Paused: my-sol-breakout");
+    expect(homeStatus().getAttribute("data-paper-state")).toBe("paused");
   });
 
   it("keeps Running for a checked run nothing holds", async () => {

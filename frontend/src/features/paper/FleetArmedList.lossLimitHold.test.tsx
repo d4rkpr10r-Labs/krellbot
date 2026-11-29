@@ -77,6 +77,13 @@ describe("fleet Entries", () => {
     expect(within(rowFor("binance", "BTCUSDT")).getByTestId("fleet-armed-entries").textContent).toBe(
       "Entries active",
     );
+    // The held sentence wraps at word boundaries in a narrow (390 px) cell; a short chip keeps one line.
+    expect(within(rowFor("kraken", "SOLUSD")).getByTestId("fleet-armed-entries").className).toContain(
+      "kbot-fleet__chip--wrap",
+    );
+    expect(within(rowFor("binance", "BTCUSDT")).getByTestId("fleet-armed-entries").className).not.toContain(
+      "kbot-fleet__chip--wrap",
+    );
     expect(getDailyLossLimit).toHaveBeenCalledWith({ venue: "kraken", pair: "SOLUSD" });
     expect(getDailyLossLimit).toHaveBeenCalledWith({ venue: "coinbase", pair: "ETH-USD" });
     expect(getDailyLossLimit).toHaveBeenCalledWith({ venue: "binance", pair: "BTCUSDT" });

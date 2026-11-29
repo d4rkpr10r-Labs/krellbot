@@ -271,6 +271,73 @@ describe("WatchRunFacts", () => {
     expect(screen.getByTestId("run-guided-watch-entries").textContent).toMatch(/On$/);
   });
 
+  it("lets the engine's label and limit win over what this screen armed", async () => {
+    const client = watchClient({ getDailyLossLimit: vi.fn(async () => limitRead({ code: null })) });
+    render(
+      <WatchRunFacts
+        client={client}
+        market={MARKET}
+        row={fleetRow()}
+        label="What this screen armed"
+        lossLimit={{ kind: "set", pct: "10" }}
+        strategies={[DRAFT]}
+        loadTimeframe={vi.fn().mockResolvedValue("1h")}
+        onGone={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("run-guided-watch-loss-limit").textContent).toContain("5%, set on this run");
+    });
+    expect(screen.getByTestId("run-guided-watch-loss-limit").textContent).not.toContain("10%");
+    const strategy = screen.getByTestId("run-guided-watch-strategy").textContent ?? "";
+    expect(strategy).toContain("SOL range breakout");
+    expect(strategy).not.toContain("What this screen armed");
+  });
+
+  it("says Reading while the hold is read, never On", async () => {
+    const client = watchClient({ getDailyLossLimit: vi.fn(() => new Promise<PaperDailyLossLimit>(() => undefined)) });
+    render(
+      <WatchRunFacts
+        client={client}
+        market={MARKET}
+        row={fleetRow()}
+        label={null}
+        lossLimit={null}
+        loadTimeframe={vi.fn().mockResolvedValue("1h")}
+        onGone={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(client.getStatus).toHaveBeenCalled();
+    });
+    expect(screen.getByTestId("run-guided-watch-entries").textContent).toBe("New buysReading…");
+  });
+
+  it("says a hold isn't known when the limit can't be read, never a bare On", async () => {
+    const client = watchClient({
+      getDailyLossLimit: vi.fn().mockRejectedValue(new Error("daily loss limit read failed: 503")),
+    });
+    render(
+      <WatchRunFacts
+        client={client}
+        market={MARKET}
+        row={fleetRow()}
+        label={null}
+        lossLimit={null}
+        loadTimeframe={vi.fn().mockResolvedValue("1h")}
+        onGone={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("run-guided-watch-entries").textContent).toBe(
+        "New buysOn. Whether the daily loss limit holds them couldn't be read.",
+      );
+    });
+  });
+
   it("says the limit is off when the engine has none", async () => {
     const client = watchClient({
       getDailyLossLimit: vi.fn(async () => limitRead({ daily_loss_limit_pct: null, limit_amount: null, code: null })),
@@ -316,6 +383,33 @@ describe("RunsList", () => {
     });
     expect(items[0].textContent).not.toContain("New buys on");
     expect(items[1].textContent).toContain("New buys on");
+  });
+});
+
+describe("GuidedRun with several runs going", () => {
+  it("reads each listed run's hold from the engine", async () => {
+    const getDailyLossLimit = vi.fn(async ({ venue, pair }: { venue: string; pair: string }) =>
+      limitRead({ venue, pair, code: venue === "kraken" ? "daily_loss_limit" : null }),
+    );
+    const client = {
+      ...watchClient({ getDailyLossLimit }),
+      listOwnedDrafts: vi.fn().mockResolvedValue([DRAFT]),
+      listFleet: vi.fn().mockResolvedValue(
+        fleet([
+          fleetRow(),
+          fleetRow({ venue: "binance", pair: "BTCUSDT", pack_id: "btc-sma", detail_href: "/?view=workstation" }),
+        ]),
+      ),
+    };
+    render(<GuidedRun {...guidedProps(client)} />);
+
+    const list = await screen.findByTestId("run-guided-runs");
+    const items = within(list).getAllByRole("listitem");
+    await waitFor(() => {
+      expect(items[0].textContent).toContain(HELD);
+    });
+    expect(items[1].textContent).toContain("New buys on");
+    expect(getDailyLossLimit).toHaveBeenCalledWith({ venue: "kraken", pair: "SOLUSD" });
   });
 });
 

@@ -3950,9 +3950,7 @@ def create_app(
             state = "check_incomplete"
         elif refusal == "metadata_stale":
             state = "stale_rules"
-        elif refusal in _DELIBERATE_HOLD_CODES:
-            state, held_reason = "held", refusal
-        elif refusal:
+        elif refusal and refusal not in _DELIBERATE_HOLD_CODES:
             state = "refused"
         elif reason == "no_candles":
             state = "no_candles"
@@ -3962,6 +3960,10 @@ def create_app(
             state = "stale_candles"
         elif latest and _app_now(s) - latest["ts"] >= max(7200, (timeframe_seconds or 0) + 7200):
             state = "stale_check"
+        # A deliberate hold reads as held only on a check that is otherwise
+        # good: a stale candle or an out-of-date check is a fault, and wins.
+        elif refusal in _DELIBERATE_HOLD_CODES:
+            state, held_reason = "held", refusal
         elif latest:
             state = "filled" if has_fill else "checked"
         else:

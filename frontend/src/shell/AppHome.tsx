@@ -4,7 +4,12 @@ import type { DeploymentRow } from "../features/operations/client";
 import { PaperStarterChooser } from "../features/onboarding/PaperStarterChooser";
 import type { StrategyClient } from "../features/strategies/client";
 import type { PaperClient } from "../features/paper/client";
-import { lossLimitHoldText, useLossLimitHold } from "../features/paper/entriesHold";
+import {
+  lossLimitHold,
+  lossLimitHoldText,
+  useDailyLossLimitRead,
+  type LossLimitHold,
+} from "../features/paper/entriesHold";
 import { paperHealthSentence, usePaperHealth } from "../features/paper/paperHealth";
 import { CONSUMER_STARTER_CARDS } from "../features/strategies/consumerStarterCopy";
 import type { StarterCatalogue } from "../features/strategies/StarterPicker.client";
@@ -124,21 +129,28 @@ export function AppHome({
     pair: primaryPaperRun.pair,
   } : undefined, primaryPaperRun);
   // Whether the daily loss limit holds the run's new buys, read beside the
-  // health read's pause, again after each new market check (M39.36).
-  const lossLimitHold = useLossLimitHold(
+  // pause, again after each new market check (M39.36). The engine's current
+  // limit read wins whenever it answers: a limit turned off or raised, or a
+  // new UTC day, lifts the hold before the next tick. The last check's hold
+  // stands in only while that read has no answer (no reader, reading, failed).
+  const primaryMarket = primaryPaperRun ? { venue: primaryPaperRun.venue, pair: primaryPaperRun.pair } : null;
+  const lossRead = useDailyLossLimitRead(
     primaryPaperRun ? paperClient : undefined,
-    primaryPaperRun ? { venue: primaryPaperRun.venue, pair: primaryPaperRun.pair } : null,
+    primaryMarket,
     `${health?.state ?? ""}|${health?.last_check ?? ""}`,
   );
-  const hold =
-    lossLimitHold ??
-    (health?.state === "held" && health.held_reason === "daily_loss_limit" ? "daily_loss_limit" : null);
+  const engineAnswered = lossRead.status === "ready" && primaryMarket !== null;
+  const hold: LossLimitHold | null = engineAnswered
+    ? lossLimitHold(lossRead.value, primaryMarket)
+    : health?.state === "held" && health.held_reason === "daily_loss_limit"
+      ? "daily_loss_limit"
+      : null;
   const paperState: HomePaperState =
-    health?.state === "paused"
+    health?.state === "paused" || primaryPaperRun?.entries_paused === true
       ? "paused"
-      : hold !== null || health?.state === "held"
+      : hold !== null || (!engineAnswered && health?.state === "held")
         ? "held"
-        : health?.state === "checked" || health?.state === "filled"
+        : health?.state === "checked" || health?.state === "filled" || health?.state === "held"
           ? "running"
           : "waiting";
   const hasPaperRun = primaryPaperRun !== null;

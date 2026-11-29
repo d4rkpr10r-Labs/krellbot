@@ -498,9 +498,8 @@ export function ArmedRecordsList({
                     {rows.map((row) => {
                       const isSelected =
                         selected !== null && rowKey(selected) === rowKey(row);
-                      const tone = entriesChipTone(
-                        row.entries_paused || lossLimitHolds.has(marketKey(row)),
-                      );
+                      const held = lossLimitHolds.has(marketKey(row));
+                      const tone = entriesChipTone(row.entries_paused || held);
                       return (
                         <tr
                           key={rowKey(row)}
@@ -527,7 +526,9 @@ export function ArmedRecordsList({
                           <td className="kbot-paper-armed__mono">{row.pack_id}</td>
                           <td>
                             <span
-                              className={`kbot-paper-armed__chip kbot-paper-armed__chip--${tone}`}
+                              className={`kbot-paper-armed__chip kbot-paper-armed__chip--${tone}${
+                                held ? " kbot-paper-armed__chip--wrap" : ""
+                              }`}
                               data-testid={`paper-armed-status-${row.venue}-${row.pair}`}
                             >
                               {entriesFor(row)}

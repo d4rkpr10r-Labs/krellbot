@@ -714,7 +714,9 @@ export function FleetArmedList({
                         </td>
                         <td>
                           <span
-                            className={`kbot-fleet__chip kbot-fleet__chip--${tone}`}
+                            className={`kbot-fleet__chip kbot-fleet__chip--${tone}${
+                              hold !== null ? " kbot-fleet__chip--wrap" : ""
+                            }`}
                             data-testid="fleet-armed-entries"
                           >
                             {entriesStatusText(row.entries_paused, hold)}

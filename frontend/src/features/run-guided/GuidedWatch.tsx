@@ -71,6 +71,9 @@ type Read<T> =
 
 const PAPER_HONESTY = "Paper results are not evidence of live returns.";
 
+/** New buys when the daily-loss-limit read failed: never a bare "On" for a hold not known. */
+const HOLD_NOT_READ = "Whether the daily loss limit holds them couldn't be read.";
+
 function errorText(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
@@ -293,7 +296,11 @@ export function WatchRunFacts({
         </Fact>
         <Fact id="entries" term="New buys">
           {paused !== null
-            ? entriesText(paused, hold)
+            ? lossRead.status === "loading"
+              ? reading
+              : lossRead.status === "failed"
+                ? `${entriesText(paused, null).replace(/\.?$/, ".")} ${HOLD_NOT_READ}`
+                : entriesText(paused, hold)
             : status.status === "loading"
               ? reading
               : unreadable("Whether new buys are on", status)}
