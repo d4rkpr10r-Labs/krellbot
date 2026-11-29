@@ -63,6 +63,17 @@ async function expectFits(page: Page, wizard: Locator, phone: boolean): Promise<
   expect(small, "every wizard control is at least 44px tall").toEqual([]);
 }
 
+/** The view's filled primary buttons: the Krell welcome's go button and every `--primary` button. */
+function primaries(view: Locator): Locator {
+  return view.locator('button.kbot-krell__go, button[class*="--primary"]');
+}
+
+/** Past the wizard's first screen the welcome steps aside, leaving one primary button. */
+async function expectWelcomeAside(view: Locator): Promise<void> {
+  await expect(view.getByTestId("krell-welcome")).toHaveCount(0);
+  await expect(primaries(view)).toHaveCount(1);
+}
+
 async function press(page: Page, key: string, expected: Locator): Promise<void> {
   await page.keyboard.press(key);
   await expect(expected).toBeFocused();
@@ -91,12 +102,14 @@ test("connects a custom endpoint through the four screens with the keyboard alon
     await expect(view.getByTestId("krell-welcome").getByRole("button", { name: "Skip", exact: true })).toBeVisible();
     await expect(wizard.getByRole("button", { name: "Skip", exact: true })).toHaveCount(0);
     await expect(wizard.getByTestId("ai-connect-next")).not.toHaveClass(/--primary/);
+    await expect(primaries(view)).toHaveCount(1);
     await expectFits(page, wizard, true);
     await wizard.getByRole("button", { name: "Next", exact: true }).focus();
     await press(page, "Enter", title);
 
     // 2. Provider and key: the guide's tiers, in its order, with its words.
     await expect(progress).toHaveText("Step 2 of 4");
+    await expectWelcomeAside(view);
     await expect(title).toHaveText("Choose your AI");
     const tiers = wizard.locator('[data-testid^="ai-connect-tier-"]');
     await expect(tiers).toHaveCount(guide.tiers.length);
@@ -123,6 +136,7 @@ test("connects a custom endpoint through the four screens with the keyboard alon
 
     // 3. The model, from the server's own list, recommended first with the guide's notes.
     await expect(progress).toHaveText("Step 3 of 4");
+    await expectWelcomeAside(view);
     await expect(title).toHaveText("Choose a model");
     const recommended = wizard.getByTestId("ai-connect-recommended");
     const option = recommended.getByRole("radio", { name: model.modelId, exact: true });
@@ -145,6 +159,7 @@ test("connects a custom endpoint through the four screens with the keyboard alon
 
     // 4. The engine's connection check, then Finish.
     await expect(progress).toHaveText("Step 4 of 4");
+    await expectWelcomeAside(view);
     await expect(title).toHaveText("Test the connection");
     await expect(title).toBeFocused();
     await expect(wizard.getByTestId("ai-capability-tools")).toHaveText("It works. Krell can use this model and its tools.");
@@ -156,6 +171,8 @@ test("connects a custom endpoint through the four screens with the keyboard alon
 
     await expect(page.getByTestId("krell-view").getByTestId("krell-input")).toBeVisible();
     await expect(page.getByTestId("ai-connect-wizard")).toHaveCount(0);
+    // After Finish the welcome is back, above the conversation.
+    await expect(view.getByTestId("krell-welcome")).toBeVisible();
     const stored = await engineGet<Connections>(page, "/api/v1/ai/connections");
     expect(stored.connections.map((c) => c.model)).toEqual([model.modelId]);
     expect(stored.active).toBe(stored.connections[0]!.id);

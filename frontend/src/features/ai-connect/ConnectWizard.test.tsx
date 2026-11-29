@@ -10,7 +10,7 @@
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BRAIN_COPY, ConnectWizard, type ConnectWizardProps } from "./ConnectWizard";
+import { BRAIN_COPY, ConnectWizard, LEFT_NOTICE, type ConnectWizardProps } from "./ConnectWizard";
 
 vi.mock("../../session", () => ({
   getCsrf: (): string => "test-csrf",
@@ -107,6 +107,10 @@ function installEngine(
     deleteFails?: () => boolean;
     /** Hold a sign-in start's answer until this settles. */
     holdSignin?: Promise<void>;
+    /** The sign-in connects at once and stores this connection. */
+    signinConnects?: string;
+    /** Hold a probe's answer until this settles. */
+    holdProbe?: Promise<void>;
   } = {},
 ): Engine {
   const calls: Call[] = [];
@@ -171,6 +175,7 @@ function installEngine(
         return ok({ effect: "changed", active: id, connection: view(id) });
       }
       if (match[2] === "probe") {
+        await options.holdProbe;
         return ok({ effect: "changed", connection: view(id), probe: { capability: connections.get(id)!.capability, message: "probed" } });
       }
     }
@@ -180,6 +185,10 @@ function installEngine(
     }
     if (c.path === `/api/v1/ai/signin/${FLOW_ID}` && c.method === "DELETE") {
       return ok({ effect: "changed", cancelled: true, flow_id: FLOW_ID, state: "failed", code: "ai_signin_cancelled" });
+    }
+    if (c.path === `/api/v1/ai/signin/${FLOW_ID}` && options.signinConnects) {
+      connections.set(options.signinConnects, { capability: "tools", model: "openrouter/auto" });
+      return ok({ flow_id: FLOW_ID, state: "connected", connection_id: options.signinConnects });
     }
     if (c.path === `/api/v1/ai/signin/${FLOW_ID}`) return ok({ flow_id: FLOW_ID, state: "waiting" });
     return refused(404, "unexpected", `${c.method} ${c.path}`);
@@ -693,6 +702,66 @@ describe("Screen 4: test, then finish", () => {
     expect(engine.calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
   });
 
+  it("finishes with a connection found active when the page becomes visible again", async () => {
+    const engine = installEngine();
+    const { onConnected } = renderWizard();
+    await toTestScreen();
+    const id = [...engine.connections.keys()][0]!;
+    engine.activateElsewhere(id);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await waitFor(() => expect(onConnected).toHaveBeenCalledTimes(1));
+    } finally {
+      visibility.mockRestore();
+    }
+    expect(onConnected.mock.calls[0][0]).toMatchObject({ id, active: true });
+    expect(screen.getByTestId("ai-capability-tools").textContent).toBe("Ready for Krell");
+    cleanup();
+    await act(async () => undefined);
+    expect(engine.calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(engine.connections.has(id)).toBe(true);
+  });
+
+  it("after a back/forward cache restore, goes back to the model screen to test again", async () => {
+    const engine = installEngine();
+    const { onConnected } = renderWizard();
+    await toTestScreen();
+    window.dispatchEvent(new Event("pagehide"));
+    await waitFor(() => expect(engine.connections.size).toBe(0));
+    const restored = new Event("pageshow");
+    Object.defineProperty(restored, "persisted", { value: true });
+    act(() => {
+      window.dispatchEvent(restored);
+    });
+    expect(title().textContent).toBe("Choose a model");
+    expect(screen.getByTestId("ai-connect-left-notice").textContent).toBe(LEFT_NOTICE);
+    expect(LEFT_NOTICE).toBe("The test connection was removed when you left. Test again.");
+    fireEvent.click(next());
+    fireEvent.click(await screen.findByTestId("ai-connect-finish"));
+    await waitFor(() => expect(onConnected).toHaveBeenCalledTimes(1));
+    expect(engine.connections.size).toBe(1);
+    expect(engine.active()).toBe([...engine.connections.keys()][0]);
+  });
+
+  it("cancels a sign-in still waiting when the page goes away", async () => {
+    installEngine();
+    vi.stubGlobal("open", vi.fn(() => null));
+    renderWizard();
+    await toProviderScreen();
+    fireEvent.click(screen.getByRole("radio", { name: "OpenRouter" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with OpenRouter" }));
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "openrouter/auto" } });
+    fireEvent.click(next());
+    await screen.findByTestId("ai-signin-waiting");
+    window.dispatchEvent(new Event("pagehide"));
+    const sent = vi
+      .mocked(fetch)
+      .mock.calls.find(([url, init]) => String(url) === `/api/v1/ai/signin/${FLOW_ID}` && init?.method === "DELETE");
+    expect(sent?.[1]?.keepalive).toBe(true);
+    expect(new Headers(sent?.[1]?.headers).get("X-Krellbot-CSRF")).toBe("test-csrf");
+  });
+
   it("Back while a sign-in is starting opens nothing and cancels it on the engine", async () => {
     let release = (): void => {};
     const holdSignin = new Promise<void>((resolve) => {
@@ -735,6 +804,53 @@ describe("Screen 4: test, then finish", () => {
     await waitFor(() => expect(engine.calls.some((c) => c.method === "DELETE")).toBe(true));
     expect(engine.connections.size).toBe(0);
     expect(onAdded).not.toHaveBeenCalled();
+  });
+});
+
+describe("Telling the page around it", () => {
+  it("reports each screen through onStep, on first show and on every move", async () => {
+    installEngine();
+    const onStep = vi.fn();
+    renderWizard({ onStep });
+    expect(onStep.mock.calls.map((c) => c[0])).toEqual([1]);
+    await toProviderScreen();
+    fireEvent.click(screen.getByTestId("ai-connect-back"));
+    expect(onStep.mock.calls.map((c) => c[0])).toEqual([1, 2, 1]);
+  });
+
+  it("names a sign-in's connection through onStored before its check answers", async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseProbe = (): void => {};
+      const holdProbe = new Promise<void>((resolve) => {
+        releaseProbe = resolve;
+      });
+      const id = "c_signin000000";
+      installEngine({ signinConnects: id, holdProbe });
+      vi.stubGlobal("open", vi.fn(() => null));
+      const onStored = vi.fn();
+      const { onAdded } = renderWizard({ onStored, startAt: 2 });
+      const settle = async (ms: number): Promise<void> => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      };
+      await settle(0);
+      fireEvent.click(screen.getByRole("radio", { name: "OpenRouter" }));
+      fireEvent.click(screen.getByRole("button", { name: "Sign in with OpenRouter" }));
+      fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "openrouter/auto" } });
+      fireEvent.click(next());
+      await settle(0);
+      await settle(2000);
+      // Connected, its check still running: the id is already out.
+      expect(onStored.mock.calls).toEqual([[id]]);
+      expect(onAdded).not.toHaveBeenCalled();
+      releaseProbe();
+      await settle(0);
+      expect(onAdded).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

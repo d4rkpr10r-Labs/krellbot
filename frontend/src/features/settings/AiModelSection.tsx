@@ -266,7 +266,8 @@ export function AiModelSection(): JSX.Element {
           key={wizardRun}
           startAt={2}
           headingLevel={3}
-          onAdded={(c) => setPending(c.id)}
+          // As soon as it is stored, before its check answers, so no refresh can list it.
+          onStored={setPending}
           onConnected={() => {
             setPending(null);
             setAdding(false);

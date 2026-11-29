@@ -5,11 +5,14 @@
  * The wizard's Skip leaves Krell unconnected and changes nothing; the tab
  * then offers to open the wizard again. While the welcome shows, its Skip
  * (which also turns the welcome off) does that, and the wizard shows no Skip
- * of its own. Contract: KRELL-SIGNAL-20261010.
+ * of its own. Past the wizard's first screen the welcome folds away, so the
+ * tab keeps one primary button and no Skip that could drop work in
+ * progress; it returns on Back to the first screen, and after Finish.
+ * Contract: KRELL-SIGNAL-20261010.
  */
 import { useEffect, useId, useRef, useState, type JSX } from "react";
 import { useGuidedPrompts, writeGuidedPrompts } from "../onboarding/guidedPromptsPersistence";
-import { ConnectWizard } from "../ai-connect/ConnectWizard";
+import { ConnectWizard, type Step } from "../ai-connect/ConnectWizard";
 import { KrellConversation } from "./KrellConversation";
 import { useKrell } from "./KrellConversationProvider";
 import "./krell.css";
@@ -63,6 +66,8 @@ export function KrellView({ onTakeTour }: { onTakeTour?: () => void } = {}): JSX
   // Skip on the wizard: no model, nothing changed, the wizard folded away until asked for.
   const [skipped, setSkipped] = useState(false);
   const [reopened, setReopened] = useState(false);
+  // The connect wizard's screen, as it reports it.
+  const [wizardStep, setWizardStep] = useState<Step>(1);
   const reopenRef = useRef<HTMLButtonElement>(null);
   const clearRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -71,7 +76,9 @@ export function KrellView({ onTakeTour }: { onTakeTour?: () => void } = {}): JSX
   const noModel = krell.status === "ready" && krell.connection === null;
   // The welcome shows until the first message; after it, only a small Tour button.
   const started = krell.messages.some((item) => item.kind === "user");
-  const showWelcome = guided && krell.status === "ready" && !started;
+  // Past the wizard's first screen, the welcome steps aside.
+  const wizardUnderway = noModel && !skipped && wizardStep > 1;
+  const showWelcome = guided && krell.status === "ready" && !started && !wizardUnderway;
   const showTourButton = guided && krell.status === "ready" && started && onTakeTour !== undefined;
 
   useEffect(() => {
@@ -177,6 +184,7 @@ export function KrellView({ onTakeTour }: { onTakeTour?: () => void } = {}): JSX
           // With the welcome above, its Skip is the one Skip and its Take the tour the one primary.
           onSkip={showWelcome ? undefined : () => setSkipped(true)}
           quietStart={showWelcome}
+          onStep={setWizardStep}
           focusOnShow={reopened}
         />
       ) : (

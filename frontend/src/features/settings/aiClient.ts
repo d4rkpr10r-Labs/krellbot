@@ -459,8 +459,17 @@ export async function removeConnection(
  * `keepalive` so the request can outlive the page. Nothing waits for an answer.
  */
 export function removeConnectionOnLeave(id: string): void {
+  deleteOnLeave(`/api/v1/ai/connections/${encodeURIComponent(id)}`);
+}
+
+/** Best effort, while the page goes away: cancel a sign-in still waiting (the cancel route, `keepalive`). */
+export function cancelSigninOnLeave(flowId: string): void {
+  deleteOnLeave(`/api/v1/ai/signin/${encodeURIComponent(flowId)}`);
+}
+
+function deleteOnLeave(url: string): void {
   try {
-    void fetch(`/api/v1/ai/connections/${encodeURIComponent(id)}`, {
+    void fetch(url, {
       method: "DELETE",
       credentials: "include",
       keepalive: true,
