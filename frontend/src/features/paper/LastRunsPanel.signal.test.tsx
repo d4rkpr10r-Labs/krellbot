@@ -312,7 +312,7 @@ describe("LastRunsPanel Signal layout — runs list rows", () => {
 
     const refusedRow = screen.getByTestId("paper-last-runs-row-kraken-SUIUSD");
     const refusalCell = refusedRow.querySelector("td.kbot-paper-runs__refusal");
-    expect(refusalCell?.textContent).toBe("store_full");
+    expect(refusalCell?.textContent).toBe("Store full");
     expect(refusalCell?.className).toContain("kbot-paper-runs__refusal--present");
 
     const cleanRow = screen.getByTestId("paper-last-runs-row-kraken-DOTUSD");

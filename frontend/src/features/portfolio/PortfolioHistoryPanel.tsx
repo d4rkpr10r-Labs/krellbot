@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type JSX } from "react";
+import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./PortfolioHistoryPanel.signal.css";
 import { LEFT_IN_PLACE_LABEL, leftInPlaceSentence } from "../paper/leftInPlace";
 import type {
@@ -18,13 +18,19 @@ import type {
 
 export type PortfolioHistoryPanelProps = {
   client: PortfolioClient;
-  /** Bumped to force a fresh read (e.g. after refresh / arm). */
+  /**
+   * Bumped to force a fresh read (e.g. when the person selects Run again).
+   * Mount is not a bump; a newer read always wins over an older one.
+   */
   refreshKey?: number;
 };
 
+const REFRESH_LABEL = "Refresh";
+const REFRESH_BUSY_LABEL = "Refreshing…";
+const REFRESHED_TEXT = "Portfolio history refreshed.";
+
 type LoadState =
   | { status: "idle" }
-  | { status: "loading" }
   | { status: "ready"; history: PortfolioHistory }
   | { status: "failed"; message: string };
 
@@ -91,33 +97,66 @@ export function PortfolioHistoryPanel({
   refreshKey = 0,
 }: PortfolioHistoryPanelProps): JSX.Element {
   const [state, setState] = useState<LoadState>({ status: "idle" });
+  const [reading, setReading] = useState(true);
+  // What the last Refresh press found, for the polite live region.
+  const [announcement, setAnnouncement] = useState("");
   const epochRef = useRef(0);
+  // A Refresh press waiting to be announced. A read that replaces the
+  // press's read (Run selected again) carries the announcement on.
+  const announcePendingRef = useRef(false);
+
+  // One read of the history. The last read stays on screen meanwhile; a
+  // late answer for a superseded read is dropped.
+  const read = useCallback(
+    (announce: boolean): void => {
+      const epoch = ++epochRef.current;
+      announcePendingRef.current = announcePendingRef.current || announce;
+      setReading(true);
+      setAnnouncement("");
+      client
+        .getHistory()
+        .then((history) => {
+          if (epoch !== epochRef.current) {
+            return;
+          }
+          setState({ status: "ready", history });
+          setReading(false);
+          if (announcePendingRef.current) {
+            announcePendingRef.current = false;
+            setAnnouncement(REFRESHED_TEXT);
+          }
+        })
+        .catch((reason: unknown) => {
+          if (epoch !== epochRef.current) {
+            return;
+          }
+          announcePendingRef.current = false;
+          const message =
+            reason instanceof Error && reason.message
+              ? reason.message
+              : "Portfolio history unavailable";
+          setState({ status: "failed", message });
+          setReading(false);
+        });
+    },
+    [client],
+  );
 
   useEffect(() => {
-    const epoch = ++epochRef.current;
-    setState({ status: "loading" });
-    client
-      .getHistory()
-      .then((history) => {
-        if (epoch !== epochRef.current) {
-          return;
-        }
-        setState({ status: "ready", history });
-      })
-      .catch((reason: unknown) => {
-        if (epoch !== epochRef.current) {
-          return;
-        }
-        const message =
-          reason instanceof Error && reason.message
-            ? reason.message
-            : "Portfolio history unavailable";
-        setState({ status: "failed", message });
-      });
+    read(false);
     return () => {
       epochRef.current += 1;
     };
-  }, [client, refreshKey]);
+  }, [read]);
+
+  const lastRefreshKeyRef = useRef(refreshKey);
+  useEffect(() => {
+    if (refreshKey === lastRefreshKeyRef.current) {
+      return;
+    }
+    lastRefreshKeyRef.current = refreshKey;
+    read(false);
+  }, [refreshKey, read]);
 
   const history = state.status === "ready" ? state.history : null;
   const equityValues =
@@ -139,17 +178,38 @@ export function PortfolioHistoryPanel({
             journal + paper fills · cross-deployment equity
           </p>
         </div>
-        {state.status === "ready" ? (
-          <span
-            className="kbot-portfolio__count"
-            data-testid="portfolio-history-count"
+        <div className="kbot-portfolio__header-actions">
+          {state.status === "ready" ? (
+            <span
+              className="kbot-portfolio__count"
+              data-testid="portfolio-history-count"
+            >
+              {deploymentCountLabel(deployments.length)}
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className="kbot-portfolio__refresh"
+            data-testid="portfolio-history-refresh"
+            disabled={reading}
+            aria-busy={reading || undefined}
+            onClick={() => {
+              read(true);
+            }}
           >
-            {deploymentCountLabel(deployments.length)}
-          </span>
-        ) : null}
+            {reading ? REFRESH_BUSY_LABEL : REFRESH_LABEL}
+          </button>
+        </div>
+        <p
+          className="kbot-portfolio__live"
+          role="status"
+          data-testid="portfolio-history-refresh-status"
+        >
+          {announcement}
+        </p>
       </header>
 
-      {state.status === "loading" || state.status === "idle" ? (
+      {state.status === "idle" ? (
         <p
           className="kbot-portfolio__empty"
           data-testid="portfolio-history-loading"

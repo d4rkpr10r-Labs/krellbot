@@ -319,19 +319,17 @@ async function armStrategies(journey: JourneyScope, strategies: Strategy[], {try
 }
 
 /**
- * Read current state the way a person gets it: leave Run and come back
- * (its panels re-read on mount), then press Refresh on the fleet, Paper
- * runs and the ledger. Waits until each shows the latest tick.
+ * Read current state the way a person gets it: select Run again (every Run
+ * panel re-reads once; from another view, they read as Run opens), then
+ * press Portfolio's Refresh. Waits until each shows the latest tick.
  */
 async function refreshRun(page: Page, day?: Day): Promise<void> {
-  await clickNav(page, "Operations");
   await clickNav(page, "Workstation");
   await expandDisclosure(page, "paper-forward-ledger-disclosure");
   await expandDisclosure(page, "paper-portfolio-disclosure");
-  await page.getByTestId("fleet-armed-head").getByRole("button", {name: "Refresh", exact: true}).click();
-  await page.getByTestId("paper-last-runs-refresh").click();
-  await page.getByTestId("paper-forward-ledger-refresh").click();
   await expect(page.getByTestId("paper-forward-ledger-refresh")).toHaveText("Refresh");
+  await page.getByTestId("portfolio-history-refresh").click();
+  await expect(page.getByTestId("portfolio-history-refresh")).toHaveText("Refresh");
   await expect(page.getByTestId("portfolio-history-count")).toBeVisible();
   if (day === undefined) return;
   for (const s of day.strategies.filter((x) => day.ticks[x.coin] > 0)) {
