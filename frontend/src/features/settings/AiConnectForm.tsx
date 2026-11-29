@@ -622,7 +622,7 @@ export function AiConnectForm(props: AiConnectFormProps): JSX.Element {
 
   return (
     <form
-      className="kbot-settings__card"
+      className="kbot-settings__card kbot-settings__grid-form"
       onSubmit={(e) => void submit(e)}
       data-testid="ai-connect-form"
     >
@@ -644,7 +644,7 @@ export function AiConnectForm(props: AiConnectFormProps): JSX.Element {
       </select>
 
       {provider.id === "anthropic" ? (
-        <p className="kbot-settings__card-copy" data-testid="ai-claude-note">
+        <p className="kbot-settings__card-copy kbot-settings__help" data-testid="ai-claude-note">
           {CLAUDE_NOTE}
         </p>
       ) : null}
@@ -689,7 +689,7 @@ export function AiConnectForm(props: AiConnectFormProps): JSX.Element {
             disabled={busy}
             required
           />
-          <p className="kbot-settings__card-copy" data-testid="ai-base-url-hint">
+          <p className="kbot-settings__card-copy kbot-settings__help" data-testid="ai-base-url-hint">
             {LOOPBACK_HINT}
           </p>
         </>
@@ -725,7 +725,7 @@ export function AiConnectForm(props: AiConnectFormProps): JSX.Element {
       />
 
       <p
-        className="kbot-settings__card-copy"
+        className="kbot-settings__card-copy kbot-settings__help"
         data-testid="ai-egress-disclosure"
       >
         {disclosureFor(provider, baseUrl)}
@@ -733,25 +733,25 @@ export function AiConnectForm(props: AiConnectFormProps): JSX.Element {
 
       {offersSignin && unavailable.openrouter ? (
         <p
-          className="kbot-settings__card-copy"
+          className="kbot-settings__card-copy kbot-settings__help"
           data-testid="ai-signin-unavailable"
         >
           {unavailable.openrouter}
         </p>
       ) : offersSignin ? (
-        <p className="kbot-settings__card-copy" data-testid="ai-signin-note">
+        <p className="kbot-settings__card-copy kbot-settings__help" data-testid="ai-signin-note">
           {SIGNIN_NOTE}
         </p>
       ) : null}
       {offersChatgpt && unavailable.chatgpt ? (
         <p
-          className="kbot-settings__card-copy"
+          className="kbot-settings__card-copy kbot-settings__help"
           data-testid="ai-signin-unavailable"
         >
           {unavailable.chatgpt}
         </p>
       ) : offersChatgpt ? (
-        <p className="kbot-settings__card-copy" data-testid="ai-chatgpt-note">
+        <p className="kbot-settings__card-copy kbot-settings__help" data-testid="ai-chatgpt-note">
           {CHATGPT_NOTE}
         </p>
       ) : null}

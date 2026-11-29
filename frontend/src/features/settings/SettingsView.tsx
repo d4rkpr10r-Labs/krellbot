@@ -562,7 +562,7 @@ export function SettingsView({
                 </span>
               </label>
               <p
-                className="kbot-settings__status-line"
+                className="kbot-settings__status-line kbot-settings__help"
                 data-testid="settings-telemetry-status"
                 role="status"
               >
@@ -669,7 +669,7 @@ export function SettingsView({
                   ) : null}
                   {onRedeemReconnect ? (
                     <div
-                      className="kbot-settings__reconnect-paste"
+                      className="kbot-settings__reconnect-paste kbot-settings__grid-form"
                       data-testid="settings-reconnect-paste"
                     >
                       <label
@@ -752,7 +752,7 @@ export function SettingsView({
                   ) : null}
                   {reconnectOffer !== null ? (
                     <div
-                      className="kbot-settings__reconnect-offer"
+                      className="kbot-settings__reconnect-offer kbot-settings__grid-form"
                       data-testid="settings-reconnect-offer"
                     >
                       <ReconnectQr

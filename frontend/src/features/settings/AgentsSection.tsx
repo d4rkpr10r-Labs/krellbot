@@ -416,6 +416,7 @@ function LimitsEditor({ enabled }: { enabled: boolean }): JSX.Element {
     const base = `${ids}-${field}`;
     return (
       <>
+        <div className="kbot-settings__field">
         <p className="kbot-settings__field-label" id={`${base}-group`}>
           {copy.group}
         </p>
@@ -441,6 +442,7 @@ function LimitsEditor({ enabled }: { enabled: boolean }): JSX.Element {
               </span>
             </label>
           ))}
+        </div>
         </div>
         <TextInput
           id={`${base}-names`}
@@ -652,7 +654,7 @@ function TextInput(props: {
         disabled={props.disabled}
         onChange={(event) => props.onChange(event.target.value)}
       />
-      <p className="kbot-settings__status-line" id={hintId}>
+      <p className="kbot-settings__status-line kbot-settings__help" id={hintId}>
         {props.hint}
       </p>
       {props.error ? (
