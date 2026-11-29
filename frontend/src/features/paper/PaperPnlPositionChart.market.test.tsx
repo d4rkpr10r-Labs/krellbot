@@ -106,5 +106,44 @@ describe("PaperPnlPositionChart for one strategy's market", () => {
     );
     expect(screen.queryByTestId("paper-pnl-chart-svg")).toBeNull();
     expect(screen.queryByTestId("paper-position-chart-svg")).toBeNull();
+    // The refused body's market is never named either.
+    expect(
+      screen.getByTestId("paper-pnl-position-chart").getAttribute("aria-label"),
+    ).toBe("Paper P&L and position charts");
+  });
+
+  it("names the drawn strategy's pair and venue in the accessible names", async () => {
+    const client = clientServing();
+    render(<PaperPnlPositionChart client={client} armed={true} market={SOL} />);
+
+    expect(
+      screen.getByTestId("paper-pnl-position-chart").getAttribute("aria-label"),
+    ).toBe("Paper P&L and position charts");
+    await screen.findByTestId("paper-position-chart-svg");
+
+    expect(
+      screen.getByTestId("paper-pnl-position-chart").getAttribute("aria-label"),
+    ).toBe("Paper P&L and position charts for SOLUSD on kraken");
+    expect(screen.getByRole("img", { name: "SOLUSD P&L, 2 points" })).toBeTruthy();
+    expect(
+      screen.getByRole("img", { name: "SOLUSD Position, 2 points" }),
+    ).toBeTruthy();
+    // The visible titles stay short.
+    expect(
+      screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent),
+    ).toEqual(["P&L", "Position"]);
+  });
+
+  it("takes the names from the chart it drew, not from the market it asked for", async () => {
+    const client = {
+      getChart: vi.fn().mockResolvedValue(chartFor(SOL, "3.06676")),
+    };
+    render(<PaperPnlPositionChart client={client} armed={true} />);
+
+    await screen.findByTestId("paper-position-chart-svg");
+    expect(
+      screen.getByTestId("paper-pnl-position-chart").getAttribute("aria-label"),
+    ).toBe("Paper P&L and position charts for SOLUSD on kraken");
+    expect(screen.getByRole("img", { name: "SOLUSD P&L, 2 points" })).toBeTruthy();
   });
 });

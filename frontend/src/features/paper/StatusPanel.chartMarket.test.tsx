@@ -133,4 +133,30 @@ describe("Paper status charts follow the strategy shown", () => {
     await waitFor(() => expect(positionTop()).toBe("3.07"));
     expect(client.getChart).toHaveBeenLastCalledWith({ venue: SOL.venue, pair: SOL.pair });
   });
+
+  it("shows the reading line, not the old strategy's chart, while the new one loads", async () => {
+    const client = twoStrategyClient();
+    let release: (chart: PaperChart) => void = () => undefined;
+    const view = render(
+      <StatusPanel client={client} select={{ venue: BTC.venue, pair: BTC.pair }} />,
+    );
+    await screen.findByTestId("paper-position-chart-svg");
+    expect(positionTop()).toBe("0.0054");
+
+    client.getChart.mockImplementation(
+      () => new Promise<PaperChart>((resolve) => { release = resolve; }),
+    );
+    view.rerender(<StatusPanel client={client} select={{ venue: SOL.venue, pair: SOL.pair }} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("paper-status-pack").textContent).toBe(
+        `${SOL.pack} on ${SOL.venue} ${SOL.pair}`,
+      ),
+    );
+
+    expect(screen.getByTestId("paper-chart-loading").textContent).toBe("Reading paper chart…");
+    expect(screen.queryByTestId("paper-position-chart-svg")).toBeNull();
+
+    release(chartOf(SOL));
+    await waitFor(() => expect(positionTop()).toBe("3.07"));
+  });
 });

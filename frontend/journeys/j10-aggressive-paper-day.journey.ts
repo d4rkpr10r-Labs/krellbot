@@ -29,10 +29,10 @@
  * quantities and prices are not on screen until M39.29, so they are not
  * compared.
  *
- * J10.3 to J10.7 pin what the product gets wrong today
- * (docs/milestones/PARKING.md; fixed by M39.28 to M39.32). Each arms and ticks
- * only what it needs, asserts its preconditions as real checks, and only
- * then marks its one pinned check as expected to fail (see `pinned`).
+ * J10.3 passes since M39.28. J10.4 to J10.7 pin what the product gets wrong
+ * today (docs/milestones/PARKING.md; fixed by M39.29 to M39.32). Each arms
+ * and ticks only what it needs, asserts its preconditions as real checks, and
+ * only then marks its one pinned check as expected to fail (see `pinned`).
  */
 import {mkdirSync, readFileSync, readdirSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
@@ -750,7 +750,7 @@ test("J10.2 Through the chop, pausing BTC holds its next entry and resuming lets
   });
 });
 
-// ---- J10.3 to J10.7: what the product gets wrong today ---------------------------
+// ---- J10.3 (fixed by M39.28) and J10.4 to J10.7: what the product gets wrong today ---
 
 test("J10.3 Each strategy's status shows its own P&L and position charts, not another strategy's", async ({journey}) => {
   const page = journey.page;

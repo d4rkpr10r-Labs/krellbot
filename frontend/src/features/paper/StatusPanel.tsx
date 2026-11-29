@@ -1776,8 +1776,11 @@ export function StatusPanel({
             />
             {/* P&L + position (or mark) series from journal/export APIs,
                 for the strategy this status shows. One read per armed
-                mount / armEpoch bump / market change; fakes in tests. */}
+                mount / armEpoch bump / market change; fakes in tests.
+                Keyed on the market so a switch never shows the old
+                strategy's chart while the new one is read. */}
             <PaperPnlPositionChart
+              key={chartMarket ? `${chartMarket.venue} ${chartMarket.pair}` : "none"}
               client={client}
               armed={true}
               refreshKey={armEpoch}

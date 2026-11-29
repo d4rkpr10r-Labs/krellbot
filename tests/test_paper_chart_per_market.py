@@ -29,6 +29,8 @@ from tests.test_ns06_api import TEST_PORT, _bootstrap_and_get_csrf, _build_app, 
 
 BTC = {"venue": "binance", "pair": PAPER_WAVE_BINANCE_BTC_USDT, "pack": "chart-btc", "cash": Decimal(2000)}
 SUI = {"venue": "kraken", "pair": "SUIUSD", "pack": "chart-sui", "cash": Decimal(1000)}
+# A second strategy on SUI's venue: one Kraken paper wallet holds both pairs' fills.
+KBTC = {"venue": "kraken", "pair": "BTCUSD", "pack": "chart-kraken-btc", "cash": Decimal(1000)}
 
 
 def _write_pack(home: Path, *, pack_id: str, venue: str, pair: str) -> Path:
@@ -285,3 +287,74 @@ def test_chart_for_a_market_checks_the_session_before_the_market(home: Path) -> 
     )
 
     assert (no_session, foreign) == (403, 403)
+
+
+def test_charts_for_two_pairs_on_one_venue_each_carry_only_their_own_fills_and_ticks(home: Path) -> None:
+    """One Kraken wallet holds SUI's and BTC's fills; each chart reads only its own pair."""
+    _arm(home, SUI)
+    _arm(home, KBTC)
+    _seed_journal(
+        home,
+        [
+            _tick(ts=1_700_000_000, market=SUI, owned_qty_after="0"),
+            _tick(ts=1_700_000_000, market=KBTC, owned_qty_after="0"),
+            _tick(ts=1_700_003_600, market=SUI, owned_qty_after="100"),
+            _tick(ts=1_700_003_600, market=KBTC, owned_qty_after="0.01"),
+            _tick(ts=1_700_007_200, market=KBTC, owned_qty_after="0"),
+        ],
+    )
+    # Kraken charges 40 bps.
+    #   SUI: buy 100 @ 2 → fee 0.8, cash 799.2, equity 999.2 → P&L -0.8.
+    #   BTC: buy 0.01 @ 60000 → fee 2.4, cash 397.6, equity 997.6 → P&L -2.4;
+    #        sell 0.01 @ 61000 → fee 2.44, cash 1005.16 → P&L 5.16.
+    _seed_wallet(
+        home,
+        "kraken",
+        [
+            _fill(coid="kbtc-1", pair=KBTC["pair"], side="buy", qty="0.01", price="60000", ts_ms=2_000),
+            _fill(coid="sui-1", pair=SUI["pair"], side="buy", qty="100", price="2", ts_ms=2_500),
+            _fill(coid="kbtc-2", pair=KBTC["pair"], side="sell", qty="0.01", price="61000", ts_ms=3_000),
+        ],
+    )
+    app = _build_app(home, bootstrap_token="boot-chart-one-venue")
+    headers = _session_headers(app, "boot-chart-one-venue")
+    _s1, _f1, sui = _get_chart(app, headers, venue=SUI["venue"], pair=SUI["pair"])
+    _s2, _f2, btc = _get_chart(app, headers, venue=KBTC["venue"], pair=KBTC["pair"])
+
+    assert (_s1, _s2) == (200, 200), (sui, btc)
+    assert (sui["pair"], sui["pack_id"]) == ("SUIUSD", "chart-sui")
+    assert sui["pnl"] == [{"ts_ms": 2_500, "value": "-0.8"}]
+    assert sui["marks"] == [{"ts_ms": 2_500, "price": "2"}]
+    assert sui["position"] == [
+        {"ts_ms": 1_700_000_000_000, "qty": "0"},
+        {"ts_ms": 1_700_003_600_000, "qty": "100"},
+    ]
+    assert (btc["pair"], btc["pack_id"]) == ("BTCUSD", "chart-kraken-btc")
+    assert btc["pnl"] == [{"ts_ms": 2_000, "value": "-2.4"}, {"ts_ms": 3_000, "value": "5.16"}]
+    assert btc["marks"] == [{"ts_ms": 2_000, "price": "60000"}, {"ts_ms": 3_000, "price": "61000"}]
+    assert btc["position"] == [
+        {"ts_ms": 1_700_000_000_000, "qty": "0"},
+        {"ts_ms": 1_700_003_600_000, "qty": "0.01"},
+        {"ts_ms": 1_700_007_200_000, "qty": "0"},
+    ]
+
+
+def test_chart_for_a_disarmed_strategy_is_a_400_not_its_old_series(home: Path) -> None:
+    """After SUI's run is stopped, its market is refused; BTC still draws its own."""
+    _seed_two_strategies(home)
+    assert PaperService(home=home).disarm(venue=SUI["venue"], pair=SUI["pair"]).ok is True
+    app = _build_app(home, bootstrap_token="boot-chart-disarmed")
+    headers = _session_headers(app, "boot-chart-disarmed")
+    status, flat, body = _get_chart(app, headers, venue=SUI["venue"], pair=SUI["pair"])
+    btc_status, _flat, btc = _get_chart(app, headers, venue=BTC["venue"], pair=BTC["pair"])
+
+    assert status == 400, body
+    assert _no_store(flat)
+    assert body == {
+        "schema_version": "1",
+        "code": "not_armed",
+        "detail": "No strategy is armed on this venue and pair.",
+    }
+    assert btc_status == 200, btc
+    assert btc["pair"] == BTC["pair"]
+    assert btc["pnl"] == [{"ts_ms": 2_000, "value": "-0.5"}]

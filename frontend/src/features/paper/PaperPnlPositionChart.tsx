@@ -137,12 +137,18 @@ export function PaperPnlPositionChart({
     positionValues.length > 0 ? "position" : "marks";
   const secondaryValues =
     secondaryKind === "position" ? positionValues : markValues;
+  // Accessible names say whose chart this is, from the body that was drawn.
+  const shownPair = chart?.armed === true && chart.pair ? chart.pair : undefined;
+  const wrapperLabel =
+    shownPair !== undefined && chart?.venue
+      ? `Paper P&L and position charts for ${shownPair} on ${chart.venue}`
+      : "Paper P&L and position charts";
 
   return (
     <div
       className="kbot-paper-chart"
       data-testid="paper-pnl-position-chart"
-      aria-label="Paper P&L and position charts"
+      aria-label={wrapperLabel}
     >
       {state.status === "loading" || state.status === "idle" ? (
         <p
@@ -175,6 +181,7 @@ export function PaperPnlPositionChart({
             title="P&L"
             source="Simulated fills · cash and holdings minus starting balance"
             testId="paper-pnl-chart"
+            pair={shownPair}
             series={pnlValues.length > 0 ? pnlValues : null}
             formatTick={formatCashTick}
             axisLabel="fill index"
@@ -191,6 +198,7 @@ export function PaperPnlPositionChart({
                 ? "paper-position-chart"
                 : "paper-marks-chart"
             }
+            pair={shownPair}
             series={secondaryValues.length > 0 ? secondaryValues : null}
             formatTick={
               secondaryKind === "position" ? formatQtyTick : formatCashTick
@@ -209,6 +217,8 @@ type SeriesChartProps = {
   title: string;
   source: string;
   testId: string;
+  /** The drawn body's pair, named in the svg's accessible name. */
+  pair?: string;
   series: number[] | null;
   formatTick: (value: number) => string;
   axisLabel: string;
@@ -218,6 +228,7 @@ function SeriesChart({
   title,
   source,
   testId,
+  pair,
   series,
   formatTick,
   axisLabel,
@@ -245,7 +256,7 @@ function SeriesChart({
           testId={testId}
           formatTick={formatTick}
           axisLabel={axisLabel}
-          ariaLabel={`${title}, ${series.length} points`}
+          ariaLabel={`${pair ? `${pair} ` : ""}${title}, ${series.length} points`}
         />
       )}
     </section>
