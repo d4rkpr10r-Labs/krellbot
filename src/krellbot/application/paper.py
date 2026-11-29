@@ -2254,9 +2254,14 @@ class PaperService:
 
         config = kb_config.load_config(self._home)
         armed = kb_config.find_armed(config, venue, pair)
+        # From here on, a file or lock name only ever comes from the stored
+        # record's venue, once it is a plain paper wallet name.
+        if armed is not None and not _PAPER_WALLET_VENUE.fullmatch(armed.venue):
+            return self._refusal(CODE_UNKNOWN_VENUE, f"unknown venue: {venue}", correlation_id, rev_before)
 
         def refuse(code: str, message: str, *, current: str | None = None, to: str) -> CommandResultV1:
-            self._raise_stop_receipt(venue, pair, armed, current=current, to=to, outcome="refused", code=code)
+            market = (armed.venue, armed.pair) if armed is not None else (venue, pair)
+            self._raise_stop_receipt(*market, armed, current=current, to=to, outcome="refused", code=code)
             return self._refusal(code, message, correlation_id, rev_before)
 
         requested = _stop_text(new_stop)
@@ -2280,13 +2285,13 @@ class PaperService:
 
         # A run that never ticked has no wallet, and so nothing to raise; it
         # takes no venue lock either.
-        if not (self._home / "run" / f"paper-{venue}.json").is_file():
+        if not (self._home / "run" / f"paper-{armed.venue}.json").is_file():
             return refuse(CODE_NO_RESTING_STOP, _NO_RESTING_STOP, to=requested)
 
         # The venue's tick lock: no tick reads or writes the wallet meanwhile.
         from krellbot.run.lock import TickLock
 
-        lock = TickLock(self._home, venue)
+        lock = TickLock(self._home, armed.venue)
         if not lock.acquire():
             return refuse(
                 CODE_TICK_RUNNING,

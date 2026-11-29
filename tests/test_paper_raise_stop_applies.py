@@ -422,6 +422,38 @@ def test_a_live_record_is_refused_first_and_no_wallet_is_read(home: Path, monkey
     assert not (home / "run").exists()
 
 
+@pytest.mark.parametrize("venue", ["../x", "kraken/../../etc", "coinbase/../coinbase"])
+def test_a_path_like_venue_is_refused_and_touches_no_file(home: Path, venue: str) -> None:
+    _held_eth(home)
+    before = _tree(home)
+    journal_before = _journal(home)
+
+    result = _raise(home, "3250", venue=venue)
+
+    assert (result.ok, result.code, result.effect) == (False, "unknown_venue", "refused")
+    assert _tree(home) == before
+    assert _journal(home) == journal_before
+    assert sorted(p.name for p in home.parent.iterdir() if p.name in {"x", "etc"}) == []
+
+
+def test_a_stored_venue_that_is_not_a_wallet_name_never_names_a_path(home: Path, monkeypatch) -> None:
+    # A config edited by hand could carry any venue text; even one the venue list
+    # accepted never reaches a file or lock name unless it is a plain wallet name.
+    monkeypatch.setattr("krellbot.application.paper.kb_secrets.VENUES", ("coinbase", "../evil"))
+    record = _armed_record("evil-run")
+    record.venue = "../evil"
+    kb_config.save_config(home, kb_config.Config(armed=[record]))
+    before = _tree(home)
+
+    result = _raise(home, "3250", venue="../evil")
+
+    assert (result.ok, result.code) == (False, "unknown_venue")
+    assert _tree(home) == before
+    assert not (home / "run").exists()
+    assert not (home / "evil.lock").exists()
+    assert _receipts(home) == []
+
+
 def test_a_running_tick_refuses_the_raise_without_a_byte_change(home: Path) -> None:
     _held_eth(home)
     before = _tree(home)
