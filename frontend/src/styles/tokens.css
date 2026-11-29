@@ -76,6 +76,26 @@
   --motion-duration-enter: 180ms;
   --motion-ease-standard: cubic-bezier(0.2, 0, 0, 1);
 
+  /* --- motion measured on krellbot.dev ---
+   * Source: https://krellbot.dev/site-refresh/home.css (and site.css),
+   * fetched 2026-11-28. Site values:
+   *   easing   --k-ease: cubic-bezier(.2, .7, .2, 1)
+   *   .button  transition: transform .35s, box-shadow .35s,
+   *            background .25s, border-color .25s
+   *   .button.primary:hover  translateY(-1px)
+   *   .card    transform .5s, border-color .4s, box-shadow .5s
+   * site.css gives nav links and .button:hover no transition and the site
+   * has no :active press, no tab underline and no view change; those three
+   * use durations chosen inside the site's own range (press and view are
+   * shorter than any site transition so navigation stays instant).
+   * Everything is off under prefers-reduced-motion: reduce (shell.css). */
+  --motion-ease-site: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --motion-duration-site-color: 250ms; /* site .button background/border */
+  --motion-duration-site-lift: 350ms; /* site .button transform */
+  --motion-duration-press: 100ms; /* chosen: pressed state, in and out */
+  --motion-duration-tab: 250ms; /* chosen: underline slide = site color time */
+  --motion-duration-view: 160ms; /* chosen: view cross-fade, <= 200ms */
+
   /* --- compatibility aliases (existing consumers) ---
    * --signal was cyan; selection/focus/links now use seafoam.
    * --warn carried caution/error meaning in its consumers

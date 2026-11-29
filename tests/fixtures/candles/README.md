@@ -1,1 +1,4 @@
+# Candle fixtures
+
+- `kraken_XXBTZUSD_60_synthetic.csv`, `kraken_ETHUSD_60_synthetic.csv`, `kraken_SOLUSD_60_synthetic.csv` are synthetic, not market data: 300 hourly bars each in Kraken's OHLCVT CSV shape (time in seconds, open, high, low, close, volume, count), from 2026-01-05T00:00Z, priced by two fixed sine waves and a small drift around 50000, 2500 and 100. No randomness, so every run is identical. Journey J9 (`frontend/journeys/j9-krell-first-session.journey.ts`) imports them with `krellbot data import kraken-ohlcvt`.
 - `j10_*_1h_rally_crash_chop_synthetic.csv`: synthetic, not market data. One UTC day (2026-03-02) of hourly BTC, ETH and SOL bars from a fixed formula: a quiet start, a rally, a crash that gaps down through resting stops, then chop. J10 (`frontend/journeys/j10-aggressive-paper-day.journey.ts`) replays them with `krellbot tick --offline-candles`.

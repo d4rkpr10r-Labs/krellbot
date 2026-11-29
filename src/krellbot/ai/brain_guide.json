@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "as_of": "2026-11-28",
+  "criteria": [
+    {
+      "id": "tool_use",
+      "label": "Dependable multi-step tool use",
+      "text": "Krell works by calling tools one after another. A good brain keeps going until the job is done and does not lose track."
+    },
+    {
+      "id": "strict_formats",
+      "label": "Following strict formats",
+      "text": "Krell's tools expect exact inputs. A good brain fills them in correctly instead of guessing."
+    },
+    {
+      "id": "long_context",
+      "label": "Long context",
+      "text": "Krell reads results and notes as you work. A good brain can hold a long conversation without forgetting the start."
+    }
+  ],
+  "tiers": [
+    {
+      "id": "best",
+      "label": "Best brains for Krell",
+      "providers": ["anthropic", "openai", "gemini", "xai"],
+      "reason": "Your AI is Krell's brain. These providers handle long, multi-step tool work best."
+    },
+    {
+      "id": "good",
+      "label": "Good",
+      "providers": ["deepseek", "mistral", "zai", "moonshot"],
+      "reason": "These providers offer capable models that work well with Krell, though they suit some jobs better than others."
+    },
+    {
+      "id": "depends",
+      "label": "Depends on the model you pick",
+      "providers": ["openrouter", "custom_openai", "custom_anthropic"],
+      "reason": "These connect you to many models, so how well Krell works depends on the one you choose."
+    }
+  ],
+  "providers": {
+    "anthropic": {
+      "tier": "best",
+      "one_liner": "The Claude family.",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/models/overview"
+    },
+    "openai": {
+      "tier": "best",
+      "one_liner": "The GPT and reasoning families. You can also sign in with ChatGPT.",
+      "source_url": "https://platform.openai.com/docs/models"
+    },
+    "gemini": {
+      "tier": "best",
+      "one_liner": "Google's Gemini family.",
+      "source_url": "https://ai.google.dev/gemini-api/docs/models"
+    },
+    "xai": {
+      "tier": "best",
+      "one_liner": "The Grok family.",
+      "source_url": "https://docs.x.ai/docs/models"
+    },
+    "deepseek": {
+      "tier": "good",
+      "one_liner": "DeepSeek's chat and reasoning models.",
+      "source_url": "https://api-docs.deepseek.com/"
+    },
+    "mistral": {
+      "tier": "good",
+      "one_liner": "Mistral's models in several sizes.",
+      "source_url": "https://docs.mistral.ai/getting-started/models/models_overview/"
+    },
+    "zai": {
+      "tier": "good",
+      "one_liner": "The GLM family from Z.ai.",
+      "source_url": "https://docs.z.ai/guides/overview/overview"
+    },
+    "moonshot": {
+      "tier": "good",
+      "one_liner": "The Kimi family from Moonshot AI.",
+      "source_url": "https://platform.moonshot.ai/docs/introduction"
+    },
+    "openrouter": {
+      "tier": "depends",
+      "one_liner": "One account that reaches models from many providers. Check the model you pick.",
+      "source_url": "https://openrouter.ai/docs/models"
+    },
+    "custom_openai": {
+      "tier": "depends",
+      "one_liner": "Any server that speaks the OpenAI format. Krell can only use what it supports.",
+      "source_url": "https://platform.openai.com/docs/api-reference/models"
+    },
+    "custom_anthropic": {
+      "tier": "depends",
+      "one_liner": "Any server that speaks the Anthropic format. Krell can only use what it supports.",
+      "source_url": "https://docs.anthropic.com/en/api/models-list"
+    }
+  },
+  "variants": [
+    {
+      "id": "reasoning",
+      "label": "Reasoning model",
+      "patterns": ["o1", "o3", "o4", "r1", "thinking", "reasoner"],
+      "strengths": "Thinks through a problem before answering. Suits plans with many steps and careful checks.",
+      "tradeoffs": "Slower to reply and usually costs more per answer. Often more than a quick question needs.",
+      "speed": "slow",
+      "cost": "high",
+      "as_of": "2026-11-28",
+      "source_url": "https://platform.openai.com/docs/models"
+    },
+    {
+      "id": "fast_small",
+      "label": "Fast and small",
+      "patterns": ["mini", "ministral", "flash", "haiku", "small", "lite", "nano", "air", "fast"],
+      "strengths": "Replies quickly and costs little. Good for short questions and simple tool calls.",
+      "tradeoffs": "May lose track on long, multi-step jobs or miss details in strict formats.",
+      "speed": "fast",
+      "cost": "low",
+      "as_of": "2026-11-28",
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/models/overview"
+    },
+    {
+      "id": "flagship",
+      "label": "Flagship",
+      "patterns": ["opus", "pro", "large", "ultra", "max", "k3", "grok-4", "gpt-5"],
+      "strengths": "The provider's most capable tier. Best for long jobs, many tool calls and exact inputs.",
+      "tradeoffs": "Costs more and replies more slowly than smaller models.",
+      "speed": "slow",
+      "cost": "high",
+      "as_of": "2026-11-28",
+      "source_url": "https://ai.google.dev/gemini-api/docs/models"
+    },
+    {
+      "id": "balanced",
+      "label": "Balanced",
+      "patterns": [],
+      "strengths": "A middle choice between speed, cost and capability. A sensible default for everyday use.",
+      "tradeoffs": "Not the strongest on the hardest jobs, and not the cheapest for simple ones.",
+      "speed": "medium",
+      "cost": "medium",
+      "as_of": "2026-11-28",
+      "source_url": "https://docs.mistral.ai/getting-started/models/models_overview/"
+    }
+  ]
+}

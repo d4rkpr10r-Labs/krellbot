@@ -64,6 +64,7 @@ _RUNTIME_DATA_PACKAGES = (
     "krellbot.packs.examples",
     "krellbot.packs.modes",
     "krellbot.pack",
+    "krellbot.ai",
     "krellbot.application.rehearsal_resources",
 )
 
