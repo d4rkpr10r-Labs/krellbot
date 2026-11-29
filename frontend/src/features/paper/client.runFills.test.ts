@@ -28,6 +28,10 @@ const ETH_FILLS = {
 };
 
 describe("listRunFills reads one run's fill prices", () => {
+  it("is one of the Paper runs client's reads, beside the runs and what stopped runs left in place", () => {
+    expect(Object.keys(createLastRunsHttpClient()).sort()).toEqual(["listLeftInPlace", "listRunFills", "listRuns"]);
+  });
+
   it("GETs /api/v1/paper/fills for the run's venue and pair, with credentials and the CSRF header", async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(ETH_FILLS));
     vi.stubGlobal("fetch", fetchMock);
