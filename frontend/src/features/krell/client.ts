@@ -46,7 +46,18 @@ export type KrellEvent =
   | { type: "budget"; [field: string]: unknown }
   | { type: "text_delta"; text: string }
   | { type: "message_done"; text: string }
-  | { type: "usage"; input_tokens: number; output_tokens: number }
+  /**
+   * One provider call's usage (M39.8). `reported` false: the provider did not
+   * report it, so the counts are null, never zero. `context_window`: the
+   * model's window from the provider's model list, or null when unknown.
+   */
+  | {
+      type: "usage";
+      reported: boolean;
+      input_tokens: number | null;
+      output_tokens: number | null;
+      context_window: number | null;
+    }
   | { type: "tool_start"; id: string; name: string; arguments: unknown }
   | { type: "tool_result"; id: string; name: string; result: KrellToolResult }
   | { type: "highlight"; test_id: string }
@@ -232,6 +243,26 @@ export function toBudget(raw: unknown): KrellBudget | null {
     month_limit: monthLimit,
     exhausted: raw.exhausted === true,
   };
+}
+
+/** How full the model's context was on the last reported request: its input tokens and the model's window. */
+export type KrellContext = { inputTokens: number; contextWindow: number };
+
+function wholeCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * The context ring's numbers from a `usage` event: null unless the provider
+ * reported the call and the engine knows the model's window. Nothing is
+ * estimated, so an unreported call, or an unknown window, hides the ring.
+ */
+export function toContext(raw: unknown): KrellContext | null {
+  if (!isRecord(raw) || raw.reported !== true) return null;
+  const inputTokens = wholeCount(raw.input_tokens);
+  const contextWindow = wholeCount(raw.context_window);
+  if (inputTokens === null || contextWindow === null || contextWindow === 0) return null;
+  return { inputTokens, contextWindow };
 }
 
 /** At most this many suggested replies show (the engine's `MAX_SUGGESTED_REPLIES`). */

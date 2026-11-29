@@ -66,6 +66,13 @@ follow its ``message_done`` live as a ``quick_replies`` event. Krell's
 replies always have the action fill (a press fills the composer); only the
 engine's :data:`KEEP_GOING` sends.
 
+Usage (M39.8): each provider call that got an answer is one usage row with
+its connection and model, holding the tokens the provider reported or, when it
+reported none, no tokens at all (an unreported row, never zeros). A ``usage``
+event follows: ``reported``, the counts, and the model's ``context_window``
+(None when unknown), which is the one place the window reaches the
+workstation. A call that failed before any answer is not counted.
+
 Hard stops: the token budget
 (:func:`krellbot.agent.budget.check` against the operator's agent limits) is
 checked before every provider call (``krell_budget_exhausted``, no call made);
@@ -79,6 +86,7 @@ The person's profile reaches the system prompt size-bounded
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import logging
@@ -99,6 +107,7 @@ from krellbot.agent.confirm import CODE_CONFIRM_UNKNOWN, MESSAGE_CONFIRM_UNKNOWN
 from krellbot.agent.conversation_store import ConversationStore, Profile, StoredMessage, StoreError
 from krellbot.agent.core import SCHEMA_VERSION, AgentToolCore
 from krellbot.agent.persona import MODE_QUESTION, OPENING_LINE, system_prompt
+from krellbot.ai import models as ai_models
 from krellbot.ai.connections import Connection, ConnectionRefused, ConnectionStore, provider_host
 from krellbot.ai.disclosure import egress_disclosure
 from krellbot.ai.http import HttpTransport
@@ -1034,10 +1043,17 @@ class KrellLoop:
         tools: tuple[ToolDef, ...],
         tool_choice: ToolChoice = "auto",
     ) -> Generator[dict, None, tuple[str, list[ToolCall], ProviderError | None]]:
-        """One provider call: text and usage stream out as they arrive; returns the text, tool calls and failure."""
+        """One provider call: text and usage stream out as they arrive; returns the text, tool calls and failure.
+
+        Every call that got an answer is one usage row (M39.8): the tokens the
+        provider reported, or an unreported row when it completed without usage,
+        or answered and then failed or was left by the person before reporting
+        any. A call that failed before any answer is not counted.
+        """
         texts: list[str] = []
         calls: list[ToolCall] = []
         failure: ProviderError | None = None
+        counted = answered = False
         stream = model.adapter.stream(
             model=model.conn.model,
             system=system,
@@ -1046,17 +1062,29 @@ class KrellLoop:
             max_tokens=MAX_TOKENS,
             tool_choice=tool_choice,
         )
-        for event in stream:
-            if isinstance(event, TextDelta):
-                texts.append(event.text)
-                yield {"type": "text_delta", "text": event.text}
-            elif isinstance(event, ToolCallDone):
-                calls.append(event.call)
-            elif isinstance(event, Usage):
-                yield from self._usage(event)
-            elif isinstance(event, ProviderError):
-                failure = event
-                break
+        try:
+            for event in stream:
+                if isinstance(event, TextDelta):
+                    answered = True
+                    texts.append(event.text)
+                    yield {"type": "text_delta", "text": event.text}
+                elif isinstance(event, ToolCallDone):
+                    answered = True
+                    calls.append(event.call)
+                elif isinstance(event, Usage) and not counted:
+                    counted = True
+                    yield from self._usage(model, event)
+                elif isinstance(event, ProviderError):
+                    failure = event
+                    break
+        except GeneratorExit:
+            # The workstation went away mid-answer: the provider was answering, so count the call unreported.
+            if answered and not counted:
+                with contextlib.suppress(StoreError):
+                    self._record_unreported(model)
+            raise
+        if not counted and (failure is None or answered):
+            yield from self._unreported(model)
         return "".join(texts), calls, failure
 
     def _sum_up(self, model: _Model) -> Iterator[dict]:
@@ -1247,9 +1275,37 @@ class KrellLoop:
     def _budget_event(self, state: token_budget.BudgetState | None = None) -> dict:
         return {"type": "budget", **asdict(state or self._budget_state())}
 
-    def _usage(self, usage: Usage) -> Iterator[dict]:
-        self._store.record_usage(usage.input_tokens, usage.output_tokens, ts=self._now())
-        yield {"type": "usage", "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens}
+    def _usage(self, model: _Model, usage: Usage) -> Iterator[dict]:
+        """A call the provider reported: its exact tokens, stored with its connection and model, then shown.
+
+        The event carries the model's context window from the provider's own
+        model list (:func:`krellbot.ai.models.context_window`, cached per
+        connection), or None when the provider does not say: the workstation's
+        context ring shows this call's input tokens against it.
+        """
+        conn = model.conn
+        self._store.record_usage(
+            usage.input_tokens, usage.output_tokens, ts=self._now(), connection_id=conn.id, model_id=conn.model
+        )
+        window = ai_models.context_window(
+            self._home, conn.id, conn.model, store=self._connections, transport=self._transport
+        )
+        yield {
+            "type": "usage",
+            "reported": True,
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "context_window": window,
+        }
+        yield self._budget_event()
+
+    def _record_unreported(self, model: _Model) -> None:
+        self._store.record_unreported_usage(ts=self._now(), connection_id=model.conn.id, model_id=model.conn.model)
+
+    def _unreported(self, model: _Model) -> Iterator[dict]:
+        """A call the provider did not report: stored with no tokens (never zeros), not counted by the budget."""
+        self._record_unreported(model)
+        yield {"type": "usage", "reported": False, "input_tokens": None, "output_tokens": None, "context_window": None}
         yield self._budget_event()
 
     def _fail(self, code: str, message: str | None, **extra: Any) -> Iterator[dict]:

@@ -5,6 +5,13 @@ touches the network or the keychain. ``clear()`` removes the messages and the
 profile and starts a new conversation; the ``usage`` rows survive it, so the
 monthly token count cannot be reset by clearing. Only the conversation count
 starts again.
+
+A ``usage`` row is one provider call (M39.8): the connection and model it went
+to, and either the tokens the provider reported (``reported = 1``) or none at
+all (``reported = 0``, both counts NULL, never 0) when the provider did not
+report them. The table refuses any other mix. Token totals, and so the token
+budget, count reported rows only. Rows written before M39.8 read as reported,
+with the connection and model unknown (NULL).
 """
 
 from __future__ import annotations
@@ -59,6 +66,47 @@ def _month_bounds(now: int) -> tuple[int, int]:
     else:
         end = datetime(moment.year, moment.month + 1, 1, tzinfo=timezone.utc)
     return int(start.timestamp()), int(end.timestamp())
+
+
+# One provider call. ``reported`` says whether the provider reported its tokens: then both counts
+# are there; otherwise neither is (NULL, never 0). The CHECK keeps any other mix out of the table.
+_USAGE_COLUMNS = (
+    "id INTEGER PRIMARY KEY AUTOINCREMENT, input_tokens INTEGER, output_tokens INTEGER, "
+    "ts INTEGER NOT NULL, cleared INTEGER NOT NULL DEFAULT 0, connection_id TEXT, model_id TEXT, "
+    "reported INTEGER NOT NULL DEFAULT 1, "
+    "CHECK ((reported = 1 AND input_tokens IS NOT NULL AND output_tokens IS NOT NULL "
+    "AND input_tokens >= 0 AND output_tokens >= 0) "
+    "OR (reported = 0 AND input_tokens IS NULL AND output_tokens IS NULL))"
+)
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> list[str]:
+    return [str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")]
+
+
+def _migrate_usage(conn: sqlite3.Connection) -> None:
+    """Rebuild a pre-M39.8 ``usage`` table with the connection, model and ``reported`` columns.
+
+    Its counts were NOT NULL, and SQLite cannot drop that in place, so the rows
+    are copied into a new table, ids and ``cleared`` included, and read as
+    reported with the connection and model unknown. One transaction, checked
+    again inside it, so two openers at once migrate it once.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if "reported" not in _columns(conn, "usage"):
+            conn.execute("DROP TABLE IF EXISTS usage_migrating")
+            conn.execute(f"CREATE TABLE usage_migrating ({_USAGE_COLUMNS})")
+            conn.execute(
+                "INSERT INTO usage_migrating (id, input_tokens, output_tokens, ts, cleared, reported) "
+                "SELECT id, input_tokens, output_tokens, ts, cleared, 1 FROM usage ORDER BY id"
+            )
+            conn.execute("DROP TABLE usage")
+            conn.execute("ALTER TABLE usage_migrating RENAME TO usage")
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
 
 
 class ConversationStore:
@@ -122,12 +170,9 @@ class ConversationStore:
             "CREATE TABLE IF NOT EXISTS profile ("
             "id INTEGER PRIMARY KEY CHECK (id = 1), mode TEXT, answers TEXT NOT NULL)"
         )
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS usage ("
-            "id INTEGER PRIMARY KEY AUTOINCREMENT, input_tokens INTEGER NOT NULL, "
-            "output_tokens INTEGER NOT NULL, ts INTEGER NOT NULL, "
-            "cleared INTEGER NOT NULL DEFAULT 0)"
-        )
+        conn.execute(f"CREATE TABLE IF NOT EXISTS usage ({_USAGE_COLUMNS})")
+        if "reported" not in _columns(conn, "usage"):
+            _migrate_usage(conn)
 
     def append(self, role: Role, payload: dict[str, Any]) -> int:
         if role not in _ROLES:
@@ -174,30 +219,85 @@ class ConversationStore:
             return Profile(mode=None, answers={})
         return Profile(mode=row["mode"], answers=json.loads(row["answers"]))
 
-    def record_usage(self, input_tokens: int, output_tokens: int, *, ts: int) -> None:
+    def record_usage(
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        *,
+        ts: int,
+        connection_id: str | None = None,
+        model_id: str | None = None,
+    ) -> None:
+        """One provider call whose tokens the provider reported."""
         if input_tokens < 0 or output_tokens < 0:
             raise ValueError("token counts cannot be negative")
         with self._connection() as conn:
             conn.execute(
-                "INSERT INTO usage (input_tokens, output_tokens, ts) VALUES (?, ?, ?)",
-                (int(input_tokens), int(output_tokens), int(ts)),
+                "INSERT INTO usage (input_tokens, output_tokens, ts, connection_id, model_id, reported) "
+                "VALUES (?, ?, ?, ?, ?, 1)",
+                (int(input_tokens), int(output_tokens), int(ts), connection_id, model_id),
+            )
+
+    def record_unreported_usage(
+        self, *, ts: int, connection_id: str | None = None, model_id: str | None = None
+    ) -> None:
+        """One provider call the provider did not report: no token counts at all, never zeros."""
+        with self._connection() as conn:
+            conn.execute(
+                "INSERT INTO usage (input_tokens, output_tokens, ts, connection_id, model_id, reported) "
+                "VALUES (NULL, NULL, ?, ?, ?, 0)",
+                (int(ts), connection_id, model_id),
             )
 
     def conversation_tokens(self) -> int:
+        """Reported tokens of this conversation's calls (the token budget's count)."""
         with self._connection() as conn:
             row = conn.execute(
-                "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) FROM usage WHERE cleared = 0"
+                "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) FROM usage WHERE cleared = 0 AND reported = 1"
             ).fetchone()
         return int(row[0])
 
     def month_tokens(self, *, now: int) -> int:
+        """Reported tokens of the UTC calendar month of ``now``, cleared conversations included."""
         start, end = _month_bounds(now)
         with self._connection() as conn:
             row = conn.execute(
-                "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) FROM usage WHERE ts >= ? AND ts < ?",
+                "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) FROM usage "
+                "WHERE reported = 1 AND ts >= ? AND ts < ?",
                 (start, end),
             ).fetchone()
         return int(row[0])
+
+    def usage_summary(self, *, since: int) -> list[dict[str, Any]]:
+        """Calls at or after ``since``, cleared conversations included, grouped by connection and model.
+
+        Each group has the reported input and output tokens (None when none of
+        its calls was reported: unknown, never zero), how many calls were
+        reported and how many were not. Old rows group under a NULL connection
+        and model. Ordered by model, with the unknown model last.
+        """
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT connection_id, model_id, "
+                "SUM(CASE WHEN reported = 1 THEN input_tokens END) AS input_tokens, "
+                "SUM(CASE WHEN reported = 1 THEN output_tokens END) AS output_tokens, "
+                "SUM(CASE WHEN reported = 1 THEN 1 ELSE 0 END) AS reported_calls, "
+                "SUM(CASE WHEN reported = 0 THEN 1 ELSE 0 END) AS unreported_calls "
+                "FROM usage WHERE ts >= ? GROUP BY connection_id, model_id "
+                "ORDER BY model_id IS NULL, model_id, connection_id IS NULL, connection_id",
+                (int(since),),
+            ).fetchall()
+        return [
+            {
+                "connection_id": row["connection_id"],
+                "model_id": row["model_id"],
+                "input_tokens": None if row["input_tokens"] is None else int(row["input_tokens"]),
+                "output_tokens": None if row["output_tokens"] is None else int(row["output_tokens"]),
+                "reported_calls": int(row["reported_calls"]),
+                "unreported_calls": int(row["unreported_calls"]),
+            }
+            for row in rows
+        ]
 
     def clear(self) -> None:
         """Remove messages and profile in one transaction; usage rows stay."""

@@ -127,6 +127,86 @@
   overflow-wrap: anywhere;
 }
 
+/* The composer footer: the disclosure, then the context ring at the end of the row. */
+.kbot-krell__composer-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-tight);
+  min-width: 0;
+}
+
+.kbot-krell__composer-foot .kbot-krell__fineprint {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Context ring (M39.8): the last reported request's input tokens over the
+ * model's context window. Signal tokens only: a hairline-coloured track, a
+ * seafoam arc, caution once nearly full. No motion. */
+.kbot-krell__context {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  margin-left: auto;
+  border-radius: 50%;
+  cursor: default;
+}
+
+.kbot-krell__context:focus {
+  outline: none;
+}
+
+.kbot-krell__context:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.kbot-krell__context-svg {
+  display: block;
+}
+
+.kbot-krell__context-track {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 3;
+}
+
+.kbot-krell__context-arc {
+  fill: none;
+  stroke: var(--seafoam);
+  stroke-width: 3;
+  stroke-linecap: butt;
+}
+
+.kbot-krell__context[data-level="high"] .kbot-krell__context-arc {
+  stroke: var(--caution-text);
+}
+
+/* The tooltip opens beside the ring, over the footer line (never over Send), on hover or keyboard focus. */
+.kbot-krell__context-tip {
+  position: absolute;
+  top: 50%;
+  right: calc(100% + 8px);
+  transform: translateY(-50%);
+  z-index: 2;
+  padding: 4px 8px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.kbot-krell__context:hover .kbot-krell__context-tip,
+.kbot-krell__context:focus-visible .kbot-krell__context-tip {
+  visibility: visible;
+}
+/* End context ring */
+
 .kbot-krell__connect {
   display: grid;
   gap: var(--space-stack);

@@ -1,4 +1,15 @@
-"""Anthropic Messages streaming adapter."""
+"""Anthropic Messages streaming adapter.
+
+Usage is what Anthropic reports, exactly (M39.8). The input is
+``input_tokens`` plus ``cache_creation_input_tokens`` plus
+``cache_read_input_tokens``, each counted only when present: together they are
+the whole prompt. The output is the last ``output_tokens`` seen, since the
+counts in ``message_delta`` are cumulative and are never summed. Any field a
+later event repeats replaces the earlier value; a field sent as null counts as
+not sent. A stream with no ``input_tokens`` or ``output_tokens``, or with a
+count that is not a whole number of zero or more, yields no :class:`Usage`:
+the call is not reported.
+"""
 
 from __future__ import annotations
 
@@ -29,6 +40,9 @@ from krellbot.ai.types import (
 
 _TIMEOUT = 120.0
 _VERSION = "2023-06-01"
+# Usage fields that make up the input (the whole prompt) and the output.
+_INPUT_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+_USAGE_FIELDS = (*_INPUT_FIELDS, "output_tokens")
 _ERROR_CODES = {
     "authentication_error": "provider_auth_failed",
     "permission_error": "provider_auth_failed",
@@ -119,11 +133,10 @@ class AnthropicMessagesAdapter:
         if self._credential:
             headers["x-api-key"] = self._credential
 
-        input_tokens = 0
-        output_tokens = 0
+        # The latest value of each usage field; None marks one that was sent but unreadable.
+        counts: dict[str, int | None] = {}
         stop_reason: str | None = None
         blocks: dict[int, dict[str, Any]] = {}
-        saw_usage = False
         finished = False
         completed: list[ToolCall] = []
         for payload in iter_sse_data(self._transport.post_stream(self._url, body, headers, _TIMEOUT)):
@@ -136,12 +149,8 @@ class AnthropicMessagesAdapter:
                     ProviderError(_ERROR_CODES.get(etype, "provider_bad_response"), "The provider reported an error.")  # type: ignore[arg-type]
                 )
             if kind == "message_start":
-                usage = (event.get("message") or {}).get("usage") or {}
-                saw_usage = saw_usage or bool(usage)
-                input_tokens = _count(usage.get("input_tokens"))
-                output_tokens = _count(usage.get("output_tokens"))
-                if saw_usage:
-                    usage_box[0] = Usage(input_tokens, output_tokens)
+                message = event.get("message")
+                usage_box[0] = _merge_usage(counts, message.get("usage") if isinstance(message, dict) else None)
             elif kind == "content_block_start":
                 block = event.get("content_block")
                 if not isinstance(block, dict) or not isinstance(event.get("index"), int):
@@ -184,11 +193,7 @@ class AnthropicMessagesAdapter:
                 delta = event.get("delta") or {}
                 if isinstance(delta, dict) and delta.get("stop_reason"):
                     stop_reason = str(delta["stop_reason"])
-                usage = event.get("usage") or {}
-                if isinstance(usage, dict) and "output_tokens" in usage:
-                    output_tokens = _count(usage.get("output_tokens"))
-                    saw_usage = True
-                    usage_box[0] = Usage(input_tokens, output_tokens)
+                usage_box[0] = _merge_usage(counts, event.get("usage"))
             elif kind == "message_stop":
                 finished = True
                 break
@@ -206,5 +211,22 @@ class AnthropicMessagesAdapter:
         yield Done(stop_reason or "end_turn")
 
 
-def _count(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+def _merge_usage(counts: dict[str, int | None], usage: Any) -> Usage | None:
+    """Fold one event's usage into ``counts`` (a later value replaces an earlier one); the call's usage so far.
+
+    A field sent as null is taken as not sent. None unless the input and
+    output counts are both known and every count that was sent is readable.
+    """
+    if isinstance(usage, dict):
+        for field in _USAGE_FIELDS:
+            if usage.get(field) is not None:
+                counts[field] = _count(usage[field])
+    known = {field: value for field, value in counts.items() if value is not None}
+    if len(known) < len(counts) or "input_tokens" not in known or "output_tokens" not in known:
+        return None
+    return Usage(sum(known.get(field, 0) for field in _INPUT_FIELDS), known["output_tokens"])
+
+
+def _count(value: Any) -> int | None:
+    """A token count the provider reported: a whole number of zero or more, else None (unreadable)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None

@@ -57,6 +57,8 @@ const SECTION_READY: Readonly<Record<string, ReadonlyArray<{ testId: string; tex
   // A fresh workstation has no AI connection, so the connect form shows.
   ai: [{ testId: "ai-connect-form" }],
   agents: [{ testId: "agents-limits-form" }, { testId: "mcp-snippet-claude-code" }],
+  // M39.8: a fresh workstation has no usage yet, so both windows say so; the limits show.
+  usage: [{ testId: "usage-today" }, { testId: "usage-month" }, { testId: "usage-limits" }],
   safety: [{ testId: "live-wizard-welcome" }],
   trust: [{ testId: "entitlements-state" }, { testId: "referral-receipt-count" }],
   privacy: [{ testId: "settings-telemetry-status", text: /^Status:/ }],

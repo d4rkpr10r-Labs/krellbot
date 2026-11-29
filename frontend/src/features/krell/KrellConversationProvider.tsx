@@ -33,6 +33,12 @@
  * other than its own tool calls, takes them away: the person's message, a
  * decision, an error, or a newer message of hers. Krell's own
  * `suggest_replies` call is not shown as a step; it changes nothing.
+ *
+ * M39.8: `context` is the context ring's numbers from the latest `usage`
+ * event: the input tokens the provider reported for the last request and the
+ * model's window, both as the engine sent them. An unreported request, or an
+ * unknown window, clears it, and so do a clear and a reload (the engine does
+ * not resend it) or a read that names another model: it is never stale.
  */
 import {
   createContext,
@@ -49,11 +55,13 @@ import {
   MODE_REPLIES,
   createKrellClient,
   toBudget,
+  toContext,
   toMode,
   toSuggestions,
   type KrellBudget,
   type KrellClient,
   type KrellConnection,
+  type KrellContext,
   type KrellDecision,
   type KrellEvent,
   type KrellEventHandler,
@@ -96,6 +104,8 @@ export type KrellContextValue = {
   connection: KrellConnection | null;
   /** Krell's token budget, once the engine has reported it. */
   budget: KrellBudget | null;
+  /** The last reported request's input tokens and the model's window, for the context ring; else null. */
+  context: KrellContext | null;
   /** The stored mode; null until one is chosen (the quick replies show until then). */
   mode: KrellMode | null;
   /** The latest Krell message's suggested replies; empty once anything follows it. */
@@ -399,6 +409,7 @@ type State = {
   loadError: string | null;
   connection: KrellConnection | null;
   budget: KrellBudget | null;
+  context: KrellContext | null;
   mode: KrellMode | null;
   /** The latest highlight event; `nonce` tells a repeat of the same test id apart. */
   highlight: { testId: string; nonce: number } | null;
@@ -441,6 +452,7 @@ const INITIAL: State = {
   loadError: null,
   connection: null,
   budget: null,
+  context: null,
   mode: null,
   highlight: null,
   messages: [],
@@ -467,13 +479,23 @@ function storedMode(event: KrellEvent): KrellMode | null {
   return isRecord(profile) ? toMode(profile.mode) : null;
 }
 
-/** What an event changes besides the display items: the budget, the highlight, the mode and the suggestions. */
+/** The ring's numbers survive a read only while the read names the same model they were measured on. */
+function sameModel(before: KrellConnection | null, after: KrellConnection | null): boolean {
+  return before !== null && after !== null && before.id === after.id && before.model === after.model;
+}
+
+/**
+ * What an event changes besides the display items: the budget, the context
+ * ring, the highlight, the mode and the suggestions.
+ */
 function sideState(
   state: State,
   event: KrellEvent,
-): Partial<Pick<State, "budget" | "highlight" | "mode" | "suggestions">> {
+): Partial<Pick<State, "budget" | "context" | "highlight" | "mode" | "suggestions">> {
   const suggestions = suggestionsAfter(state.suggestions, event);
   if (event.type === "budget") return { suggestions, budget: toBudget(event) ?? state.budget };
+  // Every request's usage replaces the ring's numbers: an unreported one, or an unknown window, hides it.
+  if (event.type === "usage") return { suggestions, context: toContext(event) };
   if (event.type === "highlight" && typeof event.test_id === "string") {
     return { suggestions, highlight: { testId: event.test_id, nonce: (state.highlight?.nonce ?? 0) + 1 } };
   }
@@ -495,6 +517,7 @@ function reduce(state: State, action: Action): State {
         suggestions: action.suggestions,
         connection: usable(action.connection),
         budget: action.budget ?? state.budget,
+        context: sameModel(state.connection, usable(action.connection)) ? state.context : null,
         mode: action.mode,
       };
     case "load_failed":
@@ -510,8 +533,8 @@ function reduce(state: State, action: Action): State {
       return { ...state, ...sideState(state, action.event), messages, connection: noModel ? null : state.connection };
     }
     case "cleared":
-      // Clearing forgets the profile too, so the mode question is open again.
-      return { ...state, messages: [], suggestions: [], mode: null };
+      // Clearing forgets the profile too, so the mode question is open again. A new thread has no context yet.
+      return { ...state, messages: [], suggestions: [], mode: null, context: null };
     case "draft":
       return { ...state, draft: action.ifEmpty && state.draft ? state.draft : action.value };
     case "resync":
@@ -521,6 +544,7 @@ function reduce(state: State, action: Action): State {
         suggestions: action.suggestions,
         connection: usable(action.connection),
         budget: action.budget ?? state.budget,
+        context: sameModel(state.connection, usable(action.connection)) ? state.context : null,
         mode: action.mode,
       };
     case "unsend":
@@ -802,6 +826,7 @@ export function KrellConversationProvider({
       pending: state.pending,
       connection: state.connection,
       budget: state.budget,
+      context: state.context,
       mode: state.mode,
       suggestions: state.suggestions,
       status: state.status,
