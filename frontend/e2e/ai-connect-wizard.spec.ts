@@ -85,7 +85,12 @@ test("connects a custom endpoint through the four screens with the keyboard alon
     await expect(wizard.getByText(BRAIN_COPY, { exact: true })).toBeVisible();
     for (const criterion of guide.criteria) await expect(wizard).toContainText(criterion.label);
     await expect(title).not.toBeFocused();
-    await expect(wizard.getByRole("button", { name: "Skip", exact: true })).toBeVisible();
+    // The welcome above holds the tab's one Skip and its one primary button.
+    const view = page.getByTestId("krell-view");
+    await expect(view.getByRole("button", { name: "Skip", exact: true })).toHaveCount(1);
+    await expect(view.getByTestId("krell-welcome").getByRole("button", { name: "Skip", exact: true })).toBeVisible();
+    await expect(wizard.getByRole("button", { name: "Skip", exact: true })).toHaveCount(0);
+    await expect(wizard.getByTestId("ai-connect-next")).not.toHaveClass(/--primary/);
     await expectFits(page, wizard, true);
     await wizard.getByRole("button", { name: "Next", exact: true }).focus();
     await press(page, "Enter", title);
@@ -192,10 +197,13 @@ test("a failed check, then Back, leaves no connection, and a retry adds only one
     expect(checks).toHaveLength(2);
     expect(checks.every((r) => r.error !== null)).toBe(true);
 
-    // Skip from the first screen changes nothing either.
+    // Skip from the first screen changes nothing either. With the welcome up, its Skip is the one
+    // the tab shows: it turns the welcome off and folds the wizard too.
     await wizard.getByRole("button", { name: "Back", exact: true }).click();
     await wizard.getByRole("button", { name: "Back", exact: true }).click();
-    await wizard.getByRole("button", { name: "Skip", exact: true }).click();
+    await expect(wizard.getByRole("button", { name: "Skip", exact: true })).toHaveCount(0);
+    await page.getByTestId("krell-welcome").getByRole("button", { name: "Skip", exact: true }).click();
+    await expect(page.getByTestId("krell-welcome")).toHaveCount(0);
     await expect(page.getByTestId("krell-no-brain")).toBeVisible();
     await expect(page.getByRole("button", { name: "Connect your AI", exact: true })).toBeFocused();
     expect(await connectionCount(page)).toBe(0);

@@ -472,7 +472,7 @@ async function connectThroughWizard(): Promise<void> {
 }
 
 describe("Krell tab", () => {
-  it("shows the connect form with no model, then the conversation once one connects", async () => {
+  it("shows the connect wizard with no model, then the conversation once Finish makes the new model active", async () => {
     let connected = false;
     const calls = installFetch((call) => {
       if (call.path === "/api/v1/krell/conversation") {
@@ -595,7 +595,7 @@ describe("Krell tab", () => {
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
-  it("opens the conversation after an add on the connect form when another model is already active", async () => {
+  it("stays on the wizard while another model is active, and opens the conversation once Finish makes the new one active", async () => {
     let added = false;
     const calls = installFetch((call) => {
       if (call.path === "/api/v1/krell/conversation") {

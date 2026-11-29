@@ -26,8 +26,11 @@
  * No stray connection: a connection the wizard stored but did not finish is
  * removed with the existing delete route (which also deletes its keychain
  * entry) on Back from screen 4, on a retry, on Skip or Cancel, and on
- * unmount, including one whose add answers after the person left. "Ready
- * for Krell" shows only once the new connection is the active one.
+ * unmount, including one whose add answers after the person left. Before it
+ * removes one, the wizard reads the connections again: one that became the
+ * active connection some other way is kept, as finished. When the page goes
+ * away (reload, close) the same delete is sent with `keepalive`, best effort.
+ * "Ready for Krell" shows only once the new connection is the active one.
  */
 import { useEffect, useId, useRef, useState, type JSX, type ReactNode } from "react";
 import {
@@ -40,6 +43,7 @@ import {
   markChatgptWelcome,
   probeConnection,
   removeConnection,
+  removeConnectionOnLeave,
   type AiBrainGuide,
   type AiCapability,
   type AiConnection,
@@ -96,6 +100,10 @@ const NO_LIST_REASONS: Record<string, string> = {
   chatgpt_models_not_allowed: "ChatGPT doesn't share its model list for this sign-in, so enter the model ID to use.",
 };
 const NO_LIST_FALLBACK = "Krellbot can't get a model list here, so enter the model ID to use.";
+/** When the listing failed or came back empty: the ID can still be typed, and screen 4 tests it. */
+const LIST_FAILED_REASON = "Krellbot couldn't get the model list. Enter the model ID; the next screen tests it.";
+/** A key that may chat but not list: the engine's "rejected the credential" would say too much here. */
+const LIST_NOT_ALLOWED = "The provider didn't share its model list with this key.";
 
 type Step = 1 | 2 | 3 | 4;
 
@@ -120,7 +128,7 @@ export type ConnectWizardProps = {
   onConnected(conn: AiConnection): void;
   /** The wizard stored a connection (it is not finished yet). Use it to refresh views. */
   onAdded?(conn: AiConnection, probe: { capability: AiCapability; message: string }): void;
-  /** Screen 1's Skip. Nothing has been stored. */
+  /** Screen 1's Skip, shown only when this is given. Nothing has been stored. */
   onSkip?(): void;
   /** Leave the wizard from any screen; an unfinished connection is removed. */
   onCancel?(): void;
@@ -130,7 +138,31 @@ export type ConnectWizardProps = {
   headingLevel?: 2 | 3;
   /** Focus the title on first show too: the person asked for the wizard (it replaced the button they pressed). */
   focusOnShow?: boolean;
+  /** Screen 1's Next in the secondary style: the page around it already has its one primary button. */
+  quietStart?: boolean;
 };
+
+type RemoveOutcome =
+  | { outcome: "removed" }
+  | { outcome: "kept"; connection: AiConnection }
+  | { outcome: "failed"; message: string };
+
+/**
+ * Delete a connection the wizard made, unless it is now the active one (made
+ * active some other way): that one is kept. A connection already gone counts
+ * as removed. When the connections cannot be read, nothing is deleted.
+ */
+async function removeUnlessActive(id: string): Promise<RemoveOutcome> {
+  const listed = await listConnections();
+  if (!listed.ok) return { outcome: "failed", message: `${listed.message} (${listed.code})` };
+  if (listed.active === id) {
+    const connection = listed.connections.find((c) => c.id === id);
+    if (connection) return { outcome: "kept", connection };
+  }
+  const removed = await removeConnection(id);
+  if (removed.ok || removed.code === "ai_connection_not_found") return { outcome: "removed" };
+  return { outcome: "failed", message: `${removed.message} (${removed.code})` };
+}
 
 function isUsable(capability: AiCapability): boolean {
   return capability === "tools" || capability === "chat_only";
@@ -156,7 +188,16 @@ function CheckResult(props: { capability: AiCapability; message: string; active:
 }
 
 export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
-  const { onConnected, onAdded, onSkip, onCancel, startAt = 1, headingLevel = 2, focusOnShow = false } = props;
+  const {
+    onConnected,
+    onAdded,
+    onSkip,
+    onCancel,
+    startAt = 1,
+    headingLevel = 2,
+    focusOnShow = false,
+    quietStart = false,
+  } = props;
   const ids = useId();
   const [step, setStep] = useState<Step>(startAt);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -183,6 +224,8 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
   const [busy, setBusy] = useState(false);
   const [planNote, setPlanNote] = useState<string | null>(null);
   const [welcome, setWelcome] = useState<{ connectionId: string; done(): void } | null>(null);
+  // Removing the unfinished connection failed: shown on every screen until a later removal works.
+  const [removeError, setRemoveError] = useState<string | null>(null);
   // The connection this wizard stored and has not finished: removed unless Finish activates it.
   const created = useRef<string | null>(null);
   // Each test attempt has its own number; an answer from an older one is cleaned up, not shown.
@@ -191,7 +234,7 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
 
   const signin = useAiSignin(finishSignin, (connectionId) => {
     // A sign-in that stored its connection after the wizard stopped waiting for it.
-    void removeConnection(connectionId);
+    void removeUnlessActive(connectionId);
   });
 
   useEffect(() => {
@@ -209,14 +252,23 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
       // Without the guide the providers and models still show, just not grouped.
       if (live && result.ok) setGuide(result.guide);
     });
+    // Reload or close: the unmount below never runs, so send the delete now, best effort.
+    const onPageHide = (): void => {
+      const leftover = created.current;
+      if (!leftover) return;
+      created.current = null;
+      removeConnectionOnLeave(leftover);
+    };
+    window.addEventListener("pagehide", onPageHide);
     return () => {
       live = false;
       mounted.current = false;
       attempt.current += 1;
       heldKey.current = "";
+      window.removeEventListener("pagehide", onPageHide);
       const leftover = created.current;
       created.current = null;
-      if (leftover) void removeConnection(leftover);
+      if (leftover) void removeUnlessActive(leftover);
     };
   }, []);
 
@@ -235,6 +287,8 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
   function go(next: Step): void {
     moved.current = true;
     setFormError(null);
+    // Back to the start, the key is not needed any more.
+    if (next === 1) dropKey();
     setStep(next);
   }
 
@@ -244,16 +298,43 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
     if (keyInput.current) keyInput.current.value = "";
   }
 
-  /** Remove the unfinished connection, if any. False when the engine refused, so nothing new is added. */
-  async function discardCreated(): Promise<boolean> {
+  /**
+   * Remove the unfinished connection, if any, unless it became the active
+   * connection some other way (Settings, another window): then it is kept,
+   * and the wizard finishes with it. `failed` when the engine could not say
+   * or refused, so nothing new is added on top of it.
+   */
+  async function discardCreated(): Promise<"none" | "removed" | "kept" | "failed"> {
     const id = created.current;
-    if (!id) return true;
+    if (!id) return "none";
     created.current = null;
-    const removed = await removeConnection(id);
-    if (removed.ok || removed.code === "ai_connection_not_found") return true;
+    const result = await removeUnlessActive(id);
+    if (result.outcome === "kept") {
+      setRemoveError(null);
+      finishWith(result.connection);
+      return "kept";
+    }
+    if (result.outcome === "removed") {
+      setRemoveError(null);
+      return "removed";
+    }
     if (created.current === null) created.current = id;
-    signin.setError(`${removed.message} (${removed.code})`);
-    return false;
+    setRemoveError(result.message);
+    return "failed";
+  }
+
+  /** The finished state, for a connection that is now the active one. */
+  function finishWith(connection: AiConnection): void {
+    dropKey();
+    const active = { ...connection, active: true };
+    if (mounted.current) setTest({ status: "ready", connection: active });
+    onConnected(active);
+  }
+
+  function changeBaseUrl(value: string): void {
+    // A key held for one endpoint must not go to another.
+    if (heldKey.current) dropKey();
+    setBaseUrl(value);
   }
 
   function chooseProvider(id: string): void {
@@ -315,7 +396,8 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
     });
     if (!mounted.current || request !== listingRequest.current) return;
     if (!result.ok) {
-      setListing({ status: "failed", message: `${result.message} (${result.code})` });
+      const message = result.code === "provider_auth_failed" ? LIST_NOT_ALLOWED : result.message;
+      setListing({ status: "failed", message: `${message} (${result.code})` });
       return;
     }
     // A model picked from an earlier list stays picked only if this list still has it.
@@ -345,8 +427,9 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
     setTest({ status: "running" });
     setPlanNote(null);
     signin.setError(null);
-    if (!(await discardCreated())) {
-      if (mine === attempt.current) setTest({ status: "idle" });
+    const discarded = await discardCreated();
+    if (discarded === "failed" || discarded === "kept") {
+      if (mine === attempt.current && discarded === "failed") setTest({ status: "idle" });
       return;
     }
     const added = await addConnection({
@@ -357,7 +440,7 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
     });
     if (!mounted.current || mine !== attempt.current) {
       // The person left before the add answered: nothing may stay behind.
-      if (added.ok) void removeConnection(added.connection.id);
+      if (added.ok) void removeUnlessActive(added.connection.id);
       return;
     }
     if (!added.ok) {
@@ -375,8 +458,12 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
     setTest({ status: "idle" });
     setPlanNote(null);
     signin.setError(null);
-    if (!(await discardCreated()) || mine !== attempt.current) return;
-    await signin.start(request);
+    const discarded = await discardCreated();
+    if (discarded === "failed" || discarded === "kept" || mine !== attempt.current) return;
+    const current = (): boolean => mounted.current && mine === attempt.current;
+    await signin.start(request, current);
+    // Back while it was starting: stop following it (the start itself opened nothing).
+    if (!current()) signin.abandon();
   }
 
   async function storedConnection(connectionId: string): Promise<AiConnection | undefined> {
@@ -399,7 +486,7 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
     isLive: () => boolean,
   ): Promise<void> {
     if (!mounted.current) {
-      void removeConnection(connectionId);
+      void removeUnlessActive(connectionId);
       return;
     }
     created.current = connectionId;
@@ -498,6 +585,7 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
   }
 
   function skip(): void {
+    dropKey();
     void discardCreated();
     onSkip?.();
   }
@@ -505,6 +593,7 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
   function cancel(): void {
     attempt.current += 1;
     signin.abandon();
+    dropKey();
     void discardCreated();
     onCancel?.();
   }
@@ -560,17 +649,19 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
           </ul>
         ) : null}
         <div className="kbot-ai-connect__nav">
+          {onSkip ? (
+            <button
+              type="button"
+              className="kbot-settings__btn kbot-ai-connect__btn"
+              data-testid="ai-connect-skip"
+              onClick={skip}
+            >
+              Skip
+            </button>
+          ) : null}
           <button
             type="button"
-            className="kbot-settings__btn kbot-ai-connect__btn"
-            data-testid="ai-connect-skip"
-            onClick={skip}
-          >
-            Skip
-          </button>
-          <button
-            type="button"
-            className="kbot-settings__btn kbot-ai-connect__btn--primary"
+            className={`kbot-settings__btn ${quietStart ? "kbot-ai-connect__btn" : "kbot-ai-connect__btn--primary"}`}
             data-testid="ai-connect-next"
             onClick={() => go(2)}
           >
@@ -688,7 +779,7 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
               autoComplete="off"
               spellCheck={false}
               value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
+              onChange={(e) => changeBaseUrl(e.target.value)}
               aria-invalid={formError === BASE_URL_MISSING || undefined}
             />
             <p className="kbot-settings__card-copy kbot-settings__help" data-testid="ai-base-url-hint">
@@ -890,6 +981,16 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
               Try again
             </button>
           </div>
+          {typedModel(LIST_FAILED_REASON)}
+        </>
+      );
+    } else if (listing.listing.listed && listing.listing.models.length === 0) {
+      body = (
+        <>
+          <p className="kbot-settings__card-copy" role="status" data-testid="ai-connect-models-empty">
+            {provider?.label ?? "The provider"} listed no chat models.
+          </p>
+          {typedModel(LIST_FAILED_REASON)}
         </>
       );
     } else if (!listing.listing.listed) {
@@ -923,13 +1024,6 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
   }
 
   function modelList(models: AiModelInfo[]): ReactNode {
-    if (models.length === 0) {
-      return (
-        <p className="kbot-settings__card-copy" role="status" data-testid="ai-connect-models-empty">
-          {provider?.label ?? "The provider"} listed no chat models. Go back and check the key or the endpoint.
-        </p>
-      );
-    }
     const shown = filterModels(models, query);
     const sections = sectionModels(shown, guide);
     const name = `${ids}-model`;
@@ -1109,6 +1203,11 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
         {TITLES[step]}
       </Heading>
       {EXPLAIN[step] ? <p className="kbot-ai-connect__explain">{EXPLAIN[step]}</p> : null}
+      {removeError ? (
+        <p className="kbot-settings__error" role="alert" data-testid="ai-connect-remove-error">
+          Krellbot could not remove the connection this setup made: {removeError}
+        </p>
+      ) : null}
       <div className="kbot-ai-connect__body" key={step}>
         {screen}
       </div>

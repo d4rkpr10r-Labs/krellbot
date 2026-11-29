@@ -454,6 +454,23 @@ export async function removeConnection(
   }
 }
 
+/**
+ * Best effort, while the page goes away: the same delete route, sent with
+ * `keepalive` so the request can outlive the page. Nothing waits for an answer.
+ */
+export function removeConnectionOnLeave(id: string): void {
+  try {
+    void fetch(`/api/v1/ai/connections/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      credentials: "include",
+      keepalive: true,
+      headers: { ...JSON_HEADERS, "X-Krellbot-CSRF": getCsrf() },
+    }).catch(() => undefined);
+  } catch {
+    // The page is going away; there is nothing left to tell.
+  }
+}
+
 /** Sign a ChatGPT connection out: the engine revokes it at OpenAI and clears its tokens. */
 export async function signOutConnection(
   id: string,

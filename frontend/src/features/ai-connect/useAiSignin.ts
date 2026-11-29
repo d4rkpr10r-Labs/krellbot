@@ -73,7 +73,12 @@ export type AiSignin = {
   unavailable: Partial<Record<SigninKind, string>>;
   /** OpenAI refused a first registration's code: offer Try again with that registration. */
   retryRegistration: boolean;
-  start(request: SigninRequest): Promise<void>;
+  /**
+   * Start a sign-in. With `isCurrent`, a start the caller has since left
+   * (Back while it was starting) opens nothing and is cancelled on the
+   * engine at once.
+   */
+  start(request: SigninRequest, isCurrent?: () => boolean): Promise<void>;
   stopWaiting(): Promise<void>;
   /** Stop following the sign-in now (Back, Cancel); it is cancelled on the engine. */
   abandon(): void;
@@ -103,7 +108,17 @@ export function useAiSignin(
   const orphan = useRef(onOrphan);
   orphan.current = onOrphan;
 
-  async function start(request: SigninRequest): Promise<void> {
+  /** Cancel a sign-in on the engine; one whose callback already arrived is reported as an orphan. */
+  function cancelOnEngine(flowId: string): void {
+    settledFlows.current.add(flowId);
+    void cancelSignin(flowId).then((result) => {
+      if (result.ok && !result.cancelled && result.status.connectionId) {
+        orphan.current?.(result.status.connectionId);
+      }
+    });
+  }
+
+  async function start(request: SigninRequest, isCurrent?: () => boolean): Promise<void> {
     if (busy || flow) return;
     const kind = request.kind;
     setBusy(true);
@@ -130,6 +145,11 @@ export function useAiSignin(
           : started.authorizeUrl.startsWith(OPENROUTER_AUTHORIZE_PREFIX);
       if (!trusted) {
         setError(kind === "chatgpt" ? CHATGPT_BAD_URL : SIGNIN_BAD_URL);
+        return;
+      }
+      if (isCurrent && !isCurrent()) {
+        // Left while it was starting: open nothing, and stop it on the engine.
+        cancelOnEngine(started.flowId);
         return;
       }
       window.open(started.authorizeUrl, "_blank", "noopener,noreferrer");
@@ -209,14 +229,7 @@ export function useAiSignin(
     return () => {
       live = false;
       if (timer !== undefined) clearTimeout(timer);
-      if (!settledFlows.current.has(flowId)) {
-        settledFlows.current.add(flowId);
-        void cancelSignin(flowId).then((result) => {
-          if (result.ok && !result.cancelled && result.status.connectionId) {
-            orphan.current?.(result.status.connectionId);
-          }
-        });
-      }
+      if (!settledFlows.current.has(flowId)) cancelOnEngine(flowId);
     };
   }, [flow]);
 

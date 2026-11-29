@@ -83,8 +83,13 @@ type Engine = {
   /** Keychain entries, by connection id. */
   keychain: Map<string, string>;
   active(): string | null;
+  /** Make a connection active as Settings or another window would. */
+  activateElsewhere(id: string): void;
   posts(path: string): Call[];
 };
+
+const FLOW_ID = "0123456789abcdef0123456789abcdef";
+const AUTHORIZE_URL = "https://openrouter.ai/auth?callback_url=http%3A%2F%2F127.0.0.1%3A51423%2Fcallback%2Ftok";
 
 /**
  * A fake engine for the AI routes. Each add stores a connection (and its key
@@ -98,6 +103,10 @@ function installEngine(
     activeId?: string | null;
     holdAdd?: Promise<void>;
     activate?: () => Reply | null;
+    /** Refuse deletes while this says so. */
+    deleteFails?: () => boolean;
+    /** Hold a sign-in start's answer until this settles. */
+    holdSignin?: Promise<void>;
   } = {},
 ): Engine {
   const calls: Call[] = [];
@@ -147,6 +156,9 @@ function installEngine(
     if (match && connections.has(match[1])) {
       const id = match[1];
       if (c.method === "DELETE") {
+        if (options.deleteFails?.()) {
+          return refused(503, "ai_keychain_unavailable", "The OS keychain is not available, so the key was not stored or changed.");
+        }
         connections.delete(id);
         keychain.delete(id);
         if (active === id) active = null;
@@ -162,6 +174,14 @@ function installEngine(
         return ok({ effect: "changed", connection: view(id), probe: { capability: connections.get(id)!.capability, message: "probed" } });
       }
     }
+    if (c.path === "/api/v1/ai/signin/openrouter") {
+      await options.holdSignin;
+      return ok({ effect: "changed", flow_id: FLOW_ID, authorize_url: AUTHORIZE_URL });
+    }
+    if (c.path === `/api/v1/ai/signin/${FLOW_ID}` && c.method === "DELETE") {
+      return ok({ effect: "changed", cancelled: true, flow_id: FLOW_ID, state: "failed", code: "ai_signin_cancelled" });
+    }
+    if (c.path === `/api/v1/ai/signin/${FLOW_ID}`) return ok({ flow_id: FLOW_ID, state: "waiting" });
     return refused(404, "unexpected", `${c.method} ${c.path}`);
   };
   vi.stubGlobal(
@@ -185,6 +205,9 @@ function installEngine(
     connections,
     keychain,
     active: () => active,
+    activateElsewhere: (id) => {
+      active = id;
+    },
     posts: (path) => calls.filter((c) => c.method === "POST" && c.path === path),
   };
 }
@@ -248,6 +271,19 @@ describe("Screen 1: Give Krell a brain", () => {
     expect(onSkip).toHaveBeenCalledTimes(1);
     expect(engine.calls.every((c) => c.method === "GET")).toBe(true);
     expect(engine.calls.map((c) => c.path)).toEqual(["/api/v1/ai/providers", "/api/v1/ai/brain-guide"]);
+  });
+});
+
+describe("Screen 1 inside a page that has its own Skip and primary", () => {
+  it("shows Skip only when it is given one, and can keep its Next out of the primary style", async () => {
+    installEngine();
+    render(<ConnectWizard onConnected={vi.fn()} quietStart />);
+    expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
+    expect(next().className).not.toContain("--primary");
+    cleanup();
+    renderWizard();
+    expect(screen.getByRole("button", { name: "Skip" })).toBeTruthy();
+    expect(next().className).toContain("kbot-ai-connect__btn--primary");
   });
 });
 
@@ -334,6 +370,41 @@ describe("Key handling", () => {
     expect(document.body.innerHTML).not.toContain(SECRET);
     expect(JSON.stringify({ ...window.localStorage })).not.toContain(SECRET);
     expect(JSON.stringify({ ...window.sessionStorage })).not.toContain(SECRET);
+  });
+
+  it("drops the held key on the way back to the first screen", async () => {
+    const engine = installEngine();
+    renderWizard();
+    await toModelScreen();
+    fireEvent.click(screen.getByTestId("ai-connect-back"));
+    fireEvent.click(screen.getByTestId("ai-connect-back"));
+    expect(title().textContent).toBe("Give Krell a brain");
+    fireEvent.click(next());
+    expect(screen.queryByTestId("ai-key-held")).toBeNull();
+    fireEvent.click(next());
+    expect(screen.getByRole("alert").textContent).toBe("Enter your API key.");
+    expect(engine.posts("/api/v1/ai/models")).toHaveLength(1);
+  });
+
+  it("drops the held key when the base URL changes, so it never goes to another host", async () => {
+    const engine = installEngine();
+    renderWizard();
+    await toProviderScreen();
+    fireEvent.click(screen.getByRole("radio", { name: "Custom OpenAI-compatible endpoint" }));
+    fireEvent.change(screen.getByLabelText(/base url/i), { target: { value: "https://one.example/v1" } });
+    fireEvent.change(screen.getByLabelText("API key (optional)"), { target: { value: SECRET } });
+    fireEvent.click(next());
+    await waitFor(() => expect(engine.posts("/api/v1/ai/models")).toHaveLength(1));
+    fireEvent.click(screen.getByTestId("ai-connect-back"));
+    expect(screen.getByTestId("ai-key-held")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/base url/i), { target: { value: "https://two.example/v1" } });
+    expect(screen.queryByTestId("ai-key-held")).toBeNull();
+    fireEvent.click(next());
+    await waitFor(() => expect(engine.posts("/api/v1/ai/models")).toHaveLength(2));
+    expect(engine.posts("/api/v1/ai/models").map((c) => c.body)).toEqual([
+      { preset: "custom_openai", api_key: SECRET, base_url: "https://one.example/v1" },
+      { preset: "custom_openai", base_url: "https://two.example/v1" },
+    ]);
   });
 
   it("drops the held key when the provider changes", async () => {
@@ -428,22 +499,45 @@ describe("Screen 3: the model", () => {
     expect(next().disabled).toBe(false);
   });
 
-  it("shows a refused listing in plain words with Try again, and no typed model ID", async () => {
+  it("when the key may not list models, says so without calling the key rejected, and offers Try again and a model ID", async () => {
     let attempts = 0;
     installEngine({
       listing: () => {
         attempts += 1;
         return attempts === 1
-          ? refused(502, "provider_auth_failed", "The provider refused the key.")
+          ? refused(502, "provider_auth_failed", "The provider rejected the credential.")
           : ok({ models: MODELS, listed: true });
       },
     });
     renderWizard();
     await toModelScreen();
-    expect(screen.getByRole("alert").textContent).toBe("The provider refused the key. (provider_auth_failed)");
-    expect(screen.queryByLabelText("Model ID")).toBeNull();
+    const alert = screen.getByRole("alert").textContent ?? "";
+    expect(alert).toBe("The provider didn't share its model list with this key. (provider_auth_failed)");
+    expect(alert).not.toMatch(/reject/i);
+    expect(screen.getByTestId("ai-connect-model-reason").textContent).toBe(
+      "Krellbot couldn't get the model list. Enter the model ID; the next screen tests it.",
+    );
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "claude-typed" } });
+    expect(next().disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("radio", { name: "Claude Opus 9" })).toBeTruthy();
+    expect(screen.queryByLabelText("Model ID")).toBeNull();
+  });
+
+  it.each([
+    ["the provider is down", () => refused(502, "provider_unavailable", "The provider could not be reached.")],
+    ["the list has no chat models", () => ok({ models: [], listed: true })],
+  ])("when %s, the model ID can still be typed and tested", async (_label, listing) => {
+    const engine = installEngine({ listing });
+    renderWizard();
+    await toModelScreen();
+    expect(screen.getByTestId("ai-connect-model-reason").textContent).toBe(
+      "Krellbot couldn't get the model list. Enter the model ID; the next screen tests it.",
+    );
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "claude-typed" } });
+    fireEvent.click(next());
+    await screen.findByTestId("ai-connect-finish");
+    expect(engine.posts("/api/v1/ai/connections").map((c) => (c.body as { model: string }).model)).toEqual(["claude-typed"]);
   });
 });
 
@@ -543,6 +637,85 @@ describe("Screen 4: test, then finish", () => {
     await act(async () => undefined);
     expect(engine.connections.size).toBe(1);
     expect(engine.calls.filter((c) => c.method === "DELETE")).toHaveLength(2);
+  });
+
+  it("keeps, as finished, a connection that became the active one some other way, instead of deleting it on Cancel", async () => {
+    const engine = installEngine();
+    const onCancel = vi.fn();
+    const { onConnected } = renderWizard({ onCancel });
+    await toTestScreen();
+    const id = [...engine.connections.keys()][0]!;
+    engine.activateElsewhere(id);
+    fireEvent.click(screen.getByTestId("ai-connect-cancel"));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onConnected).toHaveBeenCalledTimes(1));
+    expect(onConnected.mock.calls[0][0]).toMatchObject({ id, active: true });
+    expect(engine.calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(engine.connections.has(id)).toBe(true);
+    expect(engine.keychain.has(id)).toBe(true);
+  });
+
+  it("shows a removal that failed on Back, and removes the connection before the next try", async () => {
+    let failing = true;
+    const engine = installEngine({ deleteFails: () => failing, capability: "failed" });
+    renderWizard();
+    await toTestScreen();
+    fireEvent.click(screen.getByTestId("ai-connect-back"));
+    const error = await screen.findByTestId("ai-connect-remove-error");
+    expect(title().textContent).toBe("Choose a model");
+    expect(error.textContent).toContain("ai_keychain_unavailable");
+    expect(engine.connections.size).toBe(1);
+
+    failing = false;
+    fireEvent.click(next());
+    await screen.findByTestId("ai-capability-failed");
+    expect(screen.queryByTestId("ai-connect-remove-error")).toBeNull();
+    expect(engine.connections.size).toBe(1);
+    expect(engine.posts("/api/v1/ai/connections")).toHaveLength(2);
+  });
+
+  it("sends the delete with keepalive and the CSRF header when the page goes away with a connection unfinished", async () => {
+    const engine = installEngine();
+    renderWizard();
+    await toTestScreen();
+    const id = [...engine.connections.keys()][0]!;
+    const fetchMock = vi.mocked(fetch);
+    window.dispatchEvent(new Event("pagehide"));
+    await waitFor(() => expect(engine.connections.size).toBe(0));
+    const sent = fetchMock.mock.calls.find(
+      ([url, init]) => String(url) === `/api/v1/ai/connections/${id}` && init?.method === "DELETE",
+    );
+    expect(sent?.[1]?.keepalive).toBe(true);
+    expect(new Headers(sent?.[1]?.headers).get("X-Krellbot-CSRF")).toBe("test-csrf");
+    // Nothing is left for a later leave to delete again.
+    cleanup();
+    await act(async () => undefined);
+    expect(engine.calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
+  });
+
+  it("Back while a sign-in is starting opens nothing and cancels it on the engine", async () => {
+    let release = (): void => {};
+    const holdSignin = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const engine = installEngine({ holdSignin });
+    const openSpy = vi.fn(() => null);
+    vi.stubGlobal("open", openSpy);
+    renderWizard();
+    await toProviderScreen();
+    fireEvent.click(screen.getByRole("radio", { name: "OpenRouter" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with OpenRouter" }));
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "openrouter/auto" } });
+    fireEvent.click(next());
+    await waitFor(() => expect(engine.posts("/api/v1/ai/signin/openrouter")).toHaveLength(1));
+    fireEvent.click(screen.getByTestId("ai-connect-back"));
+    release();
+    await waitFor(() =>
+      expect(engine.calls.some((c) => c.method === "DELETE" && c.path === `/api/v1/ai/signin/${FLOW_ID}`)).toBe(true),
+    );
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("ai-signin-waiting")).toBeNull();
+    expect(title().textContent).toBe("Choose a model");
   });
 
   it("removes a connection whose add answers after the person went back", async () => {

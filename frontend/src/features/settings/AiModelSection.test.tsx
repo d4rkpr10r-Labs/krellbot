@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectWizard } from "../ai-connect/ConnectWizard";
@@ -429,14 +430,16 @@ describe("AiConnectForm contract", () => {
   }) {
     const created = conn({ id: NEW, capability: opts.capability });
     let added = false;
+    // Which connection the engine has active: activating NEW moves it.
+    let active = opts.active;
     const calls = installFetch((c) => {
       if (c.path === "/api/v1/ai/providers") return ok({ providers: PROVIDERS });
       if (c.path === "/api/v1/ai/brain-guide") return { status: 404, json: { ok: false } };
       if (c.path === "/api/v1/ai/models") return MODELS;
       if (c.path === "/api/v1/ai/connections" && c.method === "GET") {
-        const rows = added ? [created] : [];
-        if (opts.active === OTHER) rows.unshift(conn({ id: OTHER, active: true }));
-        return ok({ active: opts.active, connections: rows });
+        const rows: Conn[] = added ? [{ ...created, active: active === NEW }] : [];
+        if (opts.active === OTHER) rows.unshift(conn({ id: OTHER, active: active === OTHER }));
+        return ok({ active, connections: rows });
       }
       if (c.path.endsWith("/activate")) {
         if (opts.activateFails) {
@@ -450,6 +453,7 @@ describe("AiConnectForm contract", () => {
             },
           };
         }
+        active = NEW;
         return ok({ connection: { ...created, active: true } });
       }
       added = true;
@@ -478,7 +482,7 @@ describe("AiConnectForm contract", () => {
     expect(onConnected).not.toHaveBeenCalled();
   });
 
-  it("does not call onConnected when another connection stays active", async () => {
+  it("before Finish, neither activates nor calls onConnected while another connection is active", async () => {
     const { calls, onConnected, onAdded } = setup({
       capability: "tools",
       active: OTHER,
@@ -493,7 +497,7 @@ describe("AiConnectForm contract", () => {
     expect(screen.queryByText("Ready for Krell")).toBeNull();
   });
 
-  it("offers Activate in the section when another connection is active", async () => {
+  it("after Finish the new model is the active one, and the model that was active offers Activate", async () => {
     setup({ capability: "tools", active: OTHER });
     render(<AiModelSection />);
     fireEvent.click(
@@ -502,7 +506,12 @@ describe("AiConnectForm contract", () => {
     await screen.findByLabelText(/api key/i);
     await fillAndSubmit();
     await finish();
-    expect(await screen.findByRole("button", { name: /^activate/i })).toBeTruthy();
+    const added = await screen.findByTestId(`ai-connection-${NEW}`);
+    expect(within(added).getByTestId("ai-active-badge")).toBeTruthy();
+    expect(within(added).queryByRole("button", { name: /^activate/i })).toBeNull();
+    const other = screen.getByTestId(`ai-connection-${OTHER}`);
+    expect(within(other).queryByTestId("ai-active-badge")).toBeNull();
+    expect(within(other).getByRole("button", { name: /^activate/i })).toBeTruthy();
   });
 
   it("does not call onConnected and shows the error when activation fails", async () => {
@@ -521,7 +530,7 @@ describe("AiConnectForm contract", () => {
     expect(onConnected).not.toHaveBeenCalled();
   });
 
-  it("calls onConnected once the new connection is auto-activated", async () => {
+  it("calls onConnected once Finish activates the new connection", async () => {
     const { onConnected, onAdded } = setup({
       capability: "chat_only",
       active: null,
@@ -533,6 +542,66 @@ describe("AiConnectForm contract", () => {
     await waitFor(() => expect(onConnected).toHaveBeenCalledTimes(1));
     expect(onConnected.mock.calls[0][0]).toMatchObject({ id: NEW, active: true });
     expect(onAdded).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("AiModelSection while the wizard has a connection unfinished", () => {
+  const OLD1 = "c_111111111111";
+  const OLD2 = "c_222222222222";
+  const NEW = "c_333333333333";
+
+  it("keeps the wizard's connection out of the list, and Cancel keeps one that became active some other way", async () => {
+    const stored = new Map<string, boolean>([[OLD1, true], [OLD2, false]]);
+    let active: string | null = OLD1;
+    const calls = installFetch((c) => {
+      if (c.path === "/api/v1/ai/providers") return ok({ providers: PROVIDERS });
+      if (c.path === "/api/v1/ai/brain-guide") return { status: 404, json: { ok: false } };
+      if (c.path === "/api/v1/ai/models") return MODELS;
+      if (c.path === "/api/v1/ai/connections" && c.method === "GET") {
+        return ok({ active, connections: [...stored.keys()].map((id) => conn({ id, active: id === active })) });
+      }
+      if (c.path === "/api/v1/ai/connections" && c.method === "POST") {
+        stored.set(NEW, false);
+        return ok({
+          effect: "changed",
+          connection: conn({ id: NEW }),
+          probe: { capability: "tools", models: [], message: "", error: null },
+        });
+      }
+      const match = /^\/api\/v1\/ai\/connections\/(c_\w+)(\/activate)?$/.exec(c.path);
+      if (match && match[2]) {
+        active = match[1]!;
+        return ok({ effect: "changed", connection: conn({ id: match[1], active: true }) });
+      }
+      if (match && c.method === "DELETE") {
+        stored.delete(match[1]!);
+        if (active === match[1]) active = null;
+        return ok({ effect: "changed", removed: match[1] });
+      }
+      throw new Error(`unexpected ${c.method} ${c.path}`);
+    });
+    render(<AiModelSection />);
+    fireEvent.click(await screen.findByRole("button", { name: /add another model/i }));
+    fireEvent.change(await screen.findByLabelText(/api key/i), { target: { value: SECRET } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "claude-test" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("button", { name: "Finish" });
+
+    // A row action refreshes the list; the wizard's unfinished connection stays out of it.
+    fireEvent.click(within(screen.getByTestId(`ai-connection-${OLD2}`)).getByRole("button", { name: "Activate" }));
+    await waitFor(() => expect(active).toBe(OLD2));
+    await waitFor(() => expect(within(screen.getByTestId(`ai-connection-${OLD2}`)).getByTestId("ai-active-badge")).toBeTruthy());
+    expect(screen.queryByTestId(`ai-connection-${NEW}`)).toBeNull();
+
+    // It becomes the active one some other way (another window); Cancel then keeps it.
+    active = NEW;
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const row = await screen.findByTestId(`ai-connection-${NEW}`);
+    expect(within(row).getByTestId("ai-active-badge")).toBeTruthy();
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(active).toBe(NEW);
+    expect(stored.has(NEW)).toBe(true);
   });
 });
 

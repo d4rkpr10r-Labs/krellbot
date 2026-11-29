@@ -3,9 +3,10 @@
  * Krell runs on. Keys are never shown; the engine never returns them.
  *
  * Connecting goes through the connect wizard (M39.11), starting at its
- * provider screen: this section already says what the model is for. The
- * list refreshes when the wizard finishes, so a connection the wizard has
- * not finished never shows here.
+ * provider screen: this section already says what the model is for. A
+ * connection the wizard has stored but not finished is left out of the
+ * list, even when a row action refreshes it, so nothing here can activate
+ * or remove it under the wizard; the wizard finishes or removes it.
  *
  * A Sign in with ChatGPT connection (M38.23) also shows its plan state, can
  * be signed out (the engine revokes it at OpenAI) and signed in again with
@@ -50,6 +51,8 @@ export function AiModelSection(): JSX.Element {
   const [adding, setAdding] = useState<boolean | null>(null);
   // A finished wizard starts over fresh if it is shown again.
   const [wizardRun, setWizardRun] = useState(0);
+  // The wizard's own connection until Finish or Cancel: kept out of the list.
+  const [pending, setPending] = useState<string | null>(null);
   // The ChatGPT connection being signed in again, if any.
   const [reauthId, setReauthId] = useState<string | null>(null);
   // An unconfirmed revocation's explanation, after a sign-out or removal.
@@ -90,7 +93,7 @@ export function AiModelSection(): JSX.Element {
   }
 
   const guidedPrompts = useGuidedPrompts();
-  const list = connections ?? [];
+  const list = (connections ?? []).filter((c) => c.id !== pending);
   // An empty list always shows the form, even after Cancel then Remove.
   const showForm = list.length === 0 || adding === true;
 
@@ -263,12 +266,21 @@ export function AiModelSection(): JSX.Element {
           key={wizardRun}
           startAt={2}
           headingLevel={3}
+          onAdded={(c) => setPending(c.id)}
           onConnected={() => {
+            setPending(null);
             setAdding(false);
             setWizardRun((run) => run + 1);
             void refresh();
           }}
-          onCancel={list.length > 0 ? () => setAdding(false) : undefined}
+          onCancel={
+            list.length > 0
+              ? () => {
+                  setPending(null);
+                  setAdding(false);
+                }
+              : undefined
+          }
         />
       ) : (
         <button

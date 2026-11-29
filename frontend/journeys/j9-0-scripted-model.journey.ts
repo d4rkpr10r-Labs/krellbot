@@ -1,6 +1,6 @@
 /**
  * J9.0 (M39.18) The scripted model works end to end: Krell connects to it
- * through the real connect form, the person sends one message, Krell's
+ * through the real connect wizard, the person sends one message, Krell's
  * scripted reply renders, and the model recorded exactly one turn request
  * carrying Krell's system prompt and tools. No request carried a key.
  *
@@ -19,7 +19,7 @@ test.beforeEach(async ({ journey }) => {
   await journey.waitForSessionReady(journey.page);
 });
 
-test("J9.0 Krell connects to the scripted model through the connect form, and the model's scripted reply renders", async ({
+test("J9.0 Krell connects to the scripted model through the connect wizard, and the model's scripted reply renders", async ({
   journey,
 }) => {
   const model = await startScriptedModel([
