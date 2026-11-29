@@ -288,6 +288,16 @@
   color: var(--danger-text, #e0a296);
 }
 
+/* A held run's chip names the hold in a sentence (M39.36). It wraps at word
+   boundaries (never mid-word), so a narrow cell keeps "until 00:00 UTC". */
+.kbot-paper-armed .kbot-paper-armed__chip--wrap {
+  max-width: 100%;
+  border-radius: var(--radius-control, 7px);
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
 /* Row-open affordance: a quiet chevron on the trailing edge. */
 .kbot-paper-armed .kbot-paper-armed__row-open {
   width: 26px;

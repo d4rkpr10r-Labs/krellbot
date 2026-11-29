@@ -3,7 +3,17 @@
  * engine read: decimal strings are never reformatted or recomputed, and the
  * paper label comes from the read's own `mode` field, never from this file.
  */
-import type { FleetArmedDeployment, FleetArmedView, PaperChart, PaperPosition } from "../paper/client";
+import type {
+  FleetArmedDeployment,
+  FleetArmedView,
+  PaperArmDraftSummary,
+  PaperChart,
+  PaperDailyLossLimit,
+  PaperPosition,
+  PaperStatusSelect,
+} from "../paper/client";
+import { lossLimitHoldText, type LossLimitHold } from "../paper/entriesHold";
+import { heldEntriesClause } from "../paper/refusalWords";
 
 /** One row per armed paper record, as `GET /api/v1/paper/fleet` lists them. */
 export function paperRunsGoing(view: FleetArmedView): FleetArmedDeployment[] {
@@ -39,8 +49,63 @@ function withQuote(amount: string, pair: string): string {
   return quote !== "" ? `${amount} ${quote}` : amount;
 }
 
-export function entriesText(paused: boolean): string {
-  return paused ? "Paused. Selling and the stop keep working." : "On";
+/** Why new buys are held, after "held", in the refusal-words module's live words. */
+function heldWhy(hold: LossLimitHold): string {
+  return heldEntriesClause(hold) ?? "";
+}
+
+const KEEP_WORKING = "Selling and the stop keep working.";
+
+/**
+ * The watch step's "New buys" value (M39.36): on, paused, held by the
+ * daily loss limit, or both. The hold comes from the engine's
+ * daily-loss-limit read (`../paper/entriesHold`).
+ */
+export function entriesText(paused: boolean, hold: LossLimitHold | null = null): string {
+  if (hold === null) {
+    return paused ? `Paused. ${KEEP_WORKING}` : "On";
+  }
+  return paused ? `Paused, and held ${heldWhy(hold)}. ${KEEP_WORKING}` : `Held ${heldWhy(hold)}. ${KEEP_WORKING}`;
+}
+
+/** The runs list's short form: "New buys on", "New buys held until 00:00 UTC (daily loss limit)", … */
+export function runEntriesText(paused: boolean, hold: LossLimitHold | null = null): string {
+  if (hold === null) {
+    return paused ? "New buys paused" : "New buys on";
+  }
+  return paused ? `New buys paused and held ${heldWhy(hold)}` : lossLimitHoldText(hold);
+}
+
+/**
+ * The armed strategy's label from the engine's drafts read
+ * (`GET /api/v1/strategies/drafts`): the newest runnable revision of the
+ * strategy whose id is the armed `pack_id` and that trades this market.
+ * Null when no saved strategy names it (for example an imported pack).
+ */
+export function engineStrategyLabel(
+  strategies: readonly PaperArmDraftSummary[] | null | undefined,
+  packId: string | null,
+  market: PaperStatusSelect,
+): string | null {
+  if (!strategies || packId === null || packId === "") {
+    return null;
+  }
+  const row = strategies.find(
+    (draft) =>
+      draft.strategy_id === packId &&
+      (draft.markets !== undefined && draft.markets.length > 0
+        ? draft.markets.some((m) => m.venue === market.venue && m.pair === market.pair)
+        : draft.pair === market.pair),
+  );
+  return row !== undefined && row.label !== "" ? row.label : null;
+}
+
+/** The engine's daily loss limit for the watch step, quoted from its read. */
+export function engineLossLimitText(read: PaperDailyLossLimit): string {
+  const pct = read.daily_loss_limit_pct ?? null;
+  return pct !== null
+    ? `${pct}%, set on this run. New buys stop for the day once today's losses reach it.`
+    : "Off. New buys are never held for a daily loss.";
 }
 
 /** The owned position and pretend cash, quoted from `GET /api/v1/paper/position`. */

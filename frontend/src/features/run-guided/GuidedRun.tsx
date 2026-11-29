@@ -36,6 +36,7 @@ import {
   type FleetArmedDeployment,
   type PaperArmDraftSummary,
   type PaperClient,
+  type PaperDailyLossLimitClient,
 } from "../paper/client";
 import { paperMarketAvailability } from "../paper/marketAvailability";
 import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
@@ -82,7 +83,12 @@ export type GuidedPaperClient = Pick<PaperClient, "listOwnedDrafts"> &
   Partial<FleetArmedClient>;
 
 export type GuidedRunProps = {
-  paperClient: GuidedPaperClient;
+  /**
+   * With `getDailyLossLimit` (the shell's client has it), the watch step
+   * reads the run's loss limit and any hold from the engine; without it, it
+   * shows what this screen armed, as before.
+   */
+  paperClient: GuidedPaperClient & Partial<PaperDailyLossLimitClient>;
   packsClient: Pick<PackLibraryClient, "listInstalled">;
   libraryClient: Pick<LibraryClient, "getJson">;
   /** Defaults to the Settings → Agents & limits client. */
@@ -1016,12 +1022,13 @@ export function GuidedRun({
           row={watch.row}
           label={here?.label ?? null}
           lossLimit={here?.lossLimit ?? null}
+          strategies={drafts.status === "ready" ? drafts.value : null}
           loadTimeframe={loadTimeframe}
           onGone={onRunGone}
         />
       );
     } else if (watch?.kind === "many") {
-      watchBody = <RunsList runs={watch.rows} onOpenRunInAdvanced={onOpenRunInAdvanced} />;
+      watchBody = <RunsList runs={watch.rows} client={paperClient} onOpenRunInAdvanced={onOpenRunInAdvanced} />;
     }
     return (
       <section

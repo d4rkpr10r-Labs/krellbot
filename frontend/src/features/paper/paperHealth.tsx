@@ -58,6 +58,8 @@ export type PaperHealth = {
   pair?: string;
   pack_id?: string;
   state?: string;
+  /** Why a `held` check held a new buy: `daily_loss_limit`, a hold the person chose. */
+  held_reason?: string | null;
   failure_code?: FeedFailureCode | null;
   last_check?: number | null;
   last_success?: number | null;
@@ -85,6 +87,10 @@ export function paperHealthSentence(health: PaperHealth | null): string {
     case "blocked": return "The paper run needs attention before it can place new simulated buys.";
     case "checked": return "Market checked. See the run history for decisions.";
     case "filled": return "Market checked. A simulated trade was made.";
+    // A deliberate hold, not a fault: the run is fine and the person's limit worked.
+    case "held": return health.held_reason === "daily_loss_limit"
+      ? "Market checked. The daily loss limit held a new buy."
+      : "Market checked. A new buy was held.";
     case "feed_error": {
       const code = feedFailureCode(health);
       return code

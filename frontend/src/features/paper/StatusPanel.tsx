@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, type JSX } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { DiagnosticReport } from "../diagnostics/DiagnosticReport";
 import { getCsrf } from "../../session";
@@ -7,6 +7,7 @@ import type {
   PaperArmDraftSummary,
   PaperClient,
   PaperCommandResult,
+  PaperDailyLossLimitClient,
   PaperPosition,
   PaperStatus,
   PaperStatusSelect,
@@ -16,6 +17,7 @@ import { PaperPnlPositionChart } from "./PaperPnlPositionChart";
 import { RehearsalPanel } from "./RehearsalPanel";
 import { TradingViewAlertPreview } from "./TradingViewAlertPreview";
 import { PaperHealthDetails, usePaperHealth } from "./paperHealth";
+import { entriesStatusText, useLossLimitHold } from "./entriesHold";
 import type { RehearsalClient } from "./rehearsalClient";
 import { summarizePaperCommandRefusal } from "./paperCommandRefusalSummary";
 import { leftInPlaceSentence } from "./leftInPlace";
@@ -515,11 +517,17 @@ function DailyLossLimitControl({
   venue,
   pair,
   refreshKey = 0,
+  client,
+  onChanged,
 }: {
   venue: string;
   pair: string;
   /** Bumped when the panel re-reads for Run: an open control reads once more. */
   refreshKey?: number;
+  /** The panel's client: its validated `getDailyLossLimit` read, when it has one. */
+  client?: Partial<PaperDailyLossLimitClient>;
+  /** A backend-confirmed change, so every entries line re-reads the hold at once. */
+  onChanged?: () => void;
 }): JSX.Element {
   const bodyId = useId();
   const inputId = useId();
@@ -539,7 +547,11 @@ function DailyLossLimitControl({
     const epoch = ++readEpochRef.current;
     setReadError(null);
     try {
-      const next = await readDailyLossLimit(venue, pair);
+      // One fetcher for the route: the client's validated read when present.
+      const next: DailyLossLimitRead =
+        typeof client?.getDailyLossLimit === "function"
+          ? await client.getDailyLossLimit({ venue, pair })
+          : await readDailyLossLimit(venue, pair);
       if (epoch !== readEpochRef.current) {
         return;
       }
@@ -553,7 +565,7 @@ function DailyLossLimitControl({
       setRead(null);
       setReadError(transportDetail(reason));
     }
-  }, [venue, pair]);
+  }, [venue, pair, client]);
 
   useEffect(() => {
     if (open) {
@@ -603,6 +615,8 @@ function DailyLossLimitControl({
         return;
       }
       setEcho(typeof result.message === "string" && result.message !== "" ? result.message : null);
+      // The change may have lifted or set a hold: every entries line reads it again now.
+      onChanged?.();
       await load();
     } finally {
       setPending(false);
@@ -1293,6 +1307,23 @@ export function StatusPanel({
   const statusSelect =
     followed !== null && followed.propKey === propKey ? followed.market : propSelect;
   const health = usePaperHealth(client, statusSelect, state.status);
+  // Whether the daily loss limit holds new buys, read beside entries_paused
+  // for the market the status shows, once per status read and once per
+  // confirmed limit change (M39.36).
+  const shownMarket =
+    state.status?.armed === true && state.status.venue && state.status.pair
+      ? { venue: state.status.venue, pair: state.status.pair }
+      : null;
+  const [lossLimitEpoch, setLossLimitEpoch] = useState(0);
+  const holdRefresh = useMemo(() => [state.status, lossLimitEpoch], [state.status, lossLimitEpoch]);
+  const lossLimitHold = useLossLimitHold(client, shownMarket, holdRefresh);
+  // A confirmed limit change re-reads the hold here, and the shell's
+  // mutation signal re-lists the fleet and the armed records, whose hold
+  // reads follow each list read.
+  const handleLossLimitChanged = useCallback((): void => {
+    setLossLimitEpoch((epoch) => epoch + 1);
+    onStatusMutated?.();
+  }, [onStatusMutated]);
 
   // The rehearsal surface is a separate client behind the same paper
   // panel: a legacy injected client without the factory renders the
@@ -1845,7 +1876,7 @@ export function StatusPanel({
               className="kbot-paper-status__entries"
               data-testid="paper-status-entries"
             >
-              {state.sentence}
+              {entriesStatusText(state.sentence === "Entries paused", lossLimitHold)}
             </p>
             <p
               className="kbot-paper-status__pack"
@@ -2052,6 +2083,8 @@ export function StatusPanel({
               venue={state.status?.venue ?? ""}
               pair={state.status?.pair ?? ""}
               refreshKey={runRereads}
+              client={client}
+              onChanged={handleLossLimitChanged}
             />
             {/* Close position: sells only this strategy's own quantity after
                 the operator types the pair back. The input is never

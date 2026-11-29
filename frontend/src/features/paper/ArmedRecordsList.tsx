@@ -1,12 +1,14 @@
 import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import "./ArmedRecordsList.signal.css";
-import type { PaperArmedClient, PaperArmedRecord, PaperClient } from "./client";
+import type { PaperArmedClient, PaperArmedRecord, PaperClient, PaperDailyLossLimitClient } from "./client";
+import { entriesStatusText, marketKey, useLossLimitHolds } from "./entriesHold";
 import { PAUSE_NEW_BUYS_DISCLOSURE, STOP_RUN_DISCLOSURE } from "./stopRunDisclosure";
 
 export type { PaperArmedClient, PaperArmedRecord } from "./client";
 
 export type ArmedRecordsListProps = {
-  client: PaperArmedClient;
+  /** Without `getDailyLossLimit`, Entries reads only `entries_paused`. */
+  client: PaperArmedClient & Partial<PaperDailyLossLimitClient>;
   /** Reports the current armed-row selection to the shell inspector. */
   onSelectionChange?: (record: PaperArmedRecord | null) => void;
   /**
@@ -28,8 +30,6 @@ type LoadState =
   | { kind: "ready"; records: PaperArmedRecord[] }
   | { kind: "unavailable" };
 
-type EntriesSentence = "Entries active" | "Entries paused";
-
 /**
  * One row's risk cap, read from `GET /api/v1/paper/details` for that exact
  * (venue, pair). The closed `/api/v1/paper/armed` row never carries it.
@@ -44,10 +44,6 @@ type RiskCaps = {
   list: LoadState;
   byKey: Record<string, RiskCapRead>;
 };
-
-function sentenceFor(entries_paused: boolean): EntriesSentence {
-  return entries_paused ? "Entries paused" : "Entries active";
-}
 
 function rowKey(record: PaperArmedRecord): string {
   return `${record.venue}:${record.pair}`;
@@ -351,6 +347,11 @@ export function ArmedRecordsList({
   };
 
   const rows = state.kind === "ready" ? state.records : [];
+  // Whether the daily loss limit holds each row's new buys, read for its own
+  // market once per list read and shown beside entries_paused (M39.36).
+  const lossLimitHolds = useLossLimitHolds(client, rows, state);
+  const entriesFor = (row: PaperArmedRecord): string =>
+    entriesStatusText(row.entries_paused, lossLimitHolds.get(marketKey(row)) ?? null);
 
   // Pointer and keyboard toggle the exact same selection state.
   const toggleRow = (row: PaperArmedRecord): void => {
@@ -497,7 +498,8 @@ export function ArmedRecordsList({
                     {rows.map((row) => {
                       const isSelected =
                         selected !== null && rowKey(selected) === rowKey(row);
-                      const tone = entriesChipTone(row.entries_paused);
+                      const held = lossLimitHolds.has(marketKey(row));
+                      const tone = entriesChipTone(row.entries_paused || held);
                       return (
                         <tr
                           key={rowKey(row)}
@@ -524,10 +526,12 @@ export function ArmedRecordsList({
                           <td className="kbot-paper-armed__mono">{row.pack_id}</td>
                           <td>
                             <span
-                              className={`kbot-paper-armed__chip kbot-paper-armed__chip--${tone}`}
+                              className={`kbot-paper-armed__chip kbot-paper-armed__chip--${tone}${
+                                held ? " kbot-paper-armed__chip--wrap" : ""
+                              }`}
                               data-testid={`paper-armed-status-${row.venue}-${row.pair}`}
                             >
-                              {sentenceFor(row.entries_paused)}
+                              {entriesFor(row)}
                             </span>
                           </td>
                           <td data-testid={`paper-armed-risk-cap-${row.venue}-${row.pair}`}>
@@ -572,7 +576,7 @@ export function ArmedRecordsList({
                   </div>
                   <div>
                     <dt>Entries</dt>
-                    <dd>{sentenceFor(selected.entries_paused)}</dd>
+                    <dd>{entriesFor(selected)}</dd>
                   </div>
                 </dl>
                 <button
