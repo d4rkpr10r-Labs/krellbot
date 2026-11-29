@@ -24,20 +24,28 @@ The contract pinned here:
      records one, and null otherwise; it is never guessed.
   5. Reading writes nothing.
 
-Fills come from a real ``PaperVenue`` replay over fixture candles under an
+Fills come from a real ``PaperVenue`` replay, and from the engine's own tick
+path (``krellbot tick --offline-candles``), over fixture candles under an
 isolated home. No exchange, key or network is touched, and the numbers are
 fixture data, not market performance.
+
+A fired stop's trigger is not kept anywhere once it fires: the venue drops
+the resting order with its ``stop_price``, the journal's tick records carry
+no stop price, and the stop trails upward tick by tick, so the entry's
+initial stop is not the price that fired. The engine-path test below pins
+that the route then shows no trigger rather than a guessed one.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
 import pytest
 
+from krellbot.application.paper import PaperService
 from krellbot.data.instruments import InstrumentRulesSnapshot, pairrules_from_instrument
 from krellbot.pack.model import Candle
 from krellbot.venues.paper import PaperVenue, default_rules
@@ -313,6 +321,88 @@ def test_a_pair_with_no_paper_wallet_has_no_fills(home: Path) -> None:
 
     assert body["fills"] == []
     assert (body["base"], body["quote"]) == ("BTC", "USDT")
+
+
+# ---- a stop the engine rested, trailed and fired -------------------------------
+
+J10_ETH_CANDLES = (
+    Path(__file__).parent / "fixtures" / "candles" / "j10_coinbase_ETH-USD_1h_rally_crash_chop_synthetic.csv"
+)
+ETH_BREAKOUT = {
+    "schema_version": 1,
+    "id": "j10-eth-breakout",
+    "version": "1.0.0",
+    "label": "ETH range breakout",
+    "author": "paper-run-fills tests",
+    "timeframe": "1h",
+    "indicators": {"top": {"fn": "sma", "src": "high", "len": 4}, "floor": {"fn": "sma", "src": "low", "len": 4}},
+    "entry": {"all": [["close", ">", "top"], ["volume", ">", 150]]},
+    "exit": {"any": [["close", "<", "floor"], ["volume", "<=", 150]]},
+    "risk": {"max_account_pct": 33, "stop": {"type": "atr", "len": 4, "mult": 2}},
+    "markets": [{"venue": "coinbase", "pair": "ETH-USD"}],
+}
+
+
+def _no_fetch(*_args, **_kwargs):
+    raise AssertionError("an offline tick never fetches")
+
+
+def _tick(home: Path, header: str, rows: list[str]) -> dict:
+    """One engine tick over ``rows``, as the hourly tick reads the day so far; returns the wallet."""
+
+    from krellbot.cli import cmd_tick
+
+    csv = home / "data" / f"eth-{len(rows):02d}.csv"
+    csv.parent.mkdir(exist_ok=True)
+    csv.write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
+    assert cmd_tick(["--venue", "coinbase", "--offline-candles", str(csv)], fetch=_no_fetch, transport=object()) == 0
+    return json.loads((home / "run" / "paper-coinbase.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("fire", ["gap_through", "touch"])
+def test_an_engine_stop_fill_shows_its_price_and_never_a_guessed_trigger(home: Path, fire: str) -> None:
+    _seed_rules(home, "coinbase", "ETH-USD", "ETH", "USD")
+    pack_path = home / "eth-breakout.json"
+    pack_path.write_text(json.dumps(ETH_BREAKOUT), encoding="utf-8")
+    armed = PaperService(home=home).arm(
+        pack_path, venue="coinbase", mode="paper", paper_balance=Decimal(1000), correlation_id="fills-engine"
+    )
+    assert armed.ok, (armed.code, armed.message)
+    header, *rows = J10_ETH_CANDLES.read_text(encoding="utf-8").strip().split("\n")
+
+    # The rally: ETH buys on bar 4, and its stop trails up every tick after.
+    resting: list[tuple[str, str]] = []
+    for bars in range(1, 11):
+        wallet = _tick(home, header, rows[:bars])
+        resting.append(
+            next(((o["coid"], o["stop_price"]) for o in wallet["open_orders"] if o.get("stop_price")), ("", ""))
+        )
+    order_coid, trigger = resting[-1]
+    assert trigger == "3403.11" and resting[4][1] != trigger, resting  # trailed from the entry's own stop
+
+    # Bar 10 either gaps down through the stop or opens above it and touches it.
+    ts, *_ = rows[10].split(",")
+    bar = rows[10] if fire == "gap_through" else f"{ts},3443.11,3450.00,3400.00,3402.00,600"
+    wallet = _tick(home, header, [*rows[:10], bar])
+    (fill,) = [f for f in wallet["recent_fills"] if f.get("kind") == "stop"]
+    assert fill["order_coid"] == order_coid
+    open_ = Decimal(bar.split(",")[1])
+    fired = (min(Decimal(trigger), open_) * Decimal("0.9995")).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+    assert fill["price"] == str(fired) == {"gap_through": "3059.98", "touch": "3401.40"}[fire]
+
+    app = _build_app(home)
+    shown = _fills(app, _session(app), "coinbase", "ETH-USD")["fills"]
+    (stop,) = [f for f in shown if f["kind"] == "stop"]
+    assert (stop["coid"], stop["side"], stop["qty"], stop["price"]) == (
+        fill["coid"],
+        "sell",
+        fill["qty"],
+        fill["price"],
+    )
+    assert Decimal(stop["price"]) <= Decimal(trigger)
+    # Nothing in the home keeps the trigger that fired, so the route shows none rather than a guess.
+    assert not [p for p in home.rglob("*") if p.is_file() and trigger.encode() in p.read_bytes()]
+    assert stop["trigger"] is None
 
 
 # ---- 1, 2 and 5: gate, input checks, read-only ------------------------------
