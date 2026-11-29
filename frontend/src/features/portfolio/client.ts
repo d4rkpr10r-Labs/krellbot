@@ -46,6 +46,11 @@ export type PortfolioHistory = {
    * a known starting cash.
    */
   equity_by_quote?: Record<string, PortfolioEquityPoint[]>;
+  /**
+   * Per currency, the times its total stepped up because a new run's
+   * starting cash joined it after it began: not a gain. Absent when none.
+   */
+  equity_new_runs_by_quote?: Record<string, number[]>;
   deployments: PortfolioDeployment[];
 };
 
@@ -154,6 +159,19 @@ function adaptHistory(raw: Record<string, unknown>): PortfolioHistory {
       byQuote[quote] = adaptEquitySeries(series);
     }
     history.equity_by_quote = byQuote;
+  }
+  if (isRecord(raw.equity_new_runs_by_quote)) {
+    // Labels only, never drawn: keep the finite times and drop anything else.
+    const newRuns: Record<string, number[]> = {};
+    for (const [quote, times] of Object.entries(raw.equity_new_runs_by_quote)) {
+      const kept = Array.isArray(times)
+        ? times.filter((ts): ts is number => typeof ts === "number" && Number.isFinite(ts))
+        : [];
+      if (quote.trim() !== "" && kept.length > 0) {
+        newRuns[quote] = kept;
+      }
+    }
+    history.equity_new_runs_by_quote = newRuns;
   }
   return history;
 }

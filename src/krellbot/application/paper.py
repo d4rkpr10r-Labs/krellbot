@@ -905,15 +905,18 @@ def _account_equity_points(
 class _EquityAccount:
     """One paper wallet's cash in one quote currency, as Portfolio's equity counts it.
 
-    ``starting_cash`` is the largest armed paper run's on the account (the
-    deposit the shared wallet was seeded with), or ``None`` when no paper run
-    on it is armed. ``start_ms`` is when it began to count: its earliest arm
-    time or first paper tick, or ``None`` when neither is known.
+    The deposit is read back from the wallet (``_seeded_cash``): a venue's
+    wallet is seeded once, by its first run's first tick, and a later run
+    there adds no money. ``armed_cash`` is what that first tick would seed
+    while no wallet exists yet: the starting cash of the first run armed on
+    the venue, in config order, when it is paper and priced in this quote;
+    else ``None``. ``start_ms`` is when the account began to count: its
+    earliest arm time or first paper tick, or ``None`` when neither is known.
     """
 
     venue: str
     quote: str
-    starting_cash: Decimal | None = None
+    armed_cash: Decimal | None = None
     start_ms: int | None = None
 
     def counts_from(self, ts_ms: int) -> None:
@@ -923,11 +926,12 @@ class _EquityAccount:
 def _equity_accounts(config: kb_config.Config, records: list[dict]) -> dict[tuple[str, str], _EquityAccount]:
     """Every paper wallet account a paper run counts in, keyed ``(venue, quote)``.
 
-    An armed paper run brings its starting cash and its arm time. A run the
-    journal records counts from its first tick when its last tick is paper,
-    as ``_left_in_place_by_run`` reads a stopped run, so a stopped run's
-    wallet still counts and a live run's is never read. Runs on one venue and
-    quote share one wallet, and so one account and one deposit.
+    An armed paper run brings its arm time, and the first run armed on a
+    venue the cash its first tick seeds the wallet with. A run the journal
+    records counts from its first tick when its last tick is paper, as
+    ``_left_in_place_by_run`` reads a stopped run, so a stopped run's wallet
+    still counts and a live run's is never read. Runs on one venue and quote
+    share one wallet, and so one account and one deposit.
     """
     accounts: dict[tuple[str, str], _EquityAccount] = {}
 
@@ -937,13 +941,15 @@ def _equity_accounts(config: kb_config.Config, records: list[dict]) -> dict[tupl
             return None
         return accounts.setdefault((venue, quote), _EquityAccount(venue, quote))
 
+    seeders: set[str] = set()
     for armed in config.armed:
+        # The tick seeds a new wallet from the first record armed on its venue (``cli._tick_one_venue``).
+        first_on_venue = armed.venue not in seeders
+        seeders.add(armed.venue)
         if armed.mode != "paper" or (found := account(armed.venue, armed.pair)) is None:
             continue
-        if armed.starting_cash is not None:
-            cash = Decimal(str(armed.starting_cash))
-            if found.starting_cash is None or cash > found.starting_cash:
-                found.starting_cash = cash
+        if first_on_venue and armed.starting_cash is not None:
+            found.armed_cash = Decimal(str(armed.starting_cash))
         if armed.armed_at_ts:
             found.counts_from(int(armed.armed_at_ts) * 1000)
 
@@ -976,10 +982,11 @@ def _is_stamp(value: object) -> bool:
 def _seeded_cash(state: dict, quote: str, net_flow: Decimal) -> Decimal | None:
     """The cash a wallet account started with: its ``quote`` balance now, less every fill's cash flow.
 
-    For a wallet no armed run speaks for, as when its run was stopped. Each
-    fill's flow uses the fee the venue recorded, so this is the deposit to
-    the cent. ``None`` when the balance is unreadable or the result is not
-    positive: nothing is guessed.
+    A venue's wallet is seeded once, so this is its deposit whichever runs are
+    armed there now, and stopping or arming a run never changes it. Each
+    fill's flow uses the fee the venue recorded, so it is the deposit to the
+    cent. ``None`` when the wallet holds none of ``quote`` or the result is
+    not positive: nothing is guessed.
     """
     balances = state.get("balances")
     balance = _wallet_decimal(balances.get(quote)) if isinstance(balances, dict) else None
@@ -989,7 +996,9 @@ def _seeded_cash(state: dict, quote: str, net_flow: Decimal) -> Decimal | None:
     return seeded if seeded > 0 else None
 
 
-def _merge_account_equity(accounts: list[tuple[int | None, Decimal, list[tuple[int, Decimal]]]]) -> list[dict]:
+def _merge_account_equity(
+    accounts: list[tuple[int | None, Decimal, list[tuple[int, Decimal]]]],
+) -> tuple[list[dict], list[int]]:
     """One currency's total equity over time, from its accounts' ``(start_ms, starting_cash, points)``.
 
     Each account counts from its start (or its first fill, if that is
@@ -999,10 +1008,13 @@ def _merge_account_equity(accounts: list[tuple[int | None, Decimal, list[tuple[i
     point at that fill's time just before the fill's own point; it then has
     a point at each fill and at each later start. Empty when no account has
     a fill: never a flat fabricated line.
+
+    Also returns the times of those later starts: where the total steps up
+    by a new account's starting cash, which is not a gain.
     """
     firsts = [points[0][0] for _start, _cash, points in accounts if points]
     if not firsts:
-        return []
+        return [], []
     first_fill = min(firsts)
     events: list[tuple[int, int, int, Decimal]] = []  # (ts_ms, 0 start / 1 fill, account, value)
     for index, (start_ms, cash, points) in enumerate(accounts):
@@ -1031,24 +1043,29 @@ def _merge_account_equity(accounts: list[tuple[int | None, Decimal, list[tuple[i
     if opening:
         emit(first_fill)
     later = events[len(opening) :]
+    new_runs: set[int] = set()
     for position, (ts_ms, kind, index, value) in enumerate(later):
         last[index] = value
+        if kind == 0:
+            new_runs.add(ts_ms)
         # A start at the moment of a fill is in that fill's point; a start alone gets its own point.
         alone = position + 1 == len(later) or later[position + 1][0] != ts_ms
         if kind == 1 or alone:
             emit(ts_ms)
-    return _downsample_points(merged)
+    return _downsample_points(merged), sorted(new_runs)
 
 
 def _equity_by_quote(
     home: Path, accounts: dict[tuple[str, str], _EquityAccount], venue_states: dict[str, dict]
-) -> dict[str, list[dict]]:
-    """Each quote currency's total equity series, from its wallet accounts (``_merge_account_equity``).
+) -> tuple[dict[str, list[dict]], dict[str, list[int]]]:
+    """Each quote currency's total equity series and new-run steps, from its wallet accounts.
 
-    An account's starting cash is its armed runs' (``_EquityAccount``); with
-    none armed it is read back from the wallet (``_seeded_cash``). An account
-    whose starting cash cannot be known is left out, never guessed. Reads
-    only the paper wallets in ``venue_states`` (read when missing).
+    An account's deposit is read back from its wallet (``_seeded_cash``), or
+    is its ``armed_cash`` while the wallet does not exist yet. An account
+    whose deposit cannot be known, such as one in a quote its wallet holds
+    none of, is left out, never guessed. Reads only the paper wallets in
+    ``venue_states`` (read when missing) and whether each wallet file exists.
+    See ``_merge_account_equity`` for the series.
     """
     by_quote: dict[str, list[tuple[int | None, Decimal, list[tuple[int, Decimal]]]]] = {}
     for (venue, quote), found in sorted(accounts.items()):
@@ -1062,19 +1079,26 @@ def _equity_by_quote(
         price_decimals = {
             pair: _paper_fee_price_decimals(home, venue, pair, pair_fills) for pair, pair_fills in fills_by_pair.items()
         }
-        starting = found.starting_cash
-        if starting is None:
+        if (Path(home) / "run" / f"paper-{venue}.json").is_file():
             _points, net_flow = _account_equity_points(
                 venue=venue, starting_cash=Decimal(0), fills=fills, price_decimals_by_pair=price_decimals
             )
             starting = _seeded_cash(state, quote, net_flow)
-            if starting is None:
-                continue
+        else:
+            starting = found.armed_cash
+        if starting is None:
+            continue
         points, _cash = _account_equity_points(
             venue=venue, starting_cash=starting, fills=fills, price_decimals_by_pair=price_decimals
         )
         by_quote.setdefault(quote, []).append((found.start_ms, starting, points))
-    return {quote: _merge_account_equity(accounts_in_quote) for quote, accounts_in_quote in sorted(by_quote.items())}
+    series: dict[str, list[dict]] = {}
+    new_runs: dict[str, list[int]] = {}
+    for quote, accounts_in_quote in sorted(by_quote.items()):
+        series[quote], steps = _merge_account_equity(accounts_in_quote)
+        if steps:
+            new_runs[quote] = steps
+    return series, new_runs
 
 
 def project_portfolio_history(home: Path) -> dict:
@@ -1089,16 +1113,22 @@ def project_portfolio_history(home: Path) -> dict:
       quote currency (``{"USD": [...], "USDT": [...]}``), never added
       across currencies. Each paper wallet (one per venue, shared by its
       runs) is replayed from its fills, as cash plus each held coin marked
-      at its pair's last fill. It counts from its runs' starting cash at
-      their arm time, so before its first fill it is worth that cash, never
-      0. A stopped run's wallet keeps counting at its last known equity,
-      with the deposit read back from the wallet, so its past points stay
-      (``_merge_account_equity``). A currency's series is empty until a
-      fill exists, never a fabricated flat line. Omitted when no paper run
-      has a known starting cash.
+      at its pair's last fill, from the one deposit it was seeded with, read
+      back from the wallet. It counts from its runs' arm time, so before its
+      first fill it is worth that deposit, never 0. A stopped run's wallet
+      keeps counting at its last known equity. Its arm time is not kept, so
+      it counts from its first paper tick: its past points stay when that
+      tick came before any other same-currency wallet's first fill, and
+      otherwise lose its deposit before that tick, never gain one
+      (``_merge_account_equity``). A currency's series is empty until a fill
+      exists, never a fabricated flat line. Omitted when no paper wallet
+      account is known.
     * ``equity`` — the one currency's series while exactly one exists
       (``[]`` when none does). Omitted with several, since a sum of USD and
       USDT means nothing.
+    * ``equity_new_runs_by_quote`` — for a currency whose total stepped up
+      after it began because a new wallet's deposit joined it, the times of
+      those steps: a new run's starting cash, not a gain. Omitted when none.
 
     Each deployment row's ``left_in_place`` is what a stopped paper run
     still holds (``project_left_in_place``), or ``None``.
@@ -1207,7 +1237,7 @@ def project_portfolio_history(home: Path) -> dict:
         if pnl:
             row["last_pnl"] = pnl[-1]["value"]
 
-    equity_by_quote = _equity_by_quote(home, _equity_accounts(config, records), venue_states)
+    equity_by_quote, new_runs_by_quote = _equity_by_quote(home, _equity_accounts(config, records), venue_states)
 
     left_in_place = _left_in_place_by_run(home, config, records)
     for key, row in deployments.items():
@@ -1224,6 +1254,8 @@ def project_portfolio_history(home: Path) -> dict:
         body["equity"] = next(iter(equity_by_quote.values()), [])
     if equity_by_quote:
         body["equity_by_quote"] = equity_by_quote
+    if new_runs_by_quote:
+        body["equity_new_runs_by_quote"] = new_runs_by_quote
     body["deployments"] = body_deployments
     return body
 

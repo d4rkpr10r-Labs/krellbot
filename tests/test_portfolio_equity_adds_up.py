@@ -12,8 +12,15 @@ held coin marked at its pair's last fill. The contract pinned here:
   3. A losing day never shows a total above the starting cash plus the gains
      the runs have realized so far. Each point is the sum of every run's
      wallet at that moment.
-  4. Stopping a run leaves every earlier point unchanged. After its stop the
-     run contributes its last known equity, flat.
+  4. Stopping a run leaves every earlier point unchanged, while its first
+     tick came before another same-currency wallet's first fill. After its
+     stop the run contributes its last known equity, flat. In the other order
+     its starting cash drops out of the points before its first tick (no arm
+     time is kept for a stopped run yet), and the total is never overstated.
+  5. Runs on one venue share its paper wallet, so they count the one deposit
+     the wallet was seeded with, read back from the wallet: equity equals
+     what the wallet holds, and stopping or re-arming never rewrites it.
+  6. Each fill counts the fee the venue recorded with it.
 
 The runs are J10's strategies on J10's fixture candles (an SMA cross on BTC,
 a range breakout on ETH and a DCA on SOL), armed through ``PaperService`` and
@@ -117,6 +124,11 @@ USDT_TRIO = [
     _btc_sma_cross("gate", "BTC-USDT", "USDT", 33),
     _btc_sma_cross("okx", "BTC-USDT", "USDT", 34),
 ]
+# A second run on kraken's one paper wallet: an SMA cross on ETHUSD. The offline tick reads the venue's one candle
+# file for every pair, so it trades J10's SOL day too.
+KRAKEN_ETH = Run(
+    "kraken", "ETHUSD", "ETH", "USD", "kraken-eth-sma-cross", SOL.fixture, 33, _btc_sma_cross("kraken", "", "", 33).body
+)
 
 
 def _no_fetch(*_args, **_kwargs):
@@ -140,7 +152,7 @@ class Desk:
     def _seed_rules(self) -> None:
         """A labeled fixture instrument snapshot for every pair these tests trade, as the offline tick reads it."""
         records: dict[str, dict] = {}
-        for run in [*J10_DAY, *USDT_TRIO]:
+        for run in [*J10_DAY, *USDT_TRIO, KRAKEN_ETH]:
             records.setdefault(run.venue, {})[run.pair] = {
                 "schema_version": "1",
                 "venue": run.venue,
@@ -164,7 +176,7 @@ class Desk:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"schema_version": "1", "records": records}), encoding="utf-8")
 
-    def arm(self, run: Run) -> None:
+    def arm(self, run: Run, balance: Decimal = START) -> None:
         self.now += 1
         packs = self.home / "packs"
         packs.mkdir(parents=True, exist_ok=True)
@@ -182,7 +194,7 @@ class Desk:
         path = packs / f"{run.pack_id}.json"
         path.write_text(json.dumps(body), encoding="utf-8")
         result = self.service.arm(
-            path, venue=run.venue, mode="paper", paper_balance=START, correlation_id=f"arm-{run.pack_id}"
+            path, venue=run.venue, mode="paper", paper_balance=balance, correlation_id=f"arm-{run.pack_id}"
         )
         assert result.ok, (result.code, result.message)
         self.armed_ms[run] = int(self.now) * 1000
@@ -205,9 +217,22 @@ class Desk:
         result = self.service.disarm(venue=run.venue, pair=run.pair, correlation_id=f"stop-{run.pack_id}")
         assert result.ok, (result.code, result.message)
 
+    def wallet(self, venue: str) -> dict:
+        return json.loads((self.home / "run" / f"paper-{venue}.json").read_text(encoding="utf-8"))
+
     def fills(self, run: Run) -> list[dict]:
-        state = json.loads((self.home / "run" / f"paper-{run.venue}.json").read_text(encoding="utf-8"))
-        return [f for f in state["recent_fills"] if f["pair"] == run.pair]
+        return [f for f in self.wallet(run.venue)["recent_fills"] if f["pair"] == run.pair]
+
+    def wallet_equity(self, venue: str, quote: str) -> Decimal:
+        """What one paper wallet holds in ``quote``: its cash, plus each coin it holds at its pair's last fill."""
+        state = self.wallet(venue)
+        held: dict[str, Decimal] = {}
+        mark: dict[str, Decimal] = {}
+        for fill in state["recent_fills"]:
+            qty = Decimal(fill["qty"])
+            held[fill["pair"]] = held.get(fill["pair"], Decimal(0)) + (qty if fill["side"] == "buy" else -qty)
+            mark[fill["pair"]] = Decimal(fill["price"])
+        return Decimal(state["balances"][quote]) + sum((held[p] * mark[p] for p in held), Decimal(0))
 
 
 @dataclass(frozen=True)
@@ -271,6 +296,8 @@ def test_three_runs_of_1000_start_at_3000(home: Path, monkeypatch: pytest.Monkey
     # One currency, so the single series stays and is that currency's.
     assert set(body["equity_by_quote"]) == {"USDT"}
     assert body["equity_by_quote"]["USDT"] == body["equity"]
+    # Every run was counting before the first fill, so no step up is a new run's starting cash.
+    assert "equity_new_runs_by_quote" not in body
 
     # Every later point is the three wallets at that moment, each from its own 1,000 until its first fill.
     points = _series(body, "USDT")
@@ -287,13 +314,16 @@ def test_a_run_armed_later_counts_from_its_arm_time(home: Path, monkeypatch: pyt
     for bar in range(3, BARS):
         desk.tick(bar, [SOL, ETH])
 
-    points = _series(project_portfolio_history(home), "USD")
+    body = project_portfolio_history(home)
+    points = _series(body, "USD")
     eth_armed = desk.armed_ms[ETH]
     sol, eth = _moments(desk.fills(SOL)), _moments(desk.fills(ETH))
     assert eth and sol[0].ts_ms < eth_armed < eth[0].ts_ms
     assert points[0] == (sol[0].ts_ms, START)
-    # Before ETH was armed, only SOL's wallet counts; from its arm time ETH adds its 1,000.
+    # Before ETH was armed, only SOL's wallet counts; from its arm time ETH adds its 1,000, and that step is
+    # named as a new run's starting cash, not a gain.
     assert (eth_armed, _at(sol, eth_armed).equity + START) in points
+    assert body["equity_new_runs_by_quote"] == {"USD": [eth_armed]}
     for ts_ms, total in _last_at_each_time(points[1:]):
         expected = _at(sol, ts_ms).equity + (_at(eth, ts_ms).equity if ts_ms >= eth_armed else 0)
         assert total == expected, ts_ms
@@ -364,7 +394,12 @@ def test_a_losing_day_never_shows_a_total_above_starting_cash_plus_realized_gain
 
 
 def test_stopping_a_run_leaves_earlier_points_unchanged(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    runs = [ETH, SOL]  # both USD, so they share one total
+    """The order this holds in: the stopped run's first tick came before any other same-currency wallet filled.
+
+    Nothing Portfolio reads keeps a stopped run's arm time (M39.37's arm rows will), so it counts from its first
+    tick. For the other order, see ``test_a_late_first_tick_never_shows_more_than_the_wallets_held``.
+    """
+    runs = [ETH, SOL]  # both USD, so they share one total; ETH ticks first each bar
     desk = Desk(home, monkeypatch, runs)
     for bar in range(12):
         desk.tick(bar, runs)
@@ -389,3 +424,130 @@ def test_stopping_a_run_leaves_earlier_points_unchanged(home: Path, monkeypatch:
     assert new_points, "SOL kept trading after ETH stopped"
     for ts_ms, total in _last_at_each_time(new_points):
         assert total == _at(sol, ts_ms).equity + eth_last, ts_ms
+
+
+def test_a_late_first_tick_never_shows_more_than_the_wallets_held(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stopped run whose first tick came after another same-currency wallet's first fill.
+
+    Both runs are armed before any fill, and the ticks start at bar 3 as an online tick reads history, so SOL's DCA
+    fills on its first tick and ETH's first tick comes 10 s later. Once ETH is stopped, its arm time is gone from
+    everything Portfolio reads, so its starting cash counts from that first tick and drops out of the points before
+    it. That error may only ever take money away: no point shows more than the wallets held.
+    """
+    runs = [SOL, ETH]
+    desk = Desk(home, monkeypatch, runs)
+    for bar in range(3, 12):
+        desk.tick(bar, runs)
+    sol, eth = _moments(desk.fills(SOL)), _moments(desk.fills(ETH))
+    eth_first_tick_ms = (DAY_OPEN + 4 * HOUR + 30 + 10) * 1000
+    assert sol[0].ts_ms < eth_first_tick_ms, "SOL filled before ETH's first tick"
+    assert eth, "ETH traded before it was stopped"
+    before = dict(_last_at_each_time(_series(project_portfolio_history(home), "USD")))
+
+    desk.stop(ETH)
+    after = _series(project_portfolio_history(home), "USD")
+
+    for ts_ms, total in after:
+        realized = _at(sol, ts_ms).realized + _at(eth, ts_ms).realized
+        assert total <= 2 * START + realized, (ts_ms, total)
+    for ts_ms, total in _last_at_each_time(after):
+        if ts_ms in before:
+            assert total <= before[ts_ms], (ts_ms, total, before[ts_ms])
+    # From ETH's first tick on, both wallets count exactly.
+    for ts_ms, total in _last_at_each_time(after):
+        if ts_ms >= eth_first_tick_ms:
+            assert total == _at(sol, ts_ms).equity + _at(eth, ts_ms).equity, ts_ms
+
+
+# ---- 5: one wallet, one deposit ----------------------------------------------------------
+
+
+def _check_matches_wallets(desk: Desk, body: dict, venues: list[str]) -> None:
+    """The USD total's last point is what the named wallets hold now."""
+    held = sum((desk.wallet_equity(venue, "USD") for venue in venues), Decimal(0))
+    assert Decimal(body["equity_by_quote"]["USD"][-1]["value"]) == held
+
+
+def test_two_runs_on_one_wallet_count_the_deposit_it_was_seeded_with(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The first run armed on a venue seeds its wallet; a later run there adds no money.
+    desk = Desk(home, monkeypatch, [])
+    desk.arm(SOL, balance=Decimal(500))
+    desk.arm(KRAKEN_ETH, balance=START)
+    checked = 0
+    for bar in range(BARS):
+        desk.tick(bar, [SOL])
+        body = project_portfolio_history(home)
+        if desk.wallet("kraken")["recent_fills"]:
+            _check_matches_wallets(desk, body, ["kraken"])
+            checked += 1
+    assert desk.fills(SOL) and desk.fills(KRAKEN_ETH)
+    assert checked > 10
+    assert body["equity"][0]["value"] == "500"
+
+
+@pytest.mark.parametrize("stopped", ["the_run_that_seeded_it", "the_larger_run"])
+def test_stopping_either_run_on_a_shared_wallet_leaves_earlier_points_unchanged(
+    home: Path, monkeypatch: pytest.MonkeyPatch, stopped: str
+) -> None:
+    desk = Desk(home, monkeypatch, [])
+    desk.arm(SOL, balance=Decimal(500))
+    desk.arm(KRAKEN_ETH, balance=START)
+    for bar in range(12):
+        desk.tick(bar, [SOL])
+    before = project_portfolio_history(home)["equity"]
+    assert len(before) > 4
+
+    desk.stop(SOL if stopped == "the_run_that_seeded_it" else KRAKEN_ETH)
+    assert project_portfolio_history(home)["equity"] == before
+    for bar in range(12, BARS):
+        desk.tick(bar, [SOL])
+        body = project_portfolio_history(home)
+        assert body["equity"][: len(before)] == before
+        _check_matches_wallets(desk, body, ["kraken"])
+
+
+def test_a_new_run_with_another_balance_on_a_stopped_venue_leaves_the_past_and_matches_the_wallet(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk = Desk(home, monkeypatch, [SOL, ETH])
+    for bar in range(8):
+        desk.tick(bar, [SOL, ETH])
+    desk.stop(SOL)
+    before = project_portfolio_history(home)["equity"]
+
+    # Kraken's wallet keeps the 1,000 it was seeded with: a new run there with 2,000 adds no money.
+    desk.arm(KRAKEN_ETH, balance=Decimal(2000))
+    assert project_portfolio_history(home)["equity"] == before
+    for bar in range(8, BARS):
+        desk.tick(bar, [KRAKEN_ETH, ETH])
+        body = project_portfolio_history(home)
+        assert body["equity"][: len(before)] == before
+        _check_matches_wallets(desk, body, ["kraken", "coinbase"])
+    assert desk.fills(KRAKEN_ETH), "the new run traded"
+
+
+# ---- 6: the recorded fee ------------------------------------------------------------------
+
+
+def test_equity_counts_the_fee_each_fill_recorded(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The venue charged 0.75 and 0.64, as under an older, finer price step; kraken's 40 bps on these fills, rounded
+    # down to today's 0.01 step, would be 1.20 and 1.28. The wallet's cash moved by the recorded fees.
+    Desk(home, monkeypatch, [SOL])  # armed with 1,000 before either fill
+    buy_ms, sell_ms = (DAY_OPEN + HOUR) * 1000, (DAY_OPEN + 2 * HOUR) * 1000
+    fills = [
+        {"id": "b1", "pair": "SOLUSD", "side": "buy", "qty": "2", "price": "150.00", "fee": "0.75", "ts_ms": buy_ms},
+        {"id": "s1", "pair": "SOLUSD", "side": "sell", "qty": "2", "price": "160.00", "fee": "0.64", "ts_ms": sell_ms},
+    ]
+    wallet = {"venue": "kraken", "seeded": True, "open_orders": [], "balances": {"USD": "1018.61", "SOL": "0"}}
+    (home / "run" / "paper-kraken.json").write_text(json.dumps({**wallet, "recent_fills": fills}), encoding="utf-8")
+
+    body = project_portfolio_history(home)
+    assert body["equity"] == [
+        {"ts_ms": buy_ms, "value": "1000"},
+        {"ts_ms": buy_ms, "value": "999.25"},
+        {"ts_ms": sell_ms, "value": "1018.61"},
+    ]
+    (row,) = body["deployments"]
+    assert row["last_pnl"] == "18.61"

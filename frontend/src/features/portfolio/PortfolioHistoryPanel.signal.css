@@ -186,6 +186,14 @@
   overflow-wrap: anywhere;
 }
 
+/* What the x axis counts, as HTML text under the chart so a phone can read it. */
+.kbot-portfolio__axis-note {
+  margin: 0;
+  color: var(--muted, #abc4d8);
+  font-size: 11px;
+  font-family: var(--font-ui, "Manrope", sans-serif);
+}
+
 .kbot-portfolio__svg {
   display: block;
   width: 100%;

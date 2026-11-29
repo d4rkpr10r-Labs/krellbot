@@ -40,7 +40,8 @@ const CHART_WIDTH = 640;
 const CHART_HEIGHT = 200;
 const PAD_TOP = 16;
 const PAD_RIGHT = 12;
-const PAD_BOTTOM = 28;
+// The x axis is described in HTML under the chart, so the plot needs no room for SVG axis text.
+const PAD_BOTTOM = 12;
 const PAD_LEFT = 52;
 
 function readFinite(value: string): number | null {
@@ -228,7 +229,10 @@ export function PortfolioHistoryPanel({
 
       {state.status === "ready" && history !== null ? (
         <>
-          <EquityPanel currencies={equityCurrencies(history)} />
+          <EquityPanel
+            currencies={equityCurrencies(history)}
+            sharedWallet={sharesAWallet(deployments)}
+          />
           <DeploymentsPanel deployments={deployments} />
         </>
       ) : null}
@@ -236,18 +240,27 @@ export function PortfolioHistoryPanel({
   );
 }
 
-/** One currency's total equity: its quote (null for an unnamed legacy series), the exact last value, and the points. */
+/**
+ * One currency's total equity: its quote (null for an unnamed legacy series),
+ * the exact last value, the points, and whether a new run's starting cash
+ * stepped it up after it began.
+ */
 type CurrencyEquity = {
   quote: string | null;
   last: string | null;
   values: number[];
+  newRuns: boolean;
 };
 
-function currencyEquity(quote: string | null, points: PortfolioEquityPoint[]): CurrencyEquity {
+function currencyEquity(
+  quote: string | null,
+  points: PortfolioEquityPoint[],
+  newRuns: boolean,
+): CurrencyEquity {
   const values = points
     .map((point) => readFinite(point.value))
     .filter((value): value is number => value !== null);
-  return { quote, last: points.length > 0 ? points[points.length - 1].value : null, values };
+  return { quote, last: points.length > 0 ? points[points.length - 1].value : null, values, newRuns };
 }
 
 /**
@@ -257,13 +270,28 @@ function currencyEquity(quote: string | null, points: PortfolioEquityPoint[]): C
  */
 function equityCurrencies(history: PortfolioHistory): CurrencyEquity[] {
   const byQuote = Object.entries(history.equity_by_quote ?? {});
+  const newRuns = history.equity_new_runs_by_quote ?? {};
   if (byQuote.length > 0) {
-    return byQuote.map(([quote, points]) => currencyEquity(quote, points));
+    return byQuote.map(([quote, points]) =>
+      currencyEquity(quote, points, (newRuns[quote] ?? []).length > 0),
+    );
   }
-  return history.equity.length > 0 ? [currencyEquity(null, history.equity)] : [];
+  return history.equity.length > 0 ? [currencyEquity(null, history.equity, false)] : [];
 }
 
-function EquityPanel({ currencies }: { currencies: CurrencyEquity[] }): JSX.Element {
+/** Two runs on one venue share its paper wallet, so the total counts one starting cash for them. */
+function sharesAWallet(deployments: PortfolioDeployment[]): boolean {
+  const venues = deployments.filter((dep) => dep.mode === "paper").map((dep) => dep.venue);
+  return new Set(venues).size < venues.length;
+}
+
+function EquityPanel({
+  currencies,
+  sharedWallet,
+}: {
+  currencies: CurrencyEquity[];
+  sharedWallet: boolean;
+}): JSX.Element {
   const drawable = currencies.some((currency) => currency.values.length > 0);
   return (
     <div
@@ -283,6 +311,14 @@ function EquityPanel({ currencies }: { currencies: CurrencyEquity[] }): JSX.Elem
         <>
           {currencies.length > 1 ? (
             <p className="kbot-portfolio__note">Each currency keeps its own total.</p>
+          ) : null}
+          {sharedWallet ? (
+            <p
+              className="kbot-portfolio__note"
+              data-testid="portfolio-equity-shared-wallet"
+            >
+              Runs on one venue share its paper wallet and count one starting cash.
+            </p>
           ) : null}
           {currencies.map((currency) => (
             <CurrencyChart key={currency.quote ?? ""} currency={currency} />
@@ -321,7 +357,24 @@ function CurrencyChart({ currency }: { currency: CurrencyEquity }): JSX.Element 
         </figcaption>
       ) : null}
       {currency.values.length > 0 ? (
-        <EquitySvg series={currency.values} quote={currency.quote} />
+        <>
+          <EquitySvg series={currency.values} quote={currency.quote} />
+          {/* The axis in HTML, not SVG text, so it stays readable when the chart shrinks on a phone. */}
+          <p
+            className="kbot-portfolio__axis-note"
+            data-testid="portfolio-equity-axis"
+          >
+            Starting cash, then each fill or new run.
+          </p>
+          {currency.newRuns ? (
+            <p
+              className="kbot-portfolio__note"
+              data-testid="portfolio-equity-new-run"
+            >
+              A step up is a new run&apos;s starting cash, not a gain.
+            </p>
+          ) : null}
+        </>
       ) : (
         <p
           className="kbot-portfolio__empty"
@@ -409,14 +462,6 @@ function EquitySvg({
         points={points}
         data-testid="portfolio-equity-chart-line"
       />
-      <text
-        className="kbot-portfolio__axis"
-        x={PAD_LEFT + plotWidth / 2}
-        y={CHART_HEIGHT - 6}
-        textAnchor="middle"
-      >
-        starting cash, then each fill
-      </text>
     </svg>
   );
 }
