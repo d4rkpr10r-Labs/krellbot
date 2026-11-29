@@ -129,6 +129,33 @@ describe("PortfolioHistoryPanel", () => {
     expect(screen.queryByTestId("portfolio-deployment-pnl")).toBeNull();
   });
 
+  it("shows each last P&L rounded to the quote's cents, half to even, from the exact API value", async () => {
+    const exact = [
+      ["7.120006", "7.12"],
+      ["-539.6106347", "-539.61"],
+      ["-6.6031688", "-6.60"],
+      ["0.125", "0.12"],
+      ["0.135", "0.14"],
+      ["-0.0049", "0.00"],
+      ["12", "12.00"],
+    ];
+    const client = fakeClient(
+      fixtureHistory({
+        deployments: exact.map(([lastPnl], index) => ({
+          ...fixtureHistory().deployments[0],
+          pack_id: `pack-${index}`,
+          last_pnl: lastPnl,
+        })),
+      }),
+    );
+    render(<PortfolioHistoryPanel client={client} />);
+
+    await screen.findAllByTestId("portfolio-deployment-card");
+    expect(
+      screen.getAllByTestId("portfolio-deployment-pnl").map((el) => el.textContent),
+    ).toEqual(exact.map(([, shown]) => `last P&L ${shown}`));
+  });
+
   it("surfaces a failed history read", async () => {
     const client = fakeClient(new Error("portfolio history failed: 403"));
     render(<PortfolioHistoryPanel client={client} />);
