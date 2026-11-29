@@ -36,6 +36,9 @@ import type {
 
 // ---- what the person types ---------------------------------------------------
 
+/** "Risk it all": the person's choice, sized as `risk.max_account_pct` on every pack Krell drafts. */
+export const RISK_IT_ALL_PCT = 100;
+
 /** The person's answers, in order, close to the owner's own words. */
 export const PERSON = {
   goals: "I'm trying to get ahead of the market while it's down. I want to maximize short-term gains.",
@@ -395,6 +398,8 @@ export function firstSessionScript(options: SessionOptions = {}): { steps: Scrip
       const cap = Number(agents.max_risk_cap_pct);
       need(Number.isInteger(cap) && cap >= 1, `read: max_risk_cap_pct ${JSON.stringify(agents.max_risk_cap_pct)} is not a whole percent`);
       need(Number(agents.max_paper_balance) >= Number(PAPER_BALANCE), "read: the paper balance limit is below $1,000");
+      // Decision 10: on paper the default cap is 100%, so "risk it all" fits inside the person's own limits.
+      need(cap >= RISK_IT_ALL_PCT, `read: the risk cap ${cap}% is below the person's "risk it all" (${RISK_IT_ALL_PCT}%)`);
       facts.riskCap = cap;
       return {
         toolCalls: [
@@ -410,8 +415,8 @@ export function firstSessionScript(options: SessionOptions = {}): { steps: Scrip
         // and the risk cap; it said nothing about a range, so she does not claim one.
         text:
           `${SAYS.askCoins} ${facts.requiresLossLimit ? "Your limits ask for a daily loss limit on every arm, so I'll put 50% on it. " : "I'll put 50% on the arm. "}` +
-          `One heads-up: Settings → Agents & limits caps each entry at ${facts.riskCap}% of the paper balance, ` +
-          "so that's the biggest bet I can size until you raise it there. Which coins are we hopping?",
+          `Risk it all it is: each entry puts ${RISK_IT_ALL_PCT}% of the paper balance to work, and Settings → Agents & limits allows that. ` +
+          "Which coins are we hopping?",
       }),
     ),
     // 5. Dealer's choice.
@@ -484,8 +489,7 @@ export function firstSessionScript(options: SessionOptions = {}): { steps: Scrip
       const agents = record(record(reads[1].result?.policy).agents);
       need(Number(agents.max_risk_cap_pct) === facts.riskCap, "the risk cap changed between the two reads");
       need(facts.riskCap !== null, "the risk cap was never read");
-      const cap = facts.riskCap;
-      const drafts: ScriptedToolCall[] = MARKETS.map((m) => ({ name: "draft", arguments: { pack: m.pack(cap) } }));
+      const drafts: ScriptedToolCall[] = MARKETS.map((m) => ({ name: "draft", arguments: { pack: m.pack(RISK_IT_ALL_PCT) } }));
       return { text: "Nothing is armed or drafted yet, and the cached 1h candles cover all three. Drafting all three now.", toolCalls: drafts };
     }),
     liveStep("backtest all three drafts", { toolResult: { name: "draft", includes: "SOL fast swing" } }, (view) => {

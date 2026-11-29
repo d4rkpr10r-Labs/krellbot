@@ -188,7 +188,7 @@ def test_krell_paper_arm_without_ticket_returns_needs_confirm_and_changes_nothin
     assert confirm["estimate"] == {"cost": "heavy", "bars": None, "packs": 1, "seconds": None, "result_tokens": None}
     assert confirm["limits"] == {
         "max_paper_balance": "10000",
-        "max_risk_cap_pct": "2",
+        "max_risk_cap_pct": "100",
         "require_daily_loss_limit": True,
         "max_agent_arms": 3,
     }

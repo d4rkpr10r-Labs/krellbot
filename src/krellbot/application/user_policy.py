@@ -145,14 +145,14 @@ class AgentLimits:
 AGENT_LIMIT_KEYS: tuple[str, ...] = tuple(field.name for field in dataclasses.fields(AgentLimits))
 
 # The spec's defaults (M38 Global Constraints): every supported venue and
-# pair, a 10000 paper balance, a 2% risk cap, a daily loss limit required,
+# pair, a 10000 paper balance, a 100% risk cap (paper money is pretend; owner decision 10), a daily loss limit required,
 # three agent arms; Krell may pause, resume and disarm (with confirm),
 # external MCP agents may not.
 DEFAULT_AGENT_LIMITS = AgentLimits(
     allowed_venues=None,
     allowed_pairs=None,
     max_paper_balance=Decimal(10000),
-    max_risk_cap_pct=Decimal(2),
+    max_risk_cap_pct=Decimal(100),
     require_daily_loss_limit=True,
     max_agent_arms=3,
     krell_allow_pause_resume=True,

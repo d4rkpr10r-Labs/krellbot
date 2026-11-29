@@ -5698,6 +5698,82 @@ def create_app(
             lock.release()
         return _krell_json({"ok": True, "effect": "changed"})
 
+    _KRELL_USAGE_WINDOWS = ("today_start", "month_start")
+    # Window starts are whole Unix seconds, written as plain digits, up to the year 9999.
+    _KRELL_USAGE_START = re.compile(r"[0-9]{1,12}")
+    _KRELL_USAGE_MAX_START = 253_402_300_799
+
+    @app.get("/api/v1/krell/usage")
+    async def krell_usage(request: Request) -> Response:
+        """Settings → Usage (M39.8): Krell's provider calls since two starts, by connection and model.
+
+        ``today_start`` and ``month_start`` are Unix seconds the browser works
+        out (local midnight today, the local first of the month), so the
+        engine stays timezone-free. Each window lists, per connection and
+        model, the tokens the provider reported, how many calls it reported and
+        how many it did not (their tokens are unknown: ``null``, never 0). The
+        token budget rides along; it counts reported tokens only. Reads the
+        conversation store and the connection file: never the keychain, never
+        a provider. Usage stays on this computer.
+        """
+
+        from dataclasses import asdict
+
+        from krellbot.agent import budget as token_budget
+        from krellbot.agent.conversation_store import ConversationStore
+        from krellbot.ai.connections import ConnectionRefused
+        from krellbot.storage.database import StoreError
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        starts: dict[str, int] = {}
+        for name in _KRELL_USAGE_WINDOWS:
+            values = request.query_params.getlist(name)
+            raw = values[0] if len(values) == 1 else ""
+            start = int(raw) if _KRELL_USAGE_START.fullmatch(raw) else -1
+            if not 0 <= start <= _KRELL_USAGE_MAX_START:
+                return _krell_json(
+                    {
+                        "ok": False,
+                        "effect": "refused",
+                        "code": "krell_usage_window_invalid",
+                        "detail": "today_start and month_start must each be one whole number of Unix seconds.",
+                    },
+                    400,
+                )
+            starts[name] = start
+
+        def read() -> dict:
+            store = ConversationStore(s.home, clock=lambda: _app_now(s))
+            try:
+                labels = {conn.id: conn.label for conn in _ai_store(s).list()}
+            except ConnectionRefused:
+                labels = {}
+            windows = {}
+            for key, name in (("today", "today_start"), ("month", "month_start")):
+                groups = [
+                    {**group, "connection_label": labels.get(group["connection_id"] or "")}
+                    for group in store.usage_summary(since=starts[name])
+                ]
+                windows[key] = {
+                    "start": starts[name],
+                    "unreported_calls": sum(group["unreported_calls"] for group in groups),
+                    "models": groups,
+                }
+            agents = user_policy_app.load_policy(s.home).agents
+            budget = token_budget.check(store, agents, now=_app_now(s))
+            return {**windows, "budget": asdict(budget)}
+
+        try:
+            body = await asyncio.to_thread(read)
+        except StoreError:
+            from krellbot.agent.krell_loop import CODE_STORE_UNAVAILABLE
+
+            return _krell_refused(CODE_STORE_UNAVAILABLE, 503)
+        return _krell_json({"ok": True, "effect": "unchanged", **body})
+
     @app.post("/api/v1/krell/start")
     async def krell_start(request: Request) -> Response:
         """SSE: the egress disclosure and the opening, from the engine. No provider call."""

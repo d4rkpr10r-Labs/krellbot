@@ -34,6 +34,8 @@ const SECTION_READY: Readonly<Record<string, ReadonlyArray<{ testId: string; tex
   keys: [{ testId: "keys-status-kraken" }, { testId: "keys-status-coinbase" }],
   ai: [{ testId: "ai-connect-form" }, { testId: "settings-guided-prompts" }],
   agents: [{ testId: "agents-limits-form" }, { testId: "mcp-snippet-claude-code" }],
+  // M39.8: read-only tables and the limits; a fresh workstation has no usage yet.
+  usage: [{ testId: "usage-today" }, { testId: "usage-month" }, { testId: "usage-limits" }],
   safety: [{ testId: "live-wizard-welcome" }],
   trust: [{ testId: "entitlements-state" }, { testId: "referral-receipt-count" }],
   privacy: [{ testId: "settings-telemetry-status", text: /^Status:/ }],
@@ -49,6 +51,7 @@ const MINIMUMS: Readonly<Record<string, { labels: number; fields: number; help: 
   keys: { labels: 4, fields: 4, help: 0, toggles: 0 },
   ai: { labels: 3, fields: 3, help: 1, toggles: 1 },
   agents: { labels: 8, fields: 8, help: 4, toggles: 4 },
+  usage: { labels: 0, fields: 0, help: 0, toggles: 0 },
   safety: { labels: 0, fields: 0, help: 0, toggles: 0 },
   trust: { labels: 3, fields: 3, help: 0, toggles: 0 },
   privacy: { labels: 0, fields: 0, help: 1, toggles: 1 },

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 ErrorCode = Literal[
@@ -60,6 +60,10 @@ class ToolCallDone:
 class Usage:
     input_tokens: int
     output_tokens: int
+    # The provider's final count for the call (M39.8). False when the stream stopped before the
+    # provider sent it (a running or opening count): the call is then not reported, never stored as
+    # these numbers. Not part of equality, so a count compares by its numbers alone.
+    final: bool = field(default=True, compare=False)
 
 
 @dataclass(frozen=True)
