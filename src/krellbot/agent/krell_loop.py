@@ -27,7 +27,8 @@ Two rules hold everywhere here:
   repeat of a call already refused this turn, over the per-turn cap, or
   from a chat-only model) gets an ``agent_action`` record with empty
   params, so a refused value never reaches the journal.
-  Krell's own ``set_profile`` and ``highlight`` are not core tools.
+  Krell's own ``set_profile``, ``highlight`` and ``suggest_replies`` are not
+  core tools; ``suggest_replies`` changes nothing and is not journaled.
 - **Krell is honest.** Facts shown to the person come from the engine and
   from tool results, never from model prose: the egress disclosure and the
   opening line are emitted deterministically without a provider call, and
@@ -43,12 +44,27 @@ refusal), and it counts toward the budget. Calls over the budget are refused
 (``agent_tool_cap_reached``) and answered in history; then one last provider
 call that forbids tool calls (``tool_choice`` none, with the tools still
 defined so the history's tool calls stay a valid request) lets Krell sum up
-in her own words, followed by a ``quick_replies`` event offering
-:data:`KEEP_GOING`, which the person sends as an ordinary message. If the
+in her own words, stored with :data:`KEEP_GOING` as its suggested reply,
+which the person sends as an ordinary message. If the
 token budget is spent, or that call fails, answers with no text, or still
 asks for tools (none run), the turn ends with the ``agent_tool_cap_reached``
 error instead, keeping a failed call's provider diagnostics; a ChatGPT usage
 limit ends it as ``provider_usage_limit``, so Krell pauses as on any call.
+
+Suggested replies (M39.7): Krell may offer up to
+:data:`MAX_SUGGESTED_REPLIES` short replies with ``suggest_replies``, a tool
+only the workstation offers (it is not in the core, so MCP clients never see
+it). The loop answers the call itself with a minimal ok result: nothing runs
+or changes, the call is not journaled and never counts toward the tool
+budget, and an answer whose only calls are suggestions ends the turn without
+another provider call; if it has no text, one uncounted call with
+``tool_choice`` none asks Krell for her answer. The replies are model text,
+cleaned by :func:`clean_suggested_replies`. Only the message that ends a turn
+carries them, never one ending on a confirm card: they are stored on it as
+``quick_replies``, each ``{"text", "action"}`` (what a reload shows), and
+follow its ``message_done`` live as a ``quick_replies`` event. Krell's
+replies always have the action fill (a press fills the composer); only the
+engine's :data:`KEEP_GOING` sends.
 
 Hard stops: the token budget
 (:func:`krellbot.agent.budget.check` against the operator's agent limits) is
@@ -68,6 +84,7 @@ import json
 import logging
 import math
 import re
+import unicodedata
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -211,12 +228,23 @@ NOTE_TOOL_BUDGET_USED = (
     "This turn's tool budget is used up, so do not call any tool in this reply. "
     "Briefly sum up what you did and what is left, then ask whether to keep going."
 )
+NOTE_ANSWER_AFTER_SUGGESTIONS = (
+    "Your suggested replies are saved, but you wrote no answer. "
+    "Do not call any tool in this reply: write your answer to the person now."
+)
 
 # ---- Krell's own tools ----------------------------------------------------
 
 TOOL_SET_PROFILE = "set_profile"
 TOOL_HIGHLIGHT = "highlight"
-LOCAL_TOOLS: tuple[str, ...] = (TOOL_SET_PROFILE, TOOL_HIGHLIGHT)
+TOOL_SUGGEST_REPLIES = "suggest_replies"
+LOCAL_TOOLS: tuple[str, ...] = (TOOL_SET_PROFILE, TOOL_HIGHLIGHT, TOOL_SUGGEST_REPLIES)
+MAX_SUGGESTED_REPLIES = 3
+MAX_SUGGESTED_REPLY_CHARS = 60
+# What pressing a stored suggestion does. Only the engine chooses: Krell's own replies always fill the
+# composer, and only the engine's Keep going sends.
+REPLY_FILL = "fill"
+REPLY_SEND = "send"
 PROFILE_ANSWER_KEYS: tuple[str, ...] = ("budget", "goals", "risk_tolerance")
 TEST_ID_PATTERN = r"[a-z0-9-]{1,64}"
 _TEST_ID_RE = re.compile(TEST_ID_PATTERN)
@@ -252,6 +280,102 @@ HIGHLIGHT_TOOL = ToolDef(
         "additionalProperties": False,
     },
 )
+SUGGEST_REPLIES_TOOL = ToolDef(
+    name=TOOL_SUGGEST_REPLIES,
+    description=(
+        "Offer up to three short replies the person might send next. Call it at most once, at the end of your turn."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "replies": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": MAX_SUGGESTED_REPLY_CHARS},
+                "minItems": 1,
+                "maxItems": MAX_SUGGESTED_REPLIES,
+            }
+        },
+        "required": ["replies"],
+        "additionalProperties": False,
+    },
+)
+
+
+def clean_suggested_replies(args: object, ids: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """The replies a ``suggest_replies`` call offers, cleaned: they are model text the workstation shows.
+
+    Each reply loses ANSI escapes, control and format characters (bidi
+    overrides too) and zero-width characters, except a zero-width joiner
+    inside an emoji sequence. Newlines, other whitespace and blank fillers
+    (braille blank, Hangul fillers) become single spaces. Known confirm
+    ticket ids in ``ids`` are scrubbed, as from all model text that is sent
+    on. The reply is trimmed, cut to :data:`MAX_SUGGESTED_REPLY_CHARS` and
+    trimmed again. A reply with no visible character left, and a duplicate
+    (ignoring case), is dropped, and at most :data:`MAX_SUGGESTED_REPLIES` are
+    kept, in order. Arguments that are not ``{"replies": [text, ...]}`` give
+    none.
+    """
+    replies = args.get("replies") if isinstance(args, dict) else None
+    if not isinstance(replies, list):
+        return []
+    kept: list[str] = []
+    seen: set[str] = set()
+    for reply in replies:
+        text = _reply_text(reply, set(ids))
+        if not text or text.casefold() in seen:
+            continue
+        seen.add(text.casefold())
+        kept.append(text)
+        if len(kept) == MAX_SUGGESTED_REPLIES:
+            break
+    return kept
+
+
+_ZWJ = "\u200d"
+# Zero-width characters (ZWSP, ZWNJ, ZWJ, LRM, RLM, word joiner, invisible operators): dropped.
+_ZERO_WIDTH = frozenset(chr(code) for code in (*range(0x200B, 0x2010), *range(0x2060, 0x2065)))
+# Characters that draw as blank space (braille blank, Hangul fillers): read as spaces.
+_BLANK_FILLERS = frozenset("\u2800\u3164\u115f\u1160\uffa0")
+
+
+def _emoji_part(ch: str) -> bool:
+    """A character that sits beside a zero-width joiner in an emoji sequence (an emoji, VS16 or a skin tone)."""
+    return unicodedata.category(ch) == "So" or ch == "\ufe0f" or "\U0001f3fb" <= ch <= "\U0001f3ff"
+
+
+def _visible(text: str) -> bool:
+    """At least one character that draws: not whitespace, a mark, a format character or a blank filler."""
+    return any(
+        not ch.isspace() and ch not in _BLANK_FILLERS and unicodedata.category(ch) not in ("Mn", "Me", "Cf")
+        for ch in text
+    )
+
+
+def _reply_text(value: object, ids: set[str]) -> str:
+    if not isinstance(value, str):
+        return ""
+    stripped = sanitize.text(value, max_len=len(value))
+    shown: list[str] = []
+    for index, ch in enumerate(stripped):
+        if ch == _ZWJ:
+            inside = 0 < index < len(stripped) - 1
+            if inside and _emoji_part(stripped[index - 1]) and _emoji_part(stripped[index + 1]):
+                shown.append(ch)
+        elif ch in _ZERO_WIDTH:
+            continue
+        elif ch in _BLANK_FILLERS or ch.isspace():
+            shown.append(" ")
+        elif ch.isprintable():
+            shown.append(ch)
+    # Scrubbed before the cut, so a ticket id at the end cannot survive in part.
+    text = _scrub(" ".join("".join(shown).split()), ids)
+    text = text[:MAX_SUGGESTED_REPLY_CHARS].rstrip().rstrip(_ZWJ).rstrip()
+    return text if _visible(text) else ""
+
+
+def _is_suggestion(call: ToolCall, *, tools_enabled: bool) -> bool:
+    """A ``suggest_replies`` call the loop answers itself: only a model offered the tool makes one."""
+    return tools_enabled and call.name == TOOL_SUGGEST_REPLIES
 
 
 # ---- building Krell's core -----------------------------------------------
@@ -801,15 +925,27 @@ class KrellLoop:
         """Provider calls and tool calls until the model stops, a card waits, or the tool budget is used.
 
         Each provider call after the first follows at least one counted tool
-        call (a repeat refusal counts too), so a turn makes at most ``cap + 1``
-        provider calls, plus the one summary call at the budget
-        (:meth:`_sum_up`); the loop is bounded by that too, whatever happens
-        inside it.
+        call (a repeat refusal counts too), or is the one answer call below, so
+        a turn makes at most ``cap + 2`` provider calls, plus the one summary
+        call at the budget (:meth:`_sum_up`); the loop is bounded by that too,
+        whatever happens inside it. ``suggest_replies`` calls are not counted
+        and run nothing: an answer whose only calls are suggestions ends the
+        turn. If that answer has no text, one more call, not counted, with the
+        tools defined and ``tool_choice`` none and its own note, asks Krell for
+        her answer (once per turn; the token budget gates it like any call).
+
+        The turn's suggested replies are the latest ``suggest_replies`` call's.
+        They are stored and shown only on the message that ends the turn, so a
+        call alongside other tools still reaches Krell's last message. A turn
+        that ends on a confirm card, the cap error or a failure shows none: a
+        reply beside a card could pass for one of its buttons.
         """
         asked = 0
         # (tool, canonical arguments) -> the first refusal's message, for calls refused this turn.
         refused: dict[tuple[str, str], str] = {}
-        for _provider_call in range(self._cap + 1):
+        replies: list[str] = []
+        answer_call = answer_asked = False
+        for _provider_call in range(self._cap + 2):
             state = self._budget_state()
             if state.exhausted:
                 yield self._budget_event(state)
@@ -818,7 +954,19 @@ class KrellLoop:
             history = self._store.history()
             ids = _ticket_ids(history)
             system = self._system(self._store.profile(), history, tools_enabled=model.tools_enabled)
-            text, calls, failure = yield from self._ask(model, history, ids, system=system, tools=model.tools)
+            if answer_call:
+                # The tools stay defined, as for the summary, so the history's calls are a valid request.
+                text, calls, failure = yield from self._ask(
+                    model,
+                    history,
+                    ids,
+                    system=f"{system}\n\n{NOTE_ANSWER_AFTER_SUGGESTIONS}",
+                    tools=model.tools,
+                    tool_choice="none",
+                )
+                answer_call = False
+            else:
+                text, calls, failure = yield from self._ask(model, history, ids, system=system, tools=model.tools)
             if failure is not None:
                 # No tool runs on a failed stream, and the call is not retried.
                 if text:
@@ -829,12 +977,24 @@ class KrellLoop:
                     **_provider_diagnostics(failure),
                 )
                 return
-            self._store.append("assistant", {"text": text, "tool_calls": [_call_record(c) for c in calls]})
-            yield {"type": "message_done", "text": text}
-            if not calls:
-                return
+            suggested = [c for c in calls if _is_suggestion(c, tools_enabled=model.tools_enabled)]
+            if suggested:
+                # A second call replaces the first, in this answer or an earlier one of the turn.
+                replies = clean_suggested_replies(suggested[-1].arguments, ids)
+            acting = len(suggested) < len(calls)
+            # Only suggestions and no text: Krell has not answered yet, so ask her once, keeping the replies.
+            ask_answer = not acting and bool(suggested) and not text.strip() and not answer_asked
+            ends = not acting and not ask_answer
+            # Krell's own replies only ever fill the composer, whatever her arguments say.
+            shown = [{"text": reply, "action": REPLY_FILL} for reply in replies] if ends else []
+            yield from self._message(text, calls, shown)
+            if shown:
+                yield {"type": "quick_replies", "quick_replies": shown}
             awaiting = capped = False
             for call in calls:
+                if _is_suggestion(call, tools_enabled=model.tools_enabled):
+                    self._answer_suggestion(call)
+                    continue
                 if asked >= self._cap:
                     capped = True
                     yield from self._refuse_over_budget(call, ids)
@@ -846,6 +1006,12 @@ class KrellLoop:
                 if key is not None and key not in refused and result.get("effect") == "refused":
                     refused[key] = str(result.get("message") or "")
                 awaiting = awaiting or result.get("effect") == "needs_confirm"
+            if ask_answer:
+                answer_call = answer_asked = True
+                continue
+            if not acting:
+                # Her answer, or only suggestions: nothing ran, so Krell has nothing new to read.
+                return
             if capped and awaiting:
                 # A confirm card waits: the person's choice resumes the turn, so no summary is asked for.
                 yield from self._fail(CODE_TOOL_CAP, MESSAGES[CODE_TOOL_CAP])
@@ -854,7 +1020,7 @@ class KrellLoop:
                 yield from self._sum_up(model)
                 return
             if awaiting:
-                # A confirm card ends the turn; the person's choice resumes it.
+                # A confirm card ends the turn; the person's choice resumes it. No replies are shown beside it.
                 return
         yield from self._fail(CODE_TOOL_CAP, MESSAGES[CODE_TOOL_CAP])
 
@@ -900,13 +1066,15 @@ class KrellLoop:
         a history of tool calls and results when no tools are defined. The
         token budget gates the call like any other, and the budget note is
         added to this call's system prompt only, never stored. The summary
-        streams like any reply, then the ``quick_replies`` event offers
-        :data:`KEEP_GOING`.
+        streams like any reply and is stored with :data:`KEEP_GOING` as its
+        one suggested reply, whose action is send (in place of any the turn
+        had); live, M39.3's ``quick_replies`` event follows it unchanged.
 
         Otherwise the turn ends with the ``agent_tool_cap_reached`` error, as
         it did before: when the budget is spent, the call fails, it answers
         with no text, or it still asks for tools (they run nothing and are
-        answered like calls over the budget). A failed call is logged by its
+        answered like calls over the budget; a ``suggest_replies`` call among
+        them is answered as always). A failed call is logged by its
         code and keeps its provider diagnostics in the stored notice; a
         ChatGPT usage limit ends the turn as ``provider_usage_limit``, so the
         workstation pauses Krell as it does after any call.
@@ -931,11 +1099,14 @@ class KrellLoop:
             else:
                 yield from self._fail(CODE_TOOL_CAP, MESSAGES[CODE_TOOL_CAP], **diagnostics)
             return
-        if calls:
-            self._store.append("assistant", {"text": text, "tool_calls": [_call_record(c) for c in calls]})
-            yield {"type": "message_done", "text": text}
-            for call in calls:
-                yield from self._refuse_over_budget(call, ids)
+        suggestion = [_is_suggestion(c, tools_enabled=model.tools_enabled) for c in calls]
+        if not all(suggestion):
+            yield from self._message(text, calls, [])
+            for call, suggests in zip(calls, suggestion, strict=True):
+                if suggests:
+                    self._answer_suggestion(call)
+                else:
+                    yield from self._refuse_over_budget(call, ids)
             yield from self._fail(CODE_TOOL_CAP, MESSAGES[CODE_TOOL_CAP])
             return
         if not text.strip():
@@ -943,9 +1114,34 @@ class KrellLoop:
                 self._store.append("assistant", {"text": text})
             yield from self._fail(CODE_TOOL_CAP, MESSAGES[CODE_TOOL_CAP])
             return
-        self._store.append("assistant", {"text": text, "tool_calls": []})
-        yield {"type": "message_done", "text": text}
+        # Keep going is the summary's one suggested reply, whatever Krell suggested herself, and it sends.
+        yield from self._message(text, calls, [{"text": KEEP_GOING, "action": REPLY_SEND}])
+        # Live, M39.3's event, unchanged: a lone plain "Keep going" is the engine's own reply, which sends.
         yield {"type": "quick_replies", "quick_replies": [KEEP_GOING]}
+        for call in calls:
+            self._answer_suggestion(call)
+
+    def _message(self, text: str, calls: list[ToolCall], replies: list[dict[str, str]]) -> Iterator[dict]:
+        """Store one of Krell's messages with its tool calls and suggested replies, then show it.
+
+        The replies are stored on the message as ``quick_replies``, each
+        ``{"text", "action"}``, which is what a reload reads; the caller sends
+        the live ``quick_replies`` event after ``message_done``.
+        """
+        payload: dict[str, Any] = {"text": text, "tool_calls": [_call_record(c) for c in calls]}
+        if replies:
+            payload["quick_replies"] = [dict(reply) for reply in replies]
+        self._store.append("assistant", payload)
+        yield {"type": "message_done", "text": text}
+
+    def _answer_suggestion(self, call: ToolCall) -> None:
+        """Answer a ``suggest_replies`` call in history with a minimal ok result, so the history stays well formed.
+
+        Nothing runs and nothing changes, so it is not journaled, counted or
+        shown as a step: the replies themselves are on Krell's message.
+        """
+        result = _local_result(TOOL_SUGGEST_REPLIES, "unchanged")
+        self._store.append("tool", {"tool_call_id": call.id, "name": TOOL_SUGGEST_REPLIES, "result": result})
 
     def _refuse_over_budget(self, call: ToolCall, ids: set[str]) -> Iterator[dict]:
         """A call over the turn's tool budget: never run, journaled with no params, answered in history, shown."""
@@ -1094,7 +1290,7 @@ class KrellLoop:
 
     def _tool_defs(self) -> tuple[ToolDef, ...]:
         offered = tuple(ToolDef(s.name, s.description, s.input_schema) for s in self._core.specs(KRELL))
-        return (*offered, SET_PROFILE_TOOL, HIGHLIGHT_TOOL)
+        return (*offered, SET_PROFILE_TOOL, HIGHLIGHT_TOOL, SUGGEST_REPLIES_TOOL)
 
     def _disclosure(self, conn: Connection, history: list[StoredMessage]) -> Iterator[dict]:
         """Where the conversation goes, before anything goes there: once per connection."""
@@ -1264,20 +1460,28 @@ __all__ = [
     "MAX_MESSAGE_CHARS",
     "MAX_PROFILE_ANSWER_CHARS",
     "MAX_PROFILE_PROMPT_BYTES",
+    "MAX_SUGGESTED_REPLIES",
+    "MAX_SUGGESTED_REPLY_CHARS",
     "MAX_TICKET_ID_CHARS",
     "MAX_TOOL_CALLS_PER_TURN",
     "MESSAGES",
     "MODES",
+    "NOTE_ANSWER_AFTER_SUGGESTIONS",
     "NOTE_AWAITING_HUMAN",
     "NOTE_CHAT_ONLY",
     "NOTE_OPENING_SHOWN",
     "NOTE_TOOL_BUDGET_USED",
     "NOTE_TOOL_RESULTS",
+    "REPLY_FILL",
+    "REPLY_SEND",
     "SET_PROFILE_TOOL",
+    "SUGGEST_REPLIES_TOOL",
+    "TOOL_SUGGEST_REPLIES",
     "KrellLoop",
     "bounded_profile",
     "build_krell_core",
     "busy_events",
+    "clean_suggested_replies",
     "error_event",
     "internal_error_events",
     "model_view",

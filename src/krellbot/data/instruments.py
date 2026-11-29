@@ -44,6 +44,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 import time
 import urllib.parse
 from collections.abc import Callable, Sequence
@@ -97,6 +98,44 @@ PAPER_WAVE_HTX_BTC_USDT = "BTCUSDT"
 PAPER_WAVE_BTCC_BTC_USDT = "BTCUSDT"
 # Wave Crypto.com BTC/USDT pack pair. The public symbol is ``BTC_USDT``.
 PAPER_WAVE_CRYPTOCOM_BTC_USDT = "BTC-USDT"
+
+_HUMAN_PAIR = re.compile(r"([A-Z0-9]{2,12})[/-]([A-Z0-9]{2,12})")
+# A venue's own spot symbol, accepted as is where the venue writes one without a separator.
+_BARE_SYMBOL = re.compile(r"[A-Z0-9]{4,20}")
+_KRAKEN_BASES = {"BTC": "XBT", "DOGE": "XDG"}
+_BARE_SYMBOL_VENUES = frozenset({"kraken", "binance", "mexc"})
+
+
+def native_pair(venue: str, pair: object) -> str | None:
+    """The venue's own symbol for a human pair such as ``BTC/USD``, or ``None`` when it is not a pair.
+
+    Kraken ``XXBTZUSD`` for BTC/USD (the symbol Krellbot's paper arms use, so
+    the cache is the one an armed strategy reads) or the altname form
+    (``XBTEUR``), Coinbase ``BTC-USD``, Binance and MEXC ``BTCUSDT``. A venue's
+    own bare symbol passes through where that venue writes one. Only ``A-Z``
+    and ``0-9`` ever reach a fetcher or a file name.
+    """
+    if not isinstance(pair, str):
+        return None
+    text = pair.strip().upper()
+    match = _HUMAN_PAIR.fullmatch(text)
+    if match is None:
+        return text if venue in _BARE_SYMBOL_VENUES and _BARE_SYMBOL.fullmatch(text) else None
+    base, quote = match.groups()
+    if venue == "coinbase":
+        return f"{base}-{quote}"
+    if venue == "kraken":
+        if (base, quote) == ("BTC", "USD"):
+            return PAPER_WAVE_KRAKEN_BTC_USD
+        return f"{_KRAKEN_BASES.get(base, base)}{quote}"
+    return f"{base}{quote}"
+
+
+def human_pair(pair: str) -> str:
+    """``BTC/USD`` from ``btc-usd``; a bare symbol is only upper-cased."""
+    text = pair.strip().upper()
+    match = _HUMAN_PAIR.fullmatch(text)
+    return f"{match.group(1)}/{match.group(2)}" if match else text
 
 
 SCHEMA_VERSION = "1"
