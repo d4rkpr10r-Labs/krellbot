@@ -11,6 +11,7 @@ import {
   RESEARCH_DEFAULT_SLIPPAGE_BPS,
   RESEARCH_FEE_MODEL_LABEL,
   type FillLeg,
+  type PackMarket,
   type ResearchClient,
   type ResearchCosts,
   type ResearchRunIdentity,
@@ -601,6 +602,10 @@ export function ResearchView({
 }: ResearchViewProps): JSX.Element {
   const [datasetPath, setDatasetPath] = useState("");
   const [packPath, setPackPath] = useState("");
+  // The saved revision's markets, read from the engine. The person picks one
+  // when there are several; the first is the default.
+  const [markets, setMarkets] = useState<PackMarket[]>([]);
+  const [marketIndex, setMarketIndex] = useState(0);
   const [feeBps, setFeeBps] = useState("");
   // Blank keeps the engine default; the request then names no slippage.
   const [slippageBps, setSlippageBps] = useState("");
@@ -683,6 +688,27 @@ export function ResearchView({
     setRunResult(storedResult);
     setRunLoad(null);
   }
+
+  useEffect(() => {
+    setMarkets([]);
+    setMarketIndex(0);
+    const readMarkets = client.getPackMarkets;
+    if (!revisionId || readMarkets === undefined) {
+      return;
+    }
+    let current = true;
+    readMarkets.call(client, revisionId).then(
+      (found) => {
+        if (current && found !== null) {
+          setMarkets(found);
+        }
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [client, revisionId]);
 
   // Fills are only shown in the selected-bar detail, so they are read once
   // per loaded result, when a bar is first selected. A run never selected
@@ -904,6 +930,13 @@ export function ResearchView({
         request.revisionId = revisionId;
       } else {
         request.packPath = readStringField(packPath);
+      }
+      // The run uses the strategy's own market. With none read, the engine
+      // runs the pack's only market and refuses a pack with several.
+      const market = markets[marketIndex] ?? markets[0];
+      if (market !== undefined) {
+        request.venue = market.venue;
+        request.pair = market.pair;
       }
       if (holdoutFromValue !== null) {
         request.holdoutFromMs = holdoutFromValue;
@@ -1218,6 +1251,33 @@ export function ResearchView({
               disabled={revisionId != null}
             />
           </label>
+          {markets.length > 1 ? (
+            <label
+              className="kbot-research__field"
+              htmlFor="kbot-research-market"
+            >
+              <span className="kbot-research__field-label">Market</span>
+              <select
+                id="kbot-research-market"
+                className="kbot-research__input"
+                data-testid="research-market"
+                value={marketIndex}
+                onChange={(event: ChangeEvent<HTMLSelectElement>) =>
+                  setMarketIndex(Number(event.target.value))
+                }
+              >
+                {markets.map((m, i) => (
+                  <option key={`${m.venue} ${m.pair}`} value={i}>
+                    {m.venue} {m.pair}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : markets.length === 1 ? (
+            <p className="kbot-research__hint" data-testid="research-market">
+              Market: {markets[0].venue} {markets[0].pair}
+            </p>
+          ) : null}
           {revisionId ? (
             <p
               className="kbot-research__hint"
