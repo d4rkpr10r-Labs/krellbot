@@ -592,6 +592,8 @@ def _market_snapshot(ctx: ToolContext, params: dict) -> dict:
         "venue": venue,
         "pair": pair,
         "timeframe": tf,
+        # The cache file backtest and compare take as dataset_csv: home-relative, as load_candles names it.
+        "dataset_csv": cache.cache_path(ctx.home, venue, served, tf).relative_to(ctx.home).as_posix(),
         "dataset_sha256": digest,
         "rows_total": len(candles),
         "armed_on_paper": armed is not None,
@@ -870,7 +872,8 @@ def read_specs() -> tuple[ToolSpec, ...]:
                 ["venue", "pair", "timeframe"],
             ),
             (),
-            "The last cached candles for a market (at most 200) and how fresh the paper feed is. No network call.",
+            "The last cached candles for a market (at most 200) and how fresh the paper feed is. No network call. "
+            "When candles are cached it also returns dataset_csv, the cache file to pass to backtest or compare.",
             _market_snapshot,
         ),
         spec(
