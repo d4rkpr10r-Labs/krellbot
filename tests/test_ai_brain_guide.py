@@ -41,6 +41,18 @@ def test_tiers_follow_the_owner_decision_in_order():
     assert all(t["reason"].strip() for t in tiers)
 
 
+def test_the_wording_is_the_owner_approved_text():
+    raw = load_guide().raw
+    best = next(t for t in raw["tiers"] if t["id"] == "best")
+    assert best["reason"] == "Your AI is Krell's brain. These providers handle long, multi-step tool work best."
+    # The connect screen already says how each provider connects, so the one-liners don't.
+    assert all("connected with" not in p["one_liner"] for p in raw["providers"].values())
+    assert (
+        raw["providers"]["openai"]["one_liner"] == "The GPT and reasoning families. You can also sign in with ChatGPT."
+    )
+    assert classify("claude-opus-4-1").speed == "slow"
+
+
 def test_the_guide_names_three_user_facing_criteria():
     labels = [c["label"] for c in load_guide().raw["criteria"]]
     assert labels == ["Dependable multi-step tool use", "Following strict formats", "Long context"]

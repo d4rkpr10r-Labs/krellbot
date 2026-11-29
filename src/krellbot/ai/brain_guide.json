@@ -23,7 +23,7 @@
       "id": "best",
       "label": "Best brains for Krell",
       "providers": ["anthropic", "openai", "gemini", "xai"],
-      "reason": "These providers offer models built for tool use, strict formats and long context, which is what Krell asks of its brain."
+      "reason": "Your AI is Krell's brain. These providers handle long, multi-step tool work best."
     },
     {
       "id": "good",
@@ -41,42 +41,42 @@
   "providers": {
     "anthropic": {
       "tier": "best",
-      "one_liner": "The Claude family, connected with an API key.",
+      "one_liner": "The Claude family.",
       "source_url": "https://docs.anthropic.com/en/docs/about-claude/models/overview"
     },
     "openai": {
       "tier": "best",
-      "one_liner": "The GPT and reasoning families, connected with an API key or your ChatGPT sign-in.",
+      "one_liner": "The GPT and reasoning families. You can also sign in with ChatGPT.",
       "source_url": "https://platform.openai.com/docs/models"
     },
     "gemini": {
       "tier": "best",
-      "one_liner": "Google's Gemini family, connected with an API key.",
+      "one_liner": "Google's Gemini family.",
       "source_url": "https://ai.google.dev/gemini-api/docs/models"
     },
     "xai": {
       "tier": "best",
-      "one_liner": "The Grok family, connected with an API key.",
+      "one_liner": "The Grok family.",
       "source_url": "https://docs.x.ai/docs/models"
     },
     "deepseek": {
       "tier": "good",
-      "one_liner": "DeepSeek's chat and reasoning models, connected with an API key.",
+      "one_liner": "DeepSeek's chat and reasoning models.",
       "source_url": "https://api-docs.deepseek.com/"
     },
     "mistral": {
       "tier": "good",
-      "one_liner": "Mistral's models in several sizes, connected with an API key.",
+      "one_liner": "Mistral's models in several sizes.",
       "source_url": "https://docs.mistral.ai/getting-started/models/models_overview/"
     },
     "zai": {
       "tier": "good",
-      "one_liner": "The GLM family from Z.ai, connected with an API key.",
+      "one_liner": "The GLM family from Z.ai.",
       "source_url": "https://docs.z.ai/guides/overview/overview"
     },
     "moonshot": {
       "tier": "good",
-      "one_liner": "The Kimi family from Moonshot AI, connected with an API key.",
+      "one_liner": "The Kimi family from Moonshot AI.",
       "source_url": "https://platform.moonshot.ai/docs/introduction"
     },
     "openrouter": {
@@ -124,7 +124,7 @@
       "patterns": ["opus", "pro", "large", "ultra", "max", "k3", "grok-4", "gpt-5"],
       "strengths": "The provider's most capable tier. Best for long jobs, many tool calls and exact inputs.",
       "tradeoffs": "Costs more and replies more slowly than smaller models.",
-      "speed": "medium",
+      "speed": "slow",
       "cost": "high",
       "as_of": "2026-11-28",
       "source_url": "https://ai.google.dev/gemini-api/docs/models"
