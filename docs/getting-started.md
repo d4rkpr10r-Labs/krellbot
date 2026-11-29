@@ -233,3 +233,27 @@ fail-closed; a present key with no probe never satisfies
 A fresh install is `install_ready=True` and `trading_ready=False`
 until you add a key and the scheduler runs a tick. See
 [docs/service.md](service.md) for the full field list.
+
+## What a pack is
+
+A pack is a JSON file. The format is open. You can write your own and put it in `~/.krellbot/packs/`. The client reads the file. It does not run code inside it.
+
+The packs we maintain are a separate download. Those names stay off the public page. $39 a month downloads them.
+
+```
+krellbot setup <license-key>
+```
+
+A pack you write does not need that key.
+
+To share an unpaid community pack (separate from paid catalogue SKUs), see
+the authoring checklist in
+[community.md](community.md#authoring-checklist).
+
+## What a window is
+
+A window is the dates the chart covers. A return without those dates is not a result you can read.
+
+## What a drawdown is
+
+A drawdown is how far the result fell from a high point before it recovered. A high return with a large drawdown is still a large drawdown.
