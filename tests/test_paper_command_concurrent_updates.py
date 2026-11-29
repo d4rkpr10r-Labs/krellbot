@@ -32,6 +32,15 @@ def save(home_arg, value):
         wait('A.release')
     original_save(home_arg, value)
 config.save_config = save
+# A stop raise writes the paper wallet, not config: A pauses at that write too.
+from krellbot import paths
+original_write = paths.atomic_write
+def write(path, data, *args, **kwargs):
+    if label == 'A' and Path(path).name == 'paper-kraken.json':
+        mark('ready')
+        wait('A.release')
+    return original_write(path, data, *args, **kwargs)
+paths.atomic_write = write
 # Observe the actual lock denial if a transaction exists; never fake a syscall.
 if os.name == 'nt':
     import msvcrt
@@ -73,7 +82,11 @@ SNAPSHOT = """
 import json, sys
 from pathlib import Path
 from krellbot.config import load_config
-print(json.dumps({a.pair: {'stop': str(a.stop), 'paused': a.entries_paused} for a in load_config(Path(sys.argv[1])).armed}))
+home = Path(sys.argv[1])
+# The stop is the one the paper wallet rests for each pair.
+wallet = json.loads((home / 'run' / 'paper-kraken.json').read_text(encoding='utf-8'))
+stops = {o['pair']: o['stop_price'] for o in wallet['open_orders'] if o.get('stop_price') is not None}
+print(json.dumps({a.pair: {'stop': stops.get(a.pair), 'paused': a.entries_paused} for a in load_config(home).armed}))
 """
 
 
@@ -101,6 +114,76 @@ def _seed(home, paused=False):
             ]
         ),
     )
+    _seed_held_positions(home, ("SUIUSD", "ETHUSD"))
+
+
+def _seed_held_positions(home, pairs):
+    """Each pair holds 1 with its stop resting at 90 under the run's journaled entry coid.
+
+    A stop raise moves the stop the paper wallet rests for the run, so the
+    synthetic runs hold something to raise. Whole-unit price steps keep the
+    stops reading 90, 95 and 99.
+    """
+    source = {
+        "endpoint": "fixture://paper-command-concurrency",
+        "retrieved_at": "2026-03-02T00:00:00Z",
+        "source_version": "paper-command-concurrency-fixture",
+        "payload_sha256": "0" * 64,
+    }
+    records = {
+        pair: {
+            "schema_version": "1",
+            "venue": "kraken",
+            "canonical_pair": pair,
+            "venue_symbol": pair,
+            "base_asset": pair[:-3],
+            "quote_asset": "USD",
+            "min_quantity": "1",
+            "min_notional": "1",
+            "quantity_increment": "1",
+            "price_increment": "1",
+            "source": source,
+            "usable_until": "2099-01-01T00:00:00Z",
+        }
+        for pair in pairs
+    }
+    run = home / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    rules = {"schema_version": "1", "records": {"kraken": records}}
+    (run / "instrument-rules.json").write_text(json.dumps(rules), encoding="utf-8")
+    wallet = {
+        "venue": "kraken",
+        "balances": {"USD": "1000", **{pair[:-3]: "1" for pair in pairs}},
+        "open_orders": [
+            {"coid": f"synthetic-{pair}", "pair": pair, "side": "sell", "qty": "1", "stop_price": "90", "ts_ms": 0}
+            for pair in pairs
+        ],
+        "recent_fills": [],
+        "seeded": True,
+        "last_applied_ts": 0,
+        "last_applied_ts_by_pair": dict.fromkeys(pairs, 0),
+    }
+    (run / "paper-kraken.json").write_text(json.dumps(wallet, sort_keys=True), encoding="utf-8")
+    ticks = [
+        {
+            "ts": 1_772_470_800,
+            "kind": "tick",
+            "venue": "kraken",
+            "pack": "synthetic",
+            "bar_ts": 0,
+            "detail": {
+                "pair": pair,
+                "mode": "paper",
+                "entry_qty": "1",
+                "owned_qty_after": "1",
+                "entry_coid": f"synthetic-{pair}",
+            },
+        }
+        for pair in pairs
+    ]
+    journal = home / "journal"
+    journal.mkdir(parents=True, exist_ok=True)
+    (journal / "2026-03.jsonl").write_text("".join(json.dumps(t) + "\n" for t in ticks), encoding="utf-8")
 
 
 def _env(home):
