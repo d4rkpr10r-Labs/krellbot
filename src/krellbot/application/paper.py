@@ -49,14 +49,20 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from pathlib import Path
 
 from krellbot import catalog as kb_catalog
 from krellbot import config as kb_config
 from krellbot import secrets as kb_secrets
 from krellbot.data import TF_MS
-from krellbot.data.instruments import PAPER_WAVE_KRAKEN_BTC_USD
+from krellbot.data.instruments import (
+    METADATA_UNAVAILABLE,
+    PAPER_WAVE_KRAKEN_BTC_USD,
+    InstrumentMetadataError,
+    InstrumentRulesSnapshot,
+    pairrules_from_instrument,
+)
 from krellbot.execution import reservations
 from krellbot.pack import lint as kb_pack_lint
 
@@ -972,6 +978,138 @@ def project_forward_paper_ledger(home: Path) -> dict:
         "disclaimer": FORWARD_PAPER_LEDGER_DISCLAIMER,
         "events": events,
     }
+
+
+# ---- one paper run's fills (read-only) -------------------------------------
+
+# The price step the paper venue gives SUIUSD when no instrument snapshot has
+# it: a copy of ``krellbot.venues.paper.default_rules("SUIUSD").price_decimals``
+# so this read never imports the venue risk path.
+# tests/test_paper_run_fills_route.py pins the two equal.
+_PAPER_SUIUSD_PRICE_DECIMALS = 4
+
+
+def _fill_decimal(value: object) -> Decimal | None:
+    """A finite Decimal from a paper wallet value, else ``None``."""
+    if isinstance(value, (bool, float)) or not isinstance(value, (str, int, Decimal)):
+        return None
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError, ArithmeticError):
+        return None
+    return number if number.is_finite() else None
+
+
+def _exact(value: Decimal | None) -> str | None:
+    """An exact Decimal string with no exponent, or ``None``."""
+    return None if value is None else format(value, "f")
+
+
+def _fill_price_decimals(home: Path, venue: str, pair: str, *, at_s: float) -> int | None:
+    """Decimal places of the price step the paper wallet rounds a fee down to.
+
+    Found the way a paper tick finds its rules: the persisted instrument
+    snapshot, read offline, else the venue's built-in SUIUSD rules. The
+    record must have been usable at ``at_s``, when the newest fill landed,
+    as the wallet needed it to be to fill. ``None`` when no rules are known.
+    """
+    try:
+        record = InstrumentRulesSnapshot(home, clock=lambda: at_s).read_pair(venue, pair, offline=True)
+        return pairrules_from_instrument(record).price_decimals
+    except InstrumentMetadataError as exc:
+        if pair == "SUIUSD" and exc.code == METADATA_UNAVAILABLE:
+            return _PAPER_SUIUSD_PRICE_DECIMALS
+        return None
+    except (OSError, ValueError):
+        return None
+
+
+def _fill_fee(notional: Decimal, *, venue: str, price_decimals: int) -> Decimal | None:
+    """The fee the paper wallet charges on ``notional``.
+
+    The venue's taker bps, rounded down to the instrument's price step, in
+    the order the paper venue computes it, so the wallet's cash moves by
+    exactly the notional plus or minus this fee.
+    """
+    bps = _PAPER_TAKER_BPS.get(venue)
+    if bps is None:
+        return None
+    step = Decimal(1).scaleb(-price_decimals)
+    return (notional * Decimal(bps) / Decimal(10_000)).quantize(step, rounding=ROUND_DOWN)
+
+
+def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) -> dict:
+    """One paper run's fills with side, quantity, price and fee.
+
+    Read-only, from ``<home>/run/paper-<venue>.json`` and the instrument
+    snapshot. A paper fill names its pair but not its pack, so a run's fills
+    are its venue and pair's, as Paper runs lists them: the newest ``limit``,
+    oldest first. Each row carries:
+
+    * ``qty`` and ``price`` — the wallet's exact Decimal strings.
+    * ``fee`` — what the wallet charged, in the quote asset, or ``None`` when
+      the pair's instrument rules are unknown.
+    * ``kind`` — ``"stop"`` for a resting stop that fired, else ``"market"``.
+    * ``trigger`` — a stop fill's trigger price when the wallet records one
+      with the fill, else ``None``. Never guessed from the fill price.
+
+    Balances (owned cash) and other pairs' fills are never in the body. The
+    caller validates ``venue`` and ``pair``; nothing here writes.
+    """
+    base, quote = base_quote(pair)
+    # The simulator persists Kraken's historical pair-derived balance key (see project_owned_position).
+    symbol = "BTC" if venue == "kraken" and pair == PAPER_WAVE_KRAKEN_BTC_USD else base
+    body: dict = {
+        "schema_version": SCHEMA_VERSION,
+        "mode": "paper",
+        "venue": venue,
+        "pair": pair,
+        "base": symbol,
+        "quote": quote,
+        "fills": [],
+    }
+    path = Path(home) / "run" / f"paper-{venue}.json"
+    try:
+        # Decimal, never a binary float, for any fraction the file holds.
+        state = json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
+    except (OSError, ValueError, InvalidOperation, RecursionError):
+        return body
+    raw = state.get("recent_fills") if isinstance(state, dict) else None
+    if not isinstance(raw, list):
+        return body
+    fills = [item for item in raw if isinstance(item, dict) and item.get("pair") == pair][-limit:]
+    if not fills:
+        return body
+
+    stamps: list[int] = []
+    for item in fills:
+        try:
+            stamps.append(int(item.get("ts_ms", 0) or 0))
+        except (TypeError, ValueError, ArithmeticError):
+            stamps.append(0)
+    price_decimals = _fill_price_decimals(Path(home), venue, pair, at_s=max(stamps) / 1000)
+    rows: list[dict] = []
+    for item, ts_ms in zip(fills, stamps, strict=True):
+        qty = _fill_decimal(item.get("qty"))
+        price = _fill_decimal(item.get("price"))
+        stop = item.get("kind") == "stop"
+        fee = None
+        if qty is not None and price is not None and price_decimals is not None:
+            fee = _fill_fee(qty * price, venue=venue, price_decimals=price_decimals)
+        rows.append(
+            {
+                "coid": str(item.get("coid", "")),
+                "side": str(item.get("side", "")),
+                "kind": "stop" if stop else "market",
+                "qty": _exact(qty),
+                "price": _exact(price),
+                "fee": _exact(fee),
+                "trigger": _exact(_fill_decimal(item.get("stop_price"))) if stop else None,
+                "ts_ms": ts_ms,
+            }
+        )
+    body["fills"] = rows
+    return body
 
 
 def _revision(home: Path) -> str | None:

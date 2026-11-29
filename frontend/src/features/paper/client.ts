@@ -175,8 +175,36 @@ export type PaperHistory = {
   runs: PaperRun[];
 };
 
+/** One fill from ``GET /api/v1/paper/fills``. Amounts are the engine's exact
+ *  decimal strings, never parsed into numbers; ``null`` when it has none. */
+export type PaperRunFillAmounts = {
+  coid: string;
+  side: string;
+  /** ``"stop"`` for a resting stop that fired, ``"market"`` otherwise. */
+  kind: string;
+  qty: string | null;
+  price: string | null;
+  /** What the paper wallet charged, in the quote asset. */
+  fee: string | null;
+  /** A stop fill's trigger price, when the engine recorded one. */
+  trigger: string | null;
+  ts_ms: number;
+};
+
+/** One paper run's fills with their amounts (paper evidence, not market results). */
+export type PaperRunFills = {
+  schema_version: string;
+  venue: string;
+  pair: string;
+  base: string;
+  quote: string;
+  fills: PaperRunFillAmounts[];
+};
+
 export type PaperRunsClient = {
   listRuns(): Promise<PaperHistory>;
+  /** Side, quantity, price and fee for one run's fills (by venue and pair). */
+  listRunFills?(venue: string, pair: string): Promise<PaperRunFills>;
 };
 
 /** One projected event from ``GET /api/v1/paper/ledger``. */
@@ -642,6 +670,69 @@ async function listRuns(): Promise<PaperHistory> {
   }
   const raw = (await response.json()) as Record<string, unknown>;
   return adaptHistory(raw);
+}
+
+const EXACT_DECIMAL = /^-?\d+(?:\.\d+)?$/;
+
+/** An engine amount kept as its exact string; anything else is no amount. */
+function exactDecimal(raw: unknown): string | null {
+  return typeof raw === "string" && EXACT_DECIMAL.test(raw) ? raw : null;
+}
+
+function adaptRunFills(raw: Record<string, unknown>): PaperRunFills {
+  const fillsRaw = Array.isArray(raw.fills) ? raw.fills : [];
+  const fills: PaperRunFillAmounts[] = [];
+  for (const item of fillsRaw) {
+    if (item === null || typeof item !== "object") {
+      continue;
+    }
+    const fill = item as Record<string, unknown>;
+    fills.push({
+      coid: str(fill.coid),
+      side: str(fill.side),
+      kind: str(fill.kind, "market"),
+      qty: exactDecimal(fill.qty),
+      price: exactDecimal(fill.price),
+      fee: exactDecimal(fill.fee),
+      trigger: exactDecimal(fill.trigger),
+      ts_ms: num(fill.ts_ms),
+    });
+  }
+  return {
+    schema_version: str(raw.schema_version, "1"),
+    venue: str(raw.venue),
+    pair: str(raw.pair),
+    base: str(raw.base),
+    quote: str(raw.quote),
+    fills,
+  };
+}
+
+async function listRunFills(venue: string, pair: string): Promise<PaperRunFills> {
+  const query = `venue=${encodeURIComponent(venue)}&pair=${encodeURIComponent(pair)}`;
+  const response = await fetch(`/api/v1/paper/fills?${query}`, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+  });
+  if (!response.ok) {
+    let refusal: Record<string, unknown> = {};
+    try {
+      refusal = (await response.json()) as Record<string, unknown>;
+    } catch {
+      refusal = {};
+    }
+    const code = typeof refusal.code === "string" ? refusal.code : "";
+    throw new Error(`fill prices unavailable: ${code || String(response.status)}`);
+  }
+  const fills = adaptRunFills((await response.json()) as Record<string, unknown>);
+  // One run's detail must never show another market's fills.
+  if (fills.venue !== venue || fills.pair !== pair) {
+    throw new Error("fill prices unavailable: another market answered");
+  }
+  return fills;
 }
 
 function adaptForwardLedger(raw: Record<string, unknown>): ForwardPaperLedger {
@@ -1219,8 +1310,8 @@ export function createFleetHttpClient(): FleetArmedClient & FleetFreshnessClient
   return { listFleet, listFleetFreshness };
 }
 
-export function createLastRunsHttpClient(): PaperRunsClient {
-  return { listRuns };
+export function createLastRunsHttpClient(): Required<PaperRunsClient> {
+  return { listRuns, listRunFills };
 }
 
 export function createForwardPaperLedgerHttpClient(): ForwardPaperLedgerClient {

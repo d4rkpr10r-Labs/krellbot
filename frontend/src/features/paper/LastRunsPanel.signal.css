@@ -325,7 +325,7 @@
 
 .kbot-paper-runs .kbot-paper-runs__fills {
   width: 100%;
-  min-width: 460px;
+  min-width: 820px;
   border-collapse: collapse;
   font-size: 12px;
 }
@@ -352,6 +352,16 @@
    coid stays technical mono too, wrapping rather than widening. */
 .kbot-paper-runs .kbot-paper-runs__fills .kbot-paper-runs__ts {
   color: var(--muted, #abc4d8);
+}
+
+/* Stamps, pairs and amounts (quantity, price, fee, stop trigger) read
+   whole: a price never breaks between its digits. The fills table scrolls
+   inside its own region instead, and only the coid wraps. */
+.kbot-paper-runs .kbot-paper-runs__fills .kbot-paper-runs__ts,
+.kbot-paper-runs .kbot-paper-runs__fills .kbot-paper-runs__pair,
+.kbot-paper-runs .kbot-paper-runs__fills .kbot-paper-runs__num {
+  white-space: nowrap;
+  overflow-wrap: normal;
 }
 
 .kbot-paper-runs .kbot-paper-runs__coid {
@@ -453,7 +463,7 @@
   }
 
   .kbot-paper-runs .kbot-paper-runs__fills {
-    min-width: 420px;
+    min-width: 820px;
   }
 }
 

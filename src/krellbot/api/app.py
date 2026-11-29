@@ -62,6 +62,7 @@ from krellbot.application.paper import (
     project_owned_position,
     project_paper_assumptions,
     project_paper_pnl_position_chart,
+    project_paper_run_fills,
     project_portfolio_history,
 )
 from krellbot.application.strategy import (
@@ -757,6 +758,9 @@ def _with_armed_count(body: dict, armed_count: int) -> dict:
 
 PAPER_HISTORY_MAX_RUNS = 20
 PAPER_HISTORY_MAX_FILLS = 50
+# A pair id the paper fills read accepts: 3 to 24 upper-case letters, digits or
+# hyphens, starting with a letter or digit (ETH-USD, BTCUSDT, XXBTZUSD).
+_PAPER_FILLS_PAIR = re.compile(r"[A-Z0-9][A-Z0-9-]{2,23}")
 
 
 def _read_journal_records(home: Path) -> list[dict]:
@@ -4222,6 +4226,52 @@ def create_app(
         body = project_forward_paper_ledger(s.home)
         return JSONResponse(
             body,
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/paper/fills")
+    async def paper_run_fills(request: Request) -> Response:
+        """Return one paper run's fills with side, quantity, price and fee.
+
+        Same session gate as ``GET /api/v1/paper/status`` (``_gate_get``):
+        session cookie + loopback Origin + loopback Host, no CSRF. ``venue``
+        (a known venue id) and ``pair`` (a plain pair id) are required; any
+        other value is a 400 with a typed ``code`` before a file is read.
+        The body reads only ``<home>/run/paper-<venue>.json``, which only the
+        paper venue writes, and the instrument snapshot: that pair's newest
+        fills as Paper runs lists them, with exact Decimal ``qty``, ``price``
+        and ``fee`` strings, and a stop fill's ``trigger`` when the wallet
+        records one. Balances (owned cash) and other pairs' fills stay off
+        this wire, and ``/api/v1/paper/history`` and ``/api/v1/paper/ledger``
+        keep their closed shapes with fill amounts off theirs. Read-only:
+        never constructs a venue, writes, or reaches the network.
+        """
+
+        from krellbot import secrets as kb_secrets
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(code: str, detail: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "detail": detail},
+                status_code=400,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        venue = request.query_params.get("venue") or ""
+        pair = request.query_params.get("pair") or ""
+        # The venue names a file under <home>/run, so only a known venue id passes.
+        if venue not in kb_secrets.VENUES:
+            return refused("invalid_venue", "venue must be a known venue id, e.g. coinbase")
+        if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
+            return refused("invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
+        return JSONResponse(
+            # The same newest fills Paper runs lists, so each listed fill has its amounts.
+            project_paper_run_fills(s.home, venue=venue, pair=pair, limit=PAPER_HISTORY_MAX_FILLS),
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )

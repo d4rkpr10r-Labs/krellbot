@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useState, type JSX } from "react";
 import "./LastRunsPanel.signal.css";
-import type { PaperClient, PaperRun, PaperRunsClient } from "./client";
+import type { PaperClient, PaperRun, PaperRunFillAmounts, PaperRunFills, PaperRunsClient } from "./client";
 
 export type { PaperClient, PaperRunsClient } from "./client";
 
@@ -72,6 +72,28 @@ function runIdentity(run: PaperRun): string {
   return `${run.venue}|${run.pair}|${run.pack_id}|${run.first_ts_ms}`;
 }
 
+/** The selected run's fill amounts, as read for that exact run object. */
+type FillPrices =
+  | { run: PaperRun; state: "loading" }
+  | { run: PaperRun; state: "ready"; fills: PaperRunFills }
+  | { run: PaperRun; state: "error"; message: string };
+
+/** An exact engine amount with its asset, shown digit for digit: never rounded. */
+function amount(value: string | null | undefined, asset: string): string | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  return asset === "" ? value : `${value} ${asset}`;
+}
+
+/** What the Stop trigger cell says: nothing for a market fill, the trigger for a stop. */
+function stopTrigger(fill: PaperRunFillAmounts, quote: string): string {
+  if (fill.kind !== "stop") {
+    return "—";
+  }
+  return amount(fill.trigger, quote) ?? "Not recorded";
+}
+
 export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
   const detailId = useId();
   const [runs, setRuns] = useState<PaperRun[] | null>(null);
@@ -81,6 +103,39 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
   const [selected, setSelected] = useState<PaperRun | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [fillPrices, setFillPrices] = useState<FillPrices | null>(null);
+  const readsFillPrices = client.listRunFills !== undefined;
+
+  // Each selected run object (a fresh one after every Refresh) reads its
+  // fills' amounts once. An answer for a run that is no longer selected is
+  // dropped, so one run never shows another's prices.
+  useEffect(() => {
+    if (selected === null || client.listRunFills === undefined) {
+      return;
+    }
+    let current = true;
+    const run = selected;
+    setFillPrices({ run, state: "loading" });
+    client
+      .listRunFills(run.venue, run.pair)
+      .then((fills) => {
+        if (current) {
+          setFillPrices({ run, state: "ready", fills });
+        }
+      })
+      .catch((err: unknown) => {
+        if (current) {
+          setFillPrices({
+            run,
+            state: "error",
+            message: err instanceof Error ? err.message : "fill prices unavailable",
+          });
+        }
+      });
+    return () => {
+      current = false;
+    };
+  }, [client, selected]);
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -173,6 +228,22 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
     )),
   );
   const filtersActive = venue !== "" || query !== "" || status !== "";
+  const prices = fillPrices !== null && fillPrices.run === selected ? fillPrices : null;
+  const pricedFills = new Map<string, PaperRunFillAmounts>(
+    prices?.state === "ready" ? prices.fills.fills.map((fill) => [fill.coid, fill]) : [],
+  );
+  const base = prices?.state === "ready" ? prices.fills.base : "";
+  const quote = prices?.state === "ready" ? prices.fills.quote : "";
+  const pricesUnavailable =
+    prices?.state === "error" ? prices.message.replace(/^fill prices unavailable:?\s*/i, "") : "";
+  const pricesNote =
+    prices === null || prices.state === "ready"
+      ? null
+      : prices.state === "loading"
+        ? "Reading fill prices…"
+        : pricesUnavailable === ""
+          ? "Fill prices unavailable."
+          : `Fill prices unavailable: ${pricesUnavailable}`;
 
   return (
     <section
@@ -381,6 +452,17 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
             >
               {selected.summary}
             </p>
+            {readsFillPrices && pricesNote !== null && selected.recent_fills.length > 0 ? (
+              <p
+                className={
+                  prices?.state === "error" ? "kbot-paper-runs__error" : "kbot-paper-runs__empty"
+                }
+                role={prices?.state === "error" ? "alert" : undefined}
+                data-testid="paper-last-runs-fill-prices-state"
+              >
+                {pricesNote}
+              </p>
+            ) : null}
             {selected.recent_fills.length > 0 ? (
               <div
                 className="kbot-paper-runs__scroll"
@@ -395,12 +477,21 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
                       <th scope="col">Time</th>
                       <th scope="col">Pair</th>
                       <th scope="col">Side</th>
+                      {readsFillPrices ? (
+                        <>
+                          <th scope="col">Qty</th>
+                          <th scope="col">Price</th>
+                          <th scope="col">Fee</th>
+                          <th scope="col">Stop trigger</th>
+                        </>
+                      ) : null}
                       <th scope="col">Coid</th>
                     </tr>
                   </thead>
                   <tbody>
                     {selected.recent_fills.map((fill, index) => {
                       const sideTone = sideBadgeTone(fill.side);
+                      const priced = pricedFills.get(fill.coid);
                       return (
                         <tr key={`${fill.coid}|${fill.ts_ms}|${index}`}>
                           <td className="kbot-paper-runs__ts">
@@ -421,6 +512,22 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
                               {fill.side}
                             </span>
                           </td>
+                          {readsFillPrices ? (
+                            <>
+                              <td className="kbot-paper-runs__num">
+                                {amount(priced?.qty, base) ?? "—"}
+                              </td>
+                              <td className="kbot-paper-runs__num">
+                                {amount(priced?.price, quote) ?? "—"}
+                              </td>
+                              <td className="kbot-paper-runs__num">
+                                {priced === undefined ? "—" : amount(priced.fee, quote) ?? "Unavailable"}
+                              </td>
+                              <td className="kbot-paper-runs__num">
+                                {priced === undefined ? "—" : stopTrigger(priced, quote)}
+                              </td>
+                            </>
+                          ) : null}
                           <td className="kbot-paper-runs__coid">{fill.coid}</td>
                         </tr>
                       );

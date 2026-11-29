@@ -807,13 +807,11 @@ test("J10.4 A resting stop's fill shows its price on screen, at or below the tri
   // The fill's price, next to that fill anywhere on Run: its row in Paper runs, or in a fills view.
   const PRICE_SHOWN = "the stop fill's price shows next to that fill on Run";
   const price = decimalOnScreen(engine.price);
-  await pinned("No screen shows a paper fill's price: Paper runs, the ledger and the journal list a stop fill without one (docs/milestones/PARKING.md; M39.29)", [PRICE_SHOWN], async () => {
-    await expect.poll(async () => {
-      const rows = await page.locator(".kbot-shell__workstation-main").locator("tr, li, [role=row]").evaluateAll((els, coid) =>
-        els.map((el) => el.textContent ?? "").filter((text) => text.includes(coid as string)), stopRow![2]);
-      return rows.some((text) => price.test(text));
-    }, {message: PRICE_SHOWN, timeout: 5_000}).toBe(true);
-  });
+  await expect.poll(async () => {
+    const rows = await page.locator(".kbot-shell__workstation-main").locator("tr, li, [role=row]").evaluateAll((els, coid) =>
+      els.map((el) => el.textContent ?? "").filter((text) => text.includes(coid as string)), stopRow![2]);
+    return rows.some((text) => price.test(text));
+  }, {message: PRICE_SHOWN, timeout: 5_000}).toBe(true);
 });
 
 test("J10.5 After Stop paper run on one of two strategies, Paper status shows the one still running", async ({journey}) => {
