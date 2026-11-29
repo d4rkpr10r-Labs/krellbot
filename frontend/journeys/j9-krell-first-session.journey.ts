@@ -43,7 +43,6 @@ import { REPO_ROOT } from "../e2e/journey-harness/spawn-layer";
 import {
   ARM_ONLY,
   DAILY_LOSS_LIMIT_PCT,
-  LOCAL_TOOLS,
   MARKETS,
   MISSING_TIMEFRAME,
   PAPER_BALANCE,
@@ -472,13 +471,21 @@ test("J9.1 The owner's first session replays end to end: profile, three drafts a
     expect(above.pills).toContain("Simulated");
 
     // ---- Operations → Agent activity lists every call ----
-    // Core calls only: Krell's own tools (`set_profile`, `suggest_replies`, `highlight`) are not journaled yet.
-    // M39.25 journals `set_profile`; until then this bullet is met for core tools.
+    // Every call except the two that only change the screen, which are listed only when the loop refuses them.
+    // A saved profile reads "Saved your profile"; every other row shows its tool's name.
+    const screenOnly = new Set(["suggest_replies", "highlight"]);
+    const listedAs = (tool: string, result: Record<string, unknown>) => {
+      const { outcome, code } = outcomeOf(result);
+      return { tool: tool === "set_profile" && outcome === "ok" ? "Saved your profile" : tool, outcome, code };
+    };
     const [confirmed] = confirmedResults(session).filter((r) => r.tool === "paper_arm");
     const expected = [
-      ...calls.filter((call) => !LOCAL_TOOLS.has(call.name)).map((call) => ({ tool: call.name, ...outcomeOf(call.result!) })),
-      { tool: "paper_arm", ...outcomeOf(confirmed.result) },
+      ...calls.filter((call) => !screenOnly.has(call.name)).map((call) => listedAs(call.name, call.result!)),
+      listedAs("paper_arm", confirmed.result),
     ];
+    const profileCalls = calls.filter((call) => call.name === "set_profile").length;
+    expect(profileCalls, "the session saves the person's profile").toBeGreaterThan(0);
+    expect(expected.filter((row) => row.tool === "Saved your profile"), "each profile call is saved and listed in plain words").toHaveLength(profileCalls);
     expect(expected.at(-1)).toMatchObject({ tool: "paper_arm", outcome: "ok" });
     await clickNav(page, "Operations");
     const panel = page.getByTestId("ops-agent-activity-panel");
