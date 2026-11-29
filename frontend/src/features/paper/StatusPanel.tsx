@@ -1636,6 +1636,11 @@ export function StatusPanel({
     state.status.venue &&
     state.status.pair &&
     state.status.mode === "paper";
+  // The strategy this status shows, so its charts are its own.
+  const chartMarket =
+    state.status?.venue && state.status.pair
+      ? { venue: state.status.venue, pair: state.status.pair }
+      : undefined;
 
   const busy = state.pending !== null;
   const unknownAlert =
@@ -1769,12 +1774,17 @@ export function StatusPanel({
               readable={detailsReadable}
               pair={state.status?.pair}
             />
-            {/* P&L + position (or mark) series from journal/export APIs.
-                One read per armed mount / armEpoch bump; fakes in tests. */}
+            {/* P&L + position (or mark) series from journal/export APIs,
+                for the strategy this status shows. One read per armed
+                mount / armEpoch bump / market change; fakes in tests.
+                Keyed on the market so a switch never shows the old
+                strategy's chart while the new one is read. */}
             <PaperPnlPositionChart
+              key={chartMarket ? `${chartMarket.venue} ${chartMarket.pair}` : "none"}
               client={client}
               armed={true}
               refreshKey={armEpoch}
+              market={chartMarket}
             />
             <p
               className="kbot-paper-status__empty"
