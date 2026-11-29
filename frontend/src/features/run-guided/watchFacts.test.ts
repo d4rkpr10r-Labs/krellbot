@@ -7,7 +7,7 @@ import {
   pnlText,
   positionText,
   quoteAssetOf,
-} from "./guidedWatch";
+} from "./watchFacts";
 
 function row(over: Partial<FleetArmedDeployment> = {}): FleetArmedDeployment {
   return {

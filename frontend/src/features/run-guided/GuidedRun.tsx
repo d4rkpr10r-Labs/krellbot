@@ -67,7 +67,7 @@ import {
   type GuidedStepId,
   type GuidedViewId,
 } from "./guidedSteps";
-import { paperRunsGoing } from "./guidedWatch";
+import { paperRunsGoing } from "./watchFacts";
 import { RunsList, WatchRunFacts, type LossLimitOutcome } from "./GuidedWatch";
 import "./RunGuided.signal.css";
 

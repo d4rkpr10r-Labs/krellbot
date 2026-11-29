@@ -30,7 +30,7 @@ import type {
 import { paperHealthSentence, usePaperHealth } from "../paper/paperHealth";
 import type { LoadTimeframe } from "./guidedEngine";
 import { marketText, timeframeWords, type GuidedMarket } from "./guidedSteps";
-import { checkTimeText, entriesText, isPaperLabel, pnlText, positionText } from "./guidedWatch";
+import { checkTimeText, entriesText, isPaperLabel, pnlText, positionText } from "./watchFacts";
 
 export type WatchClient = Partial<Pick<PaperClient, "getStatus" | "getHealth" | "getPosition" | "getChart">>;
 
