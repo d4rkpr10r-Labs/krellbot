@@ -9,13 +9,17 @@ The contract pinned here:
 
   1. A stopped paper run that still holds its strategy-owned position reports
      ``left_in_place``: the asset, the quantity and the resting stop, as the
-     wallet's exact Decimal strings. With no stop resting on the pair,
-     ``stop`` is null. With nothing left, ``left_in_place`` is null.
-  2. The quantity is what the strategy owns (its journal, bounded by the
-     wallet), never the wallet's whole balance: external inventory of the
-     same asset is not counted. A stop of the run's own that fires after the
-     stop is taken off what is left.
-  3. A live run is never read or shown: its paper wallet is not opened.
+     wallet's exact Decimal strings. The stop is the run's own: the one
+     resting under one of its journaled order coids. With none, ``stop`` is
+     null. With nothing left, ``left_in_place`` is null.
+  2. The quantity is what the strategy owns (its last tick that counted it,
+     bounded by the wallet), never the wallet's whole balance: external
+     inventory of the same asset is not counted. A later feed-failure tick
+     carries no quantity and does not hide it. A stop of the run's own that
+     fires after that tick is taken off what is left; one that filled before
+     it is already in its count.
+  3. A live run is never read or shown: its paper wallet is not opened, and
+     live ticks under the same run never count.
   4. A run that is still armed, or a market armed again by another
      strategy, is managed, so it reports no leftover.
   5. Portfolio's deployment rows carry ``left_in_place``.
@@ -135,21 +139,38 @@ def _tick(*, pack: str, owned: str, mode: str = "paper", ts: int = TICK_TS, **de
     }
 
 
+def _feed_failure_tick(*, pack: str, reason: str, ts: int) -> dict:
+    """The tick ``cli._record_fetch_error`` writes when a candle fetch fails: no engine step, no quantity."""
+
+    detail = {"reason": reason, "mode": "paper", "exception": "URLError", "pair": "ETH-USD"}
+    return {"ts": ts, "kind": "tick", "venue": "coinbase", "pack": pack, "bar_ts": 0, "detail": detail}
+
+
 def _seed_journal(home: Path, *records: dict) -> None:
     journal = home / "journal"
     journal.mkdir(parents=True, exist_ok=True)
     (journal / "2026-03.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
 
 
-def _seed_wallet(home: Path, *, eth: str, stops: list[str], fills: list[dict] | None = None) -> None:
+def _seed_wallet(
+    home: Path,
+    *,
+    eth: str,
+    stops: list[str],
+    fills: list[dict] | None = None,
+    orders: list[tuple[str, str]] = (),
+) -> None:
+    """A coinbase wallet. ``stops`` rest under the bar-17 entry's coid; ``orders`` are ``(coid, stop)`` pairs."""
+
     run = home / "run"
     run.mkdir(parents=True, exist_ok=True)
+    resting = [("entry-eth-17", s) for s in stops] + list(orders)
     body = {
         "venue": "coinbase",
         "balances": {"USD": "671.4250331", "ETH": eth},
         "open_orders": [
-            {"coid": "entry-eth-17", "pair": "ETH-USD", "side": "sell", "qty": "0.16856", "stop_price": s, "ts_ms": 1}
-            for s in stops
+            {"coid": coid, "pair": "ETH-USD", "side": "sell", "qty": "0.1", "stop_price": stop, "ts_ms": 1}
+            for coid, stop in resting
         ],
         "recent_fills": fills or [],
     }
@@ -253,6 +274,55 @@ def test_a_stopped_run_with_nothing_left_reports_null(home: Path, why: str) -> N
     assert _portfolio_row(home, "eth-run")["left_in_place"] is None
 
 
+@pytest.mark.parametrize("reason", ["fetch_error", "check_incomplete"])
+def test_a_feed_failure_tick_after_the_last_tick_still_reports_what_was_left(home: Path, reason: str) -> None:
+    # A failed candle fetch writes a tick with no quantity (``check_incomplete`` for the venue's other pairs). It ran
+    # no engine step, so the last tick that counted the position still says what is held.
+    _stopped_eth(home)
+    journal = home / "journal" / "2026-03.jsonl"
+    with journal.open("a", encoding="utf-8") as out:
+        out.write(json.dumps(_feed_failure_tick(pack="eth-run", reason=reason, ts=TICK_TS + 3600)) + "\n")
+
+    left = {"asset": "ETH", "qty": "0.16856", "stop": "1634.10"}
+    assert project_left_in_place(home) == [
+        {"venue": "coinbase", "pair": "ETH-USD", "pack_id": "eth-run", "left_in_place": left}
+    ]
+    assert _portfolio_row(home, "eth-run")["left_in_place"] == left
+
+
+# ---- 1: the stop is the run's own -----------------------------------------------
+
+
+def test_two_stopped_runs_on_one_pair_each_show_their_own_stop(home: Path) -> None:
+    # Run A bought 0.1 under coid-a and rests a stop at 1500.00; run B later bought 0.2 under coid-b, stop 1700.00.
+    # Both were stopped. B's stop rests first in the wallet, so neither "first" nor "last" stop is right for both.
+    _seed_journal(
+        home,
+        _tick(pack="run-a", owned="0.1", entry_qty="0.1", entry_coid="coid-a"),
+        _tick(pack="run-b", owned="0.2", entry_qty="0.2", entry_coid="coid-b", ts=TICK_TS + 3600),
+    )
+    _seed_wallet(home, eth="0.3", stops=[], orders=[("coid-b", "1700.00"), ("coid-a", "1500.00")])
+
+    assert project_left_in_place(home) == [
+        {
+            "venue": "coinbase",
+            "pair": "ETH-USD",
+            "pack_id": "run-a",
+            "left_in_place": {"asset": "ETH", "qty": "0.1", "stop": "1500.00"},
+        },
+        {
+            "venue": "coinbase",
+            "pair": "ETH-USD",
+            "pack_id": "run-b",
+            "left_in_place": {"asset": "ETH", "qty": "0.2", "stop": "1700.00"},
+        },
+    ]
+
+    # A stop resting under another order's coid is not this run's: it reports no stop rather than borrow one.
+    _seed_wallet(home, eth="0.3", stops=[], orders=[("someone-else", "1600.00")])
+    assert [run["left_in_place"]["stop"] for run in project_left_in_place(home)] == [None, None]
+
+
 # ---- 2: strategy-owned only ------------------------------------------------------
 
 
@@ -295,6 +365,32 @@ def test_a_stop_of_the_run_that_fires_after_it_stopped_is_taken_off_what_is_left
     assert run["left_in_place"]["qty"] == "0.16856"
 
 
+def test_an_own_stop_fill_before_the_last_counted_tick_is_already_in_its_quantity(home: Path) -> None:
+    # The run's earlier stop (bar 4's entry) filled before its last tick, and no tick listed it in stop_fill_ids
+    # (as when an operator resolved it). That tick's owned_qty_after was computed against the wallet after the
+    # fill, so taking the fill off again would count it twice.
+    earlier = {
+        "id": "stop-ETH-USD-4",
+        "coid": "stop-ETH-USD-4",
+        "order_coid": "entry-eth-4",
+        "pair": "ETH-USD",
+        "side": "sell",
+        "qty": "0.1",
+        "price": "3059.98",
+        "kind": "stop",
+        "ts_ms": (TICK_TS - 3600) * 1000,
+    }
+    _seed_journal(
+        home,
+        _tick(pack="eth-run", owned="0.1", entry_qty="0.1", entry_coid="entry-eth-4", ts=TICK_TS - 7200),
+        _tick(pack="eth-run", owned="0.16856", entry_qty="0.16856", entry_coid="entry-eth-17"),
+    )
+    _seed_wallet(home, eth="0.16856", stops=["1634.10"], fills=[earlier])
+
+    (run,) = project_left_in_place(home)
+    assert run["left_in_place"] == {"asset": "ETH", "qty": "0.16856", "stop": "1634.10"}
+
+
 # ---- 3 and 4: live is never read; managed runs report nothing --------------------
 
 
@@ -310,6 +406,35 @@ def test_a_live_run_is_never_read_or_shown(home: Path, monkeypatch: pytest.Monke
     assert opened == []
     assert _left(home) == []
     assert opened == []
+
+
+@pytest.mark.parametrize("last", ["paper", "live"])
+def test_mixed_paper_and_live_ticks_under_one_run_never_read_or_show_live(
+    home: Path, monkeypatch: pytest.MonkeyPatch, last: str
+) -> None:
+    # One (venue, pack, pair) traded live (0.5 under live-eth-1), then on paper (0.16856 under entry-eth-17), then a
+    # feed failure. Only the paper ticks count: never the live quantity or the live order's stop.
+    records = [
+        _tick(pack="eth-run", owned="0.5", mode="live", entry_qty="0.5", entry_coid="live-eth-1", ts=TICK_TS - 7200),
+        _tick(pack="eth-run", owned="0.16856", entry_qty="0.16856", entry_coid="entry-eth-17"),
+        _feed_failure_tick(pack="eth-run", reason="fetch_error", ts=TICK_TS + 3600),
+    ]
+    if last == "live":
+        records.append(_tick(pack="eth-run", owned="0.5", mode="live", ts=TICK_TS + 7200))
+    _seed_journal(home, *records)
+    _seed_wallet(home, eth="0.66856", stops=[], orders=[("live-eth-1", "1500.00"), ("entry-eth-17", "1634.10")])
+    opened: list[str] = []
+    real = paper_app._read_paper_wallet
+    monkeypatch.setattr(paper_app, "_read_paper_wallet", lambda h, venue: opened.append(venue) or real(h, venue))
+
+    if last == "paper":
+        (run,) = project_left_in_place(home)
+        assert run["left_in_place"] == {"asset": "ETH", "qty": "0.16856", "stop": "1634.10"}
+    else:
+        # The run's latest tick is live, so its wallet is never opened.
+        assert project_left_in_place(home) == []
+        assert _portfolio_row(home, "eth-run")["left_in_place"] is None
+        assert opened == []
 
 
 def test_a_market_armed_again_by_another_strategy_shows_no_leftover_for_the_old_run(home: Path) -> None:
@@ -331,6 +456,7 @@ def test_corrupt_journal_or_wallet_values_never_break_the_read(home: Path) -> No
     odd = {"id": ["x"], "order_coid": ["entry-eth-17"], "pair": "ETH-USD", "side": "sell", "qty": "1", "ts_ms": 0}
     _seed_journal(
         home,
+        _tick(pack="eth-run", owned="0.16856", entry_coid="entry-eth-17", ts=TICK_TS - 3600),
         _tick(pack="eth-run", owned="0.16856", entry_coid=["not", "a", "coid"], stop_fill_ids="stop-1"),
         _tick(pack="eth-other", owned="not a number"),
     )

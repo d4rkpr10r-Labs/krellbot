@@ -645,7 +645,12 @@ _PAPER_WALLET_VENUE = re.compile(r"[a-z0-9_-]+")
 
 
 def _read_paper_wallet(home: Path, venue: str) -> dict:
-    """The paper wallet ``<home>/run/paper-<venue>.json``, fractions as Decimal; ``{}`` when unreadable."""
+    """The paper wallet ``<home>/run/paper-<venue>.json``, fractions as Decimal; ``{}`` when unreadable.
+
+    Not ``read_paper_state``: that parses JSON fractions as binary floats, and
+    ``parse_float=Decimal`` keeps a quantity or stop price exact if a wallet
+    ever holds one as a number rather than a string.
+    """
     path = Path(home) / "run" / f"paper-{venue}.json"
     try:
         state = json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
@@ -676,15 +681,20 @@ def _tick_mode(detail: dict) -> str | None:
 def _left_in_place(state: dict, *, venue: str, pair: str, ticks: list[dict]) -> dict | None:
     """What one stopped paper run still holds in ``state``, from its paper ticks (journal order).
 
-    The quantity is what the strategy owned at its last tick (``owned_qty_after``),
-    less any stop of its own that filled after that tick and that the journal
-    never accounted, and never more than the wallet holds of the asset. So
-    external inventory of the same asset is never counted. The stop is the
-    first stop the wallet still rests on the pair, as the engine and
-    ``/api/v1/paper/details`` read it, or ``None``.
+    The quantity is what the strategy owned at its last tick that counted it
+    (``owned_qty_after``), less any stop of its own that filled after that tick
+    and that the journal never accounted, and never more than the wallet holds
+    of the asset. So external inventory of the same asset is never counted. A
+    later feed-failure tick (``fetch_error``, ``check_incomplete``) carries no
+    quantity: it ran no engine step, so the earlier count still stands. The
+    stop is the one the wallet still rests on the pair under one of the run's
+    own journaled order coids (a paper stop rests under its entry's coid, and
+    a repaired stop's coid is journaled as ``entry_coid`` too), or ``None``.
     """
-    last = ticks[-1]
-    held = _wallet_decimal(last["detail"].get("owned_qty_after"))
+    last = next((t for t in reversed(ticks) if _wallet_decimal(t["detail"].get("owned_qty_after")) is not None), None)
+    if last is None:
+        return None
+    held = _wallet_decimal(last["detail"]["owned_qty_after"])
     if held is None or held <= 0:
         return None
     base, _quote = base_quote(pair)
@@ -723,7 +733,10 @@ def _left_in_place(state: dict, *, venue: str, pair: str, ticks: list[dict]) -> 
     stop = None
     orders = state.get("open_orders")
     for order in orders if isinstance(orders, list) else []:
-        if isinstance(order, dict) and order.get("pair") == pair and order.get("stop_price") is not None:
+        if not isinstance(order, dict) or order.get("pair") != pair or order.get("stop_price") is None:
+            continue
+        coid = order.get("coid")
+        if isinstance(coid, str) and coid in order_coids:
             stop = _wallet_decimal(order["stop_price"])
             break
     # The simulator persists Kraken's historical pair-derived balance key (see project_owned_position).
@@ -761,6 +774,7 @@ def _left_in_place_by_run(
     for (venue, pack_id, pair), run_ticks in ticks.items():
         if (venue, pair) in armed_markets or not _PAPER_WALLET_VENUE.fullmatch(venue):
             continue
+        # A last tick with no mode (e.g. a ``live_refused`` record) is skipped on purpose, so live is never read.
         if _tick_mode(run_ticks[-1]["detail"]) != "paper":
             continue
         if venue not in wallets:
