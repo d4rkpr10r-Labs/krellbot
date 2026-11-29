@@ -1,0 +1,1 @@
+- `j10_*_1h_rally_crash_chop_synthetic.csv`: synthetic, not market data. One UTC day (2026-03-02) of hourly BTC, ETH and SOL bars from a fixed formula: a quiet start, a rally, a crash that gaps down through resting stops, then chop. J10 (`frontend/journeys/j10-aggressive-paper-day.journey.ts`) replays them with `krellbot tick --offline-candles`.
