@@ -705,9 +705,7 @@ def _card_fields(ctx: ToolContext, spec: ToolSpec) -> dict:
     prepared = ctx.call_state.get(_PREPARED_ARM)
     if not isinstance(prepared, _ArmRequest):
         return {"strategy_risk": None}
-    risk = arm_strategy_risk(
-        prepared.pack_bytes, venue=prepared.venue, daily_loss_limit_pct=prepared.daily_loss_limit_pct
-    )
+    risk = arm_strategy_risk(prepared.pack_bytes, daily_loss_limit_pct=prepared.daily_loss_limit_pct)
     return {"strategy_risk": risk}
 
 

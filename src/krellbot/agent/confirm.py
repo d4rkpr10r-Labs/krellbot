@@ -55,6 +55,7 @@ The refusal codes live here; :mod:`krellbot.agent.core` re-exports them.
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import hmac
 import json
@@ -65,14 +66,16 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
+from importlib import resources
 from pathlib import Path
 from typing import Literal
+
+import jsonschema
 
 from krellbot.agent.actors import Actor
 from krellbot.agent.limits import DISARM_TOOLS, PAUSE_RESUME_TOOLS, TOOL_PAPER_ARM
 from krellbot.api.jobs import canonical_receipt_bytes
 from krellbot.application import user_policy
-from krellbot.application.paper import arm_terms
 from krellbot.application.user_policy import plain_decimal
 
 CODE_CONFIRM_REQUIRED = "agent_confirm_required"
@@ -322,39 +325,44 @@ def confirm_limits(home: Path, tool: str) -> dict:
 DISPLAY_ONLY_KEYS: tuple[str, ...] = ("strategy_risk",)
 
 
-def _exact(value: object) -> str | None:
-    """A pack number as ``run.arm_pack`` reads it (``Decimal(str(value))``), as a plain string; ``None`` if unreadable."""
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        number = Decimal(str(value))
-    except (ArithmeticError, ValueError, TypeError):
-        return None
-    return plain_decimal(number) if number.is_finite() else None
+@functools.cache
+def _risk_rule() -> jsonschema.Draft202012Validator:
+    """The pack schema's own ``risk`` rule (``$defs/risk`` in ``krellbot/pack/schema.json``), which the arm lints on Confirm."""
+    schema = json.loads(resources.files("krellbot.pack").joinpath("schema.json").read_text(encoding="utf-8"))
+    return jsonschema.Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/risk"})
 
 
-def _stop_terms(stop: object) -> dict | None:
-    """The pack's stop in its own terms: ``{"kind": "pct", "value"}`` or ``{"kind": "atr", "mult", "len"}``."""
-    if not isinstance(stop, dict):
-        return None
-    if stop.get("type") == "pct":
-        value = _exact(stop.get("pct"))
-        return None if value is None else {"kind": "pct", "value": value}
-    if stop.get("type") == "atr":
-        mult, length = _exact(stop.get("mult")), _exact(stop.get("len"))
-        return None if mult is None or length is None else {"kind": "atr", "mult": mult, "len": length}
-    return None
+def _number_text(value: object) -> str:
+    """A JSON number the risk rule accepted, read as ``run.arm_pack`` reads it (``Decimal(str(value))``), as plain text."""
+    return plain_decimal(Decimal(str(value)))
 
 
-def arm_strategy_risk(pack_bytes: bytes, *, venue: str, daily_loss_limit_pct: Decimal | None) -> dict | None:
+# Not ``application.paper._assumption_stop``: that one describes any positive
+# stop for Paper status and formats before it checks; the card must hold the
+# pack schema's own bounds before it formats anything (M39.26).
+def _stop_terms(stop: dict) -> dict:
+    """A schema-valid ``risk.stop`` in its own terms: ``{"kind": "pct", "value"}`` or ``{"kind": "atr", "mult", "len"}``."""
+    if stop["type"] == "pct":
+        return {"kind": "pct", "value": _number_text(stop["pct"])}
+    return {"kind": "atr", "mult": _number_text(stop["mult"]), "len": _number_text(stop["len"])}
+
+
+def arm_strategy_risk(pack_bytes: bytes, *, daily_loss_limit_pct: Decimal | None) -> dict | None:
     """The strategy's own risk a ``paper_arm`` confirm card shows; ``None`` when it cannot be read.
 
     ``pack_bytes`` are the bytes the call's policy step read once and the
     ticket binds (``pack_sha256``): the revision that will arm, never a newer
-    one. The values are exact plain decimal strings:
+    one. Their ``risk`` must pass the pack schema's own ``risk`` rule first
+    (:func:`_risk_rule`): JSON numbers within its bounds, so
+    ``max_account_pct`` is an integer from 1 to 100, a ``pct`` stop is above
+    0 and at most 100, and an ATR stop has a ``mult`` above 0 and at most 20
+    and an integer ``len`` from 2 to 600. Anything else is ``None``, before
+    any number is formatted: the arm's lint refuses such a pack on Confirm,
+    and an unbounded number must not grow the card. The values are exact
+    plain decimal strings:
 
-    - ``max_account_pct``: the pack's ``risk.max_account_pct``, read as the
-      agent limits read it (:func:`~krellbot.application.paper.arm_terms`);
+    - ``max_account_pct``: the pack's ``risk.max_account_pct``, the value the
+      agent limits checked (:func:`~krellbot.application.paper.arm_terms`);
     - ``stop``: the pack's ``risk.stop`` in its own terms, ``{"kind": "pct",
       "value"}`` or ``{"kind": "atr", "mult", "len"}``;
     - ``daily_loss_limit``: the percent of starting cash the arm sets on the
@@ -365,19 +373,17 @@ def arm_strategy_risk(pack_bytes: bytes, *, venue: str, daily_loss_limit_pct: De
     Display only: it is never hashed, never run, and never sent to a model.
     """
     try:
-        _pair, cap = arm_terms(pack_bytes, venue)
-        risk = json.loads(pack_bytes.decode("utf-8")).get("risk")
-        stop = _stop_terms(risk.get("stop")) if isinstance(risk, dict) else None
-    except (AttributeError, RecursionError, UnicodeDecodeError, ValueError):
+        pack = json.loads(pack_bytes.decode("utf-8"))
+        risk = pack.get("risk") if isinstance(pack, dict) else None
+        if not _risk_rule().is_valid(risk):
+            return None
+        return {
+            "max_account_pct": _number_text(risk["max_account_pct"]),
+            "stop": _stop_terms(risk["stop"]),
+            "daily_loss_limit": None if daily_loss_limit_pct is None else plain_decimal(daily_loss_limit_pct),
+        }
+    except (ArithmeticError, MemoryError, OverflowError, RecursionError, UnicodeDecodeError, ValueError):
         return None
-    max_account_pct = None if cap is None else _exact(cap)
-    if max_account_pct is None or stop is None:
-        return None
-    return {
-        "max_account_pct": max_account_pct,
-        "stop": stop,
-        "daily_loss_limit": None if daily_loss_limit_pct is None else plain_decimal(daily_loss_limit_pct),
-    }
 
 
 def for_model(result: object) -> object:

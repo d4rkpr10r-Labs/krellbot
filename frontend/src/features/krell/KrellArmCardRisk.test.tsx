@@ -136,10 +136,12 @@ describe("The paper-arm card shows the strategy's own risk", () => {
     ["a stop with no value", { ...RISK, stop: { kind: "pct" } }],
     ["no daily loss limit field", { max_account_pct: "2", stop: { kind: "pct", value: "3" } }],
     ["text that is not a number", { ...RISK, max_account_pct: "all of it" }],
+    ["a negative stop", { ...RISK, stop: { kind: "pct", value: "-3" } }],
+    ["a negative daily loss limit", { ...RISK, daily_loss_limit: "-5" }],
   ])("never guesses from %s: it says the risk couldn't be read", (_case, risk) => {
     renderCard(armRequest({ strategy_risk: risk }));
     expect(screen.getByRole("group", { name: "Arm on paper?", description: UNREADABLE })).toBeTruthy();
-    expect(document.body.textContent).not.toContain("all of it");
+    expect(document.body.textContent).not.toMatch(/all of it|-3%|-5%/);
   });
 
   it("shows nothing new on a card the engine sent no strategy risk with", () => {
@@ -210,15 +212,18 @@ describe("The card gets the strategy's risk from the engine", () => {
     expect(screen.getByRole("group", { name: "Arm on paper?", description: RISK_SENTENCE })).toBeTruthy();
   });
 
-  it("live, from the confirm request", async () => {
+  it.each([
+    ["the risk it read", RISK, RISK_SENTENCE],
+    ["that it couldn't read it", null, UNREADABLE],
+  ])("live, from the confirm request: %s", async (_case, risk, description) => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         if (String(input) === "/api/v1/krell/messages") {
           return sse([
             { type: "tool_start", id: "call_arm", name: "paper_arm", arguments: {} },
-            { type: "tool_result", id: "call_arm", name: "paper_arm", result: needsConfirm(null) },
-            { type: "confirm_request", id: "call_arm", confirm: needsConfirm(null).confirm, strategy_risk: null },
+            { type: "tool_result", id: "call_arm", name: "paper_arm", result: needsConfirm(risk) },
+            { type: "confirm_request", id: "call_arm", confirm: needsConfirm(risk).confirm, strategy_risk: risk },
             { type: "done" },
           ]);
         }
@@ -230,6 +235,6 @@ describe("The card gets the strategy's risk from the engine", () => {
     fireEvent.change(screen.getByPlaceholderText("Ask Krell about Krellbot"), { target: { value: "Arm it on paper." } });
     fireEvent.click(screen.getByTestId("krell-send"));
     await screen.findByTestId("krell-item-confirm");
-    expect(screen.getByRole("group", { name: "Arm on paper?", description: UNREADABLE })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Arm on paper?", description })).toBeTruthy();
   });
 });

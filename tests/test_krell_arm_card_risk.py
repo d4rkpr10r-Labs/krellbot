@@ -5,7 +5,8 @@ With a ``paper_arm`` confirm request, the engine sends a display-only
 ``risk.max_account_pct`` and stop, in the pack's own terms, and the daily
 loss limit the arm will apply (``null`` when it applies none). They are read
 from the very pack bytes the ticket binds (``pack_sha256``): the revision
-that will arm, never a newer one. When they cannot be read, ``strategy_risk``
+that will arm, never a newer one. When they cannot be read, or fall outside
+the pack schema's own ``risk`` bounds (whatever their size), ``strategy_risk``
 is ``null`` and the card still offers Confirm and Not now; the arm path
 decides on Confirm as before.
 
@@ -237,6 +238,94 @@ def test_a_revision_whose_risk_cannot_be_read_sends_null_and_the_card_still_asks
     # The ticket was spent there, not refused as a mismatch.
     again = core.call(KRELL, "paper_arm", params, confirm_token=ticket)
     assert again["code"] == CODE_CONFIRM_UNKNOWN
+
+
+def _pack_file(home: Path, risk: dict, name: str) -> str:
+    """A pack file an agent names by ``pack_path``: not linted before the card, only by the arm on Confirm."""
+    work = home / "agent-work"
+    work.mkdir(parents=True, exist_ok=True)
+    body = _pack()
+    body["id"] = f"risk-card-{name}"
+    body["risk"] = risk
+    target = work / f"{name}.json"
+    target.write_text(json.dumps(body), encoding="utf-8")
+    return str(target)
+
+
+# Risk values the pack schema refuses (``risk`` in ``krellbot/pack/schema.json``): the arm refuses
+# such a pack on Confirm, so the card reads them as unreadable, whatever their size.
+OUT_OF_SCHEMA_RISKS = {
+    "stop-pct-tiny-exponent-text": {"max_account_pct": 2, "stop": {"type": "pct", "pct": "1e-9999999"}},
+    "cap-tiny-exponent-text": {"max_account_pct": "1e-9999999", "stop": {"type": "pct", "pct": 3}},
+    "cap-negative-huge-exponent-text": {"max_account_pct": "-1e9999999", "stop": {"type": "pct", "pct": 3}},
+    "stop-pct-unformattable-text": {"max_account_pct": 2, "stop": {"type": "pct", "pct": "1e999999999999999999"}},
+    "stop-pct-negative": {"max_account_pct": 2, "stop": {"type": "pct", "pct": -3}},
+    "stop-pct-zero": {"max_account_pct": 2, "stop": {"type": "pct", "pct": 0}},
+    "stop-pct-over-100": {"max_account_pct": 2, "stop": {"type": "pct", "pct": 150}},
+    "stop-pct-as-text": {"max_account_pct": 2, "stop": {"type": "pct", "pct": "3"}},
+    "atr-mult-zero": {"max_account_pct": 2, "stop": {"type": "atr", "len": 14, "mult": 0}},
+    "atr-mult-over-20": {"max_account_pct": 2, "stop": {"type": "atr", "len": 14, "mult": 25}},
+    "atr-len-fraction": {"max_account_pct": 2, "stop": {"type": "atr", "len": 1.5, "mult": 2}},
+    "atr-len-over-600": {"max_account_pct": 2, "stop": {"type": "atr", "len": 601, "mult": 2}},
+    "cap-zero": {"max_account_pct": 0, "stop": {"type": "pct", "pct": 3}},
+    "cap-negative": {"max_account_pct": -2, "stop": {"type": "pct", "pct": 3}},
+    "cap-fraction": {"max_account_pct": 2.5, "stop": {"type": "pct", "pct": 3}},
+    "cap-as-text": {"max_account_pct": "2", "stop": {"type": "pct", "pct": 3}},
+}
+
+
+@pytest.mark.parametrize("risk", list(OUT_OF_SCHEMA_RISKS.values()), ids=list(OUT_OF_SCHEMA_RISKS))
+def test_a_risk_outside_the_pack_schema_reads_null_on_a_small_normal_card(home: Path, risk: dict):
+    core = _core(home)
+    params = {
+        "pack_path": _pack_file(home, risk, "outside"),
+        "venue": "kraken",
+        "mode": "paper",
+        "paper_balance": "1000",
+        "daily_loss_limit_pct": "5",
+    }
+
+    asked = _asked(core, params)
+
+    assert asked["strategy_risk"] is None
+    assert set(asked["confirm"]) == CONFIRM_KEYS
+    assert asked["confirm"]["params"] == params
+    assert len(json.dumps(asked)) < 4096
+    # Confirm is decided by the arm path, exactly as before the card showed any risk.
+    pressed = core.call(KRELL, "paper_arm", params, confirm_token=asked["confirm"]["ticket_id"])
+    assert (pressed["ok"], pressed["code"]) == (False, CODE_INVALID_PACK), pressed
+    assert _armed(home) == []
+
+
+SCHEMA_EDGE_RISKS = {
+    "smallest": (
+        {"max_account_pct": 1, "stop": {"type": "atr", "len": 2, "mult": 0.1}},
+        {"max_account_pct": "1", "stop": {"kind": "atr", "mult": "0.1", "len": "2"}},
+    ),
+    "largest": (
+        {"max_account_pct": 100, "stop": {"type": "pct", "pct": 100}},
+        {"max_account_pct": "100", "stop": {"kind": "pct", "value": "100"}},
+    ),
+    "atr-largest": (
+        {"max_account_pct": 100, "stop": {"type": "atr", "len": 600, "mult": 20}},
+        {"max_account_pct": "100", "stop": {"kind": "atr", "mult": "20", "len": "600"}},
+    ),
+}
+
+
+@pytest.mark.parametrize("risk, shown", list(SCHEMA_EDGE_RISKS.values()), ids=list(SCHEMA_EDGE_RISKS))
+def test_a_risk_at_the_pack_schemas_own_bounds_is_shown_exactly(home: Path, risk: dict, shown: dict):
+    params = {
+        "pack_path": _pack_file(home, risk, "edge"),
+        "venue": "kraken",
+        "mode": "paper",
+        "paper_balance": "1000",
+        "daily_loss_limit_pct": "5",
+    }
+
+    asked = _asked(_core(home), params)
+
+    assert asked["strategy_risk"] == {**shown, "daily_loss_limit": "5"}
 
 
 # ---- display only ------------------------------------------------------------------

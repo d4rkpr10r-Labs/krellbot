@@ -377,8 +377,11 @@ export const STRATEGY_RISK_HEADING = "The strategy's own risk";
 /** What a paper-arm card says when the engine could not read the strategy's risk (`strategy_risk: null`). */
 export const STRATEGY_RISK_UNREADABLE = "The strategy's risk couldn't be read.";
 
-/** A plain decimal as the engine writes one: "2", "2.5". Anything else is never shown as a value. */
-const PLAIN_DECIMAL = /^-?[0-9]+(\.[0-9]+)?$/;
+/**
+ * A non-negative plain decimal as the engine writes one: "2", "2.5". The engine sends only values inside the
+ * pack schema's bounds; anything else is never shown as a value.
+ */
+const PLAIN_DECIMAL = /^[0-9]+(\.[0-9]+)?$/;
 
 function plainDecimal(value: unknown): string | null {
   return typeof value === "string" && PLAIN_DECIMAL.test(value) ? value : null;
