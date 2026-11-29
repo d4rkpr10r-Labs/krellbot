@@ -187,7 +187,7 @@ def test_v1_policy_file_loads_with_default_agent_limits(home: Path):
     assert defaults.allowed_venues is None
     assert defaults.allowed_pairs is None
     assert defaults.max_paper_balance == Decimal(10000)
-    assert defaults.max_risk_cap_pct == Decimal(2)
+    assert defaults.max_risk_cap_pct == Decimal(100)
     assert defaults.require_daily_loss_limit is True
     assert defaults.max_agent_arms == 3
     assert (defaults.krell_allow_pause_resume, defaults.krell_allow_disarm) == (True, True)
@@ -407,6 +407,8 @@ def test_agent_paper_arm_without_daily_loss_limit_is_refused(home: Path):
 
 
 def test_agent_paper_arm_risk_cap_above_two_percent_is_refused(home: Path):
+    # A saved 2% cap keeps its value: only the default moved to 100 (decision 10).
+    _write_policy(home, _v2(max_risk_cap_pct="2"))
     result = _agent_arm(home, _pack(home, cap=2.5))
     _assert_limit_refusal(result, CODE_AGENT_LIMIT_RISK_CAP)
     assert _armed(home) == []
@@ -629,6 +631,7 @@ def test_rollback_of_a_failed_agent_arm_keeps_a_concurrent_human_arm(home: Path,
 def test_the_stored_arm_is_checked_against_the_limits_after_the_arm(home: Path, monkeypatch: pytest.MonkeyPatch):
     # The pre-check's parse reports a 1% cap, but the armed bytes carry 25%:
     # the stored record is checked again and wins.
+    _write_policy(home, _v2(max_risk_cap_pct="2"))  # a saved 2% cap; the default is 100 (decision 10)
     monkeypatch.setattr("krellbot.agent.core.arm_terms", lambda _raw, _venue: ("SUIUSD", Decimal(1)))
     result = _agent_arm(home, _pack(home, cap=25))
     _assert_limit_refusal(result, CODE_AGENT_LIMIT_RISK_CAP)

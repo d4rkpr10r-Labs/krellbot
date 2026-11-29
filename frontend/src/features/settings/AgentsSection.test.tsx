@@ -35,7 +35,7 @@ const DEFAULT_AGENTS = {
   allowed_venues: null,
   allowed_pairs: null,
   max_paper_balance: "10000",
-  max_risk_cap_pct: "2",
+  max_risk_cap_pct: "100",
   require_daily_loss_limit: true,
   max_agent_arms: 3,
   krell_allow_pause_resume: true,
