@@ -121,6 +121,23 @@ def test_a_venue_that_does_not_exist_is_refused_in_the_same_words(guarded):
     )
 
 
+def test_a_run_with_no_venue_to_test_is_refused_in_plain_words(home, tmp_path):
+    from krellbot.application.research import ResearchRequest, ResearchService
+
+    pack_path = tmp_path / "pack.json"
+    pack_path.write_text(json.dumps({**PACK_DICT, "markets": [BINANCE_MARKET]}), encoding="utf-8")
+    result = ResearchService(home=home).run(ResearchRequest(pack_path=pack_path, venue="", dataset_csv=BINANCE_CSV))
+    assert result.ok is False
+    assert result.refusal == {"code": "pack_has_no_market", "message": "This strategy names no market to test."}
+
+
+def test_a_pack_with_an_empty_market_list_is_refused_as_an_invalid_pack(guarded):
+    final, result_status, _ = guarded([], BINANCE_CSV)
+    assert final["state"] == "failed", final
+    assert final["error"]["code"] == "invalid_pack"
+    assert result_status == 404
+
+
 def test_a_missing_pack_is_still_refused_as_missing_when_no_venue_is_sent(home, monkeypatch, fresh_keyring):
     monkeypatch.chdir(home)
     app = _build_app(home)

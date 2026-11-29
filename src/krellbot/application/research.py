@@ -221,7 +221,11 @@ class ResearchService:
         if pair is None:
             refusal = {
                 "code": CODE_PACK_HAS_NO_MARKET,
-                "message": f"pack has no market for {request.venue}",
+                "message": (
+                    f"pack has no market for {request.venue}"
+                    if request.venue
+                    else "This strategy names no market to test."
+                ),
             }
             return ResearchResult(
                 ok=False,
