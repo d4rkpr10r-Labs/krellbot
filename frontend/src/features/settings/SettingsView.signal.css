@@ -1,13 +1,28 @@
 /*
  * Dedicated Settings view — Signal contract (KRELL-SIGNAL-20261010).
  * Tokens only; generous readable two-column layout collapsing cleanly on mobile.
+ *
+ * Flat surfaces (docs/design-system.md, Shell composition): the head sits
+ * on the page gradient; the section nav and the section body are the two
+ * panels, side by side. Inside a panel, cards, nested sections and forms
+ * group with spacing and hairline dividers, never another box.
  */
 
 .kbot-settings {
   display: grid;
   gap: var(--space-section, 16px);
   align-content: start;
+  width: min(100%, var(--page-column-max, 1080px));
+  margin-inline: auto;
   min-width: 0;
+}
+
+/* The head is page, not panel: no banner box behind the title. */
+.kbot-shell .kbot-settings > .kbot-shell__pagehead {
+  padding: 4px 2px 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
 }
 
 .kbot-settings__layout {
@@ -18,24 +33,35 @@
   min-width: 0;
 }
 
-.kbot-settings__nav {
-  display: grid;
-  gap: 4px;
-  padding: 8px;
-  background: var(--surface, #14222e);
+/* The two panels share one translucent surface over the gradient. */
+.kbot-settings__nav,
+.kbot-shell .kbot-settings .kbot-settings__panel {
+  background-color: var(--panel-bg-translucent);
+  background-image: var(--panel-light, none);
   border: 1px solid var(--line, #22465d);
   border-radius: var(--radius-panel, 10px);
+  box-shadow: var(--panel-shadow, none);
+}
+
+.kbot-settings__nav {
+  display: grid;
+  gap: 2px;
+  padding: 8px;
   position: sticky;
   top: 76px;
 }
 
-.kbot-settings__nav-item {
+/* Nav entries are rows in the panel, not buttons boxed inside it. */
+.kbot-settings .kbot-settings__nav-item {
   display: grid;
+  justify-content: stretch;
+  justify-items: start;
+  align-items: start;
   gap: 2px;
   text-align: left;
-  padding: 10px 12px;
+  padding: 9px 12px;
   min-height: 44px;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--radius-control, 6px);
   background: transparent;
   color: var(--muted, #abc4d8);
@@ -43,9 +69,9 @@
   cursor: pointer;
 }
 
-.kbot-settings__nav-item:hover {
+.kbot-settings .kbot-settings__nav-item:hover {
   color: var(--text, #e9f0f5);
-  background: color-mix(in srgb, var(--panel, #18354a) 60%, transparent);
+  background: color-mix(in srgb, var(--panel, #18354a) 45%, transparent);
 }
 
 .kbot-settings__nav-item:focus-visible {
@@ -53,11 +79,11 @@
   outline-offset: 2px;
 }
 
-.kbot-settings__nav-item--active {
+.kbot-settings .kbot-settings__nav-item--active,
+.kbot-settings .kbot-settings__nav-item--active:hover {
   color: var(--text, #e9f0f5);
-  background: var(--panel, #18354a);
-  border-color: color-mix(in srgb, var(--seafoam, #a8d8d1) 45%, var(--line, #22465d));
-  box-shadow: inset 3px 0 0 var(--seafoam, #a8d8d1);
+  background: color-mix(in srgb, var(--seafoam, #a8d8d1) 9%, transparent);
+  box-shadow: inset 2px 0 0 var(--seafoam, #a8d8d1);
 }
 
 .kbot-settings__nav-label {
@@ -76,15 +102,56 @@
   line-height: 1.3;
 }
 
+/* The section panel fills the column so both panels share its edges. */
 .kbot-settings__content {
   min-width: 0;
-  max-width: 820px;
 }
 
 .kbot-settings__panel {
   display: grid;
-  gap: 14px;
+  gap: 18px;
   min-width: 0;
+}
+
+.kbot-shell .kbot-settings .kbot-settings__panel {
+  padding: 20px 22px 22px;
+}
+
+/*
+ * One panel level. Anything nested in a Settings panel that would draw
+ * its own box (a card, a nested feature section, a form, the live-ready
+ * wizard's step panel) groups with a hairline above it instead. Controls,
+ * code blocks and chips keep their own chrome.
+ */
+.kbot-shell
+  .kbot-settings__panel
+  :is(section, form, .kbot-settings__card, .kbot-live-wizard__panel) {
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.kbot-shell
+  .kbot-settings__panel
+  :is(section, form, .kbot-settings__card, .kbot-live-wizard__panel):not(:first-child),
+.kbot-shell .kbot-settings__panel .kbot-settings__keys-grid > * {
+  padding-top: 16px;
+  border-top: 1px solid var(--line, #22465d);
+}
+
+/* Side-by-side groups start on the same line. */
+.kbot-shell .kbot-settings__panel .kbot-settings__keys-grid > * {
+  margin: 0;
+}
+
+/* A disclosure inside a panel opens from a plain row. */
+.kbot-shell .kbot-settings__panel .kbot-disclosure__summary {
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
 }
 
 .kbot-settings__panel-head {
@@ -111,10 +178,15 @@
 .kbot-settings__keys-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
-  gap: 14px;
+  gap: 18px 28px;
   align-items: start;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
+/* Boxed where it is reused outside Settings (the Krell tab's connect form);
+   inside a Settings panel it is a hairline group (see the panel rules). */
 .kbot-settings__card {
   display: grid;
   gap: 12px;
@@ -158,6 +230,14 @@
   text-decoration: underline;
   text-underline-offset: 3px;
   cursor: pointer;
+}
+
+/* In Settings, outrank `.kbot-shell button` so text links stay links,
+   not boxes inside the panel. */
+.kbot-settings .kbot-settings__link-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 
 .kbot-settings__link-btn:hover {
@@ -230,13 +310,12 @@
   background: var(--caution-text, #cc9689);
 }
 
+/* Callouts inside a panel: a coloured rule on the left, not a nested box. */
 .kbot-settings__session-failure {
   display: grid;
   gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid color-mix(in srgb, var(--danger-border, #cc9689) 70%, var(--line, #22465d));
-  border-radius: var(--radius-control, 6px);
-  background: color-mix(in srgb, var(--caution-bg, #18354a) 35%, var(--surface, #14222e));
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--danger-border, #7a5348);
 }
 
 .kbot-settings__reconnect {
@@ -366,10 +445,8 @@
 .kbot-settings__caution-box {
   display: grid;
   gap: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--caution-border, #736044);
-  border-radius: var(--radius-control, 6px);
-  background: var(--caution-bg, #2b271f);
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--caution-border, #736044);
 }
 
 .kbot-settings__caution-box .kbot-settings__card-copy {
@@ -410,6 +487,374 @@ pre.kbot-settings__code {
   white-space: pre-wrap;
 }
 
+/*
+ * Shared grid (M39.15). Every group that pairs labels with fields uses one
+ * two-column template: labels in the first column; fields, help text and
+ * actions in the second. Headings, lead copy and fact rows start at the
+ * labels' left edge. On a phone the template collapses to one column and the
+ * label sits above its field.
+ */
+.kbot-settings {
+  --settings-label-col: 208px;
+  --settings-col-gap: var(--space-page-x, 22px);
+  --settings-row-gap: var(--space-stack, 12px);
+  --settings-cols: var(--settings-label-col) minmax(0, 1fr);
+  --settings-field-col: 2;
+  --settings-control-h: 40px;
+}
+
+/* Type scale: heading 15, label 13/600, help 13 muted. */
+.kbot-settings .kbot-settings__panel :is(
+    .kbot-settings__subhead,
+    .kbot-settings__welcome-title,
+    .kbot-keys__title,
+    .kbot-referral__title,
+    .kbot-pack-library__redeem-title,
+    .kbot-pack-library__refund-title,
+    .kbot-live-wizard__title,
+    .kbot-live-wizard__panel-title,
+    .kbot-entitlements__group-title,
+    .kbot-paid-disclosures__title
+  ) {
+  margin: 0;
+  font-family: var(--font-ui, "Manrope", system-ui, sans-serif);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text, #e9f0f5);
+}
+
+.kbot-settings .kbot-settings__panel :is(
+    .kbot-live-wizard__panel-title,
+    .kbot-entitlements__group-title
+  ) {
+  font-size: 13px;
+}
+
+.kbot-settings .kbot-settings__panel :is(
+    .kbot-settings__field-label,
+    .kbot-keys__label,
+    .kbot-pack-library__redeem-caption,
+    .kbot-pack-library__refund-caption,
+    .kbot-referral__label,
+    .kbot-live-wizard__row-label,
+    .kbot-settings__toggle-title
+  ) {
+  margin: 0;
+  font-family: var(--font-ui, "Manrope", system-ui, sans-serif);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text, #e9f0f5);
+}
+
+.kbot-settings .kbot-settings__panel :is(
+    .kbot-settings__card-copy,
+    .kbot-settings__status-line,
+    .kbot-settings__toggle-desc,
+    .kbot-settings__help,
+    .kbot-keys__helper,
+    .kbot-keys__paper-only,
+    .kbot-keys__absent,
+    .kbot-referral__body,
+    .kbot-referral__note,
+    .kbot-referral__status,
+    .kbot-referral__count,
+    .kbot-pack-library__redeem-helper,
+    .kbot-pack-library__refund-helper,
+    .kbot-paid-disclosures__lede,
+    .kbot-paid-disclosures__list li,
+    .kbot-paid-disclosures__links
+  ):not(.kbot-settings__caution) {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted, #abc4d8);
+}
+
+/* Groups: one template for every card, form and field row. */
+.kbot-settings .kbot-settings__panel :is(
+    .kbot-settings__card,
+    .kbot-settings__grid-form,
+    .kbot-keys,
+    .kbot-keys__form,
+    .kbot-keys__row,
+    .kbot-settings__field,
+    .kbot-pack-library__redeem,
+    .kbot-pack-library__refund,
+    .kbot-pack-library__redeem-label,
+    .kbot-pack-library__refund-label,
+    .kbot-referral
+  ) {
+  display: grid;
+  grid-template-columns: var(--settings-cols);
+  column-gap: var(--settings-col-gap);
+  row-gap: var(--settings-row-gap);
+  align-items: start;
+  min-width: 0;
+}
+
+/* Everything in a group starts at the labels' edge unless placed below. */
+.kbot-settings .kbot-settings__panel :is(
+    .kbot-settings__card,
+    .kbot-settings__grid-form,
+    .kbot-keys,
+    .kbot-keys__form,
+    .kbot-pack-library__redeem,
+    .kbot-pack-library__refund,
+    .kbot-referral
+  ) > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+/* Rows (label + field) span the group and use the same template. */
+.kbot-settings .kbot-settings__panel :is(
+    .kbot-keys__row,
+    .kbot-settings__field,
+    .kbot-pack-library__redeem-label,
+    .kbot-pack-library__refund-label
+  ) {
+  grid-column: 1 / -1;
+}
+
+/* Form groups: fields, help and actions go to the field column. */
+.kbot-settings .kbot-settings__panel :is(
+    .kbot-settings__grid-form,
+    .kbot-keys__form,
+    .kbot-pack-library__redeem,
+    .kbot-pack-library__refund,
+    .kbot-referral
+  ) > :not(
+    .kbot-keys__absent,
+    .kbot-pack-library__redeem-copy,
+    .kbot-pack-library__refund-copy,
+    .kbot-referral__title,
+    .kbot-referral__body,
+    .kbot-referral__note,
+    .kbot-keys__row,
+    .kbot-pack-library__redeem-label,
+    .kbot-pack-library__refund-label,
+    .app-home__reconnect-qr,
+    label,
+    .kbot-settings__field-label
+  ),
+.kbot-settings .kbot-settings__panel :is(
+    .kbot-keys__row,
+    .kbot-settings__field,
+    .kbot-pack-library__redeem-label,
+    .kbot-pack-library__refund-label
+  ) > *,
+.kbot-settings .kbot-settings__panel .kbot-settings__card > .kbot-settings__help {
+  grid-column: var(--settings-field-col);
+}
+
+/* Labels sit in the first column, centred on a 40px control. */
+.kbot-settings .kbot-settings__panel :is(
+    .kbot-settings__grid-form,
+    .kbot-keys__form,
+    .kbot-referral
+  ) > label,
+.kbot-settings .kbot-settings__panel :is(
+    .kbot-keys__row,
+    .kbot-settings__field,
+    .kbot-pack-library__redeem-label,
+    .kbot-pack-library__refund-label
+  ) > :is(label, p, span):first-child,
+.kbot-settings .kbot-settings__panel .kbot-settings__grid-form > p.kbot-settings__field-label {
+  grid-column: 1;
+  display: flex;
+  align-items: center;
+  min-height: var(--settings-control-h);
+}
+
+/* Help text sits close under its field. */
+.kbot-settings .kbot-settings__panel .kbot-settings__help,
+.kbot-settings .kbot-settings__panel .kbot-settings__field > .kbot-settings__status-line {
+  margin: calc(var(--space-tight, 8px) / -2) 0 0;
+}
+
+.kbot-settings .kbot-settings__panel :is(
+    .kbot-settings__input,
+    .kbot-keys input[type="text"],
+    .kbot-keys input[type="password"],
+    .kbot-keys__secret-area,
+    .kbot-pack-library__redeem-input,
+    .kbot-pack-library__refund-input,
+    .kbot-referral__select
+  ) {
+  width: 100%;
+  max-width: 440px;
+  min-height: var(--settings-control-h);
+  box-sizing: border-box;
+  justify-self: start;
+}
+
+.kbot-settings .kbot-settings__panel .kbot-keys__secret-area {
+  min-height: 88px;
+}
+
+/* Side-by-side exchange keys stack so each gets the full grid. */
+.kbot-settings .kbot-settings__panel .kbot-settings__keys-grid:has(> .kbot-keys) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+/* Fact rows ("Data folder: /path"): label column, value column. */
+.kbot-settings .kbot-settings__panel .kbot-settings__card-copy:has(> strong:first-child) {
+  display: grid;
+  grid-template-columns: var(--settings-cols);
+  column-gap: var(--settings-col-gap);
+  color: var(--text, #e9f0f5);
+}
+
+.kbot-settings .kbot-settings__panel .kbot-settings__card-copy:has(> strong:first-child) > strong {
+  grid-column: 1;
+  font-weight: 600;
+  color: var(--text, #e9f0f5);
+}
+
+.kbot-settings .kbot-settings__panel .kbot-settings__card-copy.kbot-settings__caution:has(> strong:first-child) {
+  color: var(--caution-text, #e2c193);
+}
+
+/* The label stays plain text; only the caution value changes colour. */
+.kbot-settings .kbot-settings__panel .kbot-settings__card-copy:has(> strong:first-child) > :not(strong) {
+  grid-column: var(--settings-field-col);
+  min-width: 0;
+}
+
+/* Reconnect QR spans the group. */
+.kbot-settings .kbot-settings__panel .kbot-settings__grid-form > .app-home__reconnect-qr {
+  grid-column: 1 / -1;
+}
+
+/* Wizard check rows use the same columns. */
+.kbot-settings .kbot-settings__panel .kbot-live-wizard__row {
+  display: grid;
+  grid-template-columns: var(--settings-cols);
+  column-gap: var(--settings-col-gap);
+  align-items: start;
+}
+
+.kbot-settings .kbot-settings__panel .kbot-live-wizard__row > :first-child {
+  grid-column: 1;
+}
+
+.kbot-settings .kbot-settings__panel .kbot-live-wizard__row > :not(:first-child) {
+  grid-column: var(--settings-field-col);
+  min-width: 0;
+}
+
+/* Toggles: the checkbox hangs in the label column, the text starts in the
+   field column. Inside a radio group they stay compact. */
+.kbot-settings .kbot-settings__panel .kbot-settings__card > .kbot-settings__toggle-row,
+.kbot-settings .kbot-settings__panel > .kbot-settings__toggle-row {
+  display: grid;
+  grid-template-columns: var(--settings-cols);
+  column-gap: var(--settings-col-gap);
+  align-items: start;
+  grid-column: 1 / -1;
+}
+
+.kbot-settings .kbot-settings__panel .kbot-settings__card > .kbot-settings__toggle-row > input,
+.kbot-settings .kbot-settings__panel > .kbot-settings__toggle-row > input {
+  grid-column: 1;
+  justify-self: end;
+}
+
+.kbot-settings .kbot-settings__panel .kbot-settings__card > .kbot-settings__toggle-row > .kbot-settings__toggle-copy,
+.kbot-settings .kbot-settings__panel > .kbot-settings__toggle-row > .kbot-settings__toggle-copy {
+  grid-column: var(--settings-field-col);
+}
+
+.kbot-settings .kbot-settings__panel .kbot-settings__toggle-row input[type="checkbox"],
+.kbot-settings .kbot-settings__panel .kbot-settings__toggle-row input[type="radio"] {
+  margin: 1px 0 0;
+}
+
+@media (max-width: 640px) {
+  .kbot-settings {
+    --settings-cols: minmax(0, 1fr);
+    --settings-field-col: 1;
+    --settings-control-h: 44px;
+    --settings-row-gap: var(--space-tight, 8px);
+  }
+
+  .kbot-shell .kbot-settings .kbot-settings__panel {
+    padding: 16px;
+  }
+
+  /* Label above its field, tight to it. */
+  .kbot-settings .kbot-settings__panel :is(
+      .kbot-settings__grid-form,
+      .kbot-keys__form,
+      .kbot-referral
+    ) > label,
+  .kbot-settings .kbot-settings__panel :is(
+      .kbot-keys__row,
+      .kbot-settings__field,
+      .kbot-pack-library__redeem-label,
+      .kbot-pack-library__refund-label
+    ) > :is(label, p, span):first-child,
+  .kbot-settings .kbot-settings__panel .kbot-settings__grid-form > p.kbot-settings__field-label {
+    min-height: 0;
+    margin-bottom: calc(var(--space-tight, 8px) / -2);
+  }
+
+  .kbot-settings .kbot-settings__panel .kbot-settings__card-copy:has(> strong:first-child) > strong {
+    margin-bottom: calc(var(--space-tight, 8px) / -2);
+  }
+
+  .kbot-settings .kbot-settings__panel .kbot-settings__card > .kbot-settings__toggle-row,
+  .kbot-settings .kbot-settings__panel > .kbot-settings__toggle-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .kbot-settings .kbot-settings__panel .kbot-settings__toggle-row {
+    min-height: 44px;
+    align-items: center;
+  }
+
+  .kbot-settings .kbot-settings__panel :is(
+      .kbot-settings__input,
+      .kbot-keys input[type="text"],
+      .kbot-keys input[type="password"],
+      .kbot-keys__secret-area,
+      .kbot-pack-library__redeem-input,
+      .kbot-pack-library__refund-input,
+      .kbot-referral__select
+    ) {
+    max-width: none;
+  }
+
+  /* Controls stay reachable: 44px. */
+  .kbot-settings .kbot-settings__panel :is(
+      button,
+      select,
+      textarea,
+      summary,
+      input:not([type="checkbox"], [type="radio"])
+    ) {
+    min-height: 44px;
+  }
+
+  .kbot-settings .kbot-settings__panel .kbot-keys textarea.kbot-keys__secret-area {
+    min-height: 88px;
+  }
+
+  .kbot-settings .kbot-settings__panel .kbot-settings__link-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 780px) {
   .kbot-settings__layout {
     grid-template-columns: minmax(0, 1fr);
@@ -424,7 +869,8 @@ pre.kbot-settings__code {
     padding: 6px;
   }
 
-  .kbot-settings__nav-item {
+  /* Scoped like the base rule above, which would otherwise outrank it. */
+  .kbot-settings .kbot-settings__nav-item {
     flex: 0 1 auto;
     padding: 8px 12px;
     min-height: 44px;

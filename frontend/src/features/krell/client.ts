@@ -51,6 +51,8 @@ export type KrellEvent =
   | { type: "tool_result"; id: string; name: string; result: KrellToolResult }
   | { type: "highlight"; test_id: string }
   | { type: "confirm_request"; id: string; confirm: Record<string, unknown> }
+  /** The suggested replies of the Krell message just done (M39.7): model text the engine cleaned. */
+  | { type: "quick_replies"; quick_replies: unknown }
   /** `provider`: a provider error's status, code, param and request id (M38.23); never its body. */
   | { type: "error"; code: string; message: string; provider?: Record<string, unknown> }
   | { type: "done" };
@@ -230,6 +232,51 @@ export function toBudget(raw: unknown): KrellBudget | null {
     month_limit: monthLimit,
     exhausted: raw.exhausted === true,
   };
+}
+
+/** At most this many suggested replies show (the engine's `MAX_SUGGESTED_REPLIES`). */
+export const MAX_SUGGESTED_REPLIES = 3;
+/** The longest suggested reply shown (the engine's `MAX_SUGGESTED_REPLY_CHARS`). */
+export const MAX_SUGGESTED_REPLY_CHARS = 60;
+
+/** The engine's Keep going reply (its `KEEP_GOING`), offered after Krell's summary at the tool budget. */
+export const KEEP_GOING = "Keep going";
+
+/**
+ * What pressing a suggested reply does, as the engine stored it: `fill` puts
+ * it in the composer (every reply Krell wrote), `send` sends it as a message
+ * (only the engine's own Keep going).
+ */
+export type KrellSuggestionAction = "fill" | "send";
+export type KrellSuggestion = { text: string; action: KrellSuggestionAction };
+
+/**
+ * Suggested replies from a `quick_replies` event (`live`) or a stored Krell
+ * message: each `{text, action}`. The engine has cleaned them; this keeps
+ * only short, distinct, non-empty text, at most three, so nothing else can
+ * reach a chip.
+ *
+ * A plain string fills. The one exception is live: the engine's Keep going
+ * event keeps M39.3's shape, a lone plain "Keep going", and sends. Stored,
+ * the engine's Keep going is `{text, action: "send"}`, so a stored plain
+ * string (only ever written before actions were stored, by Krell too) always
+ * fills.
+ */
+export function toSuggestions(raw: unknown, { live = false }: { live?: boolean } = {}): KrellSuggestion[] {
+  if (!Array.isArray(raw)) return [];
+  if (live && raw.length === 1 && raw[0] === KEEP_GOING) return [{ text: KEEP_GOING, action: "send" }];
+  const kept: KrellSuggestion[] = [];
+  for (const value of raw) {
+    const entry: Record<string, unknown> | null =
+      typeof value === "string" ? { text: value } : isRecord(value) ? value : null;
+    if (!entry || typeof entry.text !== "string") continue;
+    const text = entry.text.trim();
+    // Characters as the engine counts them (code points), so an emoji is one.
+    if (!text || [...text].length > MAX_SUGGESTED_REPLY_CHARS || kept.some((s) => s.text === text)) continue;
+    kept.push({ text, action: entry.action === "send" ? "send" : "fill" });
+    if (kept.length === MAX_SUGGESTED_REPLIES) break;
+  }
+  return kept;
 }
 
 /** A mode the engine sent: standard or advanced, else null. */

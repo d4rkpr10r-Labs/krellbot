@@ -4,6 +4,7 @@
  */
 import { test, expect } from "./journey-harness/journey-harness";
 import {
+  chooseAdvancedRunMode,
   clickNav,
   walkFirstRunWizardToWin,
 } from "../journeys/helpers/journey-steps";
@@ -17,6 +18,7 @@ test("wizard paper path opens the shell without a second celebrate and keeps Adv
   journey,
 }) => {
   const page = journey.page;
+  await chooseAdvancedRunMode(page);
   await page.setViewportSize(VIEWPORT);
   await page.goto(journey.workstation.baseURL);
   await walkFirstRunWizardToWin(page);

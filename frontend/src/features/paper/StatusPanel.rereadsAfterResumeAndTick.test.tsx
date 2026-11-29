@@ -13,6 +13,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WorkstationShell } from "../../shell/WorkstationShell";
 import { clickShellNav } from "../../shell/navTestUtils";
+import { chooseAdvancedRunMode } from "../run-guided/runModeTestUtils";
 import type {
   PaperArmedClient,
   PaperClient,
@@ -167,6 +168,7 @@ async function resumeAndSettle(getPosition: ReturnType<typeof vi.fn>): Promise<v
 
 describe("Run re-reads paper status after Resume and an out-of-band tick", () => {
   it("re-selecting Run while it is already shown re-reads status and the owned position", async () => {
+    chooseAdvancedRunMode();
     const server: PaperServer = {
       entriesPaused: true,
       freeCash: "1000",

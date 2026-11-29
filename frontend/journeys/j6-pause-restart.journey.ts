@@ -2,9 +2,9 @@ import {test, expect} from "../e2e/journey-harness/journey-harness";
 import {readFileSync} from "node:fs";
 import {join} from "node:path";
 import {armPaper, tickPaper, paperRefresh, holdRehearsal, quantity, persistedState, expandArmedRecords} from "./helpers/paper-steps";
-import {clickNav, readJournalTicks, saveJson, validateRevision, SMA_CROSS_FIXTURE_JSON, runResearch, openLibrary} from "./helpers/journey-steps";
+import {chooseAdvancedRunMode, clickNav, readJournalTicks, saveJson, validateRevision, SMA_CROSS_FIXTURE_JSON, runResearch, openLibrary} from "./helpers/journey-steps";
 
-test.beforeEach(async ({journey})=>{await journey.page.goto(journey.workstation.baseURL); await journey.waitForSessionReady(journey.page);});
+test.beforeEach(async ({journey})=>{await chooseAdvancedRunMode(journey.page); await journey.page.goto(journey.workstation.baseURL); await journey.waitForSessionReady(journey.page);});
 
 test("J6.1 Pausing entries stops new entries while stops and exits keep working, and the status shows entries as paused", async ({journey})=>{
   const page=journey.page; await armPaper(page);

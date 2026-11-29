@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { writeFirstRunWizardState } from "./features/onboarding/FirstRunWizard";
+import { chooseAdvancedRunMode } from "./features/run-guided/runModeTestUtils";
 import type { PaperClient } from "./features/paper/client";
 import type {
   ResearchClient,
@@ -394,6 +395,7 @@ describe("App view routing", () => {
 
 describe("App paper controls (NS10b)", () => {
   it("renders the Paper controls region on the workstation view with a no-armed-pack fallback", async () => {
+    chooseAdvancedRunMode();
     const paperClient = makePaperClient();
     render(<WorkstationShell paperClient={paperClient} />);
     clickShellNav("Run");
@@ -410,6 +412,7 @@ describe("App paper controls (NS10b)", () => {
   });
 
   it("shows pause / resume / stop paper run when status says armed", async () => {
+    chooseAdvancedRunMode();
     const paperClient = makePaperClient({
       getStatus: vi.fn().mockResolvedValue({
         schema_version: "1",
@@ -447,6 +450,7 @@ describe("App paper controls (NS10b)", () => {
   });
 
   it("does not expose any button whose name includes 'Live'", async () => {
+    chooseAdvancedRunMode();
     const paperClient = makePaperClient({
       getStatus: vi.fn().mockResolvedValue({
         schema_version: "1",
@@ -472,6 +476,7 @@ describe("App paper controls (NS10b)", () => {
   });
 
   it("shows 'Entries paused' after a successful pause click", async () => {
+    chooseAdvancedRunMode();
     const paperClient = makePaperClient({
       getStatus: vi
         .fn()
@@ -511,6 +516,7 @@ describe("App paper controls (NS10b)", () => {
   });
 
   it("shows 'Entries active' after a successful resume click", async () => {
+    chooseAdvancedRunMode();
     const paperClient = makePaperClient({
       getStatus: vi
         .fn()

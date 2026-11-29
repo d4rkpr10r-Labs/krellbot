@@ -62,6 +62,7 @@ from krellbot.application import packs as packs_app
 from krellbot.application.paper import project_owned_position
 from krellbot.config import ArmedPack, load_config
 from krellbot.data import cache
+from krellbot.data.instruments import native_pair
 from krellbot.domain.trace import paper_decision_trace
 
 MAX_RESULT_BYTES = 32 * 1024
@@ -86,7 +87,9 @@ CODE_EXPLAIN_BAR_PACK_CHANGED = "explain_bar_pack_changed"
 MESSAGE_LIVE_READ_REFUSED = "this market is armed live; agent read tools show paper markets only"
 MESSAGE_RESULT_TOO_LARGE = "the result does not fit in 32 KiB even with its lists emptied"
 MESSAGE_UNRESOLVED_ORDERS_UNAVAILABLE = "the operational store could not be read, so unresolved orders are unknown"
-MESSAGE_MARKET_SNAPSHOT_NOT_FOUND = "no cached candles for this venue, pair and timeframe"
+MESSAGE_MARKET_SNAPSHOT_NOT_FOUND = (
+    "No cached candles for this venue, pair and timeframe yet. Load them with load_candles first."
+)
 MESSAGE_EXPLAIN_BAR_NOT_FOUND = "no decision found for this bar"
 MESSAGE_EXPLAIN_BAR_PACK_CHANGED = "the armed pack file no longer matches the pack that was armed"
 MESSAGE_BAD_JOB_ID = "job_id must be 1-64 characters of letters, digits, '-' and '_'"
@@ -344,6 +347,13 @@ def _paper_arm_of(ctx: ToolContext, venue: str, pair: str) -> tuple[ArmedPack | 
     return None, False
 
 
+def _read_cached(ctx: ToolContext, venue: str, pair: str, tf: str) -> tuple | None:
+    try:
+        return cache.read_cache(ctx.home, venue, pair, tf)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def _market_snapshot(ctx: ToolContext, params: dict) -> dict:
     tool = TOOL_MARKET_SNAPSHOT
     names, refusal = _market_names(tool, params, timeframe=True)
@@ -355,15 +365,19 @@ def _market_snapshot(ctx: ToolContext, params: dict) -> dict:
         return refusal
     asked = bars if bars is not None else SNAPSHOT_DEFAULT_BARS
     wanted = min(asked, SNAPSHOT_MAX_BARS)
-    try:
-        cached = cache.read_cache(ctx.home, venue, pair, tf)
-    except (OSError, ValueError, KeyError, TypeError):
-        cached = None
+    served = pair  # the symbol the cache file is filed under, and the one an arm is keyed by
+    cached = _read_cached(ctx, venue, served, tf)
+    if cached is None:
+        # load_candles files a market under the venue's own symbol; a pair written BTC/USD finds it too.
+        symbol = native_pair(venue, pair)
+        if symbol is not None and symbol != pair:
+            cached = _read_cached(ctx, venue, symbol, tf)
+            served = symbol
     if cached is None:
         return _refused(tool, CODE_MARKET_SNAPSHOT_NOT_FOUND, MESSAGE_MARKET_SNAPSHOT_NOT_FOUND)
     candles, digest = cached
 
-    armed, _live = _paper_arm_of(ctx, venue, pair)
+    armed, _live = _paper_arm_of(ctx, venue, served)
     if armed is not None:
         ticks = alerts_app.current_arm_ticks(journal.read_records_lenient(ctx.home), armed)
         timeframe_seconds = alerts_app.pack_timeframe_seconds(armed.pack_path)

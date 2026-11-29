@@ -261,6 +261,35 @@
   gap: var(--space-tight);
 }
 
+/* Krell's suggested replies (M39.7): lighter than the engine's buttons, so model text never passes for a control. */
+.kbot-krell__suggested {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-tight);
+}
+
+.kbot-krell__suggested-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.kbot-krell .kbot-krell__chip {
+  min-height: 34px;
+  padding: 4px 12px;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.kbot-krell .kbot-krell__chip:hover:not(:disabled) {
+  border-color: var(--seafoam);
+  color: var(--text);
+}
+
 /* Secondary, so a confirm card's Confirm is the conversation's one sage primary. */
 .kbot-krell .kbot-krell__send {
   min-height: 44px;
@@ -615,6 +644,7 @@
 
   /* >=44px targets on phones (Close is the only way off the sheet). */
   .kbot-krell .kbot-krell__btn,
+  .kbot-krell .kbot-krell__chip,
   .kbot-krell .kbot-krell__go {
     min-height: 44px;
   }
