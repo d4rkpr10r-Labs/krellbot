@@ -73,6 +73,35 @@ describe("AgentActivity", () => {
     );
   });
 
+  it("says which calls it lists, and that it is a read-only record", async () => {
+    render(<AgentActivity client={makeClient([])} />);
+    expect(
+      screen.getByText(
+        "Every tool call by Krell or an MCP client, including refusals. Suggested replies and on-screen highlights only change the screen, so only refused ones are listed. Read-only record; agents never place orders or arm live.",
+      ),
+    ).toBeTruthy();
+    await screen.findByText("No agent activity for this filter.");
+  });
+
+  it("reads a saved profile in plain words, and a refused one like any other refusal", async () => {
+    const client = makeClient([
+      row({ actor: "krell", tool: "set_profile", outcome: "ok", code: "ok" }),
+      row({ actor: "krell", tool: "set_profile", outcome: "refused", code: "krell_profile_invalid" }),
+    ]);
+    render(<AgentActivity client={client} />);
+
+    const rows = await screen.findAllByTestId("operations-agent-activity-row");
+    const cells = (tr: HTMLElement) =>
+      within(tr)
+        .getAllByRole("cell")
+        .slice(1, 5)
+        .map((td) => td.textContent);
+    expect(cells(rows[0])).toEqual(["krell", "Saved your profile", "ok", "ok"]);
+    expect(cells(rows[1])).toEqual(["krell", "set_profile", "refused", "krell_profile_invalid"]);
+    // The Tool filter still offers the tool by its name.
+    expect(within(screen.getByLabelText("Tool")).getByRole("option", { name: "set_profile" })).toBeTruthy();
+  });
+
   it("says so when there is no activity and when the read fails", async () => {
     const { unmount } = render(<AgentActivity client={makeClient([])} />);
     expect(await screen.findByText("No agent activity for this filter.")).toBeTruthy();

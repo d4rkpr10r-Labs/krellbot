@@ -9,7 +9,9 @@
  *
  * Result and confirm cards (M38.17) are drawn only from tool results and
  * confirm requests the engine sent, never from model text. A confirm ticket
- * id never reaches a display item, so nothing here can show one.
+ * id never reaches a display item, so nothing here can show one. The line
+ * after a choice on a card names the call in plain words (M39.24): "You
+ * chose Not now for loading price data."
  *
  * The opening's Standard and Advanced quick replies (M38.18) show only while
  * no mode is set.
@@ -51,6 +53,7 @@ import { ConfirmCard, confirmOutcomes, isPressable, type ConfirmOutcome } from "
 import { ContextRing } from "./ContextRing";
 import { useKrell, type KrellItem } from "./KrellConversationProvider";
 import { groupToolRows, ToolSteps, type NonToolItem } from "./ToolResultCard";
+import { decisionLine } from "./toolPhrases";
 import "./krell.css";
 
 /** The engine's limit on one message (`MAX_MESSAGE_CHARS`). */
@@ -298,7 +301,7 @@ function KrellRow({ item, avatar, cards }: { item: NonToolItem; avatar: boolean;
     case "decision":
       return (
         <li className="kbot-krell__line" data-testid="krell-item-decision">
-          You chose {item.decision === "confirm" ? "Confirm" : "Not now"} on {item.tool}.
+          {decisionLine(item.decision, item.tool)}
         </li>
       );
   }

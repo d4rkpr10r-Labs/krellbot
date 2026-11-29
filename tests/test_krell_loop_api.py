@@ -873,7 +873,9 @@ def test_bad_tool_arguments_from_the_model_run_nothing(home):
     assert codes == [krell_loop.CODE_HIGHLIGHT_INVALID] * 2 + [krell_loop.CODE_PROFILE_INVALID] * 4
     assert _of(events, "highlight") == []
     assert client.json("GET", "/api/v1/krell/conversation")["profile"] == {"mode": None, "answers": {}}
-    assert _agent_rows(home) == []
+    assert [(r["tool"], r["outcome"], r["code"]) for r in _agent_rows(home)] == [
+        ("set_profile", "refused", krell_loop.CODE_PROFILE_INVALID)
+    ] * 4
     assert _armed(home) == []
     assert params  # the pack file exists; nothing armed it
 

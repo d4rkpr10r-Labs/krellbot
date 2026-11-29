@@ -28,7 +28,12 @@ These rules hold everywhere here:
   from a chat-only model) gets an ``agent_action`` record with empty
   params, so a refused value never reaches the journal.
   Krell's own ``set_profile``, ``highlight`` and ``suggest_replies`` are not
-  core tools; ``suggest_replies`` changes nothing and is not journaled.
+  core tools. The loop journals each ``set_profile`` call the same way
+  (``ok``, ``refused`` or ``error``), keeping the names of the answers it set
+  and its mode, never the answers (:func:`_profile_audit_params`).
+  ``highlight`` and ``suggest_replies`` only change the screen: one that runs
+  or has bad arguments is not journaled. They reach the journal only when one
+  of the guards above refuses them.
 - **Krell is honest.** Facts shown to the person come from the engine and
   from tool results, never from model prose: the egress disclosure and the
   opening line are emitted deterministically without a provider call, and
@@ -109,7 +114,7 @@ from krellbot import sanitize
 from krellbot.agent import budget as token_budget
 from krellbot.agent.actors import KRELL
 from krellbot.agent.assemble import build_agent_core
-from krellbot.agent.audit import append_agent_record
+from krellbot.agent.audit import Outcome, append_agent_record
 from krellbot.agent.confirm import CODE_CONFIRM_UNKNOWN, MESSAGE_CONFIRM_UNKNOWN, ConfirmLedger
 from krellbot.agent.conversation_store import ConversationStore, Profile, StoredMessage, StoreError
 from krellbot.agent.core import SCHEMA_VERSION, AgentToolCore
@@ -1304,7 +1309,7 @@ class KrellLoop:
             result = _refusal(name, CODE_CONFIRM_PARAM_REFUSED)
             self._journal_refusal(name, CODE_CONFIRM_PARAM_REFUSED, ids)
         elif name == TOOL_SET_PROFILE:
-            result = self._set_profile(args)
+            result = self._run_set_profile(args)
         elif name == TOOL_HIGHLIGHT:
             result, highlight = _highlight(args)
         else:
@@ -1317,6 +1322,23 @@ class KrellLoop:
         confirm = result.get("confirm")
         if result.get("effect") == "needs_confirm" and isinstance(confirm, dict):
             yield {"type": "confirm_request", "id": call.id, "confirm": confirm}
+        return result
+
+    def _run_set_profile(self, args: object) -> dict:
+        """Run ``set_profile`` and journal it once, as the core journals its own calls.
+
+        The outcome is ``ok``, ``refused`` (an invalid call) or ``error`` (the
+        store failed; the error still ends the stream, as before). The
+        record keeps names and the mode only (:func:`_profile_audit_params`).
+        """
+        try:
+            result = self._set_profile(args)
+        except Exception as exc:
+            code = CODE_STORE_UNAVAILABLE if isinstance(exc, StoreError) else CODE_INTERNAL
+            self._journal_profile(args, "error", code)
+            raise
+        outcome: Outcome = "ok" if result.get("ok") is True else "refused"
+        self._journal_profile(args, outcome, str(result.get("code") or outcome))
         return result
 
     def _set_profile(self, args: object) -> dict:
@@ -1364,6 +1386,24 @@ class KrellLoop:
             )
         except Exception:  # noqa: BLE001 — the refusal stands without its record, as in the core's audit.
             _LOG.warning("Krell refusal not journaled")
+
+    def _journal_profile(self, args: object, outcome: Outcome, code: str) -> None:
+        """One ``agent_action`` record for a ``set_profile`` call: the names it set and its mode, never the answers.
+
+        Never raises: the call's result stands without its record, as in the core's audit.
+        """
+        try:
+            append_agent_record(
+                self._home,
+                ts=self._now(),
+                actor=KRELL,
+                tool=TOOL_SET_PROFILE,
+                params=_profile_audit_params(args),
+                outcome=outcome,
+                code=code,
+            )
+        except Exception:  # noqa: BLE001 — the call's result stands without its record, as in the core's audit.
+            _LOG.warning("Krell profile call not journaled")
 
     def _budget_state(self) -> token_budget.BudgetState:
         agents = user_policy.load_policy(self._home).agents
@@ -1476,6 +1516,25 @@ def _profile_answer(value: object) -> str | None:
     if not text or len(text) > MAX_PROFILE_ANSWER_CHARS or not text.isprintable():
         return None
     return text
+
+
+def _profile_audit_params(args: object) -> dict:
+    """What the journal keeps of a ``set_profile`` call: the names of the answers it set and its mode.
+
+    The answers are the person's own words about their money and goals, so
+    no value reaches the journal. Only names from :data:`PROFILE_ANSWER_KEYS`
+    are kept, in that order, so a name the model made up carries no text
+    either, and the mode only when it is one of :data:`MODES`.
+    ``append_agent_record`` passes this through ``audit_params``, which stores
+    the list of names as it stores any list param.
+    """
+    if not isinstance(args, dict):
+        return {}
+    params: dict[str, Any] = {"fields": [key for key in PROFILE_ANSWER_KEYS if key in args]}
+    mode = args.get("mode")
+    if isinstance(mode, str) and mode in MODES:
+        params["mode"] = mode
+    return params
 
 
 def _highlight(args: object) -> tuple[dict, str | None]:
