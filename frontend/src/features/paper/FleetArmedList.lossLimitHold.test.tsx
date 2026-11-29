@@ -98,6 +98,27 @@ describe("fleet Entries", () => {
     });
   });
 
+  it("reads the holds again when Run is selected again, on the shell's run refresh key", async () => {
+    const listFleet = vi.fn(async () => view([deployment()]));
+    const getDailyLossLimit = vi
+      .fn()
+      .mockResolvedValueOnce(limitRead("kraken", "SOLUSD", null))
+      .mockResolvedValue(limitRead("kraken", "SOLUSD", "daily_loss_limit"));
+    const fleetClient = { listFleet, getDailyLossLimit };
+    const rendered = render(<FleetArmedList client={fleetClient} runRefreshKey={0} />);
+    await waitFor(() => {
+      expect(getDailyLossLimit).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByTestId("fleet-armed-entries").textContent).toBe("Entries active");
+
+    rendered.rerender(<FleetArmedList client={fleetClient} runRefreshKey={1} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("fleet-armed-entries").textContent).toBe(HELD);
+    });
+    expect(getDailyLossLimit).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps the old words when the client can't read the limit", async () => {
     render(<FleetArmedList client={{ listFleet: vi.fn().mockResolvedValue(view([deployment()])) }} />);
     await waitFor(() => {

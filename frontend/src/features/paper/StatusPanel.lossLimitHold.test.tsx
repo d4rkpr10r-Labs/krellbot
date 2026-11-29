@@ -117,4 +117,26 @@ describe("Paper status entries line", () => {
     });
     expect(getDailyLossLimit.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
+
+  it("reads the hold again when Run is selected again, on the shell's refresh key", async () => {
+    const getStatus = vi.fn(async () => status());
+    const getDailyLossLimit = vi
+      .fn()
+      .mockResolvedValueOnce(limitRead({ code: null }))
+      .mockResolvedValue(limitRead({ code: "daily_loss_limit" }));
+    const panelClient = client(getStatus, getDailyLossLimit);
+    const view = render(<StatusPanel client={panelClient} select={SELECT} refreshKey={0} />);
+    await waitFor(() => {
+      expect(getDailyLossLimit).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByTestId("paper-status-entries").textContent).toBe("Entries active");
+
+    // A tick held the next buy; the person comes back to Run.
+    view.rerender(<StatusPanel client={panelClient} select={SELECT} refreshKey={1} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("paper-status-entries").textContent).toBe(HELD);
+    });
+    expect(getDailyLossLimit).toHaveBeenCalledTimes(2);
+  });
 });

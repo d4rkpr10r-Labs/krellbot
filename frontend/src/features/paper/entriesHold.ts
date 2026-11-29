@@ -11,17 +11,16 @@
  *
  * A client without the read, or a read that fails, says nothing about a
  * hold: the screen shows what `entries_paused` says, as before.
+ *
+ * The words come from M39.33's refusal-words module (`refusalEntries`), the
+ * same place as Paper status's present sentence and every history reason.
  */
 import { useEffect, useRef, useState } from "react";
 import type { PaperDailyLossLimit, PaperDailyLossLimitClient, PaperStatusSelect } from "./client";
+import { refusalEntries } from "./refusalWords";
 
 /** Why the daily loss limit holds new buys: the read's `code`. */
 export type LossLimitHold = "daily_loss_limit" | "loss_limit_unavailable";
-
-/** Today's loss reached the limit: new buys wait for the next UTC day. */
-export const LOSS_LIMIT_HELD = "New buys held until 00:00 UTC (daily loss limit)";
-
-const LOSS_UNKNOWN_HELD = "New buys held (today's loss can't be worked out)";
 
 /** The hold a daily-loss-limit read reports for `select`, or null when none. */
 export function lossLimitHold(
@@ -36,8 +35,12 @@ export function lossLimitHold(
 
 /** "New buys held until 00:00 UTC (daily loss limit)", or the unmeasured-loss hold. */
 export function lossLimitHoldText(hold: LossLimitHold): string {
-  return hold === "daily_loss_limit" ? LOSS_LIMIT_HELD : LOSS_UNKNOWN_HELD;
+  // Both hold codes have live words in the module; the fallback is never reached.
+  return refusalEntries(hold) ?? "New buys held";
 }
+
+/** Today's loss reached the limit: new buys wait for the next UTC day. */
+export const LOSS_LIMIT_HELD = lossLimitHoldText("daily_loss_limit");
 
 /** Paper status, the fleet and the armed records: a pause, a hold, or both. */
 export function entriesStatusText(paused: boolean, hold: LossLimitHold | null): string {

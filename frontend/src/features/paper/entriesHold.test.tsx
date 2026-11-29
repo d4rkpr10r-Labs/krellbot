@@ -14,6 +14,7 @@ import {
   useDailyLossLimitRead,
   useLossLimitHolds,
 } from "./entriesHold";
+import { refusalEntries, refusalHistory, refusalSentence } from "./refusalWords";
 
 afterEach(() => {
   cleanup();
@@ -45,6 +46,17 @@ describe("the hold words", () => {
     expect(lossLimitHoldText("loss_limit_unavailable")).toBe(
       "New buys held (today's loss can't be worked out)",
     );
+  });
+
+  it("takes the live words from the refusal-words module, consistent with Paper status's sentence", () => {
+    expect(refusalEntries("daily_loss_limit")).toBe(LOSS_LIMIT_HELD);
+    expect(refusalEntries("loss_limit_unavailable")).toBe(lossLimitHoldText("loss_limit_unavailable"));
+    expect(refusalEntries("insufficient_cash")).toBeNull();
+    // The live label, the present sentence and the history reason name one hold.
+    expect(refusalSentence("daily_loss_limit")).toMatch(/^New buys held until 00:00 UTC: today's loss reached the limit/);
+    expect(refusalHistory("daily_loss_limit")).toBe("Held: today's loss reached the limit");
+    expect(refusalSentence("loss_limit_unavailable")).toContain("today's loss can't be worked out");
+    expect(lossLimitHoldText("loss_limit_unavailable")).toContain("today's loss can't be worked out");
   });
 
   it("reads a pause, a limit hold, and both together", () => {

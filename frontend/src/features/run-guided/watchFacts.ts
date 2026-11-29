@@ -12,7 +12,8 @@ import type {
   PaperPosition,
   PaperStatusSelect,
 } from "../paper/client";
-import { LOSS_LIMIT_HELD, type LossLimitHold } from "../paper/entriesHold";
+import { lossLimitHoldText, type LossLimitHold } from "../paper/entriesHold";
+import { heldEntriesClause } from "../paper/refusalWords";
 
 /** One row per armed paper record, as `GET /api/v1/paper/fleet` lists them. */
 export function paperRunsGoing(view: FleetArmedView): FleetArmedDeployment[] {
@@ -48,9 +49,9 @@ function withQuote(amount: string, pair: string): string {
   return quote !== "" ? `${amount} ${quote}` : amount;
 }
 
-/** Why new buys are held, after "held": the daily loss limit, or a loss it can't measure. */
+/** Why new buys are held, after "held", in the refusal-words module's live words. */
 function heldWhy(hold: LossLimitHold): string {
-  return hold === "daily_loss_limit" ? "until 00:00 UTC (daily loss limit)" : "(today's loss can't be worked out)";
+  return heldEntriesClause(hold) ?? "";
 }
 
 const KEEP_WORKING = "Selling and the stop keep working.";
@@ -72,10 +73,7 @@ export function runEntriesText(paused: boolean, hold: LossLimitHold | null = nul
   if (hold === null) {
     return paused ? "New buys paused" : "New buys on";
   }
-  if (!paused && hold === "daily_loss_limit") {
-    return LOSS_LIMIT_HELD;
-  }
-  return `New buys ${paused ? "paused and held" : "held"} ${heldWhy(hold)}`;
+  return paused ? `New buys paused and held ${heldWhy(hold)}` : lossLimitHoldText(hold);
 }
 
 /**

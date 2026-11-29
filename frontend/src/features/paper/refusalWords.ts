@@ -1,8 +1,11 @@
 /**
- * Plain words for the refusal codes a paper run records (M39.33), in two
+ * Plain words for the refusal codes a paper run records (M39.33), in three
  * forms:
  * - `refusalSentence`: Paper status's present sentence, for the live state
  *   of a running strategy only;
+ * - `refusalEntries`: the short live label beside every entries display
+ *   (M39.36): "New buys held until 00:00 UTC (daily loss limit)", for a
+ *   code that holds new buys now (`../paper/entriesHold`);
  * - `refusalHistory`: a short reason that holds in any tense, wherever the
  *   refusal is history (Paper runs, the fleet's Result, the journal). It
  *   never says the hold is still on.
@@ -17,6 +20,15 @@ const HELD_NOW: Readonly<Record<string, string>> = {
   daily_loss_limit: "today's loss reached the limit",
   loss_limit_unavailable: "today's loss can't be worked out",
 };
+
+/**
+ * When a live hold ends and why, after "held", for entries displays: the
+ * daily loss limit's own short name, or the present reason in brackets.
+ */
+const HELD_ENTRIES: ReadonlyMap<string, string> = new Map([
+  ["daily_loss_limit", "until 00:00 UTC (daily loss limit)"],
+  ["loss_limit_unavailable", `(${HELD_NOW.loss_limit_unavailable})`],
+]);
 
 /** What held a buy, in any tense: "Held: <reason>". A Map, so no code can name an inherited key. */
 const HELD_THEN: ReadonlyMap<string, string> = new Map([
@@ -40,6 +52,23 @@ function humanise(code: string): string {
 /** Words that start a sentence, for the middle of a line: "Held: …" → "held: …". */
 export function inLine(words: string): string {
   return `${words.charAt(0).toLowerCase()}${words.slice(1)}`;
+}
+
+/**
+ * After "held", for a live entries display: "until 00:00 UTC (daily loss
+ * limit)". Null for a code that holds no new buys.
+ */
+export function heldEntriesClause(code: string): string | null {
+  return HELD_ENTRIES.get(code) ?? null;
+}
+
+/**
+ * The live entries label for a code that holds new buys now: "New buys held
+ * until 00:00 UTC (daily loss limit)". Null for any other code.
+ */
+export function refusalEntries(code: string): string | null {
+  const clause = heldEntriesClause(code);
+  return clause === null ? null : `New buys held ${clause}`;
 }
 
 /** What held the buy, in any tense: "Held: today's loss reached the limit". */
