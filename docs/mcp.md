@@ -158,7 +158,7 @@ refuses for live and key tool names still apply regardless — policy
 can only further restrict.
 
 Schema "2" adds the agent limits every agent obeys: allowed venues and
-pairs, a maximum paper balance (10,000) and risk cap (2%), a required
+pairs, a maximum paper balance (10,000) and risk cap (100%, paper money is pretend), a required
 daily-loss limit, at most 3 agent arms at once, and per-actor flags for
 pause/resume and disarm (off for external MCP agents by default). Over a
 limit, a call is refused with an `agent_limit_*` or

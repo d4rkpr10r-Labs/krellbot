@@ -48,6 +48,7 @@ import {
   MISSING_TIMEFRAME,
   PAPER_BALANCE,
   PERSON,
+  RISK_IT_ALL_PCT,
   SAYS,
   armOnlyScript,
   backtestLine,
@@ -326,7 +327,7 @@ async function replayFirstSession(
     await say(scene, PERSON.budget, SAYS.askLossLimit);
     await say(scene, PERSON.lossLimit, SAYS.askCoins);
     await expect(view.getByTestId("krell-message-krell").filter({ hasText: SAYS.askCoins })).toContainText(
-      `Settings → Agents & limits caps each entry at ${krell.riskCap}%`,
+      `each entry puts ${RISK_IT_ALL_PCT}% of the paper balance to work`,
     );
     await say(scene, PERSON.coins, SAYS.pickCoins);
 
@@ -395,7 +396,7 @@ test("J9.1 The owner's first session replays end to end: profile, three drafts a
     });
     expect(Number(config.armed[0].starting_cash)).toBe(Number(PAPER_BALANCE));
     expect(Number(config.armed[0].daily_loss_limit_pct)).toBe(Number(DAILY_LOSS_LIMIT_PCT));
-    expect(Number(config.armed[0].cap)).toBeLessThanOrEqual(krell.riskCap!);
+    expect(Number(config.armed[0].cap), "the armed record carries the person's risk it all").toBe(RISK_IT_ALL_PCT);
     // The armed record is the revision the card offered: its pack is that draft's pack.
     const offeredDraft = seenCalls(lastTurn(model)).find(
       (call) => call.name === "draft" && (call.result?.result as { revision_id?: string } | undefined)?.revision_id === offered.params.revision_id,

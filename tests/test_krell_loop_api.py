@@ -422,7 +422,7 @@ def test_paper_arm_request_yields_a_confirm_card_and_no_arm_until_confirmed(home
     assert confirm["tool"] == "paper_arm"
     assert confirm["params"] == params
     assert isinstance(confirm["ticket_id"], str) and len(confirm["ticket_id"]) >= 22
-    assert confirm["limits"]["max_risk_cap_pct"] == "2"
+    assert confirm["limits"]["max_risk_cap_pct"] == "100"
     # The card ends the turn: nothing armed, and no second provider call.
     assert _types(events)[-2:] == ["confirm_request", "done"]
     assert _armed(home) == []
