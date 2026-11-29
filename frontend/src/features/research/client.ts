@@ -20,6 +20,15 @@ export type RunRequest = {
   revisionId?: string;
   holdoutFromMs?: number;
   holdoutToMs?: number;
+  /** The strategy's market. Omitted: the engine runs the pack's only market. */
+  venue?: string;
+  pair?: string;
+};
+
+/** One market a strategy trades: a paper venue and its pair. */
+export type PackMarket = {
+  venue: string;
+  pair: string;
 };
 
 export type ResearchJobSummary = {
@@ -104,7 +113,39 @@ export type ResearchClient = {
   getCosts?(jobId: string): Promise<ResearchCosts | null>;
   /** `null` when the job has no run record (404) or the body is malformed. */
   getRun?(jobId: string): Promise<ResearchRunIdentity | null>;
+  /** The markets of a saved revision's pack; `null` when they cannot be read. */
+  getPackMarkets?(revisionId: string): Promise<PackMarket[] | null>;
 };
+
+/** The markets named in a saved revision's body, or `null` when it names none. */
+export function readPackMarkets(raw: unknown): PackMarket[] | null {
+  if (raw === null || typeof raw !== "object") {
+    return null;
+  }
+  const pack = (raw as { pack?: unknown }).pack;
+  if (pack === null || typeof pack !== "object") {
+    return null;
+  }
+  const markets = (pack as { markets?: unknown }).markets;
+  if (!Array.isArray(markets)) {
+    return null;
+  }
+  const out: PackMarket[] = [];
+  for (const item of markets) {
+    const m = item as { venue?: unknown; pair?: unknown } | null;
+    if (
+      m !== null &&
+      typeof m === "object" &&
+      typeof m.venue === "string" &&
+      m.venue !== "" &&
+      typeof m.pair === "string" &&
+      m.pair !== ""
+    ) {
+      out.push({ venue: m.venue, pair: m.pair });
+    }
+  }
+  return out.length > 0 ? out : null;
+}
 
 const DECIMAL_TEXT = /^-?\d+(\.\d+)?$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -354,6 +395,12 @@ export function createHttpClient(): ResearchClient {
       if (request.revisionId) {
         body.revision_id = request.revisionId;
       }
+      if (request.venue) {
+        body.venue = request.venue;
+      }
+      if (request.pair) {
+        body.pair = request.pair;
+      }
       if (typeof request.holdoutFromMs === "number") {
         body.holdout_from_ms = request.holdoutFromMs;
       }
@@ -458,6 +505,12 @@ export function createHttpClient(): ResearchClient {
         `/api/v1/jobs/${encodeURIComponent(jobId)}/fills`,
       );
       return readFills(raw);
+    },
+    async getPackMarkets(revisionId: string): Promise<PackMarket[] | null> {
+      const raw = await getJson(
+        `/api/v1/strategies/drafts/${encodeURIComponent(revisionId)}`,
+      );
+      return readPackMarkets(raw);
     },
   };
 }
