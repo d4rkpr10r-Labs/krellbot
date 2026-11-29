@@ -80,6 +80,20 @@ describe("markets a guided run can use", () => {
     expect(armableMarkets(draft({ markets: undefined }))).toEqual([]);
   });
 
+  it("offers only the first market on a venue, the one the paper arm uses", () => {
+    const row = draft({
+      markets: [
+        { venue: "kraken", pair: "XXBTZUSD" },
+        { venue: "kraken", pair: "ETHUSD" },
+        { venue: "coinbase", pair: "BTC-USD" },
+      ],
+    });
+    expect(armableMarkets(row)).toEqual([
+      { venue: "kraken", pair: "XXBTZUSD" },
+      { venue: "coinbase", pair: "BTC-USD" },
+    ]);
+  });
+
   it("uses the same venues as the Advanced arm form", async () => {
     const client: PaperClient = {
       getStatus: vi.fn().mockResolvedValue({ schema_version: "1", armed: false }),

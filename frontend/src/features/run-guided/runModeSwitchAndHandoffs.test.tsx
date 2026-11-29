@@ -56,6 +56,8 @@ type Engine = {
   profileMode: "standard" | "advanced" | null;
   conversationReads: number;
   armedPaper: boolean;
+  /** When set, the profile read waits for this before answering. */
+  profileGate?: Promise<void>;
 };
 
 function json(body: unknown, status = 200): Response {
@@ -69,6 +71,7 @@ function stubEngine(engine: Engine): void {
       const url = new URL(String(input), "http://127.0.0.1");
       if (url.pathname === "/api/v1/krell/conversation") {
         engine.conversationReads += 1;
+        await engine.profileGate;
         return json({
           ok: true,
           effect: "unchanged",
@@ -193,6 +196,27 @@ describe("the Run page's Guided | Advanced switch", () => {
     expect(readRunMode()).toBe("advanced");
   });
 
+  it("shows a neutral subtitle and no mode while Krell's profile is being read", async () => {
+    let release: () => void = () => undefined;
+    engine.profileGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    renderShell();
+    await bootstrapped();
+    clickShellNav("Run");
+    expect(await screen.findByTestId("run-mode-pending")).toBeTruthy();
+    expect(screen.getByText("Start, watch and stop paper runs with pretend money.")).toBeTruthy();
+    expect(screen.queryByText(/one step at a time/)).toBeNull();
+    expect(screen.queryByText(/watch last runs/)).toBeNull();
+    expect(pressed("Guided")).toBe(false);
+    expect(pressed("Advanced")).toBe(false);
+    await act(async () => {
+      release();
+    });
+    expect(await screen.findByTestId("run-guided")).toBeTruthy();
+    expect(screen.getByText(/one step at a time/)).toBeTruthy();
+  });
+
   it("opens Advanced when Krell's profile is advanced, without storing it", async () => {
     engine.profileMode = "advanced";
     renderShell();
@@ -300,6 +324,18 @@ describe("hand-offs that arrive with their choices made", () => {
     });
     fireEvent.click(screen.getByTestId("app-home-cta-paper"));
     expect(await screen.findByTestId("paper-status-panel")).toBeTruthy();
+    expect(pressed("Advanced")).toBe(true);
+    expect(readRunMode()).toBe("guided");
+  });
+
+  it("Guided's rehearsal pointer opens Advanced, where the rehearsal lives, for that visit only", async () => {
+    writeRunMode("guided");
+    renderShell();
+    await bootstrapped();
+    clickShellNav("Run");
+    const pointer = await screen.findByTestId("run-guided-rehearsal");
+    fireEvent.click(within(pointer).getByRole("button", { name: "Show it in Advanced" }));
+    expect(await screen.findByTestId("paper-rehearsal-disclosure")).toBeTruthy();
     expect(pressed("Advanced")).toBe(true);
     expect(readRunMode()).toBe("guided");
   });

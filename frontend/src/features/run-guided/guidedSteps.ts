@@ -51,11 +51,25 @@ export function runnableStrategies(rows: readonly PaperArmDraftSummary[]): Paper
   return kept;
 }
 
-/** The draft's markets a paper run can use: those on a paper arm venue. */
+/**
+ * The draft's markets a paper run can use: one per paper arm venue.
+ * `paper.arm` sends only the venue, and the engine arms that venue's first
+ * market (`application/paper.py`), as the Advanced form's `find` shows, so
+ * a later market on the same venue is never offered.
+ */
 export function armableMarkets(draft: PaperArmDraftSummary): GuidedMarket[] {
-  return (draft.markets ?? [])
-    .filter((market) => GUIDED_VENUES.includes(market.venue) && market.pair !== "")
-    .map((market) => ({ venue: market.venue, pair: market.pair }));
+  const seen = new Set<string>();
+  const offered: GuidedMarket[] = [];
+  for (const market of draft.markets ?? []) {
+    if (!GUIDED_VENUES.includes(market.venue) || seen.has(market.venue)) {
+      continue;
+    }
+    seen.add(market.venue);
+    if (market.pair !== "") {
+      offered.push({ venue: market.venue, pair: market.pair });
+    }
+  }
+  return offered;
 }
 
 export function sameMarket(a: GuidedMarket | null, b: GuidedMarket | null): boolean {

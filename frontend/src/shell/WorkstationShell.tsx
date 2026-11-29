@@ -1436,10 +1436,14 @@ export function WorkstationShell({
                     pause or stop. Pause new buys (doesn&apos;t sell) — it does
                     not stop the paper run.
                   </p>
-                ) : (
+                ) : runMode === "guided" ? (
                   <p className="kbot-shell__pagesub">
                     Set up a paper run one step at a time. It trades pretend
                     money on this computer.
+                  </p>
+                ) : (
+                  <p className="kbot-shell__pagesub">
+                    Start, watch and stop paper runs with pretend money.
                   </p>
                 )}
               </div>
@@ -1456,6 +1460,7 @@ export function WorkstationShell({
                   onAskKrell={() => setKrellPanelOpen(true)}
                   onOpenAgentLimits={() => navigateTo("settings", "agents")}
                   onWatchInAdvanced={openRunAdvanced}
+                  onOpenRehearsal={openRunAdvanced}
                 />
               ) : (
                 <p

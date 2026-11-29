@@ -209,7 +209,8 @@ test("Guided walks strategy, market, limits and review one step at a time, Back 
   await expect(guided).toHaveAttribute("data-guided-step", "market");
   await expect(progress).toHaveText("Step 2 of 4");
   await expect(page.getByTestId("run-guided-strategy-rev-trend")).toHaveCount(0);
-  await expect(page.getByTestId("run-guided-explain")).toContainText("live public prices");
+  await expect(page.getByTestId("run-guided-explain")).toContainText("coin pair");
+  await expect(page.getByTestId("run-guided-explain")).not.toContainText("live");
   await expect(page.getByTestId("run-guided-timeframe")).toContainText("one price bar every 4 hours");
   await page.getByTestId("run-guided-market-kraken-XXBTZUSD").getByRole("radio").check();
   await expect(page.getByTestId("run-guided-market-availability")).toHaveText(
@@ -223,7 +224,9 @@ test("Guided walks strategy, market, limits and review one step at a time, Back 
   await expect(page.getByTestId("run-guided-balance")).toHaveValue("1000");
   await page.getByTestId("run-guided-balance").fill("2000");
   await page.getByTestId("run-guided-loss-limit").fill("10");
-  await expect(page.getByTestId("run-guided-risk-cap")).toContainText("at most 20% of the balance into each buy, up to 400");
+  await expect(page.getByTestId("run-guided-risk-cap")).toContainText(
+    "at most 20% of the balance into each buy, about 400 at the start",
+  );
   await expect(page.getByTestId("run-guided-loss-limit-explain")).toContainText(
     "10% of 2000 stops new buys for the day after a 200 loss",
   );
@@ -242,7 +245,7 @@ test("Guided walks strategy, market, limits and review one step at a time, Back 
   await expect(review).toContainText("kraken XXBTZUSD");
   await expect(page.getByTestId("run-guided-review-balance")).toContainText("2000");
   await expect(page.getByTestId("run-guided-review-balance")).toContainText("Paper · simulated");
-  await expect(page.getByTestId("run-guided-review-risk")).toContainText("At most 20%, up to 400");
+  await expect(page.getByTestId("run-guided-review-risk")).toContainText("At most 20%, about 400 at the start");
   await expect(page.getByTestId("run-guided-review-loss-limit")).toContainText("10%");
   await expect(page.getByTestId("run-guided-arm")).toBeDisabled();
   await expect(next).toHaveCount(0);
@@ -290,6 +293,10 @@ test("Guided reads only existing routes: a fresh home shows the empty strategy s
   await expect(page.getByTestId("run-guided-next")).toBeDisabled();
   expect(failed).toEqual([]);
   expect(consoleErrors).toEqual([]);
+
+  // A fresh install can still find the built-in rehearsal, which lives in Advanced.
+  await page.getByTestId("run-guided-rehearsal").getByRole("button", { name: "Show it in Advanced" }).click();
+  await expect(page.getByTestId("paper-rehearsal-disclosure")).toBeVisible();
 });
 
 test("Guided fits a 390px phone with no sideways scroll and full-size controls", async ({ journey }) => {

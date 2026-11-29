@@ -52,6 +52,8 @@ export type GuidedRunProps = {
   onAskKrell(): void;
   onOpenAgentLimits(): void;
   onWatchInAdvanced(): void;
+  /** Show Advanced, where the built-in synthetic rehearsal lives. */
+  onOpenRehearsal(): void;
 };
 
 type Load<T> =
@@ -60,6 +62,8 @@ type Load<T> =
   | { status: "ready"; value: T };
 
 const LIMITS_PLACE = "Settings → Agents & limits";
+/** The same instructions the Advanced arm form links for replay markets. */
+const OFFLINE_REPLAY_DOCS = "https://github.com/d4rkpr10r-Labs/krellbot/blob/main/docs/paper.md#run-a-tick";
 
 const STEP_COPY: Record<GuidedStepId, { title: string; explain: string }> = {
   strategy: {
@@ -70,7 +74,7 @@ const STEP_COPY: Record<GuidedStepId, { title: string; explain: string }> = {
   market: {
     title: "Pick a market",
     explain:
-      "The market is the coin pair the strategy trades, on one exchange. A paper run reads live public prices from that exchange, so it needs no exchange keys.",
+      "The market is the coin pair the strategy trades, on one exchange. The note under your choice says how the run gets that market's prices.",
   },
   limits: {
     title: "Set the balance and limits",
@@ -107,14 +111,33 @@ function LimitsButton({ onClick }: { onClick(): void }): JSX.Element {
   );
 }
 
-function PaperOffNote({ onOpen }: { onOpen(): void }): JSX.Element {
-  return (
-    <div className="kbot-guided-run__policy">
-      <p className="kbot-guided-run__caution" data-testid="run-guided-paper-off">
-        Paper runs are turned off in {LIMITS_PLACE}. Turn them on there before you start one.
-      </p>
-      <LimitsButton onClick={onOpen} />
-    </div>
+/**
+ * Why no paper run can start, from the policy read: paper arming is turned
+ * off, or the engine reads the policy file as invalid and refuses every
+ * paper arm until it is fixed (`user_policy.check`).
+ */
+type PaperBlock = { kind: "off" } | { kind: "invalid"; message: string } | null;
+
+function paperBlockOf(read: PolicyRead | null): PaperBlock {
+  if (read === null || !read.ok) {
+    return null;
+  }
+  if (read.invalid !== null) {
+    return { kind: "invalid", message: read.invalid.message.replace(/[.\s]+$/, "") };
+  }
+  return read.policy.allow_paper_arm ? null : { kind: "off" };
+}
+
+function PaperBlockLine({ block }: { block: NonNullable<PaperBlock> }): JSX.Element {
+  return block.kind === "invalid" ? (
+    <p className="kbot-guided-run__caution" data-testid="run-guided-policy-invalid">
+      Your limits file can&apos;t be read: {block.message}. No paper run can start until you fix or
+      remove user-policy.json in your Krellbot folder, or reset it in {LIMITS_PLACE}.
+    </p>
+  ) : (
+    <p className="kbot-guided-run__caution" data-testid="run-guided-paper-off">
+      Paper runs are turned off in {LIMITS_PLACE}. Turn them on there before you start one.
+    </p>
   );
 }
 
@@ -128,6 +151,7 @@ export function GuidedRun({
   onAskKrell,
   onOpenAgentLimits,
   onWatchInAdvanced,
+  onOpenRehearsal,
 }: GuidedRunProps): JSX.Element {
   const ids = useId();
   const [stepIndex, setStepIndex] = useState(0);
@@ -227,6 +251,7 @@ export function GuidedRun({
   const stepId = GUIDED_STEPS[stepIndex];
   const copy = STEP_COPY[stepId];
   const strategies = drafts.status === "ready" ? drafts.value : [];
+  const strategiesEmpty = drafts.status === "ready" && strategies.length === 0;
   const selected = strategies.find((row) => row.revision_id === choices.revisionId) ?? null;
   const markets = selected ? armableMarkets(selected) : [];
   const marketChosen = markets.some((market) => sameMarket(market, choices.market));
@@ -234,7 +259,7 @@ export function GuidedRun({
   const lossLimitOk = choices.lossLimitPct === "" || isValidLossLimitPct(choices.lossLimitPct);
   const riskCap = choices.revisionId !== null ? riskCaps[choices.revisionId] : undefined;
   const policyRead = policy.status === "ready" ? policy.value : null;
-  const paperOff = policyRead?.ok === true && policyRead.policy.allow_paper_arm === false;
+  const paperBlock = paperBlockOf(policyRead);
 
   const canContinue: Record<GuidedStepId, boolean> = {
     strategy: selected !== null,
@@ -260,6 +285,10 @@ export function GuidedRun({
   };
 
   const timeframe = selected?.timeframe ?? "";
+  const availability =
+    choices.market !== null
+      ? paperMarketAvailability(choices.market.venue, choices.market.pair, timeframe)
+      : "";
   const timeframeLine =
     timeframe !== ""
       ? `${timeframe}, ${timeframeWords(timeframe)}`
@@ -349,12 +378,26 @@ export function GuidedRun({
                 </li>
               ))}
             </ul>
+            {/* With nothing to pick, the empty state above already offers it. */}
+            {strategiesEmpty ? null : (
+              <button type="button" onClick={onOpenStrategies}>
+                Open Strategies
+              </button>
+            )}
           </div>
         ) : installed.status === "failed" ? (
           <p className="kbot-guided-run__hint" data-testid="run-guided-installed-failed">
             Installed packs couldn&apos;t be read: {installed.message}
           </p>
         ) : null}
+        <p className="kbot-guided-run__rehearsal" data-testid="run-guided-rehearsal">
+          <span>
+            Want to see a run first? Advanced has a built-in Synthetic paper rehearsal on simulated data.
+          </span>
+          <button type="button" onClick={onOpenRehearsal}>
+            Show it in Advanced
+          </button>
+        </p>
       </>
     );
   } else if (stepId === "market") {
@@ -388,7 +431,15 @@ export function GuidedRun({
           </fieldset>
           {choices.market !== null && marketChosen ? (
             <p className="kbot-guided-run__hint" data-testid="run-guided-market-availability">
-              {paperMarketAvailability(choices.market.venue, choices.market.pair, timeframe)}
+              {availability}
+              {availability.includes("offline candle replay") ? (
+                <>
+                  {" "}
+                  <a href={OFFLINE_REPLAY_DOCS} target="_blank" rel="noreferrer">
+                    Offline replay instructions
+                  </a>
+                </>
+              ) : null}
             </p>
           ) : null}
           <p className="kbot-guided-run__hint" data-testid="run-guided-timeframe">
@@ -433,8 +484,8 @@ export function GuidedRun({
               : riskPct === null
                 ? "This strategy's risk per buy couldn't be read."
                 : `This strategy puts at most ${riskPct}% of the balance into each buy${
-                    riskAmount !== null ? `, up to ${riskAmount} of ${choices.balance}` : ""
-                  }. To change it, edit the strategy in Strategies.`}
+                    riskAmount !== null ? `, about ${riskAmount} at the start` : ""
+                  }. Later buys are sized from what the run holds then. To change it, edit the strategy in Strategies.`}
           </p>
         </div>
 
@@ -473,24 +524,20 @@ export function GuidedRun({
             <p className="kbot-guided-run__hint">Reading your limits…</p>
           ) : (
             <>
-              <p className="kbot-guided-run__hint">
-                {policyRead === null || !policyRead.ok
-                  ? `Your limits in ${LIMITS_PLACE} couldn't be read.`
-                  : policyRead.invalid !== null
-                    ? `Your limits file can't be read (${policyRead.invalid.message}), so Krell can't start paper runs. Fix it in ${LIMITS_PLACE}.`
-                    : `When Krell starts a paper run for you, it can use a balance of at most ${
-                        policyRead.policy.agents.max_paper_balance
-                      }, risk at most ${policyRead.policy.agents.max_risk_cap_pct}% per buy, and ${
-                        policyRead.policy.agents.require_daily_loss_limit
-                          ? "must set a daily loss limit"
-                          : "doesn't need a daily loss limit"
-                      }. You set these limits in ${LIMITS_PLACE}.`}
-              </p>
-              {paperOff ? (
-                <p className="kbot-guided-run__caution" data-testid="run-guided-paper-off">
-                  Paper runs are turned off in {LIMITS_PLACE}. Turn them on there before you start one.
+              {policyRead === null || !policyRead.ok ? (
+                <p className="kbot-guided-run__hint">Your limits in {LIMITS_PLACE} couldn&apos;t be read.</p>
+              ) : policyRead.invalid === null ? (
+                <p className="kbot-guided-run__hint">
+                  {`When Krell starts a paper run for you, it can use a balance of at most ${
+                    policyRead.policy.agents.max_paper_balance
+                  }, risk at most ${policyRead.policy.agents.max_risk_cap_pct}% per buy, and ${
+                    policyRead.policy.agents.require_daily_loss_limit
+                      ? "must set a daily loss limit"
+                      : "doesn't need a daily loss limit"
+                  }. You set these limits in ${LIMITS_PLACE}.`}
                 </p>
               ) : null}
+              {paperBlock !== null ? <PaperBlockLine block={paperBlock} /> : null}
               <LimitsButton onClick={onOpenAgentLimits} />
             </>
           )}
@@ -524,7 +571,7 @@ export function GuidedRun({
             <dd>
               {riskPct !== null ? (
                 <>
-                  At most {riskPct}%{riskAmount !== null ? `, up to ${riskAmount}` : ""} <PaperTag />
+                  At most {riskPct}%{riskAmount !== null ? `, about ${riskAmount} at the start` : ""} <PaperTag />
                 </>
               ) : (
                 "couldn't be read"
@@ -545,7 +592,12 @@ export function GuidedRun({
             </dd>
           </div>
         </dl>
-        {paperOff ? <PaperOffNote onOpen={onOpenAgentLimits} /> : null}
+        {paperBlock !== null ? (
+          <div className="kbot-guided-run__policy">
+            <PaperBlockLine block={paperBlock} />
+            <LimitsButton onClick={onOpenAgentLimits} />
+          </div>
+        ) : null}
         <p className="kbot-guided-run__hint" data-testid="run-guided-arm-note">
           Arming from Guided isn&apos;t ready yet. To start this run now, switch to Advanced above.
         </p>

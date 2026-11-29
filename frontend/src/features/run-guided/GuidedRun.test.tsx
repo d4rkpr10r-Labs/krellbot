@@ -84,6 +84,7 @@ function props(over: Partial<GuidedRunProps> = {}): GuidedRunProps {
     onAskKrell: vi.fn(),
     onOpenAgentLimits: vi.fn(),
     onWatchInAdvanced: vi.fn(),
+    onOpenRehearsal: vi.fn(),
     ...over,
   };
 }
@@ -160,13 +161,16 @@ describe("Guided run, one decision at a time", () => {
       "Scheduled public prices are available for this market.",
     );
     fireEvent.click(within(screen.getByTestId("run-guided-market-kraken-XXBTZUSD")).getByRole("radio"));
-    expect(screen.getByTestId("run-guided-explain").textContent).toMatch(/live public prices/);
+    expect(screen.getByTestId("run-guided-explain").textContent).toMatch(/coin pair/);
+    expect(screen.getByTestId("run-guided-explain").textContent).not.toMatch(/live/);
     next();
 
     expect(step()).toBe("limits");
     const balance = screen.getByTestId("run-guided-balance") as HTMLInputElement;
     expect(balance.value).toBe("1000");
     expect(await screen.findByText(/at most 20% of the balance into each buy/)).toBeTruthy();
+    expect(screen.getByTestId("run-guided-risk-cap").textContent).toContain("about 200 at the start");
+    expect(screen.getByTestId("run-guided-risk-cap").textContent).not.toMatch(/up to/);
     fireEvent.change(balance, { target: { value: "2000" } });
     fireEvent.change(screen.getByTestId("run-guided-loss-limit"), { target: { value: "10" } });
     expect(screen.getByTestId("run-guided-loss-limit-explain").textContent).toContain(
@@ -181,7 +185,9 @@ describe("Guided run, one decision at a time", () => {
     expect(review.textContent).toContain("kraken XXBTZUSD");
     expect(review.textContent).toContain("4h");
     expect(within(review).getByTestId("run-guided-review-balance").textContent).toContain("2000");
-    expect(within(review).getByTestId("run-guided-review-risk").textContent).toContain("20%");
+    expect(within(review).getByTestId("run-guided-review-risk").textContent).toContain(
+      "At most 20%, about 400 at the start",
+    );
     expect(within(review).getByTestId("run-guided-review-loss-limit").textContent).toContain("10%");
     for (const id of ["balance", "risk", "loss-limit"]) {
       expect(within(review).getByTestId(`run-guided-review-${id}`).textContent).toMatch(/Paper · simulated/);
@@ -353,6 +359,130 @@ describe("when there is nothing to pick yet", () => {
     expect(failed.textContent).toContain("drafts list failed: 503");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByTestId("run-guided-strategy-rev-trend")).toBeTruthy();
+  });
+});
+
+describe("the market step says how the run gets prices", () => {
+  it("says a replay market needs an offline candle replay and links the instructions", async () => {
+    const paperClient = {
+      listOwnedDrafts: vi.fn().mockResolvedValue([
+        draft({ revision_id: "rev-gate", markets: [{ venue: "gate", pair: "BTC-USDT" }] }),
+      ]),
+    };
+    render(<GuidedRun {...props({ paperClient })} />);
+    await pickStrategy("rev-gate");
+    next();
+    const availability = screen.getByTestId("run-guided-market-availability");
+    expect(availability.textContent).toContain("needs an offline candle replay");
+    const link = within(availability).getByRole("link", { name: "Offline replay instructions" });
+    expect(link.getAttribute("href")).toBe(
+      "https://github.com/d4rkpr10r-Labs/krellbot/blob/main/docs/paper.md#run-a-tick",
+    );
+    expect(screen.getByTestId("run-guided-explain").textContent).not.toMatch(/live/);
+  });
+
+  it("shows no replay link for a market with scheduled prices", async () => {
+    render(<GuidedRun {...props()} />);
+    await pickStrategy("rev-trend");
+    next();
+    const availability = screen.getByTestId("run-guided-market-availability");
+    expect(availability.textContent).toBe("Scheduled public prices are available for this market.");
+    expect(within(availability).queryByRole("link")).toBeNull();
+  });
+
+  it("offers one market per exchange: the first, which the paper arm uses", async () => {
+    const paperClient = {
+      listOwnedDrafts: vi.fn().mockResolvedValue([
+        draft({
+          revision_id: "rev-two",
+          markets: [
+            { venue: "kraken", pair: "XXBTZUSD" },
+            { venue: "kraken", pair: "ETHUSD" },
+          ],
+        }),
+      ]),
+    };
+    render(<GuidedRun {...props({ paperClient })} />);
+    await pickStrategy("rev-two");
+    next();
+    expect(screen.getByTestId("run-guided-market-kraken-XXBTZUSD")).toBeTruthy();
+    expect(screen.queryByTestId("run-guided-market-kraken-ETHUSD")).toBeNull();
+    next();
+    next();
+    expect(screen.getByTestId("run-guided-review").textContent).toContain("kraken XXBTZUSD");
+  });
+});
+
+describe("an invalid limits file", () => {
+  const invalidPolicy = (): PolicyRead => {
+    const read = policy({ max_paper_balance: "0", max_risk_cap_pct: "0" }, false);
+    return read.ok
+      ? { ...read, invalid: { code: "user_policy_invalid", message: "agents.max_paper_balance is not a decimal" } }
+      : read;
+  };
+
+  it("says no paper run can start until the file is fixed, names where it lives, and does not say runs are turned off", async () => {
+    render(<GuidedRun {...props({ loadPolicy: vi.fn().mockResolvedValue(invalidPolicy()) })} />);
+    await pickStrategy("rev-trend");
+    next();
+    next();
+    const blocked = await screen.findByTestId("run-guided-policy-invalid");
+    expect(blocked.textContent).toContain("agents.max_paper_balance is not a decimal");
+    expect(blocked.textContent).toMatch(/No paper run can start/);
+    expect(blocked.textContent).toContain("user-policy.json in your Krellbot folder");
+    expect(blocked.textContent).toContain("Settings → Agents & limits");
+    expect(screen.queryByTestId("run-guided-paper-off")).toBeNull();
+    expect(screen.getByTestId("run-guided-policy").textContent).not.toContain("at most 0");
+    next();
+    expect(screen.getByTestId("run-guided-policy-invalid")).toBeTruthy();
+    expect(screen.queryByTestId("run-guided-paper-off")).toBeNull();
+  });
+});
+
+describe("finding the rehearsal and Strategies", () => {
+  it("points to the built-in rehearsal in Advanced", async () => {
+    const onOpenRehearsal = vi.fn();
+    render(<GuidedRun {...props({ onOpenRehearsal })} />);
+    const pointer = screen.getByTestId("run-guided-rehearsal");
+    expect(pointer.textContent).toMatch(/rehearsal/i);
+    expect(pointer.textContent).toMatch(/simulated/i);
+    fireEvent.click(within(pointer).getByRole("button", { name: "Show it in Advanced" }));
+    expect(onOpenRehearsal).toHaveBeenCalledTimes(1);
+    await pickStrategy("rev-trend");
+    next();
+    expect(screen.queryByTestId("run-guided-rehearsal")).toBeNull();
+  });
+
+  it("gives the installed packs note an Open Strategies button when strategies are listed too", async () => {
+    const onOpenStrategies = vi.fn();
+    const installed: PackRow[] = [
+      { bucket: "installed", pack_id: "launch-dca", version: "1.2.0", permissions: [], rollback_ref: null },
+    ];
+    render(
+      <GuidedRun
+        {...props({ onOpenStrategies, packsClient: { listInstalled: vi.fn().mockResolvedValue(installed) } })}
+      />,
+    );
+    await screen.findByTestId("run-guided-strategy-rev-trend");
+    const section = await screen.findByTestId("run-guided-installed");
+    fireEvent.click(within(section).getByRole("button", { name: "Open Strategies" }));
+    expect(onOpenStrategies).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows one Open Strategies button when there is nothing to pick and packs are installed", async () => {
+    const installed: PackRow[] = [
+      { bucket: "installed", pack_id: "launch-dca", version: "1.2.0", permissions: [], rollback_ref: null },
+    ];
+    render(
+      <GuidedRun
+        {...props({
+          paperClient: { listOwnedDrafts: vi.fn().mockResolvedValue([]) },
+          packsClient: { listInstalled: vi.fn().mockResolvedValue(installed) },
+        })}
+      />,
+    );
+    await screen.findByTestId("run-guided-installed");
+    expect(screen.getAllByRole("button", { name: "Open Strategies" })).toHaveLength(1);
   });
 });
 
