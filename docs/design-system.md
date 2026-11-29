@@ -165,7 +165,7 @@ state, tab underline or view change, so those use the chosen durations
    (`kbot-shell-jobs-enter`).
 3. **Home orientation** — App Home hero fade-in on first paint
    (`kbot-shell-home-enter`).
-4. **Buttons** — hover eases colour and border and lifts 1px; a press scales
+4. **Buttons** — hover eases colour and border, and a filled primary also lifts 1px; a press scales
    the button to 0.97 and dims it (`filter: brightness(.92)`, fill kept), in `--motion-duration-press`.
 5. **Active-tab underline** — one seafoam bar under the nav strip slides
    between tabs (`transform` only, no jump). On phone width, where the strip

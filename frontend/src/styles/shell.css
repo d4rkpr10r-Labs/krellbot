@@ -449,7 +449,10 @@
     color var(--motion-duration-site-color) var(--motion-ease-site);
 }
 
-.kbot-shell button:hover:not(:disabled):not(.kbot-shell__nav-item) {
+/* Like the site, only filled primary actions lift on hover. A lift on every
+ * button leaves fractional transforms mid-transition, so layout boxes read
+ * 43.999px instead of 44px (the phone sheet's touch targets). */
+.kbot-shell button[class*="--primary"]:hover:not(:disabled) {
   transform: translateY(-1px);
 }
 
@@ -1095,7 +1098,7 @@
     transition: none;
   }
 
-  .kbot-shell button:hover:not(:disabled):not(.kbot-shell__nav-item),
+  .kbot-shell button[class*="--primary"]:hover:not(:disabled),
   .kbot-shell button:active:not(:disabled),
   .kbot-shell .kbot-shell__nav-root .kbot-shell__nav-item:active,
   .kbot-shell .kbot-shell__nav-root .kbot-nav__more-toggle:active {
