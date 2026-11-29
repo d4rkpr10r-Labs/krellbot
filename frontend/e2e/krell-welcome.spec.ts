@@ -125,11 +125,11 @@ test("a fresh Krell conversation opens with the welcome, then the disclosure sit
   journey.assertGuards();
 });
 
-test("the welcome sits above the connect form when no model is connected", async ({ journey }) => {
+test("the welcome sits above the connect wizard when no model is connected", async ({ journey }) => {
   const { page } = journey;
   const view = await openKrell(page, journey, { connected: false });
   await expect(view.getByTestId("krell-welcome")).toBeVisible();
-  await expect(view.getByTestId("ai-connect-form")).toBeVisible();
+  await expect(view.getByTestId("ai-connect-wizard")).toBeVisible();
   journey.assertGuards();
 });
 

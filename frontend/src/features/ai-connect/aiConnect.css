@@ -1,0 +1,366 @@
+/*
+ * The connect wizard (M39.11) — Signal (KRELL-SIGNAL-20261010).
+ *
+ * Flat: the wizard paints no surface of its own. On the Krell tab and in the
+ * first-run frame it sits inside their panel; in Settings → AI model it sits
+ * inside the section panel and its fields use the Settings grid. Choices are
+ * rows divided by hairlines, never boxes, so a section keeps at most two
+ * surface levels (docs/design-system.md, Surfaces). Sage marks the one go
+ * button; seafoam marks the choice. The step change fades in with the M39.16
+ * view timing; all motion is off under prefers-reduced-motion.
+ */
+
+.kbot-ai-connect {
+  display: grid;
+  gap: var(--space-stack, 12px);
+  align-content: start;
+  max-width: 760px;
+  min-width: 0;
+}
+
+.kbot-ai-connect__progress {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* Outranks the shell's generic panel-title rule (shell.css). */
+.kbot-ai-connect[data-step] :is(h2, h3).kbot-ai-connect__title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  line-height: 1.25;
+  color: var(--text);
+}
+
+.kbot-ai-connect__title:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.kbot-ai-connect__explain {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+  max-width: 62ch;
+}
+
+.kbot-ai-connect__body {
+  display: grid;
+  gap: var(--space-stack, 12px);
+  min-width: 0;
+  animation: kbot-ai-connect-step var(--motion-duration-view, 160ms) var(--motion-ease-site, ease-out) backwards;
+}
+
+@keyframes kbot-ai-connect-step {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.kbot-ai-connect__screen,
+.kbot-ai-connect__form {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.kbot-ai-connect__lead {
+  margin: 0;
+  max-width: 62ch;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+/* What makes a good brain: the guide's criteria, as divided rows. */
+.kbot-ai-connect__criteria {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  max-width: 62ch;
+}
+
+.kbot-ai-connect__criteria li {
+  display: grid;
+  gap: 2px;
+  padding: 10px 2px;
+  border-top: 1px solid var(--line);
+}
+
+.kbot-ai-connect__criteria li:last-child {
+  border-bottom: 1px solid var(--line);
+}
+
+.kbot-ai-connect__criterion {
+  font-weight: 650;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.kbot-ai-connect__criterion-text {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+/* ---------- choices: providers and models ---------- */
+
+.kbot-ai-connect__choices {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  max-width: 720px;
+  justify-self: stretch;
+}
+
+/* Providers sit two to a row where there is room for both. */
+.kbot-ai-connect__choices--providers .kbot-ai-connect__group {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  column-gap: 20px;
+}
+
+/* A long model list scrolls inside a window ruled top and bottom, not the page. */
+.kbot-ai-connect__choices--models {
+  max-height: min(65vh, 640px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 6px 10px 0;
+  border-block: 1px solid var(--line);
+  scrollbar-gutter: stable;
+}
+
+.kbot-ai-connect__section {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.kbot-ai-connect__section-name {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.kbot-ai-connect__group {
+  display: grid;
+  min-width: 0;
+}
+
+.kbot-ai-connect__group-head {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 2px;
+  padding: 0 2px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.kbot-ai-connect__group-name {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.kbot-ai-connect__group-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.kbot-ai-connect__note-label {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.kbot-ai-connect__choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+/* Without the guide there is no head to rule the first row. */
+.kbot-ai-connect__group > .kbot-ai-connect__choice:first-child {
+  border-top: 1px solid var(--line);
+}
+
+.kbot-ai-connect__choice input {
+  margin: 3px 0 0;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--seafoam);
+}
+
+.kbot-ai-connect__choice-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kbot-ai-connect__choice-title {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.kbot-ai-connect__choice:has(input:checked) .kbot-ai-connect__choice-title {
+  color: var(--seafoam);
+}
+
+.kbot-ai-connect__choice-detail {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.kbot-ai-connect__choice-id {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* Fields keep the Settings field size wherever the wizard sits (outranks the shell's input rule). */
+.kbot-ai-connect[data-step] input.kbot-settings__input:not([type="checkbox"]):not([type="radio"]) {
+  min-height: 40px;
+  padding: 8px 10px;
+}
+
+/* ---------- results and actions ---------- */
+
+/* A passing check: a seafoam rule on the left, not a box. */
+.kbot-ai-connect__result {
+  margin: 0;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--seafoam);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.kbot-ai-connect__nav,
+.kbot-ai-connect__inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  min-width: 0;
+}
+
+.kbot-ai-connect .kbot-ai-connect__btn,
+.kbot-ai-connect .kbot-ai-connect__btn--primary {
+  min-height: 40px;
+  transition:
+    transform var(--motion-duration-site-lift, 350ms) var(--motion-ease-site, ease-out),
+    background-color var(--motion-duration-site-color, 250ms) var(--motion-ease-site, ease-out),
+    border-color var(--motion-duration-site-color, 250ms) var(--motion-ease-site, ease-out),
+    color var(--motion-duration-site-color, 250ms) var(--motion-ease-site, ease-out);
+}
+
+/* Outranks the shell's generic button fill (shell.css). */
+.kbot-ai-connect .kbot-ai-connect__btn--primary {
+  min-width: 120px;
+  background: var(--action-primary-bg);
+  border: 1px solid var(--action-primary-bg);
+  color: var(--action-primary-text);
+  font-weight: 700;
+}
+
+.kbot-ai-connect .kbot-ai-connect__btn--primary:hover:not(:disabled) {
+  border-color: var(--seafoam);
+}
+
+.kbot-ai-connect button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* The M39.16 press, also where the wizard sits outside the shell (first run). */
+.kbot-ai-connect button:active:not(:disabled) {
+  transform: scale(0.97);
+  filter: brightness(0.92);
+  transition-duration: var(--motion-duration-press, 100ms);
+}
+
+/* ---------- on the Krell tab ---------- */
+
+/* Below the Krell tab's welcome, a hairline and some room set the wizard apart. */
+.kbot-krell__welcome + .kbot-ai-connect {
+  margin-top: 10px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+/* ---------- inside Settings → AI model ---------- */
+
+/* The step's form follows the title directly: no hairline between them. */
+.kbot-shell .kbot-settings__panel .kbot-ai-connect .kbot-ai-connect__form:not(:first-child) {
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* ---------- phone ---------- */
+
+@media (max-width: 640px) {
+  .kbot-ai-connect .kbot-ai-connect__btn,
+  .kbot-ai-connect .kbot-ai-connect__btn--primary,
+  .kbot-ai-connect .kbot-settings__link-btn,
+  .kbot-ai-connect[data-step] input.kbot-settings__input:not([type="checkbox"]):not([type="radio"]) {
+    min-height: 44px;
+  }
+
+  .kbot-ai-connect .kbot-settings__link-btn {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .kbot-ai-connect .kbot-settings__input {
+    max-width: none;
+  }
+
+  .kbot-ai-connect__nav > button {
+    flex: 1 1 auto;
+  }
+
+  .kbot-ai-connect[data-step] :is(h2, h3).kbot-ai-connect__title {
+    font-size: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kbot-ai-connect__body {
+    animation: none;
+  }
+
+  .kbot-ai-connect .kbot-ai-connect__btn,
+  .kbot-ai-connect .kbot-ai-connect__btn--primary {
+    transition: none;
+  }
+
+  .kbot-ai-connect button:active:not(:disabled) {
+    transform: none;
+    transition: none;
+  }
+}

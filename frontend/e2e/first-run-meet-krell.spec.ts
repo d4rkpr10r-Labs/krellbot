@@ -113,6 +113,14 @@ async function mockAiAndKrell(page: Page, mock: Mock): Promise<void> {
         ],
       });
     }
+    // The connect wizard (M39.11): the engine's own brain guide, the provider's model list, and its cleanup.
+    if (path === "/api/v1/ai/brain-guide") return route.continue();
+    if (path === "/api/v1/ai/models" && request.method() === "POST") {
+      return json(route, { ok: true, models: [{ id: "claude-test" }], listed: true });
+    }
+    if (path === `/api/v1/ai/connections/${CONNECTION.id}` && request.method() === "DELETE") {
+      return json(route, { ok: true, effect: "changed", removed: CONNECTION.id });
+    }
     if (path === "/api/v1/ai/connections" && request.method() === "POST") {
       return json(route, {
         ok: true,
@@ -139,18 +147,21 @@ async function expectWelcome(page: Page): Promise<void> {
   const wizard = page.getByTestId("first-run-wizard");
   await expect(wizard).toBeVisible();
   await expect(wizard).toHaveAttribute("data-wizard-step", "welcome");
-  await expect(page.getByTestId("ai-connect-form")).toHaveCount(0);
+  await expect(page.getByTestId("ai-connect-wizard")).toHaveCount(0);
   await expect(page.getByTestId("first-run-wizard-primary")).toHaveText("Let’s go");
   await expect(page.getByTestId("first-run-wizard-meet-krell")).toHaveText(MEET_KRELL_LABEL);
   await expect(page.getByTestId("kbot-shell")).toHaveCount(0);
 }
 
+/** Through the connect wizard to its test screen: Next, the key, Next, the model, Next. */
 async function fillAndConnect(page: Page): Promise<void> {
-  const form = page.getByTestId("ai-connect-form");
-  await expect(form).toBeVisible();
-  await form.getByLabel("API key").fill("sk-test-not-a-real-key");
-  await form.getByLabel("Model", { exact: true }).fill("claude-test");
-  await form.getByRole("button", { name: "Connect", exact: true }).click();
+  const wizard = page.getByTestId("ai-connect-wizard");
+  await expect(wizard).toBeVisible();
+  await wizard.getByRole("button", { name: "Next", exact: true }).click();
+  await wizard.getByLabel("API key").fill("sk-test-not-a-real-key");
+  await wizard.getByRole("button", { name: "Next", exact: true }).click();
+  await wizard.getByRole("radio", { name: "claude-test" }).check();
+  await wizard.getByRole("button", { name: "Next", exact: true }).click();
 }
 
 test("Meet Krell connects a model, completes the wizard and opens Krell's opening in the Krell tab", async ({
@@ -172,6 +183,7 @@ test("Meet Krell connects a model, completes the wizard and opens Krell's openin
   await page.getByTestId("first-run-wizard-meet-krell").click();
   await expect(wizard).toHaveAttribute("data-wizard-step", "welcome");
   await fillAndConnect(page);
+  await page.getByTestId("ai-connect-wizard").getByRole("button", { name: "Finish", exact: true }).click();
 
   await expect(page.getByTestId("first-run-wizard")).toHaveCount(0);
   await journey.waitForSessionReady(page);
@@ -214,12 +226,16 @@ test("cancelling Meet Krell returns to welcome with nothing persisted", async ({
   expect(await wizardState(page)).toBeNull();
 
   await meet.click();
+  const connect = page.getByTestId("ai-connect-wizard");
+  await expect(connect).toBeVisible();
+  await connect.getByRole("button", { name: "Next", exact: true }).click();
   const form = page.getByTestId("ai-connect-form");
   await expect(form).toBeVisible();
-  // The form's fields stay inside its card at phone width.
+  // The provider screen's fields stay inside the frame at phone width.
   const width = await form.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
   expect(width.scroll, "connect form does not overflow at 390px").toBeLessThanOrEqual(width.client);
-  await form.getByRole("button", { name: "Cancel", exact: true }).click();
+  await connect.getByRole("button", { name: "Back", exact: true }).click();
+  await connect.getByRole("button", { name: "Skip", exact: true }).click();
 
   await expectWelcome(page);
   expect(await wizardState(page)).toBeNull();
@@ -244,7 +260,7 @@ test("an unusable model stays in the wizard and Back returns to welcome", async 
   await expect(page.getByTestId("ai-capability-failed")).toHaveText(FAILED_MESSAGE);
   const wizard = page.getByTestId("first-run-wizard");
   await expect(wizard).toHaveAttribute("data-wizard-step", "welcome");
-  await expect(page.getByTestId("ai-connect-form")).toBeVisible();
+  await expect(page.getByTestId("ai-connect-wizard")).toBeVisible();
   await expect(page.getByTestId("kbot-shell")).toHaveCount(0);
   await expect(page).not.toHaveURL(/[?&]view=krell(?:&|$)/);
   expect(await wizardState(page)).toBeNull();
@@ -252,7 +268,10 @@ test("an unusable model stays in the wizard and Back returns to welcome", async 
   await page.getByTestId("first-run-wizard-meet-krell-back").click();
   await expectWelcome(page);
   expect(await wizardState(page)).toBeNull();
-  expect(mock.aiWrites).toEqual(["POST /api/v1/ai/connections"]);
+  // The model list stores nothing; the one connection the check stored is removed on Back.
+  await expect
+    .poll(() => mock.aiWrites)
+    .toEqual(["POST /api/v1/ai/models", "POST /api/v1/ai/connections", `DELETE /api/v1/ai/connections/${CONNECTION.id}`]);
   expect(mock.starts).toBe(0);
   journey.assertGuards();
 });
