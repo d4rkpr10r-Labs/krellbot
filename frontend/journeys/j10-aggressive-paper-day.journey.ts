@@ -353,7 +353,23 @@ async function readStatus(page: Page, s: Strategy): Promise<Status> {
   const stopLine = await page.getByTestId("paper-resting-stop").innerText();
   const stop = /^Resting stop (\d+(?:\.\d+)?) /.exec(stopLine)?.[1] ?? null;
   return {entries: await page.getByTestId("paper-status-entries").innerText(), position: parsePosition(await page.getByTestId("paper-position").innerText()),
-    stop, text: await page.getByTestId("paper-workstation-first-viewport").innerText()};
+    stop, text: await settledText(page.getByTestId("paper-workstation-first-viewport"))};
+}
+
+/**
+ * A panel's text once it has settled: no loading line, and the same on two reads in a row. Paper status's run
+ * health goes back to "Checking paper run status…" whenever the panel's status read lands again, so one clean
+ * read is not enough.
+ */
+async function settledText(panel: Locator): Promise<string> {
+  let last = "";
+  await expect.poll(async () => {
+    const now = await panel.innerText();
+    const settled = now === last && !/Checking paper run status…|Reading (?:owned position|resting stop|paper chart)…/.test(now);
+    last = now;
+    return settled;
+  }, {message: "the panel settles", timeout: 20_000, intervals: [300]}).toBe(true);
+  return last;
 }
 
 /** A table's rows as {column header (lower case): cell text}, so added columns never shift what is read. */
