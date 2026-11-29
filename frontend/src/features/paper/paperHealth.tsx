@@ -1,4 +1,5 @@
 import { useEffect, useState, type JSX } from "react";
+import { SCHEDULER_SETUP_HREF } from "../operations/schedulerFocus";
 import type { PaperClient, PaperStatusSelect } from "./client";
 
 /** Closed feed failure codes served on `/api/v1/paper/health` (M28.5). */
@@ -141,14 +142,57 @@ function FeedRecoveryStep({ code }: { code: FeedFailureCode }): JSX.Element {
   </p>;
 }
 
+/** Said wherever an armed paper run has nothing to check it on its own (M39.38). */
+export const NOTHING_CHECKS_RUN = "Nothing checks this run automatically yet.";
+const TURN_ON_HOURLY_CHECK = "Turn on the hourly check";
+const OPERATIONS_HREF = "/?view=operations";
+
+/**
+ * True when a paper run is armed and paper health says the hourly check is
+ * not installed, or installed but not enabled: nothing will check the run
+ * until the person does. A read that doesn't say (a failed read) is not this.
+ */
+export function nothingChecksRun(health: PaperHealth | null): boolean {
+  if (health?.armed !== true) return false;
+  return health.scheduler_installed === false
+    || (health.scheduler_installed === true && health.scheduler_enabled === false);
+}
+
+/** "Review automatic checks": the Scheduler when it is the cause, else Operations. */
+export function automaticChecksHref(health: PaperHealth | null): string {
+  return nothingChecksRun(health) ? SCHEDULER_SETUP_HREF : OPERATIONS_HREF;
+}
+
+export type NothingChecksRunNoteProps = {
+  health: PaperHealth | null;
+  className?: string;
+  linkClassName?: string;
+  /** Called when the person follows the action, before the page opens. */
+  onFollow?: () => void;
+};
+
+/**
+ * "Nothing checks this run automatically yet." with one action, "Turn on the
+ * hourly check", which opens Operations → Scheduler with focus on its
+ * install control. Renders nothing unless `nothingChecksRun(health)`.
+ */
+export function NothingChecksRunNote({ health, className, linkClassName, onFollow }: NothingChecksRunNoteProps): JSX.Element | null {
+  if (!nothingChecksRun(health)) return null;
+  return <p className={className} data-testid="paper-nothing-checks-run">
+    {NOTHING_CHECKS_RUN}{" "}
+    <a className={linkClassName} href={SCHEDULER_SETUP_HREF} onClick={onFollow}>{TURN_ON_HOURLY_CHECK}</a>.
+  </p>;
+}
+
 export function PaperHealthDetails({ health }: { health: PaperHealth | null }): JSX.Element {
   const needsScheduler = health?.armed && (!health.scheduler_installed || !health.scheduler_enabled || health.scheduler_error);
   const failureCode = feedFailureCode(health);
   return <div data-testid="paper-run-health" role="status">
     <p>{paperHealthSentence(health)}</p>
+    <NothingChecksRunNote health={health} />
     {failureCode ? <FeedRecoveryStep code={failureCode} /> : null}
     {health?.last_check ? <p>Last check: {new Date(health.last_check * 1000).toLocaleString()}</p> : null}
     {health?.last_success ? <p>Last successful check: {new Date(health.last_success * 1000).toLocaleString()}</p> : null}
-    {needsScheduler ? <p>Automatic checks need attention. <a href="/?view=operations">Review automatic checks</a></p> : null}
+    {needsScheduler ? <p>Automatic checks need attention. <a href={automaticChecksHref(health)}>Review automatic checks</a></p> : null}
   </div>;
 }

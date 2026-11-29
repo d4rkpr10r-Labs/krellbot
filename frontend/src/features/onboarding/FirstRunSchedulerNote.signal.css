@@ -1,0 +1,35 @@
+/*
+ * First-run note when nothing checks the new paper run (M39.38) — Signal
+ * (KRELL-SIGNAL-20261010). Caution text, a seafoam link with the shared
+ * focus ring; the sage CTA stays the step's one primary.
+ */
+
+.kbot-first-run-scheduler-note {
+  margin: 0;
+  max-width: 40ch;
+  color: var(--caution-text, #e2c193);
+  font-size: 0.95rem;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.kbot-first-run-scheduler-note__action {
+  color: var(--seafoam, #a8d8d1);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.kbot-first-run-scheduler-note__action:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--seafoam, #a8d8d1));
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+@media (max-width: 719px) {
+  .kbot-first-run-scheduler-note__action {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
