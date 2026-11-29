@@ -358,6 +358,12 @@ def _position_series_from_journal(
     return _downsample_points(points)
 
 
+def _recorded_fee(item: dict) -> Decimal | None:
+    """The fee the paper venue recorded with a fill, or None for a fill written before it did."""
+    fee = _chart_decimal(item.get("fee"))
+    return Decimal(fee) if fee is not None else None
+
+
 def _fills_for_pair(state: dict, pair: str) -> list[dict]:
     """Return fill rows for ``pair`` with finite qty/price/ts_ms, sorted."""
     raw = state.get("recent_fills")
@@ -383,6 +389,7 @@ def _fills_for_pair(state: dict, pair: str) -> list[dict]:
                 "qty": Decimal(qty),
                 "price": Decimal(price),
                 "ts_ms": int(ts_ms),
+                "fee": _recorded_fee(item),
             }
         )
     fills.sort(key=lambda row: row["ts_ms"])
@@ -437,9 +444,10 @@ def _pnl_and_mark_series(
 
     P&L at each fill is ``cash + qty * fill_price − starting_cash`` after
     that fill is applied the way the paper venue applied it. The fee is the
-    venue's taker bps, rounded down to the pair's price step
-    (``price_decimals``, from ``_paper_fee_price_decimals``), so a flat P&L
-    equals the wallet's cash change exactly. Marks are the fill prices
+    one the venue recorded with the fill; a fill written before it recorded
+    fees is charged the venue's taker bps, rounded down to the pair's price
+    step (``price_decimals``, from ``_paper_fee_price_decimals``). Either way
+    a flat P&L equals the wallet's cash change exactly. Marks are the fill prices
     themselves: evidence, never a made-up candle series.
     """
     fee_bps = Decimal(_PAPER_TAKER_BPS.get(venue, 40))
@@ -450,7 +458,8 @@ def _pnl_and_mark_series(
 
     for fill in fills:
         notional = fill["qty"] * fill["price"]
-        fee = _paper_fee(notional, fee_bps, price_decimals)
+        # The fee the venue recorded, else (an older fill) the fee as the venue charges it.
+        fee = fill["fee"] if fill.get("fee") is not None else _paper_fee(notional, fee_bps, price_decimals)
         # Same order of operations as the venue's balance update.
         if fill["side"] == "buy":
             cash = cash - notional - fee
@@ -839,6 +848,7 @@ def _all_fills(state: dict) -> list[dict]:
                 "qty": Decimal(qty),
                 "price": Decimal(price),
                 "ts_ms": int(ts_ms),
+                "fee": _recorded_fee(item),
             }
         )
     fills.sort(key=lambda row: row["ts_ms"])
@@ -867,7 +877,11 @@ def _venue_equity_series(
     for fill in fills:
         pair = fill["pair"]
         notional = fill["qty"] * fill["price"]
-        fee = _paper_fee(notional, fee_bps, price_decimals_by_pair.get(pair))
+        fee = (
+            fill["fee"]
+            if fill.get("fee") is not None
+            else _paper_fee(notional, fee_bps, price_decimals_by_pair.get(pair))
+        )
         held = qty_by_pair.get(pair, Decimal(0))
         if fill["side"] == "buy":
             cash = cash - notional - fee
@@ -1243,6 +1257,106 @@ def project_forward_paper_ledger(home: Path) -> dict:
         "disclaimer": FORWARD_PAPER_LEDGER_DISCLAIMER,
         "events": events,
     }
+
+
+# ---- one paper run's fills (read-only) -------------------------------------
+
+
+def _fill_decimal(value: object) -> Decimal | None:
+    """A finite Decimal from a paper wallet value, else ``None``."""
+    if isinstance(value, (bool, float)) or not isinstance(value, (str, int, Decimal)):
+        return None
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError, ArithmeticError):
+        return None
+    return number if number.is_finite() else None
+
+
+def _exact(value: Decimal | None) -> str | None:
+    """An exact Decimal string with no exponent, or ``None``."""
+    return None if value is None else format(value, "f")
+
+
+def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) -> dict:
+    """One paper run's fills with side, quantity, price and fee.
+
+    Read-only, from ``<home>/run/paper-<venue>.json`` and the instrument
+    snapshot. A paper fill names its pair but not its pack, so a run's fills
+    are its venue and pair's, as Paper runs lists them: the newest ``limit``,
+    oldest first. Each row carries:
+
+    * ``qty`` and ``price`` — the wallet's exact Decimal strings.
+    * ``fee`` — what the wallet charged, in the quote asset: the fee the
+      venue recorded with the fill, or for a fill written before it did, the
+      fee priced as the venue charges it (``_paper_fee``). ``None`` when the
+      fill has none and the pair's instrument rules are unknown.
+    * ``kind`` — ``"stop"`` for a resting stop that fired, else ``"market"``.
+    * ``trigger`` — a stop fill's trigger, the ``stop_price`` the venue
+      records with it, else (an older stop fill) ``None``. Never guessed
+      from the fill price.
+
+    Balances (owned cash) and other pairs' fills are never in the body. The
+    caller validates ``venue`` and ``pair``; nothing here writes.
+    """
+    base, quote = base_quote(pair)
+    # The simulator persists Kraken's historical pair-derived balance key (see project_owned_position).
+    symbol = "BTC" if venue == "kraken" and pair == PAPER_WAVE_KRAKEN_BTC_USD else base
+    body: dict = {
+        "schema_version": SCHEMA_VERSION,
+        "mode": "paper",
+        "venue": venue,
+        "pair": pair,
+        "base": symbol,
+        "quote": quote,
+        "fills": [],
+    }
+    path = Path(home) / "run" / f"paper-{venue}.json"
+    try:
+        # Decimal, never a binary float, for any fraction the file holds.
+        state = json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
+    except (OSError, ValueError, InvalidOperation, RecursionError):
+        return body
+    raw = state.get("recent_fills") if isinstance(state, dict) else None
+    if not isinstance(raw, list):
+        return body
+    fills = [item for item in raw if isinstance(item, dict) and item.get("pair") == pair][-limit:]
+    if not fills:
+        return body
+
+    stamps: list[int] = []
+    for item in fills:
+        try:
+            stamps.append(int(item.get("ts_ms", 0) or 0))
+        except (TypeError, ValueError, ArithmeticError):
+            stamps.append(0)
+    # The rules as of the newest fill, as Portfolio's P&L reads them (_paper_fee_price_decimals).
+    price_decimals = _paper_fee_price_decimals(Path(home), venue, pair, [{"ts_ms": ts} for ts in stamps])
+    fee_bps = _PAPER_TAKER_BPS.get(venue)
+    rows: list[dict] = []
+    for item, ts_ms in zip(fills, stamps, strict=True):
+        qty = _fill_decimal(item.get("qty"))
+        price = _fill_decimal(item.get("price"))
+        stop = item.get("kind") == "stop"
+        # The fee the venue recorded with the fill. An older fill has none: price it as the
+        # venue charges it, and with no price step show none, never the unrounded fee.
+        fee = _fill_decimal(item.get("fee"))
+        if fee is None and qty is not None and price is not None and price_decimals is not None and fee_bps is not None:
+            fee = _paper_fee(qty * price, Decimal(fee_bps), price_decimals)
+        rows.append(
+            {
+                "coid": str(item.get("coid", "")),
+                "side": str(item.get("side", "")),
+                "kind": "stop" if stop else "market",
+                "qty": _exact(qty),
+                "price": _exact(price),
+                "fee": _exact(fee),
+                "trigger": _exact(_fill_decimal(item.get("stop_price"))) if stop else None,
+                "ts_ms": ts_ms,
+            }
+        )
+    body["fills"] = rows
+    return body
 
 
 def _revision(home: Path) -> str | None:

@@ -1,10 +1,11 @@
 /**
- * Plain-words phrases for Krell's tool calls (M39.6, M39.24). Contract: KRELL-SIGNAL-20261010.
+ * Plain-words phrases for Krell's tool calls (M39.6, M39.24, M39.26). Contract: KRELL-SIGNAL-20261010.
  *
  * One entry per tool the engine exposes to Krell (`ToolSpec` in
  * `src/krellbot/agent/core.py` and `tools_*.py`, plus Krell's own
- * `set_profile`, `highlight` and `suggest_replies`), and one plain label per
- * parameter and agent limit a confirm card can show.
+ * `set_profile`, `highlight` and `suggest_replies`), one plain label per
+ * parameter and agent limit a confirm card can show, and the lines of a
+ * paper-arm card's strategy risk (`strategyRiskLines`).
  * `KrellToolPhrasesComplete.test.ts` reads those lists from the engine's
  * files, so a new tool, parameter or limit without a phrase fails there.
  *
@@ -369,6 +370,56 @@ const PARAM_LABELS = new Map<string, string>([
   ["bar_ts", "Bar time (ms)"],
   ["step_id", "Tour step"],
 ]);
+
+/** The heading over a paper-arm card's strategy risk (M39.26). */
+export const STRATEGY_RISK_HEADING = "The strategy's own risk";
+
+/** What a paper-arm card says when the engine could not read the strategy's risk (`strategy_risk: null`). */
+export const STRATEGY_RISK_UNREADABLE = "The strategy's risk couldn't be read.";
+
+/**
+ * A non-negative plain decimal as the engine writes one: "2", "2.5". The engine sends only values inside the
+ * pack schema's bounds; anything else is never shown as a value.
+ */
+const PLAIN_DECIMAL = /^[0-9]+(\.[0-9]+)?$/;
+
+function plainDecimal(value: unknown): string | null {
+  return typeof value === "string" && PLAIN_DECIMAL.test(value) ? value : null;
+}
+
+/** "Stop: 3% below entry" or "Stop: 2× ATR below entry", from the pack's stop in its own terms. */
+function stopLine(stop: unknown): string | null {
+  const terms = record(stop);
+  if (terms.kind === "pct") {
+    const value = plainDecimal(terms.value);
+    return value === null ? null : `Stop: ${value}% below entry.`;
+  }
+  if (terms.kind === "atr") {
+    const mult = plainDecimal(terms.mult);
+    return mult === null ? null : `Stop: ${mult}× ATR below entry.`;
+  }
+  return null;
+}
+
+/**
+ * A paper-arm card's lines for the strategy's own risk, from the engine's
+ * `strategy_risk` (the revision that will arm): the most risk per trade, the
+ * stop, and the daily loss limit the arm applies. Each is a plain sentence
+ * with the engine's value exactly as sent. `null` when the engine could not
+ * read it, or sent anything but its own exact form: the card then says so,
+ * and never guesses.
+ */
+export function strategyRiskLines(risk: unknown): string[] | null {
+  if (typeof risk !== "object" || risk === null || Array.isArray(risk)) return null;
+  const fields = risk as Record<string, unknown>;
+  const most = plainDecimal(fields.max_account_pct);
+  const stop = stopLine(fields.stop);
+  const limit = plainDecimal(fields.daily_loss_limit);
+  const daily =
+    fields.daily_loss_limit === null ? "Daily loss limit: off." : limit === null ? null : `Daily loss limit: ${limit}% of starting cash.`;
+  if (most === null || stop === null || daily === null) return null;
+  return [`Most risk per trade: ${most}% of the account.`, stop, daily];
+}
 
 /** Plain labels for the agent limits a confirm card can show (`confirm_limits`), close to Settings → Agents & limits. */
 const LIMIT_LABELS = new Map<string, string>([

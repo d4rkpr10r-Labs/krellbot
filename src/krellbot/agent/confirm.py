@@ -43,6 +43,11 @@ human presses Confirm, and the same call with that ticket runs once.
   ``needs_confirm`` result before the model sees it.
 - Only Krell receives tickets. External MCP actors need no Krellbot-side
   confirm, because their own client asks the human before each call.
+- A ``needs_confirm`` result may carry display-only fields beside its
+  ``confirm`` ticket (:data:`DISPLAY_ONLY_KEYS`, M39.26): a ``paper_arm``
+  card's ``strategy_risk`` (:func:`arm_strategy_risk`). They are outside the
+  params a ticket binds and runs, and a model never reads them
+  (:func:`for_model`).
 
 The refusal codes live here; :mod:`krellbot.agent.core` re-exports them.
 """
@@ -50,16 +55,22 @@ The refusal codes live here; :mod:`krellbot.agent.core` re-exports them.
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import hmac
+import json
 import math
 import secrets
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
+from importlib import resources
 from pathlib import Path
 from typing import Literal
+
+import jsonschema
 
 from krellbot.agent.actors import Actor
 from krellbot.agent.limits import DISARM_TOOLS, PAUSE_RESUME_TOOLS, TOOL_PAPER_ARM
@@ -308,10 +319,95 @@ def confirm_limits(home: Path, tool: str) -> dict:
     return {}
 
 
+# Fields a ``needs_confirm`` result may carry beside its ``confirm`` ticket
+# for the person's card only (M39.26). A ticket never binds them and a model
+# never reads them.
+DISPLAY_ONLY_KEYS: tuple[str, ...] = ("strategy_risk",)
+
+
+@functools.cache
+def _risk_rule() -> jsonschema.Draft202012Validator:
+    """The pack schema's own ``risk`` rule (``$defs/risk`` in ``krellbot/pack/schema.json``), which the arm lints on Confirm."""
+    schema = json.loads(resources.files("krellbot.pack").joinpath("schema.json").read_text(encoding="utf-8"))
+    return jsonschema.Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/risk"})
+
+
+def _number_text(value: object) -> str:
+    """A JSON number the risk rule accepted, read as ``run.arm_pack`` reads it (``Decimal(str(value))``), as plain text."""
+    return plain_decimal(Decimal(str(value)))
+
+
+# Not ``application.paper._assumption_stop``: that one describes any positive
+# stop for Paper status and formats before it checks; the card must hold the
+# pack schema's own bounds before it formats anything (M39.26).
+def _stop_terms(stop: dict) -> dict:
+    """A schema-valid ``risk.stop`` in its own terms: ``{"kind": "pct", "value"}`` or ``{"kind": "atr", "mult", "len"}``."""
+    if stop["type"] == "pct":
+        return {"kind": "pct", "value": _number_text(stop["pct"])}
+    return {"kind": "atr", "mult": _number_text(stop["mult"]), "len": _number_text(stop["len"])}
+
+
+def arm_strategy_risk(pack_bytes: bytes, *, daily_loss_limit_pct: Decimal | None) -> dict | None:
+    """The strategy's own risk a ``paper_arm`` confirm card shows; ``None`` when it cannot be read.
+
+    ``pack_bytes`` are the bytes the call's policy step read once and the
+    ticket binds (``pack_sha256``): the revision that will arm, never a newer
+    one. Their ``risk`` must pass the pack schema's own ``risk`` rule first
+    (:func:`_risk_rule`): JSON numbers within its bounds, so
+    ``max_account_pct`` is an integer from 1 to 100, a ``pct`` stop is above
+    0 and at most 100, and an ATR stop has a ``mult`` above 0 and at most 20
+    and an integer ``len`` from 2 to 600. Anything else is ``None``, before
+    any number is formatted: the arm's lint refuses such a pack on Confirm,
+    and an unbounded number must not grow the card. The values are exact
+    plain decimal strings:
+
+    - ``max_account_pct``: the pack's ``risk.max_account_pct``, the value the
+      agent limits checked (:func:`~krellbot.application.paper.arm_terms`);
+    - ``stop``: the pack's ``risk.stop`` in its own terms, ``{"kind": "pct",
+      "value"}`` or ``{"kind": "atr", "mult", "len"}``;
+    - ``daily_loss_limit``: the percent of starting cash the arm sets on the
+      new record, which is the call's ``daily_loss_limit_pct`` as
+      ``paper_arm`` parsed it, or ``None`` when the arm sets none (off). A
+      market is armed once, so no other setting applies to a new arm.
+
+    Display only: it is never hashed, never run, and never sent to a model.
+    """
+    try:
+        pack = json.loads(pack_bytes.decode("utf-8"))
+        risk = pack.get("risk") if isinstance(pack, dict) else None
+        if not _risk_rule().is_valid(risk):
+            return None
+        return {
+            "max_account_pct": _number_text(risk["max_account_pct"]),
+            "stop": _stop_terms(risk["stop"]),
+            "daily_loss_limit": None if daily_loss_limit_pct is None else plain_decimal(daily_loss_limit_pct),
+        }
+    except (ArithmeticError, MemoryError, OverflowError, RecursionError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def for_model(result: object) -> object:
+    """What a model may read of a tool result: a ``needs_confirm`` result without its display-only fields.
+
+    Any other value is returned as it is. The person's result is never changed.
+    """
+    if not isinstance(result, dict) or result.get("effect") != "needs_confirm":
+        return result
+    return {key: value for key, value in result.items() if key not in DISPLAY_ONLY_KEYS}
+
+
+def card_fields(result: object) -> dict:
+    """The display-only fields a ``needs_confirm`` result carries for the person's card (maybe none)."""
+    if not isinstance(result, dict) or result.get("effect") != "needs_confirm":
+        return {}
+    return {key: result[key] for key in DISPLAY_ONLY_KEYS if key in result}
+
+
 __all__ = [
     "CODE_CONFIRM_MISMATCH",
     "CODE_CONFIRM_REQUIRED",
     "CODE_CONFIRM_UNKNOWN",
+    "DISPLAY_ONLY_KEYS",
     "MAX_LIVE_TICKETS_PER_ACTOR",
     "MESSAGE_CONFIRM_MISMATCH",
     "MESSAGE_CONFIRM_PARAMS",
@@ -323,6 +419,9 @@ __all__ = [
     "ConfirmParamsError",
     "ConfirmTicket",
     "ConsumeOutcome",
+    "arm_strategy_risk",
+    "card_fields",
     "confirm_limits",
+    "for_model",
     "params_digest",
 ]

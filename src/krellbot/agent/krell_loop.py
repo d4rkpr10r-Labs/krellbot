@@ -44,9 +44,11 @@ These rules hold everywhere here:
 - **The model reads a bounded view** (M39.22). Each result is wrapped as
   :func:`model_view` shows it, on the first send and on every re-send of the
   history: a backtest or compare result leaves out its per-bar trace, and
-  any other result is capped at 32 KiB. The stored conversation and the
-  ``tool_result`` event keep the full result, so the person's cards do not
-  change.
+  any other result is capped at 32 KiB. A ``paper_arm`` card's display-only
+  ``strategy_risk`` (M39.26) is left out of what the model reads, and the
+  ``confirm_request`` event carries it beside the ticket. The stored
+  conversation and the ``tool_result`` event keep the full result, so the
+  person's cards do not change.
 
 A turn ends with an answer (M39.3): it allows :data:`MAX_TOOL_CALLS_PER_TURN`
 tool calls. A call whose tool and arguments match one refused earlier in the
@@ -115,7 +117,13 @@ from krellbot.agent import budget as token_budget
 from krellbot.agent.actors import KRELL
 from krellbot.agent.assemble import build_agent_core
 from krellbot.agent.audit import Outcome, append_agent_record
-from krellbot.agent.confirm import CODE_CONFIRM_UNKNOWN, MESSAGE_CONFIRM_UNKNOWN, ConfirmLedger
+from krellbot.agent.confirm import (
+    CODE_CONFIRM_UNKNOWN,
+    MESSAGE_CONFIRM_UNKNOWN,
+    ConfirmLedger,
+    card_fields,
+    for_model,
+)
 from krellbot.agent.conversation_store import ConversationStore, Profile, StoredMessage, StoreError
 from krellbot.agent.core import SCHEMA_VERSION, AgentToolCore
 from krellbot.agent.persona import MODE_QUESTION, OPENING_LINE, system_prompt
@@ -433,14 +441,18 @@ def model_view(value: Any) -> Any:
     """What the model reads of a tool result: a copy without any ``ticket_id`` or ``confirm_ticket`` key, bounded.
 
     The human's confirm card needs the ticket id; the model must never have
-    it, or it could try to confirm its own calls. The copy is made plain
-    JSON, as :func:`wrap_tool_result` sends it (a ``Decimal`` becomes its
-    text), and then bounded (:func:`~krellbot.agent.tools_read.bounded_result`,
+    it, or it could try to confirm its own calls. A ``needs_confirm``
+    result's display-only card fields (a ``paper_arm`` card's
+    ``strategy_risk``, M39.26) are left out too
+    (:func:`~krellbot.agent.confirm.for_model`), so the model reads the card
+    as it did before. The copy is made plain JSON, as
+    :func:`wrap_tool_result` sends it (a ``Decimal`` becomes its text), and
+    then bounded (:func:`~krellbot.agent.tools_read.bounded_result`,
     M39.22): a backtest or compare result leaves out its per-bar trace, and
     any other result over 32 KiB is capped. The person's result (the stored
     message and the ``tool_result`` event) is never changed.
     """
-    view = _without_tickets(value)
+    view = _without_tickets(for_model(value))
     if not isinstance(view, dict):
         return view
     return bounded_result(json.loads(json.dumps(view, default=str)))
@@ -1321,7 +1333,8 @@ class KrellLoop:
             yield {"type": "highlight", "test_id": highlight}
         confirm = result.get("confirm")
         if result.get("effect") == "needs_confirm" and isinstance(confirm, dict):
-            yield {"type": "confirm_request", "id": call.id, "confirm": confirm}
+            # The card's display-only fields (``strategy_risk``) travel beside the ticket, as in the result.
+            yield {"type": "confirm_request", "id": call.id, "confirm": confirm, **card_fields(result)}
         return result
 
     def _run_set_profile(self, args: object) -> dict:

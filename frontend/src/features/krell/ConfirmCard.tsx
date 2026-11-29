@@ -5,7 +5,10 @@
  * Drawn only from a `needs_confirm` result or a `confirm_request` event the
  * engine sent. It asks in plain words ("Arm on paper?") and shows the
  * parameters, the agent limits that apply and the estimate, each named by
- * `toolPhrases.ts` with its value exactly as the engine sent it. A Details
+ * `toolPhrases.ts` with its value exactly as the engine sent it. A paper arm
+ * also shows the strategy's own risk (M39.26) next to the agent limits: the
+ * engine's display-only `strategy_risk`, read from the revision that will
+ * arm, which the card's accessible description repeats. A Details
  * disclosure, collapsed at first, shows the exact tool and parameters that
  * will run, raw. Confirm is the conversation's one sage primary; Not now is
  * secondary. The engine decides on every press:
@@ -29,7 +32,14 @@
  */
 import { Fragment, useEffect, useId, useReducer, useState, type JSX, type ReactNode } from "react";
 import type { KrellItem } from "./KrellConversationProvider";
-import { confirmTitle, limitLabel, paramLabel } from "./toolPhrases";
+import {
+  STRATEGY_RISK_HEADING,
+  STRATEGY_RISK_UNREADABLE,
+  confirmTitle,
+  limitLabel,
+  paramLabel,
+  strategyRiskLines,
+} from "./toolPhrases";
 
 export type ConfirmOutcome =
   | { kind: "open" }
@@ -161,6 +171,38 @@ function Facts({ label, rows, empty = "" }: FactsProps): JSX.Element {
   );
 }
 
+/**
+ * A paper-arm card's strategy risk (M39.26): the most risk per trade, the
+ * stop and the daily loss limit of the revision that will arm, as the engine
+ * read them, or that it couldn't read them. `id` is what the card's
+ * accessible description reads, so a screen reader hears the same sentence.
+ */
+function StrategyRisk({ id, risk }: { id: string; risk: unknown }): JSX.Element {
+  const headingId = `${id}-heading`;
+  const lines = strategyRiskLines(risk);
+  return (
+    <>
+      <p className="kbot-krell__card-sub" id={headingId}>
+        {STRATEGY_RISK_HEADING}
+      </p>
+      {lines === null ? (
+        <p className="kbot-krell__card-detail" id={id}>
+          {STRATEGY_RISK_UNREADABLE}
+        </p>
+      ) : (
+        <ul className="kbot-krell__risk" id={id} aria-labelledby={headingId}>
+          {lines.map((line, index) => (
+            <Fragment key={index}>
+              {index > 0 ? " " : null}
+              <li>{line}</li>
+            </Fragment>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
 /** Collapsed at first: the exact tool and parameters that will run, as the engine holds them. */
 function Details({ tool, params }: { tool: string; params: Record<string, unknown> }): JSX.Element {
   const rows: FactRows = Object.entries(params).map(([name, value]) => [name, exact(value)]);
@@ -202,6 +244,7 @@ export function ConfirmCard({
   onDecline,
 }: ConfirmCardProps): JSX.Element {
   const titleId = useId();
+  const riskId = useId();
   // Pressed here and not yet answered. Cleared when the stream the press
   // started ends; the outcome then says whether the card can be pressed again.
   const [pressed, setPressed] = useState(false);
@@ -240,9 +283,16 @@ export function ConfirmCard({
   const params = isRecord(request.params) ? request.params : {};
   const limits = isRecord(request.limits) ? request.limits : {};
   const estimate = isRecord(request.estimate) ? request.estimate : {};
+  // Sent only with a paper arm: its value may be null (the engine couldn't read it).
+  const showsRisk = "strategy_risk" in request;
 
   return (
-    <div className="kbot-krell__card kbot-krell__card--confirm" role="group" aria-labelledby={titleId}>
+    <div
+      className="kbot-krell__card kbot-krell__card--confirm"
+      role="group"
+      aria-labelledby={titleId}
+      aria-describedby={showsRisk ? riskId : undefined}
+    >
       <p className="kbot-krell__card-title" id={titleId}>
         {confirmTitle(tool, params)}
       </p>
@@ -256,6 +306,7 @@ export function ConfirmCard({
         rows={Object.entries(limits).map(([name, value]) => [limitLabel(name), limitText(value)])}
         empty="No agent limits apply to this tool."
       />
+      {showsRisk ? <StrategyRisk id={riskId} risk={request.strategy_risk} /> : null}
       <Facts
         label="Estimate"
         rows={[

@@ -321,6 +321,7 @@ class PaperVenue:
                 "qty": _quantize(qty, rules.lot_decimals),
                 "price": buy_price,
                 "ts_ms": ts_ms,
+                "fee": fee,
             }
         )
 
@@ -390,6 +391,7 @@ class PaperVenue:
                 "qty": _quantize(qty, rules.lot_decimals),
                 "price": sell_price,
                 "ts_ms": ts_ms,
+                "fee": fee,
             }
         )
         # Remove the resting stop + entry order for this pair+coid.
@@ -512,6 +514,7 @@ class PaperVenue:
         )
         self._state["balances"][base] = self._state["balances"].get(base, Decimal(0)) - q
         self._state["balances"][quote] = self._state["balances"].get(quote, Decimal(0)) + proceeds - fee
+        trigger = self.resting_stop(pair)  # the stop that fired, kept with its fill before it is dropped
 
         ts_ms = int((self._clock() if self._clock else _now_seconds()) * 1000)
         self._state["recent_fills"].append(
@@ -525,6 +528,8 @@ class PaperVenue:
                 "ts_ms": ts_ms,
                 "kind": "stop",
                 **({"order_coid": order_coid} if order_coid else {}),
+                "fee": fee,
+                **({"stop_price": trigger} if trigger is not None else {}),
             }
         )
         # Drop the resting stop for this pair.
