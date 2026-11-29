@@ -37,17 +37,17 @@ describe("Paper status's present sentence", () => {
 
 describe("the short reason for a refusal that is history", () => {
   it("says what held the buy without claiming it still holds", () => {
-    expect(refusalHistory("daily_loss_limit")).toBe("Held by the daily loss limit");
+    expect(refusalHistory("daily_loss_limit")).toBe("Held: today's loss reached the limit");
     expect(refusalHistory("loss_limit_unavailable")).toBe("Held: the day's loss couldn't be worked out");
     expect(HELD_BY_PAUSE).toBe("Held: new buys were paused");
     expect(HELD_BY_KILL_SWITCH).toBe("Held: the kill switch was engaged");
     for (const code of ["daily_loss_limit", "loss_limit_unavailable"]) {
-      expect(refusalHistory(code)).not.toMatch(/today|until|keep running/i);
+      expect(refusalHistory(code)).not.toMatch(/until|keep running/i);
     }
   });
 
   it("reads in the middle of a line with a small first letter", () => {
-    expect(inLine(refusalHistory("daily_loss_limit"))).toBe("held by the daily loss limit");
+    expect(inLine(refusalHistory("daily_loss_limit"))).toBe("held: today's loss reached the limit");
     expect(inLine(HELD_BY_PAUSE)).toBe("held: new buys were paused");
   });
 });
@@ -67,11 +67,19 @@ describe("a code with no plain words yet", () => {
 describe("a served summary's refusal code", () => {
   it("reads as the short reason and leaves the rest as served", () => {
     expect(summaryWithPlainRefusal("15 ticks, last refusal daily_loss_limit", "daily_loss_limit")).toBe(
-      "15 ticks, last refusal: held by the daily loss limit",
+      "15 ticks, last buy held: today's loss reached the limit",
     );
     expect(summaryWithPlainRefusal("15 ticks, 10 fills, last refusal daily_loss_limit, closed", "daily_loss_limit")).toBe(
-      "15 ticks, 10 fills, last refusal: held by the daily loss limit, closed",
+      "15 ticks, 10 fills, last buy held: today's loss reached the limit, closed",
     );
+    expect(summaryWithPlainRefusal("4 ticks, 1 fill, last refusal store_full, closed", "store_full")).toBe(
+      "4 ticks, 1 fill, last refusal: store full, closed",
+    );
+    // A code named like an inherited object key is still just humanised.
+    expect(summaryWithPlainRefusal("2 ticks, last refusal constructor", "constructor")).toBe(
+      "2 ticks, last refusal: constructor",
+    );
+    expect(refusalHistory("toString")).toBe("ToString");
     expect(summaryWithPlainRefusal("4 ticks, 1 fill, no refusal, closed", null)).toBe(
       "4 ticks, 1 fill, no refusal, closed",
     );

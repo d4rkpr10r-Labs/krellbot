@@ -52,7 +52,7 @@ describe("Paper runs' refusals in plain words", () => {
     render(<LastRunsPanel client={client([run()])} />);
     const row = await screen.findByTestId("paper-last-runs-row-kraken-SOLUSD");
     const refusal = cells(row)["Last refusal"];
-    expect(refusal.textContent).toBe("Held by the daily loss limit");
+    expect(refusal.textContent).toBe("Held: today's loss reached the limit");
     expect(refusal.getAttribute("title")).toBe("daily_loss_limit");
     expect(row.textContent).not.toContain("daily_loss_limit");
   });
@@ -66,22 +66,22 @@ describe("Paper runs' refusals in plain words", () => {
       />,
     );
     const row = await screen.findByTestId("paper-last-runs-row-kraken-SOLUSD");
-    expect(cells(row)["Last refusal"].textContent).toBe("Held by the daily loss limit");
-    expect(cells(row).Result.textContent).toBe("18 ticks, 10 fills, last refusal: held by the daily loss limit, closed");
-    expect(row.textContent).not.toMatch(/keep running|until 00:00|today/i);
+    expect(cells(row)["Last refusal"].textContent).toBe("Held: today's loss reached the limit");
+    expect(cells(row).Result.textContent).toBe("18 ticks, 10 fills, last buy held: today's loss reached the limit, closed");
+    expect(row.textContent).not.toMatch(/keep running|until 00:00/i);
   });
 
   it("names the refusal in the Result, in the row and in the run's detail", async () => {
     render(<LastRunsPanel client={client([run()])} />);
     const row = await screen.findByTestId("paper-last-runs-row-kraken-SOLUSD");
     const result = cells(row).Result;
-    expect(result.textContent).toBe("15 ticks, 10 fills, last refusal: held by the daily loss limit, active");
+    expect(result.textContent).toBe("15 ticks, 10 fills, last buy held: today's loss reached the limit, active");
     expect(result.getAttribute("title")).toBe("daily_loss_limit");
 
     fireEvent.click(row);
     const detail = screen.getByTestId("paper-last-runs-detail");
     expect(within(detail).getByTestId("paper-last-runs-detail-summary").textContent).toBe(
-      "15 ticks, 10 fills, last refusal: held by the daily loss limit, active",
+      "15 ticks, 10 fills, last buy held: today's loss reached the limit, active",
     );
   });
 

@@ -65,7 +65,7 @@ describe("a held entry in the Operations journal", () => {
     const text = await detailOf(
       heldTick({ intent_refused: "daily_loss_limit" }, "refused: daily_loss_limit (SOLUSD)"),
     );
-    expect(text).toBe("Buy held by the daily loss limit (SOLUSD)");
+    expect(text).toBe("Buy held: today's loss reached the limit (SOLUSD)");
   });
 
   it("reads as held when the day's loss couldn't be worked out", async () => {
@@ -98,7 +98,7 @@ describe("a held entry in the Operations journal", () => {
           "refused: daily_loss_limit (SOLUSD)",
         ),
       ),
-    ).toBe("Buy held by the daily loss limit · Stop filled, sold 11.65794 (SOLUSD)");
+    ).toBe("Buy held: today's loss reached the limit · Stop filled, sold 11.65794 (SOLUSD)");
     cleanup();
     expect(
       await detailOf(

@@ -37,13 +37,13 @@ describe("the fleet's Result in plain words", () => {
   it("names the daily loss limit as what held the buy, with the code in its title", async () => {
     render(<FleetArmedList client={client([deployment()])} />);
     const result = await screen.findByTestId("fleet-armed-last-result");
-    expect(result.textContent).toBe("15 ticks, last refusal: held by the daily loss limit");
+    expect(result.textContent).toBe("15 ticks, last buy held: today's loss reached the limit");
     expect(result.textContent).not.toMatch(/daily_loss_limit|until 00:00|keep running/);
     expect(result.getAttribute("title")).toBe("daily_loss_limit");
 
     fireEvent.click(screen.getByTestId("fleet-armed-row"));
     const selected = await screen.findByTestId("fleet-armed-selected-result");
-    expect(selected.textContent).toBe("15 ticks, last refusal: held by the daily loss limit");
+    expect(selected.textContent).toBe("15 ticks, last buy held: today's loss reached the limit");
     expect(selected.getAttribute("title")).toBe("daily_loss_limit");
   });
 

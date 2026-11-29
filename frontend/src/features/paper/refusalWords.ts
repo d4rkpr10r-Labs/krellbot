@@ -18,11 +18,11 @@ const HELD_NOW: Readonly<Record<string, string>> = {
   loss_limit_unavailable: "today's loss can't be worked out",
 };
 
-/** What held a buy, in any tense. */
-const HELD_THEN: Readonly<Record<string, string>> = {
-  daily_loss_limit: "Held by the daily loss limit",
-  loss_limit_unavailable: "Held: the day's loss couldn't be worked out",
-};
+/** What held a buy, in any tense: "Held: <reason>". A Map, so no code can name an inherited key. */
+const HELD_THEN: ReadonlyMap<string, string> = new Map([
+  ["daily_loss_limit", "Held: today's loss reached the limit"],
+  ["loss_limit_unavailable", "Held: the day's loss couldn't be worked out"],
+]);
 
 /** A buy the pause held, in any tense. Not a refusal code: the tick says new buys were paused. */
 export const HELD_BY_PAUSE = "Held: new buys were paused";
@@ -37,14 +37,14 @@ function humanise(code: string): string {
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 }
 
-/** Words that start a sentence, for the middle of a line: "Held by…" → "held by…". */
+/** Words that start a sentence, for the middle of a line: "Held: …" → "held: …". */
 export function inLine(words: string): string {
   return `${words.charAt(0).toLowerCase()}${words.slice(1)}`;
 }
 
-/** What held the buy, in any tense: "Held by the daily loss limit". */
+/** What held the buy, in any tense: "Held: today's loss reached the limit". */
 export function refusalHistory(code: string): string {
-  return HELD_THEN[code] ?? humanise(code);
+  return HELD_THEN.get(code) ?? humanise(code);
 }
 
 export type RefusalContext = {
@@ -69,8 +69,9 @@ export function refusalSentence(code: string, context: RefusalContext = {}): str
 
 /**
  * A served run or fleet summary ("15 ticks, last refusal daily_loss_limit")
- * with its refusal code as the short reason: "15 ticks, last refusal: held
- * by the daily loss limit". Anything else in the summary stays as served.
+ * with its refusal code as the short reason. A held buy reads "last buy
+ * held: today's loss reached the limit"; any other code "last refusal:
+ * insufficient cash". Anything else in the summary stays as served.
  */
 export function summaryWithPlainRefusal(summary: string, code: string | null): string {
   if (code === null || code === "") {
@@ -82,5 +83,7 @@ export function summaryWithPlainRefusal(summary: string, code: string | null): s
   if (at < 0 || (end < summary.length && summary[end] !== ",")) {
     return summary;
   }
-  return `${summary.slice(0, at)}last refusal: ${inLine(refusalHistory(code))}${summary.slice(end)}`;
+  const history = inLine(refusalHistory(code));
+  const clause = HELD_THEN.has(code) ? `last buy ${history}` : `last refusal: ${history}`;
+  return `${summary.slice(0, at)}${clause}${summary.slice(end)}`;
 }
