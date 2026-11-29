@@ -21,13 +21,23 @@
  * labeled fixture snapshot, as the paper acceptance suite pins them.
  *
  * Every assertion reads the screen. Engine state (wallets, journal) is read
- * only to cross-check what the screen shows. J10.1 and J10.2 pass; J10.3 to
- * J10.7 pin what the product gets wrong today (docs/milestones/PARKING.md).
+ * only to cross-check what the screen shows. J10.1 and J10.2 pass. J10.2's
+ * Home export "matches the on-screen ledger to the cent" means: each coin's
+ * exported cash equals its on-screen free cash as an exact decimal string
+ * (ETH's as shown before its run was stopped), holdings are equal by Decimal
+ * value, and each pair's fills are equal by pair, side and coid. Fill
+ * quantities and prices are not on screen until M39.29, so they are not
+ * compared.
+ *
+ * J10.3 to J10.7 pin what the product gets wrong today
+ * (docs/milestones/PARKING.md; fixed by M39.28 to M39.32). Each arms and ticks
+ * only what it needs, asserts its preconditions as real checks, and only
+ * then marks its one pinned check as expected to fail (see `pinned`).
  */
 import {mkdirSync, readFileSync, readdirSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {gunzipSync} from "node:zlib";
-import type {Page} from "@playwright/test";
+import type {Locator, Page} from "@playwright/test";
 import {test, expect, type JourneyScope} from "../e2e/journey-harness/journey-harness";
 import {REPO_ROOT} from "../e2e/journey-harness/spawn-layer";
 import {tickPaperFixture, persistedState} from "./helpers/paper-steps";
@@ -92,6 +102,7 @@ function cmp(a: Dec, b: Dec): number {
   return x < y ? -1 : x > y ? 1 : 0;
 }
 function sub(a: Dec, b: Dec): Dec { const s = Math.max(a.scale, b.scale); return {units: rescale(a, s) - rescale(b, s), scale: s}; }
+function abs(a: Dec): Dec { return {units: a.units < 0n ? -a.units : a.units, scale: a.scale}; }
 /** To the cent, half to even (Decimal's default). */
 function cents(a: Dec): string {
   const d = a.scale >= 2 ? 10n ** BigInt(a.scale - 2) : 1n;
@@ -99,8 +110,21 @@ function cents(a: Dec): string {
   const rest = a.scale >= 2 ? a.units - units * d : 0n;
   const twice = (rest < 0n ? -rest : rest) * 2n;
   if (twice > d || (twice === d && units % 2n !== 0n)) units += a.units < 0n ? -1n : 1n;
-  const neg = units < 0n; const abs = (neg ? -units : units).toString().padStart(3, "0");
-  return `${neg ? "-" : ""}${abs.slice(0, -2)}.${abs.slice(-2)}`;
+  const neg = units < 0n; const digits = (neg ? -units : units).toString().padStart(3, "0");
+  return `${neg ? "-" : ""}${digits.slice(0, -2)}.${digits.slice(-2)}`;
+}
+/** The first signed amount in a screen line, however it is written: "-6.61", "−6.61 USD", "+1,007.12". */
+function amountIn(text: string): Dec {
+  const m = /([-−+]?)\s*[$€£]?\s*(\d[\d,]*(?:\.\d+)?)/.exec(text);
+  if (!m) throw new Error(`no amount in ${JSON.stringify(text)}`);
+  return dec(`${m[1] === "-" || m[1] === "−" ? "-" : ""}${m[2].replace(/,/g, "")}`);
+}
+/** A regex for `value` as a screen may write it: thousands separators and trailing zeros allowed. */
+function decimalOnScreen(value: string): RegExp {
+  const [whole, frac = ""] = value.split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",?");
+  const fraction = frac.replace(/0+$/, "");
+  return new RegExp(`(?<![\\d.])${grouped}${fraction ? `\\.${fraction}0*` : "(?:\\.0+)?"}(?![\\d])`);
 }
 
 // ---- engine cross-checks -------------------------------------------------------
@@ -125,6 +149,11 @@ function ticksOf(home: string, s: Strategy): TickRecord[] {
  * Instrument rules for the three pairs, labeled as a fixture. An offline tick
  * reads them only from this snapshot (it never fetches public metadata), and
  * only SUIUSD has built-in fallback rules.
+ *
+ * The 0.01 price step is also the step the paper venue rounds each fee down
+ * to, so J10.7's cent gaps depend on it. Every venue gets the same 1.00
+ * min_notional and 0.00001 lot, so J10 does not test venue-specific
+ * min-notional or lot-size refusals.
  */
 function seedFixtureInstrumentRules(home: string): void {
   const records: Record<string, Record<string, unknown>> = {};
@@ -141,7 +170,8 @@ function seedFixtureInstrumentRules(home: string): void {
 /**
  * The daily loss gate counts the tick clock's UTC day, not the bars' (the
  * replayed bars are all dated 2026-03-02). A scenario whose limit must hold
- * starts after 00:00 UTC if it could otherwise run across it.
+ * starts after 00:00 UTC if it could otherwise run across it. `needMs` is
+ * about twice the scenario's measured time.
  */
 async function stayInOneUtcDay(page: Page, needMs: number): Promise<void> {
   const toMidnight = 86_400_000 - (Date.now() % 86_400_000);
@@ -151,19 +181,40 @@ async function stayInOneUtcDay(page: Page, needMs: number): Promise<void> {
   await page.waitForTimeout(toMidnight + 2_000);
 }
 
+/**
+ * Run an expected failure's one pinned check. Playwright (1.62) applies
+ * `test.fail()` from its call on, so everything the scenario asserted before
+ * this call is a real precondition: if one fails, the scenario fails as
+ * unexpected. Inside `check`, only a failure that carries one of `messages`
+ * (the pinned assertions' own messages) is the pinned failure. Anything else
+ * thrown there is turned back into a real failure. Once the fix lands, the
+ * check passes and Playwright reports the scenario as an unexpected pass.
+ */
+async function pinned(reason: string, messages: string[], check: () => Promise<void>): Promise<void> {
+  test.fail(true, reason);
+  try {
+    await check();
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error);
+    if (!messages.some((m) => text.includes(m))) test.info().expectedStatus = "passed";
+    throw error;
+  }
+}
+
 // ---- the day, bar by bar -------------------------------------------------------
 
-type Day = {journey: JourneyScope; page: Page; home: string; armed: Set<Coin>; ticks: Record<Coin, number>; nextBar: number};
+type Day = {journey: JourneyScope; page: Page; home: string; strategies: Strategy[]; armed: Set<Coin>; ticks: Record<Coin, number>; nextBar: number};
 
 /**
- * Tick every venue for each bar up to `last`, as the hourly tick would, and
- * attach what each tick printed. A stopped strategy's venue has nothing armed.
+ * Tick each strategy's venue for each bar up to `last`, as the hourly tick
+ * would, and attach what each tick printed. A stopped strategy's venue has
+ * nothing armed.
  */
 async function tickTo(day: Day, last: number): Promise<void> {
   const first = day.nextBar;
   const lines: string[] = [];
   for (; day.nextBar <= last; day.nextBar++) {
-    for (const s of DAY) {
+    for (const s of day.strategies) {
       const out = tickPaperFixture(day.journey, s.fixture, day.nextBar + 1, s.venue).stdout.trim();
       lines.push(`bar ${day.nextBar} ${s.venue}: ${out}`);
       if (day.armed.has(s.coin)) day.ticks[s.coin] += 1;
@@ -220,41 +271,49 @@ async function lossLimitSentence(page: Page): Promise<string> {
 }
 
 /**
- * Arm the day: BTC and ETH at 33%, then SOL at the highest cap the shared
- * pool still has room for (35% refused, 34% taken). Each gets a 50% daily
- * loss limit from its Paper status.
+ * Arm `strategies` in order, each at its cap with 1,000. With `tryOverCap`,
+ * SOL is first tried at one point more than the shared pool has room for
+ * (35% after BTC and ETH at 33%), which is refused. With `lossLimit`, each
+ * gets a 50% daily loss limit from its Paper status.
  */
-async function armTheDay(journey: JourneyScope, {tryOverCap}: {tryOverCap: boolean}): Promise<Day> {
+async function armStrategies(journey: JourneyScope, strategies: Strategy[], {tryOverCap = false, lossLimit = true} = {}): Promise<Day> {
   const page = journey.page;
   const home = journey.workstation.homeDir;
   seedFixtureInstrumentRules(home);
-  for (const [i, s] of [BTC, ETH].entries()) {
+  for (const [i, s] of strategies.entries()) {
+    if (tryOverCap && s === SOL) {
+      await saveStrategy(page, SOL, SOL.cap + 1);
+      await startPaperRun(page, SOL);
+      await expect(page.getByTestId("paper-arm-error")).toHaveText("combined paper reservation would exceed account cash");
+    }
     await saveStrategy(page, s, s.cap);
     await startPaperRun(page, s);
-    if (i === 0) await expect(page.getByTestId("paper-status-pack")).toHaveText(`${s.packId} on ${s.venue} ${s.pair}`);
-    else await expect(page.getByTestId("paper-status-multi-deploy")).toContainText("Showing 1 of 2 armed deployments");
+    if (i === 0) {
+      await expect(page.getByTestId("paper-status-pack")).toHaveText(`${s.packId} on ${s.venue} ${s.pair}`);
+      // A first arm in a fresh home shows the first-win note over Run's lower panels until the person
+      // presses Got it.
+      await expect(page.getByTestId("first-win-celebrate")).toBeVisible();
+      await page.getByTestId("first-win-celebrate-dismiss").click();
+      await expect(page.getByTestId("first-win-celebrate")).toHaveCount(0);
+    } else {
+      await expect(page.getByTestId("paper-status-multi-deploy")).toContainText(`Showing 1 of ${i + 1} armed deployments`);
+    }
+    await expect(page.getByTestId("paper-arm-error")).toHaveCount(0);
   }
-  if (tryOverCap) {
-    await saveStrategy(page, SOL, SOL.cap + 1);
-    await startPaperRun(page, SOL);
-    await expect(page.getByTestId("paper-arm-error")).toHaveText("combined paper reservation would exceed account cash");
-  }
-  await saveStrategy(page, SOL, SOL.cap);
-  await startPaperRun(page, SOL);
-  await expect(page.getByTestId("paper-status-multi-deploy")).toContainText("Showing 1 of 3 armed deployments");
-  await expect(page.getByTestId("paper-arm-error")).toHaveCount(0);
   await refreshRun(page);
-  await expect(page.getByTestId("fleet-armed-row")).toHaveCount(3);
-  for (const s of DAY) {
-    await openStrategy(page, s);
-    expect(await lossLimitSentence(page)).toBe("Off. New buys are never held for a daily loss.");
-    await page.getByTestId("paper-daily-loss-limit-input").fill(LOSS_LIMIT_PCT);
-    await page.getByTestId("paper-daily-loss-limit-apply").click();
-    await expect(page.getByTestId("paper-daily-loss-limit-ok")).toBeVisible();
-    await expect(page.getByTestId("paper-daily-loss-limit-state")).toHaveText(
-      "Limit: 50% of starting cash (500). When today's loss reaches it, new buys stop until 00:00 UTC; exits and stops keep running.");
+  await expect(page.getByTestId("fleet-armed-row")).toHaveCount(strategies.length);
+  if (lossLimit) {
+    for (const s of strategies) {
+      await openStrategy(page, s);
+      expect(await lossLimitSentence(page)).toBe("Off. New buys are never held for a daily loss.");
+      await page.getByTestId("paper-daily-loss-limit-input").fill(LOSS_LIMIT_PCT);
+      await page.getByTestId("paper-daily-loss-limit-apply").click();
+      await expect(page.getByTestId("paper-daily-loss-limit-ok")).toBeVisible();
+      await expect(page.getByTestId("paper-daily-loss-limit-state")).toHaveText(
+        "Limit: 50% of starting cash (500). When today's loss reaches it, new buys stop until 00:00 UTC; exits and stops keep running.");
+    }
   }
-  return {journey, page, home, armed: new Set<Coin>(["BTC", "ETH", "SOL"]), ticks: {BTC: 0, ETH: 0, SOL: 0}, nextBar: 0};
+  return {journey, page, home, strategies, armed: new Set<Coin>(strategies.map((s) => s.coin)), ticks: {BTC: 0, ETH: 0, SOL: 0}, nextBar: 0};
 }
 
 /**
@@ -273,7 +332,7 @@ async function refreshRun(page: Page, day?: Day): Promise<void> {
   await expect(page.getByTestId("paper-forward-ledger-refresh")).toHaveText("Refresh");
   await expect(page.getByTestId("portfolio-history-count")).toBeVisible();
   if (day === undefined) return;
-  for (const s of DAY) {
+  for (const s of day.strategies.filter((x) => day.ticks[x.coin] > 0)) {
     const ticks = new RegExp(`(?:^|\\D)${day.ticks[s.coin]} ticks\\b`);
     if (day.armed.has(s.coin)) await expect(fleetRow(page, s).getByTestId("fleet-armed-last-result")).toContainText(ticks);
     await expect(runRow(page, s)).toContainText(ticks);
@@ -295,6 +354,21 @@ async function readStatus(page: Page, s: Strategy): Promise<Status> {
     stop, text: await page.getByTestId("paper-workstation-first-viewport").innerText()};
 }
 
+/** A table's rows as {column header (lower case): cell text}, so added columns never shift what is read. */
+async function tableRows(table: Locator): Promise<Array<Record<string, string>>> {
+  return table.evaluate((el) => {
+    const heads = [...el.querySelectorAll("thead th")].map((th) => (th.textContent ?? "").trim().toLowerCase());
+    return [...el.querySelectorAll("tbody tr")].map((tr) => {
+      const cells = [...tr.querySelectorAll("td")].map((td) => (td.textContent ?? "").trim());
+      return Object.fromEntries(heads.map((head, i) => [head, cells[i] ?? ""]));
+    });
+  });
+}
+function column(row: Record<string, string>, name: string): string {
+  if (!(name in row)) throw new Error(`no ${JSON.stringify(name)} column in ${JSON.stringify(Object.keys(row))}`);
+  return row[name];
+}
+
 function runRow(page: Page, s: Strategy) { return page.getByTestId(`paper-last-runs-row-${s.venue}-${s.pair}`); }
 /** Open a strategy's run in Paper runs and read its fills: [pair, side, coid]. */
 async function runFills(page: Page, s: Strategy): Promise<string[][]> {
@@ -303,15 +377,15 @@ async function runFills(page: Page, s: Strategy): Promise<string[][]> {
   await row.click();
   const detail = page.getByTestId("paper-last-runs-detail");
   await expect(detail.getByTestId("paper-last-runs-detail-summary")).toHaveText(summary);
-  return detail.locator("tbody tr").evaluateAll((rows) => rows.map((r) => [...r.querySelectorAll("td")].slice(1).map((c) => (c.textContent ?? "").trim())));
+  const rows = await tableRows(detail.getByTestId("paper-last-runs-fills-table"));
+  return rows.map((r) => [column(r, "pair"), column(r, "side").toLowerCase(), column(r, "coid")]);
 }
 /** The forward ledger's fill rows: [venue, pair, coid, side]. */
 async function ledgerFills(page: Page): Promise<string[][]> {
-  const rows = await page.getByTestId("paper-forward-ledger").locator("tbody tr").evaluateAll((trs) =>
-    trs.map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent ?? "")));
-  return rows.filter((r) => r[1] === "fill").map((r) => {
-    const detail = JSON.parse(r[5]) as {coid: string; side: string};
-    return [r[2], r[4], detail.coid, detail.side];
+  const rows = await tableRows(page.getByTestId("paper-forward-ledger").locator("table"));
+  return rows.filter((r) => column(r, "kind") === "fill").map((r) => {
+    const detail = JSON.parse(column(r, "detail")) as {coid: string; side: string};
+    return [column(r, "venue"), column(r, "pair"), detail.coid, detail.side];
   });
 }
 
@@ -399,13 +473,24 @@ function journalRecords(home: string): number {
     .reduce((n, name) => n + readFileSync(join(home, "journal", name), "utf8").split("\n").filter((line) => line.trim()).length, 0);
 }
 
-/** A strategy's "last P&L" on its Portfolio history card. */
+/** The text of a strategy's "last P&L" on its Portfolio history card. */
 async function portfolioPnl(page: Page, s: Strategy): Promise<string> {
   const card = page.getByTestId("portfolio-deployment-card").and(page.locator(`[aria-label="${s.pair} ${s.packId}"]`));
-  const text = await card.getByTestId("portfolio-deployment-pnl").innerText();
-  const m = /^last P&L (-?\d+(?:\.\d+)?)$/.exec(text.trim());
-  if (!m) throw new Error(`unexpected P&L line: ${JSON.stringify(text)}`);
-  return m[1];
+  return card.getByTestId("portfolio-deployment-pnl").innerText();
+}
+
+type Charts = {pnl: string | null; positionTop: string | null};
+/** The open status's charts: the P&L line and its tick labels, and the position chart's top tick label. */
+async function readCharts(page: Page): Promise<Charts> {
+  return page.getByTestId("paper-pnl-position-chart").evaluate((el) => {
+    const pnl = el.querySelector("[data-testid=paper-pnl-chart-svg]");
+    const position = el.querySelector("[data-testid=paper-position-chart-svg]");
+    const ticks = (svg: Element) => [...svg.querySelectorAll(".kbot-paper-chart__tick")].map((t) => (t.textContent ?? "").trim());
+    return {
+      pnl: pnl ? `${pnl.querySelector("polyline")?.getAttribute("points") ?? ""} | ${ticks(pnl).join(" ")}` : null,
+      positionTop: position ? ticks(position)[0] ?? null : null,
+    };
+  });
 }
 
 type Screens = {texts: Record<string, unknown>; positions: Map<Coin, Position>; fills: Map<Coin, string[][]>; ledger: string[][]};
@@ -416,7 +501,7 @@ async function readScreens(day: Day): Promise<Screens> {
   const texts: Record<string, unknown> = {};
   const positions = new Map<Coin, Position>();
   const fills = new Map<Coin, string[][]>();
-  for (const s of DAY.filter((x) => day.armed.has(x.coin))) {
+  for (const s of day.strategies.filter((x) => day.armed.has(x.coin))) {
     const shown = await readStatus(page, s);
     positions.set(s.coin, shown.position);
     texts[`${s.coin} status`] = steady(shown.text);
@@ -424,7 +509,7 @@ async function readScreens(day: Day): Promise<Screens> {
   }
   texts.fleet = await page.getByTestId("fleet-armed-table").innerText();
   texts["paper runs"] = await page.getByTestId("paper-last-runs-table").innerText();
-  for (const s of DAY) fills.set(s.coin, await runFills(page, s));
+  for (const s of day.strategies) fills.set(s.coin, await runFills(page, s));
   texts.fills = Object.fromEntries(fills);
   const ledger = await ledgerFills(page);
   texts.ledger = await page.getByTestId("paper-forward-ledger").locator("table").innerText();
@@ -438,9 +523,9 @@ async function readScreens(day: Day): Promise<Screens> {
 test("J10.1 Three aggressive paper strategies trade a rally and a crash: each one's fills and position stay its own, every P&L number shows as simulated, resting stops fire, and SOL's 50% daily loss limit holds its next buy", async ({journey}) => {
   test.setTimeout(240_000);
   const page = journey.page;
-  await stayInOneUtcDay(page, 150_000);
+  await stayInOneUtcDay(page, 90_000);
   const day = await test.step("arm BTC, ETH and SOL with caps that fill the shared pool, and a 50% daily loss limit each", async () => {
-    const armed = await armTheDay(journey, {tryOverCap: true});
+    const armed = await armStrategies(journey, DAY, {tryOverCap: true});
     await expandDisclosure(page, "paper-armed-records-disclosure");
     await expect(page.getByTestId("paper-armed-row")).toHaveCount(3);
     for (const s of DAY) {
@@ -524,7 +609,8 @@ test("J10.1 Three aggressive paper strategies trade a rally and a crash: each on
     expect(sol.position.qty, "the next DCA buy is held").toBeNull();
     expect(sol.position.cash).toBe(before.cash);
     expect((await runFills(page, SOL)).length).toBe(before.fills);
-    await expect(runRow(page, SOL)).toContainText("last refusal daily_loss_limit");
+    // The raw code today; M39.33 turns refusal codes into Paper status's plain sentence.
+    await expect(runRow(page, SOL)).toContainText(/daily_loss_limit|today's loss reached the limit/);
     const held = ticksOf(day.home, SOL).at(-1)!.detail;
     expect([held.decision_reason, held.intent_refused, held.entry_qty]).toEqual(["entry", "daily_loss_limit", "0"]);
     await expectEveryPnlShownAsSimulated(page);
@@ -533,7 +619,9 @@ test("J10.1 Three aggressive paper strategies trade a rally and a crash: each on
   await test.step("Operations lists the held buy as an alert, and the journal says each stop filled", async () => {
     const journal = await journalOnScreen(page, journalRecords(day.home));
     expect(journal).toContainEqual(["coinbase", ETH.packId, "coinbase ETH-USD j10-eth-breakout (paper): stop filled, sold 0.10696"]);
-    expect(journal).toContainEqual(["kraken", SOL.packId, "refused: daily_loss_limit (SOLUSD)"]);
+    // "refused: daily_loss_limit (SOLUSD)" today; M39.33 words held entries as held, with their reason.
+    const held = journal.filter(([venue, pack, detail]) => venue === "kraken" && pack === SOL.packId && /daily.loss.limit|today's loss reached the limit/i.test(detail));
+    expect(held.length, "the journal lists SOL's held buys").toBeGreaterThan(0);
     const alert = page.getByTestId("ops-alerts").locator("li.kbot-ops__alert").filter({hasText: "Daily loss limit"});
     await expect(alert).toContainText("kraken SOLUSD");
   });
@@ -542,8 +630,8 @@ test("J10.1 Three aggressive paper strategies trade a rally and a crash: each on
 test("J10.2 Through the chop, pausing BTC holds its next entry and resuming lets the next one in, SOL stays held by its limit, and stopping ETH removes only its arm; after an engine restart positions, the journal and the ledger read as before, and the Home export matches the on-screen ledger to the cent", async ({journey}) => {
   test.setTimeout(300_000);
   const page = journey.page;
-  await stayInOneUtcDay(page, 210_000);
-  const day = await armTheDay(journey, {tryOverCap: false});
+  await stayInOneUtcDay(page, 120_000);
+  const day = await armStrategies(journey, DAY);
   await tickTo(day, 15);
   await refreshRun(page, day);
   const btcFills = (await runFills(page, BTC)).length;
@@ -615,15 +703,22 @@ test("J10.2 Through the chop, pausing BTC holds its next entry and resuming lets
     return screens;
   });
 
-  await test.step("the Home export matches the on-screen ledger to the cent", async () => {
+  await test.step("the Home export matches the on-screen ledger to the cent: cash, holdings and fills", async () => {
     const files = await homeExport(page);
+    // Cash: each coin's exported cash is the exact decimal its status showed, so it matches to the cent and beyond.
+    // Holdings: equal by Decimal value (the wallet writes "0.00000" where the status says "no open position").
     for (const s of [BTC, SOL]) {
       const shown = after.positions.get(s.coin)!;
       const w = exportedWallet(files, s.venue);
       expect(w.balances[s.quote], `${s.coin} free cash`).toBe(shown.cash);
-      expect(cents(dec(w.balances[s.quote]))).toBe(cents(dec(shown.cash)));
       expect(cmp(dec(w.balances[s.base] ?? "0"), dec(shown.qty ?? "0")), `${s.coin} held`).toBe(0);
     }
+    // The stopped ETH run: its cash, position and stop are in the export as its status showed them before the stop.
+    const ethWallet = exportedWallet(files, ETH.venue);
+    expect(ethWallet.balances[ETH.quote], "ETH free cash").toBe(eth.position.cash);
+    expect(ethWallet.balances[ETH.base], "ETH held").toBe(eth.position.qty);
+    expect(restingStops(ethWallet)).toEqual([eth.stop]);
+    // Fills: by pair, side and coid, against Paper runs and the ledger (amounts are not on screen until M39.29).
     const exported: string[][] = [];
     for (const s of DAY) {
       const fills = exportedWallet(files, s.venue).recent_fills.filter((f) => f.pair === s.pair);
@@ -632,112 +727,140 @@ test("J10.2 Through the chop, pausing BTC holds its next entry and resuming lets
     }
     const byCoid = (a: string[], b: string[]) => a[2].localeCompare(b[2]);
     expect([...after.ledger].sort(byCoid)).toEqual(exported.sort(byCoid));
-    // The stopped ETH run's position and stop are in the export as they were on screen.
-    const ethWallet = exportedWallet(files, ETH.venue);
-    expect(ethWallet.balances[ETH.base]).toBe(eth.position.qty);
-    expect(restingStops(ethWallet)).toEqual([eth.stop]);
   });
 });
 
 // ---- J10.3 to J10.7: what the product gets wrong today ---------------------------
 
 test("J10.3 Each strategy's status shows its own P&L and position charts, not another strategy's", async ({journey}) => {
-  test.fail(true, "Every strategy's status draws the first armed strategy's (BTC's) P&L and position charts (docs/milestones/PARKING.md)");
   const page = journey.page;
-  const day = await armTheDay(journey, {tryOverCap: false});
+  const day = await armStrategies(journey, [BTC, SOL], {lossLimit: false});
   await tickTo(day, 10);
   await refreshRun(page, day);
+  // Preconditions: BTC (the first arm) draws both charts, and SOL holds a position of its own.
+  await readStatus(page, BTC);
+  const btc = await readCharts(page);
+  expect(btc.pnl, "BTC's status draws a P&L chart").not.toBeNull();
+  expect(btc.positionTop, "BTC's status draws a position chart").not.toBeNull();
   const fills = {BTC: (await runFills(page, BTC)).length, SOL: (await runFills(page, SOL)).length};
-  const charts: Record<string, string[]> = {};
-  for (const s of [BTC, SOL]) {
-    const shown = await readStatus(page, s);
-    charts[`${s.coin}: ${shown.position.qty ?? "no"} ${s.base}`] = await page.getByTestId("paper-pnl-position-chart").locator("svg")
-      .evaluateAll((svgs) => svgs.map((svg) => `${svg.getAttribute("aria-label")}: ${svg.textContent}`));
-  }
-  await test.info().attach("charts-under-each-status", {body: JSON.stringify({fills, charts}, null, 2), contentType: "application/json"});
-  // SOL's status is open last. Its P&L chart has a point per fill (axis: fill index).
-  await expect(page.getByTestId("paper-pnl-chart").locator("svg"), "SOL's own P&L, one point per SOL fill")
-    .toHaveAttribute("aria-label", `P&L, ${fills.SOL} points`, {timeout: 5_000});
+  const held = (await readStatus(page, SOL)).position.qty;
+  expect(held, "SOL holds a position").not.toBeNull();
+  await test.info().attach("charts-under-each-status", {body: JSON.stringify({fills, btc, sol: {held, charts: await readCharts(page)}}, null, 2), contentType: "application/json"});
+
+  // SOL's status is open. Its charts are its own when its P&L line is not BTC's and its position chart
+  // tops out at what SOL holds (SOL's position only grew up to bar 10).
+  const OWN_PNL = "SOL's status draws SOL's own P&L chart, not BTC's";
+  const OWN_POSITION = "SOL's position chart tops out at what SOL holds";
+  await pinned("Every strategy's status draws the first armed strategy's (BTC's) P&L and position charts (docs/milestones/PARKING.md; M39.28)", [OWN_PNL, OWN_POSITION], async () => {
+    await expect.poll(async () => {
+      const pnl = (await readCharts(page)).pnl;
+      return pnl === null ? "no P&L chart" : pnl === btc.pnl ? "BTC's P&L chart" : "SOL's own";
+    }, {message: OWN_PNL, timeout: 5_000}).toBe("SOL's own");
+    await expect.poll(async () => {
+      const top = (await readCharts(page)).positionTop;
+      if (top === null) return "no position chart";
+      // Within the label's own rounding: "3.07" stands for 3.06676.
+      const label = dec(top.replace(/[^\d.-]/g, ""));
+      return cmp(abs(sub(label, dec(held!))), {units: 5n, scale: label.scale + 1}) <= 0 ? "SOL's held quantity" : `tops out at ${top}`;
+    }, {message: OWN_POSITION, timeout: 5_000}).toBe("SOL's held quantity");
+  });
 });
 
 test("J10.4 A resting stop's fill shows its price on screen, at or below the trigger it rested at", async ({journey}) => {
-  test.fail(true, "No screen shows a paper fill's price: Paper runs, the ledger and the journal list a stop fill without one (docs/milestones/PARKING.md)");
   const page = journey.page;
-  const day = await armTheDay(journey, {tryOverCap: false});
+  const day = await armStrategies(journey, [ETH], {lossLimit: false});
   await tickTo(day, 9);
   await refreshRun(page, day);
-  const trigger = (await readStatus(page, ETH)).stop!;
+  const trigger = (await readStatus(page, ETH)).stop;
+  expect(trigger, "ETH rests a stop before the crash").not.toBeNull();
   await tickTo(day, 10);
   await refreshRun(page, day);
+  // Preconditions: ETH's run lists the stop fill, and the engine filled it at or below the trigger shown.
   const stopRow = (await runFills(page, ETH)).find(([, side, coid]) => side === "sell" && coid.startsWith("stop-ETH-USD-"));
   expect(stopRow, "ETH's run lists its stop fill").toBeDefined();
   const engine = wallet(day.home, ETH.venue).recent_fills.find((f) => f.coid === stopRow![2])!;
+  expect(engine.kind).toBe("stop");
+  expect(cmp(dec(engine.price), dec(trigger!)), `the engine filled at ${engine.price}, trigger ${trigger}`).toBeLessThanOrEqual(0);
   const detail = page.getByTestId("paper-last-runs-detail");
   await test.info().attach("eth-stop-fill", {body: JSON.stringify({trigger, engineFillPrice: engine.price, runDetail: await detail.innerText()}, null, 2), contentType: "application/json"});
-  const header = await detail.locator("thead th").allInnerTexts();
-  const priceColumn = header.findIndex((h) => /price/i.test(h));
-  expect(priceColumn, "the run's fills show the price each filled at").toBeGreaterThanOrEqual(0);
-  const row = detail.locator("tbody tr").filter({hasText: stopRow![2]});
-  const shownPrice = (await row.locator("td").nth(priceColumn).innerText()).replace(/[^\d.]/g, "");
-  expect(cmp(dec(shownPrice), dec(trigger)), `stop filled at ${shownPrice}, trigger ${trigger}`).toBeLessThanOrEqual(0);
+
+  // The fill's price, next to that fill anywhere on Run: its row in Paper runs, or in a fills view.
+  const PRICE_SHOWN = "the stop fill's price shows next to that fill on Run";
+  const price = decimalOnScreen(engine.price);
+  await pinned("No screen shows a paper fill's price: Paper runs, the ledger and the journal list a stop fill without one (docs/milestones/PARKING.md; M39.29)", [PRICE_SHOWN], async () => {
+    await expect.poll(async () => {
+      const rows = await page.locator(".kbot-shell__workstation-main").locator("tr, li, [role=row]").evaluateAll((els, coid) =>
+        els.map((el) => el.textContent ?? "").filter((text) => text.includes(coid as string)), stopRow![2]);
+      return rows.some((text) => price.test(text));
+    }, {message: PRICE_SHOWN, timeout: 5_000}).toBe(true);
+  });
 });
 
-test("J10.5 After Stop paper run on one of three strategies, Paper status shows one that is still running", async ({journey}) => {
-  test.fail(true, "After Stop paper run from Paper status, the panel shows the Start a paper run form although two strategies still run (docs/milestones/PARKING.md)");
+test("J10.5 After Stop paper run on one of two strategies, Paper status shows the one still running", async ({journey}) => {
   const page = journey.page;
-  await armTheDay(journey, {tryOverCap: false});
+  await armStrategies(journey, [BTC, ETH], {lossLimit: false});
   await openStrategy(page, ETH);
   await page.getByTestId("paper-status-panel").getByRole("button", {name: "Stop paper run", exact: true}).click();
+  // Preconditions: ETH's arm is gone and BTC's still runs.
   await page.getByTestId("fleet-armed-head").getByRole("button", {name: "Refresh", exact: true}).click();
-  await expect(page.getByTestId("fleet-armed-row")).toHaveCount(2);
+  await expect(page.getByTestId("fleet-armed-row")).toHaveCount(1);
+  await expect(fleetRow(page, BTC)).toHaveCount(1);
   await test.info().attach("paper-status-after-stop", {body: await page.getByTestId("paper-status-panel").innerText(), contentType: "text/plain"});
-  await expect(page.getByTestId("paper-status-entries"), "Paper status still shows BTC or SOL running").toBeVisible({timeout: 5_000});
+
+  const SHOWS_BTC = "Paper status shows BTC, still running";
+  await pinned("After Stop paper run from Paper status, the panel shows the Start a paper run form although another strategy still runs (docs/milestones/PARKING.md; M39.30)", [SHOWS_BTC], async () => {
+    await expect(page.getByTestId("paper-status-pack"), SHOWS_BTC).toHaveText(`${BTC.packId} on ${BTC.venue} ${BTC.pair}`, {timeout: 5_000});
+  });
 });
 
 test("J10.6 After Stop paper run, the open position and resting stop it leaves in place still show on screen", async ({journey}) => {
-  test.fail(true, "After Stop paper run, no screen shows the position and stop left in place, and Paper runs and Portfolio call the run closed (docs/milestones/PARKING.md)");
   const page = journey.page;
-  const day = await armTheDay(journey, {tryOverCap: false});
+  const day = await armStrategies(journey, [ETH], {lossLimit: false});
   await tickTo(day, 17);
   await refreshRun(page, day);
   const eth = await readStatus(page, ETH);
-  expect(eth.position.qty).not.toBeNull();
+  expect(eth.position.qty, "ETH bought the bar-17 breakout").not.toBeNull();
+  expect(eth.stop, "ETH rests a stop").not.toBeNull();
   await fleetRow(page, ETH).getByTestId("fleet-armed-row-disarm").click();
-  await expect(page.getByTestId("fleet-armed-row")).toHaveCount(2);
+  await expect(page.getByTestId("fleet-armed-row")).toHaveCount(0);
   day.armed.delete("ETH");
   await refreshRun(page, day);
+  // Preconditions: the position and its stop really are still there.
   const w = wallet(day.home, ETH.venue);
   expect([w.balances[ETH.base], restingStops(w)]).toEqual([eth.position.qty, [eth.stop]]);
-  const main = page.locator(".kbot-shell__workstation-main");
   const card = page.getByTestId("portfolio-deployment-card").and(page.locator(`[aria-label="${ETH.pair} ${ETH.packId}"]`));
   await test.info().attach("eth-after-stop", {body: JSON.stringify({held: eth.position.qty, stop: eth.stop,
     paperRun: await runRow(page, ETH).innerText(), portfolio: await card.innerText()}, null, 2), contentType: "application/json"});
-  await expect(main, "Run still shows the ETH left in place").toContainText(`${eth.position.qty} ETH`, {timeout: 5_000});
-  await expect(main).toContainText(`${eth.stop} USD`);
+
+  const HELD_SHOWN = "Run shows the ETH left in place";
+  const STOP_SHOWN = "Run shows the stop left in place";
+  const main = page.locator(".kbot-shell__workstation-main");
+  await pinned("After Stop paper run, no screen shows the position and stop left in place, and Paper runs and Portfolio call the run closed (docs/milestones/PARKING.md; M39.31)", [HELD_SHOWN, STOP_SHOWN], async () => {
+    await expect(main, HELD_SHOWN).toContainText(new RegExp(`${decimalOnScreen(eth.position.qty!).source}\\s*ETH`), {timeout: 5_000});
+    await expect(main, STOP_SHOWN).toContainText(decimalOnScreen(eth.stop!), {timeout: 5_000});
+  });
 });
 
-test("J10.7 Each strategy's P&L on screen matches the Home export's wallet to the cent", async ({journey}) => {
-  test.fail(true, "Portfolio's P&L replays every fee exactly while the paper wallet rounds each fee down to the cent, so they drift apart by cents (docs/milestones/PARKING.md)");
+test("J10.7 A strategy's P&L on screen matches the Home export's wallet to the cent", async ({journey}) => {
   const page = journey.page;
-  // SOL is flat after bar 14 only because its limit holds that bar's buy.
-  await stayInOneUtcDay(page, 120_000);
-  const day = await armTheDay(journey, {tryOverCap: false});
-  await tickTo(day, 14);
+  const day = await armStrategies(journey, [BTC], {lossLimit: false});
+  await tickTo(day, 10);
   await refreshRun(page, day);
-  const shown = new Map<Coin, {cash: string; pnl: string}>();
-  for (const s of DAY) {
-    const status = await readStatus(page, s);
-    expect(status.position.qty, `${s.coin} is flat after bar 14, so its P&L is its cash less 1,000`).toBeNull();
-    shown.set(s.coin, {cash: status.position.cash, pnl: await portfolioPnl(page, s)});
-  }
+  // Preconditions: BTC is flat after its bar-10 exit, so its P&L is exactly its cash less 1,000; the export's cash is
+  // the free cash on screen; the screen shows a P&L.
+  const status = await readStatus(page, BTC);
+  expect(status.position.qty, "BTC is flat after bar 10").toBeNull();
+  const pnlText = await portfolioPnl(page, BTC);
+  const shown = amountIn(pnlText);
   const files = await homeExport(page);
-  const rows = DAY.map((s) => {
-    const cash = exportedWallet(files, s.venue).balances[s.quote];
-    const {cash: shownCash, pnl} = shown.get(s.coin)!;
-    expect(cash, `${s.coin}'s exported cash is its on-screen free cash`).toBe(shownCash);
-    const exported = sub(dec(cash), dec(BALANCE));
-    return {coin: s.coin, exportedCash: cash, pnlOnScreen: pnl, screenCents: cents(dec(pnl)), exportCents: cents(exported), gap: cents(sub(exported, dec(pnl)))};
+  const cash = exportedWallet(files, BTC.venue).balances[BTC.quote];
+  expect(cash, "BTC's exported cash is its on-screen free cash").toBe(status.position.cash);
+  const exported = sub(dec(cash), dec(BALANCE));
+  await test.info().attach("pnl-vs-export", {body: JSON.stringify({fills: wallet(day.home, BTC.venue).recent_fills.length, exportedCash: cash,
+    pnlOnScreen: pnlText, screenCents: cents(shown), exportCents: cents(exported), gap: cents(sub(exported, shown))}, null, 2), contentType: "application/json"});
+
+  const TO_THE_CENT = "BTC's P&L on screen, to the cent, is its exported cash less 1,000";
+  await pinned("Portfolio's P&L replays every fee exactly while the paper wallet rounds each fee down to the cent, so they drift apart by cents (docs/milestones/PARKING.md; M39.32)", [TO_THE_CENT], async () => {
+    expect(cents(shown), TO_THE_CENT).toBe(cents(exported));
   });
-  await test.info().attach("pnl-vs-export", {body: JSON.stringify(rows, null, 2), contentType: "application/json"});
-  expect(rows.map((r) => `${r.coin} ${r.screenCents}`), "P&L on screen, to the cent").toEqual(rows.map((r) => `${r.coin} ${r.exportCents}`));
 });
