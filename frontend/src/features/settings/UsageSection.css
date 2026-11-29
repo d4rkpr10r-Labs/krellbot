@@ -1,0 +1,83 @@
+/*
+ * Settings → Usage (M39.8). Contract: KRELL-SIGNAL-20261010.
+ * One panel level: the tables group with hairline rules, never a box of
+ * their own. Numbers are tabular and right-aligned; long model ids wrap
+ * inside their cell, so the page never scrolls sideways on a phone. Model
+ * ids keep their own case: they are API names, never upper-cased.
+ */
+.kbot-usage .kbot-usage__table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.kbot-usage .kbot-usage__table th,
+.kbot-usage .kbot-usage__table td {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+/* Column headers read like the workstation's other tables. */
+.kbot-usage .kbot-usage__table thead th {
+  padding-top: 0;
+}
+
+.kbot-usage .kbot-usage__table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.kbot-usage .kbot-usage__table .kbot-usage__num {
+  width: 8.5rem;
+  padding-left: var(--space-tight);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.kbot-usage .kbot-usage__table td.kbot-usage__num {
+  white-space: nowrap;
+}
+
+/* The row's model cell: the id exactly as the provider names it, then muted notes. */
+.kbot-usage .kbot-usage__table th.kbot-usage__model {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-usage .kbot-usage__connection,
+.kbot-usage .kbot-usage__unreported {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.kbot-usage .kbot-usage__empty,
+.kbot-usage .kbot-usage__total,
+.kbot-usage .kbot-usage__note,
+.kbot-usage .kbot-usage__status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  max-width: 68ch;
+}
+
+.kbot-usage .kbot-usage__budget .kbot-krell__budget {
+  font-size: 12.5px;
+}
+
+@media (max-width: 640px) {
+  .kbot-usage .kbot-usage__table .kbot-usage__num {
+    width: 6.25rem;
+  }
+}

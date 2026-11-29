@@ -15,6 +15,7 @@ import { ReconnectQr } from "../../shell/ReconnectQr";
 import type { SettingsSection } from "../../shell/route";
 import { AgentsSection } from "./AgentsSection";
 import { AiModelSection } from "./AiModelSection";
+import { UsageSection } from "./UsageSection";
 import { DemoFixturePanel } from "../demo/DemoFixturePanel";
 import { DiagnosticReport } from "../diagnostics/DiagnosticReport";
 import { KeysOnboardingPanel } from "../keys/KeysOnboardingPanel";
@@ -91,6 +92,11 @@ export const SETTINGS_NAV_ITEMS: ReadonlyArray<SectionMeta> = [
     id: "agents",
     label: "Agents & limits",
     shortNote: "Agent limits & MCP setup",
+  },
+  {
+    id: "usage",
+    label: "Usage",
+    shortNote: "Krell's tokens by model",
   },
   {
     id: "safety",
@@ -436,6 +442,9 @@ export function SettingsView({
 
       case "agents":
         return <AgentsSection enabled={sessionReady} />;
+
+      case "usage":
+        return <UsageSection enabled={sessionReady} />;
 
       case "safety":
         return (

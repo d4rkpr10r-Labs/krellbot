@@ -66,6 +66,13 @@ follow its ``message_done`` live as a ``quick_replies`` event. Krell's
 replies always have the action fill (a press fills the composer); only the
 engine's :data:`KEEP_GOING` sends.
 
+Usage (M39.8): each provider call that got an answer is one usage row with
+its connection and model, holding the tokens the provider reported or, when it
+reported none, no tokens at all (an unreported row, never zeros). A ``usage``
+event follows: ``reported``, the counts, and the model's ``context_window``
+(None when unknown), which is the one place the window reaches the
+workstation. A call that failed before any answer is not counted.
+
 Hard stops: the token budget
 (:func:`krellbot.agent.budget.check` against the operator's agent limits) is
 checked before every provider call (``krell_budget_exhausted``, no call made);
@@ -79,11 +86,13 @@ The person's profile reaches the system prompt size-bounded
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import json
 import logging
 import math
 import re
+import threading
 import unicodedata
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import asdict, dataclass
@@ -99,6 +108,7 @@ from krellbot.agent.confirm import CODE_CONFIRM_UNKNOWN, MESSAGE_CONFIRM_UNKNOWN
 from krellbot.agent.conversation_store import ConversationStore, Profile, StoredMessage, StoreError
 from krellbot.agent.core import SCHEMA_VERSION, AgentToolCore
 from krellbot.agent.persona import MODE_QUESTION, OPENING_LINE, system_prompt
+from krellbot.ai import models as ai_models
 from krellbot.ai.connections import Connection, ConnectionRefused, ConnectionStore, provider_host
 from krellbot.ai.disclosure import egress_disclosure
 from krellbot.ai.http import HttpTransport
@@ -652,6 +662,56 @@ def _has_notice(history: list[StoredMessage], kind: str, connection_id: str | No
     return False
 
 
+# ---- the context ring's window (M39.8) -------------------------------------------
+
+# The latest warm per connection, keyed by (home, connection id): at most one runs at a time.
+_context_warms: dict[tuple[str, str], threading.Thread] = {}
+_context_warms_lock = threading.Lock()
+
+
+def _warm(home: Path, conn: Connection, store: ConnectionStore, transport: HttpTransport | None) -> None:
+    try:
+        ai_models.context_window(home, conn.id, conn.model, store=store, transport=transport)
+    except Exception:  # noqa: BLE001 — a warm that fails leaves the window unknown; the ring stays hidden.
+        _LOG.warning("Krell context window not fetched")
+
+
+def warm_context_window(
+    home: Path, conn: Connection, store: ConnectionStore, transport: HttpTransport | None
+) -> threading.Thread | None:
+    """Fill the M39.9 models cache for ``conn`` in a daemon thread, unless it holds an answer or a warm is running.
+
+    The listing can read the keychain and wait on the provider's models
+    endpoint, so it never runs on a turn's path: a turn reads the cache only
+    (:func:`krellbot.ai.models.cached_context_window`) and shows no window
+    until this has filled it. A warm is skipped while one is still running
+    for the connection, or once the cache holds an answer for it (windows,
+    or a remembered "unknown": a refused key, a bad answer, or a preset with
+    no model list). Otherwise each turn may start one, so a failed warm is
+    tried again; :func:`krellbot.ai.models.context_window`'s own backoff
+    keeps that to one request per five minutes after a transient failure.
+    Returns the thread it started, or None.
+    """
+    key = (str(home), conn.id)
+    with _context_warms_lock:
+        running = _context_warms.get(key)
+        if (running is not None and running.is_alive()) or ai_models.context_known(home, conn.id):
+            return None
+        thread = threading.Thread(
+            target=_warm, args=(Path(home), conn, store, transport), name="krell-context-window", daemon=True
+        )
+        _context_warms[key] = thread
+        # Started under the lock, so a concurrent caller sees it alive and does not start a second one.
+        thread.start()
+    return thread
+
+
+def context_warm(home: Path, connection_id: str) -> threading.Thread | None:
+    """The warm started for a connection in this process, if any (so a caller can wait for it)."""
+    with _context_warms_lock:
+        return _context_warms.get((str(home), connection_id))
+
+
 @dataclass(frozen=True)
 class _Model:
     conn: Connection
@@ -780,9 +840,10 @@ class KrellLoop:
     # ---- plain calls ----------------------------------------------------------
 
     def conversation(self) -> dict:
-        """What the workstation reloads: ``{messages, profile, budget, connection, disclosure}``.
+        """What the workstation reloads: ``{messages, profile, budget, connection, disclosure, context}``.
 
-        Reads the connection file only; never the keychain.
+        Reads the connection file only; never the keychain. ``context`` is the
+        context ring's numbers (:meth:`_reload_context`).
         """
         history = self._store.history()
         profile = self._store.profile()
@@ -802,7 +863,27 @@ class KrellLoop:
             "budget": asdict(self._budget_state()),
             "connection": connection,
             "disclosure": None if conn is None else egress_disclosure(conn),
+            "context": self._reload_context(conn),
         }
+
+    def _reload_context(self, conn: Connection | None) -> dict | None:
+        """The context ring after a reload: ``{input_tokens, context_window}``, or None to hide it.
+
+        The input is the last call of this conversation (not cleared), only when
+        the provider reported it on the active connection and model; the window
+        is what the M39.9 cache already holds for that model, read with no I/O.
+        After an engine restart the cache is empty, so the ring stays hidden
+        until a turn reports again.
+        """
+        if conn is None:
+            return None
+        last = self._store.last_usage()
+        if last is None or not last["reported"] or (last["connection_id"], last["model_id"]) != (conn.id, conn.model):
+            return None
+        window = ai_models.cached_context_window(self._home, conn.id, conn.model)
+        if not window:
+            return None
+        return {"input_tokens": last["input_tokens"], "context_window": window}
 
     def clear(self) -> None:
         """Forget the conversation and every pending confirm ticket.
@@ -1034,10 +1115,20 @@ class KrellLoop:
         tools: tuple[ToolDef, ...],
         tool_choice: ToolChoice = "auto",
     ) -> Generator[dict, None, tuple[str, list[ToolCall], ProviderError | None]]:
-        """One provider call: text and usage stream out as they arrive; returns the text, tool calls and failure."""
+        """One provider call: text and usage stream out as they arrive; returns the text, tool calls and failure.
+
+        Every call that got an answer is one usage row (M39.8): the tokens the
+        provider reported, or an unreported row when it completed without usage,
+        or answered and then failed or was left by the person before reporting
+        any. A call that failed before any answer is not counted. Only a final
+        count is a report: a ``Usage`` with ``final`` False (an opening or
+        running count the adapter passed on ahead of an error) counts as no
+        usage at all.
+        """
         texts: list[str] = []
         calls: list[ToolCall] = []
         failure: ProviderError | None = None
+        counted = answered = False
         stream = model.adapter.stream(
             model=model.conn.model,
             system=system,
@@ -1046,17 +1137,29 @@ class KrellLoop:
             max_tokens=MAX_TOKENS,
             tool_choice=tool_choice,
         )
-        for event in stream:
-            if isinstance(event, TextDelta):
-                texts.append(event.text)
-                yield {"type": "text_delta", "text": event.text}
-            elif isinstance(event, ToolCallDone):
-                calls.append(event.call)
-            elif isinstance(event, Usage):
-                yield from self._usage(event)
-            elif isinstance(event, ProviderError):
-                failure = event
-                break
+        try:
+            for event in stream:
+                if isinstance(event, TextDelta):
+                    answered = True
+                    texts.append(event.text)
+                    yield {"type": "text_delta", "text": event.text}
+                elif isinstance(event, ToolCallDone):
+                    answered = True
+                    calls.append(event.call)
+                elif isinstance(event, Usage) and event.final and not counted:
+                    counted = True
+                    yield from self._usage(model, event)
+                elif isinstance(event, ProviderError):
+                    failure = event
+                    break
+        except GeneratorExit:
+            # The workstation went away mid-answer: the provider was answering, so count the call unreported.
+            if answered and not counted:
+                with contextlib.suppress(StoreError):
+                    self._record_unreported(model)
+            raise
+        if not counted and (failure is None or answered):
+            yield from self._unreported(model)
         return "".join(texts), calls, failure
 
     def _sum_up(self, model: _Model) -> Iterator[dict]:
@@ -1247,9 +1350,36 @@ class KrellLoop:
     def _budget_event(self, state: token_budget.BudgetState | None = None) -> dict:
         return {"type": "budget", **asdict(state or self._budget_state())}
 
-    def _usage(self, usage: Usage) -> Iterator[dict]:
-        self._store.record_usage(usage.input_tokens, usage.output_tokens, ts=self._now())
-        yield {"type": "usage", "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens}
+    def _usage(self, model: _Model, usage: Usage) -> Iterator[dict]:
+        """A call the provider reported: its exact tokens, stored with its connection and model, then shown.
+
+        The event carries the model's context window from the provider's own
+        model list as the M39.9 cache already holds it, or None (not known yet,
+        or the provider does not say): the workstation's context ring shows this
+        call's input tokens against it. Reading the cache does no I/O, so the
+        turn never waits on it; :func:`warm_context_window` fills it.
+        """
+        conn = model.conn
+        self._store.record_usage(
+            usage.input_tokens, usage.output_tokens, ts=self._now(), connection_id=conn.id, model_id=conn.model
+        )
+        window = ai_models.cached_context_window(self._home, conn.id, conn.model)
+        yield {
+            "type": "usage",
+            "reported": True,
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "context_window": window,
+        }
+        yield self._budget_event()
+
+    def _record_unreported(self, model: _Model) -> None:
+        self._store.record_unreported_usage(ts=self._now(), connection_id=model.conn.id, model_id=model.conn.model)
+
+    def _unreported(self, model: _Model) -> Iterator[dict]:
+        """A call the provider did not report: stored with no tokens (never zeros), not counted by the budget."""
+        self._record_unreported(model)
+        yield {"type": "usage", "reported": False, "input_tokens": None, "output_tokens": None, "context_window": None}
         yield self._budget_event()
 
     def _fail(self, code: str, message: str | None, **extra: Any) -> Iterator[dict]:
@@ -1285,6 +1415,8 @@ class KrellLoop:
             adapter = self._connections.adapter(conn, self._transport)
         except ConnectionRefused as exc:
             return error_event(exc.code, exc.message)
+        # The context ring's window, fetched off the turn's path until the cache holds an answer.
+        warm_context_window(self._home, conn, self._connections, self._transport)
         tools = self._tool_defs() if conn.capability == "tools" else ()
         return _Model(conn, adapter, tools)
 

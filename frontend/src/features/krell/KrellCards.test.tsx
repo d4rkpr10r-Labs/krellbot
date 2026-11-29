@@ -1066,25 +1066,37 @@ describe("Budget meter", () => {
   });
 
   it("follows the conversation payload and the budget events", async () => {
+    // M39.8: the chat shows no usage rows, only the context ring and, once a limit is hit, the budget line.
+    const grouped = (value: number): string => new Intl.NumberFormat().format(value);
     installFetch((call) => {
       if (call.path === "/api/v1/krell/messages") {
         return sseResponse([
           { type: "message_done", text: "Hello." },
-          { type: "usage", input_tokens: 1000, output_tokens: 500 },
-          { type: "budget", ...budget({ conversation_used: 1500, month_used: 9500 }) },
+          { type: "usage", reported: true, input_tokens: 18240, output_tokens: 500, context_window: 128000 },
+          {
+            type: "budget",
+            ...budget({ conversation_used: 200000, month_used: 9500, exhausted: true, reason: "conversation" }),
+          },
           { type: "done" },
         ]);
       }
       return jsonResponse(conversation(greeted(), budget({ month_used: 8000 })));
     });
     renderTab();
-    const meter = await screen.findByTestId("krell-budget");
-    expect(meter.textContent).toContain("0 of 200,000 tokens");
-    expect(meter.textContent).toContain("8,000 of 2,000,000 tokens");
+    await screen.findByTestId("krell-input");
+    expect(screen.queryByTestId("krell-budget")).toBeNull();
+    expect(screen.queryByText(/8,000 of 2,000,000 tokens/)).toBeNull();
+    expect(screen.queryByTestId("krell-context-ring")).toBeNull();
+    expect(screen.queryByText(BUDGET_TEXT)).toBeNull();
     await send("Hi");
     await screen.findByText("Hello.");
-    await waitFor(() => expect(screen.getByTestId("krell-budget").textContent).toContain("1,500 of 200,000 tokens"));
-    expect(screen.getByTestId("krell-budget").textContent).toContain("9,500 of 2,000,000 tokens");
+    const ring = await screen.findByTestId("krell-context-ring");
+    expect(ring.getAttribute("aria-label")).toBe(
+      `${grouped(18240)} of ${grouped(128000)} tokens in context (14%)`,
+    );
+    await waitFor(() => expect(screen.getByText(BUDGET_TEXT).textContent).toBe(BUDGET_TEXT));
+    expect(screen.queryByTestId("krell-budget")).toBeNull();
+    expect(screen.queryByText(/200,000 of 200,000 tokens/)).toBeNull();
   });
 });
 
