@@ -137,8 +137,10 @@
   backdrop-filter: blur(10px);
 }
 
+/* The strip asks for its own width, so when the row runs out of room the
+   utilities wrap under it as a group and More never wraps on its own. */
 .kbot-shell__brandbar .kbot-shell__nav-root {
-  flex: 1 1 280px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -941,6 +943,29 @@
 
 .kbot-research__host {
   min-width: 0;
+}
+
+/* ============ laptop layout ============ */
+
+/*
+ * 641–1439px: the brand, every tab, More and the utilities share one row
+ * from 1280px up, with room left for text metrics and a desktop scrollbar.
+ * The gaps tighten a little and the ⌘K hint waits for wider screens: it is
+ * decoration (aria-hidden), and Search keeps its name and aria-keyshortcuts.
+ * The tabs tighten in Navigation.signal.css.
+ */
+@media (min-width: 641px) and (max-width: 1439px) {
+  .kbot-shell__brandbar {
+    column-gap: 14px;
+  }
+
+  .kbot-shell__head-utils {
+    gap: 10px;
+  }
+
+  .kbot-shell__palette-keys {
+    display: none;
+  }
 }
 
 /* ============ narrow / mobile layout ============ */

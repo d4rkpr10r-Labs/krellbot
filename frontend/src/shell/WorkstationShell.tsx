@@ -243,7 +243,8 @@ export function WorkstationShell({
    * M39.12: a hand-off that arrives with its choices made (the home starter,
    * Editor "Open in Run", the setup tour, a fleet market link, watching a
    * running paper run) shows Advanced for this visit to Run. The stored mode
-   * is unchanged; leaving Run or pressing the switch ends the visit's choice.
+   * is unchanged; leaving Run or pressing the switch ends the visit's choice,
+   * and so does the end of the setup tour when the tour made it.
    */
   const [runVisitAdvanced, setRunVisitAdvanced] = useState(() => {
     const { venue: linkVenue, pair: linkPair } = parseSearch(
@@ -251,7 +252,14 @@ export function WorkstationShell({
     );
     return Boolean(linkVenue) && Boolean(linkPair);
   });
+  /**
+   * M40.8: true while the setup tour is what showed Advanced for this visit.
+   * When the tour ends, Run goes back to the person's own mode; a hand-off
+   * or the switch takes the visit over from the tour.
+   */
+  const tourOpenedAdvanced = useRef(false);
   const openRunAdvanced = useCallback((): void => {
+    tourOpenedAdvanced.current = false;
     setRunVisitAdvanced(true);
   }, []);
   /** M25.8: brief first-win toast after first successful paper arm. */
@@ -366,6 +374,7 @@ export function WorkstationShell({
   useEffect(() => {
     if (active !== "workstation") {
       setRunVisitAdvanced(false);
+      tourOpenedAdvanced.current = false;
     }
   }, [active]);
   useEffect(() => {
@@ -965,6 +974,7 @@ export function WorkstationShell({
         return;
       }
       // The tour points at the Advanced paper controls.
+      tourOpenedAdvanced.current = true;
       setRunVisitAdvanced(true);
       if (activeRef.current !== "workstation") {
         navigateTo("workstation");
@@ -979,6 +989,14 @@ export function WorkstationShell({
       setTourLaunchError(null);
       if (next.status === "active") {
         revealTourStep(next.stepId, { navigateWorkspace: true });
+        return;
+      }
+      // The tour showed Advanced for its own steps. Ending it on Run (Done or
+      // Skip tour) hands Run back to the person's own mode (M39.12): Guided
+      // unless they chose Advanced. Nothing is stored for them.
+      if (tourOpenedAdvanced.current) {
+        tourOpenedAdvanced.current = false;
+        setRunVisitAdvanced(false);
       }
     },
     [revealTourStep],
@@ -1001,6 +1019,7 @@ export function WorkstationShell({
   }, [commitTour, setActive]);
   const launchPaperFromTour = useCallback(async (): Promise<string | null> => {
     // The one-click start drives the Advanced arm control.
+    tourOpenedAdvanced.current = true;
     setRunVisitAdvanced(true);
     if (activeRef.current !== "workstation") {
       setActive("workstation");
@@ -1314,6 +1333,7 @@ export function WorkstationShell({
   const chooseRunMode = runModeState.choose;
   const handleRunModeChange = useCallback(
     (mode: RunMode): void => {
+      tourOpenedAdvanced.current = false;
       setRunVisitAdvanced(false);
       chooseRunMode(mode);
     },
@@ -1378,7 +1398,12 @@ export function WorkstationShell({
         </div>
       </header>
       <main className="kbot-shell__main" inert={krellModal || undefined}>
-        {active === "krell" ? <KrellView onTakeTour={replaySetupTour} /> : null}
+        {active === "krell" ? (
+          <KrellView
+            onTakeTour={replaySetupTour}
+            tourFinished={setupTour.status === "completed" || setupTour.status === "skipped"}
+          />
+        ) : null}
         {active === "home" ? (
           <AppHome
             onNavigate={(view) => {
