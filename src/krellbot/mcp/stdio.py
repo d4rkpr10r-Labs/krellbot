@@ -12,8 +12,11 @@ Python SDK's low-level :class:`~mcp.server.lowlevel.Server`.
   ``mcp:local``.
 - Tools are listed from ``core.specs(actor)`` with their input schemas. A call
   runs through ``core.call``, so the hard refusals, operator limits and the
-  ``agent_action`` audit record are the core's. The result is the core's dict,
-  unchanged, as one JSON text block. A refusal (``ok: false``) is a normal
+  ``agent_action`` audit record are the core's. The result is the core's dict
+  as the client's model should read it, bounded like Krell's
+  (:func:`krellbot.agent.tools_read.bounded_result`, M39.22: a backtest leaves
+  out its per-bar trace, any result over 32 KiB is capped, and one that fits
+  is unchanged), as one JSON text block. A refusal (``ok: false``) is a normal
   result the client can show, not a protocol error; ``isError`` is set only
   when the core reports an internal failure (``effect: error``). Calls run one
   at a time: they queue on an async lock, so a call cancelled while queued
@@ -51,6 +54,7 @@ from krellbot import __version__
 from krellbot.agent import persona, tour
 from krellbot.agent.actors import Actor
 from krellbot.agent.assemble import build_agent_core
+from krellbot.agent.tools_read import bounded_result
 
 SERVER_NAME = "krellbot"
 SERVER_TITLE = "Krellbot"
@@ -144,7 +148,7 @@ def build_server(
         # The facades print (``run.arm_pack`` says "armed ..."), so a call's
         # prints go to stderr; the protocol writer never uses sys.stdout.
         with redirect_stdout(sys.stderr):
-            return core.call(actor, name, arguments)
+            return bounded_result(core.call(actor, name, arguments))
 
     async def list_tools(ctx: Any, params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
         tools = [

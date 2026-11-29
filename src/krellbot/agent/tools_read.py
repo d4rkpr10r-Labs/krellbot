@@ -11,6 +11,9 @@ bounded and secret-free:
   with headroom for the ``actor`` and ``labels`` keys the core adds) by
   trimming list entries and setting ``truncated: true``. A result that does
   not fit even with its lists empty is refused (``agent_result_too_large``).
+* What a model reads of any agent tool's result, read tool or not, is
+  :func:`bounded_result` (M39.22): at most 32 KiB, never cut mid-value. A
+  result that fits, as every read tool's does, is passed on as it is.
 * Paper only. ``positions`` and the paper form of ``explain_bar`` read paper
   arms; a venue and pair armed live is refused (``agent_live_read_refused``),
   and an unfiltered list leaves live arms out and counts them
@@ -56,6 +59,7 @@ from krellbot.agent.core import (
     invalid_request,
     read_regular_file_bounded,
 )
+from krellbot.agent.tools_research import research_view
 from krellbot.application import alerts as alerts_app
 from krellbot.application import operations, pack_library
 from krellbot.application import packs as packs_app
@@ -170,6 +174,71 @@ def cap_result(
         cut = max(1, len(entries) // 8)
         result[name] = entries[cut:] if front else entries[:-cut]
         truncated = True
+
+
+# ---- what a model reads of any result (M39.22) -----------------------------
+
+# Keys a bounded view always keeps whole: what the result is, and its labels exactly as given.
+_ENVELOPE_KEYS: tuple[str, ...] = ("schema_version", "ok", "effect", "tool", "code", "message", "actor", "labels")
+
+
+def bounded_result(result: dict) -> dict:
+    """What a model reads of a tool result: at most :data:`MAX_RESULT_BYTES` of JSON, never cut mid-value.
+
+    Krell's loop (every send and re-send) and the MCP front doors give a
+    model this view; the person's cards keep the whole result, which is never
+    changed here.
+
+    - ``backtest`` and ``compare`` leave out the per-bar trace
+      (:func:`krellbot.agent.tools_research.research_view`).
+    - A view that fits is returned as it is. Every read tool's result fits,
+      since :func:`cap_result` built it, so it reaches the model byte for
+      byte as before.
+    - A larger one goes through :func:`cap_result`: its top-level lists
+      (never ``labels``) are trimmed from the back and ``truncated`` is set.
+    - When trimming lists cannot fit it, the view keeps the envelope
+      (:data:`_ENVELOPE_KEYS`) and each other top-level value that fits
+      whole, smallest first; ``truncated`` is set and ``omitted`` names the
+      keys left out.
+
+    A result that is not plain JSON is returned as it is, for its caller's
+    serializer to handle (the stdio server fails loudly).
+    """
+    view = research_view(result)
+    try:
+        size = _json_size(view)
+    except (TypeError, ValueError, RecursionError):
+        return view
+    if size <= MAX_RESULT_BYTES:
+        return view
+    tool = view.get("tool")
+    tool = tool if isinstance(tool, str) else "unknown"
+    lists = tuple(name for name, value in view.items() if isinstance(value, list) and name not in _ENVELOPE_KEYS)
+    capped = cap_result(tool, view, drop_back=lists)
+    if capped.get("ok") is False and capped.get("code") == CODE_RESULT_TOO_LARGE:
+        return _whole_values(view)
+    return capped
+
+
+def _whole_values(view: dict) -> dict:
+    """The envelope and each other top-level value that fits whole, smallest first; the rest named in ``omitted``."""
+    clean = sanitize.redact(_scrub(view))
+    kept = {key for key in _ENVELOPE_KEYS if key in clean}
+    others = sorted(
+        (key for key in clean if key not in kept and key not in ("truncated", "omitted")),
+        key=lambda key: (_json_size(clean[key]), str(key)),
+    )
+    # Room for the markers as if every other key were left out, so the result never outgrows the cap.
+    room = (
+        MAX_RESULT_BYTES - ENVELOPE_RESERVE_BYTES - _json_size({"truncated": True, "omitted": [str(k) for k in others]})
+    )
+    for key in others:
+        if _json_size({k: v for k, v in clean.items() if k in kept or k == key}) <= room:
+            kept.add(key)
+    out = {key: value for key, value in clean.items() if key in kept}
+    out["truncated"] = True
+    out["omitted"] = sorted(str(key) for key in others if key not in kept)
+    return out
 
 
 # ---- param checks -------------------------------------------------------
@@ -729,6 +798,7 @@ __all__ = [
     "ENVELOPE_RESERVE_BYTES",
     "MAX_RESULT_BYTES",
     "NOTICE_NOT_ADVICE",
+    "bounded_result",
     "cap_result",
     "read_specs",
     "register_read_tools",
