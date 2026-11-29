@@ -13,9 +13,9 @@
 # Then the scheduler: on a second fresh volume with no network, it arms a
 # paper pack, runs `krellbot service run --container` with an offline candle
 # fixture, and checks that the start-up catch-up records a tick, that doctor
-# and a workstation on the same /data report the scheduler installed and
-# enabled, that it writes only under /data, and that docker stop ends it
-# with exit 0.
+# and a workstation on the same /data (Paper health, Operations, the
+# diagnostic report) report the scheduler installed and enabled, that it
+# writes only under /data, and that docker stop ends it with exit 0.
 #
 # Exits non-zero on any failure. Needs a running Docker daemon. It publishes
 # no port and never pushes the image.
@@ -137,8 +137,9 @@ report = json.loads(subprocess.run(["krellbot", "doctor", "--json", "--skip-cloc
 print("service_installed:", json.dumps(report["service_installed"]))
 print("scheduler warnings:", json.dumps([w for w in report["warnings"] if "scheduler" in w]))'
 
-# Paper health as the browser reads it: redeem the bootstrap token, then GET
-# /api/v1/paper/health with the session. Prints the status, then the fields.
+# The scheduler as the browser reads it: redeem the bootstrap token, then GET
+# /api/v1/paper/health, /api/v1/scheduler (Operations) and the diagnostic
+# report with the session. Prints the health status, then one line each.
 HEALTH='import http.client, json, re
 HOST, ORIGIN = "127.0.0.1:8765", "http://127.0.0.1:8765"
 def call(method, path, body=None, headers=None):
@@ -154,11 +155,16 @@ _, _, html = call("GET", "/")
 token = re.search(rb"name=\"krellbot-bootstrap\" content=\"([^\"]+)\"", html).group(1).decode()
 _, cookie, _ = call("POST", "/api/v1/session/bootstrap", {"token": token}, {"Origin": ORIGIN})
 session = re.search(r"krellbot_session=([^;]+)", cookie).group(1)
-status, _, body = call("GET", "/api/v1/paper/health", headers={"Origin": ORIGIN, "Cookie": "krellbot_session=" + session})
+auth = {"Origin": ORIGIN, "Cookie": "krellbot_session=" + session}
+status, _, body = call("GET", "/api/v1/paper/health", headers=auth)
 health = json.loads(body)
 keys = ("armed", "state", "scheduler_installed", "scheduler_enabled", "scheduler_error")
 print(status)
-print(json.dumps({k: health.get(k) for k in keys}, sort_keys=True))'
+print(json.dumps({k: health.get(k) for k in keys}, sort_keys=True))
+sched = json.loads(call("GET", "/api/v1/scheduler", headers=auth)[2])
+stale = (sched.get("container") or {}).get("stale")
+print(json.dumps({"kind": sched.get("kind"), "installed": sched.get("installed"), "enabled": sched.get("enabled"), "stale": stale}, sort_keys=True))
+print(json.dumps(json.loads(call("GET", "/api/v1/diagnostics/report", headers=auth)[2]).get("scheduler"), sort_keys=True))'
 
 status=0
 fail() {
@@ -343,11 +349,22 @@ for _ in $(seq 1 60); do
   fi
   sleep 1
 done
-echo "GET /api/v1/paper/health -> $(tr '\n' ' ' <<<"$health")"
+health_fields="$(sed -n 2p <<<"$health")"
+sched_fields="$(sed -n 3p <<<"$health")"
+diag_fields="$(sed -n 4p <<<"$health")"
+echo "GET /api/v1/paper/health -> $(head -n1 <<<"$health") $health_fields"
+echo "GET /api/v1/scheduler -> $sched_fields"
+echo "GET /api/v1/diagnostics/report scheduler -> $diag_fields"
 if [ "$(head -n1 <<<"$health")" != "200" ] \
-  || ! grep -q '"scheduler_installed": true' <<<"$health" \
-  || ! grep -q '"scheduler_enabled": true' <<<"$health"; then
+  || ! grep -q '"scheduler_installed": true' <<<"$health_fields" \
+  || ! grep -q '"scheduler_enabled": true' <<<"$health_fields"; then
   fail "paper health does not report the scheduler installed and enabled"
+fi
+if ! grep -q '"kind": "container"' <<<"$sched_fields" || ! grep -q '"stale": false' <<<"$sched_fields"; then
+  fail "Operations does not report a running container scheduler"
+fi
+if ! grep -q '"kind": "container"' <<<"$diag_fields"; then
+  fail "the diagnostic report does not name the container scheduler"
 fi
 
 sched_diff="$(docker diff "$SCHED_NAME")"

@@ -3624,7 +3624,9 @@ def create_app(
 
         Same session gate as ``GET /api/v1/operations`` (``_gate_get``):
         session cookie + loopback Origin + loopback Host, no CSRF.
-        Body keys: ``installed``, ``enabled``, ``last_error``.
+        Body keys: ``installed``, ``enabled``, ``last_error``; a container
+        scheduler adds ``kind`` and ``container``
+        (``supervise.effective_scheduler_status``).
         """
 
         from krellbot.service import supervise as kb_supervise
@@ -3634,10 +3636,11 @@ def create_app(
         if denied is not None:
             return denied
 
-        body = kb_supervise.scheduler_status(
+        body = kb_supervise.effective_scheduler_status(
             s.home,
             write_root=_scheduler_write_root(s),
             supervisor=_scheduler_supervisor(s),
+            now=_app_now(s),
         )
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
@@ -3663,16 +3666,19 @@ def create_app(
             return denied
         try:
             scheduler = await asyncio.to_thread(
-                kb_supervise.scheduler_status,
+                kb_supervise.effective_scheduler_status,
                 s.home,
                 write_root=_scheduler_write_root(s),
                 supervisor=_scheduler_supervisor(s),
+                now=_app_now(s),
             )
             scheduler_view = {
                 "installed": bool(scheduler["installed"]),
                 "enabled": bool(scheduler["enabled"]),
                 "has_error": bool(scheduler.get("last_error")),
             }
+            if scheduler.get("kind") == "container":
+                scheduler_view["kind"] = "container"
         except Exception:  # noqa: BLE001 — diagnostics must survive an unavailable scheduler.
             scheduler_view = None
 

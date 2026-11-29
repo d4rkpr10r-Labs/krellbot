@@ -696,20 +696,33 @@ def effective_scheduler_status(
     --container``) writes a heartbeat file instead. Under two hours old, the
     scheduler is installed and enabled. Older, it is stale: installed but not
     enabled, unless OS units are installed, which then decide. With no file,
-    the OS units decide. Same closed shape as ``scheduler_status``.
+    the OS units decide, in ``scheduler_status``'s closed shape.
+
+    When the container scheduler is the one reported, the body adds
+    ``kind: "container"`` and ``container``: ``stale``, ``last_tick``,
+    ``next_tick`` (the next :01 slot, or None when stale) and ``quiet_s``
+    (seconds since the last tick, or since the loop last wrote when it never
+    ticked). Its ``last_error`` is None: that record belongs to the OS units.
     """
     found = kb_container.read_status(home, now=now)
-    if found is not None and found.fresh:
-        return {
-            "schema_version": SCHEMA_VERSION,
-            "installed": True,
-            "enabled": True,
-            "last_error": get_last_error(home),
-        }
-    status = scheduler_status(home, write_root=write_root, supervisor=supervisor)
-    if found is not None and not status["installed"]:
-        return {**status, "installed": True, "enabled": False}
-    return status
+    if found is not None and not found.fresh and units_installed(write_root):
+        found = None
+    if found is None:
+        return scheduler_status(home, write_root=write_root, supervisor=supervisor)
+    last_heard = found.last_tick if found.last_tick is not None else found.updated_at
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "installed": True,
+        "enabled": found.fresh,
+        "last_error": None,
+        "kind": kb_container.KIND,
+        "container": {
+            "stale": not found.fresh,
+            "last_tick": found.last_tick,
+            "next_tick": kb_container.next_tick_at(now) if found.fresh else None,
+            "quiet_s": max(0, int(now) - last_heard),
+        },
+    }
 
 
 def install_scheduler(

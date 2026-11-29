@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./SchedulerPanel.signal.css";
-import type { OperationsClient, SchedulerStatus } from "./client";
+import type { ContainerScheduler, OperationsClient, SchedulerStatus } from "./client";
 
 const PANEL_TITLE = "Scheduler";
 const LOADING_TEXT = "Loading scheduler status…";
@@ -14,6 +14,8 @@ const HELPER_TEXT =
 const UNAVAILABLE_HEADING = "Platform enable is unavailable on this machine.";
 const CLIENT_UNAVAILABLE =
   "Scheduler controls are unavailable in this build.";
+const CONTAINER_HELPER = "It runs in its own container and checks paper runs every hour.";
+const CONTAINER_FIX = "Restart the scheduler container.";
 
 export type SchedulerPanelProps = {
   client: OperationsClient;
@@ -25,6 +27,34 @@ export function isPlatformEnableUnavailable(lastError: string | null): boolean {
     return false;
   }
   return /unsupported platform/i.test(lastError);
+}
+
+/** A unix time (seconds) as a short local clock time. */
+export function schedulerClock(ts: number): string {
+  return new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function quietFor(seconds: number): string {
+  const hours = Math.floor(seconds / 3600);
+  if (hours >= 48) {
+    return `${Math.floor(hours / 24)} days`;
+  }
+  if (hours >= 1) {
+    return hours === 1 ? "1 hour" : `${hours} hours`;
+  }
+  const minutes = Math.max(1, Math.floor(seconds / 60));
+  return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+}
+
+function describeContainer(container: ContainerScheduler): string {
+  if (container.stale) {
+    return `Container scheduler: no tick for ${quietFor(container.quiet_s)}`;
+  }
+  const tick =
+    container.last_tick === null ? "no tick yet" : `last tick ${schedulerClock(container.last_tick)}`;
+  const next =
+    container.next_tick === null ? "" : ` · next check ${schedulerClock(container.next_tick)}`;
+  return `Container scheduler: running · ${tick}${next}`;
 }
 
 function describeStatus(status: SchedulerStatus): string {
@@ -182,7 +212,23 @@ export function SchedulerPanel({ client }: SchedulerPanelProps): JSX.Element {
         </p>
       ) : null}
 
-      {status !== null ? (
+      {status !== null && status.kind === "container" && status.container ? (
+        <>
+          <p className="kbot-ops__scheduler-status" data-testid="ops-scheduler-status">
+            {describeContainer(status.container)}
+          </p>
+          {status.container.stale ? (
+            <p
+              className="kbot-ops__scheduler-container-fix"
+              role="status"
+              data-testid="ops-scheduler-container-fix"
+            >
+              {CONTAINER_FIX}
+            </p>
+          ) : null}
+          <p className="kbot-ops__scheduler-helper">{CONTAINER_HELPER}</p>
+        </>
+      ) : status !== null ? (
         <>
           <p className="kbot-ops__scheduler-status" data-testid="ops-scheduler-status">
             {describeStatus(status)}

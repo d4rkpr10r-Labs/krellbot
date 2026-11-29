@@ -364,7 +364,12 @@ def test_heartbeat_freshness_drives_the_scheduler_status(home, age, installed, e
     )
 
     assert (status["installed"], status["enabled"]) == (installed, enabled)
-    assert set(status) == {"schema_version", "installed", "enabled", "last_error"}
+    os_shape = {"schema_version", "installed", "enabled", "last_error"}
+    if age is None:
+        assert set(status) == os_shape, "an OS scheduler keeps its closed shape"
+    else:
+        assert set(status) == os_shape | {"kind", "container"}
+        assert status["kind"] == "container"
 
 
 def test_a_stale_heartbeat_does_not_hide_an_installed_os_scheduler(home, monkeypatch):
@@ -376,6 +381,7 @@ def test_a_stale_heartbeat_does_not_hide_an_installed_os_scheduler(home, monkeyp
     )
 
     assert (status["installed"], status["enabled"]) == (True, True)
+    assert "kind" not in status, "the OS units are the scheduler reported"
 
 
 @pytest.mark.parametrize(
@@ -573,3 +579,87 @@ def test_sigterm_wakes_the_loop_from_its_sleep(home):
     assert elapsed < 10, f"the loop slept through SIGTERM ({elapsed:.1f}s)"
     assert hit == [], "the loop's own handler took the signal"
     assert restored is fallback
+
+
+# ---- Operations → Scheduler and the diagnostic report ---------------------
+
+
+@pytest.fixture
+def workstation_read(home):
+    """GET a session-gated read from a workstation whose clock is NOW."""
+
+    from tests.test_multi_venue_paper_status import _authenticated_headers, _bootstrap_session, _get
+    from tests.test_ns06_api import _build_app
+
+    app = _build_app(home)
+    app.state.krellbot.clock = lambda: NOW
+    app.state.krellbot.scheduler_supervisor = supervise.FakeSupervisor()
+    app.state.krellbot.scheduler_write_root = home
+    headers = _authenticated_headers(_bootstrap_session(app, "boot-test-token"))
+
+    def read(path: str) -> dict:
+        status, body = _get(app, path, headers=headers)
+        assert status == 200, body
+        return body
+
+    return read
+
+
+def test_scheduler_route_reports_a_running_container_scheduler(home, workstation_read):
+    _write_heartbeat(home, updated_at=NOW - 60, last_tick=NOW - 120, last_heartbeat=NOW - 60)
+
+    body = workstation_read("/api/v1/scheduler")
+
+    assert body["kind"] == "container"
+    assert (body["installed"], body["enabled"], body["last_error"]) == (True, True, None)
+    assert body["container"] == {
+        "stale": False,
+        "last_tick": NOW - 120,
+        "next_tick": container.next_tick_at(NOW),
+        "quiet_s": 120,
+    }
+
+
+def test_scheduler_route_reports_a_stale_container_scheduler(home, workstation_read):
+    _write_heartbeat(home, updated_at=NOW - 3 * 3600, last_tick=NOW - 3 * 3600 - 30)
+
+    body = workstation_read("/api/v1/scheduler")
+
+    assert body["kind"] == "container"
+    assert (body["installed"], body["enabled"]) == (True, False)
+    assert body["container"] == {"stale": True, "last_tick": NOW - 3 * 3600 - 30, "next_tick": None, "quiet_s": 10830}
+
+
+def test_a_stale_container_that_never_ticked_counts_quiet_time_from_its_last_sign_of_life(home, workstation_read):
+    _write_heartbeat(home, updated_at=NOW - 4 * 3600)
+
+    body = workstation_read("/api/v1/scheduler")
+
+    assert body["container"]["last_tick"] is None
+    assert body["container"]["quiet_s"] == 4 * 3600
+
+
+def test_scheduler_route_keeps_the_os_shape_without_a_container_scheduler(home, workstation_read):
+    body = workstation_read("/api/v1/scheduler")
+
+    assert body == {"schema_version": "1", "installed": False, "enabled": False, "last_error": None}
+
+
+def test_an_os_install_error_does_not_contradict_a_running_container_scheduler(home, workstation_read):
+    supervise.set_last_error(home, "systemctl daemon-reload: [Errno 2] No such file or directory")
+    _write_heartbeat(home, updated_at=NOW - 60, last_tick=NOW - 60)
+
+    body = workstation_read("/api/v1/scheduler")
+
+    assert body["last_error"] is None
+    assert supervise.get_last_error(home), "the OS record itself is left alone"
+
+
+def test_diagnostic_report_names_the_container_scheduler(home, workstation_read):
+    without = workstation_read("/api/v1/diagnostics/report")["scheduler"]
+    _write_heartbeat(home, updated_at=NOW - 60, last_tick=NOW - 60)
+
+    report = workstation_read("/api/v1/diagnostics/report")
+
+    assert without == {"installed": False, "enabled": False, "has_error": False}
+    assert report["scheduler"] == {"installed": True, "enabled": True, "has_error": False, "kind": "container"}

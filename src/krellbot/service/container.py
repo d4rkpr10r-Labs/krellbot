@@ -71,6 +71,8 @@ class SchedulerStatus:
 
     age_s: int
     fresh: bool
+    updated_at: int
+    last_tick: int | None
 
 
 def heartbeat_path(home: Path) -> Path:
@@ -108,7 +110,9 @@ def read_status(home: Path, *, now: int) -> SchedulerStatus | None:
     if record is None:
         return None
     age = max(0, int(now) - record.updated_at)
-    return SchedulerStatus(age_s=age, fresh=age < FRESH_SECONDS)
+    return SchedulerStatus(
+        age_s=age, fresh=age < FRESH_SECONDS, updated_at=record.updated_at, last_tick=record.last_tick
+    )
 
 
 def write_heartbeat(home: Path, record: SchedulerHeartbeat) -> None:
