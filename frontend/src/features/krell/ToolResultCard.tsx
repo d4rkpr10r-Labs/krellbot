@@ -1,19 +1,23 @@
 /**
- * Krell's tool calls as plain-words activity (M38.17, M39.6). Contract: KRELL-SIGNAL-20261010.
+ * Krell's tool calls as plain-words activity (M38.17, M39.6, M39.24). Contract: KRELL-SIGNAL-20261010.
  *
  * Drawn only from a tool result the engine sent, never from model text, so
  * nothing Krell writes can make an "Armed" card. The outcome comes from
  * `result.ok`, `effect`, `code` and `message`; each step reads as one line
- * from `toolPhrases.ts`. A name the map does not know shows quoted, as
- * `Ran "name"`, so a model-chosen name never reads as an outcome. The
- * honesty pills come from `result.labels` exactly.
+ * from `toolPhrases.ts`. A name the map does not know shows in words and
+ * quoted, as `Ran "name"`, so a model-chosen name never reads as an outcome.
+ * The honesty pills come from `result.labels` exactly.
+ *
+ * Each card is a group named by its head, one plain sentence that reads the
+ * same on screen and to a screen reader: "Armed on paper", "Refused: No price
+ * data for BTC/USD 4h yet". There is no "Tool:" label and no hidden text.
  *
  * Consecutive ordinary steps in one reply collapse into "N steps", which
  * expands to one line each; their pills stay on the summary line. A refusal,
  * a call that needs confirm, a call still running or of unclear outcome, and
  * the Armed card stay visible on their own.
  */
-import { useId, useState, type JSX } from "react";
+import { useId, useState, type JSX, type ReactNode } from "react";
 import type { KrellToolResult } from "./client";
 import { UNCLEAR_OUTCOME } from "./ConfirmCard";
 import type { KrellItem } from "./KrellConversationProvider";
@@ -88,75 +92,98 @@ export type ToolResultCardProps = {
   asked?: AskedMarket;
 };
 
+/** A card: a group named by its head, which is one plain sentence. */
+function Card({
+  refused = false,
+  busy = false,
+  head,
+  children,
+}: {
+  refused?: boolean;
+  busy?: boolean;
+  head: ReactNode;
+  children?: ReactNode;
+}): JSX.Element {
+  const headId = useId();
+  return (
+    <div
+      className={refused ? "kbot-krell__card kbot-krell__card--refused" : "kbot-krell__card"}
+      role="group"
+      aria-labelledby={headId}
+      aria-busy={busy || undefined}
+    >
+      <p className="kbot-krell__card-head" id={headId}>
+        {head}
+      </p>
+      {children}
+    </div>
+  );
+}
+
+function Line({ text }: { text: string }): JSX.Element {
+  return <span className="kbot-krell__card-line">{text}</span>;
+}
+
 /** One call as a card of its own. */
 export function ToolResultCard({ name, result, ended = false, asked }: ToolResultCardProps): JSX.Element {
   const kind = kindOf({ key: "", name, result, ended });
   const labels = labelsOf([result]);
-  if (kind === "armed") {
-    // The Armed card keeps its own wording: it is the one outcome a person acts on.
+  if (result === null) {
+    if (kind === "running") return <Card busy head={<Line text={runningLine(name)} />} />;
+    // What it tried, then that it may have run: "Arming on paper: Couldn't tell whether it ran. …"
     return (
-      <div className="kbot-krell__card">
-        <p className="kbot-krell__card-head">
-          <span className="kbot-krell__card-label">Tool:</span>
-          <span className="kbot-krell__card-tool">{name}</span>
-          <span className="kbot-krell__sr">, outcome: </span>
-          <span className="kbot-krell__card-outcome">Armed on paper</span>
-        </p>
-        <Pills labels={labels} />
-      </div>
+      <Card
+        head={
+          <>
+            <Line text={attemptLine(name)} />
+            {": "}
+            <span className="kbot-krell__card-outcome">{UNCLEAR_OUTCOME}</span>
+          </>
+        }
+      />
     );
   }
-  if (result === null) {
+  if (kind === "armed") {
+    // The one outcome a person acts on: its own card, never folded into "N steps".
     return (
-      <div className="kbot-krell__card" aria-busy={kind === "running" || undefined}>
-        <p className="kbot-krell__card-head">
-          {kind === "running" ? (
-            <span className="kbot-krell__card-line">{runningLine(name)}</span>
-          ) : (
-            <>
-              <span className="kbot-krell__card-line">{attemptLine(name)}</span>
-              <span className="kbot-krell__sr">, outcome: </span>
-              <span className="kbot-krell__card-outcome">{UNCLEAR_OUTCOME}</span>
-            </>
-          )}
-        </p>
-      </div>
+      <Card head={<span className="kbot-krell__card-outcome">{doneLine(name, result)}</span>}>
+        <Pills labels={labels} />
+      </Card>
     );
   }
   if (kind === "confirm") {
     return (
-      <div className="kbot-krell__card">
-        <p className="kbot-krell__card-head">
-          <span className="kbot-krell__card-line">{confirmLine(name, result)}</span>
-        </p>
+      <Card head={<Line text={confirmLine(name, result)} />}>
         <Pills labels={labels} />
-      </div>
+      </Card>
     );
   }
   if (kind === "refused") {
     const message = str(result.message);
+    // The outcome first: "Refused: No price data for BTC/USD 4h yet".
     return (
-      <div className="kbot-krell__card kbot-krell__card--refused">
-        <p className="kbot-krell__card-head">
-          <span className="kbot-krell__card-line">{refusalLine(name, result, asked)}</span>
-          <span className="kbot-krell__sr">, outcome: </span>
-          <span className="kbot-krell__card-outcome">{result.effect === "refused" ? "Refused" : "Did not complete"}</span>
-        </p>
+      <Card
+        refused
+        head={
+          <>
+            <span className="kbot-krell__card-outcome">{result.effect === "refused" ? "Refused" : "Did not complete"}</span>
+            {": "}
+            <Line text={refusalLine(name, result, asked)} />
+          </>
+        }
+      >
         <Pills labels={labels} />
         <p className="kbot-krell__card-detail">
           {message ? `${message} ` : null}
           <code className="kbot-krell__code">{str(result.code, "unknown")}</code>
         </p>
-      </div>
+      </Card>
     );
   }
   return (
-    <div className="kbot-krell__card">
-      <p className="kbot-krell__card-head">
-        <span className="kbot-krell__card-line">{doneLine(name, result)}</span>
-      </p>
+    <Card head={<Line text={doneLine(name, result)} />}>
       <Pills labels={labels} />
-    </div>
+    </Card>
   );
 }
 

@@ -524,7 +524,6 @@ test("J9.2 The Armed card after a confirmed paper arm reads as a plain line, wit
 
     // The pin. M39.6 kept the Armed card's "Tool: paper_arm" head (ToolResultCard.tsx); M39.24 puts plain words
     // on it. Playwright applies `test.fail()` from this call on, so only what follows is expected to fail.
-    test.fail(true, "The Armed card still reads 'Tool: paper_arm' (docs/milestones/PARKING.md; M39.24)");
     // What a sighted person reads, and what a screen reader hears (the ARIA snapshot includes the
     // screen-reader-only ", outcome: " text the visible text leaves out).
     expect(await visibleText(armed), "the Armed card reads like a raw tool record").not.toMatch(/Tool:|outcome:/i);

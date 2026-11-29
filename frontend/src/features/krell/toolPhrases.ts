@@ -1,18 +1,26 @@
 /**
- * Plain-words phrases for Krell's tool calls (M39.6). Contract: KRELL-SIGNAL-20261010.
+ * Plain-words phrases for Krell's tool calls (M39.6, M39.24). Contract: KRELL-SIGNAL-20261010.
  *
  * One entry per tool the engine exposes to Krell (`ToolSpec` in
  * `src/krellbot/agent/core.py` and `tools_*.py`, plus Krell's own
- * `set_profile` and `highlight`). A phrase is drawn only from fields the
- * engine's result carries, never from model text. The map is keyed on
- * `result.tool`, which the engine sets; the name the model chose is only a
- * fallback while no result exists. A name that is not in the map renders as
- * `Ran "<name>"`, quoted, so it can never read as an outcome.
+ * `set_profile`, `highlight` and `suggest_replies`), and one plain label per
+ * parameter and agent limit a confirm card can show.
+ * `KrellToolPhrasesComplete.test.ts` reads those lists from the engine's
+ * files, so a new tool, parameter or limit without a phrase fails there.
+ *
+ * A phrase is drawn only from fields the engine's result carries, never from
+ * model text. The map is keyed on `result.tool`, which the engine sets; the
+ * name the model chose is only a fallback while no result exists. A name that
+ * is not in the map renders in words and quoted, as `Ran "<name>"`, so it can
+ * never read as an outcome and never shows as a snake_case id. Values are
+ * never rephrased: the cards show them exactly as the engine sent them.
  */
-import type { KrellToolResult } from "./client";
+import type { KrellDecision, KrellToolResult } from "./client";
 
 /** The pair and timeframe a call itself sent; only these are ever read from its arguments. */
 export type AskedMarket = { pair?: string; timeframe?: string };
+
+type Params = Record<string, unknown>;
 
 type Phrase = {
   /** What the call is doing, lower case: "saving your profile". */
@@ -21,6 +29,8 @@ type Phrase = {
   done(result: KrellToolResult): string;
   /** A headline for a refused call whose code has no plainer line of its own. */
   refused: string;
+  /** What a confirm card asks, without its question mark: "Arm on paper". */
+  ask(params: Params): string;
 };
 
 function str(value: unknown): string {
@@ -65,19 +75,64 @@ const VENUE_NAMES = new Map<string, string>([
   ["mexc", "MEXC"],
 ]);
 
+const PAIR_SHAPE = /^[A-Za-z0-9]{2,12}([/:_-][A-Za-z0-9]{2,12})?$/;
+const TIMEFRAME_SHAPE = /^[0-9]{1,3}[smhdwM]$/;
+
+/** The pair the call sent, upper-cased, only if it has a plain pair shape; model text never passes. */
+function plainPair(pair: unknown): string {
+  return typeof pair === "string" && PAIR_SHAPE.test(pair) ? pair.toUpperCase() : "";
+}
+
+function plainTimeframe(timeframe: string | undefined): string {
+  return timeframe !== undefined && TIMEFRAME_SHAPE.test(timeframe) ? timeframe : "";
+}
+
+/** A confirm question that never changes with the call's parameters. */
+function always(text: string): (params: Params) => string {
+  return () => text;
+}
+
+/** "Load prices for BTC/USD from Kraken": only a plain pair and a venue Krellbot names are ever shown. */
+function loadPricesFor(params: Params, none: string): string {
+  const pair = plainPair(params.pair);
+  if (!pair) return none;
+  const venue = VENUE_NAMES.get(str(params.venue));
+  return `Load prices for ${pair}${venue ? ` from ${venue}` : ""}`;
+}
+
 const PHRASES = new Map<string, Phrase>([
   [
     "set_profile",
-    { doing: "saving your profile", done: () => "Saved your profile", refused: "Couldn't save your profile" },
+    {
+      doing: "saving your profile",
+      done: () => "Saved your profile",
+      refused: "Couldn't save your profile",
+      ask: always("Save your profile"),
+    },
   ],
   [
     "highlight",
-    { doing: "pointing at it", done: () => "Pointed it out on screen", refused: "Couldn't point at that" },
+    {
+      doing: "pointing at it",
+      done: () => "Pointed it out on screen",
+      refused: "Couldn't point at that",
+      ask: always("Point it out on screen"),
+    },
+  ],
+  [
+    "suggest_replies",
+    {
+      doing: "suggesting replies",
+      done: () => "Suggested some replies",
+      refused: "Couldn't suggest replies",
+      ask: always("Suggest some replies"),
+    },
   ],
   [
     "read",
     {
       doing: "checking your workspace",
+      ask: always("Check your workspace"),
       done: (r) => {
         const drafts = count(r.drafts);
         const armed = count(r.armed);
@@ -92,6 +147,7 @@ const PHRASES = new Map<string, Phrase>([
     "draft",
     {
       doing: "drafting a strategy",
+      ask: always("Draft a strategy"),
       done: (r) => {
         const name = strategyOf(r);
         const existing = str(record(r.result).outcome) === "existing";
@@ -105,6 +161,7 @@ const PHRASES = new Map<string, Phrase>([
     "validate",
     {
       doing: "checking a draft",
+      ask: always("Check a draft"),
       done: (r) => {
         const summary = record(r.result);
         const name = strategyOf(r) || "the draft";
@@ -117,12 +174,18 @@ const PHRASES = new Map<string, Phrase>([
   ],
   [
     "backtest",
-    { doing: "running a backtest", done: () => "Ran a backtest on past data", refused: "Couldn't run that backtest" },
+    {
+      doing: "running a backtest",
+      done: () => "Ran a backtest on past data",
+      refused: "Couldn't run that backtest",
+      ask: always("Run a backtest on past data"),
+    },
   ],
   [
     "compare",
     {
       doing: "comparing strategies",
+      ask: always("Compare strategies on the same data"),
       done: (r) => {
         const rows = count(r.rows);
         return rows === null ? "Compared strategies on the same data" : `Compared ${rows} strategies on the same data`;
@@ -136,12 +199,14 @@ const PHRASES = new Map<string, Phrase>([
       doing: "arming on paper",
       done: () => "Armed on paper",
       refused: "Couldn't arm on paper",
+      ask: always("Arm on paper"),
     },
   ],
   [
     "pause_entries",
     {
       doing: "pausing new entries",
+      ask: always("Pause new entries"),
       done: (r) => `Paused new entries${onMarket(r)}`,
       refused: "Couldn't pause new entries",
     },
@@ -150,6 +215,7 @@ const PHRASES = new Map<string, Phrase>([
     "resume_entries",
     {
       doing: "resuming entries",
+      ask: always("Resume entries"),
       done: (r) => `Resumed entries${onMarket(r)}`,
       refused: "Couldn't resume entries",
     },
@@ -158,18 +224,25 @@ const PHRASES = new Map<string, Phrase>([
     "disarm",
     {
       doing: "disarming a strategy",
+      ask: always("Disarm the strategy"),
       done: (r) => `Disarmed${marketOf(r) ? ` ${marketOf(r)}` : " the strategy"}`,
       refused: "Couldn't disarm that strategy",
     },
   ],
   [
     "positions",
-    { doing: "checking paper positions", done: () => "Checked your paper positions", refused: "Couldn't check positions" },
+    {
+      doing: "checking paper positions",
+      done: () => "Checked your paper positions",
+      refused: "Couldn't check positions",
+      ask: always("Check your paper positions"),
+    },
   ],
   [
     "journal_recent",
     {
       doing: "reading the paper journal",
+      ask: always("Read your recent paper journal"),
       done: () => "Read your recent paper journal",
       refused: "Couldn't read the journal",
     },
@@ -178,6 +251,7 @@ const PHRASES = new Map<string, Phrase>([
     "alerts",
     {
       doing: "checking alerts",
+      ask: always("Check your alerts"),
       done: (r) => {
         const alerts = count(r.alerts);
         if (alerts === null) return "Checked your alerts";
@@ -190,6 +264,7 @@ const PHRASES = new Map<string, Phrase>([
     "unresolved_orders",
     {
       doing: "checking orders still waiting",
+      ask: always("Check orders still waiting"),
       done: (r) => {
         const orders = count(r.orders);
         if (orders === null) return "Checked orders still waiting";
@@ -204,6 +279,7 @@ const PHRASES = new Map<string, Phrase>([
     "market_snapshot",
     {
       doing: "loading prices",
+      ask: (params) => loadPricesFor(params, "Load prices"),
       done: (r) => {
         const market = [str(r.pair), str(r.timeframe)].filter(Boolean).join(" ");
         return market ? `Loaded ${market} prices` : "Loaded prices";
@@ -215,6 +291,7 @@ const PHRASES = new Map<string, Phrase>([
     "load_candles",
     {
       doing: "loading price data",
+      ask: (params) => loadPricesFor(params, "Load price data"),
       done: (r) => {
         const bars = typeof r.bars_loaded === "number" && Number.isFinite(r.bars_loaded) ? r.bars_loaded : null;
         const market = [str(r.pair), str(r.timeframe)].filter(Boolean).join(" ");
@@ -229,6 +306,7 @@ const PHRASES = new Map<string, Phrase>([
     "catalogue",
     {
       doing: "looking through strategy packs",
+      ask: always("Look through the strategy packs"),
       done: () => "Looked through the strategy packs",
       refused: "Couldn't read the pack catalogue",
     },
@@ -237,6 +315,7 @@ const PHRASES = new Map<string, Phrase>([
     "explain_bar",
     {
       doing: "looking into a bar",
+      ask: always("Look into a bar"),
       done: () => "Looked into why a bar decided what it did",
       refused: "Couldn't explain that bar",
     },
@@ -245,6 +324,7 @@ const PHRASES = new Map<string, Phrase>([
     "tour_step",
     {
       doing: "opening the tour",
+      ask: always("Open the tour"),
       done: (r) => {
         const title = str(record(r.step).title);
         return title ? `Opened the tour: ${title}` : "Opened the tour";
@@ -254,16 +334,76 @@ const PHRASES = new Map<string, Phrase>([
   ],
 ]);
 
-const PAIR_SHAPE = /^[A-Za-z0-9]{2,12}([/:_-][A-Za-z0-9]{2,12})?$/;
-const TIMEFRAME_SHAPE = /^[0-9]{1,3}[smhdwM]$/;
+/**
+ * Plain labels for the parameters a confirm card can show, keyed by the
+ * engine's parameter name: every property of the tool input schemas. The
+ * value beside a label is always exactly what the engine sent.
+ */
+const PARAM_LABELS = new Map<string, string>([
+  ["revision_id", "Strategy"],
+  ["revision_ids", "Strategies"],
+  ["pack_path", "Strategy file"],
+  ["pack", "Strategy pack"],
+  ["parent_revision_id", "Draft to edit"],
+  ["dataset_csv", "Price data file"],
+  ["venue", "Venue"],
+  ["pair", "Pair"],
+  ["timeframe", "Timeframe"],
+  ["bars", "Candles"],
+  ["replace_disjoint", "Replace cached prices"],
+  ["mode", "Mode"],
+  ["paper_balance", "Paper balance"],
+  ["daily_loss_limit_pct", "Daily loss limit (%)"],
+  ["correlation_id", "Reference"],
+  ["allow_gaps", "Allow gaps in the data"],
+  ["fee_bps", "Fee (bps)"],
+  ["slippage_bps", "Slippage (bps)"],
+  ["slippage_mult", "Slippage multiplier"],
+  ["from_ms", "Start time (ms)"],
+  ["to_ms", "End time (ms)"],
+  ["holdout_from_ms", "Held-out start (ms)"],
+  ["holdout_to_ms", "Held-out end (ms)"],
+  ["since", "Since"],
+  ["tail", "Most records"],
+  ["job_id", "Backtest job"],
+  ["bar_ts", "Bar time (ms)"],
+  ["step_id", "Tour step"],
+]);
 
-/** The pair the call sent, upper-cased, only if it has a plain pair shape; model text never passes. */
-function plainPair(pair: string | undefined): string {
-  return pair !== undefined && PAIR_SHAPE.test(pair) ? pair.toUpperCase() : "";
+/** Plain labels for the agent limits a confirm card can show (`confirm_limits`), close to Settings → Agents & limits. */
+const LIMIT_LABELS = new Map<string, string>([
+  ["max_paper_balance", "Largest paper balance"],
+  ["max_risk_cap_pct", "Most risk per trade (%)"],
+  ["require_daily_loss_limit", "Daily loss limit required"],
+  ["max_agent_arms", "Agent arms running at once"],
+  ["krell_allow_pause_resume", "Krell may pause and resume entries"],
+  ["krell_allow_disarm", "Krell may disarm a paper strategy"],
+]);
+
+/** How a unit at the end of a parameter or limit name reads. */
+const UNITS = new Map<string, string>([
+  ["pct", "(%)"],
+  ["bps", "(bps)"],
+  ["ms", "(ms)"],
+]);
+
+function capitalised(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 }
 
-function plainTimeframe(timeframe: string | undefined): string {
-  return timeframe !== undefined && TIMEFRAME_SHAPE.test(timeframe) ? timeframe : "";
+/** A name no map here knows, in words: "pause_strategy" reads "pause strategy", never as a snake_case id. */
+function inWords(name: string): string {
+  return name.split(/[\s_-]+/).filter(Boolean).join(" ") || name;
+}
+
+/** A parameter or limit name no map here knows, as a label: "max_drawdown_pct" reads "Max drawdown (%)". */
+function labelInWords(name: string): string {
+  return capitalised(
+    inWords(name)
+      .split(" ")
+      .map((word) => UNITS.get(word) ?? word)
+      .join(" "),
+  );
 }
 
 /** Refusal codes with a plainer headline than their tool's. */
@@ -296,9 +436,52 @@ function phraseOf(name: string, result: KrellToolResult | null): Phrase | undefi
   return PHRASES.get(keyOf(name, result));
 }
 
-/** The model-chosen name, quoted, in front of `verb`: it reads as a name, never an outcome. */
+/** A name no map here knows (it may be the model's), in words and quoted: it reads as a name, never an outcome. */
 function quoted(name: string): string {
-  return `"${name}"`;
+  return `"${inWords(name)}"`;
+}
+
+/** Whether `name` is a tool with phrases of its own. */
+export function hasPhrase(name: string): boolean {
+  return PHRASES.has(name);
+}
+
+/** Whether `name` is a parameter with a label of its own. */
+export function hasParamLabel(name: string): boolean {
+  return PARAM_LABELS.has(name);
+}
+
+/** Whether `name` is an agent limit with a label of its own. */
+export function hasLimitLabel(name: string): boolean {
+  return LIMIT_LABELS.has(name);
+}
+
+/** A parameter's name in plain words: "revision_id" reads "Strategy". */
+export function paramLabel(name: string): string {
+  return PARAM_LABELS.get(name) ?? labelInWords(name);
+}
+
+/** An agent limit's name in plain words: "max_risk_cap_pct" reads "Most risk per trade (%)". */
+export function limitLabel(name: string): string {
+  return LIMIT_LABELS.get(name) ?? labelInWords(name);
+}
+
+/**
+ * The question a confirm card asks: "Arm on paper?". Of the call's own
+ * parameters only a plain pair and a venue Krellbot names are ever read.
+ */
+export function confirmTitle(name: string, params: Params): string {
+  if (!name) return "Run this tool?";
+  const phrase = PHRASES.get(name);
+  return `${phrase ? phrase.ask(params) : `Run ${quoted(name)}`}?`;
+}
+
+/** The engine line after the person answered a confirm card: "You chose Not now for loading price data." */
+export function decisionLine(decision: KrellDecision, name: string): string {
+  const choice = decision === "confirm" ? "Confirm" : "Not now";
+  const phrase = PHRASES.get(name);
+  if (phrase) return `You chose ${choice} for ${phrase.doing}.`;
+  return name ? `You chose ${choice} for running ${quoted(name)}.` : `You chose ${choice}.`;
 }
 
 /** One plain line for a call that completed. */
@@ -324,12 +507,12 @@ export function confirmLine(name: string, result: KrellToolResult): string {
 export function runningLine(name: string): string {
   const phrase = PHRASES.get(name);
   if (!phrase) return `Running ${quoted(name)}…`;
-  return `${phrase.doing.charAt(0).toUpperCase()}${phrase.doing.slice(1)}…`;
+  return `${capitalised(phrase.doing)}…`;
 }
 
 /** The subject of a call whose outcome is unclear: what it tried, with no claim that it ran. */
 export function attemptLine(name: string): string {
   const phrase = PHRASES.get(name);
   if (!phrase) return `Tried to run ${quoted(name)}`;
-  return `${phrase.doing.charAt(0).toUpperCase()}${phrase.doing.slice(1)}`;
+  return capitalised(phrase.doing);
 }

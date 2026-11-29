@@ -308,7 +308,7 @@ describe("Result cards", () => {
     );
     renderTab();
     const card = await screen.findByTestId("krell-item-tool");
-    expect(card.textContent).toContain("paper_arm");
+    expect(card.textContent).toContain("Armed on paper");
     expect(card.textContent).toContain("Armed on paper");
     expect(within(card).getAllByTestId("krell-label").map((pill) => pill.textContent)).toEqual(["Paper"]);
   });
@@ -680,9 +680,9 @@ describe("Confirm cards", () => {
     const text = card.textContent ?? "";
     expect(text).toContain("paper_arm");
     for (const shown of ["venue", "kraken", "pair", "SUI/USD", "paper_balance", "500"]) expect(text).toContain(shown);
-    expect(text).toContain("max paper balance");
+    expect(text).toContain("Largest paper balance");
     expect(text).toContain("1000");
-    expect(text).toContain("require daily loss limit");
+    expect(text).toContain("Daily loss limit required");
     expect(text).toContain("about 120 s");
     expect(text).toContain("about 6,000 tokens");
 
