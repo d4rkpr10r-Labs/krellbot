@@ -24,7 +24,7 @@ export async function armPaper(page: Page, balance = "1000") {
 }
 
 export function tickPaper(journey: JourneyScope, closes: number[]) {
-  if (!/^(J5\.3|J6\.1|J6\.2)\b/.test(test.info().title)) throw new Error("Offline CLI ticks are authorized only in J5.3/J6.1/J6.2");
+  if (!/^(J5\.3|J6\.1|J6\.2|J11\.\d+)\b/.test(test.info().title)) throw new Error("Offline CLI ticks are authorized only in J5.3/J6.1/J6.2");
   const path = join(journey.workstation.homeDir, "data", `progressive-${closes.length}.csv`);
   const rows = closes.map((close, i) => `${1700000000000+i*3600000},${close},${close+0.01},${close-0.01},${close},100`);
   writeFileSync(path, "ts_ms,open,high,low,close,volume\n"+rows.join("\n")+"\n");
