@@ -56,6 +56,31 @@ function formatCashTick(value: number): string {
   return value.toFixed(4);
 }
 
+/**
+ * An exact Decimal string from the API, rounded to the quote's cents for
+ * display. Rounds half to even, like the engine's Decimal. The API keeps
+ * every digit; only the screen rounds. Returns null when the text is not a
+ * plain decimal.
+ */
+function formatQuoteCents(text: string): string | null {
+  const match = /^([-+]?)(\d+)(?:\.(\d*))?$/.exec(text.trim());
+  if (match === null) {
+    return null;
+  }
+  const fraction = match[3] ?? "";
+  let cents = BigInt(match[2] + fraction.padEnd(2, "0").slice(0, 2));
+  const rest = fraction.slice(2).replace(/0+$/, "");
+  if (rest !== "") {
+    const half = "5".padEnd(rest.length, "0");
+    if (rest > half || (rest === half && cents % 2n === 1n)) {
+      cents += 1n;
+    }
+  }
+  const digits = cents.toString().padStart(3, "0");
+  const sign = match[1] === "-" && cents !== 0n ? "-" : "";
+  return `${sign}${digits.slice(0, -2)}.${digits.slice(-2)}`;
+}
+
 function deploymentCountLabel(count: number): string {
   return count === 1 ? "1 deployment" : `${count} deployments`;
 }
@@ -293,7 +318,7 @@ function DeploymentCard({
     deployment.status === "active" ? "kbot-portfolio__status--active" : "";
   const pnlText =
     deployment.last_pnl !== null && deployment.last_pnl !== ""
-      ? deployment.last_pnl
+      ? (formatQuoteCents(deployment.last_pnl) ?? deployment.last_pnl)
       : null;
 
   return (

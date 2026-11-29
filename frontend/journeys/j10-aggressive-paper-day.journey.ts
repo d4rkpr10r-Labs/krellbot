@@ -880,7 +880,5 @@ test("J10.7 A strategy's P&L on screen matches the Home export's wallet to the c
     pnlOnScreen: pnlText, screenCents: cents(shown), exportCents: cents(exported), gap: cents(sub(exported, shown))}, null, 2), contentType: "application/json"});
 
   const TO_THE_CENT = "BTC's P&L on screen, to the cent, is its exported cash less 1,000";
-  await pinned("Portfolio's P&L replays every fee exactly while the paper wallet rounds each fee down to the cent, so they drift apart by cents (docs/milestones/PARKING.md; M39.32)", [TO_THE_CENT], async () => {
-    expect(cents(shown), TO_THE_CENT).toBe(cents(exported));
-  });
+  expect(cents(shown), TO_THE_CENT).toBe(cents(exported));
 });
