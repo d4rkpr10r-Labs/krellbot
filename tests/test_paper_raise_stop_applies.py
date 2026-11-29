@@ -12,12 +12,15 @@ here:
      the pack's setting and config is not written.
   2. Checks run in order, and each refusal is a plain sentence that changes
      no byte of config or wallet: not armed or not paper; no position or no
-     resting stop for this run; not above the current stop; at or above the
-     last closed bar's close when one is known.
+     resting stop for this run; another run's stop checked first on the
+     pair; not above the current stop; at or above the last closed bar's
+     close when one is known. Without a known close, a stop above the price
+     sells on the next check, as Paper status warns.
   3. The next tick never lowers it: a rule stop below it leaves it, and a bar
      through it fills at the raised stop's rules.
-  4. Two runs on one pair: only this run's stop moves. Without a coid, the
-     venue still raises every stop on the pair, as the engine's tick does.
+  4. Two runs on one pair: only this run's stop moves, and only when the
+     venue checks it (it rests first on the pair). Without a coid, the venue
+     still raises every stop on the pair, as the engine's tick does.
   5. ``krellbot stop`` and ``run.set_stop`` take the service path.
   6. Each attempt that reaches the checks leaves one ``paper_command``
      receipt in the journal.
@@ -40,6 +43,8 @@ import pytest
 from krellbot import config as kb_config
 from krellbot import run as kb_run
 from krellbot.application.paper import PaperService
+from krellbot.journal import classify_mode as journal_classify_mode
+from krellbot.pack.model import Candle
 from krellbot.run.lock import TickLock
 from krellbot.venues.base import PairRules
 from krellbot.venues.paper import PaperVenue
@@ -67,8 +72,12 @@ DIP_BAR = "1772438400000,3404.78,3410.00,3240.00,3300.00,410"
 CLOCK = 1_795_000_000
 
 NO_STOP = "No resting stop to raise: this run holds nothing."
+NOT_CHECKED_FIRST = (
+    "Another run's stop on this market is checked first, so this raise wouldn't take effect. "
+    "Stop that run, or raise its stop instead."
+)
 AT_PRICE = "A stop at or above the price would sell at once. To sell now, use Close position."
-RECEIPT_FIELDS = {"command", "actor", "venue", "pair", "pack_id", "from", "to", "outcome", "code"}
+RECEIPT_FIELDS = {"command", "actor", "mode", "venue", "pair", "pack_id", "from", "to", "outcome", "code"}
 
 
 # ---- helpers ---------------------------------------------------------------------
@@ -161,11 +170,19 @@ def _two_runs_on_eth(home: Path, orders: list[tuple[str, str]]) -> None:
     journal.mkdir(parents=True, exist_ok=True)
     ticks = [_tick("run-a", "0.1", "coid-a", ts=1_772_470_800), _tick("run-b", "0.2", "coid-b", ts=1_772_474_400)]
     (journal / "2026-03.jsonl").write_text("".join(json.dumps(t) + "\n" for t in ticks), encoding="utf-8")
+    qty = {"coid-a": "0.1", "coid-b": "0.2"}  # each run's stop covers what it bought
     wallet = {
         "venue": "coinbase",
         "balances": {"USD": "500", "ETH": "0.3"},
         "open_orders": [
-            {"coid": coid, "pair": "ETH-USD", "side": "sell", "qty": "0.1", "stop_price": stop, "ts_ms": 1}
+            {
+                "coid": coid,
+                "pair": "ETH-USD",
+                "side": "sell",
+                "qty": qty.get(coid, "0.1"),
+                "stop_price": stop,
+                "ts_ms": 1,
+            }
             for coid, stop in orders
         ],
         "recent_fills": [],
@@ -349,6 +366,24 @@ def test_the_price_check_reads_the_close_for_this_runs_market(home: Path) -> Non
     assert asked == [("coinbase", "ETH-USD")]
 
 
+def test_without_a_known_close_a_stop_above_the_price_sells_on_the_next_check(home: Path) -> None:
+    # What Paper status warns about. Nothing local records a close, so the check above can't run in
+    # the workstation yet: a stop raised over bar 7's 3286.35 close is applied, and bar 8 fills it at
+    # once at min(stop, open) x (1 - 5 bps), rounded down: min(3400.00, 3289.64) x 0.9995 = 3287.99.
+    _held_eth(home)
+    assert _raise(home, "3400").message == "Stop raised to 3400.00 (was 3125.27)"
+
+    wallet = _engine_tick(home, HEADER, ROWS[:8])
+
+    fill = next(f for f in wallet["recent_fills"] if f.get("kind") == "stop")
+    assert (fill["price"], fill["stop_price"], fill["order_coid"], fill["qty"]) == (
+        "3287.99",
+        "3400.00",
+        ETH_COID,
+        ETH_HELD,
+    )
+
+
 def test_a_run_never_ticked_has_no_resting_stop_to_raise(home: Path) -> None:
     pack_path = home / "eth-breakout.json"
     pack_path.write_text(json.dumps(ETH_BREAKOUT), encoding="utf-8")
@@ -401,6 +436,19 @@ def test_a_market_not_armed_is_refused_without_a_byte_change(home: Path) -> None
     assert _tree(home) == before
 
 
+@pytest.mark.parametrize(
+    ("pair", "recorded"),
+    [("X" * 500, "X" * 64), (["ETH-USD"], None), (7, None)],
+    ids=["long_text", "a_list", "a_number"],
+)
+def test_a_receipt_keeps_the_requested_pair_only_as_short_text(home: Path, pair: object, recorded: str | None) -> None:
+    result = _service(home).raise_stop(venue="coinbase", pair=pair, new_stop=Decimal(3250))
+
+    assert result.code == "not_armed"
+    (receipt,) = _receipts(home)
+    assert receipt["detail"]["pair"] == recorded
+
+
 def test_a_live_record_is_refused_first_and_no_wallet_is_read(home: Path, monkeypatch) -> None:
     kb_config.save_config(home, kb_config.Config(armed=[_armed_record("live-eth", mode="live")]))
     before = _tree(home)
@@ -420,6 +468,10 @@ def test_a_live_record_is_refused_first_and_no_wallet_is_read(home: Path, monkey
     )
     assert _tree(home) == before
     assert not (home / "run").exists()
+    # The refusal's receipt names the stored mode, so paper journal views never list it as paper.
+    (receipt,) = _receipts(home)
+    assert receipt["detail"]["mode"] == "live"
+    assert journal_classify_mode(receipt) == "live"
 
 
 @pytest.mark.parametrize("venue", ["../x", "kraken/../../etc", "coinbase/../coinbase"])
@@ -489,9 +541,22 @@ def test_a_raise_the_wallet_did_not_take_is_not_reported_as_raised(home: Path, m
 # ---- 4: two runs on one pair -------------------------------------------------------
 
 
-def test_two_runs_on_one_pair_raise_only_this_runs_stop(home: Path) -> None:
-    # A's stop rests first in the wallet, so "the first stop on the pair" would be the wrong one.
+def test_a_raise_behind_another_runs_stop_on_the_pair_is_refused(home: Path) -> None:
+    # A's stop rests first. The paper venue checks only the first stop on a pair, so a raised
+    # B stop would never fire: a bar through it would sell nothing. The raise says so instead.
     _two_runs_on_eth(home, [("coid-a", "1500.00"), ("coid-b", "1700.00")])
+    before = _tree(home)
+
+    result = _raise(home, "1750")
+
+    _assert_refused_without_a_byte_change(home, result, "stop_not_applied", NOT_CHECKED_FIRST, to="1750")
+    assert _receipts(home)[0]["detail"]["from"] == "1700.00"
+    assert _tree(home) == before
+    assert _stops(home) == [("coid-a", "1500.00"), ("coid-b", "1700.00")]
+
+
+def test_this_runs_stop_resting_first_is_raised_and_a_bar_through_it_sells_at_its_rules(home: Path) -> None:
+    _two_runs_on_eth(home, [("coid-b", "1700.00"), ("coid-a", "1500.00")])
 
     # Checked against B's own stop, not A's lower one.
     refused = _raise(home, "1600")
@@ -500,7 +565,29 @@ def test_two_runs_on_one_pair_raise_only_this_runs_stop(home: Path) -> None:
     result = _raise(home, "1750")
 
     assert result.message == "Stop raised to 1750.00 (was 1700.00)"
-    assert _stops(home) == [("coid-a", "1500.00"), ("coid-b", "1750.00")]
+    assert _stops(home) == [("coid-b", "1750.00"), ("coid-a", "1500.00")]
+
+    # The next closed bar trades down to 1720.00: through B's 1750.00, above A's 1500.00.
+    bar = Candle(
+        ts_ms=1_772_478_000_000,
+        open=Decimal("1800.00"),
+        high=Decimal("1805.00"),
+        low=Decimal("1720.00"),
+        close=Decimal("1730.00"),
+        volume=Decimal(300),
+    )
+    _venue(home, candles=[bar]).snapshot()
+
+    # B's stop fills B's quantity at min(stop, open) x (1 - 5 bps), rounded down to 0.01.
+    fill = _wallet(home)["recent_fills"][-1]
+    assert {k: fill[k] for k in ("side", "kind", "qty", "price", "order_coid", "stop_price")} == {
+        "side": "sell",
+        "kind": "stop",
+        "qty": "0.20000",
+        "price": "1749.12",
+        "order_coid": "coid-b",
+        "stop_price": "1750.00",
+    }
 
 
 def test_another_runs_stop_is_never_this_runs_to_raise(home: Path) -> None:
@@ -513,9 +600,10 @@ def test_another_runs_stop_is_never_this_runs_to_raise(home: Path) -> None:
     assert (home / "run" / "paper-coinbase.json").read_bytes() == wallet_before
 
 
-def _venue(home: Path) -> PaperVenue:
+def _venue(home: Path, candles: list[Candle] | None = None) -> PaperVenue:
     rules = PairRules(ordermin=Decimal("0.00001"), costmin=Decimal(1), lot_decimals=5, price_decimals=2)
-    return PaperVenue("coinbase", rules_provider=lambda _pair: rules, candle_reader=lambda *_: [], home=home)
+    bars = list(candles or [])
+    return PaperVenue("coinbase", rules_provider=lambda _pair: rules, candle_reader=lambda *_: bars, home=home)
 
 
 def test_the_venue_raises_only_the_named_order(home: Path) -> None:
@@ -633,6 +721,7 @@ def test_each_attempt_leaves_one_receipt(home: Path) -> None:
     assert applied["detail"] == {
         "command": "raise_stop",
         "actor": "person",
+        "mode": "paper",
         "venue": "coinbase",
         "pair": "ETH-USD",
         "pack_id": "j10-eth-breakout",

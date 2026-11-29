@@ -113,6 +113,10 @@ CODE_NO_RESTING_STOP = "no_resting_stop"
 CODE_TICK_RUNNING = "tick_running"
 CODE_STOP_NOT_APPLIED = "stop_not_applied"
 _NO_RESTING_STOP = "No resting stop to raise: this run holds nothing."
+_NOT_CHECKED_FIRST = (
+    "Another run's stop on this market is checked first, so this raise wouldn't take effect. "
+    "Stop that run, or raise its stop instead."
+)
 
 # The journal receipt every person-initiated paper command leaves.
 PAPER_COMMAND_KIND = "paper_command"
@@ -727,6 +731,15 @@ def _own_resting_stop(state: dict, *, pair: str, order_coids: set[str]) -> tuple
     return None
 
 
+def _first_resting_stop_coid(state: dict, *, pair: str) -> object:
+    """The coid of the stop the paper venue checks for ``pair``: the first one resting on it (``resting_stop``)."""
+    orders = state.get("open_orders")
+    for order in orders if isinstance(orders, list) else []:
+        if isinstance(order, dict) and order.get("pair") == pair and order.get("stop_price") is not None:
+            return order.get("coid")
+    return None
+
+
 def _left_in_place(state: dict, *, venue: str, pair: str, ticks: list[dict]) -> dict | None:
     """What one stopped paper run still holds in ``state``, from its paper ticks (journal order).
 
@@ -857,22 +870,26 @@ def _append_paper_command_receipt(
     *,
     ts: int,
     command: str,
+    mode: str,
     venue: str,
     pair: object,
     pack_id: str | None,
     values: dict[str, str | None],
     outcome: str,
     code: str,
+    actor: str = "person",
 ) -> None:
-    """Append one person-initiated paper command's receipt to ``home/journal``.
+    """Append one paper command's receipt to ``home/journal``.
 
     ``kind`` is ``paper_command`` and ``detail`` names the command, the
-    actor (``person``), the market and run, the command's own ``values``
-    (a stop raise's ``from`` and ``to``), the ``outcome`` (``applied`` or
-    ``refused``) and its ``code``. Written under the explicit ``home``, never
-    the process environment's. A failed write is swallowed, as the agent
-    audit's is, so a read-only journal never turns a refusal into a crash or
-    a success.
+    ``actor`` (``person`` unless told otherwise), the ``mode`` of the record
+    it acted on (so a refused command on a live record never reads as
+    paper), the market and run, the command's own ``values`` (a stop raise's
+    ``from`` and ``to``), the ``outcome`` (``applied`` or ``refused``) and its
+    ``code``. A requested pair is kept only as short plain text. Written
+    under the explicit ``home``, never the process environment's. A failed
+    write is swallowed, as the agent audit's is, so a read-only journal never
+    turns a refusal into a crash or a success.
     """
     record = {
         "ts": int(ts),
@@ -882,9 +899,10 @@ def _append_paper_command_receipt(
         "bar_ts": 0,
         "detail": {
             "command": command,
-            "actor": "person",
+            "actor": actor,
+            "mode": mode,
             "venue": venue,
-            "pair": pair,
+            "pair": sanitize.text(pair[:256], max_len=64) if isinstance(pair, str) else None,
             "pack_id": pack_id,
             **values,
             "outcome": outcome,
@@ -2499,6 +2517,10 @@ class PaperService:
         coid, current = own
         current_text = format(current, "f")
         not_moved = f"The stop didn't move. It is still {current_text}."
+        # The paper venue checks only the first stop resting on a pair. Behind
+        # another run's stop, a raised stop would never fire, so say so.
+        if _first_resting_stop_coid(state, pair=pair) != coid:
+            return refuse(CODE_STOP_NOT_APPLIED, _NOT_CHECKED_FIRST, current=current_text, to=requested)
 
         provider = _paper_rules_provider(self._home, venue, clock=self._clock)
         try:
@@ -2569,6 +2591,7 @@ class PaperService:
             self._home,
             ts=int(self._clock()),
             command="raise_stop",
+            mode=armed.mode if armed is not None else "paper",
             venue=venue,
             pair=pair,
             pack_id=armed.pack_id if armed is not None else None,

@@ -234,6 +234,14 @@ function commandLabel(command: CommandName | "arm"): string {
 }
 
 /**
+ * Shown beside the new-stop input at all times. The backend refuses a stop at
+ * or above the last closed bar's close only when it knows that close, and the
+ * engine does not record one yet, so a stop above the price is applied and
+ * the paper wallet sells on its next check, at that bar's open or lower.
+ */
+const RAISE_STOP_AT_PRICE_WARNING = "A stop at or above the current price sells on the next check.";
+
+/**
  * The status read is closed-shape (no `stop` on status reads), so the
  * backend's success message is the immediate confirmation of a raised stop.
  * The backend reads it back from the paper wallet after the move: "Stop
@@ -1741,6 +1749,7 @@ export function StatusPanel({
 
   const [raiseStopValue, setRaiseStopValue] = useState("");
   const raiseStopValid = isValidPaperBalance(raiseStopValue);
+  const raiseStopWarningId = useId();
   const runControlsDisclosureId = useId();
 
   const handleRaiseStop = (): Promise<void> => {
@@ -2024,6 +2033,7 @@ export function StatusPanel({
                     setRaiseStopValue(event.target.value);
                   }}
                   disabled={busy}
+                  aria-describedby={raiseStopWarningId}
                 />
               </label>
               <button
@@ -2039,6 +2049,15 @@ export function StatusPanel({
                   ? "Raising…"
                   : "Apply new stop"}
               </button>
+              {/* Always shown: the price check can't run until the engine
+                  records each bar's close, so say what such a stop does. */}
+              <p
+                className="kbot-paper-status__empty"
+                id={raiseStopWarningId}
+                data-testid="paper-raise-stop-warning"
+              >
+                {RAISE_STOP_AT_PRICE_WARNING}
+              </p>
               {!raiseStopValid ? (
                 <p
                   className="kbot-paper-status__error"

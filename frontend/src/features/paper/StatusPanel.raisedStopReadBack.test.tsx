@@ -95,6 +95,27 @@ async function applyStop(value: string): Promise<void> {
   fireEvent.click(screen.getByTestId("paper-raise-stop-apply"));
 }
 
+describe("StatusPanel warns what a stop above the price does", () => {
+  it("always says, next to the new-stop input, that a stop at or above the price sells on the next check", async () => {
+    render(<StatusPanel client={makeClient(vi.fn().mockResolvedValue(details("165.67")))} />);
+
+    const warning = await screen.findByTestId("paper-raise-stop-warning");
+    expect(warning.textContent).toBe("A stop at or above the current price sells on the next check.");
+    // Beside the input, inside the raise-stop control, before anything is typed.
+    expect(screen.getByTestId("paper-raise-stop").contains(warning)).toBe(true);
+    expect((screen.getByTestId("paper-raise-stop-input") as HTMLInputElement).value).toBe("");
+    // The input names it, so a screen reader hears it with the field.
+    const describedBy = screen.getByTestId("paper-raise-stop-input").getAttribute("aria-describedby") ?? "";
+    expect(describedBy.split(" ")).toContain(warning.id);
+
+    // It stays while a value is typed.
+    fireEvent.change(screen.getByTestId("paper-raise-stop-input"), { target: { value: "170" } });
+    expect(screen.getByTestId("paper-raise-stop-warning").textContent).toBe(
+      "A stop at or above the current price sells on the next check.",
+    );
+  });
+});
+
 describe("StatusPanel shows a raised stop as the wallet holds it", () => {
   it("echoes the wallet's new stop and what it was, then re-reads the resting stop", async () => {
     vi.stubGlobal(
@@ -108,10 +129,11 @@ describe("StatusPanel shows a raised stop as the wallet holds it", () => {
         }),
       ),
     );
+    // Paper details serves its own trimmed decimal ("170" for the wallet's "170.00").
     const getDetails = vi
       .fn()
       .mockResolvedValueOnce(details("165.67"))
-      .mockResolvedValue(details("170.00"));
+      .mockResolvedValue(details("170"));
     render(<StatusPanel client={makeClient(getDetails)} />);
     await waitFor(() => {
       expect(screen.getByTestId("paper-resting-stop").textContent).toMatch(/^Resting stop 165\.67 USD, as of /);
@@ -124,7 +146,7 @@ describe("StatusPanel shows a raised stop as the wallet holds it", () => {
     );
     // The follow-up read shows the stop the wallet now rests, not the number typed.
     await waitFor(() => {
-      expect(screen.getByTestId("paper-resting-stop").textContent).toMatch(/^Resting stop 170\.00 USD, as of /);
+      expect(screen.getByTestId("paper-resting-stop").textContent).toMatch(/^Resting stop 170 USD, as of /);
     });
     expect(getDetails).toHaveBeenCalledTimes(2);
     expect(getDetails).toHaveBeenLastCalledWith({ venue: "kraken", pair: "SOLUSD" });

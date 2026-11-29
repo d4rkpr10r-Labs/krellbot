@@ -185,6 +185,12 @@
   font-size: 12px;
 }
 
+/* The always-on note under the field and action, as Close position's. */
+.kbot-paper-status__raise-stop .kbot-paper-status__empty {
+  flex: 1 0 100%;
+  margin: 0;
+}
+
 /* Close position: the same field + action row as the raise-stop control. */
 .kbot-paper-status__close {
   display: flex;
