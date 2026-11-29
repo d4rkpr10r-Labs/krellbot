@@ -37,6 +37,23 @@ function formatFillTime(ts_ms: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+/** A fill's local time. On a phone the date and the time take a line each
+ *  (the break shows only there); the text stays the one ISO stamp. */
+function FillTime({ ts_ms }: { ts_ms: number }): JSX.Element {
+  const stamp = formatFillTime(ts_ms);
+  const split = stamp.indexOf("T");
+  if (split < 0) {
+    return <>{stamp}</>;
+  }
+  return (
+    <>
+      {stamp.slice(0, split)}
+      <br className="kbot-paper-runs__stamp-break" />
+      {stamp.slice(split)}
+    </>
+  );
+}
+
 /** Run-count chip copy: the real total read from the wire. */
 function runCountLabel(count: number): string {
   return count === 1 ? "1 run" : `${count} runs`;
@@ -466,16 +483,20 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
             {selected.recent_fills.length > 0 ? (
               <div
                 className="kbot-paper-runs__scroll"
+                tabIndex={0}
+                role="region"
+                aria-label="Fills"
                 data-testid="paper-last-runs-fills-scroll"
               >
                 <table
                   className="kbot-paper-runs__fills"
+                  aria-label={`Fills for ${selected.pair} on ${selected.venue}`}
                   data-testid="paper-last-runs-fills-table"
                 >
                   <thead>
                     <tr>
                       <th scope="col">Time</th>
-                      <th scope="col">Pair</th>
+                      <th scope="col" className="kbot-paper-runs__fill-pair">Pair</th>
                       <th scope="col">Side</th>
                       {readsFillPrices ? (
                         <>
@@ -495,12 +516,12 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
                       return (
                         <tr key={`${fill.coid}|${fill.ts_ms}|${index}`}>
                           <td className="kbot-paper-runs__ts">
-                            {formatFillTime(fill.ts_ms)}
+                            <FillTime ts_ms={fill.ts_ms} />
                           </td>
                           {/* The paper-history wire carries pair at the run level,
                               not on the adapted fill objects (see adaptHistory in
                               client.ts), so every fill row reuses selected.pair. */}
-                          <td className="kbot-paper-runs__pair">{selected.pair}</td>
+                          <td className="kbot-paper-runs__pair kbot-paper-runs__fill-pair">{selected.pair}</td>
                           <td>
                             <span
                               className={`kbot-paper-runs__side${

@@ -354,6 +354,11 @@
   color: var(--muted, #abc4d8);
 }
 
+/* A fill stamp reads on one line; only a phone breaks it after the date. */
+.kbot-paper-runs .kbot-paper-runs__stamp-break {
+  display: none;
+}
+
 /* Stamps, pairs and amounts (quantity, price, fee, stop trigger) read
    whole: a price never breaks between its digits. The fills table scrolls
    inside its own region instead, and only the coid wraps. */
@@ -422,6 +427,13 @@
   border-radius: 4px;
 }
 
+/* The fills region takes keyboard focus so it can be scrolled sideways. */
+.kbot-paper-runs .kbot-paper-runs__scroll:focus-visible {
+  outline: 2px solid var(--seafoam, #a8d8d1);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 .kbot-paper-runs .kbot-paper-runs__row:focus-visible {
   outline: 2px solid var(--seafoam, #a8d8d1);
   outline-offset: -2px;
@@ -462,8 +474,35 @@
     min-width: 680px;
   }
 
+  /* On a phone the fills table drops Pair (the selected run names it),
+     puts a stamp's date over its time, and lets an amount break between
+     number and asset, never inside a number, so Side, Qty and Price fit at 390px.
+     Fee, Stop trigger and Coid scroll inside the table's own region. */
   .kbot-paper-runs .kbot-paper-runs__fills {
-    min-width: 820px;
+    min-width: 420px;
+  }
+
+  .kbot-paper-runs .kbot-paper-runs__detail th,
+  .kbot-paper-runs .kbot-paper-runs__detail td {
+    padding: 7px 6px;
+  }
+
+  .kbot-paper-runs .kbot-paper-runs__fill-pair {
+    display: none;
+  }
+
+  .kbot-paper-runs .kbot-paper-runs__stamp-break {
+    display: inline;
+  }
+
+  .kbot-paper-runs .kbot-paper-runs__detail .kbot-paper-runs__num {
+    white-space: normal;
+  }
+
+  /* A coid breaks only at its hyphens here, so each column keeps its
+     natural width and the rows stay two lines tall. */
+  .kbot-paper-runs .kbot-paper-runs__detail .kbot-paper-runs__coid {
+    overflow-wrap: normal;
   }
 }
 

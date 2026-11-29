@@ -94,6 +94,23 @@ describe("LastRunsPanel shows each fill's quantity, price and fee", () => {
     ]);
   });
 
+  it("puts the fills in a named, focusable region a keyboard can scroll, with a table named for the run", async () => {
+    const table = await openEthRun(clientWith(vi.fn().mockResolvedValue(FILLS)));
+
+    const region = screen.getByRole("region", { name: "Fills" });
+    expect(region).toBe(screen.getByTestId("paper-last-runs-fills-scroll"));
+    expect(region.tabIndex).toBe(0);
+    expect(within(region).getByRole("table", { name: "Fills for ETH-USD on coinbase" })).toBe(table);
+  });
+
+  it("can break a fill's stamp only between its date and its time, keeping the text one ISO stamp", async () => {
+    const table = await openEthRun(clientWith(vi.fn().mockResolvedValue(FILLS)));
+
+    const stamp = table.querySelector("tbody tr td") as HTMLElement;
+    expect(stamp.textContent).toBe("2026-03-02T05:00:00");
+    expect(stamp.innerHTML).toBe('2026-03-02<br class="kbot-paper-runs__stamp-break">T05:00:00');
+  });
+
   it("shows a stop fill's trigger when the engine sends one, exactly as sent", async () => {
     const withTrigger: PaperRunFills = { ...FILLS, fills: [FILLS.fills[0], { ...FILLS.fills[1], trigger: "3350.550" }] };
     const table = await openEthRun(clientWith(vi.fn().mockResolvedValue(withTrigger)));

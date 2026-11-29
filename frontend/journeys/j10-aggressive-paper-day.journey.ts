@@ -786,7 +786,7 @@ test("J10.3 Each strategy's status shows its own P&L and position charts, not an
   });
 });
 
-test("J10.4 A resting stop's fill shows its price on screen, at or below the trigger it rested at", async ({journey}) => {
+test("J10.4 A resting stop's fill shows its price on screen, next to that fill", async ({journey}) => {
   const page = journey.page;
   const day = await armStrategies(journey, [ETH], {lossLimit: false});
   await tickTo(day, 9);
