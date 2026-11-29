@@ -457,7 +457,8 @@
 .kbot-shell .kbot-shell__nav-root .kbot-shell__nav-item:active,
 .kbot-shell .kbot-shell__nav-root .kbot-nav__more-toggle:active {
   transform: scale(0.97);
-  background-color: color-mix(in srgb, var(--panel) 70%, var(--surface));
+  /* Darken by brightness so a filled primary keeps its own fill and text. */
+  filter: brightness(0.92);
   transition-duration: var(--motion-duration-press);
 }
 
@@ -483,7 +484,7 @@
  * Opacity only, so layout never moves. Home keeps its own hero enter. */
 .kbot-shell__main > :not(.app-home) {
   animation: kbot-shell-view-fade var(--motion-duration-view)
-    var(--motion-ease-site) both;
+    var(--motion-ease-site) backwards;
 }
 
 @keyframes kbot-shell-view-fade {

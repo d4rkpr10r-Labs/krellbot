@@ -166,7 +166,7 @@ state, tab underline or view change, so those use the chosen durations
 3. **Home orientation** — App Home hero fade-in on first paint
    (`kbot-shell-home-enter`).
 4. **Buttons** — hover eases colour and border and lifts 1px; a press scales
-   the button to 0.97 and darkens it, in `--motion-duration-press`.
+   the button to 0.97 and dims it (`filter: brightness(.92)`, fill kept), in `--motion-duration-press`.
 5. **Active-tab underline** — one seafoam bar under the nav strip slides
    between tabs (`transform` only, no jump). On phone width, where the strip
    scrolls sideways, the tab keeps a static underline instead.
@@ -175,7 +175,7 @@ state, tab underline or view change, so those use the chosen durations
 
 Only `transform` and `opacity` animate, never layout. Every animation and
 transition above is disabled under `prefers-reduced-motion: reduce`; the
-press still darkens the button, with no scale. Do not add looping chrome
+press still dims the button, with no scale. Do not add looping chrome
 motion, parallax, or decorative particle effects in the cockpit.
 
 ## Brand assets

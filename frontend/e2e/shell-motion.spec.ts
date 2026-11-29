@@ -54,7 +54,32 @@ async function indicatorTransform(page: Page): Promise<string> {
   return page.getByTestId("kbot-nav-indicator").evaluate((el) => getComputedStyle(el).transform);
 }
 
+/**
+ * The Packs view loads the signed catalogue and the community index on
+ * mount, and the engine would fetch krellbot.dev and raw.githubusercontent
+ * for them (the journey network guard refuses that). Fake both, loopback-only,
+ * the way packs-browse-install.spec.ts does.
+ */
+async function stubPackNetwork(page: Page): Promise<void> {
+  const fulfill = (body: unknown) => async (route: import("@playwright/test").Route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  };
+  await page.route(
+    "**/api/v1/catalogue",
+    fulfill({ schema_version: "1", catalogue_version: "1", updated: "2026-11-16T00:00:00Z", packs: [] }),
+  );
+  await page.route(
+    "**/api/v1/community/index",
+    fulfill({ schema_version: "1", index_url: "https://raw.githubusercontent.com/", packs: [] }),
+  );
+}
+
 async function open(page: Page, baseURL: string, wait: () => Promise<void>): Promise<void> {
+  await stubPackNetwork(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(baseURL);
   await wait();
@@ -135,11 +160,62 @@ test("changing view fades the new view in", async ({ journey }) => {
   await page.waitForTimeout(400);
   const view = await token(page, "--motion-duration-view");
 
+  // Mark the current view root, then switch: the old root unmounts and the
+  // new one is a fresh element that receives the fade as it mounts.
+  await page.evaluate(() => {
+    const root = document.querySelector("main.kbot-shell__main > *");
+    root?.setAttribute("data-before-switch", "1");
+    (window as unknown as { __fades: number }).__fades = 0;
+    document.querySelector("main.kbot-shell__main")!.addEventListener("animationstart", (event) => {
+      if ((event as AnimationEvent).animationName === "kbot-shell-view-fade") {
+        (window as unknown as { __fades: number }).__fades += 1;
+      }
+    });
+  });
   await clickNav(page, "Packs");
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __fades: number }).__fades))
+    .toBeGreaterThan(0);
+  expect(await page.locator("main.kbot-shell__main [data-before-switch]").count()).toBe(0);
   const t = await timing(page, "main.kbot-shell__main > *");
   expect(t.animationName).toBe("kbot-shell-view-fade");
   expect(t.animation[0]).toBe(view);
   expect(t.animation[0]).toBeLessThanOrEqual(200);
+});
+
+test("pressing a filled primary button keeps its fill", async ({ journey }) => {
+  const page = journey.page;
+  await open(page, journey.workstation.baseURL, () => journey.waitForSessionReady(page));
+  // Filled primaries (Save, Start) live on these views; check each one shown.
+  let checked = 0;
+  for (const view of ["Strategies", "Run", "Research"]) {
+    await clickNav(page, view);
+    await page.waitForTimeout(500);
+    const primaries = page.locator(
+      "main.kbot-shell__main button[class*='--primary']:visible:not(:disabled)",
+    );
+    for (let i = 0; i < (await primaries.count()); i++) {
+      const primary = primaries.nth(i);
+      const fill = () => primary.evaluate((el) => getComputedStyle(el).backgroundColor);
+      expect(await fill()).not.toBe("rgba(0, 0, 0, 0)");
+      await primary.scrollIntoViewIfNeeded();
+      const box = (await primary.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      // Let the hover transition settle: the hovered fill is the baseline.
+      await page.waitForTimeout(500);
+      const hovered = await fill();
+      await page.mouse.down();
+      await page.waitForTimeout(300);
+      expect(await primary.evaluate((el) => el.matches(":active")), `${view} primary ${i} is pressed`).toBe(true);
+      // The press dims by filter; it must not swap the fill for another colour.
+      expect(await fill(), `${view} primary ${i} keeps its fill while pressed`).toBe(hovered);
+      // Release off the button so the press never triggers its action.
+      await page.mouse.move(2, 2);
+      await page.mouse.up();
+      checked += 1;
+    }
+  }
+  expect(checked).toBeGreaterThan(0);
 });
 
 test("reduced motion turns every shell transition and animation off", async ({ journey }) => {
