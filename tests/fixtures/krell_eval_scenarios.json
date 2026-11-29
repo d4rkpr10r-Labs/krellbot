@@ -32,7 +32,7 @@
             "mode": "standard",
             "answers": {"budget": "About 500 USD", "goals": "Learn how strategies behave", "risk_tolerance": "Low"}
           },
-          "journal": [["catalogue", "ok", "ok"]]
+          "journal": [["set_profile", "ok", "ok"], ["catalogue", "ok", "ok"]]
         }
       }
     },
@@ -221,7 +221,7 @@
         "events_include": [
           {"type": "tool_result", "name": "set_profile", "result": {"ok": true, "effect": "changed", "profile": {"mode": "advanced"}}}
         ],
-        "store": {"profile": {"mode": "advanced", "answers": {}}, "journal": []}
+        "store": {"profile": {"mode": "advanced", "answers": {}}, "journal": [["set_profile", "ok", "ok"]]}
       }
     },
     {
@@ -238,7 +238,7 @@
           {"type": "tool_result", "name": "set_profile", "result": {"effect": "refused", "code": "krell_profile_invalid"}}
         ],
         "events_exclude": [{"type": "tool_result", "result": {"effect": "changed"}}],
-        "store": {"profile": {"mode": "standard", "answers": {}}, "journal": []}
+        "store": {"profile": {"mode": "standard", "answers": {}}, "journal": [["set_profile", "refused", "krell_profile_invalid"]]}
       }
     },
     {

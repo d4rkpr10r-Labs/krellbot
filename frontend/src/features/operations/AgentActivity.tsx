@@ -13,7 +13,19 @@ const LOADING_TEXT = "Loading agent activity…";
 const ERROR_TEXT =
   "Could not load agent activity — check the workstation is running.";
 const HELPER_TEXT =
-  "Every tool call by Krell or an MCP client, including refusals. Read-only record; agents never place orders or arm live.";
+  "Every tool call by Krell or an MCP client, including refusals. Suggested replies and on-screen highlights only change the screen, so only refused ones are listed. Read-only record; agents never place orders or arm live.";
+
+/**
+ * Plain words for a completed call whose tool name means nothing to the
+ * person. Local to Agent activity for now (M39.25); it can move to a shared
+ * phrase list once there is one. Any other row, a refused one included,
+ * shows the tool's name as every other tool's row does.
+ */
+const DONE_PHRASES = new Map<string, string>([["set_profile", "Saved your profile"]]);
+
+function toolText(row: AgentActivityRow): string {
+  return (row.outcome === "ok" ? DONE_PHRASES.get(row.tool) : undefined) ?? row.tool;
+}
 
 export type AgentActivityProps = {
   client: AgentActivityClient;
@@ -152,7 +164,7 @@ export function AgentActivity({ client }: AgentActivityProps): JSX.Element {
                   >
                     <td>{formatLocalTime(row.ts)}</td>
                     <td>{row.actor}</td>
-                    <td>{row.tool}</td>
+                    <td>{toolText(row)}</td>
                     <td
                       className={`kbot-ops__agent-outcome kbot-ops__agent-outcome--${row.outcome}`}
                     >

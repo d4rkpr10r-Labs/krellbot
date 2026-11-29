@@ -60,6 +60,7 @@ from krellbot.application.live_preflight import evaluate as live_preflight_evalu
 from krellbot.application.paper import (
     PaperChartMarketError,
     project_forward_paper_ledger,
+    project_left_in_place,
     project_owned_position,
     project_paper_assumptions,
     project_paper_pnl_position_chart,
@@ -4211,6 +4212,33 @@ def create_app(
 
         return JSONResponse(
             body,
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/paper/left-in-place")
+    async def paper_left_in_place(request: Request) -> Response:
+        """Return what each stopped paper run left in place in its paper wallet.
+
+        Same session gate as ``GET /api/v1/paper/status`` (``_gate_get``):
+        session cookie + loopback Origin + loopback Host, no CSRF. It takes
+        no parameters. ``runs`` lists every stopped paper run that still
+        holds a strategy-owned position: its ``venue``, ``pair`` and
+        ``pack_id`` (as Paper runs keys a run) and ``left_in_place`` with
+        the ``asset``, ``qty`` and resting ``stop`` (null when none rests)
+        as exact Decimal strings. Stop paper run leaves these unmanaged.
+        Its own route, so ``/api/v1/paper/history`` keeps quantities and
+        stops off its closed shape. A live run is never read. Read-only:
+        never constructs a venue, writes, or reaches the network.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, "mode": "paper", "runs": project_left_in_place(s.home)},
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )

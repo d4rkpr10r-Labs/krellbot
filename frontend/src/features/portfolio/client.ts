@@ -1,4 +1,5 @@
 import { getCsrf } from "../../session";
+import { adaptLeftInPlace, type PaperLeftInPlace } from "../paper/leftInPlace";
 
 /**
  * Closed-shape body from ``GET /api/v1/portfolio/history``.
@@ -28,6 +29,8 @@ export type PortfolioDeployment = {
   last_ts_ms: number;
   last_pnl: string | null;
   pnl: PortfolioPnlPoint[];
+  /** What a stopped paper run left in place; null (or absent) when nothing is left. */
+  left_in_place?: PaperLeftInPlace | null;
 };
 
 export type PortfolioHistory = {
@@ -98,6 +101,7 @@ function adaptDeployment(raw: unknown): PortfolioDeployment {
     last_ts_ms: num(row.last_ts_ms),
     last_pnl: lastPnl,
     pnl,
+    left_in_place: adaptLeftInPlace(row.left_in_place),
   };
 }
 
