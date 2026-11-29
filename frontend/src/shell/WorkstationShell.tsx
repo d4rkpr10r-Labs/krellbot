@@ -64,6 +64,10 @@ import { StudioNode } from "../features/studio/StudioNode";
 import { studioNodeLabel } from "../features/studio/studioNodeLabel";
 import { StudioNodeInspector } from "../features/studio/StudioNodeInspector";
 import "./StudioGraphAuthoring.signal.css";
+import { GuidedRun } from "../features/run-guided/GuidedRun";
+import { RunModeSwitch } from "../features/run-guided/RunModeSwitch";
+import type { RunMode } from "../features/run-guided/runModePersistence";
+import { useRunMode } from "../features/run-guided/useRunMode";
 import { OperationsView } from "../features/operations/OperationsView";
 import { LiveArmConfirm } from "../features/deployments/LiveArmConfirm";
 import { LiveGuardrails } from "../features/deployments/LiveGuardrails";
@@ -235,6 +239,21 @@ export function WorkstationShell({
   const [preferredArmRevisionId, setPreferredArmRevisionId] = useState<
     string | null
   >(null);
+  /**
+   * M39.12: a hand-off that arrives with its choices made (the home starter,
+   * Editor "Open in Run", the setup tour, a fleet market link, watching a
+   * running paper run) shows Advanced for this visit to Run. The stored mode
+   * is unchanged; leaving Run or pressing the switch ends the visit's choice.
+   */
+  const [runVisitAdvanced, setRunVisitAdvanced] = useState(() => {
+    const { venue: linkVenue, pair: linkPair } = parseSearch(
+      typeof window === "undefined" ? "" : window.location.search,
+    );
+    return Boolean(linkVenue) && Boolean(linkPair);
+  });
+  const openRunAdvanced = useCallback((): void => {
+    setRunVisitAdvanced(true);
+  }, []);
   /** M25.8: brief first-win toast after first successful paper arm. */
   const [firstWinOpen, setFirstWinOpen] = useState(false);
   const celebrateFirstPaperWin = useCallback((): void => {
@@ -336,6 +355,19 @@ export function WorkstationShell({
   useEffect(() => {
     setStatusSelect(fleetSelect);
   }, [venue, pair, searchRevision]);
+  // A fleet market link (`?view=workstation&venue=&pair=`) opens that
+  // market's status, which only Advanced shows. Declared before the effect
+  // below so that a link for another view still ends with no visit choice.
+  useEffect(() => {
+    if (fleetSelect !== null) {
+      setRunVisitAdvanced(true);
+    }
+  }, [venue, pair, searchRevision]);
+  useEffect(() => {
+    if (active !== "workstation") {
+      setRunVisitAdvanced(false);
+    }
+  }, [active]);
   useEffect(() => {
     if (typeof window === "undefined") {
       return;
@@ -785,6 +817,7 @@ export function WorkstationShell({
   const handleFleetOpenDetail = useCallback(
     (href: string, nextVenue: string, nextPair: string): void => {
       setStatusSelect({ venue: nextVenue, pair: nextPair });
+      setRunVisitAdvanced(true);
       if (typeof window !== "undefined") {
         // Push the fleet detail_href first so ``view`` + market are in
         // the URL; ``setActive`` then no-ops history when view matches.
@@ -931,6 +964,8 @@ export function WorkstationShell({
         navigateTo("settings", "keys");
         return;
       }
+      // The tour points at the Advanced paper controls.
+      setRunVisitAdvanced(true);
       if (activeRef.current !== "workstation") {
         navigateTo("workstation");
       }
@@ -965,6 +1000,8 @@ export function WorkstationShell({
     commitTour({ status: "active", stepId: "workspace" });
   }, [commitTour, setActive]);
   const launchPaperFromTour = useCallback(async (): Promise<string | null> => {
+    // The one-click start drives the Advanced arm control.
+    setRunVisitAdvanced(true);
     if (activeRef.current !== "workstation") {
       setActive("workstation");
     }
@@ -1268,6 +1305,21 @@ export function WorkstationShell({
     }
   }, [savedRevision, workingPack, client]);
 
+  // M39.12: Guided or Advanced. The stored choice wins; with none, Krell's
+  // profile decides on each visit (Guided unless it is advanced).
+  const runModeState = useRunMode({
+    reading: active === "workstation" && bootstrapDone && !runVisitAdvanced,
+  });
+  const runMode: RunMode | null = runVisitAdvanced ? "advanced" : runModeState.mode;
+  const chooseRunMode = runModeState.choose;
+  const handleRunModeChange = useCallback(
+    (mode: RunMode): void => {
+      setRunVisitAdvanced(false);
+      chooseRunMode(mode);
+    },
+    [chooseRunMode],
+  );
+
   const shell = (
     <div
       className={"kbot-shell" + (krellPanelOpen ? " kbot-shell--krell-docked" : "")}
@@ -1329,7 +1381,14 @@ export function WorkstationShell({
         {active === "krell" ? <KrellView onTakeTour={replaySetupTour} /> : null}
         {active === "home" ? (
           <AppHome
-            onNavigate={setActive}
+            onNavigate={(view) => {
+              // Home goes to Run only from "Open paper run", shown while a
+              // paper run is going: watching it needs Advanced (M39.12).
+              if (view === "workstation") {
+                openRunAdvanced();
+              }
+              setActive(view);
+            }}
             sessionPending={!bootstrapDone}
             sessionFailed={bootstrapFailed}
             onRecoverSession={handleRecoverSession}
@@ -1342,6 +1401,7 @@ export function WorkstationShell({
             onReplaySetupTour={guidedPrompts ? replaySetupTour : undefined}
             onStarterReady={({ revisionId }) => {
               setPreferredArmRevisionId(revisionId);
+              openRunAdvanced();
               setActive("workstation");
             }}
           />
@@ -1370,13 +1430,47 @@ export function WorkstationShell({
             <div className="kbot-shell__pagehead">
               <div className="kbot-shell__pagehead-copy">
                 <h1 className="kbot-shell__heading">Run</h1>
-                <p className="kbot-shell__pagesub">
-                  Start a paper run with simulated funds, watch last runs, and
-                  pause or stop. Pause new buys (doesn&apos;t sell) — it does
-                  not stop the paper run.
-                </p>
+                {runMode === "advanced" ? (
+                  <p className="kbot-shell__pagesub">
+                    Start a paper run with simulated funds, watch last runs, and
+                    pause or stop. Pause new buys (doesn&apos;t sell) — it does
+                    not stop the paper run.
+                  </p>
+                ) : runMode === "guided" ? (
+                  <p className="kbot-shell__pagesub">
+                    Set up a paper run one step at a time. It trades pretend
+                    money on this computer.
+                  </p>
+                ) : (
+                  <p className="kbot-shell__pagesub">
+                    Start, watch and stop paper runs with pretend money.
+                  </p>
+                )}
               </div>
+              <RunModeSwitch mode={runMode} onChange={handleRunModeChange} />
             </div>
+            {runMode !== "advanced" ? (
+              runMode === "guided" && bootstrapDone ? (
+                <GuidedRun
+                  paperClient={paper}
+                  packsClient={packs}
+                  libraryClient={library}
+                  armedRunCount={armedPaperRuns.length}
+                  onOpenStrategies={() => setActive("strategies")}
+                  onAskKrell={() => setKrellPanelOpen(true)}
+                  onOpenAgentLimits={() => navigateTo("settings", "agents")}
+                  onWatchInAdvanced={openRunAdvanced}
+                  onOpenRehearsal={openRunAdvanced}
+                />
+              ) : (
+                <p
+                  className="kbot-paper-status__empty"
+                  data-testid="run-mode-pending"
+                >
+                  {bootstrapDone ? "Loading Run…" : "Connecting…"}
+                </p>
+              )
+            ) : (
             <div
               className={
                 "kbot-shell__workstation" +
@@ -1483,6 +1577,7 @@ export function WorkstationShell({
                 </aside>
               ) : null}
             </div>
+            )}
           </>
         ) : null}
         {active === "strategies" ? (
@@ -1856,6 +1951,7 @@ export function WorkstationShell({
                 copiedDraft={copiedDraft ?? undefined}
                 onOpenInRun={(revisionId) => {
                   setPreferredArmRevisionId(revisionId);
+                  openRunAdvanced();
                   setActive("workstation");
                 }}
                 onRevision={(summary, bytes) => {

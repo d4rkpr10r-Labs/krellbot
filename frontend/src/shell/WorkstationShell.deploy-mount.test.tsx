@@ -17,6 +17,7 @@ import {
 import type { PaperClient } from "../features/paper/client";
 import type { ResearchClient } from "../features/research/client";
 import type { StrategyClient } from "../features/strategies/client";
+import { chooseAdvancedRunMode } from "../features/run-guided/runModeTestUtils";
 import { WorkstationShell } from "./WorkstationShell";
 import { clickShellNav } from "./navTestUtils";
 
@@ -141,6 +142,7 @@ describe("WorkstationShell — deployments live preflight mount", () => {
   });
 
   it("keeps the live preflight panel out of the workstation view until Deploy is opened", async () => {
+    chooseAdvancedRunMode();
     setBootstrapMeta("test-token-deploy-2");
     render(
       <WorkstationShell

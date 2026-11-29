@@ -8,6 +8,7 @@ import {
   type WorkstationHandle,
 } from "./workstation-harness";
 import {
+  chooseAdvancedRunMode,
   clickNav,
   seedDismissedFirstRunWizard,
   skipFirstRunWizard,
@@ -327,6 +328,7 @@ test("health, positions and receipts read at 390x844 with no sideways page scrol
 
   await page.setViewportSize(PHONE);
   await seedDismissedFirstRunWizard(page);
+  await chooseAdvancedRunMode(page);
   await page.goto(workstation!.baseURL);
   await waitForSessionReady(page);
   await clickNav(page, "Workstation");

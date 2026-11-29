@@ -15,6 +15,7 @@ import type {
   PaperPosition,
   PaperStatus,
 } from "../features/paper/client";
+import { chooseAdvancedRunMode } from "../features/run-guided/runModeTestUtils";
 import { WorkstationShell } from "./WorkstationShell";
 import { clickShellNav } from "./navTestUtils";
 
@@ -153,12 +154,14 @@ async function openWorkstation(): Promise<void> {
 
 describe("WorkstationShell contextual inspector selection wiring", () => {
   it("omits the idle inspector aside on Workstation until an item is selected", async () => {
+    chooseAdvancedRunMode();
     await openWorkstation();
     expect(screen.queryByTestId("inspector-root")).toBeNull();
     expect(screen.queryByTestId("inspector-empty")).toBeNull();
   });
 
   it("opens contextual deployment detail on selection and closes back to full width", async () => {
+    chooseAdvancedRunMode();
     await openWorkstation();
     const row = await screen.findByTestId("paper-armed-row");
     fireEvent.click(row);
@@ -173,6 +176,7 @@ describe("WorkstationShell contextual inspector selection wiring", () => {
   });
 
   it("shows position context when the owned position control is pressed", async () => {
+    chooseAdvancedRunMode();
     await openWorkstation();
     const position = await screen.findByTestId("paper-position");
     fireEvent.click(position);
@@ -183,6 +187,7 @@ describe("WorkstationShell contextual inspector selection wiring", () => {
   });
 
   it("shows alert context when a workstation alert row is selected", async () => {
+    chooseAdvancedRunMode();
     await openWorkstation();
     const alertRow = await screen.findByTestId("workstation-alert-row");
     fireEvent.click(alertRow);
