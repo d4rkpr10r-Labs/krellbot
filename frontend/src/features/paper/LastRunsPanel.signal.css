@@ -296,6 +296,39 @@
   color: var(--danger-text, #e0a296);
 }
 
+/* A stopped run that left its position in the paper wallet: caution,
+   never success. The label and the sentence carry the state. */
+.kbot-paper-runs .kbot-paper-runs__chip--caution {
+  border-color: var(--caution-border, #736044);
+  background: var(--caution-bg, #2b271f);
+  color: var(--caution-text, #e2c193);
+}
+
+/* What a stopped run left in place, under its status chip. It wraps
+   inside its cell rather than widening the table. */
+.kbot-paper-runs .kbot-paper-runs__left {
+  display: block;
+  max-width: 34ch;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--caution-text, #e2c193);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* The same sentence in the run detail: a callout with a coloured rule on
+   the left, not a box. */
+.kbot-paper-runs .kbot-paper-runs__left-callout {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--caution-border, #736044);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--caution-text, #e2c193);
+  overflow-wrap: anywhere;
+}
+
 /* Row-open affordance: a quiet chevron on the trailing edge. */
 .kbot-paper-runs .kbot-paper-runs__row-open {
   width: 26px;

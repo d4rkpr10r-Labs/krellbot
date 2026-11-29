@@ -18,6 +18,7 @@ import { TradingViewAlertPreview } from "./TradingViewAlertPreview";
 import { PaperHealthDetails, usePaperHealth } from "./paperHealth";
 import type { RehearsalClient } from "./rehearsalClient";
 import { summarizePaperCommandRefusal } from "./paperCommandRefusalSummary";
+import { leftInPlaceSentence } from "./leftInPlace";
 import {
   CLOSE_POSITION_DISCLOSURE,
   PAUSE_NEW_BUYS_DISCLOSURE,
@@ -711,6 +712,28 @@ function StoppedNote({ text }: { text: string }): JSX.Element {
 
 function marketLabel(row: Pick<PaperStatus, "pack_id" | "venue" | "pair"> | null | undefined): string {
   return `${row?.pack_id ?? "paper run"} on ${row?.venue ?? ""} ${row?.pair ?? ""}`.replace(/ +/g, " ").trim();
+}
+
+/**
+ * What a just-stopped run left in its paper wallet, as the stop note's
+ * sentence, or null when nothing is left or it cannot be read. Never throws.
+ */
+async function leftInPlaceNote(client: PaperClient, stopped: PaperStatus | null): Promise<string | null> {
+  const read = client.getLeftInPlace;
+  if (typeof read !== "function" || !stopped?.venue || !stopped.pair) {
+    return null;
+  }
+  const { venue, pair, pack_id } = stopped;
+  try {
+    const runs = await read.call(client, { venue, pair });
+    const run = runs.find(
+      (row) =>
+        row.venue === venue && row.pair === pair && (pack_id === undefined || row.pack_id === pack_id),
+    );
+    return run !== undefined ? leftInPlaceSentence(run.left_in_place) : null;
+  } catch {
+    return null;
+  }
 }
 
 function reducer(state: PanelState, action: PanelAction): PanelState {
@@ -1631,32 +1654,37 @@ export function StatusPanel({
       return;
     }
     // Show another running strategy when there is one; the start form
-    // appears only when nothing is running.
+    // appears only when nothing is running. The note also says what the
+    // stopped run left in its paper wallet, read once the stop is confirmed.
     const epoch = ++epochRef.current;
-    const stopped = `Stopped ${marketLabel(current)}.`;
-    try {
-      const next = await client.getStatus(undefined);
-      if (
-        epoch !== epochRef.current ||
-        next.armed !== true ||
-        !next.venue ||
-        !next.pair ||
-        (next.venue === current?.venue && next.pair === current?.pair)
-      ) {
-        if (epoch === epochRef.current) {
-          setStoppedNote(stopped);
+    const [next, left] = await Promise.all([
+      (async (): Promise<PaperStatus | null> => {
+        try {
+          return await client.getStatus(undefined);
+        } catch {
+          // The stop is confirmed; Refresh status reconciles the rest.
+          return null;
         }
-        return;
-      }
-      setFollowed({ propKey, market: { venue: next.venue, pair: next.pair } });
-      dispatch({ type: "status", status: next });
-      setStoppedNote(`${stopped} Showing ${marketLabel(next)}, still running.`);
-    } catch {
-      // The stop is confirmed; Refresh status reconciles the rest.
-      if (epoch === epochRef.current) {
-        setStoppedNote(stopped);
-      }
+      })(),
+      leftInPlaceNote(client, current),
+    ]);
+    if (epoch !== epochRef.current) {
+      return;
     }
+    const stopped = left === null ? `Stopped ${marketLabel(current)}.` : `Stopped ${marketLabel(current)}. ${left}`;
+    if (
+      next === null ||
+      next.armed !== true ||
+      !next.venue ||
+      !next.pair ||
+      (next.venue === current?.venue && next.pair === current?.pair)
+    ) {
+      setStoppedNote(stopped);
+      return;
+    }
+    setFollowed({ propKey, market: { venue: next.venue, pair: next.pair } });
+    dispatch({ type: "status", status: next });
+    setStoppedNote(`${stopped} Showing ${marketLabel(next)}, still running.`);
   };
 
   const [raiseStopValue, setRaiseStopValue] = useState("");

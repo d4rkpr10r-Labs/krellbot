@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useId, useState, type JSX } from "react";
 import "./LastRunsPanel.signal.css";
 import type { PaperClient, PaperRun, PaperRunFillAmounts, PaperRunFills, PaperRunsClient } from "./client";
+import {
+  LEFT_IN_PLACE_LABEL,
+  leftInPlaceKey,
+  leftInPlaceSentence,
+  type PaperLeftInPlace,
+} from "./leftInPlace";
 
 export type { PaperClient, PaperRunsClient } from "./client";
 
@@ -111,9 +117,45 @@ function stopTrigger(fill: PaperRunFillAmounts, quote: string): string {
   return amount(fill.trigger, quote) ?? "Not recorded";
 }
 
+type Leftovers = ReadonlyMap<string, PaperLeftInPlace>;
+
+const NO_LEFTOVERS: Leftovers = new Map();
+
+/**
+ * What each stopped run left in place, keyed by run, or null when the read
+ * failed (the panel then keeps what it last read). A client without the
+ * read has none.
+ */
+async function readLeftovers(client: PaperRunsClient): Promise<Leftovers | null> {
+  if (typeof client.listLeftInPlace !== "function") {
+    return NO_LEFTOVERS;
+  }
+  try {
+    const runs = await client.listLeftInPlace();
+    return new Map(runs.map((run) => [leftInPlaceKey(run), run.left_in_place]));
+  } catch {
+    return null;
+  }
+}
+
+/** A stopped run's leftovers; a running one manages its own position. */
+function leftoverOf(run: PaperRun, leftovers: Leftovers): PaperLeftInPlace | undefined {
+  return run.status === "active" ? undefined : leftovers.get(leftInPlaceKey(run));
+}
+
+/** The run's summary, whose last word is its status, with that status in plain words when something is left. */
+function summaryOf(run: PaperRun, left: PaperLeftInPlace | undefined): string {
+  const status = `, ${run.status}`;
+  if (left === undefined || !run.summary.endsWith(status)) {
+    return run.summary;
+  }
+  return `${run.summary.slice(0, -status.length)}, ${LEFT_IN_PLACE_LABEL.toLowerCase()}`;
+}
+
 export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
   const detailId = useId();
   const [runs, setRuns] = useState<PaperRun[] | null>(null);
+  const [leftovers, setLeftovers] = useState<Leftovers>(NO_LEFTOVERS);
   const [venue, setVenue] = useState("");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<PaperRun["status"]>("");
@@ -157,8 +199,14 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     setErrorMessage(null);
+    // Read with the runs, so a stopped run never shows "closed" first.
+    const leftRead = readLeftovers(client);
     try {
       const history = await client.listRuns();
+      const left = await leftRead;
+      if (left !== null) {
+        setLeftovers(left);
+      }
       setRuns(history.runs);
       // Reconcile the selection with what the wire actually returned: the
       // same identity re-selects its fresh object (actual detail and fills,
@@ -188,11 +236,16 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
 
   useEffect(() => {
     let cancelled = false;
+    const leftRead = readLeftovers(client);
     client
       .listRuns()
-      .then((history) => {
+      .then(async (history) => {
+        const left = await leftRead;
         if (cancelled) {
           return;
+        }
+        if (left !== null) {
+          setLeftovers(left);
         }
         setRuns(history.runs);
         setLoading(false);
@@ -261,6 +314,7 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
         : pricesUnavailable === ""
           ? "Fill prices unavailable."
           : `Fill prices unavailable: ${pricesUnavailable}`;
+  const selectedLeft = selected !== null ? leftoverOf(selected, leftovers) : undefined;
 
   return (
     <section
@@ -375,7 +429,8 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
                 </thead>
                 <tbody>
                   {filteredRuns.map((run) => {
-                    const tone = statusChipTone(run.status);
+                    const left = leftoverOf(run, leftovers);
+                    const tone = left !== undefined ? "caution" : statusChipTone(run.status);
                     const isSelected = selected === run;
                     return (
                       <tr
@@ -415,8 +470,16 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
                             }`}
                             data-testid={`paper-last-runs-status-${run.venue}-${run.pair}`}
                           >
-                            {run.status}
+                            {left !== undefined ? LEFT_IN_PLACE_LABEL : run.status}
                           </span>
+                          {left !== undefined ? (
+                            <span
+                              className="kbot-paper-runs__left"
+                              data-testid={`paper-last-runs-left-${run.venue}-${run.pair}`}
+                            >
+                              {leftInPlaceSentence(left)}
+                            </span>
+                          ) : null}
                         </td>
                         <td
                           className="kbot-paper-runs__num"
@@ -433,7 +496,7 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
                         >
                           {run.last_refusal_code ?? "none"}
                         </td>
-                        <td className="kbot-paper-runs__result">{run.summary}</td>
+                        <td className="kbot-paper-runs__result">{summaryOf(run, left)}</td>
                         <td className="kbot-paper-runs__row-open">
                           <span aria-hidden="true">›</span>
                         </td>
@@ -467,8 +530,16 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
               className="kbot-paper-runs__summary"
               data-testid="paper-last-runs-detail-summary"
             >
-              {selected.summary}
+              {summaryOf(selected, selectedLeft)}
             </p>
+            {selectedLeft !== undefined ? (
+              <p
+                className="kbot-paper-runs__left-callout"
+                data-testid="paper-last-runs-detail-left"
+              >
+                {leftInPlaceSentence(selectedLeft)}
+              </p>
+            ) : null}
             {readsFillPrices && pricesNote !== null && selected.recent_fills.length > 0 ? (
               <p
                 className={

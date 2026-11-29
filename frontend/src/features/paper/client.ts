@@ -2,6 +2,7 @@ import { getCsrf, recoverPaperStatusSession } from "../../session";
 import type { RehearsalClient } from "./rehearsalClient";
 import type { PaperHealth } from "./paperHealth";
 import { createRehearsalHttpClient } from "./rehearsalClient";
+import { adaptLeftInPlaceRuns, type PaperLeftInPlaceRun } from "./leftInPlace";
 
 export type PaperStatus = {
   schema_version: string;
@@ -148,6 +149,8 @@ export type PaperClient = {
   listOwnedDrafts?(): Promise<PaperArmDraftSummary[]>;
   arm?(input: PaperArmInput): Promise<PaperCommandResult>;
   createRehearsalClient?(): RehearsalClient;
+  /** What the stopped runs on one market left in place; a client without it shows none. */
+  getLeftInPlace?(select: PaperStatusSelect): Promise<PaperLeftInPlaceRun[]>;
 };
 
 export type PaperRunFill = {
@@ -206,6 +209,8 @@ export type PaperRunsClient = {
   listRuns(): Promise<PaperHistory>;
   /** Side, quantity, price and fee for one run's fills (by venue and pair). */
   listRunFills?(venue: string, pair: string): Promise<PaperRunFills>;
+  /** What each stopped paper run left in place; a client without it shows none. */
+  listLeftInPlace?(): Promise<PaperLeftInPlaceRun[]>;
 };
 
 /** One projected event from ``GET /api/v1/paper/ledger``. */
@@ -736,6 +741,26 @@ async function listRunFills(venue: string, pair: string): Promise<PaperRunFills>
   return fills;
 }
 
+/**
+ * ``GET /api/v1/paper/left-in-place``: each stopped paper run that still
+ * holds its position, with the quantity and resting stop as exact Decimal
+ * strings. Malformed rows are dropped, never guessed.
+ */
+async function listLeftInPlace(): Promise<PaperLeftInPlaceRun[]> {
+  const response = await fetch("/api/v1/paper/left-in-place", {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`paper left-in-place refused: ${response.status}`);
+  }
+  const raw = (await response.json()) as Record<string, unknown>;
+  return adaptLeftInPlaceRuns(raw.runs);
+}
+
 function adaptForwardLedger(raw: Record<string, unknown>): ForwardPaperLedger {
   const eventsRaw = Array.isArray(raw.events) ? raw.events : [];
   const events: ForwardPaperLedgerEvent[] = [];
@@ -1259,7 +1284,7 @@ export function createHttpClient(): PaperClient &
   FleetArmedClient &
   FleetFreshnessClient &
   ForwardPaperLedgerClient &
-  Required<Pick<PaperClient, "raiseStop">> {
+  Required<Pick<PaperClient, "raiseStop" | "getLeftInPlace">> {
   return {
     getStatus(select?: PaperStatusSelect): Promise<PaperStatus> {
       return getJson(paperStatusUrl(select));
@@ -1309,6 +1334,10 @@ export function createHttpClient(): PaperClient &
       return raiseStop(venue, pair, newStop);
     },
     listRuns,
+    async getLeftInPlace(select: PaperStatusSelect): Promise<PaperLeftInPlaceRun[]> {
+      const runs = await listLeftInPlace();
+      return runs.filter((run) => run.venue === select.venue && run.pair === select.pair);
+    },
     listForwardLedger,
     exportPaperPack(venue: string, pair: string): Promise<PaperExportResult> {
       return exportPaperPack(venue, pair);
@@ -1328,7 +1357,7 @@ export function createFleetHttpClient(): FleetArmedClient & FleetFreshnessClient
 }
 
 export function createLastRunsHttpClient(): Required<PaperRunsClient> {
-  return { listRuns, listRunFills };
+  return { listRuns, listLeftInPlace, listRunFills };
 }
 
 export function createForwardPaperLedgerHttpClient(): ForwardPaperLedgerClient {
