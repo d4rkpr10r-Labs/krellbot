@@ -10,7 +10,7 @@
  * No CSS mocks, no backend mocks: fresh guarded workstation per run.
  */
 import { test, expect } from "./journey-harness/journey-harness";
-import { clickNav } from "../journeys/helpers/journey-steps";
+import { chooseAdvancedRunMode, clickNav } from "../journeys/helpers/journey-steps";
 
 const VIEWPORT = { width: 1440, height: 900 } as const;
 
@@ -60,6 +60,7 @@ test("home and workstation first-viewports stay dense at 1440×900", async ({
   journey,
 }) => {
   const page = journey.page;
+  await chooseAdvancedRunMode(page);
   await page.setViewportSize(VIEWPORT);
   await page.goto(journey.workstation.baseURL);
   await journey.waitForSessionReady(page);

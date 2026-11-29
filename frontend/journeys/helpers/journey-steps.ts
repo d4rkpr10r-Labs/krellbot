@@ -115,6 +115,30 @@ export async function seedDismissedFirstRunWizard(
   );
 }
 
+/** Matches `RUN_MODE_STORAGE_KEY` in features/run-guided/runModePersistence. */
+export const RUN_MODE_E2E_STORAGE_KEY = "krellbot.run.mode.v1";
+
+/**
+ * M39.12: Run opens Guided by default. Specs written against the Advanced
+ * Run screen store Advanced as the person's choice before the first
+ * navigation, as if they had pressed the switch. A choice already stored
+ * (say, a later press in the same spec) is kept across reloads.
+ */
+export async function chooseAdvancedRunMode(host: InitScriptHost): Promise<void> {
+  await host.addInitScript(
+    ({ key, value }) => {
+      try {
+        if (window.localStorage.getItem(key) === null) {
+          window.localStorage.setItem(key, value);
+        }
+      } catch {
+        // Best-effort only.
+      }
+    },
+    { key: RUN_MODE_E2E_STORAGE_KEY, value: JSON.stringify({ mode: "advanced" }) },
+  );
+}
+
 /**
  * Dismiss FirstRunWizard when e2e/journeys need WorkstationShell (M26.4).
  *

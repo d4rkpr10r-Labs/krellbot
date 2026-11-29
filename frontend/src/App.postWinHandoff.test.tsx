@@ -16,6 +16,7 @@ import {
   isFirstWinCelebrateShown,
 } from "./features/onboarding/firstWinCelebratePersistence";
 import { writeFirstRunWizardState } from "./features/onboarding/FirstRunWizard";
+import { chooseAdvancedRunMode } from "./features/run-guided/runModeTestUtils";
 import {
   CONSUMER_STARTER_CARDS,
   CONSUMER_STARTER_CARD_ORDER,
@@ -197,6 +198,7 @@ function expectQuietShell(): void {
 
 describe("wizard win mounts WorkstationShell and stays silent", () => {
   it("walks cold open through paper status into a quiet shell with Advanced", async () => {
+    chooseAdvancedRunMode();
     stubWorkstationFetch();
     const { unmount } = render(<App />);
     expect(screen.getByTestId("first-run-wizard")).toBeDefined();
@@ -250,6 +252,7 @@ describe("wizard skip before the win leaves the shell celebrate unused", () => {
 
 describe("skip from the win screen stays silent when Run is already armed", () => {
   it("consumes the celebrate toast before the shell reads paper status", async () => {
+    chooseAdvancedRunMode();
     stubWorkstationFetch();
     writeFirstRunWizardState({
       status: "active",

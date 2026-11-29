@@ -1,10 +1,11 @@
 import { test, expect } from "./journey-harness/journey-harness";
-import { clickNav, pickStarter, openLibrary, validateRevision, runResearch, waitForResearchResult, armCurrentRevision } from "../journeys/helpers/journey-steps";
+import { chooseAdvancedRunMode, clickNav, pickStarter, openLibrary, validateRevision, runResearch, waitForResearchResult, armCurrentRevision } from "../journeys/helpers/journey-steps";
 
 test("paper first use: save, validate, research synthetic data, arm, inspect and disarm", async ({ journey }) => {
   // Own fresh home, unused loopback port, fake keyring and network guards.
   // No owner deployment or real market history is touched by this smoke.
   const page = journey.page;
+  await chooseAdvancedRunMode(page);
   await page.goto(journey.workstation.baseURL);
   await journey.waitForSessionReady(page);
   await clickNav(page, "Strategies");

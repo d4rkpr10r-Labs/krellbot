@@ -2,9 +2,9 @@ import {readFileSync} from "node:fs";
 import {join} from "node:path";
 import {test, expect} from "../e2e/journey-harness/journey-harness";
 import {armPaper, tickPaper, paperRefresh, holdRehearsal, quantity, expandArmedRecords} from "./helpers/paper-steps";
-import {clickNav, pickStarter, saveJson, validateRevision, SMA_CROSS_FIXTURE_JSON, readJournalTicks} from "./helpers/journey-steps";
+import {chooseAdvancedRunMode, clickNav, pickStarter, saveJson, validateRevision, SMA_CROSS_FIXTURE_JSON, readJournalTicks} from "./helpers/journey-steps";
 
-test.beforeEach(async ({journey}) => {await journey.page.goto(journey.workstation.baseURL); await journey.waitForSessionReady(journey.page);});
+test.beforeEach(async ({journey}) => {await chooseAdvancedRunMode(journey.page); await journey.page.goto(journey.workstation.baseURL); await journey.waitForSessionReady(journey.page);});
 
 test("J5.1 I can arm a validated strategy in paper mode with a starting balance. It shows as armed with its venue, pair, starting cash and risk cap", async ({journey}) => {
   const page = journey.page;

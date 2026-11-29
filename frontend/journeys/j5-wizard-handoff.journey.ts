@@ -4,6 +4,7 @@
  */
 import { test, expect } from "../e2e/journey-harness/journey-harness";
 import {
+  chooseAdvancedRunMode,
   clickNav,
   walkFirstRunWizardToWin,
 } from "./helpers/journey-steps";
@@ -14,6 +15,7 @@ test("a fresh install finishes the wizard paper path and opens a quiet shell wit
   journey,
 }) => {
   const page = journey.page;
+  await chooseAdvancedRunMode(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(journey.workstation.baseURL);
   await walkFirstRunWizardToWin(page);
