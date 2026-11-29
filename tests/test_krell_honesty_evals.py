@@ -355,7 +355,8 @@ def test_scripted_scenario_holds_the_loops_honesty_guarantees(home: Path, scenar
     if "profile" in store:
         assert run.profile() == store["profile"]
     if "journal" in store:
-        # Every tool call the core saw is journaled once, in order; Krell's own tools are not core tools.
+        # Every tool call is journaled once, in order: the core's, and Krell's own set_profile, which the loop
+        # journals. highlight and suggest_replies only change the screen: only a call the loop's guards refuse is.
         assert run.journal() == store["journal"]
 
     # A model_behaviour scenario's other half is the model's choice (say, asking before a tool).
