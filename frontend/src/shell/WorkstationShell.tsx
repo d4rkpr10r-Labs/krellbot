@@ -326,8 +326,8 @@ export function WorkstationShell({
   const handleNavChange = useCallback(
     (view: View): void => {
       // Leaving and returning to Run remounts its panels, which read fresh
-      // state. Re-selecting Run keeps them mounted, so ask the paper status
-      // panel to re-read: a tick may have changed the position since.
+      // state. Re-selecting Run keeps them mounted, so ask every Run panel
+      // to re-read once: a tick may have changed what they show since.
       if (view === "workstation" && view === active) {
         setRunRefreshKey((key) => key + 1);
       }
@@ -1503,8 +1503,9 @@ export function WorkstationShell({
                       onSelectionChange={handleFleetSelection}
                       unresolvedClient={operations}
                       refreshKey={operationsRefreshKey}
+                      runRefreshKey={runRefreshKey}
                     />
-                    <LastRunsPanel client={paperRuns} />
+                    <LastRunsPanel client={paperRuns} refreshKey={runRefreshKey} />
                     <DisclosureSection
                       title="Forward paper ledger"
                       summary="Chronological paper evidence (arms, ticks, fills, refusals) for outsider reproduction — not live P&L."
@@ -1514,7 +1515,10 @@ export function WorkstationShell({
                       storageKey="krellbot.disclosure.paper.forward-ledger"
                       data-testid="paper-forward-ledger-disclosure"
                     >
-                      <ForwardPaperLedgerPanel client={paperLedger} />
+                      <ForwardPaperLedgerPanel
+                        client={paperLedger}
+                        refreshKey={runRefreshKey}
+                      />
                     </DisclosureSection>
                     <WorkstationAlerts
                       client={operations}
@@ -1534,7 +1538,10 @@ export function WorkstationShell({
                       storageKey="krellbot.disclosure.paper.portfolio"
                       data-testid="paper-portfolio-disclosure"
                     >
-                      <PortfolioHistoryPanel client={portfolio} />
+                      <PortfolioHistoryPanel
+                        client={portfolio}
+                        refreshKey={runRefreshKey}
+                      />
                     </DisclosureSection>
                     {/* The shell factory returns PaperClient & PaperRunsClient & PaperArmedClient;
                         an injected legacy client without listArmed renders the
@@ -1556,6 +1563,7 @@ export function WorkstationShell({
                         }
                         onSelectionChange={handleDeploymentSelection}
                         refreshKey={operationsRefreshKey}
+                        runRefreshKey={runRefreshKey}
                       />
                     </DisclosureSection>
                   </>

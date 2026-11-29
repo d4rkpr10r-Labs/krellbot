@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState, type JSX } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type JSX } from "react";
 import "./LastRunsPanel.signal.css";
 import type { PaperClient, PaperRun, PaperRunFillAmounts, PaperRunFills, PaperRunsClient } from "./client";
 import {
@@ -7,11 +7,17 @@ import {
   leftInPlaceSentence,
   type PaperLeftInPlace,
 } from "./leftInPlace";
+import { refusalSentence, summaryWithPlainRefusal } from "./refusalWords";
 
 export type { PaperClient, PaperRunsClient } from "./client";
 
 export type LastRunsPanelProps = {
   client: PaperClient & PaperRunsClient;
+  /**
+   * Incrementing this key re-runs Refresh once (the person selected Run
+   * again). A bump while a read is in flight is skipped: that read is fresh.
+   */
+  refreshKey?: number;
 };
 
 // Run-row times render as UTC ISO strings; a missing, non-finite or
@@ -143,16 +149,20 @@ function leftoverOf(run: PaperRun, leftovers: Leftovers): PaperLeftInPlace | und
   return run.status === "active" ? undefined : leftovers.get(leftInPlaceKey(run));
 }
 
-/** The run's summary, whose last word is its status, with that status in plain words when something is left. */
+/**
+ * The run's summary, whose last word is its status, with its refusal code in
+ * plain words, and that status in plain words when something is left.
+ */
 function summaryOf(run: PaperRun, left: PaperLeftInPlace | undefined): string {
+  const summary = summaryWithPlainRefusal(run.summary, run.last_refusal_code, "reason");
   const status = `, ${run.status}`;
-  if (left === undefined || !run.summary.endsWith(status)) {
-    return run.summary;
+  if (left === undefined || !summary.endsWith(status)) {
+    return summary;
   }
-  return `${run.summary.slice(0, -status.length)}, ${LEFT_IN_PLACE_LABEL.toLowerCase()}`;
+  return `${summary.slice(0, -status.length)}, ${LEFT_IN_PLACE_LABEL.toLowerCase()}`;
 }
 
-export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
+export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): JSX.Element {
   const detailId = useId();
   const [runs, setRuns] = useState<PaperRun[] | null>(null);
   const [leftovers, setLeftovers] = useState<Leftovers>(NO_LEFTOVERS);
@@ -264,6 +274,18 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
       cancelled = true;
     };
   }, [client]);
+
+  // Mount is not a bump.
+  const lastRefreshKeyRef = useRef(refreshKey);
+  useEffect(() => {
+    if (refreshKey === lastRefreshKeyRef.current) {
+      return;
+    }
+    lastRefreshKeyRef.current = refreshKey;
+    if (!loading) {
+      void load();
+    }
+  }, [refreshKey]);
 
   const handleRefresh = (): void => {
     void load();
@@ -493,10 +515,16 @@ export function LastRunsPanel({ client }: LastRunsPanelProps): JSX.Element {
                               ? " kbot-paper-runs__refusal--present"
                               : ""
                           }`}
+                          title={run.last_refusal_code ?? undefined}
                         >
-                          {run.last_refusal_code ?? "none"}
+                          {run.last_refusal_code !== null ? refusalSentence(run.last_refusal_code) : "none"}
                         </td>
-                        <td className="kbot-paper-runs__result">{summaryOf(run, left)}</td>
+                        <td
+                          className="kbot-paper-runs__result"
+                          title={run.last_refusal_code ?? undefined}
+                        >
+                          {summaryOf(run, left)}
+                        </td>
                         <td className="kbot-paper-runs__row-open">
                           <span aria-hidden="true">›</span>
                         </td>

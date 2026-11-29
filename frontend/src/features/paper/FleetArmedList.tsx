@@ -11,6 +11,7 @@ import "./FleetArmedList.signal.css";
 import { UnresolvedOrdersList } from "../operations/UnresolvedOrdersList";
 import type { OperationsClient } from "../operations/client";
 import { PAUSE_NEW_BUYS_DISCLOSURE, STOP_RUN_DISCLOSURE } from "./stopRunDisclosure";
+import { summaryWithPlainRefusal } from "./refusalWords";
 import type {
   FleetArmedClient,
   FleetArmedDeployment,
@@ -54,6 +55,12 @@ export type FleetArmedListProps = {
    * after StatusPanel confirms an arm, pause, resume, or stop).
    */
   refreshKey?: number;
+  /**
+   * Incrementing this key re-runs the fleet's Refresh once (the person
+   * selected Run again). A bump while a row command or a Refresh is in
+   * flight is skipped: that work ends with its own read.
+   */
+  runRefreshKey?: number;
 };
 
 type LoadState =
@@ -160,6 +167,11 @@ function entriesChipTone(entries_paused: boolean): string {
   return entries_paused ? "coral" : "sage";
 }
 
+/** The served tick result, with its refusal code as Paper status's sentence. */
+function tickResultText(row: FleetArmedDeployment): string {
+  return summaryWithPlainRefusal(row.last_tick_result, row.last_refusal_code, "sentence");
+}
+
 /** UTC ISO stamp; missing/invalid → "—" (never invent a time). */
 function formatTickTime(ts_ms: number | null): string {
   if (ts_ms === null || !Number.isFinite(ts_ms)) {
@@ -188,6 +200,7 @@ export function FleetArmedList({
   onSelectionChange,
   unresolvedClient,
   refreshKey = 0,
+  runRefreshKey = 0,
 }: FleetArmedListProps): JSX.Element {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [inFlight, setInFlight] = useState(false);
@@ -431,6 +444,19 @@ export function FleetArmedList({
       setInFlight(false);
     }
   };
+
+  // Mount is not a bump.
+  const lastRunRefreshKeyRef = useRef(runRefreshKey);
+  useEffect(() => {
+    if (runRefreshKey === lastRunRefreshKeyRef.current) {
+      return;
+    }
+    lastRunRefreshKeyRef.current = runRefreshKey;
+    if (rowActionInFlight) {
+      return;
+    }
+    void refresh();
+  }, [runRefreshKey]);
 
   const openDetail = (row: FleetArmedDeployment): void => {
     if (onOpenDetail) {
@@ -685,8 +711,9 @@ export function FleetArmedList({
                           <span
                             className="kbot-fleet__tick-result"
                             data-testid="fleet-armed-last-result"
+                            title={row.last_refusal_code ?? undefined}
                           >
-                            {row.last_tick_result}
+                            {tickResultText(row)}
                           </span>
                         </td>
                         <td>
@@ -834,8 +861,11 @@ export function FleetArmedList({
                   </div>
                   <div>
                     <dt>Result</dt>
-                    <dd data-testid="fleet-armed-selected-result">
-                      {selected.last_tick_result}
+                    <dd
+                      data-testid="fleet-armed-selected-result"
+                      title={selected.last_refusal_code ?? undefined}
+                    >
+                      {tickResultText(selected)}
                     </dd>
                   </div>
                   <div>

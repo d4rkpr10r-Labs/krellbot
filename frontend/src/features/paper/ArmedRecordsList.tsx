@@ -15,6 +15,12 @@ export type ArmedRecordsListProps = {
    * flashing the loading state.
    */
   refreshKey?: number;
+  /**
+   * Incrementing this key re-runs the list's Refresh once (the person
+   * selected Run again). A bump while a row command or a Refresh is in
+   * flight is skipped: that work ends with its own read.
+   */
+  runRefreshKey?: number;
 };
 
 type LoadState =
@@ -74,6 +80,7 @@ export function ArmedRecordsList({
   client,
   onSelectionChange,
   refreshKey = 0,
+  runRefreshKey = 0,
 }: ArmedRecordsListProps): JSX.Element {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [selected, setSelected] = useState<PaperArmedRecord | null>(null);
@@ -271,6 +278,19 @@ export function ArmedRecordsList({
       setInFlight(false);
     }
   };
+
+  // Mount is not a bump.
+  const lastRunRefreshKeyRef = useRef(runRefreshKey);
+  useEffect(() => {
+    if (runRefreshKey === lastRunRefreshKeyRef.current) {
+      return;
+    }
+    lastRunRefreshKeyRef.current = runRefreshKey;
+    if (rowActionInFlight) {
+      return;
+    }
+    void refresh();
+  }, [runRefreshKey]);
 
   const runRowAction = async (kind: "pause" | "resume" | "disarm"): Promise<void> => {
     if (selected === null || rowActionInFlight) {

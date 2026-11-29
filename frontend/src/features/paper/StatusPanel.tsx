@@ -19,6 +19,7 @@ import { PaperHealthDetails, usePaperHealth } from "./paperHealth";
 import type { RehearsalClient } from "./rehearsalClient";
 import { summarizePaperCommandRefusal } from "./paperCommandRefusalSummary";
 import { leftInPlaceSentence } from "./leftInPlace";
+import { refusalSentence } from "./refusalWords";
 import {
   CLOSE_POSITION_DISCLOSURE,
   PAUSE_NEW_BUYS_DISCLOSURE,
@@ -54,8 +55,11 @@ export type StatusPanelProps = {
   onArmedChange?: (armed: boolean) => void;
   /**
    * Incrementing this key re-reads paper status in place, and with it the
-   * owned position (for example when the operator re-selects Run while it
-   * is already shown, after a tick may have changed the persisted state).
+   * owned position, the resting stop and the P&L and position charts (for
+   * example when the operator re-selects Run while it is already shown,
+   * after a tick may have changed the persisted state). A bump that lands
+   * while a command or an arm is in flight is skipped: that work ends with
+   * its own read.
    */
   refreshKey?: number;
 };
@@ -495,12 +499,8 @@ function dailyLossLimitSentence(read: DailyLossLimitRead): string {
     typeof read.limit_amount === "string" && read.limit_amount !== ""
       ? `${pct}% of starting cash (${read.limit_amount})`
       : `${pct}% of starting cash`;
-  if (read.code === "daily_loss_limit") {
-    return `New buys held until 00:00 UTC: today's loss reached the limit of ${limit}. Exits and stops keep running.`;
-  }
-  if (read.code === "loss_limit_unavailable") {
-    const reason = typeof read.reason === "string" && read.reason !== "" ? ` (${read.reason})` : "";
-    return `New buys held: today's loss can't be worked out${reason}. Exits and stops keep running.`;
+  if (read.code === "daily_loss_limit" || read.code === "loss_limit_unavailable") {
+    return refusalSentence(read.code, { limit, reason: read.reason });
   }
   return `Limit: ${limit}. When today's loss reaches it, new buys stop until 00:00 UTC; exits and stops keep running.`;
 }
@@ -511,7 +511,16 @@ function dailyLossLimitSentence(read: DailyLossLimitRead): string {
  * polling), and changes it only through the authenticated command; the
  * backend is the single validator and its refusal message is shown as-is.
  */
-function DailyLossLimitControl({ venue, pair }: { venue: string; pair: string }): JSX.Element {
+function DailyLossLimitControl({
+  venue,
+  pair,
+  refreshKey = 0,
+}: {
+  venue: string;
+  pair: string;
+  /** Bumped when the panel re-reads for Run: an open control reads once more. */
+  refreshKey?: number;
+}): JSX.Element {
   const bodyId = useId();
   const inputId = useId();
   const [open, setOpen] = useState(false);
@@ -554,6 +563,19 @@ function DailyLossLimitControl({ venue, pair }: { venue: string; pair: string })
       readEpochRef.current += 1;
     };
   }, [open, load]);
+
+  // Mount is not a bump; a closed control reads when opened, and a change in
+  // flight ends with its own read.
+  const lastRefreshKeyRef = useRef(refreshKey);
+  useEffect(() => {
+    if (refreshKey === lastRefreshKeyRef.current) {
+      return;
+    }
+    lastRefreshKeyRef.current = refreshKey;
+    if (open && !inFlightRef.current) {
+      void load();
+    }
+  }, [refreshKey]);
 
   const submit = async (pct: string | null): Promise<void> => {
     if (inFlightRef.current) {
@@ -873,6 +895,7 @@ function formatRevisionOptionLabel(row: PaperArmDraftSummary): string {
 function ArmForm({
   client,
   onArmConfirmed,
+  onPendingChange,
   preferredRevisionId = null,
 }: {
   client: PaperClient;
@@ -882,6 +905,8 @@ function ArmForm({
    * one bounded status read so the armed controls appear immediately.
    */
   onArmConfirmed: () => void;
+  /** Reports whether an arm is in flight, so the panel holds its automatic re-reads. */
+  onPendingChange?: (pending: boolean) => void;
   preferredRevisionId?: string | null;
 }): JSX.Element | null {
   const canArm =
@@ -899,6 +924,17 @@ function ArmForm({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [unknownOutcome, setUnknownOutcome] = useState<string | null>(null);
   const inFlightRef = useRef(false);
+  // A form that goes away mid-arm must not leave the panel holding its re-reads.
+  const onPendingChangeRef = useRef(onPendingChange);
+  onPendingChangeRef.current = onPendingChange;
+  useEffect(
+    () => () => {
+      if (inFlightRef.current) {
+        onPendingChangeRef.current?.(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!canArm) {
@@ -980,6 +1016,7 @@ function ArmForm({
     }
     inFlightRef.current = true;
     setPending(true);
+    onPendingChange?.(true);
     setErrorMessage(null);
     setUnknownOutcome(null);
     try {
@@ -1016,6 +1053,7 @@ function ArmForm({
     } finally {
       setPending(false);
       inFlightRef.current = false;
+      onPendingChange?.(false);
     }
   };
 
@@ -1508,12 +1546,24 @@ export function StatusPanel({
   // new status body re-reads the owned position. Mount is not a bump. While
   // a read or command is in flight the bump is skipped, as a second Refresh
   // click is: that work ends with its own status read, then position read.
+  // The P&L and position charts and an open daily loss limit read once per
+  // bump too (`runRereads` counts the bumps that ran); an arm in flight in
+  // the arm form holds the bump like a command does.
   const lastRefreshKeyRef = useRef(refreshKey);
+  const armPendingRef = useRef(false);
+  const handleArmPending = useCallback((pending: boolean): void => {
+    armPendingRef.current = pending;
+  }, []);
+  const [runRereads, setRunRereads] = useState(0);
   useEffect(() => {
     if (refreshKey === lastRefreshKeyRef.current) {
       return;
     }
     lastRefreshKeyRef.current = refreshKey;
+    if (inFlightRef.current || armPendingRef.current) {
+      return;
+    }
+    setRunRereads((count) => count + 1);
     void refreshStatus("auto");
   }, [refreshKey]);
 
@@ -1878,14 +1928,16 @@ export function StatusPanel({
             />
             {/* P&L + position (or mark) series from journal/export APIs,
                 for the strategy this status shows. One read per armed
-                mount / armEpoch bump / market change; fakes in tests.
+                mount / armEpoch bump / refreshKey bump / market change
+                (both counters only grow, so their sum changes with
+                either); fakes in tests.
                 Keyed on the market so a switch never shows the old
                 strategy's chart while the new one is read. */}
             <PaperPnlPositionChart
               key={chartMarket ? `${chartMarket.venue} ${chartMarket.pair}` : "none"}
               client={client}
               armed={true}
-              refreshKey={armEpoch}
+              refreshKey={armEpoch + runRereads}
               market={chartMarket}
             />
             <p
@@ -1999,6 +2051,7 @@ export function StatusPanel({
               key={`${state.status?.venue ?? ""}\0${state.status?.pair ?? ""}`}
               venue={state.status?.venue ?? ""}
               pair={state.status?.pair ?? ""}
+              refreshKey={runRereads}
             />
             {/* Close position: sells only this strategy's own quantity after
                 the operator types the pair back. The input is never
@@ -2080,6 +2133,7 @@ export function StatusPanel({
               <ArmForm
                 client={client}
                 onArmConfirmed={handleArmConfirmed}
+                onPendingChange={handleArmPending}
                 preferredRevisionId={preferredRevisionId}
               />
             </DisclosureSection>
@@ -2132,6 +2186,7 @@ export function StatusPanel({
             <ArmForm
               client={client}
               onArmConfirmed={handleArmConfirmed}
+              onPendingChange={handleArmPending}
               preferredRevisionId={preferredRevisionId}
             />
             <DisclosureSection

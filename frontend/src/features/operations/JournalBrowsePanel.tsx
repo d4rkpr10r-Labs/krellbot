@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./JournalBrowsePanel.signal.css";
 import type { JournalBrowseQuery, JournalRecordRow, OperationsClient } from "./client";
+import { refusalReason } from "../paper/refusalWords";
 
 const PANEL_TITLE = "Journal";
 const LOCAL_PREVIEW_BADGE = "Local preview";
@@ -128,7 +129,46 @@ function formatReadableDetail(detail: unknown): string {
   }
 }
 
+/** The refusal codes the daily loss limit holds new buys with. */
+const LOSS_LIMIT_CODES: ReadonlySet<string> = new Set(["daily_loss_limit", "loss_limit_unavailable"]);
+
+function isZeroQty(value: unknown): boolean {
+  return Number(String(value ?? "0")) === 0;
+}
+
+/**
+ * The line for a tick whose entry the daily loss limit, the pause or the
+ * kill switch held, from the fields the tick already carries; null for any
+ * other record. A held entry bought nothing and holds nothing: the engine
+ * records the limit's code only then, and an entry signal with new buys
+ * paused and nothing bought, sold or held is one the pause held.
+ */
+function heldEntryLine(row: JournalRecordRow): string | null {
+  if (row.kind !== "tick" || row.detail === null || typeof row.detail !== "object" || Array.isArray(row.detail)) {
+    return null;
+  }
+  const d = row.detail as Record<string, unknown>;
+  const pair = typeof d.pair === "string" && d.pair !== "" ? ` (${d.pair})` : "";
+  const refused = typeof d.intent_refused === "string" ? d.intent_refused : "";
+  if (LOSS_LIMIT_CODES.has(refused)) {
+    return `Buy held: ${refusalReason(refused)}${pair}`;
+  }
+  const held =
+    refused === "" &&
+    d.reason === "entry" &&
+    d.entries_paused === true &&
+    ["entry_qty", "exit_qty", "stop_qty", "owned_qty_after"].every((key) => isZeroQty(d[key]));
+  if (!held) {
+    return null;
+  }
+  return `Buy held: ${d.kill_switch === true ? "the kill switch is engaged" : "new buys are paused"}${pair}`;
+}
+
 function formatDetail(row: JournalRecordRow): string {
+  const held = heldEntryLine(row);
+  if (held !== null) {
+    return held;
+  }
   if (typeof row.summary === "string" && row.summary.trim()) {
     return row.summary;
   }
