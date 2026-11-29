@@ -778,6 +778,37 @@ describe("runs reads after an arm", () => {
     expect(screen.queryByTestId("run-guided-running")).toBeNull();
   });
 
+  it("announces the setup title when the run stops while focus is on the watch title", async () => {
+    const { client, fakes } = engine();
+    fakes.listFleet.mockResolvedValueOnce(fleet([fleetRow()])).mockResolvedValue(fleet([]));
+    fakes.getStatus.mockResolvedValue(status());
+    const view = render(<GuidedRun {...props(client, { armedRunCount: 1 })} />);
+    await screen.findByTestId("run-guided-running");
+    const watchTitle = screen.getByTestId("run-guided-title");
+    expect(watchTitle.textContent).toBe("Your paper run");
+    act(() => {
+      watchTitle.focus();
+    });
+    expect(document.activeElement).toBe(watchTitle);
+    const focused: string[] = [];
+    const onFocusIn = (event: FocusEvent): void => {
+      focused.push((event.target as HTMLElement).textContent ?? "");
+    };
+    document.addEventListener("focusin", onFocusIn);
+    try {
+      // The shell's operations read sees the run stop.
+      view.rerender(<GuidedRun {...props(client, { armedRunCount: 0 })} />);
+      await waitFor(() => {
+        expect(step()).toBe("strategy");
+      });
+      expect(focused).toContain("Pick a strategy");
+      expect(document.activeElement).toBe(screen.getByTestId("run-guided-title"));
+      expect(screen.getByTestId("run-guided-title")).not.toBe(watchTitle);
+    } finally {
+      document.removeEventListener("focusin", onFocusIn);
+    }
+  });
+
   it("moves focus to the setup title when the watched run stops", async () => {
     const { client, fakes } = engine();
     fakes.listFleet.mockResolvedValueOnce(fleet([fleetRow()])).mockResolvedValue(fleet([]));

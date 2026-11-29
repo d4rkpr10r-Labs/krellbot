@@ -1036,6 +1036,8 @@ export function GuidedRun({
           </p>
         ) : null}
         <h2
+          // A new view mounts a new title, so focusing it is announced.
+          key={`title-${viewId}`}
           id={`${ids}-title`}
           ref={titleRef}
           tabIndex={-1}
@@ -1087,6 +1089,8 @@ export function GuidedRun({
         Step {stepIndex + 1} of {GUIDED_STEPS.length}
       </p>
       <h2
+        // A new view mounts a new title, so focusing it is announced.
+        key={`title-${viewId}`}
         id={`${ids}-title`}
         ref={titleRef}
         tabIndex={-1}
@@ -1098,7 +1102,7 @@ export function GuidedRun({
       <p className="kbot-guided-run__explain" data-testid="run-guided-explain">
         {copy.explain}
       </p>
-      <div className="kbot-guided-run__body" key={stepId}>
+      <div className="kbot-guided-run__body" key={`body-${stepId}`}>
         {body}
       </div>
       <div className="kbot-guided-run__nav">
