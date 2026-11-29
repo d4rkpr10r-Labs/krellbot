@@ -7,7 +7,7 @@ import {
   leftInPlaceSentence,
   type PaperLeftInPlace,
 } from "./leftInPlace";
-import { refusalSentence, summaryWithPlainRefusal } from "./refusalWords";
+import { refusalHistory, summaryWithPlainRefusal } from "./refusalWords";
 
 export type { PaperClient, PaperRunsClient } from "./client";
 
@@ -154,7 +154,7 @@ function leftoverOf(run: PaperRun, leftovers: Leftovers): PaperLeftInPlace | und
  * plain words, and that status in plain words when something is left.
  */
 function summaryOf(run: PaperRun, left: PaperLeftInPlace | undefined): string {
-  const summary = summaryWithPlainRefusal(run.summary, run.last_refusal_code, "reason");
+  const summary = summaryWithPlainRefusal(run.summary, run.last_refusal_code);
   const status = `, ${run.status}`;
   if (left === undefined || !summary.endsWith(status)) {
     return summary;
@@ -517,7 +517,7 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                           }`}
                           title={run.last_refusal_code ?? undefined}
                         >
-                          {run.last_refusal_code !== null ? refusalSentence(run.last_refusal_code) : "none"}
+                          {run.last_refusal_code !== null ? refusalHistory(run.last_refusal_code) : "none"}
                         </td>
                         <td
                           className="kbot-paper-runs__result"

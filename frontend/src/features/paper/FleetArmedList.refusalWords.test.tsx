@@ -1,6 +1,7 @@
 /**
- * The fleet's Result shows a refusal code as the plain sentence Paper status
- * uses for it. The exact code stays reachable for operators in a title.
+ * The fleet's Result is history: it names a refusal by the short reason that
+ * holds in any tense, never Paper status's present sentence. The exact code
+ * stays reachable for operators in a title.
  */
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,9 +11,6 @@ import type { FleetArmedClient, FleetArmedDeployment } from "./client";
 afterEach(() => {
   cleanup();
 });
-
-const HELD =
-  "New buys held until 00:00 UTC: today's loss reached the limit. Exits and stops keep running.";
 
 function deployment(overrides: Partial<FleetArmedDeployment> = {}): FleetArmedDeployment {
   return {
@@ -36,16 +34,16 @@ function client(rows: FleetArmedDeployment[]): FleetArmedClient {
 }
 
 describe("the fleet's Result in plain words", () => {
-  it("shows Paper status's sentence for the daily loss limit, with the code in its title", async () => {
+  it("names the daily loss limit as what held the buy, with the code in its title", async () => {
     render(<FleetArmedList client={client([deployment()])} />);
     const result = await screen.findByTestId("fleet-armed-last-result");
-    expect(result.textContent).toBe(`15 ticks, last refusal: ${HELD}`);
-    expect(result.textContent).not.toContain("daily_loss_limit");
+    expect(result.textContent).toBe("15 ticks, last refusal: held by the daily loss limit");
+    expect(result.textContent).not.toMatch(/daily_loss_limit|until 00:00|keep running/);
     expect(result.getAttribute("title")).toBe("daily_loss_limit");
 
     fireEvent.click(screen.getByTestId("fleet-armed-row"));
     const selected = await screen.findByTestId("fleet-armed-selected-result");
-    expect(selected.textContent).toBe(`15 ticks, last refusal: ${HELD}`);
+    expect(selected.textContent).toBe("15 ticks, last refusal: held by the daily loss limit");
     expect(selected.getAttribute("title")).toBe("daily_loss_limit");
   });
 
@@ -61,7 +59,7 @@ describe("the fleet's Result in plain words", () => {
       />,
     );
     const result = await screen.findByTestId("fleet-armed-last-result");
-    expect(result.textContent).toBe("2 ticks, last refusal: Insufficient cash.");
+    expect(result.textContent).toBe("2 ticks, last refusal: insufficient cash");
     expect(result.getAttribute("title")).toBe("insufficient_cash");
   });
 

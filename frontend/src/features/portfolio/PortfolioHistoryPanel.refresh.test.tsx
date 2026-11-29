@@ -120,6 +120,34 @@ describe("Portfolio history's Refresh", () => {
     expect(client.getHistory).toHaveBeenCalledTimes(2);
   });
 
+  it("still announces a press when Run is selected again before its read lands", async () => {
+    const { client, reads } = heldClient();
+    const view = render(<PortfolioHistoryPanel client={client} refreshKey={0} />);
+    await act(async () => {
+      reads[0].resolve(history("1.00"));
+    });
+    fireEvent.click(refreshButton());
+    view.rerender(<PortfolioHistoryPanel client={client} refreshKey={1} />);
+    await act(async () => {
+      reads[2].resolve(history("2.00"));
+    });
+    expect(screen.getByTestId("portfolio-history-refresh-status").textContent).toBe(
+      "Portfolio history refreshed.",
+    );
+    // The press's own late answer changes nothing.
+    await act(async () => {
+      reads[1].resolve(history("0.50"));
+    });
+    expect(screen.getByTestId("portfolio-deployment-pnl").textContent).toBe("last P&L 2.00");
+
+    // A later selection of Run alone does not announce.
+    view.rerender(<PortfolioHistoryPanel client={client} refreshKey={2} />);
+    await act(async () => {
+      reads[3].resolve(history("3.00"));
+    });
+    expect(screen.getByTestId("portfolio-history-refresh-status").textContent).toBe("");
+  });
+
   it("never lets a late answer replace a newer one", async () => {
     const { client, reads } = heldClient();
     const view = render(<PortfolioHistoryPanel client={client} refreshKey={0} />);

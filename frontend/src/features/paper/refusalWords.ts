@@ -1,27 +1,50 @@
 /**
- * Plain words for the refusal codes a paper run records (M39.33).
+ * Plain words for the refusal codes a paper run records (M39.33), in two
+ * forms:
+ * - `refusalSentence`: Paper status's present sentence, for the live state
+ *   of a running strategy only;
+ * - `refusalHistory`: a short reason that holds in any tense, wherever the
+ *   refusal is history (Paper runs, the fleet's Result, the journal). It
+ *   never says the hold is still on.
  *
- * Paper status's daily loss limit sentence, the fleet's Result, Paper runs'
- * Last refusal and Result, and the Operations journal's held-buy line all
- * read their words here, so one code never reads two ways. The exact code
- * stays reachable for operators in a `title`; it is never the visible text.
+ * Every place reads its words here, so one code never reads two ways. An
+ * unknown code is humanised in both forms. The exact code stays reachable
+ * for operators in a `title`; it is never the visible text.
  */
 
-/** Why new buys were held, for the middle of a sentence. */
-const HELD_REASONS: Readonly<Record<string, string>> = {
+/** Why new buys are held now, for the middle of Paper status's sentence. */
+const HELD_NOW: Readonly<Record<string, string>> = {
   daily_loss_limit: "today's loss reached the limit",
   loss_limit_unavailable: "today's loss can't be worked out",
 };
 
-/** A code with no plain words yet, as words: "insufficient_cash" → "insufficient cash". */
+/** What held a buy, in any tense. */
+const HELD_THEN: Readonly<Record<string, string>> = {
+  daily_loss_limit: "Held by the daily loss limit",
+  loss_limit_unavailable: "Held: the day's loss couldn't be worked out",
+};
+
+/** A buy the pause held, in any tense. Not a refusal code: the tick says new buys were paused. */
+export const HELD_BY_PAUSE = "Held: new buys were paused";
+
+/** A buy the kill switch held, in any tense. */
+export const HELD_BY_KILL_SWITCH = "Held: the kill switch was engaged";
+
+/** A code with no plain words yet, as words: "insufficient_cash" → "Insufficient cash". */
 function humanise(code: string): string {
   const words = code.split("_").filter((part) => part !== "").join(" ");
-  return words === "" ? "refused" : words;
+  const text = words === "" ? "refused" : words;
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 }
 
-/** The reason a code names, for the middle of a line: "today's loss reached the limit". */
-export function refusalReason(code: string): string {
-  return HELD_REASONS[code] ?? humanise(code);
+/** Words that start a sentence, for the middle of a line: "Held by…" → "held by…". */
+export function inLine(words: string): string {
+  return `${words.charAt(0).toLowerCase()}${words.slice(1)}`;
+}
+
+/** What held the buy, in any tense: "Held by the daily loss limit". */
+export function refusalHistory(code: string): string {
+  return HELD_THEN[code] ?? humanise(code);
 }
 
 export type RefusalContext = {
@@ -31,31 +54,25 @@ export type RefusalContext = {
   reason?: string | null;
 };
 
-/** Paper status's sentence for a refusal code. */
+/** Paper status's present sentence for a refusal code: the live state only. */
 export function refusalSentence(code: string, context: RefusalContext = {}): string {
   if (code === "daily_loss_limit") {
     const limit = context.limit ? ` of ${context.limit}` : "";
-    return `New buys held until 00:00 UTC: ${HELD_REASONS[code]}${limit}. Exits and stops keep running.`;
+    return `New buys held until 00:00 UTC: ${HELD_NOW[code]}${limit}. Exits and stops keep running.`;
   }
   if (code === "loss_limit_unavailable") {
     const reason = context.reason ? ` (${context.reason})` : "";
-    return `New buys held: ${HELD_REASONS[code]}${reason}. Exits and stops keep running.`;
+    return `New buys held: ${HELD_NOW[code]}${reason}. Exits and stops keep running.`;
   }
-  const words = humanise(code);
-  return `${words.charAt(0).toUpperCase()}${words.slice(1)}.`;
+  return `${humanise(code)}.`;
 }
 
 /**
  * A served run or fleet summary ("15 ticks, last refusal daily_loss_limit")
- * with its refusal code in plain words: the whole `sentence`, or the
- * `reason` alone where the summary goes on after it. Anything else in the
- * summary stays as served.
+ * with its refusal code as the short reason: "15 ticks, last refusal: held
+ * by the daily loss limit". Anything else in the summary stays as served.
  */
-export function summaryWithPlainRefusal(
-  summary: string,
-  code: string | null,
-  form: "sentence" | "reason",
-): string {
+export function summaryWithPlainRefusal(summary: string, code: string | null): string {
   if (code === null || code === "") {
     return summary;
   }
@@ -65,6 +82,5 @@ export function summaryWithPlainRefusal(
   if (at < 0 || (end < summary.length && summary[end] !== ",")) {
     return summary;
   }
-  const words = form === "sentence" ? refusalSentence(code) : refusalReason(code);
-  return `${summary.slice(0, at)}last refusal: ${words}${summary.slice(end)}`;
+  return `${summary.slice(0, at)}last refusal: ${inLine(refusalHistory(code))}${summary.slice(end)}`;
 }

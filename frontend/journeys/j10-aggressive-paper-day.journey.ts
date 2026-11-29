@@ -626,7 +626,7 @@ test("J10.1 Three aggressive paper strategies trade a rally and a crash: each on
     expect(sol.position.cash).toBe(before.cash);
     expect((await runFills(page, SOL)).length).toBe(before.fills);
     // The raw code today; M39.33 turns refusal codes into Paper status's plain sentence.
-    await expect(runRow(page, SOL)).toContainText(/daily_loss_limit|today's loss reached the limit/);
+    await expect(runRow(page, SOL)).toContainText(/daily_loss_limit|today's loss reached the limit|[Hh]eld by the daily loss limit/);
     const held = ticksOf(day.home, SOL).at(-1)!.detail;
     expect([held.decision_reason, held.intent_refused, held.entry_qty]).toEqual(["entry", "daily_loss_limit", "0"]);
     await expectEveryPnlShownAsSimulated(page);

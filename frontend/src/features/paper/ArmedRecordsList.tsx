@@ -242,6 +242,8 @@ export function ArmedRecordsList({
         if (cancelled || generation !== listGeneration.current) {
           return;
         }
+        // The read it replaced is dropped, so never leave the list loading.
+        setState((shown) => (shown.kind === "ready" ? shown : { kind: "unavailable" }));
         setLastError(err instanceof Error ? err.message : String(err));
       });
     return () => {
@@ -254,8 +256,13 @@ export function ArmedRecordsList({
       return;
     }
     setInFlight(true);
+    // A newer list read (after a command, or Refresh again) wins over this one.
+    const generation = ++listGeneration.current;
     try {
       const view = await client.listArmed();
+      if (generation !== listGeneration.current) {
+        return;
+      }
       setState({ kind: "ready", records: view.records });
       setLastError(null);
       setSelected((current) => {
@@ -268,25 +275,28 @@ export function ArmedRecordsList({
         return match ?? null;
       });
     } catch (err) {
+      if (generation !== listGeneration.current) {
+        return;
+      }
       // Keep the last good rows on a transient failure, but surface
       // the failure honestly rather than pretending the retry worked.
       setLastError(err instanceof Error ? err.message : String(err));
-      if (state.kind !== "ready") {
-        setState({ kind: "unavailable" });
-      }
+      setState((shown) => (shown.kind === "ready" ? shown : { kind: "unavailable" }));
     } finally {
       setInFlight(false);
     }
   };
 
-  // Mount is not a bump.
+  // Mount is not a bump. While the first read or a row command is in
+  // flight the bump is skipped: that read is fresh, and that command ends
+  // with its own read.
   const lastRunRefreshKeyRef = useRef(runRefreshKey);
   useEffect(() => {
     if (runRefreshKey === lastRunRefreshKeyRef.current) {
       return;
     }
     lastRunRefreshKeyRef.current = runRefreshKey;
-    if (rowActionInFlight) {
+    if (rowActionInFlight || state.kind === "loading") {
       return;
     }
     void refresh();
@@ -320,13 +330,18 @@ export function ArmedRecordsList({
       }
       setRowActionError(null);
       setSelected(null);
+      const generation = ++listGeneration.current;
       try {
         const view = await client.listArmed();
-        setState({ kind: "ready", records: view.records });
-        setLastError(null);
+        if (generation === listGeneration.current) {
+          setState({ kind: "ready", records: view.records });
+          setLastError(null);
+        }
       } catch (err) {
         // A confirmed command must not be reported as failed when only its readback fails.
-        setLastError(err instanceof Error ? err.message : String(err));
+        if (generation === listGeneration.current) {
+          setLastError(err instanceof Error ? err.message : String(err));
+        }
       }
     } catch (err) {
       setRowActionError(`${label} failed: ${err instanceof Error ? err.message : String(err)}`);

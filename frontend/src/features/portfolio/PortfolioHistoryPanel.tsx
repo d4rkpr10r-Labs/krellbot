@@ -101,12 +101,16 @@ export function PortfolioHistoryPanel({
   // What the last Refresh press found, for the polite live region.
   const [announcement, setAnnouncement] = useState("");
   const epochRef = useRef(0);
+  // A Refresh press waiting to be announced. A read that replaces the
+  // press's read (Run selected again) carries the announcement on.
+  const announcePendingRef = useRef(false);
 
   // One read of the history. The last read stays on screen meanwhile; a
   // late answer for a superseded read is dropped.
   const read = useCallback(
     (announce: boolean): void => {
       const epoch = ++epochRef.current;
+      announcePendingRef.current = announcePendingRef.current || announce;
       setReading(true);
       setAnnouncement("");
       client
@@ -117,7 +121,8 @@ export function PortfolioHistoryPanel({
           }
           setState({ status: "ready", history });
           setReading(false);
-          if (announce) {
+          if (announcePendingRef.current) {
+            announcePendingRef.current = false;
             setAnnouncement(REFRESHED_TEXT);
           }
         })
@@ -125,6 +130,7 @@ export function PortfolioHistoryPanel({
           if (epoch !== epochRef.current) {
             return;
           }
+          announcePendingRef.current = false;
           const message =
             reason instanceof Error && reason.message
               ? reason.message

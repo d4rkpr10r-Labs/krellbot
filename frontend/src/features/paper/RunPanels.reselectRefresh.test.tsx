@@ -76,6 +76,16 @@ function fakePaperClient() {
       position: [],
       marks: [],
     })),
+    // Paper status's resting stop, and one risk cap per armed record.
+    getDetails: vi.fn(async () => ({
+      schema_version: "1",
+      armed: true,
+      ...MARKET,
+      pack_id: "mode-dca",
+      risk_cap_pct: "34",
+      resting_stop: null,
+    })),
+    getHealth: vi.fn(async () => ({ armed: true, ...MARKET, state: "checked" })),
     listFleet: vi.fn(async () => ({
       schema_version: "1",
       armed: true,
@@ -126,6 +136,7 @@ function stubHttpReads(): Record<string, number> {
     "/api/v1/paper/history": { schema_version: "1", runs: [] },
     "/api/v1/paper/left-in-place": { schema_version: "1", runs: [] },
     "/api/v1/portfolio/history": { schema_version: "1", equity: [], deployments: [] },
+    "/api/v1/operations/unresolved-orders": { schema_version: "1", orders: [] },
   };
   vi.stubGlobal(
     "fetch",
@@ -163,6 +174,22 @@ function plusOne(reads: Reads): Reads {
   return Object.fromEntries(Object.entries(reads).map(([name, n]) => [name, n + 1]));
 }
 
+/** The reads that ride along with a panel's main read: resting stop and risk caps, health, freshness and the like. */
+function alsoReadsOf(client: ReturnType<typeof fakePaperClient>, http: Record<string, number>): Reads {
+  return {
+    details: client.getDetails.mock.calls.length,
+    health: client.getHealth.mock.calls.length,
+    freshness: client.listFleetFreshness.mock.calls.length,
+    leftInPlace: http["/api/v1/paper/left-in-place"] ?? 0,
+    unresolved: http["/api/v1/operations/unresolved-orders"] ?? 0,
+  };
+}
+
+/** One more of each; details twice: Paper status's resting stop and the one armed record's risk cap. */
+function alsoPlusOne(reads: Reads): Reads {
+  return { ...plusOne(reads), details: reads.details + 2 };
+}
+
 async function settle(): Promise<void> {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -193,6 +220,7 @@ describe("re-selecting Run refreshes every Run panel once", () => {
   it("re-runs each panel's read exactly once per selection, and none without one", async () => {
     const client = await openRun();
     const before = readsOf(client, client.http);
+    const alsoBefore = alsoReadsOf(client, client.http);
     for (const [name, n] of Object.entries(before)) {
       expect(n, `${name} read on mount`).toBe(1);
     }
@@ -201,20 +229,25 @@ describe("re-selecting Run refreshes every Run panel once", () => {
     await settle();
     await settle();
     expect(readsOf(client, client.http)).toEqual(before);
+    expect(alsoReadsOf(client, client.http)).toEqual(alsoBefore);
 
     clickShellNav("Run");
     await waitFor(() => {
       expect(readsOf(client, client.http)).toEqual(plusOne(before));
+      expect(alsoReadsOf(client, client.http)).toEqual(alsoPlusOne(alsoBefore));
     });
     await settle();
     expect(readsOf(client, client.http)).toEqual(plusOne(before));
+    expect(alsoReadsOf(client, client.http)).toEqual(alsoPlusOne(alsoBefore));
 
     clickShellNav("Run");
     await waitFor(() => {
       expect(readsOf(client, client.http)).toEqual(plusOne(plusOne(before)));
+      expect(alsoReadsOf(client, client.http)).toEqual(alsoPlusOne(alsoPlusOne(alsoBefore)));
     });
     await settle();
     expect(readsOf(client, client.http)).toEqual(plusOne(plusOne(before)));
+    expect(alsoReadsOf(client, client.http)).toEqual(alsoPlusOne(alsoPlusOne(alsoBefore)));
   });
 
   it("coming back to Run reads each panel once, on mount", async () => {

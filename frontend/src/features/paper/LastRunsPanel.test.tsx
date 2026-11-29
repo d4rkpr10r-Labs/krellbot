@@ -78,7 +78,7 @@ describe("LastRunsPanel — read-only Last runs table", () => {
     expect(screen.getAllByText("DOTUSD").length).toBeGreaterThan(0);
     expect(screen.getByTestId("paper-last-runs-fills-kraken-SUIUSD").textContent).toBe("1");
     expect(screen.getByTestId("paper-last-runs-fills-kraken-DOTUSD").textContent).toBe("0");
-    expect(screen.getByText("Store full.")).toBeDefined();
+    expect(screen.getByText("Store full")).toBeDefined();
     expect(screen.getByText("none")).toBeDefined();
     expect(
       screen.getByText("4 ticks, 1 fill, last refusal: store full, closed"),
