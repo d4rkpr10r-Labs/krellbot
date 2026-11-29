@@ -5040,6 +5040,18 @@ def create_app(
                 provider["chatgpt_accounts"] = chatgpt_saved_accounts(s.home)
         return _ai_json({"ok": True, "effect": "unchanged", "providers": providers})
 
+    @app.get("/api/v1/ai/brain-guide")
+    async def ai_brain_guide(request: Request) -> Response:
+        """Serve the brain guide: provider tiers and plain-words notes on model types."""
+
+        from krellbot.ai.brain_guide import guide_view
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        return _ai_json({"ok": True, "effect": "unchanged", "guide": guide_view()})
+
     @app.get("/api/v1/ai/connections")
     async def ai_connections(request: Request) -> Response:
         """List AI connections and the active one. Never returns or reads a credential."""

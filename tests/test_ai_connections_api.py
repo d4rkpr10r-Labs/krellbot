@@ -453,6 +453,8 @@ def test_providers_route_lists_every_preset_with_its_base_url(home):
         "xai": "https://api.x.ai/v1",
         "mistral": "https://api.mistral.ai/v1",
         "deepseek": "https://api.deepseek.com/v1",
+        "zai": "https://api.z.ai/api/paas/v4",
+        "moonshot": "https://api.moonshot.ai/v1",
         "openrouter": "https://openrouter.ai/api/v1",
         "custom_openai": None,
         "custom_anthropic": None,
