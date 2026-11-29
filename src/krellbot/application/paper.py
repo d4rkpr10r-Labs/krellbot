@@ -638,6 +638,161 @@ def project_paper_assumptions(home: Path, *, venue: str, pair: str | None = None
     return body
 
 
+# ---- what a stopped paper run left in place (read-only) -----------------------
+
+# A venue id that names a paper wallet file under ``<home>/run``.
+_PAPER_WALLET_VENUE = re.compile(r"[a-z0-9_-]+")
+
+
+def _read_paper_wallet(home: Path, venue: str) -> dict:
+    """The paper wallet ``<home>/run/paper-<venue>.json``, fractions as Decimal; ``{}`` when unreadable."""
+    path = Path(home) / "run" / f"paper-{venue}.json"
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
+    except (OSError, ValueError, InvalidOperation, RecursionError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _wallet_decimal(value: object) -> Decimal | None:
+    """A finite Decimal from a wallet or journal value, keeping its exponent, else ``None``."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, Decimal)):
+        return None
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError, ArithmeticError):
+        return None
+    return number if number.is_finite() else None
+
+
+def _tick_mode(detail: dict) -> str | None:
+    """A tick's mode as the ownership projection reads it: explicit, or paper's trace key; else ``None``."""
+    mode = detail.get("mode")
+    if isinstance(mode, str) and mode.strip():
+        return mode
+    return "paper" if "decision_trace_bars" in detail else None
+
+
+def _left_in_place(state: dict, *, venue: str, pair: str, ticks: list[dict]) -> dict | None:
+    """What one stopped paper run still holds in ``state``, from its paper ticks (journal order).
+
+    The quantity is what the strategy owned at its last tick (``owned_qty_after``),
+    less any stop of its own that filled after that tick and that the journal
+    never accounted, and never more than the wallet holds of the asset. So
+    external inventory of the same asset is never counted. The stop is the
+    first stop the wallet still rests on the pair, as the engine and
+    ``/api/v1/paper/details`` read it, or ``None``.
+    """
+    last = ticks[-1]
+    held = _wallet_decimal(last["detail"].get("owned_qty_after"))
+    if held is None or held <= 0:
+        return None
+    base, _quote = base_quote(pair)
+    balances = state.get("balances")
+    in_wallet = _wallet_decimal(balances.get(base)) if isinstance(balances, dict) and base else None
+    if in_wallet is None or in_wallet <= 0:
+        return None
+
+    # The run's own resting stops share its journaled order coids; a fill the
+    # tick explained is listed in that tick's ``stop_fill_ids``.
+    order_coids = {c for t in ticks if isinstance(c := t["detail"].get("entry_coid"), str) and c}
+    accounted: set[str] = set()
+    for t in ticks:
+        ids = t["detail"].get("stop_fill_ids")
+        if isinstance(ids, list):
+            accounted.update(i for i in ids if isinstance(i, str))
+    since_ms = int(last["ts"]) * 1000 if isinstance(last.get("ts"), (int, float)) else 0
+    stopped_since = Decimal(0)
+    fills = state.get("recent_fills")
+    for fill in fills if isinstance(fills, list) else []:
+        if not isinstance(fill, dict) or fill.get("pair") != pair or fill.get("side") != "sell":
+            continue
+        order_coid, fill_id = fill.get("order_coid"), fill.get("id")
+        if not isinstance(order_coid, str) or order_coid not in order_coids:
+            continue
+        if isinstance(fill_id, str) and fill_id in accounted:
+            continue
+        ts_ms = fill.get("ts_ms")
+        qty = _wallet_decimal(fill.get("qty"))
+        if isinstance(ts_ms, (int, float)) and ts_ms >= since_ms and qty is not None and qty > 0:
+            stopped_since += qty
+    qty = min(held - stopped_since, in_wallet)
+    if qty <= 0:
+        return None
+
+    stop = None
+    orders = state.get("open_orders")
+    for order in orders if isinstance(orders, list) else []:
+        if isinstance(order, dict) and order.get("pair") == pair and order.get("stop_price") is not None:
+            stop = _wallet_decimal(order["stop_price"])
+            break
+    # The simulator persists Kraken's historical pair-derived balance key (see project_owned_position).
+    asset = "BTC" if venue == "kraken" and pair == PAPER_WAVE_KRAKEN_BTC_USD else base
+    return {"asset": asset, "qty": format(qty, "f"), "stop": format(stop, "f") if stop is not None else None}
+
+
+def _left_in_place_by_run(
+    home: Path, config: kb_config.Config, records: list[dict]
+) -> dict[tuple[str, str, str], dict]:
+    """``left_in_place`` for each stopped paper run with something left, keyed ``(venue, pack, pair)``.
+
+    A run is the journal's ticks for one ``(venue, pack, pair)``, as Paper runs
+    and Portfolio list them. It is stopped when no strategy is armed on its
+    venue and pair: a run still armed, or a market armed again by another
+    strategy, is managed, so nothing is "left" by it. Only a run whose last
+    tick is paper is read; a live run's wallet is never opened. Read-only.
+    """
+    armed_markets = {(armed.venue, armed.pair) for armed in config.armed}
+    ticks: dict[tuple[str, str, str], list[dict]] = {}
+    for record in records:
+        if record.get("kind") != "tick":
+            continue
+        venue = record.get("venue")
+        pack_id = record.get("pack")
+        detail = record.get("detail")
+        if not isinstance(venue, str) or not isinstance(pack_id, str) or not pack_id or not isinstance(detail, dict):
+            continue
+        pair = detail.get("pair")
+        if isinstance(pair, str) and pair:
+            ticks.setdefault((venue, pack_id, pair), []).append(record)
+
+    left: dict[tuple[str, str, str], dict] = {}
+    wallets: dict[str, dict] = {}
+    for (venue, pack_id, pair), run_ticks in ticks.items():
+        if (venue, pair) in armed_markets or not _PAPER_WALLET_VENUE.fullmatch(venue):
+            continue
+        if _tick_mode(run_ticks[-1]["detail"]) != "paper":
+            continue
+        if venue not in wallets:
+            wallets[venue] = _read_paper_wallet(home, venue)
+        paper_ticks = [t for t in run_ticks if _tick_mode(t["detail"]) == "paper"]
+        found = _left_in_place(wallets[venue], venue=venue, pair=pair, ticks=paper_ticks)
+        if found is not None:
+            left[(venue, pack_id, pair)] = found
+    return left
+
+
+def project_left_in_place(home: Path) -> list[dict]:
+    """Every stopped paper run that still holds a position, and what it left in place.
+
+    One ``{"venue", "pair", "pack_id", "left_in_place"}`` per run, where
+    ``left_in_place`` is ``{"asset", "qty", "stop"}``: the strategy-owned
+    quantity and the resting stop's price (``None`` when none rests) as exact
+    Decimal strings from ``<home>/run/paper-<venue>.json``. Stop paper run
+    leaves these unmanaged. Read-only: never constructs a venue or writes.
+    """
+    home = Path(home)
+    try:
+        config = kb_config.load_config(home)
+    except (OSError, ValueError):
+        config = kb_config.Config()
+    left = _left_in_place_by_run(home, config, _read_journal_dicts(home))
+    return [
+        {"venue": venue, "pair": pair, "pack_id": pack_id, "left_in_place": found}
+        for (venue, pack_id, pair), found in left.items()
+    ]
+
+
 # Cap for portfolio deployment cards — same order of magnitude as the
 # paper "Last runs" panel so the wire stays bounded.
 PORTFOLIO_HISTORY_MAX_DEPLOYMENTS = 20
@@ -760,6 +915,9 @@ def project_portfolio_history(home: Path) -> dict:
       summed by last-known carry). Empty when no starting cash is known
       or no fills exist — never a fabricated flat zero series.
 
+    Each deployment row's ``left_in_place`` is what a stopped paper run
+    still holds (``project_left_in_place``), or ``None``.
+
     Read-only. Does not invent Learn/marketing sample bots or touch
     telemetry consent.
     """
@@ -773,8 +931,9 @@ def project_portfolio_history(home: Path) -> dict:
     for armed in config.armed:
         armed_by_market[(armed.venue, armed.pair)] = armed
 
+    records = _read_journal_dicts(home)
     deployments: dict[tuple[str, str, str], dict] = {}
-    for record in _read_journal_dicts(home):
+    for record in records:
         if record.get("kind") != "tick":
             continue
         venue = record.get("venue")
@@ -884,6 +1043,10 @@ def project_portfolio_history(home: Path) -> dict:
                 for pair, pair_fills in fills_by_pair.items()
             },
         )
+
+    left_in_place = _left_in_place_by_run(home, config, records)
+    for key, row in deployments.items():
+        row["left_in_place"] = left_in_place.get(key)
 
     body_deployments = sorted(
         deployments.values(),

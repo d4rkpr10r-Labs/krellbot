@@ -850,10 +850,8 @@ test("J10.6 After Stop paper run, the open position and resting stop it leaves i
   const HELD_SHOWN = "Run shows the ETH left in place";
   const STOP_SHOWN = "Run shows the stop left in place";
   const main = page.locator(".kbot-shell__workstation-main");
-  await pinned("After Stop paper run, no screen shows the position and stop left in place, and Paper runs and Portfolio call the run closed (docs/milestones/PARKING.md; M39.31)", [HELD_SHOWN, STOP_SHOWN], async () => {
-    await expect(main, HELD_SHOWN).toContainText(new RegExp(`${decimalOnScreen(eth.position.qty!).source}\\s*ETH`), {timeout: 5_000});
-    await expect(main, STOP_SHOWN).toContainText(decimalOnScreen(eth.stop!), {timeout: 5_000});
-  });
+  await expect(main, HELD_SHOWN).toContainText(new RegExp(`${decimalOnScreen(eth.position.qty!).source}\\s*ETH`), {timeout: 5_000});
+  await expect(main, STOP_SHOWN).toContainText(decimalOnScreen(eth.stop!), {timeout: 5_000});
 });
 
 test("J10.7 A strategy's P&L on screen matches the Home export's wallet to the cent", async ({journey}) => {
