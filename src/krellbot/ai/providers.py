@@ -58,6 +58,11 @@ PRESETS: dict[str, ProviderPreset] = {
         ProviderPreset("xai", "xAI", "openai_compatible", "https://api.x.ai/v1", "none", True),
         ProviderPreset("mistral", "Mistral", "openai_compatible", "https://api.mistral.ai/v1", "none", True),
         ProviderPreset("deepseek", "DeepSeek", "openai_compatible", "https://api.deepseek.com/v1", "none", True),
+        # Their mainland-China endpoints stay reachable through the custom OpenAI-compatible preset.
+        ProviderPreset("zai", "Z.ai (GLM)", "openai_compatible", "https://api.z.ai/api/paas/v4", "none", True),
+        ProviderPreset(
+            "moonshot", "Moonshot AI (Kimi)", "openai_compatible", "https://api.moonshot.ai/v1", "none", True
+        ),
         ProviderPreset(
             "openrouter", "OpenRouter", "openai_compatible", "https://openrouter.ai/api/v1", "openrouter", True
         ),
