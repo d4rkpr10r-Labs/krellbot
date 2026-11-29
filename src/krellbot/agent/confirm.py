@@ -43,6 +43,11 @@ human presses Confirm, and the same call with that ticket runs once.
   ``needs_confirm`` result before the model sees it.
 - Only Krell receives tickets. External MCP actors need no Krellbot-side
   confirm, because their own client asks the human before each call.
+- A ``needs_confirm`` result may carry display-only fields beside its
+  ``confirm`` ticket (:data:`DISPLAY_ONLY_KEYS`, M39.26): a ``paper_arm``
+  card's ``strategy_risk`` (:func:`arm_strategy_risk`). They are outside the
+  params a ticket binds and runs, and a model never reads them
+  (:func:`for_model`).
 
 The refusal codes live here; :mod:`krellbot.agent.core` re-exports them.
 """
@@ -52,12 +57,14 @@ from __future__ import annotations
 import copy
 import hashlib
 import hmac
+import json
 import math
 import secrets
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
@@ -65,6 +72,7 @@ from krellbot.agent.actors import Actor
 from krellbot.agent.limits import DISARM_TOOLS, PAUSE_RESUME_TOOLS, TOOL_PAPER_ARM
 from krellbot.api.jobs import canonical_receipt_bytes
 from krellbot.application import user_policy
+from krellbot.application.paper import arm_terms
 from krellbot.application.user_policy import plain_decimal
 
 CODE_CONFIRM_REQUIRED = "agent_confirm_required"
@@ -308,10 +316,92 @@ def confirm_limits(home: Path, tool: str) -> dict:
     return {}
 
 
+# Fields a ``needs_confirm`` result may carry beside its ``confirm`` ticket
+# for the person's card only (M39.26). A ticket never binds them and a model
+# never reads them.
+DISPLAY_ONLY_KEYS: tuple[str, ...] = ("strategy_risk",)
+
+
+def _exact(value: object) -> str | None:
+    """A pack number as ``run.arm_pack`` reads it (``Decimal(str(value))``), as a plain string; ``None`` if unreadable."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = Decimal(str(value))
+    except (ArithmeticError, ValueError, TypeError):
+        return None
+    return plain_decimal(number) if number.is_finite() else None
+
+
+def _stop_terms(stop: object) -> dict | None:
+    """The pack's stop in its own terms: ``{"kind": "pct", "value"}`` or ``{"kind": "atr", "mult", "len"}``."""
+    if not isinstance(stop, dict):
+        return None
+    if stop.get("type") == "pct":
+        value = _exact(stop.get("pct"))
+        return None if value is None else {"kind": "pct", "value": value}
+    if stop.get("type") == "atr":
+        mult, length = _exact(stop.get("mult")), _exact(stop.get("len"))
+        return None if mult is None or length is None else {"kind": "atr", "mult": mult, "len": length}
+    return None
+
+
+def arm_strategy_risk(pack_bytes: bytes, *, venue: str, daily_loss_limit_pct: Decimal | None) -> dict | None:
+    """The strategy's own risk a ``paper_arm`` confirm card shows; ``None`` when it cannot be read.
+
+    ``pack_bytes`` are the bytes the call's policy step read once and the
+    ticket binds (``pack_sha256``): the revision that will arm, never a newer
+    one. The values are exact plain decimal strings:
+
+    - ``max_account_pct``: the pack's ``risk.max_account_pct``, read as the
+      agent limits read it (:func:`~krellbot.application.paper.arm_terms`);
+    - ``stop``: the pack's ``risk.stop`` in its own terms, ``{"kind": "pct",
+      "value"}`` or ``{"kind": "atr", "mult", "len"}``;
+    - ``daily_loss_limit``: the percent of starting cash the arm sets on the
+      new record, which is the call's ``daily_loss_limit_pct`` as
+      ``paper_arm`` parsed it, or ``None`` when the arm sets none (off). A
+      market is armed once, so no other setting applies to a new arm.
+
+    Display only: it is never hashed, never run, and never sent to a model.
+    """
+    try:
+        _pair, cap = arm_terms(pack_bytes, venue)
+        risk = json.loads(pack_bytes.decode("utf-8")).get("risk")
+        stop = _stop_terms(risk.get("stop")) if isinstance(risk, dict) else None
+    except (AttributeError, RecursionError, UnicodeDecodeError, ValueError):
+        return None
+    max_account_pct = None if cap is None else _exact(cap)
+    if max_account_pct is None or stop is None:
+        return None
+    return {
+        "max_account_pct": max_account_pct,
+        "stop": stop,
+        "daily_loss_limit": None if daily_loss_limit_pct is None else plain_decimal(daily_loss_limit_pct),
+    }
+
+
+def for_model(result: object) -> object:
+    """What a model may read of a tool result: a ``needs_confirm`` result without its display-only fields.
+
+    Any other value is returned as it is. The person's result is never changed.
+    """
+    if not isinstance(result, dict) or result.get("effect") != "needs_confirm":
+        return result
+    return {key: value for key, value in result.items() if key not in DISPLAY_ONLY_KEYS}
+
+
+def card_fields(result: object) -> dict:
+    """The display-only fields a ``needs_confirm`` result carries for the person's card (maybe none)."""
+    if not isinstance(result, dict) or result.get("effect") != "needs_confirm":
+        return {}
+    return {key: result[key] for key in DISPLAY_ONLY_KEYS if key in result}
+
+
 __all__ = [
     "CODE_CONFIRM_MISMATCH",
     "CODE_CONFIRM_REQUIRED",
     "CODE_CONFIRM_UNKNOWN",
+    "DISPLAY_ONLY_KEYS",
     "MAX_LIVE_TICKETS_PER_ACTOR",
     "MESSAGE_CONFIRM_MISMATCH",
     "MESSAGE_CONFIRM_PARAMS",
@@ -323,6 +413,9 @@ __all__ = [
     "ConfirmParamsError",
     "ConfirmTicket",
     "ConsumeOutcome",
+    "arm_strategy_risk",
+    "card_fields",
     "confirm_limits",
+    "for_model",
     "params_digest",
 ]

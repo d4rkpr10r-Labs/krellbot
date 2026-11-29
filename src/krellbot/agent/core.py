@@ -35,7 +35,9 @@ result, and every call is audited:
    refused with ``needs_confirm`` and a single-use ticket bound to its exact
    params (:mod:`krellbot.agent.confirm`); the same call with that ticket
    runs once (``agent_confirm_*`` codes). A core without a ledger refuses
-   such Krell calls. External MCP actors never get tickets.
+   such Krell calls. External MCP actors never get tickets. A ``paper_arm``
+   card also shows the strategy's own risk (``strategy_risk``, display only,
+   beside the ticket and never bound by it).
 7. The tool's handler.
 8. One ``kind=agent_action`` journal record (:mod:`krellbot.agent.audit`).
 
@@ -85,6 +87,7 @@ from krellbot.agent.confirm import (
     ConfirmLedger,
     ConfirmParamsError,
     ConfirmTicket,
+    arm_strategy_risk,
     confirm_limits,
 )
 from krellbot.agent.limits import (
@@ -566,7 +569,10 @@ class AgentToolCore:
           ``needs_confirm`` returned. The ticket is bound to the params
           exactly as the agent sent them (params with no plain-JSON form are
           refused, ``mcp_invalid_request``) and, for ``paper_arm``, to the
-          sha256 of the pack bytes the policy step checked (``pack_sha256``);
+          sha256 of the pack bytes the policy step checked (``pack_sha256``).
+          A ``paper_arm`` result also carries the display-only
+          ``strategy_risk`` read from those same bytes (:func:`_card_fields`),
+          beside the ticket and outside the params it binds;
         - a token: the ledger spends it; ``agent_confirm_unknown`` or
           ``agent_confirm_mismatch`` (another tool, other params, or a pack
           file that now holds other bytes) refuse, ``ok`` lets the handler run.
@@ -600,11 +606,12 @@ class AgentToolCore:
         if confirm_token is None:
             # Read the limits first: a failing policy read must not leave a ticket behind.
             agent_limits = confirm_limits(ctx.home, spec.name)
+            shown = _card_fields(ctx, spec)
             try:
                 ticket = ledger.issue(ctx.actor, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256)
             except ConfirmParamsError:
                 return invalid_request(spec.name, MESSAGE_CONFIRM_PARAMS).to_dict(), None
-            return _needs_confirm(ticket, cost.to_dict(), agent_limits), None
+            return _needs_confirm(ticket, cost.to_dict(), agent_limits, shown), None
         verdict = ledger.consume(confirm_token, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256)
         if verdict == "ok":
             return None, confirm_token
@@ -657,8 +664,12 @@ class AgentToolCore:
             return
 
 
-def _needs_confirm(ticket: ConfirmTicket, cost: dict, agent_limits: dict) -> dict:
-    """The ``needs_confirm`` result: what the confirm card shows, and the ticket to run it once."""
+def _needs_confirm(ticket: ConfirmTicket, cost: dict, agent_limits: dict, shown: dict | None = None) -> dict:
+    """The ``needs_confirm`` result: what the confirm card shows, and the ticket to run it once.
+
+    ``shown`` holds the card's display-only fields (:func:`_card_fields`),
+    which sit beside ``confirm``: the ticket binds none of them.
+    """
     return {
         "schema_version": SCHEMA_VERSION,
         "ok": False,
@@ -675,7 +686,29 @@ def _needs_confirm(ticket: ConfirmTicket, cost: dict, agent_limits: dict) -> dic
             "expires_at": ticket.expires_at,
             "pack_sha256": ticket.pack_sha256,
         },
+        **(shown or {}),
     }
+
+
+def _card_fields(ctx: ToolContext, spec: ToolSpec) -> dict:
+    """The display-only fields of this call's confirm card (M39.26); ``{}`` for most tools.
+
+    A ``paper_arm`` card shows ``strategy_risk``, read from the pack bytes
+    the policy step read once, snapshotted and the ticket binds
+    (``pack_sha256``): the revision that will arm, never a newer one. It is
+    ``None`` when those bytes' risk cannot be read; the card still asks, and
+    the arm path checks the pack on Confirm as it always has. Krell's loop
+    keeps it from the model (:func:`krellbot.agent.confirm.for_model`).
+    """
+    if spec.name != limits.TOOL_PAPER_ARM:
+        return {}
+    prepared = ctx.call_state.get(_PREPARED_ARM)
+    if not isinstance(prepared, _ArmRequest):
+        return {"strategy_risk": None}
+    risk = arm_strategy_risk(
+        prepared.pack_bytes, venue=prepared.venue, daily_loss_limit_pct=prepared.daily_loss_limit_pct
+    )
+    return {"strategy_risk": risk}
 
 
 def _prepared_pack_sha256(ctx: ToolContext) -> str | None:
