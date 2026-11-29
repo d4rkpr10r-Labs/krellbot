@@ -96,8 +96,9 @@ export type PaperChart = {
   marks: PaperMarkPoint[];
 };
 
+/** Reads one armed strategy's chart; without a market, the first armed one's. */
 export type PaperChartClient = {
-  getChart(): Promise<PaperChart>;
+  getChart(select?: PaperStatusSelect): Promise<PaperChart>;
 };
 
 export type PaperStatusSelect = {
@@ -134,7 +135,7 @@ export type PaperClient = {
   getHealth?(select?: PaperStatusSelect): Promise<PaperHealth>;
   getPosition?(select?: PaperStatusSelect): Promise<PaperPosition>;
   getDetails?(select?: PaperStatusSelect): Promise<PaperDetails>;
-  getChart?(): Promise<PaperChart>;
+  getChart?(select?: PaperStatusSelect): Promise<PaperChart>;
   pauseEntries(venue: string, pair: string): Promise<PaperCommandResult>;
   resumeEntries(venue: string, pair: string): Promise<PaperCommandResult>;
   disarm(venue: string, pair: string): Promise<PaperCommandResult>;
@@ -1124,12 +1125,18 @@ function adaptChart(raw: Record<string, unknown>): PaperChart {
 }
 
 /**
- * GET ``/api/v1/paper/chart``: P&L + position (or mark) series from
- * journal ticks and paper-state fills. Same authenticated GET envelope
- * as the other paper reads; no retry.
+ * GET ``/api/v1/paper/chart?venue=&pair=``: one armed strategy's P&L +
+ * position (or mark) series from journal ticks and paper-state fills.
+ * Without ``select`` the server draws the first armed strategy. Same
+ * authenticated GET envelope as the other paper reads; no retry. A
+ * refusal (a market that isn't armed is a 400) throws its ``detail``.
  */
-async function getPaperChart(): Promise<PaperChart> {
-  const response = await fetch("/api/v1/paper/chart", {
+async function getPaperChart(select?: PaperStatusSelect): Promise<PaperChart> {
+  const query =
+    select === undefined
+      ? ""
+      : `?${new URLSearchParams({ venue: select.venue, pair: select.pair }).toString()}`;
+  const response = await fetch(`/api/v1/paper/chart${query}`, {
     method: "GET",
     credentials: "include",
     headers: {
@@ -1137,7 +1144,17 @@ async function getPaperChart(): Promise<PaperChart> {
     },
   });
   if (!response.ok) {
-    throw new Error(`paper chart failed: ${response.status}`);
+    let detail: unknown = null;
+    try {
+      detail = ((await response.json()) as Record<string, unknown> | null)?.detail;
+    } catch {
+      detail = null;
+    }
+    throw new Error(
+      typeof detail === "string" && detail !== ""
+        ? detail
+        : `paper chart failed: ${response.status}`,
+    );
   }
   const raw = (await response.json()) as Record<string, unknown>;
   return adaptChart(raw);
@@ -1176,8 +1193,8 @@ export function createHttpClient(): PaperClient &
     getDetails(select?: PaperStatusSelect): Promise<PaperDetails> {
       return getPaperDetails(select);
     },
-    getChart(): Promise<PaperChart> {
-      return getPaperChart();
+    getChart(select?: PaperStatusSelect): Promise<PaperChart> {
+      return getPaperChart(select);
     },
     listArmed(): Promise<PaperArmedView> {
       return getArmedJson("/api/v1/paper/armed");

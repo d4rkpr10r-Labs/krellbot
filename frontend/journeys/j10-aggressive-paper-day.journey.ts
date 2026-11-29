@@ -771,19 +771,17 @@ test("J10.3 Each strategy's status shows its own P&L and position charts, not an
   // tops out at what SOL holds (SOL's position only grew up to bar 10).
   const OWN_PNL = "SOL's status draws SOL's own P&L chart, not BTC's";
   const OWN_POSITION = "SOL's position chart tops out at what SOL holds";
-  await pinned("Every strategy's status draws the first armed strategy's (BTC's) P&L and position charts (docs/milestones/PARKING.md; M39.28)", [OWN_PNL, OWN_POSITION], async () => {
-    await expect.poll(async () => {
-      const pnl = (await readCharts(page)).pnl;
-      return pnl === null ? "no P&L chart" : pnl === btc.pnl ? "BTC's P&L chart" : "SOL's own";
-    }, {message: OWN_PNL, timeout: 5_000}).toBe("SOL's own");
-    await expect.poll(async () => {
-      const top = (await readCharts(page)).positionTop;
-      if (top === null) return "no position chart";
-      // Within the label's own rounding: "3.07" stands for 3.06676.
-      const label = dec(top.replace(/[^\d.-]/g, ""));
-      return cmp(abs(sub(label, dec(held!))), {units: 5n, scale: label.scale + 1}) <= 0 ? "SOL's held quantity" : `tops out at ${top}`;
-    }, {message: OWN_POSITION, timeout: 5_000}).toBe("SOL's held quantity");
-  });
+  await expect.poll(async () => {
+    const pnl = (await readCharts(page)).pnl;
+    return pnl === null ? "no P&L chart" : pnl === btc.pnl ? "BTC's P&L chart" : "SOL's own";
+  }, {message: OWN_PNL, timeout: 5_000}).toBe("SOL's own");
+  await expect.poll(async () => {
+    const top = (await readCharts(page)).positionTop;
+    if (top === null) return "no position chart";
+    // Within the label's own rounding: "3.07" stands for 3.06676.
+    const label = dec(top.replace(/[^\d.-]/g, ""));
+    return cmp(abs(sub(label, dec(held!))), {units: 5n, scale: label.scale + 1}) <= 0 ? "SOL's held quantity" : `tops out at ${top}`;
+  }, {message: OWN_POSITION, timeout: 5_000}).toBe("SOL's held quantity");
 });
 
 test("J10.4 A resting stop's fill shows its price on screen, at or below the trigger it rested at", async ({journey}) => {

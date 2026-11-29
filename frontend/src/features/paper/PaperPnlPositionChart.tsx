@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type JSX } from "react";
 import "./PaperPnlPositionChart.signal.css";
-import type { PaperChart, PaperClient } from "./client";
+import type { PaperChart, PaperClient, PaperStatusSelect } from "./client";
 
 /**
  * Armed-paper P&L + position (or mark) charts from
@@ -17,7 +17,14 @@ export type PaperPnlPositionChartProps = {
   armed: boolean;
   /** Bumped to force a fresh read (e.g. after refresh / arm). */
   refreshKey?: number;
+  /**
+   * The strategy whose charts to draw. A body for another market is not
+   * drawn. Without it the server draws the first armed strategy.
+   */
+  market?: PaperStatusSelect;
 };
+
+const OTHER_MARKET = "This chart is for another strategy.";
 
 type LoadState =
   | { status: "idle" }
@@ -44,9 +51,13 @@ export function PaperPnlPositionChart({
   client,
   armed,
   refreshKey = 0,
+  market,
 }: PaperPnlPositionChartProps): JSX.Element | null {
   const [state, setState] = useState<LoadState>({ status: "idle" });
   const epochRef = useRef(0);
+  // Keyed by value, so a new object for the same market does not re-read.
+  const venue = market?.venue;
+  const pair = market?.pair;
 
   useEffect(() => {
     if (!armed) {
@@ -62,11 +73,21 @@ export function PaperPnlPositionChart({
       return;
     }
     const epoch = ++epochRef.current;
+    const select =
+      venue !== undefined && pair !== undefined ? { venue, pair } : undefined;
     setState({ status: "loading" });
     getChart
-      .call(client)
+      .call(client, select)
       .then((chart) => {
         if (epoch !== epochRef.current) {
+          return;
+        }
+        if (
+          select !== undefined &&
+          chart.armed &&
+          (chart.venue !== select.venue || chart.pair !== select.pair)
+        ) {
+          setState({ status: "failed", message: OTHER_MARKET });
           return;
         }
         setState({ status: "ready", chart });
@@ -84,7 +105,7 @@ export function PaperPnlPositionChart({
     return () => {
       epochRef.current += 1;
     };
-  }, [client, armed, refreshKey]);
+  }, [client, armed, refreshKey, venue, pair]);
 
   if (!armed) {
     return null;

@@ -415,8 +415,22 @@ def _pnl_and_mark_series(
     return _downsample_points(pnl_points), _downsample_points(mark_points)
 
 
-def project_paper_pnl_position_chart(home: Path) -> dict:
-    """Closed-shape P&L + position (or mark) series for the armed paper market.
+class PaperChartMarketError(ValueError):
+    """A chart read named a market it cannot draw; ``code`` and ``detail`` go on the wire."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+
+
+def project_paper_pnl_position_chart(
+    home: Path,
+    *,
+    venue: str | None = None,
+    pair: str | None = None,
+) -> dict:
+    """Closed-shape P&L + position (or mark) series for one armed paper market.
 
     * ``position`` — journal tick ``owned_qty_after`` over time for the
       armed ``(venue, pair)``.
@@ -425,19 +439,32 @@ def project_paper_pnl_position_chart(home: Path) -> dict:
     * ``marks`` — fill prices for the same pair (the mark series the
       milestone allows when position evidence is thin).
 
-    When no pack is armed the body is ``{"schema_version", "armed": false}``.
-    Series stay empty rather than fabricated when journal/fills are absent.
-    Uses the first armed record, matching ``/api/v1/paper/position``.
+    ``venue`` and ``pair`` pick the armed record, so each strategy's status
+    draws its own series. Without either, the first armed record is used,
+    as ``/api/v1/paper/position`` does. Only one of them, or a market with
+    no armed record, raises ``PaperChartMarketError`` rather than drawing
+    another strategy's series.
+
+    When no pack is armed and no market is named, the body is
+    ``{"schema_version", "armed": false}``. Series stay empty rather than
+    fabricated when journal/fills are absent.
     """
     home = Path(home)
+    if bool(venue) != bool(pair):
+        raise PaperChartMarketError("market_incomplete", "Send both venue and pair, or neither.")
     try:
         config = kb_config.load_config(home)
     except (OSError, ValueError):
         return {"schema_version": SCHEMA_VERSION, "armed": False}
-    if not config.armed:
+    if venue and pair:
+        selected = kb_config.find_armed(config, venue, pair)
+        if selected is None:
+            raise PaperChartMarketError("not_armed", "No strategy is armed on this venue and pair.")
+        armed = selected
+    elif not config.armed:
         return {"schema_version": SCHEMA_VERSION, "armed": False}
-
-    armed = config.armed[0]
+    else:
+        armed = config.armed[0]
     starting_raw = armed.starting_cash
     starting_cash = Decimal(str(starting_raw)) if starting_raw is not None else Decimal(0)
     starting_text = _chart_decimal(starting_cash) or "0"
