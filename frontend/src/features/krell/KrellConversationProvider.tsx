@@ -25,6 +25,14 @@
  * kept one, live or from the stored notice, so it survives a reload. After a
  * ChatGPT usage limit, Krell stays paused until the person chooses Try again:
  * `resumedLimit` is the key of the usage-limit error they resumed from.
+ *
+ * M39.7: `suggestions` are the latest Krell message's suggested replies, as
+ * the engine stored them on that message (`quick_replies`) or sent them live
+ * after it (a `quick_replies` event), each with the action the engine gave it
+ * (fill, or send for its own Keep going). Anything that follows her message,
+ * other than its own tool calls, takes them away: the person's message, a
+ * decision, an error, or a newer message of hers. Krell's own
+ * `suggest_replies` call is not shown as a step; it changes nothing.
  */
 import {
   createContext,
@@ -42,6 +50,7 @@ import {
   createKrellClient,
   toBudget,
   toMode,
+  toSuggestions,
   type KrellBudget,
   type KrellClient,
   type KrellConnection,
@@ -50,6 +59,7 @@ import {
   type KrellEventHandler,
   type KrellMode,
   type KrellStoredMessage,
+  type KrellSuggestion,
   type KrellToolResult,
 } from "./client";
 import { useKrellHighlight } from "./useKrellHighlight";
@@ -88,6 +98,8 @@ export type KrellContextValue = {
   budget: KrellBudget | null;
   /** The stored mode; null until one is chosen (the quick replies show until then). */
   mode: KrellMode | null;
+  /** The latest Krell message's suggested replies; empty once anything follows it. */
+  suggestions: KrellSuggestion[];
   status: KrellStatus;
   loadError: string | null;
   /** The composer's text, shared by the tab and the panel. */
@@ -106,6 +118,8 @@ export type KrellContextValue = {
 };
 
 const CODE_NO_MODEL = "krell_no_model";
+/** Krell's own tool for suggested replies (the engine's `TOOL_SUGGEST_REPLIES`): never shown as a step. */
+const TOOL_SUGGEST_REPLIES = "suggest_replies";
 const CODE_BUSY = "krell_busy";
 const CODE_CONFIRM_UNKNOWN = "agent_confirm_unknown";
 const MESSAGE_BUSY = "Krell is already answering. Wait for that answer to finish.";
@@ -209,6 +223,7 @@ function itemsFromHistory(messages: KrellStoredMessage[]): KrellItem[] {
       const text = str(p.text);
       if (text) items.push({ key, kind: "krell", text, streaming: false });
     } else if (message.role === "tool") {
+      if (isSuggestionAnswer(p)) continue;
       items.push(...toolItems(key, str(p.tool_call_id), str(p.name), p.result, argsOf.get(str(p.tool_call_id))));
     } else if (message.role === "notice") {
       if (p.kind === "opening") {
@@ -227,6 +242,42 @@ function itemsFromHistory(messages: KrellStoredMessage[]): KrellItem[] {
     }
   }
   return items;
+}
+
+/**
+ * The engine's own ok answer to a `suggest_replies` call: nothing ran, so it is no step. A call
+ * the engine refused (say from a chat-only model) still shows, as it did live.
+ */
+function isSuggestionAnswer(payload: Record<string, unknown>): boolean {
+  return payload.name === TOOL_SUGGEST_REPLIES && isRecord(payload.result) && payload.result.ok === true;
+}
+
+/**
+ * The suggested replies a reload shows: those stored on Krell's latest message, when nothing but
+ * that message's own tool answers follows it.
+ */
+function suggestionsFromHistory(messages: KrellStoredMessage[]): KrellSuggestion[] {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message.role === "tool") continue;
+    return message.role === "assistant" ? toSuggestions(message.payload.quick_replies) : [];
+  }
+  return [];
+}
+
+/** The suggested replies after a live event: a new message, notice or error takes the old ones away. */
+function suggestionsAfter(current: KrellSuggestion[], event: KrellEvent): KrellSuggestion[] {
+  switch (event.type) {
+    case "quick_replies":
+      return toSuggestions(event.quick_replies, { live: true });
+    case "message_done":
+    case "notice":
+    case "opening":
+    case "error":
+      return [];
+    default:
+      return current;
+  }
 }
 
 /** Every confirm ticket a stored card carries, keyed by its tool call id. */
@@ -352,6 +403,7 @@ type State = {
   /** The latest highlight event; `nonce` tells a repeat of the same test id apart. */
   highlight: { testId: string; nonce: number } | null;
   messages: KrellItem[];
+  suggestions: KrellSuggestion[];
   pending: boolean;
   draft: string;
   resumedLimit: string | null;
@@ -360,6 +412,7 @@ type State = {
 /** What a conversation read sets. */
 type Thread = {
   messages: KrellItem[];
+  suggestions: KrellSuggestion[];
   connection: KrellConnection | null;
   budget: KrellBudget | null;
   mode: KrellMode | null;
@@ -391,6 +444,7 @@ const INITIAL: State = {
   mode: null,
   highlight: null,
   messages: [],
+  suggestions: [],
   pending: false,
   draft: "",
   resumedLimit: null,
@@ -413,14 +467,18 @@ function storedMode(event: KrellEvent): KrellMode | null {
   return isRecord(profile) ? toMode(profile.mode) : null;
 }
 
-/** What an event changes besides the display items: the budget, the highlight and the mode. */
-function sideState(state: State, event: KrellEvent): Partial<Pick<State, "budget" | "highlight" | "mode">> {
-  if (event.type === "budget") return { budget: toBudget(event) ?? state.budget };
+/** What an event changes besides the display items: the budget, the highlight, the mode and the suggestions. */
+function sideState(
+  state: State,
+  event: KrellEvent,
+): Partial<Pick<State, "budget" | "highlight" | "mode" | "suggestions">> {
+  const suggestions = suggestionsAfter(state.suggestions, event);
+  if (event.type === "budget") return { suggestions, budget: toBudget(event) ?? state.budget };
   if (event.type === "highlight" && typeof event.test_id === "string") {
-    return { highlight: { testId: event.test_id, nonce: (state.highlight?.nonce ?? 0) + 1 } };
+    return { suggestions, highlight: { testId: event.test_id, nonce: (state.highlight?.nonce ?? 0) + 1 } };
   }
   const mode = storedMode(event);
-  return mode ? { mode } : {};
+  return mode ? { suggestions, mode } : { suggestions };
 }
 
 function reduce(state: State, action: Action): State {
@@ -434,6 +492,7 @@ function reduce(state: State, action: Action): State {
         ...state,
         status: "ready",
         messages: action.messages,
+        suggestions: action.suggestions,
         connection: usable(action.connection),
         budget: action.budget ?? state.budget,
         mode: action.mode,
@@ -443,7 +502,8 @@ function reduce(state: State, action: Action): State {
     case "pending":
       return { ...state, pending: action.value, messages: action.value ? state.messages : endStream(state.messages) };
     case "add":
-      return { ...state, messages: [...state.messages, action.item] };
+      // The person's message (or a local error) now follows Krell's, so her suggestions go.
+      return { ...state, messages: [...state.messages, action.item], suggestions: [] };
     case "event": {
       const messages = applyEvent(state.messages, action.event, action.key, action.callId);
       const noModel = action.event.type === "error" && action.event.code === CODE_NO_MODEL;
@@ -451,13 +511,14 @@ function reduce(state: State, action: Action): State {
     }
     case "cleared":
       // Clearing forgets the profile too, so the mode question is open again.
-      return { ...state, messages: [], mode: null };
+      return { ...state, messages: [], suggestions: [], mode: null };
     case "draft":
       return { ...state, draft: action.ifEmpty && state.draft ? state.draft : action.value };
     case "resync":
       return {
         ...state,
         messages: action.messages,
+        suggestions: action.suggestions,
         connection: usable(action.connection),
         budget: action.budget ?? state.budget,
         mode: action.mode,
@@ -554,6 +615,7 @@ export function KrellConversationProvider({
       dispatch({
         type: "loaded",
         messages: itemsFromHistory(result.messages),
+        suggestions: suggestionsFromHistory(result.messages),
         connection: result.connection,
         budget: result.budget,
         mode: result.mode,
@@ -610,6 +672,8 @@ export function KrellConversationProvider({
           messages: errorStored
             ? items
             : [...items, { key: nextKey(), kind: "error", code: error.code, text: error.message }],
+          // The error shown last, stored or not, follows Krell's latest message: no suggestions.
+          suggestions: [],
           connection: result.connection,
           budget: result.budget,
           mode: result.mode,
@@ -739,6 +803,7 @@ export function KrellConversationProvider({
       connection: state.connection,
       budget: state.budget,
       mode: state.mode,
+      suggestions: state.suggestions,
       status: state.status,
       loadError: state.loadError,
       draft: state.draft,
