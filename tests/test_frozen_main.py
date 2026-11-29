@@ -62,6 +62,25 @@ def test_installed_preview_smoke_uses_current_navigation_labels():
     assert "['studio', 'Studio']" not in smoke
 
 
+def test_installed_preview_smoke_watches_the_paper_run_in_advanced():
+    """Run opens in Guided mode for a new user (M39.12), so the smoke must follow its link to Advanced.
+
+    Guided Run has no Stop control. With a paper run going, it shows a
+    "Watch it in Advanced" link, and the smoke has to click that before it
+    can stop the run. Without the click, every Linux and Windows
+    release-frozen run times out waiting for "Stop paper run".
+    """
+    repo = FROZEN_MAIN.parent.parent
+    smoke = (repo / "scripts" / "ci_smoke_installed_preview.mjs").read_text(encoding="utf-8")
+    guided = (repo / "frontend" / "src" / "features" / "run-guided" / "GuidedRun.tsx").read_text(encoding="utf-8")
+    assert 'data-testid="run-guided-running"' in guided
+    assert "Watch it in Advanced" in guided
+    watch = "getByTestId('run-guided-running').getByRole('button', {name: 'Watch it in Advanced', exact: true}).click()"
+    stop = "getByRole('button', {name: 'Stop paper run', exact: true}).click()"
+    assert watch in smoke
+    assert smoke.index(watch) < smoke.index(stop)
+
+
 def test_frozen_main_module_imports_entry_from_krellbot_cli():
     """Static check: the module wires `from krellbot.cli import entry` directly."""
     module = _load_frozen_main_module()
