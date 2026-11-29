@@ -1,12 +1,13 @@
 /**
- * The Krell tab (M38.16). With no usable model it shows only the M38.13
- * connect form; once a usable model is active (connected here, or in
+ * The Krell tab (M38.16). With no usable model it shows only the connect
+ * wizard (M39.11); once a usable model is active (connected here, or in
  * Settings and the tab shown again), it shows the shared conversation.
- * Contract: KRELL-SIGNAL-20261010.
+ * The wizard's Skip leaves Krell unconnected and changes nothing; the tab
+ * then offers to open the wizard again. Contract: KRELL-SIGNAL-20261010.
  */
 import { useEffect, useId, useRef, useState, type JSX } from "react";
 import { useGuidedPrompts, writeGuidedPrompts } from "../onboarding/guidedPromptsPersistence";
-import { AiConnectForm } from "../settings/AiConnectForm";
+import { ConnectWizard } from "../ai-connect/ConnectWizard";
 import { KrellConversation } from "./KrellConversation";
 import { useKrell } from "./KrellConversationProvider";
 import "./krell.css";
@@ -46,6 +47,10 @@ export function KrellView({ onTakeTour }: { onTakeTour?: () => void } = {}): JSX
   const guided = useGuidedPrompts();
   const headingId = useId();
   const [confirmingClear, setConfirmingClear] = useState(false);
+  // Skip on the wizard: no model, nothing changed, the wizard folded away until asked for.
+  const [skipped, setSkipped] = useState(false);
+  const [reopened, setReopened] = useState(false);
+  const reopenRef = useRef<HTMLButtonElement>(null);
   const clearRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   /** Where focus goes when the clear question closes. */
@@ -55,6 +60,11 @@ export function KrellView({ onTakeTour }: { onTakeTour?: () => void } = {}): JSX
   const started = krell.messages.some((item) => item.kind === "user");
   const showWelcome = guided && krell.status === "ready" && !started;
   const showTourButton = guided && krell.status === "ready" && started && onTakeTour !== undefined;
+
+  useEffect(() => {
+    // Skip removes the button that had focus; the button that brings the wizard back takes it.
+    if (skipped) reopenRef.current?.focus();
+  }, [skipped]);
 
   useEffect(() => {
     // Opening the question focuses Cancel, the safe choice. Closing it puts
@@ -129,11 +139,31 @@ export function KrellView({ onTakeTour }: { onTakeTour?: () => void } = {}): JSX
         ) : null}
       </div>
       {showWelcome ? <KrellWelcome onTakeTour={onTakeTour} /> : null}
-      {noModel ? (
-        <div className="kbot-krell__connect">
-          <p className="kbot-krell__line">Connect an AI model to start talking to Krell.</p>
-          <AiConnectForm onConnected={krell.reload} onAdded={krell.reload} />
+      {noModel && skipped ? (
+        <div className="kbot-krell__connect" data-testid="krell-no-brain">
+          <p className="kbot-krell__line">Krell needs your AI to talk. Connect it whenever you like.</p>
+          <div className="kbot-krell__welcome-actions">
+            <button
+              type="button"
+              ref={reopenRef}
+              className="kbot-krell__btn"
+              onClick={() => {
+                setReopened(true);
+                setSkipped(false);
+              }}
+            >
+              Connect your AI
+            </button>
+          </div>
         </div>
+      ) : noModel ? (
+        <ConnectWizard
+          // Only Finish (the new connection now active) can make Krell ready; an earlier read would
+          // still be running when Finish asks for the next one, and the provider folds the two together.
+          onConnected={krell.reload}
+          onSkip={() => setSkipped(true)}
+          focusOnShow={reopened}
+        />
       ) : (
         <KrellConversation />
       )}

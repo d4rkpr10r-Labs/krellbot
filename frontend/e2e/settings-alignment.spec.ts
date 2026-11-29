@@ -185,6 +185,11 @@ for (const viewport of VIEWPORTS) {
         await expect(target, `${where}: ${marker.testId} is shown`).toBeVisible();
         if (marker.text) await expect(target).toHaveText(marker.text);
       }
+      if (section === "ai") {
+        // The connect wizard's provider screen (M39.11): a custom endpoint shows every field the screen has.
+        await content.getByRole("radio", { name: "Custom OpenAI-compatible endpoint" }).check();
+        await expect(content.getByLabel("Base URL", { exact: true })).toBeVisible();
+      }
       await settle(page);
 
       const m = await measure(page);

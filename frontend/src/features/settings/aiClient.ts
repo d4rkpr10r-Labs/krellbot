@@ -1,9 +1,10 @@
 /**
  * Client for the loopback `/api/v1/ai/` routes (M38.12).
  *
- * The engine never returns a stored key. The key typed into the connect form
- * is sent once in the add request body; this module never logs it and never
- * puts it in an error message or a refusal.
+ * The engine never returns a stored key. The key typed into the connect
+ * wizard (M39.11) is sent only in request bodies: the draft model listing
+ * (`POST /api/v1/ai/models`, used for that request only) and the add. This
+ * module never logs it and never puts it in an error message or a refusal.
  */
 import { getCsrf } from "../../session";
 
@@ -83,6 +84,59 @@ export type AiAddInput = {
   model: string;
   credential?: string;
   baseUrl?: string;
+};
+
+/** One model a provider lists (M39.9). Display name and context window only when the provider gives them. */
+export type AiModelInfo = {
+  id: string;
+  displayName: string | null;
+  contextWindow: number | null;
+};
+
+/**
+ * A provider's model list. `listed: false` means there is no list to show
+ * (`reason` says why), so the person types a model ID instead.
+ */
+export type AiModelListing = {
+  models: AiModelInfo[];
+  listed: boolean;
+  reason: string | null;
+};
+
+/** A model listing for a connection being set up: nothing is stored. */
+export type AiModelDraft = {
+  preset: string;
+  apiKey?: string;
+  baseUrl?: string;
+};
+
+/** The brain guide (M39.10): provider tiers and plain-words notes on model types. */
+export type AiGuideTier = {
+  id: string;
+  label: string;
+  reason: string;
+  providers: string[];
+};
+
+export type AiGuideVariant = {
+  id: string;
+  label: string;
+  patterns: string[];
+  strengths: string;
+  tradeoffs: string;
+  speed: string;
+  cost: string;
+};
+
+export type AiGuideCriterion = { id: string; label: string; text: string };
+
+export type AiBrainGuide = {
+  criteria: AiGuideCriterion[];
+  tiers: AiGuideTier[];
+  /** Preset id → its one line. */
+  oneLiners: Record<string, string>;
+  /** In the guide's order; the last one is the default class. */
+  variants: AiGuideVariant[];
 };
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -242,6 +296,96 @@ export async function listProviders(): Promise<
         };
       }),
     };
+  } catch {
+    return networkFailure();
+  }
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value)
+    ? value.filter((v): v is Record<string, unknown> => v !== null && typeof v === "object")
+    : [];
+}
+
+function toGuide(raw: unknown): AiBrainGuide | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const tiers = records(r.tiers)
+    .map((t) => ({ id: str(t.id), label: str(t.label), reason: str(t.reason), providers: strings(t.providers) }))
+    .filter((t) => t.id && t.label);
+  const variants = records(r.variants)
+    .map((v) => ({
+      id: str(v.id),
+      label: str(v.label),
+      patterns: strings(v.patterns),
+      strengths: str(v.strengths),
+      tradeoffs: str(v.tradeoffs),
+      speed: str(v.speed),
+      cost: str(v.cost),
+    }))
+    .filter((v) => v.id && v.label);
+  if (tiers.length === 0 || variants.length === 0) return null;
+  const oneLiners: Record<string, string> = {};
+  const providers = r.providers && typeof r.providers === "object" ? (r.providers as Record<string, unknown>) : {};
+  for (const [id, entry] of Object.entries(providers)) {
+    const line = entry && typeof entry === "object" ? str((entry as Record<string, unknown>).one_liner) : "";
+    if (line) oneLiners[id] = line;
+  }
+  const criteria = records(r.criteria)
+    .map((c) => ({ id: str(c.id), label: str(c.label), text: str(c.text) }))
+    .filter((c) => c.id && c.label);
+  return { criteria, tiers, oneLiners, variants };
+}
+
+/** The brain guide the engine ships (`GET /api/v1/ai/brain-guide`). */
+export async function getBrainGuide(): Promise<AiResult<{ guide: AiBrainGuide }>> {
+  try {
+    const parsed = await getJson("/api/v1/ai/brain-guide");
+    if (parsed.ok === false) return refusal(parsed);
+    const guide = toGuide(parsed.guide);
+    return guide ? { ok: true, guide } : { ok: false, code: "ai_guide_unreadable", message: GENERIC_MESSAGE };
+  } catch {
+    return networkFailure();
+  }
+}
+
+function toModel(raw: Record<string, unknown>): AiModelInfo | null {
+  const id = str(raw.id).trim();
+  if (!id) return null;
+  const name = typeof raw.display_name === "string" && raw.display_name.trim() ? raw.display_name.trim() : null;
+  const context =
+    typeof raw.context_window === "number" && Number.isInteger(raw.context_window) && raw.context_window > 0
+      ? raw.context_window
+      : null;
+  return { id, displayName: name, contextWindow: context };
+}
+
+/**
+ * List a provider's models for a connection being set up (M39.9's draft form):
+ * the key, if any, is used by the engine for this one request and never stored.
+ */
+export async function listDraftModels(draft: AiModelDraft): Promise<AiResult<AiModelListing>> {
+  const body: Record<string, string> = { preset: draft.preset };
+  if (draft.apiKey) body.api_key = draft.apiKey;
+  if (draft.baseUrl) body.base_url = draft.baseUrl;
+  try {
+    const parsed = await send("POST", "/api/v1/ai/models", body);
+    if (parsed.ok === false) return refusal(parsed);
+    const seen = new Set<string>();
+    const models: AiModelInfo[] = [];
+    for (const row of records(parsed.models)) {
+      const model = toModel(row);
+      if (model && !seen.has(model.id)) {
+        seen.add(model.id);
+        models.push(model);
+      }
+    }
+    const listed = parsed.listed === true;
+    return { ok: true, models, listed, reason: listed ? null : str(parsed.reason, "no_model_list") };
   } catch {
     return networkFailure();
   }

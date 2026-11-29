@@ -2,6 +2,11 @@
  * Settings → AI model (M38.13): connect, check, activate and remove the model
  * Krell runs on. Keys are never shown; the engine never returns them.
  *
+ * Connecting goes through the connect wizard (M39.11), starting at its
+ * provider screen: this section already says what the model is for. The
+ * list refreshes when the wizard finishes, so a connection the wizard has
+ * not finished never shows here.
+ *
  * A Sign in with ChatGPT connection (M38.23) also shows its plan state, can
  * be signed out (the engine revokes it at OpenAI) and signed in again with
  * Continue with ChatGPT. Removing or signing out says so when OpenAI did not
@@ -18,6 +23,7 @@ import {
 } from "./aiClient";
 import { useGuidedPrompts, writeGuidedPrompts } from "../onboarding/guidedPromptsPersistence";
 import { AiCapabilityStatus, AiConnectForm } from "./AiConnectForm";
+import { ConnectWizard } from "../ai-connect/ConnectWizard";
 
 export const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
 
@@ -42,6 +48,8 @@ export function AiModelSection(): JSX.Element {
   const [messages, setMessages] = useState<Record<string, string>>({});
   // null until the user chooses; then the form follows the list being empty.
   const [adding, setAdding] = useState<boolean | null>(null);
+  // A finished wizard starts over fresh if it is shown again.
+  const [wizardRun, setWizardRun] = useState(0);
   // The ChatGPT connection being signed in again, if any.
   const [reauthId, setReauthId] = useState<string | null>(null);
   // An unconfirmed revocation's explanation, after a sign-out or removal.
@@ -251,10 +259,13 @@ export function AiModelSection(): JSX.Element {
       ) : null}
 
       {showForm ? (
-        <AiConnectForm
-          onConnected={() => undefined}
-          onAdded={() => {
-            setAdding(true);
+        <ConnectWizard
+          key={wizardRun}
+          startAt={2}
+          headingLevel={3}
+          onConnected={() => {
+            setAdding(false);
+            setWizardRun((run) => run + 1);
             void refresh();
           }}
           onCancel={list.length > 0 ? () => setAdding(false) : undefined}

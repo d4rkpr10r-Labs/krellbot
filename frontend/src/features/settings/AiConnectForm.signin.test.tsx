@@ -1,12 +1,14 @@
 /**
- * Sign in with OpenRouter from the connect form (M38.20).
+ * Sign in with OpenRouter from the connect wizard (M38.20, M39.11).
  *
- * The engine returns an authorize URL; the form opens it in a new tab
- * (noopener), polls the sign-in status every 2 s while it is `waiting`, and
- * on `connected` runs the same probe, activate and onConnected path as a key
- * add. `failed` and `expired` show the server's message. Stopping, leaving
- * and giving up cancel the sign-in on the engine, so an abandoned sign-in can
- * never add a connection later. Fetch is a fake.
+ * The provider screen offers the sign-in; the model screen takes the model
+ * ID; the test screen starts the sign-in. The engine returns an authorize
+ * URL; the wizard opens it in a new tab (noopener), polls the sign-in status
+ * every 2 s while it is `waiting`, and on `connected` runs the same probe as
+ * a key add, then Finish activates and calls onConnected. `failed` and
+ * `expired` show the server's message. Stopping, leaving and giving up
+ * cancel the sign-in on the engine, so an abandoned sign-in can never add a
+ * connection later. Fetch is a fake.
  */
 import {
   act,
@@ -16,7 +18,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AiConnectForm } from "./AiConnectForm";
+import { ConnectWizard } from "../ai-connect/ConnectWizard";
 
 vi.mock("../../session", () => ({
   getCsrf: (): string => "test-csrf",
@@ -102,20 +104,27 @@ async function advance(ms: number): Promise<void> {
   });
 }
 
-async function renderForm(props: Partial<Parameters<typeof AiConnectForm>[0]> = {}) {
+async function renderForm(props: Partial<Parameters<typeof ConnectWizard>[0]> = {}) {
   const onConnected = vi.fn();
   const onAdded = vi.fn();
-  render(<AiConnectForm onConnected={onConnected} onAdded={onAdded} {...props} />);
+  render(<ConnectWizard startAt={2} onConnected={onConnected} onAdded={onAdded} {...props} />);
   await advance(0);
   return { onConnected, onAdded };
 }
 
+/** Sign in with OpenRouter on the provider screen, the model ID, then Next starts the sign-in. */
 async function signIn(model = "openrouter/auto"): Promise<void> {
-  fireEvent.change(screen.getByLabelText(/^model$/i), {
+  fireEvent.click(screen.getByRole("button", { name: /sign in with openrouter/i }));
+  fireEvent.change(screen.getByLabelText("Model ID"), {
     target: { value: model },
   });
-  fireEvent.click(screen.getByRole("button", { name: /sign in with openrouter/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
   // Let the start request resolve so the 2 s poll timer starts at "now".
+  await advance(0);
+}
+
+async function finish(): Promise<void> {
+  fireEvent.click(screen.getByRole("button", { name: "Finish" }));
   await advance(0);
 }
 
@@ -157,9 +166,7 @@ describe("AiConnectForm sign in with OpenRouter", () => {
     expect(
       screen.getByRole("button", { name: /sign in with openrouter/i }),
     ).toBeTruthy();
-    fireEvent.change(screen.getByLabelText(/^provider$/i), {
-      target: { value: "anthropic" },
-    });
+    fireEvent.click(screen.getByRole("radio", { name: "Anthropic" }));
     expect(
       screen.queryByRole("button", { name: /sign in with openrouter/i }),
     ).toBeNull();
@@ -217,13 +224,16 @@ describe("AiConnectForm sign in with OpenRouter", () => {
 
     await advance(2000);
     expect(statusCalls(calls)).toHaveLength(2);
+    expect(onAdded).toHaveBeenCalledTimes(1);
+    expect(onConnected).not.toHaveBeenCalled();
+    await finish();
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
       "GET /api/v1/ai/providers",
+      "GET /api/v1/ai/brain-guide",
       "POST /api/v1/ai/signin/openrouter",
       `GET /api/v1/ai/signin/${FLOW_ID}`,
       `GET /api/v1/ai/signin/${FLOW_ID}`,
       "POST /api/v1/ai/connections/aaaaaaaaaaaaaaaa/probe",
-      "GET /api/v1/ai/connections",
       "POST /api/v1/ai/connections/aaaaaaaaaaaaaaaa/activate",
     ]);
     expect(onAdded).toHaveBeenCalledTimes(1);
@@ -271,7 +281,7 @@ describe("AiConnectForm sign in with OpenRouter", () => {
       };
     });
     await renderForm();
-    await signIn("");
+    await signIn();
     await advance(0);
     expect(screen.getByRole("alert").textContent).toBe(
       "Enter the model name the provider uses. (ai_model_invalid)",
@@ -367,6 +377,7 @@ describe("AiConnectForm sign in with OpenRouter", () => {
     await advance(2000);
     expect(statusCalls(calls)).toHaveLength(2);
     expect(onAdded).toHaveBeenCalledTimes(1);
+    await finish();
     expect(onConnected).toHaveBeenCalledTimes(1);
   });
 
@@ -395,12 +406,11 @@ describe("AiConnectForm sign in with OpenRouter", () => {
       ok({ effect: "changed", connection: conn(), probe: { capability: "tools", message: "ok" } }),
     );
     await advance(0);
-    expect(onConnected).toHaveBeenCalledTimes(1);
-    for (const name of [/^connect$/i, /sign in with openrouter/i]) {
+    for (const name of [/^finish$/i, /^back$/i, /sign in with openrouter/i]) {
       expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(false);
     }
-    expect((screen.getByLabelText(/^model$/i) as HTMLInputElement).disabled).toBe(false);
-    expect((screen.getByLabelText(/^provider$/i) as HTMLSelectElement).disabled).toBe(false);
+    await finish();
+    expect(onConnected).toHaveBeenCalledTimes(1);
   });
 
   it("cancels the sign-in on the engine when the form goes away", async () => {
@@ -452,8 +462,14 @@ describe("AiConnectForm sign in with OpenRouter", () => {
     expect(screen.getByTestId("ai-signin-unavailable").textContent).toBe(reason);
     expect(screen.queryByTestId("ai-signin-note")).toBeNull();
     expect(openSpy).not.toHaveBeenCalled();
-    // Connecting with a key still works.
-    expect((screen.getByRole("button", { name: /^connect$/i }) as HTMLButtonElement).disabled).toBe(false);
+    // Connecting with a key still works: back on the provider screen, Next is open and the sign-in says why not.
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await advance(0);
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: /sign in with openrouter/i }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("ai-signin-unavailable").textContent).toBe(reason);
+    expect(screen.queryByTestId("ai-signin-note")).toBeNull();
   });
 
   it("still reports the stored connection through onAdded when the post-connect probe fails", async () => {
