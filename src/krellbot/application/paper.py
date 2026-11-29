@@ -1070,12 +1070,6 @@ def project_forward_paper_ledger(home: Path) -> dict:
 
 # ---- one paper run's fills (read-only) -------------------------------------
 
-# The price step the paper venue gives SUIUSD when no instrument snapshot has
-# it: a copy of ``krellbot.venues.paper.default_rules("SUIUSD").price_decimals``
-# so this read never imports the venue risk path.
-# tests/test_paper_run_fills_route.py pins the two equal.
-_PAPER_SUIUSD_PRICE_DECIMALS = 4
-
 
 def _fill_decimal(value: object) -> Decimal | None:
     """A finite Decimal from a paper wallet value, else ``None``."""
@@ -1091,39 +1085,6 @@ def _fill_decimal(value: object) -> Decimal | None:
 def _exact(value: Decimal | None) -> str | None:
     """An exact Decimal string with no exponent, or ``None``."""
     return None if value is None else format(value, "f")
-
-
-def _fill_price_decimals(home: Path, venue: str, pair: str, *, at_s: float) -> int | None:
-    """Decimal places of the price step the paper wallet rounds a fee down to.
-
-    Found the way a paper tick finds its rules: the persisted instrument
-    snapshot, read offline, else the venue's built-in SUIUSD rules. The
-    record must have been usable at ``at_s``, when the newest fill landed,
-    as the wallet needed it to be to fill. ``None`` when no rules are known.
-    """
-    try:
-        record = InstrumentRulesSnapshot(home, clock=lambda: at_s).read_pair(venue, pair, offline=True)
-        return pairrules_from_instrument(record).price_decimals
-    except InstrumentMetadataError as exc:
-        if pair == "SUIUSD" and exc.code == METADATA_UNAVAILABLE:
-            return _PAPER_SUIUSD_PRICE_DECIMALS
-        return None
-    except (OSError, ValueError):
-        return None
-
-
-def _fill_fee(notional: Decimal, *, venue: str, price_decimals: int) -> Decimal | None:
-    """The fee the paper wallet charges on ``notional``.
-
-    The venue's taker bps, rounded down to the instrument's price step, in
-    the order the paper venue computes it, so the wallet's cash moves by
-    exactly the notional plus or minus this fee.
-    """
-    bps = _PAPER_TAKER_BPS.get(venue)
-    if bps is None:
-        return None
-    step = Decimal(1).scaleb(-price_decimals)
-    return (notional * Decimal(bps) / Decimal(10_000)).quantize(step, rounding=ROUND_DOWN)
 
 
 def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) -> dict:
@@ -1175,15 +1136,18 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
             stamps.append(int(item.get("ts_ms", 0) or 0))
         except (TypeError, ValueError, ArithmeticError):
             stamps.append(0)
-    price_decimals = _fill_price_decimals(Path(home), venue, pair, at_s=max(stamps) / 1000)
+    # The rules as of the newest fill, as Portfolio's P&L reads them (_paper_fee_price_decimals).
+    price_decimals = _paper_fee_price_decimals(Path(home), venue, pair, [{"ts_ms": ts} for ts in stamps])
+    fee_bps = _PAPER_TAKER_BPS.get(venue)
     rows: list[dict] = []
     for item, ts_ms in zip(fills, stamps, strict=True):
         qty = _fill_decimal(item.get("qty"))
         price = _fill_decimal(item.get("price"))
         stop = item.get("kind") == "stop"
+        # No price step means no fee as charged: null, never the unrounded fee.
         fee = None
-        if qty is not None and price is not None and price_decimals is not None:
-            fee = _fill_fee(qty * price, venue=venue, price_decimals=price_decimals)
+        if qty is not None and price is not None and price_decimals is not None and fee_bps is not None:
+            fee = _paper_fee(qty * price, Decimal(fee_bps), price_decimals)
         rows.append(
             {
                 "coid": str(item.get("coid", "")),

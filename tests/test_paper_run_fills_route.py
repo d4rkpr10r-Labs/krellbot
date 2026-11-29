@@ -241,8 +241,8 @@ def test_a_stop_fill_shows_its_trigger_only_when_the_wallet_records_one(home: Pa
     assert [f["trigger"] for f in _fills(app, session, "coinbase", "ETH-USD")["fills"]] == [None, "3350.55"]
 
 
-def test_the_fee_mirrors_the_wallets_built_in_suiusd_price_step_without_a_snapshot(home: Path) -> None:
-    assert default_rules("SUIUSD").price_decimals == 4
+def test_a_suiusd_fill_without_a_snapshot_shows_the_fee_the_wallet_charged(home: Path) -> None:
+    # The wallet's built-in SUIUSD price step (pinned in test_paper_pnl_matches_wallet.py) prices the fee.
     wallet = _Wallet(home, "kraken", "USD", default_rules)
     wallet.bars.append(_bar(0, "3.2", "3.4", "3.1", "3.3333"))
     wallet.buy("entry-SUIUSD-1", "7.12345", "3.0", pair="SUIUSD")
