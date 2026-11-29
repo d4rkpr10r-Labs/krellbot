@@ -15,6 +15,7 @@ import type {
   PaperPosition,
   PaperStatus,
 } from "../paper/client";
+import { PaperCommandRefusalError } from "../paper/client";
 import type { PaperHealth } from "../paper/paperHealth";
 import type { PolicyRead } from "../settings/userPolicyClient";
 import { GuidedRun, type GuidedPaperClient, type GuidedRunProps } from "./GuidedRun";
@@ -629,5 +630,213 @@ describe("paper runs already going when Run opens", () => {
     const watch = screen.getByTestId("run-guided-running");
     fireEvent.click(within(watch).getByRole("button", { name: "Watch it in Advanced" }));
     expect(onWatchInAdvanced).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("an arm whose outcome is unknown", () => {
+  const TWO_MARKETS: PaperArmDraftSummary = {
+    ...DRAFT,
+    markets: [
+      { venue: "kraken", pair: "SUIUSD" },
+      { venue: "coinbase", pair: "BTC-USD" },
+    ],
+  };
+
+  /** The engine armed kraken SUIUSD, but the arm request threw. */
+  function armedButLost(): { client: GuidedPaperClient; fakes: Fakes } {
+    const { client, fakes, armed } = engine();
+    fakes.listOwnedDrafts.mockResolvedValue([TWO_MARKETS]);
+    fakes.arm.mockImplementationOnce(async () => {
+      armed.value = true;
+      throw new Error("connection reset");
+    });
+    fakes.getStatus.mockImplementation(async (select?: { venue: string; pair: string }) =>
+      armed.value && select?.venue === "kraken" && select.pair === "SUIUSD"
+        ? status()
+        : { schema_version: "1", armed: false },
+    );
+    return { client, fakes };
+  }
+
+  function chooseCoinbaseAndReturnToReview(): void {
+    fireEvent.click(screen.getByTestId("run-guided-back"));
+    fireEvent.click(screen.getByTestId("run-guided-back"));
+    expect(step()).toBe("market");
+    fireEvent.click(within(screen.getByTestId("run-guided-market-coinbase-BTC-USD")).getByRole("radio"));
+    fireEvent.click(screen.getByTestId("run-guided-next"));
+    fireEvent.click(screen.getByTestId("run-guided-next"));
+    expect(step()).toBe("review");
+  }
+
+  it("checks the market the unknown arm was sent for after the choices change", async () => {
+    const { client, fakes } = armedButLost();
+    render(<GuidedRun {...props(client)} />);
+    await walkToReview();
+    await pressArm();
+    await screen.findByTestId("run-guided-arm-unknown");
+
+    chooseCoinbaseAndReturnToReview();
+    const unknown = screen.getByTestId("run-guided-arm-unknown");
+    expect(unknown.textContent).toContain("kraken SUIUSD");
+    await act(async () => {
+      fireEvent.click(within(unknown).getByRole("button", { name: "Check the run" }));
+    });
+
+    expect(fakes.getStatus).toHaveBeenCalledWith({ venue: "kraken", pair: "SUIUSD" });
+    expect(fakes.getStatus).not.toHaveBeenCalledWith({ venue: "coinbase", pair: "BTC-USD" });
+    await waitFor(() => {
+      expect(step()).toBe("watch");
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("run-guided-watch-market").textContent).toContain("kraken SUIUSD");
+    });
+    expect(screen.getByTestId("run-guided-watch-strategy").textContent).toContain(DRAFT.label);
+    expect(fakes.arm).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Arm off until a check settles it, even after the choices change", async () => {
+    const { client, fakes } = armedButLost();
+    render(<GuidedRun {...props(client)} />);
+    await walkToReview();
+    await pressArm();
+    await screen.findByTestId("run-guided-arm-unknown");
+    chooseCoinbaseAndReturnToReview();
+
+    const arm = screen.getByTestId("run-guided-arm") as HTMLButtonElement;
+    expect(arm.disabled).toBe(true);
+    fireEvent.click(arm);
+    expect(fakes.arm).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts focus back on Arm when a check finds no run started", async () => {
+    const { client, fakes } = engine();
+    fakes.arm.mockRejectedValueOnce(new Error("network down"));
+    render(<GuidedRun {...props(client)} />);
+    await walkToReview();
+    await pressArm();
+    const unknown = await screen.findByTestId("run-guided-arm-unknown");
+    await act(async () => {
+      fireEvent.click(within(unknown).getByRole("button", { name: "Check the run" }));
+    });
+    expect((await screen.findByTestId("run-guided-arm-not-started")).textContent).toContain("kraken SUIUSD");
+    expect(document.activeElement).toBe(screen.getByTestId("run-guided-arm"));
+  });
+
+  it("shows a refusal the engine sent with an HTTP error as a refusal, not as an unknown outcome", async () => {
+    const { client, fakes } = engine();
+    fakes.arm.mockRejectedValueOnce(new PaperCommandRefusalError("draft_not_found", "draft rev-starter not found"));
+    render(<GuidedRun {...props(client)} />);
+    await walkToReview();
+    await pressArm();
+    const refused = await screen.findByTestId("run-guided-arm-refused");
+    expect(refused.textContent).toContain("draft rev-starter not found");
+    expect(screen.queryByTestId("run-guided-arm-unknown")).toBeNull();
+    expect((screen.getByTestId("run-guided-arm") as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("runs reads after an arm", () => {
+  it("keeps showing the run it just armed when the next runs read fails, and says the read failed", async () => {
+    const { client, fakes } = engine();
+    fakes.listFleet.mockResolvedValueOnce(fleet([])).mockRejectedValue(new Error("paper fleet list failed: 503"));
+    render(<GuidedRun {...props(client)} />);
+    await walkToReview();
+    await pressArm();
+
+    expect((await screen.findByTestId("run-guided-runs-failed")).textContent).toContain(
+      "paper fleet list failed: 503",
+    );
+    expect(step()).toBe("watch");
+    expect(screen.getByTestId("run-guided-title").textContent).toBe("Your paper run");
+    expect(screen.getByTestId("run-guided-progress").textContent).not.toMatch(/Step \d of 4/);
+  });
+
+  it("drops the run it armed once a later read no longer lists it, and a slow read after that doesn't bring it back", async () => {
+    const { client, fakes } = engine();
+    fakes.listFleet
+      .mockResolvedValueOnce(fleet([]))
+      .mockResolvedValueOnce(fleet([fleetRow()]))
+      .mockResolvedValueOnce(fleet([]))
+      .mockImplementation(() => new Promise<FleetArmedView>(() => undefined));
+    const view = render(<GuidedRun {...props(client)} />);
+    await walkToReview();
+    await pressArm();
+    await waitFor(() => {
+      expect(fakes.listFleet).toHaveBeenCalledTimes(2);
+    });
+    expect(step()).toBe("watch");
+
+    // The run stops; the shell's count changes and the runs are read again.
+    view.rerender(<GuidedRun {...props(client, { armedRunCount: 1 })} />);
+    await waitFor(() => {
+      expect(step()).toBe("strategy");
+    });
+    // The next read is slow: Guided stays on the setup steps meanwhile.
+    view.rerender(<GuidedRun {...props(client, { armedRunCount: 2 })} />);
+    expect(fakes.listFleet).toHaveBeenCalledTimes(4);
+    expect(step()).toBe("strategy");
+    expect(screen.queryByTestId("run-guided-running")).toBeNull();
+  });
+
+  it("moves focus to the setup title when the watched run stops", async () => {
+    const { client, fakes } = engine();
+    fakes.listFleet.mockResolvedValueOnce(fleet([fleetRow()])).mockResolvedValue(fleet([]));
+    fakes.getStatus.mockResolvedValue({ schema_version: "1", armed: false });
+    render(<GuidedRun {...props(client)} />);
+    await screen.findByTestId("run-guided-running");
+    await waitFor(() => {
+      expect(step()).toBe("strategy");
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("run-guided-title"));
+  });
+});
+
+describe("slow reads", () => {
+  it("says it is reading the limits on review, with Arm off until they are read", async () => {
+    const { client } = engine();
+    render(<GuidedRun {...props(client, { loadPolicy: () => new Promise<PolicyRead>(() => undefined) })} />);
+    const option = await screen.findByTestId("run-guided-strategy-rev-starter");
+    fireEvent.click(within(option).getByRole("radio"));
+    fireEvent.click(screen.getByTestId("run-guided-next"));
+    fireEvent.click(screen.getByTestId("run-guided-next"));
+    fireEvent.click(screen.getByTestId("run-guided-next"));
+    expect(step()).toBe("review");
+    expect(screen.getByTestId("run-guided-policy-reading").textContent).toBe("Reading your limits…");
+    expect((screen.getByTestId("run-guided-arm") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("says so when the runs read has no answer after 10 seconds, and offers Try again", async () => {
+    vi.useFakeTimers();
+    const { client, fakes } = engine();
+    fakes.listFleet.mockImplementation(() => new Promise<FleetArmedView>(() => undefined));
+    render(<GuidedRun {...props(client)} />);
+    expect(screen.getByTestId("run-guided-loading")).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_000);
+    });
+    expect(screen.queryByTestId("run-guided-runs-slow")).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    const slow = screen.getByTestId("run-guided-runs-slow");
+    expect(slow.textContent).toMatch(/taking longer than usual/);
+    fireEvent.click(within(slow).getByRole("button", { name: "Try again" }));
+    expect(fakes.listFleet).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("run-guided-runs-slow")).toBeNull();
+  });
+});
+
+describe("watching one run in Advanced", () => {
+  it("opens Advanced on the watched market when the shell can, with the same button", async () => {
+    const { client, fakes } = engine();
+    fakes.listFleet.mockResolvedValue(fleet([fleetRow()]));
+    fakes.getStatus.mockResolvedValue(status());
+    const onOpenRunInAdvanced = vi.fn();
+    const onWatchInAdvanced = vi.fn();
+    render(<GuidedRun {...props(client, { onOpenRunInAdvanced, onWatchInAdvanced })} />);
+    const watch = await screen.findByTestId("run-guided-running");
+    fireEvent.click(within(watch).getByRole("button", { name: "Watch it in Advanced" }));
+    expect(onOpenRunInAdvanced).toHaveBeenCalledWith("/?view=workstation&venue=kraken&pair=SUIUSD", "kraken", "SUIUSD");
+    expect(onWatchInAdvanced).not.toHaveBeenCalled();
   });
 });

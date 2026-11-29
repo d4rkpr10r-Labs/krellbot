@@ -30,11 +30,12 @@
  * - Pausing, resuming and stopping stay in Advanced.
  */
 import { useEffect, useId, useRef, useState, type JSX, type ReactNode } from "react";
-import type {
-  FleetArmedClient,
-  FleetArmedDeployment,
-  PaperArmDraftSummary,
-  PaperClient,
+import {
+  PaperCommandRefusalError,
+  type FleetArmedClient,
+  type FleetArmedDeployment,
+  type PaperArmDraftSummary,
+  type PaperClient,
 } from "../paper/client";
 import { paperMarketAvailability } from "../paper/marketAvailability";
 import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
@@ -104,23 +105,32 @@ export type GuidedRunProps = {
   onOpenRunInAdvanced?(href: string, venue: string, pair: string): void;
 };
 
-/** The runs going, from the fleet read. */
-type RunsRead =
-  | { status: "unreadable" }
-  | { status: "loading" }
-  | { status: "failed"; message: string }
-  | { status: "ready"; runs: FleetArmedDeployment[] };
+/**
+ * The run this screen armed. Until a runs read that started after the arm
+ * answers, the watch step shows it from here; that read keeps it (listed)
+ * or drops it (no longer going). Its label and loss limit name it on the
+ * watch step while it is listed.
+ */
+type JustArmed = GuidedMarket & {
+  label: string | null;
+  lossLimit: LossLimitOutcome | null;
+  /** The last runs read started before the arm; only later reads settle it. */
+  afterRead: number;
+};
 
-/** The run this screen just armed, until the runs read lists it. */
-type JustArmed = GuidedMarket & { label: string | null; lossLimit: LossLimitOutcome | null };
+/** What an arm was sent with, kept so a check reads that market, never the current choice. */
+type SentArm = { market: GuidedMarket; label: string | null; lossLimitPct: string };
 
 type ArmState =
   | { kind: "idle" }
   | { kind: "pending" }
   | { kind: "refused"; message: string }
-  | { kind: "unknown"; message: string }
-  | { kind: "checking"; message: string }
-  | { kind: "not-started" };
+  | { kind: "unknown"; message: string; sent: SentArm }
+  | { kind: "checking"; message: string; sent: SentArm }
+  | { kind: "not-started"; sent: SentArm };
+
+/** A runs read still unanswered after this long gets a plain note and Try again. */
+const RUNS_SLOW_MS = 10_000;
 
 type Watch =
   | { kind: "one"; market: GuidedMarket; row: FleetArmedDeployment | null }
@@ -262,14 +272,17 @@ export function GuidedRun({
   const ids = useId();
   const canListRuns = typeof paperClient.listFleet === "function";
   const canArm = typeof paperClient.arm === "function";
-  const [runs, setRuns] = useState<RunsRead>(() =>
-    canListRuns ? { status: "loading" } : { status: "unreadable" },
-  );
-  const [runsReading, setRunsReading] = useState(canListRuns);
+  /** The paper runs going, from the last fleet read that answered; null before one has. */
+  const [runs, setRuns] = useState<FleetArmedDeployment[] | null>(null);
+  const [runsError, setRunsError] = useState<string | null>(null);
+  const [runsSlow, setRunsSlow] = useState(false);
   const [runsEpoch, setRunsEpoch] = useState(0);
+  const runsReadSeq = useRef(0);
   const [justArmed, setJustArmed] = useState<JustArmed | null>(null);
   const [armState, setArmState] = useState<ArmState>({ kind: "idle" });
   const armInFlight = useRef(false);
+  const armRef = useRef<HTMLButtonElement>(null);
+  const focusArmNext = useRef(false);
   const [stepIndex, setStepIndex] = useState(0);
   const [choices, setChoices] = useState<GuidedChoices>(() => ({
     revisionId: null,
@@ -283,6 +296,7 @@ export function GuidedRun({
   const [policy, setPolicy] = useState<Load<PolicyRead>>({ status: "loading" });
   const [riskCaps, setRiskCaps] = useState<Record<string, Load<number | null>>>({});
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
   const moved = useRef(false);
 
   // Which paper runs are going: read on open, after an arm, and whenever the
@@ -293,22 +307,37 @@ export function GuidedRun({
       return;
     }
     let cancelled = false;
-    setRunsReading(true);
+    const seq = ++runsReadSeq.current;
+    setRunsSlow(false);
+    const slow = window.setTimeout(() => {
+      if (!cancelled) setRunsSlow(true);
+    }, RUNS_SLOW_MS);
     list.call(paperClient).then(
       (view) => {
         if (cancelled) return;
-        setRuns({ status: "ready", runs: paperRunsGoing(view) });
-        setRunsReading(false);
+        window.clearTimeout(slow);
+        const going = paperRunsGoing(view);
+        setRuns(going);
+        setRunsError(null);
+        setRunsSlow(false);
+        // A read that started after the arm settles it: still listed, or no longer going.
+        setJustArmed((current) =>
+          current === null || seq <= current.afterRead || going.some((row) => sameMarket(row, current))
+            ? current
+            : null,
+        );
       },
       (reason: unknown) => {
         if (cancelled) return;
-        // A failed re-read keeps the runs last read; a failed first read is unknown, never "none".
-        setRuns((current) => (current.status === "ready" ? current : { status: "failed", message: errorText(reason) }));
-        setRunsReading(false);
+        window.clearTimeout(slow);
+        // The runs last read stay on screen, and the note says this read failed; never "none".
+        setRunsError(errorText(reason));
+        setRunsSlow(false);
       },
     );
     return () => {
       cancelled = true;
+      window.clearTimeout(slow);
     };
   }, [paperClient, runsEpoch, armedRunCount]);
 
@@ -390,17 +419,20 @@ export function GuidedRun({
   let checkingRuns = false;
   const armedHere = (market: GuidedMarket): JustArmed | null =>
     justArmed !== null && sameMarket(justArmed, market) ? justArmed : null;
-  if (runs.status === "ready") {
-    if (runs.runs.length > 1) {
-      watch = { kind: "many", rows: runs.runs };
-    } else if (runs.runs.length === 1) {
-      watch = { kind: "one", market: { venue: runs.runs[0].venue, pair: runs.runs[0].pair }, row: runs.runs[0] };
-    } else if (justArmed !== null && runsReading) {
-      watch = { kind: "one", market: justArmed, row: null };
+  const armedWatch: Watch | null =
+    justArmed !== null ? { kind: "one", market: { venue: justArmed.venue, pair: justArmed.pair }, row: null } : null;
+  if (runs !== null) {
+    if (runs.length > 1) {
+      watch = { kind: "many", rows: runs };
+    } else if (runs.length === 1) {
+      watch = { kind: "one", market: { venue: runs[0].venue, pair: runs[0].pair }, row: runs[0] };
+    } else {
+      // No read since the arm has answered yet: the armed run is still shown.
+      watch = armedWatch;
     }
-  } else if (justArmed !== null) {
-    watch = { kind: "one", market: justArmed, row: null };
-  } else if (runs.status === "loading") {
+  } else if (armedWatch !== null) {
+    watch = armedWatch;
+  } else if (canListRuns && runsError === null) {
     checkingRuns = true;
   } else if (armedRunCount > 0) {
     // No list to read: the shell's count is all there is.
@@ -408,13 +440,33 @@ export function GuidedRun({
   }
   const viewId: GuidedViewId = watch !== null ? WATCH_STEP : checkingRuns ? "loading" : stepId;
 
+  const previousView = useRef<GuidedViewId>(viewId);
   useEffect(() => {
-    // Back, Next and a confirmed arm put focus on the new title, never on first show.
+    const was = previousView.current;
+    previousView.current = viewId;
+    // The watch step giving way to setup (the run stopped) moves focus to the
+    // new title when focus was on the watch step or nowhere, never elsewhere.
+    if (was === WATCH_STEP && viewId !== WATCH_STEP && viewId !== "loading") {
+      const active = document.activeElement;
+      if (active === null || active === document.body || sectionRef.current?.contains(active)) {
+        moved.current = true;
+      }
+    }
+    // Back, Next, a confirmed arm and the change above put focus on the new title, never on first show.
     if (moved.current) {
       moved.current = false;
       titleRef.current?.focus();
     }
   }, [viewId]);
+
+  useEffect(() => {
+    // "Check the run" found nothing started: focus goes back to Arm.
+    if (armState.kind === "not-started" && focusArmNext.current) {
+      focusArmNext.current = false;
+      const arm = armRef.current;
+      (arm !== null && !arm.disabled ? arm : titleRef.current)?.focus();
+    }
+  }, [armState.kind]);
 
   const copy = STEP_COPY[stepId];
   const strategies = drafts.status === "ready" ? drafts.value : [];
@@ -454,15 +506,13 @@ export function GuidedRun({
     !armBusy &&
     armState.kind !== "unknown";
 
-  /** A run is going on the chosen market: show it, and read the runs again. */
-  const enterWatch = (market: GuidedMarket, lossLimit: LossLimitOutcome | null): void => {
+  /** A run is going on `market`: show it, and read the runs again. */
+  const enterWatch = (market: GuidedMarket, label: string | null, lossLimit: LossLimitOutcome | null): void => {
     onPaperArmed?.();
-    setJustArmed({ ...market, label: selected?.label || null, lossLimit });
+    setJustArmed({ venue: market.venue, pair: market.pair, label, lossLimit, afterRead: runsReadSeq.current });
     setArmState({ kind: "idle" });
     setStepIndex(0);
     moved.current = true;
-    // Until the runs read lists the new run, the watch step shows it from here.
-    setRunsReading(true);
     setRunsEpoch((epoch) => epoch + 1);
   };
 
@@ -473,6 +523,9 @@ export function GuidedRun({
     if (!armReady || arm === undefined || market === null || revisionId === null || armInFlight.current) {
       return;
     }
+    // Everything after the send uses what was sent, never a choice made later.
+    const sent: SentArm = { market, label: selected?.label || null, lossLimitPct: choices.lossLimitPct };
+    const balance = choices.balance;
     armInFlight.current = true;
     setArmState({ kind: "pending" });
     try {
@@ -483,23 +536,28 @@ export function GuidedRun({
           revision_id: revisionId,
           venue: market.venue,
           mode: "paper",
-          paper_balance: choices.balance,
+          paper_balance: balance,
         });
       } catch (reason) {
+        if (reason instanceof PaperCommandRefusalError && reason.code !== "http_error") {
+          // The engine answered with a refusal body (`ok: false`): nothing started.
+          setArmState({ kind: "refused", message: reason.message || "Arm on paper refused" });
+          return;
+        }
         // The run may or may not have started: never send it again on its own.
-        setArmState({ kind: "unknown", message: errorText(reason) });
+        setArmState({ kind: "unknown", message: errorText(reason), sent });
         return;
       }
       if (result?.ok !== true) {
         setArmState({ kind: "refused", message: summarizePaperCommandRefusal("Arm on paper", result).label });
         return;
       }
-      rememberArmedBalance(choices.balance);
+      rememberArmedBalance(balance);
       let lossLimit: LossLimitOutcome | null = null;
-      const pct = choices.lossLimitPct;
+      const pct = sent.lossLimitPct;
       if (pct !== "") {
         try {
-          const set = await setDailyLossLimit(market.venue, market.pair, pct);
+          const set = await setDailyLossLimit(sent.market.venue, sent.market.pair, pct);
           lossLimit =
             set?.ok === true
               ? { kind: "set", pct }
@@ -508,31 +566,37 @@ export function GuidedRun({
           lossLimit = { kind: "unknown", pct, message: errorText(reason) };
         }
       }
-      enterWatch(market, lossLimit);
+      enterWatch(sent.market, sent.label, lossLimit);
     } finally {
       armInFlight.current = false;
     }
   };
 
-  /** After an unknown outcome: read the market's status, never arm again on its own. */
+  /**
+   * After an unknown outcome: read the status of the market the arm was sent
+   * for, whatever is chosen now, and never arm again on its own.
+   */
   const checkRun = async (): Promise<void> => {
     const read = paperClient.getStatus;
-    const market = choices.market;
-    if (read === undefined || market === null || armState.kind !== "unknown") {
+    if (read === undefined || armState.kind !== "unknown") {
       return;
     }
-    const message = armState.message;
-    setArmState({ kind: "checking", message });
+    const { message, sent } = armState;
+    setArmState({ kind: "checking", message, sent });
     try {
-      const status = await read.call(paperClient, { venue: market.venue, pair: market.pair });
+      const status = await read.call(paperClient, { venue: sent.market.venue, pair: sent.market.pair });
       if (status.armed === true) {
-        const pct = choices.lossLimitPct;
-        enterWatch(market, pct !== "" ? { kind: "not-sent", pct } : null);
+        enterWatch(
+          sent.market,
+          sent.label,
+          sent.lossLimitPct !== "" ? { kind: "not-sent", pct: sent.lossLimitPct } : null,
+        );
       } else {
-        setArmState({ kind: "not-started" });
+        focusArmNext.current = true;
+        setArmState({ kind: "not-started", sent });
       }
     } catch (reason) {
-      setArmState({ kind: "unknown", message: errorText(reason) });
+      setArmState({ kind: "unknown", message: errorText(reason), sent });
     }
   };
 
@@ -866,6 +930,11 @@ export function GuidedRun({
             <LimitsButton onClick={onOpenAgentLimits} />
           </div>
         ) : null}
+        {policy.status === "loading" ? (
+          <p className="kbot-guided-run__hint" role="status" data-testid="run-guided-policy-reading">
+            Reading your limits…
+          </p>
+        ) : null}
         <p className="kbot-guided-run__hint" data-testid="run-guided-arm-note">
           {canArm
             ? "Arm on paper starts this run now, with pretend money. Next you can watch it here."
@@ -879,7 +948,8 @@ export function GuidedRun({
         ) : armState.kind === "unknown" || armState.kind === "checking" ? (
           <div className="kbot-guided-run__problem" role="alert" data-testid="run-guided-arm-unknown">
             <p className="kbot-guided-run__caution">
-              Krellbot couldn&apos;t tell whether the run started: {trimEnd(armState.message)}.{" "}
+              Krellbot couldn&apos;t tell whether the run on {marketText(armState.sent.market)} started:{" "}
+              {trimEnd(armState.message)}.{" "}
               {paperClient.getStatus
                 ? "Check the run before you arm again, so it never starts twice."
                 : "Check Run in Advanced before you arm again, so it never starts twice."}
@@ -892,24 +962,44 @@ export function GuidedRun({
           </div>
         ) : armState.kind === "not-started" ? (
           <p className="kbot-guided-run__hint" role="status" data-testid="run-guided-arm-not-started">
-            No run started. You can arm it again.
+            No run started on {marketText(armState.sent.market)}. You can arm again.
           </p>
         ) : null}
       </>
     );
   }
 
-  const runsFailed =
-    runs.status === "failed" && watch === null ? (
+  // The last runs read failed, or is taking long: say so, wherever Guided is.
+  const runsNote =
+    runsError !== null ? (
       <div className="kbot-guided-run__problem" data-testid="run-guided-runs-failed">
         <p className="kbot-guided-run__caution">
-          Krellbot couldn&apos;t check for paper runs already going: {trimEnd(runs.message)}.
+          Krellbot couldn&apos;t check for paper runs going: {trimEnd(runsError)}.
+        </p>
+        <button type="button" onClick={() => setRunsEpoch((epoch) => epoch + 1)}>
+          Try again
+        </button>
+      </div>
+    ) : runsSlow ? (
+      <div className="kbot-guided-run__problem" data-testid="run-guided-runs-slow">
+        <p className="kbot-guided-run__caution">
+          Checking for paper runs going is taking longer than usual.
         </p>
         <button type="button" onClick={() => setRunsEpoch((epoch) => epoch + 1)}>
           Try again
         </button>
       </div>
     ) : null;
+
+  const watchRow = watch?.kind === "one" ? watch.row : null;
+  const watchInAdvanced = (): void => {
+    // With the run's own link, Advanced opens on this market.
+    if (watchRow !== null && onOpenRunInAdvanced) {
+      onOpenRunInAdvanced(watchRow.detail_href, watchRow.venue, watchRow.pair);
+    } else {
+      onWatchInAdvanced();
+    }
+  };
 
   if (watch !== null || checkingRuns) {
     const watchText = watch !== null ? watchCopy(watch) : null;
@@ -933,11 +1023,13 @@ export function GuidedRun({
     }
     return (
       <section
+        ref={sectionRef}
         className="kbot-guided-run"
         data-testid="run-guided"
         data-guided-step={viewId}
         aria-labelledby={`${ids}-title`}
       >
+        {runsNote}
         {watchText !== null ? (
           <p className="kbot-guided-run__progress" data-testid="run-guided-progress">
             {watchText.progress}
@@ -971,7 +1063,7 @@ export function GuidedRun({
                     ? "To pause new buys or stop a run, watch them in Advanced."
                     : "To pause new buys or stop the run, watch it in Advanced."}
                 </p>
-                <button type="button" className="kbot-guided-run__primary" onClick={onWatchInAdvanced}>
+                <button type="button" className="kbot-guided-run__primary" onClick={watchInAdvanced}>
                   {watch.kind === "count" && watch.count > 1 ? "Watch them in Advanced" : "Watch it in Advanced"}
                 </button>
               </div>
@@ -984,12 +1076,13 @@ export function GuidedRun({
 
   return (
     <section
+      ref={sectionRef}
       className="kbot-guided-run"
       data-testid="run-guided"
       data-guided-step={stepId}
       aria-labelledby={`${ids}-title`}
     >
-      {runsFailed}
+      {runsNote}
       <p className="kbot-guided-run__progress" data-testid="run-guided-progress">
         Step {stepIndex + 1} of {GUIDED_STEPS.length}
       </p>
@@ -1020,6 +1113,7 @@ export function GuidedRun({
         </button>
         {stepId === "review" ? (
           <button
+            ref={armRef}
             type="button"
             className="kbot-guided-run__primary"
             data-testid="run-guided-arm"
