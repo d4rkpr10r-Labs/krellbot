@@ -61,7 +61,8 @@ export type KrellEvent =
   | { type: "tool_start"; id: string; name: string; arguments: unknown }
   | { type: "tool_result"; id: string; name: string; result: KrellToolResult }
   | { type: "highlight"; test_id: string }
-  | { type: "confirm_request"; id: string; confirm: Record<string, unknown> }
+  /** `strategy_risk`: a paper-arm card's display-only risk (M39.26), beside the ticket; `null` when unreadable. */
+  | { type: "confirm_request"; id: string; confirm: Record<string, unknown>; strategy_risk?: unknown }
   /** The suggested replies of the Krell message just done (M39.7): model text the engine cleaned. */
   | { type: "quick_replies"; quick_replies: unknown }
   /** `provider`: a provider error's status, code, param and request id (M38.23); never its body. */

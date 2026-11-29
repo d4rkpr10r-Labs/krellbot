@@ -178,6 +178,16 @@ function confirmOf(result: unknown): Record<string, unknown> | null {
   return isRecord(result.confirm) ? result.confirm : null;
 }
 
+/**
+ * What a confirm card shows: the engine's confirm request without its
+ * ticket, plus the display-only `strategy_risk` the engine sends beside it
+ * for a paper arm (M39.26), from the stored result or the live event alike.
+ */
+function cardRequest(confirm: Record<string, unknown>, source: Record<string, unknown>): Record<string, unknown> {
+  const request = withoutTickets(confirm);
+  return "strategy_risk" in source ? { ...request, strategy_risk: withoutTickets(source.strategy_risk) } : request;
+}
+
 /** The pair and timeframe a call sent, as text; nothing else of its arguments is kept. */
 export type CallMarket = { pair?: string; timeframe?: string };
 
@@ -202,13 +212,13 @@ function toolItems(key: string, callId: string, name: string, result: unknown, a
     },
   ];
   const confirm = confirmOf(result);
-  if (confirm) {
+  if (confirm && isRecord(result)) {
     items.push({
       key: `${key}-confirm`,
       kind: "confirm",
       callId,
       tool: str(confirm.tool, name),
-      confirm: withoutTickets(confirm),
+      confirm: cardRequest(confirm, result),
     });
   }
   return items;
@@ -388,7 +398,7 @@ function applyEvent(items: KrellItem[], event: KrellEvent, key: string, callId?:
           kind: "confirm",
           callId: event.id,
           tool: str(event.confirm.tool),
-          confirm: withoutTickets(event.confirm),
+          confirm: cardRequest(event.confirm, event),
         },
       ];
     case "error": {
