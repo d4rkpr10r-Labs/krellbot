@@ -7,7 +7,12 @@ each, so in J9 three 300-bar backtests made every later request outgrow a
 - ``backtest`` and ``compare`` (each row) keep their metrics, trade counts,
   labels, ids and cost assumptions, and leave out the per-bar trace;
   ``trace_omitted`` says how many bars it had;
-- any other result over 32 KiB keeps its shape, with ``truncated`` set;
+- a ``draft`` or ``validate`` result over 32 KiB leaves out the pack the
+  model wrote (``pack_omitted``), keeping its revision id and verdict;
+- any other result over 32 KiB keeps its shape, with ``truncated`` set: its
+  lists are shortened, then what fits is kept down to one level and each
+  path left out is named in ``omitted``; ids, labels and a draft's verdict
+  are never left out;
 - a result that already fits, such as every read tool's, is sent byte for
   byte as before.
 
@@ -25,6 +30,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -32,7 +38,7 @@ import pytest
 from krellbot.agent import estimate as agent_estimate
 from krellbot.agent import krell_loop, tools_read
 from krellbot.agent.actors import KRELL, Actor
-from krellbot.agent.core import LABEL_NOT_ADVICE, LABEL_SIMULATED, AgentToolCore
+from krellbot.agent.core import LABEL_NOT_ADVICE, LABEL_PAPER, LABEL_SIMULATED, AgentToolCore
 from krellbot.agent.tools_read import MAX_RESULT_BYTES, register_read_tools
 from krellbot.agent.tools_research import register_research_tools
 from krellbot.application.strategy import StrategyDraftService
@@ -289,12 +295,105 @@ def test_any_other_result_over_32_kib_keeps_its_shape_and_says_it_was_truncated(
     assert tools_read.bounded_result(result) == view
 
 
-def test_an_over_cap_result_with_nothing_to_trim_names_what_it_left_out_and_cuts_no_value():
+def _big_pack(indicators: int = 1000) -> dict:
+    """A valid pack of about 65 KB: an EMA/SMA cross whose entry also needs 1,000 other EMAs above zero."""
+    named = {f"i{n}": {"fn": "ema", "src": "close", "len": 5 + n % 100} for n in range(indicators)}
+    return {
+        "schema_version": 1,
+        "id": "big-pack",
+        "version": "1.0.0",
+        "label": "Big pack",
+        "author": "krellbot result size tests",
+        "timeframe": "1h",
+        "indicators": {
+            **named,
+            "fast": {"fn": "ema", "src": "close", "len": 9},
+            "slow": {"fn": "sma", "src": "close", "len": 21},
+        },
+        "entry": {"all": [["fast", "crosses_above", "slow"], *[[name, ">", 0] for name in named]]},
+        "exit": ["fast", "crosses_below", "slow"],
+        "risk": {"max_account_pct": 2, "stop": {"type": "pct", "pct": 4}},
+        "markets": [{"venue": "kraken", "pair": "BTCUSD"}],
+    }
+
+
+def _invalid_big_pack() -> dict:
+    """The review's probe: 1,000 unused EMAs, many of them too long, so validation lists thousands of errors."""
+    named = {f"i{n}": {"fn": "ema", "src": "close", "len": 5 + n} for n in range(1000)}
+    return {
+        **_big_pack(indicators=0),
+        "label": "L" * 40,
+        "indicators": {
+            **named,
+            "fast": {"fn": "ema", "src": "close", "len": 9},
+            "slow": {"fn": "sma", "src": "close", "len": 21},
+        },
+        "entry": ["fast", "crosses_above", "slow"],
+    }
+
+
+def _krell_draft(home: Path, pack: dict) -> tuple[dict, dict]:
+    full = AgentToolCore(home, clock=lambda: NOW).call(KRELL, "draft", {"pack": pack})
+    return full, krell_loop.model_view(full)
+
+
+def _mcp_draft(home: Path, pack: dict) -> tuple[dict, dict]:
+    """The core's result in one home, and what an MCP client gets for the same first call in a twin home."""
+    full = AgentToolCore(home / "core", clock=lambda: NOW).call(CURSOR, "draft", {"pack": pack})
+    return full, McpTools(home / "mcp", clock=lambda: NOW, actor=CURSOR).call("draft", pack=pack)
+
+
+@pytest.mark.parametrize("front_door", [_krell_draft, _mcp_draft], ids=["krell", "mcp"])
+def test_a_draft_over_32_kib_reaches_the_model_with_its_revision_id_state_runnable_and_errors(home, front_door):
+    full, view = front_door(home, _big_pack())
+    assert full["ok"] is True, full
+    summary = full["result"]
+    assert (summary["state"], summary["runnable"], summary["errors"]) == ("validated", True, [])
+    assert _size(full) > MAX_RESULT_BYTES
+
+    assert _size(view) <= MAX_RESULT_BYTES
+    told = view["result"]
+    for key in ("revision_id", "state", "runnable", "errors", "strategy_id"):
+        assert told[key] == summary[key], key
+    for key in ("ok", "effect", "labels"):
+        assert view[key] == full[key], key
+    # Only the pack the model wrote is not echoed back; the rest is the person's result, key for key.
+    assert "pack" not in told and told["pack_omitted"] == {"bytes": _size(summary["pack"])}
+    rest = {key: value for key, value in summary.items() if key != "pack"}
+    assert view == {**full, "result": {**rest, "pack_omitted": {"bytes": _size(summary["pack"])}}}
+    assert full["result"]["pack"]["indicators"]["i999"]  # the person's copy keeps the pack
+
+
+@pytest.mark.parametrize("front_door", [_krell_draft, _mcp_draft], ids=["krell", "mcp"])
+def test_a_draft_with_thousands_of_errors_keeps_its_ids_and_verdict_and_shortens_the_errors(home, front_door):
+    full, view = front_door(home, _invalid_big_pack())
+    assert full["ok"] is True, full
+    summary = full["result"]
+    assert summary["runnable"] is False and _size(summary["errors"]) > MAX_RESULT_BYTES
+    assert _size(full) > 8 * MAX_RESULT_BYTES
+
+    assert _size(view) <= MAX_RESULT_BYTES
+    told = view["result"]
+    for key in ("revision_id", "state", "runnable", "strategy_id"):
+        assert told[key] == summary[key], key
+    assert "pack" not in told and told["pack_omitted"] == {"bytes": _size(summary["pack"])}
+    kept = told["errors"]
+    assert 0 < len(kept) < len(summary["errors"]) and kept == summary["errors"][: len(kept)]
+    assert view["truncated"] is True and f"result.errors[{len(kept)}:]" in view["omitted"]
+
+
+def test_a_draft_that_fits_reaches_the_model_with_its_pack(home):
+    full, view = _krell_draft(home, _big_pack(indicators=2))
+    assert full["ok"] is True, full
+    assert view == full and view["result"]["pack"]["label"] == "Big pack"
+
+
+def test_an_over_cap_result_keeps_what_fits_one_level_down_and_names_each_path_it_left_out():
     result = _result(
-        "draft",
+        "probe",
         effect="changed",
-        result={"pack": {"label": "z" * 40_000}},
-        revision_id="rev-1",
+        result={"text": "z" * 40_000, "note": "short", "revision_id": "rev-1", "state": "validated", "runnable": True},
+        extra="q" * 40_000,
         labels=[LABEL_NOT_ADVICE],
     )
     view = krell_loop.model_view(result)
@@ -302,14 +401,56 @@ def test_an_over_cap_result_with_nothing_to_trim_names_what_it_left_out_and_cuts
         "schema_version": "1",
         "ok": True,
         "effect": "changed",
-        "tool": "draft",
-        "revision_id": "rev-1",
+        "tool": "probe",
+        "result": {"note": "short", "revision_id": "rev-1", "state": "validated", "runnable": True},
         "actor": KRELL.label,
         "labels": [LABEL_NOT_ADVICE],
         "truncated": True,
-        "omitted": ["result"],
+        "omitted": ["extra", "result.text"],
     }
-    assert len(krell_loop.wrap_tool_result("draft", result).encode("utf-8")) <= MAX_RESULT_BYTES
+    assert len(krell_loop.wrap_tool_result("probe", result).encode("utf-8")) <= MAX_RESULT_BYTES
+
+
+def test_ids_and_errors_are_never_left_out_and_a_long_errors_list_is_shortened_not_dropped():
+    errors = [f"error {n}: " + "e" * 100 for n in range(1000)]
+    run = {"run_id": "r" * 64, "pack_sha256": "p" * 64}
+    result = _result(
+        "probe",
+        ok=False,
+        effect="refused",
+        code="probe_refused",
+        result={"revision_id": "rev-2", "state": "draft", "runnable": False, "errors": errors, "text": "z" * 20_000},
+        run=run,
+        labels=[LABEL_NOT_ADVICE],
+    )
+    view = krell_loop.model_view(result)
+    assert _size(view) <= MAX_RESULT_BYTES
+    assert (view["ok"], view["effect"], view["code"], view["run"], view["labels"]) == (
+        False,
+        "refused",
+        "probe_refused",
+        run,
+        [LABEL_NOT_ADVICE],
+    )
+    told = view["result"]
+    assert (told["revision_id"], told["state"], told["runnable"]) == ("rev-2", "draft", False)
+    kept = told["errors"]
+    assert 0 < len(kept) < len(errors) and kept == errors[: len(kept)]
+    assert view["truncated"] is True
+    assert view["omitted"] == [f"result.errors[{len(kept)}:]", "result.text"]
+
+
+def test_a_result_with_decimals_is_bounded_for_krell_and_left_for_the_mcp_server_to_refuse():
+    rows = [{"n": n, "qty": Decimal("0.125")} for n in range(2000)]
+    result = _result("positions", positions=rows, labels=[LABEL_PAPER])
+    assert len(json.dumps(result, default=str)) > MAX_RESULT_BYTES
+
+    view = krell_loop.model_view(result)
+    assert _size(view) <= MAX_RESULT_BYTES and view["truncated"] is True
+    kept = view["positions"]
+    assert 0 < len(kept) < len(rows) and kept == [{"n": n, "qty": "0.125"} for n in range(len(kept))]
+    # Not plain JSON: an MCP front door passes it on whole, and the stdio server refuses it loudly.
+    assert tools_read.bounded_result(result)["positions"] == rows
 
 
 def test_a_read_tool_result_that_already_fits_reaches_the_model_byte_for_byte(home):

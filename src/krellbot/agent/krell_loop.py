@@ -428,14 +428,17 @@ def model_view(value: Any) -> Any:
     """What the model reads of a tool result: a copy without any ``ticket_id`` or ``confirm_ticket`` key, bounded.
 
     The human's confirm card needs the ticket id; the model must never have
-    it, or it could try to confirm its own calls. The copy is then bounded
-    (:func:`~krellbot.agent.tools_read.bounded_result`, M39.22): a backtest
-    or compare result leaves out its per-bar trace, and any other result
-    over 32 KiB is capped. The person's result (the stored message and the
-    ``tool_result`` event) is never changed.
+    it, or it could try to confirm its own calls. The copy is made plain
+    JSON, as :func:`wrap_tool_result` sends it (a ``Decimal`` becomes its
+    text), and then bounded (:func:`~krellbot.agent.tools_read.bounded_result`,
+    M39.22): a backtest or compare result leaves out its per-bar trace, and
+    any other result over 32 KiB is capped. The person's result (the stored
+    message and the ``tool_result`` event) is never changed.
     """
     view = _without_tickets(value)
-    return bounded_result(view) if isinstance(view, dict) else view
+    if not isinstance(view, dict):
+        return view
+    return bounded_result(json.loads(json.dumps(view, default=str)))
 
 
 def _tool_label(name: object) -> str:

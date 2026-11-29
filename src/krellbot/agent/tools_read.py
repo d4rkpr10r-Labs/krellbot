@@ -178,8 +178,35 @@ def cap_result(
 
 # ---- what a model reads of any result (M39.22) -----------------------------
 
-# Keys a bounded view always keeps whole: what the result is, and its labels exactly as given.
-_ENVELOPE_KEYS: tuple[str, ...] = ("schema_version", "ok", "effect", "tool", "code", "message", "actor", "labels")
+# Fields a bounded view never leaves out, at the top level or one level down: what the result is, its labels
+# exactly as given, its ids, and a draft's verdict.
+_KEPT_FIELDS = frozenset(
+    {
+        "schema_version",
+        "ok",
+        "effect",
+        "tool",
+        "code",
+        "message",
+        "actor",
+        "labels",
+        "revision_id",
+        "strategy_id",
+        "state",
+        "runnable",
+        "errors",
+        "run",
+        "run_id",
+        "receipt_canonical_sha256",
+        "pack_sha256",
+        "data_manifest_sha256",
+    }
+)
+# Tools whose result echoes back the whole pack the model sent (``result.pack``, up to 1 MiB).
+_PACK_ECHO_TOOLS = frozenset({"draft", "validate"})
+# An object with more members than this is not split member by member.
+_MAX_SPLIT_MEMBERS = 64
+_MARKERS = ("truncated", "omitted")
 
 
 def bounded_result(result: dict) -> dict:
@@ -193,16 +220,20 @@ def bounded_result(result: dict) -> dict:
       (:func:`krellbot.agent.tools_research.research_view`).
     - A view that fits is returned as it is. Every read tool's result fits,
       since :func:`cap_result` built it, so it reaches the model byte for
-      byte as before.
-    - A larger one goes through :func:`cap_result`: its top-level lists
-      (never ``labels``) are trimmed from the back and ``truncated`` is set.
-    - When trimming lists cannot fit it, the view keeps the envelope
-      (:data:`_ENVELOPE_KEYS`) and each other top-level value that fits
-      whole, smallest first; ``truncated`` is set and ``omitted`` names the
-      keys left out.
+      byte as before; so does a ``draft`` of an ordinary pack.
+    - A ``draft`` or ``validate`` result that does not fit leaves out the
+      pack it echoes back, which the model wrote itself:
+      ``result.pack_omitted: {"bytes": N}`` takes its place.
+    - A result still too large goes through :func:`cap_result`: its
+      top-level lists (never a kept field) are shortened from the back and
+      ``truncated`` is set.
+    - When that cannot fit it, :func:`_fit_one_level` keeps what fits, down
+      to one level, and names each path it left out in ``omitted``. The
+      fields in :data:`_KEPT_FIELDS` are never left out.
 
     A result that is not plain JSON is returned as it is, for its caller's
-    serializer to handle (the stdio server fails loudly).
+    serializer to handle (the stdio server fails loudly; Krell's loop makes
+    it plain JSON first).
     """
     view = research_view(result)
     try:
@@ -211,34 +242,136 @@ def bounded_result(result: dict) -> dict:
         return view
     if size <= MAX_RESULT_BYTES:
         return view
+    view = _without_pack(view)
+    if _json_size(view) <= MAX_RESULT_BYTES:
+        return view
     tool = view.get("tool")
     tool = tool if isinstance(tool, str) else "unknown"
-    lists = tuple(name for name, value in view.items() if isinstance(value, list) and name not in _ENVELOPE_KEYS)
+    lists = tuple(name for name, value in view.items() if isinstance(value, list) and name not in _KEPT_FIELDS)
     capped = cap_result(tool, view, drop_back=lists)
     if capped.get("ok") is False and capped.get("code") == CODE_RESULT_TOO_LARGE:
-        return _whole_values(view)
+        return _fit_one_level(view)
     return capped
 
 
-def _whole_values(view: dict) -> dict:
-    """The envelope and each other top-level value that fits whole, smallest first; the rest named in ``omitted``."""
+def _without_pack(view: dict) -> dict:
+    """A ``draft`` or ``validate`` result with ``result.pack`` replaced by ``result.pack_omitted: {"bytes": N}``."""
+    summary = view.get("result")
+    if view.get("tool") not in _PACK_ECHO_TOOLS or not isinstance(summary, dict) or "pack" not in summary:
+        return view
+    shown = {
+        ("pack_omitted" if key == "pack" else key): ({"bytes": _json_size(value)} if key == "pack" else value)
+        for key, value in summary.items()
+    }
+    return {**view, "result": shown}
+
+
+def _fit_one_level(view: dict) -> dict:
+    """Keep what fits, down to one level, and name in ``omitted`` each path left out; ``truncated`` is set.
+
+    1. Every kept field (:data:`_KEPT_FIELDS`), at the top level or inside a
+       top-level object, is kept. If those alone do not fit, their longest
+       list (``errors``, say; never ``labels``) is shortened from the back,
+       an eighth at a time, and named ``path[n:]``: the entries from ``n`` on.
+    2. Then each other top-level value is kept whole if it fits, smallest
+       first. An object that does not fit keeps those of its other members
+       that fit, smallest first, and each member left out is named
+       ``key.member``; an object of more than :data:`_MAX_SPLIT_MEMBERS`
+       members is not split, and the rest of it is named ``key.*``. Any
+       other value left out is named by its key.
+
+    Room for the markers is set aside first, as if every path were named, so
+    the view never outgrows the cap unless the kept fields alone do.
+    """
     clean = sanitize.redact(_scrub(view))
-    kept = {key for key in _ENVELOPE_KEYS if key in clean}
-    others = sorted(
-        (key for key in clean if key not in kept and key not in ("truncated", "omitted")),
-        key=lambda key: (_json_size(clean[key]), str(key)),
-    )
-    # Room for the markers as if every other key were left out, so the result never outgrows the cap.
-    room = (
-        MAX_RESULT_BYTES - ENVELOPE_RESERVE_BYTES - _json_size({"truncated": True, "omitted": [str(k) for k in others]})
-    )
-    for key in others:
-        if _json_size({k: v for k, v in clean.items() if k in kept or k == key}) <= room:
-            kept.add(key)
-    out = {key: value for key, value in clean.items() if key in kept}
-    out["truncated"] = True
-    out["omitted"] = sorted(str(key) for key in others if key not in kept)
-    return out
+    out: dict = {}
+    for key, value in clean.items():
+        if key in _KEPT_FIELDS:
+            out[key] = value
+        elif isinstance(value, dict) and key not in _MARKERS:
+            kept = {member: item for member, item in value.items() if member in _KEPT_FIELDS}
+            if kept:
+                out[key] = kept
+    optional = [key for key in clean if key not in _KEPT_FIELDS and key not in _MARKERS]
+
+    def splits(key: Any) -> bool:
+        return isinstance(clean[key], dict) and len(clean[key]) <= _MAX_SPLIT_MEMBERS
+
+    paths: list[str] = []
+    for key in optional:
+        paths.append(str(key))
+        if splits(key):
+            paths.extend(f"{key}.{member}" for member in clean[key] if member not in _KEPT_FIELDS)
+        elif isinstance(clean[key], dict):
+            paths.append(f"{key}.*")
+    lists = _kept_lists(out)
+    paths.extend(f"{label}[{len(_at(out, where))}:]" for where, label in lists)
+    room = MAX_RESULT_BYTES - ENVELOPE_RESERVE_BYTES - _json_size({"truncated": True, "omitted": paths})
+
+    def fits(candidate: dict) -> bool:
+        return _json_size(candidate) <= room
+
+    shortened: dict[str, int] = {}
+    while not fits(out):
+        longest = [(where, label) for where, label in _kept_lists(out) if _at(out, where)]
+        if not longest:
+            break
+        where, label = max(longest, key=lambda item: _json_size(_at(out, item[0])))
+        entries = _at(out, where)
+        entries = entries[: -max(1, len(entries) // 8)]
+        _put(out, where, entries)
+        shortened[label] = len(entries)
+
+    omitted = [f"{label}[{n}:]" for label, n in shortened.items()]
+    for key in sorted(optional, key=lambda key: (_json_size(clean[key]), str(key))):
+        value = clean[key]
+        part = out.get(key)
+        whole = value if part is None else {member: part.get(member, item) for member, item in value.items()}
+        if fits({**out, key: whole}):
+            out[key] = whole
+        elif splits(key):
+            members = [member for member in value if member not in _KEPT_FIELDS]
+            for member in sorted(members, key=lambda member: (_json_size(value[member]), str(member))):
+                grown = {**out.get(key, {}), member: value[member]}
+                if fits({**out, key: grown}):
+                    out[key] = grown
+                else:
+                    omitted.append(f"{key}.{member}")
+            if key in out:
+                out[key] = {member: out[key][member] for member in value if member in out[key]}
+        else:
+            omitted.append(f"{key}.*" if part is not None else str(key))
+    shown = {key: out[key] for key in clean if key in out}
+    shown["truncated"] = True
+    shown["omitted"] = sorted(omitted)
+    return shown
+
+
+def _kept_lists(out: dict) -> list[tuple[tuple, str]]:
+    """Where the kept fields that are lists sit (one or two keys deep), and their names; never ``labels``."""
+    found: list[tuple[tuple, str]] = []
+    for key, value in out.items():
+        if key in _KEPT_FIELDS:
+            if key != "labels" and isinstance(value, list):
+                found.append(((key,), str(key)))
+        elif isinstance(value, dict):
+            found.extend(
+                ((key, member), f"{key}.{member}")
+                for member, item in value.items()
+                if member != "labels" and isinstance(item, list)
+            )
+    return found
+
+
+def _at(out: dict, where: tuple) -> Any:
+    return out[where[0]] if len(where) == 1 else out[where[0]][where[1]]
+
+
+def _put(out: dict, where: tuple, value: Any) -> None:
+    if len(where) == 1:
+        out[where[0]] = value
+    else:
+        out[where[0]] = {**out[where[0]], where[1]: value}
 
 
 # ---- param checks -------------------------------------------------------
