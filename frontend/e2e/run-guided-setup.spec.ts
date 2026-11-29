@@ -4,7 +4,7 @@
  * Real guarded workstation for the shell. The strategy list, the chosen
  * strategy's pack, installed packs, the person's limits and Krell's profile
  * are mocked with page.route, so every value on screen is known. Nothing is
- * armed: the Guided review ends at a disabled "Arm on paper".
+ * armed: the Guided review ends at an enabled "Arm on paper" that is not pressed.
  * Contract: KRELL-SIGNAL-20261010.
  */
 import type { Page, Route } from "@playwright/test";
@@ -247,7 +247,7 @@ test("Guided walks strategy, market, limits and review one step at a time, Back 
   await expect(page.getByTestId("run-guided-review-balance")).toContainText("Paper · simulated");
   await expect(page.getByTestId("run-guided-review-risk")).toContainText("At most 20%, about 400 at the start");
   await expect(page.getByTestId("run-guided-review-loss-limit")).toContainText("10%");
-  await expect(page.getByTestId("run-guided-arm")).toBeDisabled();
+  await expect(page.getByTestId("run-guided-arm")).toBeEnabled();
   await expect(next).toHaveCount(0);
 
   // Back keeps every choice.

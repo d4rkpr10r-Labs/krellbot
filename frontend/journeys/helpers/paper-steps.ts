@@ -24,7 +24,7 @@ export async function armPaper(page: Page, balance = "1000") {
 }
 
 function assertOfflineTickScenario(): void {
-  if (!/^(J5\.3|J6\.1|J6\.2|J10\.\d+)\b/.test(test.info().title)) throw new Error("Offline CLI ticks are authorized only in J5.3/J6.1/J6.2/J10.x");
+  if (!/^(J5\.3|J6\.1|J6\.2|J10\.\d+|J11\.\d+)\b/.test(test.info().title)) throw new Error("Offline CLI ticks are authorized only in J5.3/J6.1/J6.2/J10.x/J11.x");
 }
 
 function offlineTick(journey: JourneyScope, venue: string, path: string) {
