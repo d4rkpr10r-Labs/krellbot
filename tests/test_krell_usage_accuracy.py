@@ -841,6 +841,88 @@ def test_the_cached_window_read_does_no_io(home, monkeypatch):
     assert ai_models.cached_context_window(home, "c_bbbbbbbbbbbb", "gpt-test") is None
 
 
+class FlakyModelList(ScriptedModel):
+    """The model list answers 503 first; any later ask waits until the test releases it."""
+
+    def __init__(self, replies: list) -> None:
+        super().__init__(replies, json_responses=[TransportError(503, "upstream unavailable"), _LISTED])
+        self.release = threading.Event()
+
+    def get_json(self, url: str, headers: dict[str, str], timeout: float) -> dict:
+        if self.get_requests:
+            assert self.release.wait(10), "the test never released the model list"
+        return super().get_json(url, headers, timeout)
+
+
+def _windows(events: list[dict]) -> list[object]:
+    return [u["context_window"] for u in _of(events, "usage")]
+
+
+def test_a_failed_warm_is_tried_again_after_the_backoff_and_then_shows_the_window(home, monkeypatch):
+    conn_id = _connect(home)
+    now = [1_000.0]
+    monkeypatch.setattr(ai_models, "_monotonic", lambda: now[0])
+    model = FlakyModelList([reply_text(f"Answer {n}.", usage=(18_240 + n, 10)) for n in range(4)])
+    client = Client(home, model)
+
+    # 1. The model list answers 503: the window is unknown, so the ring stays hidden.
+    assert _windows(client.stream("/api/v1/krell/messages", {"text": "One"})) == [None]
+    _warmed(home, conn_id)
+    assert len(model.get_requests) == 1 and not ai_models.context_known(home, conn_id)
+
+    # 2. Within the backoff, the next turn's warm asks nothing.
+    assert _windows(client.stream("/api/v1/krell/messages", {"text": "Two"})) == [None]
+    _warmed(home, conn_id)
+    assert len(model.get_requests) == 1
+
+    # 3. Once the backoff has passed, the next turn's warm asks again (held back here, so the turn shows none)...
+    now[0] += 301
+    assert _windows(client.stream("/api/v1/krell/messages", {"text": "Three"})) == [None]
+    model.release.set()
+    _warmed(home, conn_id)
+    assert len(model.get_requests) == 2
+    assert ai_models.cached_context_window(home, conn_id, "gpt-test") == 128_000
+
+    # ...and the next usage event carries the window. With the answer cached, no warm starts again.
+    warm = krell_loop.context_warm(home, conn_id)
+    assert _windows(client.stream("/api/v1/krell/messages", {"text": "Four"})) == [128_000]
+    assert krell_loop.context_warm(home, conn_id) is warm
+    assert len(model.get_requests) == 2
+
+
+def test_no_warm_starts_again_for_a_connection_whose_preset_has_no_model_list(home):
+    store = ConnectionStore(home, allow_injected_fake_backend=True)
+    conn = store.add("custom_anthropic", model="local", credential=KEY, base_url="https://gateway.example.com")
+    store.activate(conn.id)
+    store.set_capability(conn.id, "tools")
+    model = ScriptedModel(
+        [_anthropic_stream(start_usage={"input_tokens": 9, "output_tokens": 1}, deltas=[{"output_tokens": 3}])] * 2
+    )
+    client = Client(home, model)
+    client.stream("/api/v1/krell/messages", {"text": "One"})
+    _warmed(home, conn.id)
+    first = krell_loop.context_warm(home, conn.id)
+    # Remembered as unknown, with no request: the next turn starts no thread.
+    assert ai_models.context_known(home, conn.id) and model.get_requests == []
+    events = client.stream("/api/v1/krell/messages", {"text": "Two"})
+    assert _windows(events) == [None]
+    assert krell_loop.context_warm(home, conn.id) is first
+
+
+def test_a_warm_still_running_is_not_started_twice(home):
+    conn_id = _connect(home)
+    model = GatedModelList([reply_text("One.", usage=(10, 5)), reply_text("Two.", usage=(10, 5))], _LISTED)
+    client = Client(home, model)
+    client.stream("/api/v1/krell/messages", {"text": "One"})
+    assert model.asked.wait(10)
+    first = krell_loop.context_warm(home, conn_id)
+    client.stream("/api/v1/krell/messages", {"text": "Two"})
+    assert krell_loop.context_warm(home, conn_id) is first
+    model.release.set()
+    _warmed(home, conn_id)
+    assert len(model.get_requests) == 1
+
+
 # ---- the ring after a reload --------------------------------------------------------------------
 
 

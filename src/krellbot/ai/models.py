@@ -243,6 +243,7 @@ def list_for_connection(
 
     preset = check_endpoint(conn)  # before the keychain is touched
     if not preset.lists_models:
+        _remember(store.home, conn.id, [])  # no list to ask for: every window is unknown, and stays so
         return ModelListing([], False, REASON_NO_MODEL_LIST)
     credential = _credential_for_listing(store, conn, transport, clock)
     listing = list_provider_models(conn.format, conn.base_url, credential, transport, chatgpt=is_chatgpt(conn))
@@ -290,6 +291,13 @@ def clear_context_cache() -> None:
     with _cache_lock:
         _cache.clear()
         _retry_at.clear()
+
+
+def context_known(home: Path, connection_id: str) -> bool:
+    """Whether the cache holds an answer for the connection: its windows, or a remembered "unknown". No I/O."""
+
+    with _cache_lock:
+        return (str(home), connection_id) in _cache
 
 
 def cached_context_window(home: Path, connection_id: str, model_id: str) -> int | None:

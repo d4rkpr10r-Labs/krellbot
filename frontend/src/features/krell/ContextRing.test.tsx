@@ -257,6 +257,43 @@ describe("The context ring's tip", () => {
     expect(tip()).toBeNull();
   });
 
+  it("closes a tapped-open tip on a press outside the ring, as Safari never blurs the button", () => {
+    const { button } = renderRing();
+    // Safari: a tap opens it without focusing the button, so no blur will come.
+    fireEvent.click(button);
+    expect(document.activeElement).not.toBe(button);
+    expect(tip()).not.toBeNull();
+    // A press on the ring or on its tip leaves it open.
+    fireEvent.pointerDown(button, { pointerType: "touch" });
+    expect(tip()).not.toBeNull();
+    fireEvent.pointerDown(tip() as HTMLElement, { pointerType: "touch" });
+    expect(tip()).not.toBeNull();
+    // A press anywhere else closes it.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }), { pointerType: "touch" });
+    expect(tip()).toBeNull();
+    fireEvent.pointerDown(document.body, { pointerType: "touch" });
+    expect(tip()).toBeNull();
+  });
+
+  it("listens for outside presses only while the tip is pinned open, and stops on close and unmount", () => {
+    const added = vi.spyOn(document, "addEventListener");
+    const removed = vi.spyOn(document, "removeEventListener");
+    const pointerdowns = (spy: typeof added) => spy.mock.calls.filter(([type]) => type === "pointerdown").length;
+    const view = render(<ContextRing context={CONTEXT} />);
+    const button = screen.getByRole("button", { name: TEXT });
+    expect(pointerdowns(added)).toBe(0);
+
+    fireEvent.click(button);
+    expect(pointerdowns(added)).toBe(1);
+    fireEvent.click(button); // unpinned
+    expect(pointerdowns(removed)).toBe(1);
+
+    fireEvent.click(button);
+    expect(pointerdowns(added)).toBe(2);
+    view.unmount();
+    expect(pointerdowns(removed)).toBe(2);
+  });
+
   it("opens on mouse hover and stays open while the pointer moves onto the tip itself", () => {
     const { wrapper } = renderRing();
     fireEvent.pointerEnter(wrapper, { pointerType: "mouse" });

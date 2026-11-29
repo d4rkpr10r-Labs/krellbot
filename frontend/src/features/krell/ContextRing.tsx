@@ -13,9 +13,11 @@
  * shows the same text: a tap or click (Enter, Space) toggles it, so it opens
  * on a phone too, and a mouse hovering over the ring shows it. The tip can
  * itself be hovered without closing; Escape closes it wherever focus is, and
- * so does focus leaving the button (WCAG 1.4.13).
+ * so does focus leaving the button (WCAG 1.4.13). A press outside the ring
+ * and its tip closes a tapped-open tip too, since Safari never focuses a
+ * button on a tap, so it never blurs one.
  */
-import { useEffect, useState, type JSX } from "react";
+import { useEffect, useRef, useState, type JSX } from "react";
 import type { KrellContext } from "./client";
 import "./krell.css";
 
@@ -50,6 +52,8 @@ export function ContextRing({ context }: { context: KrellContext }): JSX.Element
   const [dismissed, setDismissed] = useState(false);
   const open = (pinned || hovered) && !dismissed;
 
+  const wrapper = useRef<HTMLSpanElement>(null);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent): void => {
@@ -61,8 +65,21 @@ export function ContextRing({ context }: { context: KrellContext }): JSX.Element
     return () => document.removeEventListener("keydown", onKey);
   }, [open]);
 
+  // Safari focuses no button on a click or tap, so blur never closes a tip the person tapped open:
+  // a press anywhere outside the ring and its tip does, while it is pinned.
+  useEffect(() => {
+    if (!pinned) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.target instanceof Node && wrapper.current?.contains(event.target)) return;
+      setPinned(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [pinned]);
+
   return (
     <span
+      ref={wrapper}
       className="kbot-krell__context"
       data-level={share >= NEARLY_FULL ? "high" : "normal"}
       // A mouse only: a tap's emulated hover would open the tip just before the tap's own press closed it.

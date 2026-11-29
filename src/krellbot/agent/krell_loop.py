@@ -664,7 +664,7 @@ def _has_notice(history: list[StoredMessage], kind: str, connection_id: str | No
 
 # ---- the context ring's window (M39.8) -------------------------------------------
 
-# One warm per connection per process, keyed by (home, connection id): the thread that ran it.
+# The latest warm per connection, keyed by (home, connection id): at most one runs at a time.
 _context_warms: dict[tuple[str, str], threading.Thread] = {}
 _context_warms_lock = threading.Lock()
 
@@ -679,23 +679,30 @@ def _warm(home: Path, conn: Connection, store: ConnectionStore, transport: HttpT
 def warm_context_window(
     home: Path, conn: Connection, store: ConnectionStore, transport: HttpTransport | None
 ) -> threading.Thread | None:
-    """Fill the M39.9 models cache for ``conn`` in a daemon thread, at most once per connection per process.
+    """Fill the M39.9 models cache for ``conn`` in a daemon thread, unless it holds an answer or a warm is running.
 
     The listing can read the keychain and wait on the provider's models
     endpoint, so it never runs on a turn's path: a turn reads the cache only
     (:func:`krellbot.ai.models.cached_context_window`) and shows no window
-    until this has filled it. Returns the thread it started, or None when this
-    connection already had one.
+    until this has filled it. A warm is skipped while one is still running
+    for the connection, or once the cache holds an answer for it (windows,
+    or a remembered "unknown": a refused key, a bad answer, or a preset with
+    no model list). Otherwise each turn may start one, so a failed warm is
+    tried again; :func:`krellbot.ai.models.context_window`'s own backoff
+    keeps that to one request per five minutes after a transient failure.
+    Returns the thread it started, or None.
     """
     key = (str(home), conn.id)
     with _context_warms_lock:
-        if key in _context_warms:
+        running = _context_warms.get(key)
+        if (running is not None and running.is_alive()) or ai_models.context_known(home, conn.id):
             return None
         thread = threading.Thread(
             target=_warm, args=(Path(home), conn, store, transport), name="krell-context-window", daemon=True
         )
         _context_warms[key] = thread
-    thread.start()
+        # Started under the lock, so a concurrent caller sees it alive and does not start a second one.
+        thread.start()
     return thread
 
 
@@ -1408,7 +1415,7 @@ class KrellLoop:
             adapter = self._connections.adapter(conn, self._transport)
         except ConnectionRefused as exc:
             return error_event(exc.code, exc.message)
-        # The context ring's window, fetched off the turn's path (once per connection per process).
+        # The context ring's window, fetched off the turn's path until the cache holds an answer.
         warm_context_window(self._home, conn, self._connections, self._transport)
         tools = self._tool_defs() if conn.capability == "tools" else ()
         return _Model(conn, adapter, tools)
