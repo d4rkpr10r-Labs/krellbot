@@ -25,6 +25,11 @@ const COL_DETAIL = "Detail";
 
 export type ForwardPaperLedgerPanelProps = {
   client: ForwardPaperLedgerClient;
+  /**
+   * Incrementing this key re-runs Refresh once (the person selected Run
+   * again). A newer read always wins over an older one still in flight.
+   */
+  refreshKey?: number;
 };
 
 function formatTs(ts: number): string {
@@ -58,6 +63,7 @@ function rowKey(row: ForwardPaperLedgerEvent, index: number): string {
 
 export function ForwardPaperLedgerPanel({
   client,
+  refreshKey = 0,
 }: ForwardPaperLedgerPanelProps): JSX.Element {
   const [rows, setRows] = useState<ForwardPaperLedgerEvent[] | null>(null);
   const [disclaimer, setDisclaimer] = useState<string>(HELPER_TEXT);
@@ -100,6 +106,16 @@ export function ForwardPaperLedgerPanel({
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Mount is not a bump. `load` drops any older read still in flight.
+  const lastRefreshKeyRef = useRef(refreshKey);
+  useEffect(() => {
+    if (refreshKey === lastRefreshKeyRef.current) {
+      return;
+    }
+    lastRefreshKeyRef.current = refreshKey;
+    void load();
+  }, [refreshKey, load]);
 
   const showEmpty = !loading && error === null && rows !== null && rows.length === 0;
   const showRows = rows !== null && rows.length > 0;
