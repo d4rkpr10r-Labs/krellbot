@@ -6,11 +6,14 @@ built fresh from its state file each hour, one venue after another, as the
 scheduled ``krellbot tick`` does with ``--offline-candles``. Three strategies
 run at once, each on its own venue and pair, with different logic: an SMA
 cross with a percent stop, a breakout with an ATR stop, and the DCA mode with
-a trailing stop. Each is armed at a 100% risk cap (``max_account_pct`` 100, the
-most the operator policy allows: ``agents.max_risk_cap_pct`` is at most 100)
-with a 50% daily loss limit, and pays its venue's taker fee and slippage on
-every fill. Each wallet also holds external inventory of the pair's base asset,
-seeded before the first tick and topped up once mid-path.
+a percent stop. The engine only ever raises a resting stop, on bars where the
+entry signal holds, so every stop ratchets up; the DCA's entry holds on every
+bar. Each arm has a 100% risk cap (``max_account_pct`` 100, the pack schema's
+maximum; the operator policy's ``agents.max_risk_cap_pct`` limits only arms
+an agent makes, and none is made here) and a 50% daily loss limit, and pays its
+venue's taker fee and slippage on every fill. Each wallet also holds external
+inventory of the pair's base asset, seeded before the first tick and topped
+up once mid-path.
 
 The arms are made with the engine's ``run.arm_pack`` and the limit with
 ``config.set_daily_loss_limit`` (what ``risk.set_daily_loss_limit`` writes).
@@ -19,9 +22,11 @@ The arms are made with the engine's ``run.arm_pack`` and the limit with
 
 After every tick, for every arm:
 
-1. its cash plus its marked position equals the equity the daily-loss gate
-   reports, in Decimal. The only gap is the venue rounding each fee down to the
-   price step, so the gap is never negative and at most one step per fill;
+1. the equity the daily-loss gate reports equals the arm's cash plus its
+   marked position, in Decimal, less exactly the fee remainder: the gate prices
+   each fee exactly, while the venue charges it rounded down to the price step.
+   So the gate is a little conservative, and the gap can pass a cent after a
+   few fills;
 2. cash never goes negative, no quantity goes below zero, and the wallet's cash
    is exactly its starting cash plus its fills;
 3. the strategy owns exactly its own fills, the wallet's base balance is that
@@ -32,8 +37,10 @@ After every tick, for every arm:
 5. a resting stop fills on the first bar that trades at or below its trigger,
    at a price no higher than the trigger or that bar's open, and never otherwise.
 
-Every fifth seed is then replayed in a fresh home, and its journal must be
-byte-identical. A failure names the seed, the tick and the invariant.
+Every fifth seed is also replayed in a fresh home, as a task of its own (so
+usually in another worker, with another hash seed), and its journal must be
+byte-identical. A failure names the seed, the tick and the invariant; any
+other error in a tick is raised again with the seed and the tick.
 
 Seeds run in worker processes, each in its own homes, and each seed's test
 reads its result: one engine tick is milliseconds of disk work on Linux and
@@ -45,7 +52,6 @@ are fixture paths, never market data or performance.
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import io
 import json
 import multiprocessing
@@ -63,7 +69,6 @@ from fakes.price_paths import REGIMES, PricePath, price_path
 
 from krellbot import config as kb_config
 from krellbot import run
-from krellbot.application import user_policy
 from krellbot.application.paper import base_quote
 from krellbot.run import daily_loss
 from krellbot.run.reconcile import OwnershipIdentity, project_ownership
@@ -83,7 +88,7 @@ DAY0 = 1_699_920_000  # 2023-11-14T00:00:00Z
 STARTING_CASH = Decimal(10_000)
 LOSS_LIMIT_PCT = Decimal(50)
 LOSS_LIMIT = STARTING_CASH * LOSS_LIMIT_PCT / 100
-RISK_CAP = 100
+RISK_CAP = 100  # the pack schema's maximum max_account_pct
 WORKERS = max(1, min(4, os.cpu_count() or 1))
 
 
@@ -232,14 +237,24 @@ class _Wallet:
         return cls({k: Decimal(str(v)) for k, v in state["balances"].items()}, fills, stops)
 
 
+def _fee(m: _Market, fill: dict) -> tuple[Decimal, Decimal]:
+    """A fill's fee at the venue's taker rate, exactly and rounded down to the price step as the venue charges it."""
+    exact = fill["qty"] * fill["price"] * Decimal(m.fee_bps) / Decimal(10_000)
+    return exact, exact.quantize(m.step, rounding=ROUND_DOWN)
+
+
 def _cash(m: _Market, fills: list[dict]) -> Decimal:
-    """Starting cash plus ``fills``, each fee rounded down to the price step as the venue charges it."""
+    """Starting cash plus ``fills``, at the fees the venue charges."""
     cash = STARTING_CASH
     for f in fills:
-        notional = f["qty"] * f["price"]
-        fee = (notional * Decimal(m.fee_bps) / Decimal(10_000)).quantize(m.step, rounding=ROUND_DOWN)
+        notional, fee = f["qty"] * f["price"], _fee(m, f)[1]
         cash += notional - fee if f["side"] == "sell" else -(notional + fee)
     return cash
+
+
+def _fee_remainder(m: _Market, fills: list[dict]) -> Decimal:
+    """What the venue's rounding leaves uncharged on ``fills``: the exact fees less the fees charged."""
+    return sum((exact - charged for exact, charged in (_fee(m, f) for f in fills)), Decimal(0))
 
 
 def _held(fills: list[dict]) -> Decimal:
@@ -295,9 +310,6 @@ class _Run:
         self._arm()
 
     def _arm(self) -> None:
-        agents = dataclasses.replace(user_policy.DEFAULT_AGENT_LIMITS, max_risk_cap_pct=Decimal(RISK_CAP))
-        policy = dataclasses.replace(user_policy.DEFAULT_POLICY, agents=agents)
-        assert user_policy.save_policy(self.home, policy, clock=lambda: DAY0).ok
         for m in MARKETS:
             pack_path = self.home / f"{m.pack['id']}.json"
             pack_path.write_text(json.dumps(m.pack), encoding="utf-8")
@@ -332,7 +344,13 @@ class _Run:
 
     def play(self) -> _Run:
         for i in range(BARS):
-            self.step(i)
+            try:
+                self.step(i)
+            except InvariantBroken:
+                raise
+            except Exception as exc:
+                # Name the seed and tick of anything else that breaks, too.
+                raise RuntimeError(f"seed {self.seed}, tick {i}: {type(exc).__name__}: {exc}") from exc
         return self
 
     def step(self, i: int) -> None:
@@ -411,16 +429,20 @@ class _Run:
             self._broken(i, m, name, f"no equity measured this tick: {state}")
         reported = Decimal(state["equity"])
         # The tick measures after the stop fills its snapshot applies, before it trades.
+        # The gate prices each fill's fee exactly; the venue charges it rounded down to
+        # the price step. Its equity sits below the wallet's by exactly that remainder.
         measured = before.fills + stop_fills
         cash, held = _cash(m, measured), _held(measured)
-        gap = cash + held * bar.close - reported
-        if not Decimal(0) <= gap <= len(measured) * m.step:
+        gap, remainder = cash + held * bar.close - reported, _fee_remainder(m, measured)
+        if gap != remainder:
             self._broken(
                 i,
                 m,
                 name,
-                f"cash {cash} + {held} x {bar.close} vs reported {reported}: gap {gap}, {len(measured)} fills",
+                f"cash {cash} + {held} x {bar.close} vs reported {reported}: gap {gap}, "
+                f"the {len(measured)} fills' fee rounding is {remainder}",
             )
+        self.coverage["fee_remainder_over_a_cent"] += int(remainder > Decimal("0.01"))
 
         # 2. Cash never goes negative, and no quantity goes below zero.
         name = "cash and quantities never negative"
@@ -516,7 +538,20 @@ class _Outcome:
     seed: int
     broken: str | None
     coverage: dict[str, int]
-    replay_difference: str | None
+
+
+@dataclass(frozen=True)
+class _Runs:
+    """The pending work: one checked run per seed, and a replay of each ``REPLAYED`` seed."""
+
+    base: str
+    checked: dict[int, Future]
+    replayed: dict[int, Future]
+
+
+def _homes(base: str, seed: int) -> tuple[Path, Path]:
+    """The seed's checked home and its replay home."""
+    return Path(base) / f"seed-{seed}", Path(base) / f"seed-{seed}-replay"
 
 
 @contextlib.contextmanager
@@ -546,55 +581,64 @@ def _worker_started() -> None:
     os.fsync = lambda _fd: None
 
 
-def _seed_outcome(seed: int, base: str) -> _Outcome:
-    """Run one seed with every check; replay a ``REPLAYED`` seed in a fresh home and compare journals."""
-    first, replay = Path(base) / f"seed-{seed}", Path(base) / f"seed-{seed}-replay"
+def _checked_run(seed: int, base: str) -> _Outcome:
+    """Run one seed with every check after every tick."""
+    home = _homes(base, seed)[0]
     try:
-        with _isolated(first):
-            paper = _Run(first, seed).play()
+        with _isolated(home):
+            paper = _Run(home, seed).play()
     except InvariantBroken as exc:
-        return _Outcome(seed, str(exc), {}, None)
-    if seed not in REPLAYED:
-        return _Outcome(seed, None, dict(paper.coverage), None)
-    with _isolated(replay):
-        _Run(replay, seed, check=False).play()
-    return _Outcome(seed, None, dict(paper.coverage), _journal_difference(first, replay))
+        return _Outcome(seed, str(exc), {})
+    return _Outcome(seed, None, dict(paper.coverage))
+
+
+def _replay_run(seed: int, base: str) -> None:
+    """Run one seed again in a fresh home, unchecked: its own task, so usually another worker and hash seed."""
+    home = _homes(base, seed)[1]
+    with _isolated(home):
+        _Run(home, seed, check=False).play()
 
 
 @pytest.fixture(scope="module")
-def outcomes(tmp_path_factory) -> Iterator[dict[int, Future]]:
-    """Every seed's outcome, worked out in spawned processes while the tests read them in turn."""
-    base = tmp_path_factory.mktemp("paper-engine-invariants")
+def runs(tmp_path_factory) -> Iterator[_Runs]:
+    """Every seed's runs, worked out in spawned processes while the tests read them in turn."""
+    base = str(tmp_path_factory.mktemp("paper-engine-invariants"))
     spawn = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(max_workers=WORKERS, mp_context=spawn, initializer=_worker_started) as pool:
-        futures = {seed: pool.submit(_seed_outcome, seed, str(base)) for seed in SEEDS}
-        yield futures
-        for future in futures.values():
+        pending = _Runs(
+            base,
+            checked={seed: pool.submit(_checked_run, seed, base) for seed in SEEDS},
+            replayed={seed: pool.submit(_replay_run, seed, base) for seed in REPLAYED},
+        )
+        yield pending
+        for future in [*pending.checked.values(), *pending.replayed.values()]:
             future.cancel()
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-def test_paper_books_hold_after_every_tick_of_a_random_price_path(outcomes, seed):
-    outcome = outcomes[seed].result()
+def test_paper_books_hold_after_every_tick_of_a_random_price_path(runs, seed):
+    outcome = runs.checked[seed].result()
 
     assert outcome.broken is None, outcome.broken
 
 
 @pytest.mark.parametrize("seed", REPLAYED)
-def test_replaying_a_seed_in_a_fresh_home_gives_a_byte_identical_journal(outcomes, seed):
-    outcome = outcomes[seed].result()
+def test_replaying_a_seed_in_a_fresh_home_gives_a_byte_identical_journal(runs, seed):
+    outcome = runs.checked[seed].result()
+    runs.replayed[seed].result()
 
     assert outcome.broken is None, outcome.broken
-    assert outcome.replay_difference is None, f"seed {seed}: the replay's journal differs: {outcome.replay_difference}"
+    difference = _journal_difference(*_homes(runs.base, seed))
+    assert difference is None, f"seed {seed}: the replay's journal differs: {difference}"
 
 
-def test_every_path_has_each_regime_and_the_runs_reach_what_the_invariants_guard(outcomes):
+def test_every_path_has_each_regime_and_the_runs_reach_what_the_invariants_guard(runs):
     for seed in SEEDS:
         for pair, path in _plan(seed)[0].items():
             assert set(path.regimes) == set(REGIMES), f"seed {seed}: the {pair} path lacks a regime"
     coverage: Counter[str] = Counter()
     for seed in SEEDS:
-        coverage.update(outcomes[seed].result().coverage)
+        coverage.update(runs.checked[seed].result().coverage)
 
     for m in MARKETS:
         # Several entries and exits (signal or stop) a path, on average, for every strategy.
@@ -604,3 +648,6 @@ def test_every_path_has_each_regime_and_the_runs_reach_what_the_invariants_guard
     assert sum(coverage[f"{m.venue}:entries_held_by_the_loss_limit"] for m in MARKETS) > 0, coverage
     assert sum(coverage[f"{m.venue}:stops_gapped_through"] for m in MARKETS) > 0, coverage
     assert sum(coverage[f"{m.venue}:stops_touched"] for m in MARKETS) > 0, coverage
+    # The gate's equity trails the wallet's by more than a cent on some ticks, so only
+    # the exact fee remainder, not a cent's tolerance, checks it.
+    assert coverage["fee_remainder_over_a_cent"] > 0, coverage
