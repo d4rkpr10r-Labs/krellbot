@@ -29,7 +29,7 @@
  *   One run is shown in full; several are listed, each linked to Advanced.
  * - Pausing, resuming and stopping stay in Advanced.
  */
-import { useEffect, useId, useRef, useState, type JSX, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import {
   PaperCommandRefusalError,
   type FleetArmedClient,
@@ -441,7 +441,9 @@ export function GuidedRun({
   const viewId: GuidedViewId = watch !== null ? WATCH_STEP : checkingRuns ? "loading" : stepId;
 
   const previousView = useRef<GuidedViewId>(viewId);
-  useEffect(() => {
+  // Focus moves in the same commit that mounts the new title (a layout
+  // effect, before paint), never in a later pass.
+  useLayoutEffect(() => {
     const was = previousView.current;
     previousView.current = viewId;
     // The watch step giving way to setup (the run stopped) moves focus to the
@@ -459,7 +461,7 @@ export function GuidedRun({
     }
   }, [viewId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // "Check the run" found nothing started: focus goes back to Arm.
     if (armState.kind === "not-started" && focusArmNext.current) {
       focusArmNext.current = false;

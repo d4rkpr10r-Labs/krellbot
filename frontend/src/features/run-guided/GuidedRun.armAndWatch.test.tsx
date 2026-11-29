@@ -242,7 +242,9 @@ describe("arming from the review step", () => {
     });
     const title = screen.getByTestId("run-guided-title");
     expect(title.textContent).toBe("Your paper run");
-    expect(document.activeElement).toBe(title);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId("run-guided-title"));
+    });
     expect(onPaperArmed).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("run-guided-progress")?.textContent ?? "").not.toMatch(/Step \d of/);
   });
@@ -719,7 +721,9 @@ describe("an arm whose outcome is unknown", () => {
       fireEvent.click(within(unknown).getByRole("button", { name: "Check the run" }));
     });
     expect((await screen.findByTestId("run-guided-arm-not-started")).textContent).toContain("kraken SUIUSD");
-    expect(document.activeElement).toBe(screen.getByTestId("run-guided-arm"));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId("run-guided-arm"));
+    });
   });
 
   it("shows a refusal the engine sent with an HTTP error as a refusal, not as an unknown outcome", async () => {
@@ -801,7 +805,10 @@ describe("runs reads after an arm", () => {
       await waitFor(() => {
         expect(step()).toBe("strategy");
       });
-      expect(focused).toContain("Pick a strategy");
+      // The focus event is what a screen reader announces: wait for it, never assume its timing.
+      await waitFor(() => {
+        expect(focused).toContain("Pick a strategy");
+      });
       expect(document.activeElement).toBe(screen.getByTestId("run-guided-title"));
       expect(screen.getByTestId("run-guided-title")).not.toBe(watchTitle);
     } finally {
@@ -818,7 +825,9 @@ describe("runs reads after an arm", () => {
     await waitFor(() => {
       expect(step()).toBe("strategy");
     });
-    expect(document.activeElement).toBe(screen.getByTestId("run-guided-title"));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId("run-guided-title"));
+    });
   });
 });
 
