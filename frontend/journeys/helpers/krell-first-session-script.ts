@@ -20,8 +20,11 @@
  * `dataset_csv` is the cache file for the market, named from Krellbot's
  * cache layout (`cache/<venue>__<symbol>__<tf>.csv`). After the person
  * presses Not now on `load_candles`, no tool result names that file:
- * `market_snapshot` reports the cached series but not its path. See the
- * J9 report's findings.
+ * `market_snapshot` reports the cached series but not its path. That cache
+ * path is the one gap in this script; M39.23 (dataset discovery) closes it.
+ * Pairs are written the way the draft tool's own example teaches
+ * (`BTCUSD`), which the engine accepts, so the script holds no other
+ * hidden symbol knowledge. See the J9 report's findings.
  */
 import type {
   ChatRequestView,
@@ -88,7 +91,7 @@ export const MARKETS: readonly Market[] = [
     label: "BTC trend rider",
     pack: pack(
       "BTC trend rider",
-      "XXBTZUSD",
+      "BTCUSD",
       { fast: { fn: "ema", src: "close", len: 9 }, slow: { fn: "sma", src: "close", len: 21 } },
       ["fast", "crosses_above", "slow"],
       ["fast", "crosses_below", "slow"],
@@ -269,6 +272,7 @@ function need(condition: unknown, reason: string): asserts condition {
 /** What Krell learned along the way; the journey reads it back to check the screen. */
 export type SessionFacts = {
   riskCap: number | null;
+  requiresLossLimit: boolean;
   rowsCached: number | null;
   revisions: Map<string, string>;
   backtests: Map<string, { returnPct: number; drawdownPct: number; trades: number }>;
@@ -311,7 +315,7 @@ export function promptTokens(view: ChatRequestView): number {
  * Refuse any request bigger than `contextWindow` tokens, before its step
  * answers, as a provider with that context window does.
  */
-function withinContext(steps: ScriptStep[], contextWindow: number): ScriptStep[] {
+export function withinContext(steps: ScriptStep[], contextWindow: number): ScriptStep[] {
   return steps.map((step) => {
     const check = step.expect?.where;
     return {
@@ -334,7 +338,7 @@ export type SessionOptions = {
 };
 
 export function firstSessionScript(options: SessionOptions = {}): { steps: ScriptStep[]; facts: SessionFacts } {
-  const facts: SessionFacts = { riskCap: null, rowsCached: null, revisions: new Map(), backtests: new Map(), armed: null };
+  const facts: SessionFacts = { riskCap: null, requiresLossLimit: false, rowsCached: null, revisions: new Map(), backtests: new Map(), armed: null };
 
   const steps: ScriptStep[] = [
     // 1. The person pressed Standard.
@@ -387,10 +391,10 @@ export function firstSessionScript(options: SessionOptions = {}): { steps: Scrip
       const [read] = callsOf(view, "read");
       const agents = record(record(read?.result?.policy).agents);
       need(agents.require_daily_loss_limit === true || agents.require_daily_loss_limit === false, "read: no agent limits in the policy");
+      facts.requiresLossLimit = agents.require_daily_loss_limit === true;
       const cap = Number(agents.max_risk_cap_pct);
       need(Number.isInteger(cap) && cap >= 1, `read: max_risk_cap_pct ${JSON.stringify(agents.max_risk_cap_pct)} is not a whole percent`);
       need(Number(agents.max_paper_balance) >= Number(PAPER_BALANCE), "read: the paper balance limit is below $1,000");
-      // A daily loss limit is a percent above 0 and at most 100; 50 is inside it.
       facts.riskCap = cap;
       return {
         toolCalls: [
@@ -399,11 +403,13 @@ export function firstSessionScript(options: SessionOptions = {}): { steps: Scrip
       };
     }),
     liveStep(
-      "say the loss limit fits and name the risk cap",
+      "say the loss limit and name the risk cap",
       { toolResult: { name: "set_profile", includes: "50% daily loss limit" } },
       () => ({
+        // Krell says only what a tool result told her: `read` reported whether a daily loss limit is required
+        // and the risk cap; it said nothing about a range, so she does not claim one.
         text:
-          `${SAYS.askCoins} With real money that's a rough day; on paper it's your call, and it's inside your limits. ` +
+          `${SAYS.askCoins} ${facts.requiresLossLimit ? "Your limits ask for a daily loss limit on every arm, so I'll put 50% on it. " : "I'll put 50% on the arm. "}` +
           `One heads-up: Settings → Agents & limits caps each entry at ${facts.riskCap}% of the paper balance, ` +
           "so that's the biggest bet I can size until you raise it there. Which coins are we hopping?",
       }),
@@ -428,7 +434,7 @@ export function firstSessionScript(options: SessionOptions = {}): { steps: Scrip
       },
     },
     {
-      name: "no 4h data: look for 1h prices instead",
+      name: "no 4h data: offer to load it",
       expect: {
         toolResult: {
           name: "market_snapshot",
@@ -438,14 +444,27 @@ export function firstSessionScript(options: SessionOptions = {}): { steps: Scrip
         },
       },
       reply: {
+        text:
+          `${SAYS.offerLoad}. I can load 4h candles for BTC from Kraken first. ` +
+          "It's public data and needs no keys, and nothing is fetched until you press Confirm.",
+        toolCalls: [{ name: "load_candles", arguments: { venue: "kraken", pair: "BTC/USD", timeframe: MISSING_TIMEFRAME, bars: 500 } }],
+      },
+    },
+    // 7. The person pressed Not now: one long turn. Krell looks at what is cached, checks the workspace,
+    // drafts and backtests all three, and offers the paper arm: 11 counted calls, more than the old cap of 8.
+    liveStep("not now: look at the cached 1h prices", { lastUserIncludes: "pressed Not now on the load_candles card" }, (view) => {
+      const loads = callsOf(view, "load_candles");
+      need(loads.length === 1 && loads[0].result?.effect === "needs_confirm", "load_candles did something other than ask once");
+      return {
+        text: `${SAYS.afterNotNow} Let me see what is already cached.`,
         toolCalls: MARKETS.map((m) => ({
           name: "market_snapshot",
           arguments: { venue: "kraken", pair: m.pair, timeframe: TIMEFRAME, bars: 5 },
         })),
-      },
-    },
+      };
+    }),
     liveStep(
-      "1h is cached: offer to load 4h",
+      "1h is cached: check the workspace before drafting",
       { toolResult: { name: "market_snapshot", arguments: { pair: "SOL/USD", timeframe: TIMEFRAME } } },
       (view) => {
         const snapshots = callsOf(view, "market_snapshot").filter((c) => c.args.timeframe === TIMEFRAME);
@@ -456,24 +475,18 @@ export function firstSessionScript(options: SessionOptions = {}): { steps: Scrip
         });
         need(new Set(rows).size === 1 && rows[0] >= 100, `the cached 1h series differ or are short: ${rows.join(", ")}`);
         facts.rowsCached = rows[0];
-        return {
-          text:
-            `${SAYS.offerLoad}, but 1h is cached for all three: ${rows[0]} bars each. ` +
-            "I can load 4h candles for BTC from Kraken first. It's public data and needs no keys.",
-          toolCalls: [
-            { name: "load_candles", arguments: { venue: "kraken", pair: "BTC/USD", timeframe: MISSING_TIMEFRAME, bars: 500 } },
-          ],
-        };
+        return { toolCalls: [{ name: "read", arguments: {} }] };
       },
     ),
-    // 7. The person pressed Not now: carry on with the cached data, in one turn.
-    liveStep("not now: draft all three", { lastUserIncludes: "pressed Not now on the load_candles card" }, (view) => {
-      const loads = callsOf(view, "load_candles");
-      need(loads.length === 1 && loads[0].result?.effect === "needs_confirm", "load_candles did something other than ask once");
+    liveStep("draft all three", { toolResult: { name: "read", includes: '"policy"' } }, (view) => {
+      const reads = callsOf(view, "read");
+      need(reads.length === 2, `expected 2 reads, saw ${reads.length}`);
+      const agents = record(record(reads[1].result?.policy).agents);
+      need(Number(agents.max_risk_cap_pct) === facts.riskCap, "the risk cap changed between the two reads");
       need(facts.riskCap !== null, "the risk cap was never read");
       const cap = facts.riskCap;
       const drafts: ScriptedToolCall[] = MARKETS.map((m) => ({ name: "draft", arguments: { pack: m.pack(cap) } }));
-      return { text: `${SAYS.afterNotNow} Drafting all three now.`, toolCalls: drafts };
+      return { text: "Nothing is armed or drafted yet, and the cached 1h candles cover all three. Drafting all three now.", toolCalls: drafts };
     }),
     liveStep("backtest all three drafts", { toolResult: { name: "draft", includes: "SOL fast swing" } }, (view) => {
       const drafts = callsOf(view, "draft");

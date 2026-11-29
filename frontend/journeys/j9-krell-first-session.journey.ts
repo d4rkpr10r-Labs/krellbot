@@ -282,8 +282,11 @@ function outcomeOf(result: Record<string, unknown>): { outcome: string; code: st
 
 // ---- the session --------------------------------------------------------------
 
-/** The model the owner used advertises this window; the scripted model lists the same. */
+/** A typical 128k-context model's window; the scripted model enforces it when asked to. */
 const CONTEXT_WINDOW = 128_000;
+
+/** The per-turn tool cap before M39.3 raised it; a turn longer than this must not be cut off. */
+const OLD_TOOL_CAP = 8;
 
 type Replay = { scene: Scene; krell: SessionFacts };
 
@@ -387,23 +390,34 @@ test("J9.1 The owner's first session replays end to end: profile, three drafts a
     expect(config.armed, "exactly one paper strategy is armed").toHaveLength(1);
     expect(config.armed[0]).toMatchObject({
       venue: "kraken",
-      pair: offered.market.symbol,
       mode: "paper",
       pack_id: expect.any(String),
     });
     expect(Number(config.armed[0].starting_cash)).toBe(Number(PAPER_BALANCE));
     expect(Number(config.armed[0].daily_loss_limit_pct)).toBe(Number(DAILY_LOSS_LIMIT_PCT));
     expect(Number(config.armed[0].cap)).toBeLessThanOrEqual(krell.riskCap!);
+    // The armed record is the revision the card offered: its pack is that draft's pack.
+    const offeredDraft = seenCalls(lastTurn(model)).find(
+      (call) => call.name === "draft" && (call.result?.result as { revision_id?: string } | undefined)?.revision_id === offered.params.revision_id,
+    );
+    expect(offeredDraft, "the card offered a revision Krell drafted").toBeDefined();
+    const offeredPack = (offeredDraft!.result!.result as { pack: { id: string; version: string; markets: Array<{ pair: string }> } }).pack;
+    expect(config.armed[0]).toMatchObject({ pack_id: offeredPack.id, pack_version: offeredPack.version, pair: offeredPack.markets[0].pair });
 
     // ---- what the engine sent the model, over the whole session ----
     const session = lastTurn(model);
     const calls = seenCalls(session);
     const results = calls.map((call) => call.result);
     expect(results.every((r) => r !== null), "every call Krell made was answered").toBe(true);
-    // No turn was cut off mid-task: no call hit the tool budget, and no turn ended on an error.
+    // No turn was cut off mid-task: no call hit the tool budget, and no turn ended on an error. The turn after
+    // Not now makes 11 counted calls, more than the old cap of 8, so a cap that crept back down would cut it short.
     for (const call of calls) expect(call.result?.code, `${call.name}`).not.toBe("agent_tool_cap_reached");
+    const perTurn = new Map<number, number>();
+    for (const call of calls) perTurn.set(call.turn, (perTurn.get(call.turn) ?? 0) + 1);
+    expect(Math.max(...perTurn.values()), "the busiest turn made more counted calls than the old cap").toBeGreaterThan(OLD_TOOL_CAP);
     await expect(view.getByTestId("krell-item-error")).toHaveCount(0);
-    // No refused call was sent again: the one refusal is the 4h snapshot, and nothing repeated it.
+    // No refused call was sent again: the one refusal is the 4h snapshot, and nothing repeated it. The engine's
+    // repeat guard has its own Python tests (M39.3); this checks that the script's history is free of repeats.
     const refused = calls.filter((call) => call.result?.effect === "refused");
     expect(refused.map(callKey)).toEqual([callKey({ name: "market_snapshot", args: { venue: "kraken", pair: "BTC/USD", timeframe: MISSING_TIMEFRAME, bars: 5 } })]);
     for (const first of refused) {
@@ -430,8 +444,9 @@ test("J9.1 The owner's first session replays end to end: profile, three drafts a
     expect(lines[1]).toEqual(["Saved your profile"]);
     expect(lines[2]).toEqual(["Checked your workspace: 0 drafts, 0 armed strategies", "Saved your profile"]);
     expect(rows[3].text).toMatch(/^No price data for BTC\/USD 4h yet Refused .*load_candles.* market_snapshot_not_found$/);
-    expect(lines[4]).toEqual(MARKETS.map((m) => `Loaded ${m.pair} 1h prices`));
-    expect(rows[5].text).toBe("Asked before loading price data");
+    expect(rows[4].text).toBe("Asked before loading price data");
+    // After Not now: the cached prices and the workspace check, then (after Krell's next words) the drafts and backtests.
+    expect(lines[5]).toEqual([...MARKETS.map((m) => `Loaded ${m.pair} 1h prices`), "Checked your workspace: 0 drafts, 0 armed strategies"]);
     expect(lines[6]).toEqual([...MARKETS.map((m) => `Drafted '${m.label}'`), ...MARKETS.map(() => "Ran a backtest on past data")]);
     expect(rows[6].pills).toEqual(["Simulated"]);
     expect(rows[7].text).toBe("Asked before arming on paper Paper");
@@ -455,6 +470,8 @@ test("J9.1 The owner's first session replays end to end: profile, three drafts a
     expect(above.pills).toContain("Simulated");
 
     // ---- Operations → Agent activity lists every call ----
+    // Core calls only: Krell's own tools (`set_profile`, `suggest_replies`, `highlight`) are not journaled yet.
+    // M39.25 journals `set_profile`; until then this bullet is met for core tools.
     const [confirmed] = confirmedResults(session).filter((r) => r.tool === "paper_arm");
     const expected = [
       ...calls.filter((call) => !LOCAL_TOOLS.has(call.name)).map((call) => ({ tool: call.name, ...outcomeOf(call.result!) })),
@@ -485,8 +502,6 @@ test("J9.1 The owner's first session replays end to end: profile, three drafts a
 test("J9.2 The Armed card after a confirmed paper arm reads as a plain line, with no Tool: or outcome: label", async ({
   journey,
 }) => {
-  // M39.6 kept the Armed card's "Tool: paper_arm" head (ToolResultCard.tsx); expected to fail until it reads plain.
-  test.fail(true, "The Armed card still reads 'Tool: paper_arm' (docs/milestones/PARKING.md)");
   const page = journey.page;
   const model = await startScriptedModel(armOnlyScript());
   try {
@@ -497,11 +512,22 @@ test("J9.2 The Armed card after a confirmed paper arm reads as a plain line, wit
     const arm = card(view, "paper_arm");
     await krellAnswers(scene, () => arm.getByRole("button", { name: "Confirm", exact: true }).click(), SAYS.armed);
     model.assertScriptDone();
+
+    // Preconditions, checked before the pin: the arm happened and the Armed card is on screen. An error here
+    // is thrown before `test.fail()` runs, so it fails the test as a real failure, not as the pinned one.
+    const config = JSON.parse(readFileSync(join(journey.workstation.homeDir, "config.json"), "utf8")) as { armed: unknown[] };
+    expect(config.armed, "exactly one paper strategy is armed").toHaveLength(1);
     const armed = view.getByTestId("krell-item-tool").filter({ hasText: "Armed on paper" });
     await expect(armed).toHaveCount(1);
-    const text = await visibleText(armed);
-    expect(text).toContain("Armed on paper");
-    expect(text, "the Armed card reads like a raw tool record").not.toMatch(/Tool:|outcome:/i);
+    expect(await visibleText(armed)).toContain("Armed on paper");
+
+    // The pin. M39.6 kept the Armed card's "Tool: paper_arm" head (ToolResultCard.tsx); M39.24 puts plain words
+    // on it. Playwright applies `test.fail()` from this call on, so only what follows is expected to fail.
+    test.fail(true, "The Armed card still reads 'Tool: paper_arm' (docs/milestones/PARKING.md; M39.24)");
+    // What a sighted person reads, and what a screen reader hears (the ARIA snapshot includes the
+    // screen-reader-only ", outcome: " text the visible text leaves out).
+    expect(await visibleText(armed), "the Armed card reads like a raw tool record").not.toMatch(/Tool:|outcome:/i);
+    expect(await armed.ariaSnapshot(), "a screen reader hears a raw tool record").not.toMatch(/Tool:|outcome:/i);
   } finally {
     await model.close();
   }
@@ -514,11 +540,19 @@ test("J9.3 The same session fits a real model: no request outgrows its 128,000-t
 }) => {
   // Each backtest result carries its whole per-bar trace to the model (about 180 KiB for 300 bars), so the
   // request after the three backtests is about 185,000 tokens and the session spends about 395,000 of the
-  // 250,000-token conversation budget. Expected to fail until backtest results reach the model bounded.
-  test.fail(true, "Backtest results reach the model unbounded (docs/milestones/PARKING.md)");
-  await replayFirstSession(journey, { contextWindow: CONTEXT_WINDOW }, async ({ scene }) => {
-    const budget = scene.view.getByTestId("krell-budget");
-    await expect(budget).toBeVisible();
-    await expect(budget).not.toContainText("Token budget reached");
-  });
+  // 250,000-token conversation budget. M39.22 bounds results to the model, which flips this test.
+  try {
+    await replayFirstSession(journey, { contextWindow: CONTEXT_WINDOW }, async ({ scene }) => {
+      const budget = scene.view.getByTestId("krell-budget");
+      await expect(budget).toBeVisible();
+      await expect(budget).not.toContainText("Token budget reached");
+    });
+  } catch (error) {
+    // Only the context-window refusal is the pinned failure. Anything else (a broken seed, a script step that
+    // no longer matches, a missing card) is a real failure and is rethrown before `test.fail()` is called.
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/was refused: .*over the model's \d+-token context window/s.test(message)) throw error;
+    test.fail(true, "Backtest results reach the model unbounded (docs/milestones/PARKING.md; M39.22)");
+    throw error;
+  }
 });
