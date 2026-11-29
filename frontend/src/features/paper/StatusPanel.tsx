@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useReducer, useRef, useState, type JSX } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { DiagnosticReport } from "../diagnostics/DiagnosticReport";
 import { getCsrf } from "../../session";
@@ -687,6 +687,32 @@ function DailyLossLimitControl({ venue, pair }: { venue: string; pair: string })
   );
 }
 
+/**
+ * What a confirmed stop did, in a polite live region at the top of the panel.
+ * It takes focus so a second press never lands on another run's Stop button.
+ */
+function StoppedNote({ text }: { text: string }): JSX.Element {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    ref.current?.focus();
+  }, [text]);
+  return (
+    <div
+      ref={ref}
+      role="status"
+      tabIndex={-1}
+      className="kbot-paper-status__stopped-note"
+      data-testid="paper-status-stopped-note"
+    >
+      <p>{text}</p>
+    </div>
+  );
+}
+
+function marketLabel(row: Pick<PaperStatus, "pack_id" | "venue" | "pair"> | null | undefined): string {
+  return `${row?.pack_id ?? "paper run"} on ${row?.venue ?? ""} ${row?.pair ?? ""}`.replace(/ +/g, " ").trim();
+}
+
 function reducer(state: PanelState, action: PanelAction): PanelState {
   switch (action.type) {
     case "status": {
@@ -1199,6 +1225,10 @@ export function StatusPanel({
   // holds only while the shell's own selection is the one it replaced.
   const propKey = propSelect ? `${propSelect.venue}\0${propSelect.pair}` : "";
   const [followed, setFollowed] = useState<{ propKey: string; market: PaperStatusSelect } | null>(null);
+  const [stoppedNote, setStoppedNote] = useState<string | null>(null);
+  useEffect(() => {
+    setStoppedNote(null);
+  }, [propKey]);
   const statusSelect =
     followed !== null && followed.propKey === propKey ? followed.market : propSelect;
   const health = usePaperHealth(client, statusSelect, state.status);
@@ -1417,6 +1447,9 @@ export function StatusPanel({
     }
     inFlightRef.current = true;
     autoReadInFlightRef.current = source === "auto";
+    if (source === "manual") {
+      setStoppedNote(null);
+    }
     const epoch = ++epochRef.current;
     try {
       const next = await client.getStatus(statusSelect);
@@ -1475,6 +1508,7 @@ export function StatusPanel({
     }
     inFlightRef.current = true;
     const epoch = ++epochRef.current;
+    setStoppedNote(null);
     dispatch({ type: "command-start", command });
     try {
       let result: PaperCommandResult;
@@ -1599,6 +1633,7 @@ export function StatusPanel({
     // Show another running strategy when there is one; the start form
     // appears only when nothing is running.
     const epoch = ++epochRef.current;
+    const stopped = `Stopped ${marketLabel(current)}.`;
     try {
       const next = await client.getStatus(undefined);
       if (
@@ -1608,12 +1643,19 @@ export function StatusPanel({
         !next.pair ||
         (next.venue === current?.venue && next.pair === current?.pair)
       ) {
+        if (epoch === epochRef.current) {
+          setStoppedNote(stopped);
+        }
         return;
       }
       setFollowed({ propKey, market: { venue: next.venue, pair: next.pair } });
       dispatch({ type: "status", status: next });
+      setStoppedNote(`${stopped} Showing ${marketLabel(next)}, still running.`);
     } catch {
       // The stop is confirmed; Refresh status reconciles the rest.
+      if (epoch === epochRef.current) {
+        setStoppedNote(stopped);
+      }
     }
   };
 
@@ -1712,6 +1754,7 @@ export function StatusPanel({
           {nextActionLabel}
         </p>
       </header>
+      {stoppedNote !== null ? <StoppedNote text={stoppedNote} /> : null}
       <div className="kbot-paper-status__body">
         <div
           className="kbot-paper-status__first-viewport"

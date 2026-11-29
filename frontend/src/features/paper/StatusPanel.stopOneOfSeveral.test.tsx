@@ -51,6 +51,49 @@ describe("StatusPanel after stopping one of several runs", () => {
     expect(screen.queryByTestId("paper-arm-form")).toBeNull();
   });
 
+  it("says what stopped and what still runs, and holds focus on that note", async () => {
+    const client = makeClient(["ETH-USD", "BTC-USD"]);
+    render(<StatusPanel client={client} select={{ venue: "coinbase", pair: "ETH-USD" }} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^stop paper run$/i }));
+    const note = await screen.findByRole("status");
+    expect(note.getAttribute("data-testid")).toBe("paper-status-stopped-note");
+    expect(note.textContent).toBe(
+      "Stopped pack-ETH-USD on coinbase ETH-USD. Showing pack-BTC-USD on coinbase BTC-USD, still running.",
+    );
+    expect(document.activeElement).toBe(note);
+    expect(document.activeElement?.textContent).not.toMatch(/stop paper run/i);
+  });
+
+  it("says what stopped when nothing else runs, and holds focus on that note", async () => {
+    const client = makeClient(["ETH-USD"]);
+    render(<StatusPanel client={client} select={{ venue: "coinbase", pair: "ETH-USD" }} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^stop paper run$/i }));
+    const note = await screen.findByRole("status");
+    expect(note.textContent).toBe("Stopped pack-ETH-USD on coinbase ETH-USD.");
+    expect(document.activeElement).toBe(note);
+  });
+
+  it("clears the note on a manual refresh and on the next command", async () => {
+    const client = makeClient(["ETH-USD", "BTC-USD", "SOL-USD"]);
+    (client as unknown as { pauseEntries: unknown }).pauseEntries = vi.fn().mockResolvedValue({
+      schema_version: "1",
+      code: "entries_paused",
+      ok: true,
+      message: "paused",
+      effect: "changed",
+    });
+    render(<StatusPanel client={client} select={{ venue: "coinbase", pair: "ETH-USD" }} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^stop paper run$/i }));
+    await screen.findByRole("status");
+    fireEvent.click(screen.getByRole("button", { name: /refresh status/i }));
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: /^stop paper run$/i }));
+    await screen.findByRole("status");
+    fireEvent.click(screen.getByRole("button", { name: /pause new buys/i }));
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  });
+
   it("shows the start form when nothing else is running", async () => {
     const client = makeClient(["ETH-USD"]);
     render(<StatusPanel client={client} select={{ venue: "coinbase", pair: "ETH-USD" }} />);
