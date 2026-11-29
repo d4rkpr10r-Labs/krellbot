@@ -81,6 +81,8 @@ export type KrellConversationBody = {
   budget: KrellBudget | null;
   /** The stored mode; null until the person (or Krell, with `set_profile`) chooses one. */
   mode: KrellMode | null;
+  /** The context ring's numbers after a reload (M39.8): the engine's `context`, or null to hide the ring. */
+  context: KrellContext | null;
 };
 
 export type KrellRefusal = { ok: false; code: string; message: string };
@@ -259,6 +261,16 @@ function wholeCount(value: unknown): number | null {
  */
 export function toContext(raw: unknown): KrellContext | null {
   if (!isRecord(raw) || raw.reported !== true) return null;
+  return reloadedContext(raw);
+}
+
+/**
+ * The context ring's numbers from the conversation read's `context`
+ * (`{input_tokens, context_window}`, or null): the engine sends it only for a
+ * last request the provider reported, on the active model, with a known window.
+ */
+export function reloadedContext(raw: unknown): KrellContext | null {
+  if (!isRecord(raw)) return null;
   const inputTokens = wholeCount(raw.input_tokens);
   const contextWindow = wholeCount(raw.context_window);
   if (inputTokens === null || contextWindow === null || contextWindow === 0) return null;
@@ -336,6 +348,7 @@ export function createKrellClient(): KrellClient {
           connection: toConnection(record.connection),
           budget: toBudget(record.budget),
           mode: toMode(isRecord(record.profile) ? record.profile.mode : null),
+          context: reloadedContext(record.context),
         };
       } catch {
         return { ok: false, code: "network_error", message: NETWORK_MESSAGE };

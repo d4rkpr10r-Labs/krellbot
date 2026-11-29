@@ -67,7 +67,7 @@ function greeted() {
   ];
 }
 
-function conversation(budgetBody: unknown = budget(), connection: unknown = CONNECTION) {
+function conversation(budgetBody: unknown = budget(), connection: unknown = CONNECTION, context: unknown = null) {
   return {
     schema_version: "1",
     ok: true,
@@ -77,6 +77,7 @@ function conversation(budgetBody: unknown = budget(), connection: unknown = CONN
     budget: budgetBody,
     connection,
     disclosure: "Sent to OpenAI.",
+    context,
   };
 }
 
@@ -133,6 +134,10 @@ function ring(): HTMLElement | null {
   return screen.queryByTestId("krell-context-ring");
 }
 
+function tip(): HTMLElement | null {
+  return screen.queryByTestId("krell-context-tip");
+}
+
 describe("The context ring's numbers", () => {
   it("reads 'N of W tokens in context (P%)' with the person's locale grouping", () => {
     expect(contextLabel({ inputTokens: 18240, contextWindow: 128000 })).toBe(
@@ -169,14 +174,15 @@ describe("The context ring's numbers", () => {
     expect(toContext({ type: "usage", input_tokens: 18240, context_window: 128000 })).toBeNull();
   });
 
-  it("has an accessible name and a tooltip with the same numbers, and draws the share as its arc", () => {
+  it("is a button named with the numbers, its tip reads the same, and its arc draws the share", () => {
     render(<ContextRing context={{ inputTokens: 32000, contextWindow: 128000 }} />);
     const text = `${n(32000)} of ${n(128000)} tokens in context (25%)`;
-    const shown = screen.getByRole("img", { name: text });
+    const shown = screen.getByRole("button", { name: text });
     expect(shown.getAttribute("data-testid")).toBe("krell-context-ring");
-    expect(screen.getByTestId("krell-context-tip").textContent).toBe(text);
-    // Reachable by keyboard, so the tooltip is not mouse-only.
-    expect(shown.tabIndex).toBe(0);
+    expect(shown.getAttribute("type")).toBe("button");
+    expect(tip()).toBeNull();
+    fireEvent.click(shown);
+    expect(tip()?.textContent).toBe(text);
     const arc = shown.querySelector<SVGCircleElement>(".kbot-krell__context-arc");
     expect(arc).not.toBeNull();
     const [filled, total] = (arc?.getAttribute("stroke-dasharray") ?? "").split(" ").map(Number);
@@ -188,6 +194,78 @@ describe("The context ring's numbers", () => {
     const arc = screen.getByTestId("krell-context-ring").querySelector(".kbot-krell__context-arc");
     const [filled, total] = (arc?.getAttribute("stroke-dasharray") ?? "").split(" ").map(Number);
     expect(filled).toBeCloseTo(total, 5);
+  });
+});
+
+describe("The context ring's tip", () => {
+  const CONTEXT = { inputTokens: 18240, contextWindow: 128000 };
+  const TEXT = `${n(18240)} of ${n(128000)} tokens in context (14%)`;
+
+  function renderRing() {
+    render(
+      <div>
+        <ContextRing context={CONTEXT} />
+        <button type="button">Elsewhere</button>
+      </div>,
+    );
+    const button = screen.getByRole("button", { name: TEXT });
+    return { button, wrapper: button.parentElement as HTMLElement };
+  }
+
+  it("opens on a tap, as on a phone, and a second tap closes it", () => {
+    const { button, wrapper } = renderRing();
+    // A tap: a touch pointer (no hover), then the press.
+    fireEvent.pointerEnter(wrapper, { pointerType: "touch" });
+    expect(tip()).toBeNull();
+    fireEvent.click(button);
+    expect(tip()?.textContent).toBe(TEXT);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(button);
+    expect(tip()).toBeNull();
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("opens from the keyboard and closes on Escape", () => {
+    const { button } = renderRing();
+    button.focus();
+    fireEvent.click(button); // Enter or Space on a button
+    expect(tip()).not.toBeNull();
+    fireEvent.keyDown(button, { key: "Escape" });
+    expect(tip()).toBeNull();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("closes on Escape even when focus is elsewhere, and when hover opened it", () => {
+    const { wrapper } = renderRing();
+    fireEvent.pointerEnter(wrapper, { pointerType: "mouse" });
+    expect(tip()).not.toBeNull();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(tip()).toBeNull();
+    // It stays closed while the pointer stays, and hover opens it again once the pointer has left.
+    fireEvent.pointerLeave(wrapper, { pointerType: "mouse" });
+    fireEvent.pointerEnter(wrapper, { pointerType: "mouse" });
+    expect(tip()).not.toBeNull();
+  });
+
+  it("closes when focus leaves the ring", () => {
+    const { button } = renderRing();
+    button.focus();
+    fireEvent.click(button);
+    expect(tip()).not.toBeNull();
+    fireEvent.blur(button);
+    screen.getByRole("button", { name: "Elsewhere" }).focus();
+    expect(tip()).toBeNull();
+  });
+
+  it("opens on mouse hover and stays open while the pointer moves onto the tip itself", () => {
+    const { wrapper } = renderRing();
+    fireEvent.pointerEnter(wrapper, { pointerType: "mouse" });
+    const shown = tip();
+    expect(shown?.textContent).toBe(TEXT);
+    // The tip is inside the hovered area, so moving onto it is no pointer leave.
+    expect(wrapper.contains(shown)).toBe(true);
+    fireEvent.pointerLeave(wrapper, { pointerType: "mouse" });
+    expect(tip()).toBeNull();
   });
 });
 
@@ -250,16 +328,34 @@ describe("The context ring in the chat", () => {
     );
   });
 
-  it("starts hidden after a reload, until a request reports again", async () => {
-    installEngine([[{ type: "message_done", text: "Hi." }, usage({})]]);
-    const first = renderTab();
-    await send("Hi");
-    expect(await screen.findByTestId("krell-context-ring")).toBeDefined();
-    first.unmount();
-
+  it("fills from the conversation read after a reload, with the engine's numbers", async () => {
+    installEngine([], () => conversation(budget(), CONNECTION, { input_tokens: 18240, context_window: 128000 }));
     renderTab();
-    await screen.findByTestId("krell-input");
-    expect(ring()).toBeNull();
+    const shown = await screen.findByTestId("krell-context-ring");
+    expect(shown.getAttribute("aria-label")).toBe(`${n(18240)} of ${n(128000)} tokens in context (14%)`);
+  });
+
+  it("stays hidden after a reload when the engine sends no context, and never keeps an older number", async () => {
+    let reloaded: unknown = { input_tokens: 18240, context_window: 128000 };
+    installEngine([[{ type: "error", code: "provider_unavailable", message: "Down." }]], () =>
+      conversation(budget(), CONNECTION, reloaded),
+    );
+    renderTab();
+    expect(await screen.findByTestId("krell-context-ring")).toBeDefined();
+    // A first-answer error makes the provider read the thread again; the engine now sends no context.
+    reloaded = null;
+    await send("Hi");
+    await screen.findByText("Down.");
+    await waitFor(() => expect(ring()).toBeNull());
+
+    cleanup();
+    for (const bad of [null, { input_tokens: 18240 }, { input_tokens: 18240, context_window: 0 }, { input_tokens: -1, context_window: 9 }]) {
+      reloaded = bad;
+      const view = renderTab();
+      await screen.findByTestId("krell-input");
+      expect(ring()).toBeNull();
+      view.unmount();
+    }
   });
 
   it("goes away when the conversation is cleared", async () => {
@@ -272,11 +368,11 @@ describe("The context ring in the chat", () => {
     await waitFor(() => expect(ring()).toBeNull());
   });
 
-  it("goes away when the conversation now runs on another model", async () => {
+  it("follows the engine's read over a live number: another model's read sends no context, so it goes", async () => {
     let connection: Record<string, unknown> = CONNECTION;
     installEngine(
       [[{ type: "message_done", text: "Hi." }, usage({})], [{ type: "error", code: "provider_unavailable", message: "Down." }]],
-      () => conversation(budget(), connection),
+      () => conversation(budget(), connection, null),
     );
     renderTab();
     await send("Hi");
@@ -319,5 +415,16 @@ describe("The context ring's styles", () => {
     );
     const ringRules = css.slice(css.indexOf("/* Context ring"), css.indexOf("/* End context ring */"));
     expect(ringRules).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+  });
+
+  it("lets the tip take the pointer, bridges the gap to the ring, and gives the button a touch-size target", () => {
+    const ringRules = css.slice(css.indexOf("/* Context ring"), css.indexOf("/* End context ring */"));
+    expect(ringRules).not.toContain("pointer-events: none");
+    expect(ringRules).not.toContain(":hover");
+    expect(rule(".kbot-krell__context-tip::after")).toContain('content: ""');
+    expect(rule(".kbot-krell__context-button")).toContain("width: 34px");
+    const phone = ringRules.slice(ringRules.indexOf("@media (max-width: 640px)"));
+    expect(phone).toContain("width: 44px");
+    expect(phone).toContain("height: 44px");
   });
 });

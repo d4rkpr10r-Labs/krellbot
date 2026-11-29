@@ -9,6 +9,12 @@ later event repeats replaces the earlier value; a field sent as null counts as
 not sent. A stream with no ``input_tokens`` or ``output_tokens``, or with a
 count that is not a whole number of zero or more, yields no :class:`Usage`:
 the call is not reported.
+
+The output count is final only once a ``message_delta`` has given
+``output_tokens``: ``message_start`` carries an opening count (often 1). Usage
+seen before that, sent ahead of an error or a ``message_stop`` with no
+``message_delta``, is marked ``final=False``, and Krell counts that call as
+not reported.
 """
 
 from __future__ import annotations
@@ -135,6 +141,8 @@ class AnthropicMessagesAdapter:
 
         # The latest value of each usage field; None marks one that was sent but unreadable.
         counts: dict[str, int | None] = {}
+        # Whether a message_delta has given the final output count.
+        final = False
         stop_reason: str | None = None
         blocks: dict[int, dict[str, Any]] = {}
         finished = False
@@ -150,7 +158,8 @@ class AnthropicMessagesAdapter:
                 )
             if kind == "message_start":
                 message = event.get("message")
-                usage_box[0] = _merge_usage(counts, message.get("usage") if isinstance(message, dict) else None)
+                usage = message.get("usage") if isinstance(message, dict) else None
+                usage_box[0] = _merge_usage(counts, usage, final=final)
             elif kind == "content_block_start":
                 block = event.get("content_block")
                 if not isinstance(block, dict) or not isinstance(event.get("index"), int):
@@ -193,7 +202,9 @@ class AnthropicMessagesAdapter:
                 delta = event.get("delta") or {}
                 if isinstance(delta, dict) and delta.get("stop_reason"):
                     stop_reason = str(delta["stop_reason"])
-                usage_box[0] = _merge_usage(counts, event.get("usage"))
+                usage = event.get("usage")
+                final = final or (isinstance(usage, dict) and _count(usage.get("output_tokens")) is not None)
+                usage_box[0] = _merge_usage(counts, usage, final=final)
             elif kind == "message_stop":
                 finished = True
                 break
@@ -211,11 +222,12 @@ class AnthropicMessagesAdapter:
         yield Done(stop_reason or "end_turn")
 
 
-def _merge_usage(counts: dict[str, int | None], usage: Any) -> Usage | None:
+def _merge_usage(counts: dict[str, int | None], usage: Any, *, final: bool) -> Usage | None:
     """Fold one event's usage into ``counts`` (a later value replaces an earlier one); the call's usage so far.
 
     A field sent as null is taken as not sent. None unless the input and
     output counts are both known and every count that was sent is readable.
+    ``final`` says whether a ``message_delta`` has given the output count yet.
     """
     if isinstance(usage, dict):
         for field in _USAGE_FIELDS:
@@ -224,7 +236,7 @@ def _merge_usage(counts: dict[str, int | None], usage: Any) -> Usage | None:
     known = {field: value for field, value in counts.items() if value is not None}
     if len(known) < len(counts) or "input_tokens" not in known or "output_tokens" not in known:
         return None
-    return Usage(sum(known.get(field, 0) for field in _INPUT_FIELDS), known["output_tokens"])
+    return Usage(sum(known.get(field, 0) for field in _INPUT_FIELDS), known["output_tokens"], final=final)
 
 
 def _count(value: Any) -> int | None:

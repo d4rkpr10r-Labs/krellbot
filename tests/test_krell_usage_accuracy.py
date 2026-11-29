@@ -549,12 +549,14 @@ def test_a_call_that_streamed_text_and_then_failed_without_usage_is_an_unreporte
     ]
 
 
-def test_a_call_that_reported_usage_and_then_failed_keeps_the_reported_numbers(home):
+def test_a_call_that_sent_its_final_usage_and_then_failed_keeps_the_reported_numbers(home):
     _connect(home)
     lines = sse(
         {"choices": [{"index": 0, "delta": {"content": "Half"}, "finish_reason": None}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
         {"choices": [], "usage": {"prompt_tokens": 900, "completion_tokens": 4}},
     )
+    # The connection drops after the final usage chunk, before [DONE].
     model = ScriptedModel([[*lines, TransportError(None, "connection reset")]])
     events = Client(home, model).stream("/api/v1/krell/messages", {"text": "Hello"})
     assert [(u["reported"], u["input_tokens"], u["output_tokens"]) for u in _of(events, "usage")] == [(True, 900, 4)]
@@ -565,6 +567,136 @@ def test_a_call_that_reported_usage_and_then_failed_keeps_the_reported_numbers(h
         1,
         0,
     )
+
+
+def _unreported_once(conn_id: str, model_id: str) -> list[dict]:
+    return [
+        {
+            "connection_id": conn_id,
+            "model_id": model_id,
+            "input_tokens": None,
+            "output_tokens": None,
+            "reported_calls": 0,
+            "unreported_calls": 1,
+        }
+    ]
+
+
+def test_a_running_chat_count_before_the_finish_reason_is_never_stored_as_reported(home):
+    """Some servers send usage on every chunk. Before the finish_reason chunk that is a running count."""
+    conn_id = _connect(home)
+    lines = sse(
+        {
+            "choices": [{"index": 0, "delta": {"content": "Hel"}, "finish_reason": None}],
+            "usage": {"prompt_tokens": 18_240, "completion_tokens": 1},
+        },
+        {
+            "choices": [{"index": 0, "delta": {"content": "lo"}, "finish_reason": None}],
+            "usage": {"prompt_tokens": 18_240, "completion_tokens": 2},
+        },
+    )
+    model = ScriptedModel([[*lines, TransportError(None, "connection reset")]])
+    events = Client(home, model).stream("/api/v1/krell/messages", {"text": "Hello"})
+    assert _of(events, "error")
+    assert [(u["reported"], u["input_tokens"]) for u in _of(events, "usage")] == [(False, None)]
+    assert _summary(home) == _unreported_once(conn_id, "gpt-test")
+
+    # The adapter still passes the running count on, marked as not final.
+    adapter = _chat([*lines, "data: {not json\n", "\n"])
+    out = _run(adapter)
+    assert [(u, u.final) for u in _usages(out)] == [(Usage(18_240, 2), False)]
+
+    # On and after the finish_reason chunk, the count is final.
+    finished = _chat(
+        sse(
+            {
+                "choices": [{"index": 0, "delta": {"content": "Hi"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 18_240, "completion_tokens": 3},
+            },
+            "[DONE]",
+        )
+    )
+    assert [(u, u.final) for u in _usages(_run(finished))] == [(Usage(18_240, 3), True)]
+
+
+def _anthropic_connection(home: Path) -> str:
+    store = ConnectionStore(home, allow_injected_fake_backend=True)
+    conn = store.add("anthropic", model="claude-test", credential=KEY)
+    store.activate(conn.id)
+    store.set_capability(conn.id, "tools")
+    return conn.id
+
+
+_OPENING = {"type": "message_start", "message": {"id": "m", "usage": {"input_tokens": 18_240, "output_tokens": 1}}}
+_TEXT = [
+    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+    {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Half an ans"}},
+]
+_OVERLOADED = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+
+
+def test_anthropic_text_then_a_dropped_connection_is_unreported_never_the_opening_count(home):
+    conn_id = _anthropic_connection(home)
+    stream = [*sse(_OPENING, *_TEXT, named=True), TransportError(None, "connection reset")]
+    events = Client(home, ScriptedModel([stream])).stream("/api/v1/krell/messages", {"text": "Hello"})
+    assert _of(events, "error")
+    assert [u["reported"] for u in _of(events, "usage")] == [False]
+    assert _summary(home) == _unreported_once(conn_id, "claude-test")
+    assert ConversationStore(home).conversation_tokens() == 0
+
+
+def test_anthropic_text_then_an_overloaded_error_is_unreported_never_the_opening_count(home):
+    conn_id = _anthropic_connection(home)
+    stream = sse(_OPENING, *_TEXT, _OVERLOADED, named=True)
+    events = Client(home, ScriptedModel([stream])).stream("/api/v1/krell/messages", {"text": "Hello"})
+    assert _of(events, "error")[0]["code"] == "provider_unavailable"
+    assert [u["reported"] for u in _of(events, "usage")] == [False]
+    assert _summary(home) == _unreported_once(conn_id, "claude-test")
+    assert ConversationStore(home).conversation_tokens() == 0
+
+
+def test_anthropic_opening_count_then_an_error_with_no_answer_is_not_counted(home):
+    _anthropic_connection(home)
+    stream = sse(_OPENING, _OVERLOADED, named=True)
+    events = Client(home, ScriptedModel([stream])).stream("/api/v1/krell/messages", {"text": "Hello"})
+    assert _of(events, "error")
+    assert _of(events, "usage") == []
+    assert _summary(home) == []
+
+
+def test_anthropic_message_stop_with_no_message_delta_is_unreported(home):
+    conn_id = _anthropic_connection(home)
+    stream = sse(_OPENING, *_TEXT, {"type": "content_block_stop", "index": 0}, {"type": "message_stop"}, named=True)
+    events = Client(home, ScriptedModel([stream])).stream("/api/v1/krell/messages", {"text": "Hello"})
+    assert not _of(events, "error")
+    assert [u["reported"] for u in _of(events, "usage")] == [False]
+    assert _summary(home) == _unreported_once(conn_id, "claude-test")
+
+
+def test_anthropic_usage_is_final_only_once_a_message_delta_gives_the_output_count():
+    no_delta = sse(_OPENING, *_TEXT, {"type": "content_block_stop", "index": 0}, {"type": "message_stop"}, named=True)
+    assert [(u, u.final) for u in _usages(_run(_anthropic(no_delta)))] == [(Usage(18_240, 1), False)]
+
+    errored = sse(_OPENING, *_TEXT, _OVERLOADED, named=True)
+    assert [(u, u.final) for u in _usages(_run(_anthropic(errored)))] == [(Usage(18_240, 1), False)]
+
+    # A message_delta with no output count does not make the opening count final either.
+    stop_only = _anthropic_stream(start_usage=_OPENING["message"]["usage"], deltas=[{}])
+    assert [(u, u.final) for u in _usages(_run(_anthropic(stop_only)))] == [(Usage(18_240, 1), False)]
+
+    complete = _anthropic_stream(start_usage=_OPENING["message"]["usage"], deltas=[{"output_tokens": 312}])
+    assert [(u, u.final) for u in _usages(_run(_anthropic(complete)))] == [(Usage(18_240, 312), True)]
+
+    # Once given, the final count stands even if the stream then breaks.
+    delta_then_error = sse(
+        _OPENING,
+        *_TEXT,
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 312}},
+        _OVERLOADED,
+        named=True,
+    )
+    assert [(u, u.final) for u in _usages(_run(_anthropic(delta_then_error)))] == [(Usage(18_240, 312), True)]
 
 
 def test_anthropic_cache_tokens_reach_the_store_exactly(home):
@@ -622,46 +754,148 @@ def test_responses_api_usage_reaches_the_store_exactly(home, monkeypatch):
     )
 
 
-def test_the_usage_event_carries_the_context_window_from_the_providers_model_list(home):
-    _connect(home)
-    model = ScriptedModel(
-        [reply_text("Hi.", usage=(18_240, 312)), reply_text("Again.", usage=(19_000, 20))],
-        json_responses=[{"data": [{"id": "gpt-test", "context_window": 128_000}, {"id": "gpt-other"}]}],
-    )
-    client = Client(home, model)
-    first = client.stream("/api/v1/krell/messages", {"text": "Hello"})
-    second = client.stream("/api/v1/krell/messages", {"text": "Again"})
+class GatedModelList(ScriptedModel):
+    """A scripted model whose model list answers only once the test releases it."""
 
-    assert [(u["input_tokens"], u["context_window"]) for u in _of(first + second, "usage")] == [
-        (18_240, 128_000),
-        (19_000, 128_000),
-    ]
-    # One model list, from the provider itself: nothing else is asked, and nothing goes anywhere else.
+    def __init__(self, replies: list, models: dict) -> None:
+        super().__init__(replies, json_responses=[models])
+        self.asked = threading.Event()
+        self.release = threading.Event()
+
+    def get_json(self, url: str, headers: dict[str, str], timeout: float) -> dict:
+        self.asked.set()
+        assert self.release.wait(10), "the test never released the model list"
+        return super().get_json(url, headers, timeout)
+
+
+_LISTED = {"data": [{"id": "gpt-test", "context_window": 128_000}, {"id": "gpt-other"}]}
+
+
+def _warmed(home: Path, conn_id: str) -> None:
+    warm = krell_loop.context_warm(home, conn_id)
+    assert warm is not None
+    warm.join(10)
+    assert not warm.is_alive()
+
+
+def test_a_turn_never_waits_on_the_context_window_and_shows_it_once_the_cache_holds_it(home):
+    conn_id = _connect(home)
+    model = GatedModelList([reply_text("Hi.", usage=(18_240, 312)), reply_text("Again.", usage=(19_000, 20))], _LISTED)
+    client = Client(home, model)
+    # The model list is held back for the whole first turn: the turn ends anyway, with no window yet.
+    first = client.stream("/api/v1/krell/messages", {"text": "Hello"})
+    assert model.asked.wait(10)
+    assert [(u["input_tokens"], u["context_window"]) for u in _of(first, "usage")] == [(18_240, None)]
+
+    model.release.set()
+    _warmed(home, conn_id)
+    assert ai_models.cached_context_window(home, conn_id, "gpt-test") == 128_000
+    second = client.stream("/api/v1/krell/messages", {"text": "Again"})
+    assert [(u["input_tokens"], u["context_window"]) for u in _of(second, "usage")] == [(19_000, 128_000)]
+
+    # One model list per connection per process, from the provider itself; nothing goes anywhere else.
     assert [r["url"] for r in model.get_requests] == ["https://api.openai.com/v1/models"]
     assert all(r["url"].startswith("https://api.openai.com/") for r in model.requests)
 
 
 def test_the_context_window_is_null_when_the_provider_does_not_say(home):
-    _connect(home)
+    conn_id = _connect(home)
     model = ScriptedModel(
-        [reply_text("Hi.", usage=(18_240, 312))],
+        [reply_text("Hi.", usage=(18_240, 312)), reply_text("Again.", usage=(18_300, 12))],
         json_responses=[{"data": [{"id": "gpt-test"}]}],
     )
-    events = Client(home, model).stream("/api/v1/krell/messages", {"text": "Hello"})
+    client = Client(home, model)
+    client.stream("/api/v1/krell/messages", {"text": "Hello"})
+    _warmed(home, conn_id)
+    events = client.stream("/api/v1/krell/messages", {"text": "Again"})
     [usage] = _of(events, "usage")
     assert (usage["reported"], usage["context_window"]) == (True, None)
 
 
-def test_an_unreported_call_sends_no_context_window_and_asks_for_none(home):
-    _connect(home)
+def test_an_unreported_call_sends_no_context_window(home):
+    conn_id = _connect(home)
     model = ScriptedModel(
-        [reply_text("Hi.", usage=None)],
-        json_responses=[{"data": [{"id": "gpt-test", "context_window": 128_000}]}],
+        [reply_text("Hi.", usage=(10, 5)), reply_text("Again.", usage=None)],
+        json_responses=[_LISTED],
     )
-    events = Client(home, model).stream("/api/v1/krell/messages", {"text": "Hello"})
+    client = Client(home, model)
+    client.stream("/api/v1/krell/messages", {"text": "Hello"})
+    _warmed(home, conn_id)
+    events = client.stream("/api/v1/krell/messages", {"text": "Again"})
     [usage] = _of(events, "usage")
     assert (usage["reported"], usage["context_window"]) == (False, None)
-    assert model.get_requests == []
+
+
+def test_the_cached_window_read_does_no_io(home, monkeypatch):
+    conn_id = _connect(home)
+
+    def no_io(*args, **kwargs):
+        raise AssertionError("cached_context_window must not list models")
+
+    monkeypatch.setattr(ai_models, "list_for_connection", no_io)
+    monkeypatch.setattr(ConnectionStore, "credential", no_io)
+    assert ai_models.cached_context_window(home, conn_id, "gpt-test") is None
+    ai_models._remember(home, conn_id, [ai_models.ModelInfo("gpt-test", None, 128_000)])
+    assert ai_models.cached_context_window(home, conn_id, "gpt-test") == 128_000
+    assert ai_models.cached_context_window(home, conn_id, "gpt-other") is None
+    assert ai_models.cached_context_window(home, "c_bbbbbbbbbbbb", "gpt-test") is None
+
+
+# ---- the ring after a reload --------------------------------------------------------------------
+
+
+def _reloaded_context(client: Client) -> object:
+    return client.json("GET", "/api/v1/krell/conversation")["context"]
+
+
+def test_a_reload_carries_the_last_reported_requests_input_and_the_cached_window(home):
+    conn_id = _connect(home)
+    model = ScriptedModel(
+        [reply_text("Hi.", usage=(18_240, 312)), reply_text("Again.", usage=None)],
+        json_responses=[_LISTED],
+    )
+    client = Client(home, model)
+    assert _reloaded_context(client) is None  # nothing has been asked yet
+    client.stream("/api/v1/krell/messages", {"text": "Hello"})
+    _warmed(home, conn_id)
+    assert _reloaded_context(client) == {"input_tokens": 18_240, "context_window": 128_000}
+
+    # The conversation read itself never reads the keychain or lists models.
+    asked = len(model.get_requests)
+    assert _reloaded_context(client) == {"input_tokens": 18_240, "context_window": 128_000}
+    assert len(model.get_requests) == asked
+
+    # The last request was not reported: the ring hides, never showing the older number.
+    client.stream("/api/v1/krell/messages", {"text": "Again"})
+    assert _reloaded_context(client) is None
+
+
+def test_a_reload_shows_no_ring_after_a_clear_a_model_change_or_an_engine_restart(home):
+    conn_id = _connect(home)
+    model = ScriptedModel([reply_text("Hi.", usage=(18_240, 312))], json_responses=[_LISTED])
+    client = Client(home, model)
+    client.stream("/api/v1/krell/messages", {"text": "Hello"})
+    _warmed(home, conn_id)
+    assert _reloaded_context(client) == {"input_tokens": 18_240, "context_window": 128_000}
+
+    # An engine restart empties the cache: the window is unknown, so no ring.
+    ai_models.clear_context_cache()
+    assert _reloaded_context(client) is None
+    ai_models._remember(home, conn_id, [ai_models.ModelInfo("gpt-test", None, 128_000)])
+    assert _reloaded_context(client) is not None
+
+    # Another active connection: the last request was not on it.
+    store = ConnectionStore(home, allow_injected_fake_backend=True)
+    other = store.add("openai", model="gpt-other", credential=KEY)
+    store.activate(other.id)
+    store.set_capability(other.id, "tools")
+    assert _reloaded_context(client) is None
+    store.activate(conn_id)
+    assert _reloaded_context(client) is not None
+
+    # A cleared conversation has no last request.
+    client.call("DELETE", "/api/v1/krell/conversation")
+    assert _reloaded_context(client) is None
 
 
 def _direct_loop(home: Path, transport: FakeAiTransport) -> krell_loop.KrellLoop:

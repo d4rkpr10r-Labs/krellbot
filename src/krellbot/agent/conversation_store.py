@@ -268,6 +268,27 @@ class ConversationStore:
             ).fetchone()
         return int(row[0])
 
+    def last_usage(self) -> dict[str, Any] | None:
+        """This conversation's latest call (``cleared`` rows excluded), or None when it has none yet.
+
+        ``{"reported", "input_tokens", "output_tokens", "connection_id", "model_id"}``;
+        the counts are None for an unreported call.
+        """
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT reported, input_tokens, output_tokens, connection_id, model_id FROM usage "
+                "WHERE cleared = 0 ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "reported": bool(row["reported"]),
+            "input_tokens": row["input_tokens"],
+            "output_tokens": row["output_tokens"],
+            "connection_id": row["connection_id"],
+            "model_id": row["model_id"],
+        }
+
     def usage_summary(self, *, since: int) -> list[dict[str, Any]]:
         """Calls at or after ``since``, cleared conversations included, grouped by connection and model.
 

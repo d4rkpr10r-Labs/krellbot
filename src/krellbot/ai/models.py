@@ -292,6 +292,18 @@ def clear_context_cache() -> None:
         _retry_at.clear()
 
 
+def cached_context_window(home: Path, connection_id: str, model_id: str) -> int | None:
+    """The model's context window if the cache already holds it, else None. No I/O: never the keychain or network.
+
+    For callers that must not wait (Krell's turn, the conversation read);
+    :func:`context_window` fills the cache.
+    """
+
+    with _cache_lock:
+        cached = _cache.get((str(home), connection_id))
+        return None if cached is None else cached.get(model_id)
+
+
 def context_window(
     home: Path,
     connection_id: str,

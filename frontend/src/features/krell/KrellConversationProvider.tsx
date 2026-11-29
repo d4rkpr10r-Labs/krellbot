@@ -34,11 +34,13 @@
  * decision, an error, or a newer message of hers. Krell's own
  * `suggest_replies` call is not shown as a step; it changes nothing.
  *
- * M39.8: `context` is the context ring's numbers from the latest `usage`
- * event: the input tokens the provider reported for the last request and the
- * model's window, both as the engine sent them. An unreported request, or an
- * unknown window, clears it, and so do a clear and a reload (the engine does
- * not resend it) or a read that names another model: it is never stale.
+ * M39.8: `context` is the context ring's numbers: the input tokens the
+ * provider reported for the last request and the model's window, both as the
+ * engine sent them, from the latest `usage` event or, on a read, the
+ * conversation's `context`. An unreported request, or an unknown window,
+ * clears it, and so does a clear. A read takes the engine's answer as it is:
+ * the engine sends none unless the last request was reported on the active
+ * model and it knows the window, so the ring is never stale.
  */
 import {
   createContext,
@@ -427,6 +429,7 @@ type Thread = {
   connection: KrellConnection | null;
   budget: KrellBudget | null;
   mode: KrellMode | null;
+  context: KrellContext | null;
 };
 
 type Action =
@@ -479,11 +482,6 @@ function storedMode(event: KrellEvent): KrellMode | null {
   return isRecord(profile) ? toMode(profile.mode) : null;
 }
 
-/** The ring's numbers survive a read only while the read names the same model they were measured on. */
-function sameModel(before: KrellConnection | null, after: KrellConnection | null): boolean {
-  return before !== null && after !== null && before.id === after.id && before.model === after.model;
-}
-
 /**
  * What an event changes besides the display items: the budget, the context
  * ring, the highlight, the mode and the suggestions.
@@ -517,7 +515,7 @@ function reduce(state: State, action: Action): State {
         suggestions: action.suggestions,
         connection: usable(action.connection),
         budget: action.budget ?? state.budget,
-        context: sameModel(state.connection, usable(action.connection)) ? state.context : null,
+        context: action.context,
         mode: action.mode,
       };
     case "load_failed":
@@ -544,7 +542,7 @@ function reduce(state: State, action: Action): State {
         suggestions: action.suggestions,
         connection: usable(action.connection),
         budget: action.budget ?? state.budget,
-        context: sameModel(state.connection, usable(action.connection)) ? state.context : null,
+        context: action.context,
         mode: action.mode,
       };
     case "unsend":
@@ -643,6 +641,7 @@ export function KrellConversationProvider({
         connection: result.connection,
         budget: result.budget,
         mode: result.mode,
+        context: result.context,
       });
       const conn = usable(result.connection);
       if (conn && needsStart(result.messages, conn.id)) await run((h) => api.start(h));
@@ -701,6 +700,7 @@ export function KrellConversationProvider({
           connection: result.connection,
           budget: result.budget,
           mode: result.mode,
+          context: result.context,
         });
       } else {
         dispatch({ type: "unsend" });

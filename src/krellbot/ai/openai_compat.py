@@ -16,7 +16,11 @@ chunk that carries usage (``stream_options.include_usage`` asks for it).
 Responses: ``usage.input_tokens`` and ``usage.output_tokens`` from the terminal
 event. Cached and reasoning tokens are already inside those counts and are
 never added again. Usage missing either count, or with one that is not a whole
-number of zero or more, is not a report: no :class:`Usage` is yielded.
+number of zero or more, is not a report: no :class:`Usage` is yielded. A Chat
+Completions count is final only on or after the ``finish_reason`` chunk; one
+seen before it (a running count) and sent ahead of an error is marked
+``final=False``, and Krell counts that call as not reported. A Responses count
+comes only with a terminal event, so it is always final.
 """
 
 from __future__ import annotations
@@ -226,32 +230,33 @@ class OpenAICompatAdapter:
                 raise StreamFailure(
                     ProviderError(_error_code_from_body(chunk["error"]), "The provider reported an error.")  # type: ignore[arg-type]
                 )
-            usage = chunk.get("usage")
-            if isinstance(usage, dict):
-                # The last chunk with usage is the report, whole: an earlier one never fills its gaps.
-                usage_box[0] = _reported_usage(usage, "prompt_tokens", "completion_tokens")
             choices = chunk.get("choices") or []
             if not isinstance(choices, list):
                 raise BadStream("choices is not a list")
-            if not choices:
-                continue
-            choice = choices[0]
-            if not isinstance(choice, dict):
-                raise BadStream("choice is not an object")
-            delta = choice.get("delta") or {}
-            if not isinstance(delta, dict):
-                raise BadStream("delta is not an object")
-            text = delta.get("content")
-            if isinstance(text, str) and text:
-                yield TextDelta(text)
-            _collect_tool_fragments(delta.get("tool_calls"), pending)
-            reason = choice.get("finish_reason")
-            if reason:
-                finish = str(reason)
-                calls = _finish_tool_calls(pending)
-                pending = {}
-                for call in calls:
-                    yield ToolCallDone(call)
+            if choices:
+                choice = choices[0]
+                if not isinstance(choice, dict):
+                    raise BadStream("choice is not an object")
+                delta = choice.get("delta") or {}
+                if not isinstance(delta, dict):
+                    raise BadStream("delta is not an object")
+                text = delta.get("content")
+                if isinstance(text, str) and text:
+                    yield TextDelta(text)
+                _collect_tool_fragments(delta.get("tool_calls"), pending)
+                reason = choice.get("finish_reason")
+                if reason:
+                    finish = str(reason)
+                    calls = _finish_tool_calls(pending)
+                    pending = {}
+                    for call in calls:
+                        yield ToolCallDone(call)
+            usage = chunk.get("usage")
+            if isinstance(usage, dict):
+                # The last chunk with usage is the report, whole: an earlier one never fills its gaps. A count
+                # before the finish_reason chunk is a running one (some servers send one on every chunk), so it
+                # is final only on or after that chunk.
+                usage_box[0] = _reported_usage(usage, "prompt_tokens", "completion_tokens", final=finish is not None)
 
         if pending:
             raise BadStream("stream ended inside a tool call")
@@ -574,12 +579,12 @@ def fetch_chatgpt_models(base_url: str, access_token: str, transport: HttpTransp
     return parse_chatgpt_models(transport.get_json(url, {"authorization": f"Bearer {access_token}"}, _MODELS_TIMEOUT))
 
 
-def _reported_usage(usage: dict, input_field: str, output_field: str) -> Usage | None:
+def _reported_usage(usage: dict, input_field: str, output_field: str, *, final: bool = True) -> Usage | None:
     """The call's usage when the provider reported both counts as whole numbers of zero or more, else None."""
     input_tokens, output_tokens = _count(usage.get(input_field)), _count(usage.get(output_field))
     if input_tokens is None or output_tokens is None:
         return None
-    return Usage(input_tokens, output_tokens)
+    return Usage(input_tokens, output_tokens, final=final)
 
 
 def _count(value: Any) -> int | None:

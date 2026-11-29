@@ -3,14 +3,19 @@
  *
  * The chat's only usage display: a small ring in the composer footer showing
  * the last reported request's input tokens as a share of the model's context
- * window. Both numbers come from the engine's `usage` event, which carries
- * what the provider reported and the window from the provider's model list
- * (`toContext`); nothing is estimated. The conversation shows no ring when
- * either number is unknown. The tooltip and the accessible name read the same
- * numbers, grouped for the person's locale. Token counts live in Settings →
- * Usage.
+ * window. Both numbers come from the engine (a `usage` event, or the
+ * conversation read after a reload), which carries what the provider
+ * reported and the window from the provider's model list (`toContext`);
+ * nothing is estimated. The conversation shows no ring when either number is
+ * unknown. Token counts live in Settings → Usage.
+ *
+ * The ring is a button whose accessible name reads the numbers. Its tip
+ * shows the same text: a tap or click (Enter, Space) toggles it, so it opens
+ * on a phone too, and a mouse hovering over the ring shows it. The tip can
+ * itself be hovered without closing; Escape closes it wherever focus is, and
+ * so does focus leaving the button (WCAG 1.4.13).
  */
-import type { JSX } from "react";
+import { useEffect, useState, type JSX } from "react";
 import type { KrellContext } from "./client";
 import "./krell.css";
 
@@ -26,7 +31,7 @@ function percent(inputTokens: number, contextWindow: number): string {
   return `${Math.floor((inputTokens * 100) / contextWindow)}%`;
 }
 
-/** "18,240 of 128,000 tokens in context (14%)": the tooltip and the ring's accessible name. */
+/** "18,240 of 128,000 tokens in context (14%)": the tip and the ring's accessible name. */
 export function contextLabel({ inputTokens, contextWindow }: KrellContext): string {
   return `${NUMBER.format(inputTokens)} of ${NUMBER.format(contextWindow)} tokens in context (${percent(
     inputTokens,
@@ -34,38 +39,76 @@ export function contextLabel({ inputTokens, contextWindow }: KrellContext): stri
   )})`;
 }
 
-/**
- * The ring is focusable so the tooltip opens from the keyboard too. Its
- * accessible name holds the numbers, so the visual tooltip is hidden from
- * assistive technology rather than read twice.
- */
 export function ContextRing({ context }: { context: KrellContext }): JSX.Element {
   const label = contextLabel(context);
   const share = Math.min(context.inputTokens / context.contextWindow, 1);
   const filled = share * CIRCUMFERENCE;
+  // `pinned`: opened by a press. `hovered`: the pointer is on the ring or its tip. `dismissed`: Escape
+  // closed it, so hover alone does not bring it back until the pointer leaves and returns.
+  const [pinned, setPinned] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const open = (pinned || hovered) && !dismissed;
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      setPinned(false);
+      setDismissed(true);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open]);
+
   return (
     <span
       className="kbot-krell__context"
-      data-testid="krell-context-ring"
       data-level={share >= NEARLY_FULL ? "high" : "normal"}
-      role="img"
-      aria-label={label}
-      tabIndex={0}
+      // A mouse only: a tap's emulated hover would open the tip just before the tap's own press closed it.
+      onPointerEnter={(event) => {
+        if (event.pointerType === "mouse") setHovered(true);
+      }}
+      onPointerLeave={(event) => {
+        if (event.pointerType !== "mouse") return;
+        setHovered(false);
+        setDismissed(false);
+      }}
     >
-      <svg className="kbot-krell__context-svg" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
-        <circle className="kbot-krell__context-track" cx="10" cy="10" r={RADIUS} />
-        <circle
-          className="kbot-krell__context-arc"
-          cx="10"
-          cy="10"
-          r={RADIUS}
-          strokeDasharray={`${filled} ${CIRCUMFERENCE}`}
-          transform="rotate(-90 10 10)"
-        />
-      </svg>
-      <span className="kbot-krell__context-tip" aria-hidden="true" data-testid="krell-context-tip">
-        {label}
-      </span>
+      <button
+        type="button"
+        className="kbot-krell__context-button"
+        data-testid="krell-context-ring"
+        aria-label={label}
+        aria-expanded={open}
+        onClick={() => {
+          // A press toggles what is shown: it closes an open tip (even one hover opened) and opens a closed one.
+          setPinned(!open);
+          setDismissed(open);
+        }}
+        onBlur={() => {
+          setPinned(false);
+          setDismissed(false);
+        }}
+      >
+        <svg className="kbot-krell__context-svg" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+          <circle className="kbot-krell__context-track" cx="10" cy="10" r={RADIUS} />
+          <circle
+            className="kbot-krell__context-arc"
+            cx="10"
+            cy="10"
+            r={RADIUS}
+            strokeDasharray={`${filled} ${CIRCUMFERENCE}`}
+            transform="rotate(-90 10 10)"
+          />
+        </svg>
+      </button>
+      {open ? (
+        // The button's name already reads these numbers, so the tip is not read a second time.
+        <span className="kbot-krell__context-tip" aria-hidden="true" data-testid="krell-context-tip">
+          {label}
+        </span>
+      ) : null}
     </span>
   );
 }

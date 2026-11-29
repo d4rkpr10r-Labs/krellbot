@@ -142,23 +142,42 @@
 
 /* Context ring (M39.8): the last reported request's input tokens over the
  * model's context window. Signal tokens only: a hairline-coloured track, a
- * seafoam arc, caution once nearly full. No motion. */
+ * seafoam arc, caution once nearly full. No motion of its own (the shell's
+ * press feedback applies, and stops under reduced motion). The ring is a
+ * button (34px target, 44px on a phone) whose press toggles the tip; negative
+ * margins keep the footer line as low as the 20px ring. Its rules sit under
+ * `.kbot-shell` to outrank the shell's own `.kbot-shell button` chrome. */
 .kbot-krell__context {
   position: relative;
   display: inline-flex;
   flex: none;
   margin-left: auto;
-  border-radius: 50%;
-  cursor: default;
 }
 
-.kbot-krell__context:focus {
+.kbot-shell .kbot-krell__context-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  min-height: 0;
+  margin: -7px -7px -7px 0;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.kbot-shell .kbot-krell__context-button:focus {
   outline: none;
 }
 
-.kbot-krell__context:focus-visible {
+.kbot-shell .kbot-krell__context-button:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+  border-radius: 50%;
 }
 
 .kbot-krell__context-svg {
@@ -182,7 +201,9 @@
   stroke: var(--caution-text);
 }
 
-/* The tooltip opens beside the ring, over the footer line (never over Send), on hover or keyboard focus. */
+/* The tip opens beside the ring, over the footer line (never over Send).
+ * It can be hovered: it takes the pointer, and its ::after bridges the gap
+ * to the ring so moving onto it does not close it. */
 .kbot-krell__context-tip {
   position: absolute;
   top: 50%;
@@ -197,13 +218,27 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  visibility: hidden;
-  pointer-events: none;
 }
 
-.kbot-krell__context:hover .kbot-krell__context-tip,
-.kbot-krell__context:focus-visible .kbot-krell__context-tip {
-  visibility: visible;
+.kbot-krell__context-tip::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  left: 100%;
+  width: 10px;
+}
+
+@media (max-width: 640px) {
+  .kbot-shell .kbot-krell__context-button {
+    width: 44px;
+    height: 44px;
+    margin: -12px -12px -12px 0;
+  }
+
+  .kbot-krell__context-tip {
+    right: calc(100% + 4px);
+  }
 }
 /* End context ring */
 
