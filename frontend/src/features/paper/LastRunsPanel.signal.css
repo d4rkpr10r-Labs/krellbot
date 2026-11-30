@@ -21,7 +21,7 @@
  *   - the header panel names the history and carries the run-count
  *     chip; the runs list panel and the run-detail panel are grouped
  *     surface panels below it;
- *   - run rows keep UTC timestamps in restrained IBM Plex Mono with
+ *   - run rows keep local timestamps in restrained IBM Plex Mono with
  *     tabular numerals, the pair bold, a status chip (sage for an
  *     armed/active run, coral for a failed one, neutral otherwise)
  *     and the last refusal in the coral-derived tone;
@@ -235,7 +235,7 @@
   box-shadow: inset 3px 0 0 var(--seafoam, #a8d8d1);
 }
 
-/* Restrained technical mono: UTC run stamps, venue, counts. */
+/* Restrained technical mono: local run stamps (M40.9), venue, counts. */
 .kbot-paper-runs .kbot-paper-runs__ts,
 .kbot-paper-runs .kbot-paper-runs__venue,
 .kbot-paper-runs .kbot-paper-runs__num {

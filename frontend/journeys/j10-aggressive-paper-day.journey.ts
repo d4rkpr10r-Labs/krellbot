@@ -403,12 +403,27 @@ async function runFills(page: Page, s: Strategy): Promise<string[][]> {
   const rows = await tableRows(detail.getByTestId("paper-last-runs-fills-table"));
   return rows.map((r) => [column(r, "pair"), column(r, "side").toLowerCase(), column(r, "coid")]);
 }
-/** The forward ledger's fill rows: [venue, pair, coid, side]. */
+/**
+ * The forward ledger's fill rows: [venue, pair, coid, side]. Each row's Detail reads in plain words (M40.9), so one
+ * read of the table takes each row's cells, its plain words and its exact detail under Details. A fill's coid and side
+ * come from that exact detail, and its plain words must name the same side.
+ */
 async function ledgerFills(page: Page): Promise<string[][]> {
-  const rows = await tableRows(page.getByTestId("paper-forward-ledger").locator("table"));
-  return rows.filter((r) => column(r, "kind") === "fill").map((r) => {
-    const detail = JSON.parse(column(r, "detail")) as {coid: string; side: string};
-    return [column(r, "venue"), column(r, "pair"), detail.coid, detail.side];
+  const rows = await page.getByTestId("paper-forward-ledger").locator("table").evaluate((el) => {
+    const heads = [...el.querySelectorAll("thead th")].map((th) => (th.textContent ?? "").trim().toLowerCase());
+    return [...el.querySelectorAll("tbody tr")].map((tr) => {
+      const cells = [...tr.querySelectorAll("td")].map((td) => (td.textContent ?? "").trim());
+      return {
+        row: Object.fromEntries(heads.map((head, i) => [head, cells[i] ?? ""])) as Record<string, string>,
+        words: (tr.querySelector("[data-testid=paper-forward-ledger-detail-summary]")?.textContent ?? "").trim(),
+        exact: tr.querySelector("[data-testid=paper-forward-ledger-detail-json]")?.textContent ?? "",
+      };
+    });
+  });
+  return rows.filter(({row}) => column(row, "kind") === "fill").map(({row, words, exact}) => {
+    const detail = JSON.parse(exact) as {coid: string; side: string};
+    expect(words, `the ledger's words for fill ${detail.coid}`).toBe(detail.side === "buy" ? "Buy filled" : "Sell filled");
+    return [column(row, "venue"), column(row, "pair"), detail.coid, detail.side];
   });
 }
 

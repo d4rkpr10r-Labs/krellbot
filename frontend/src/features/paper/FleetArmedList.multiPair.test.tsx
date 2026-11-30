@@ -5,6 +5,7 @@
  */
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { plainTime } from "../../components/format/timeFormat";
 import { FleetArmedList } from "./FleetArmedList";
 import type {
   FleetArmedClient,
@@ -93,8 +94,12 @@ describe("FleetArmedList multi-pair (M16.2)", () => {
     expect(rows[1].getAttribute("data-venue")).toBe("coinbase");
     expect(rows[1].getAttribute("data-pair")).toBe("BTC-USD");
     const ticks = screen.getAllByTestId("fleet-armed-last-tick");
-    expect(ticks[0].textContent).toBe(new Date(1_700_000_100_000).toISOString());
-    expect(ticks[1].textContent).toBe(new Date(1_700_000_200_000).toISOString());
+    expect(ticks[0].textContent).toBe(plainTime(1_700_000_100_000).text);
+    expect(ticks[1].textContent).toBe(plainTime(1_700_000_200_000).text);
+    expect(ticks.map((tick) => tick.getAttribute("title"))).toEqual([
+      "2023-11-14T22:15:00.000Z",
+      "2023-11-14T22:16:40.000Z",
+    ]);
     const results = screen.getAllByTestId("fleet-armed-last-result");
     expect(results[0].textContent).toBe("2 ticks, no refusal");
     expect(results[1].textContent).toBe("1 tick, no refusal");

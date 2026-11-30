@@ -244,6 +244,11 @@
   margin-top: 2px;
 }
 
+/* A last check reads on one line: "Nov 30, 3:28 PM" never drops its PM (M40.9). */
+.kbot-fleet .kbot-fleet__tick-time {
+  white-space: nowrap;
+}
+
 .kbot-fleet .kbot-fleet__chip {
   display: inline-flex;
   align-items: center;

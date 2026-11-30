@@ -6,6 +6,7 @@ import {
   formatPrice,
   formatQuantity,
 } from "../../components/format/decimalFormat";
+import { plainTime } from "../../components/format/timeFormat";
 import type { PaperClient, PaperRun, PaperRunFillAmounts, PaperRunFills, PaperRunsClient } from "./client";
 import {
   LEFT_IN_PLACE_LABEL,
@@ -27,48 +28,60 @@ export type LastRunsPanelProps = {
   refreshKey?: number;
 };
 
-// Run-row times render as UTC ISO strings; a missing, non-finite or
-// out-of-Date-range stamp shows the same "—" as an absent one, never a
-// fabricated date — and never a RangeError that would take the whole
-// history table down with one bad row.
-function formatTime(ts_ms: number): string {
-  if (!ts_ms || !Number.isFinite(ts_ms)) {
-    return "—";
+/**
+ * A run or fill time in the viewer's local time, in plain words, with the
+ * exact stamp in its title (M40.9). A missing, non-finite or
+ * out-of-Date-range stamp shows "—", never a fabricated date, and never a
+ * RangeError that would take the whole table down with one bad row. A
+ * fill's time may break on a phone, only between its date and its clock
+ * (the break shows only there).
+ */
+function RunTime({ ts_ms, breakable = false }: { ts_ms: number; breakable?: boolean }): JSX.Element {
+  const shown = plainTime(ts_ms);
+  if (shown.iso === null) {
+    return <>{shown.text}</>;
   }
-  const date = new Date(ts_ms);
-  if (Number.isNaN(date.getTime())) {
-    return "—";
-  }
-  return date.toISOString();
+  return (
+    <time dateTime={shown.iso} title={shown.iso}>
+      {breakable ? (
+        <>
+          {`${shown.date}, `}
+          <br className="kbot-paper-runs__stamp-break" />
+          {shown.clock}
+        </>
+      ) : (
+        shown.text
+      )}
+    </time>
+  );
 }
 
-// Fills render in the viewer's local time, unlike the run rows above which
-// stay UTC; a missing or invalid stamp shows "—", never a fabricated one.
-function formatFillTime(ts_ms: number): string {
-  if (!ts_ms || !Number.isFinite(ts_ms)) {
-    return "—";
-  }
-  const date = new Date(ts_ms);
-  if (Number.isNaN(date.getTime())) {
-    return "—";
-  }
-  const pad = (value: number): string => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
+/** What the Ended column says for a run that is still running. */
+const STILL_RUNNING = "Still running";
+/** Visible text, outside the time's own title, before the last check of a stopped run whose stop time isn't known. */
+const STOP_TIME_UNKNOWN = "Stop time unknown. Last check:";
 
-/** A fill's local time. On a phone the date and the time take a line each
- *  (the break shows only there); the text stays the one ISO stamp. */
-function FillTime({ ts_ms }: { ts_ms: number }): JSX.Element {
-  const stamp = formatFillTime(ts_ms);
-  const split = stamp.indexOf("T");
-  if (split < 0) {
-    return <>{stamp}</>;
+/**
+ * When the run ended. A run still running has no end: the served
+ * `last_ts_ms` is only its latest journalled check. A stopped run ends at its
+ * stop, as its stop's receipt recorded it (`ended_ts_ms`, M39.37). When a
+ * stopped run's stop time isn't known (it was stopped before stop times were
+ * recorded, or a check landed after its stop), the cell shows its last check
+ * and says, in visible text, that the stop time is unknown.
+ */
+function EndedTime({ run }: { run: PaperRun }): JSX.Element {
+  if (run.status === "active") {
+    return <>{STILL_RUNNING}</>;
+  }
+  if (run.ended_ts_ms !== undefined) {
+    return <RunTime ts_ms={run.ended_ts_ms} />;
+  }
+  if (plainTime(run.last_ts_ms).iso === null) {
+    return <RunTime ts_ms={run.last_ts_ms} />;
   }
   return (
     <>
-      {stamp.slice(0, split)}
-      <br className="kbot-paper-runs__stamp-break" />
-      {stamp.slice(split)}
+      <span className="kbot-paper-runs__ended-unknown">{STOP_TIME_UNKNOWN}</span> <RunTime ts_ms={run.last_ts_ms} />
     </>
   );
 }
@@ -76,36 +89,6 @@ function FillTime({ ts_ms }: { ts_ms: number }): JSX.Element {
 /** Run-count chip copy: the real total read from the wire. */
 function runCountLabel(count: number): string {
   return count === 1 ? "1 run" : `${count} runs`;
-}
-
-/** What the Ended cell says for a run that is still running: it has no end. */
-const STILL_RUNNING = "Still running";
-/** Shown, not only in a title, before the last check of a stopped run whose stop time isn't known. */
-const STOP_TIME_UNKNOWN = "Stop time unknown. Last check:";
-
-/**
- * The Ended cell (M39.37). A stopped run ends at its stop, as its stop's
- * receipt recorded it (`ended_ts_ms`). A run still running has no end time.
- * When a stopped run's stop time isn't known (it was stopped before stop
- * times were recorded, or a check landed after its stop), the cell shows its
- * last check and says, in visible text, that the stop time is unknown.
- */
-function EndedCell({ run }: { run: PaperRun }): JSX.Element {
-  if (run.status === "active") {
-    return <>{STILL_RUNNING}</>;
-  }
-  if (run.ended_ts_ms !== undefined) {
-    return <>{formatTime(run.ended_ts_ms)}</>;
-  }
-  const lastCheck = formatTime(run.last_ts_ms);
-  if (lastCheck === "—") {
-    return <>{lastCheck}</>;
-  }
-  return (
-    <>
-      <span className="kbot-paper-runs__ended-unknown">{STOP_TIME_UNKNOWN}</span> <span>{lastCheck}</span>
-    </>
-  );
 }
 
 /** Status chip tone: sage for an armed/active run, coral for a failed
@@ -535,10 +518,10 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                         <td className="kbot-paper-runs__venue" data-label="Venue">{run.venue}</td>
                         <td className="kbot-paper-runs__pair" data-label="Pair">{run.pair}</td>
                         <td className="kbot-paper-runs__ts" data-label="Started">
-                          {formatTime(run.first_ts_ms)}
+                          <RunTime ts_ms={run.first_ts_ms} />
                         </td>
                         <td className="kbot-paper-runs__ts" data-label="Ended">
-                          <EndedCell run={run} />
+                          <EndedTime run={run} />
                         </td>
                         <td className="kbot-paper-runs__status" data-label="Status">
                           <span
@@ -677,7 +660,7 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                       return (
                         <tr key={`${fill.coid}|${fill.ts_ms}|${index}`}>
                           <td className="kbot-paper-runs__ts">
-                            <FillTime ts_ms={fill.ts_ms} />
+                            <RunTime ts_ms={fill.ts_ms} breakable />
                           </td>
                           {/* The paper-history wire carries pair at the run level,
                               not on the adapted fill objects (see adaptHistory in

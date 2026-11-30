@@ -7,6 +7,7 @@ import {
   type JSX,
   type KeyboardEvent,
 } from "react";
+import { plainTime } from "../../components/format/timeFormat";
 import { entriesStatusText, marketKey, useLossLimitHolds } from "./entriesHold";
 import "./FleetArmedList.signal.css";
 import { UnresolvedOrdersList } from "../operations/UnresolvedOrdersList";
@@ -183,16 +184,23 @@ function tickResultText(row: FleetArmedDeployment): string {
   return summaryWithPlainRefusal(row.last_tick_result, row.last_refusal_code);
 }
 
-/** UTC ISO stamp; missing/invalid → "—" (never invent a time). */
-function formatTickTime(ts_ms: number | null): string {
-  if (ts_ms === null || !Number.isFinite(ts_ms)) {
-    return "—";
-  }
-  const date = new Date(ts_ms);
-  if (Number.isNaN(date.getTime())) {
-    return "—";
-  }
-  return date.toISOString();
+/**
+ * The last market check in the viewer's local time, in plain words; the
+ * exact stamp stays in the title. Missing or invalid reads "—" with no
+ * stamp behind it (never an invented time).
+ */
+function TickTime({ ts_ms, testId, className }: { ts_ms: number | null; testId: string; className?: string }): JSX.Element {
+  const shown = plainTime(ts_ms);
+  return (
+    <time
+      className={className}
+      data-testid={testId}
+      dateTime={shown.iso ?? undefined}
+      title={shown.iso ?? undefined}
+    >
+      {shown.text}
+    </time>
+  );
 }
 
 function actionLabel(kind: RowActionKind): string {
@@ -733,17 +741,11 @@ export function FleetArmedList({
                           </span>
                         </td>
                         <td>
-                          <time
+                          <TickTime
                             className="kbot-fleet__tick-time"
-                            data-testid="fleet-armed-last-tick"
-                            dateTime={
-                              row.last_tick_ts_ms !== null
-                                ? new Date(row.last_tick_ts_ms).toISOString()
-                                : undefined
-                            }
-                          >
-                            {formatTickTime(row.last_tick_ts_ms)}
-                          </time>
+                            testId="fleet-armed-last-tick"
+                            ts_ms={row.last_tick_ts_ms}
+                          />
                         </td>
                         <td>
                           <CandleAgeCell
@@ -903,8 +905,8 @@ export function FleetArmedList({
                   </div>
                   <div>
                     <dt>Last tick</dt>
-                    <dd data-testid="fleet-armed-selected-tick">
-                      {formatTickTime(selected.last_tick_ts_ms)}
+                    <dd>
+                      <TickTime testId="fleet-armed-selected-tick" ts_ms={selected.last_tick_ts_ms} />
                     </dd>
                   </div>
                   <div>

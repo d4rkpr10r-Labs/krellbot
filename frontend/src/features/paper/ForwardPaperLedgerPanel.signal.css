@@ -131,19 +131,69 @@
   z-index: 1;
 }
 
+/* Detail (M40.9): a plain summary in the UI font, and the exact JSON under a
+   collapsed Details toggle in mono. */
 .kbot-paper-ledger .kbot-paper-ledger__detail {
   white-space: normal;
   word-break: break-word;
+  min-width: 12rem;
   max-width: 28rem;
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11.5px;
 }
 
-/* Phone: Refresh and Retry are 44px touch targets. The event table keeps
-   scrolling inside its own panel. */
+.kbot-paper-ledger .kbot-paper-ledger__summary {
+  display: block;
+}
+
+.kbot-paper-ledger .kbot-paper-ledger__json {
+  margin-top: 4px;
+}
+
+.kbot-paper-ledger .kbot-paper-ledger__json-toggle {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  min-height: 24px;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--muted, #abc4d8);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kbot-paper-ledger .kbot-paper-ledger__json-toggle:hover,
+.kbot-paper-ledger .kbot-paper-ledger__json[open] > .kbot-paper-ledger__json-toggle {
+  color: var(--text, #e9f0f5);
+  border-color: var(--line, #22465d);
+}
+
+.kbot-paper-ledger .kbot-paper-ledger__json-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--seafoam, #a8d8d1));
+  outline-offset: 2px;
+}
+
+.kbot-paper-ledger .kbot-paper-ledger__json-body {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted, #abc4d8);
+}
+
+/* Phone: Refresh, Retry and each Details toggle are 44px touch targets. The
+   event table keeps scrolling inside its own panel. */
 @media (max-width: 640px) {
   .kbot-paper-ledger .kbot-paper-ledger__refresh,
   .kbot-paper-ledger .kbot-paper-ledger__error button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .kbot-paper-ledger .kbot-paper-ledger__json-toggle {
     min-width: 44px;
     min-height: 44px;
   }
