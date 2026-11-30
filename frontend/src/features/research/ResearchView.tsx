@@ -131,7 +131,9 @@ const SLIPPAGE_ERROR = "Slippage basis points must be a nonnegative integer";
 function buildMetricCells(receipt: Record<string, unknown>): MetricCell[] {
   const equity = readEquity(receipt);
   const maxDrawdown = readMaxDrawdown(receipt);
-  const totalReturn = readExactPercentageMetric(receipt, "total_return_pct");
+  const maxDrawdownExact = readMaxDrawdown(receipt, true);
+  const totalReturn = readPercentageMetric(receipt, "total_return_pct");
+  const totalReturnExact = readExactPercentageMetric(receipt, "total_return_pct");
   const feeBps = formatMetric(receipt.fee_bps);
   const tradeCount = readTradeCount(receipt);
   const manifest = formatMetric(receipt.data_manifest_sha256);
@@ -146,12 +148,14 @@ function buildMetricCells(receipt: Record<string, unknown>): MetricCell[] {
       label: "Max drawdown",
       testId: "research-result-max-drawdown",
       value: maxDrawdown,
+      title: maxDrawdownExact !== "unavailable" ? maxDrawdownExact : undefined,
       source: "metrics.max_drawdown_pct · percent",
     },
     {
       label: "Total return (%)",
       testId: "research-result-total-return-pct",
       value: totalReturn,
+      title: totalReturnExact !== "unavailable" ? totalReturnExact : undefined,
       source: "metrics.total_return_pct · percent",
     },
     {
@@ -280,9 +284,9 @@ function readMetrics(receipt: Record<string, unknown>): Record<string, unknown> 
 }
 
 /**
- * A typed percentage metric exactly as the receipt states it, for the
- * figures journeys compare digit for digit with the CLI receipt and the
- * export (total return).
+ * A typed percentage metric exactly as the receipt states it: the `title`
+ * of a rounded cell, which matches the CLI receipt and the export digit
+ * for digit.
  */
 function readExactPercentageMetric(receipt: Record<string, unknown>, key: string): string {
   const value = readMetrics(receipt)?.[key];
@@ -388,9 +392,10 @@ function readEquity(receipt: Record<string, unknown>): string {
   return "unavailable";
 }
 
-function readMaxDrawdown(receipt: Record<string, unknown>): string {
+function readMaxDrawdown(receipt: Record<string, unknown>, exact = false): string {
   // ``metrics.max_drawdown_pct`` is a typed percentage: its finite value
-  // is displayed with explicit percent units. When it is absent the
+  // is displayed with two places and explicit percent units (with `exact`,
+  // every digit, for the cell's title). When it is absent the
   // legacy untyped top-level ``max_drawdown`` fixture value is preserved
   // verbatim — no invented currency/percent units are attached to it —
   // and otherwise the metric is unavailable.
@@ -398,7 +403,7 @@ function readMaxDrawdown(receipt: Record<string, unknown>): string {
   if (metrics !== null) {
     const value = metrics.max_drawdown_pct;
     if (typeof value === "number" && Number.isFinite(value)) {
-      return `${value}%`;
+      return exact ? `${value}%` : (formatPercent(value) ?? "unavailable");
     }
   }
   return formatMetric(receipt.max_drawdown);
@@ -1968,6 +1973,7 @@ function ResultPanel({
             <dd
               className="kbot-research__metric-value"
               data-testid={metric.testId}
+              title={metric.title}
             >
               {metric.value}
             </dd>
