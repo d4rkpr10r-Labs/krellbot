@@ -30,7 +30,7 @@ contracts can be fractional. Its order book can be quoted from either leg.
 
 - `krellbot.domain.event_contract` and `krellbot.domain.event_prices` hold the event-contract records, beside `records.py`, with no venue imports.
 - `InstrumentRecord` keeps refusing non-spot classes.
-- An event-contract id is `event_contract:<provider>:<environment>:<ticker>`. It can never equal a spot `venue:pair`, and demo and production never share one.
+- An event-contract id is `event_contract:<provider>:<environment>:<ticker>`. Its prefix is not a spot venue, so it cannot be confused with a spot `venue:pair`, and demo and production never share one.
 - A title is display text, never identity.
 
 ### One coordinate boundary
