@@ -1,9 +1,9 @@
 /**
  * The watch step's plain words (M39.13). Every value comes from an engine
  * read and is never recomputed. The screen rounds it for display only
- * (M39.41, `components/format`): quantities to at most 8 places and P&L to
- * the quote's cents; with `exact` each sentence quotes the wire text, for a
- * `title`. The paper label comes from the read's own `mode` field, never
+ * (M39.41, `components/format`): quantities to at most 8 places, and
+ * pretend cash and P&L to the quote's cents; with `exact` each sentence
+ * quotes the wire text, for a `title`. The paper label comes from the read's own `mode` field, never
  * from this file.
  */
 import type {
@@ -118,7 +118,10 @@ export type FactWording = { exact?: boolean };
 /** The owned position and pretend cash, from `GET /api/v1/paper/position`. */
 export function positionText(position: PaperPosition, { exact = false }: FactWording = {}): string {
   const pair = position.pair ?? "";
-  const cash = typeof position.free_cash === "string" ? withQuote(position.free_cash, pair) : null;
+  const cash =
+    typeof position.free_cash === "string"
+      ? ((exact ? null : formatMoney(position.free_cash, quoteAssetOf(pair))) ?? withQuote(position.free_cash, pair))
+      : null;
   const held = (position.holdings ?? []).map(
     (row) => `${exact ? row.qty : (formatQuantity(row.qty) ?? row.qty)} ${row.symbol}`,
   );

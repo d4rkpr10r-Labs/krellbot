@@ -121,7 +121,7 @@ function makeClient(overrides: Partial<PaperClient> = {}): PaperClient {
 }
 
 const EXPECTED_SENTENCE =
-  "Owned position: 62.538182660 SUI — free cash 748.874640020 USD";
+  "Owned position: 62.538182660 SUI — free cash 748.87 USD";
 
 describe("StatusPanel owned position persistence (backend stoppage + reopen)", () => {
   it("re-renders the identical owned position after a simulated backend stoppage and reopen", async () => {

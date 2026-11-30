@@ -85,8 +85,8 @@ describe("the watch step's plain words", () => {
   it("quotes the held amount and the pretend cash exactly as the engine sends them", () => {
     expect(
       positionText(position({ holdings: [{ symbol: "SUI", qty: "8.29598" }], free_cash: "750.000160300" })),
-    ).toBe("Holding 8.29598 SUI, with 750.000160300 USD of pretend cash left");
-    expect(positionText(position())).toBe("No open position. 1000 USD of pretend cash.");
+    ).toBe("Holding 8.29598 SUI, with 750.00 USD of pretend cash left");
+    expect(positionText(position())).toBe("No open position. 1000.00 USD of pretend cash.");
     expect(positionText(position({ free_cash: undefined }))).toBe("No open position.");
   });
 
