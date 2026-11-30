@@ -109,12 +109,27 @@ export type JournalBrowseQuery = {
   mode?: "paper" | "live";
 };
 
+/**
+ * The container scheduler (`krellbot service run --container`), read from its
+ * heartbeat file. Times are unix seconds; `next_tick` is null when stale.
+ */
+export type ContainerScheduler = {
+  stale: boolean;
+  last_tick: number | null;
+  next_tick: number | null;
+  /** Seconds since the last tick, or since it last wrote when it never ticked. */
+  quiet_s: number;
+};
+
 /** Closed-shape scheduler status from GET/POST /api/v1/scheduler* (M2.7). */
 export type SchedulerStatus = {
   schema_version: string;
   installed: boolean;
   enabled: boolean;
   last_error: string | null;
+  /** Only for the container scheduler; an OS scheduler has no kind. */
+  kind?: "container";
+  container?: ContainerScheduler;
 };
 
 export type CommandResult = {
@@ -483,14 +498,38 @@ function adaptSubset(raw: unknown): Readonly<Record<string, string | number | bo
   return out;
 }
 
+function adaptContainerScheduler(raw: unknown): ContainerScheduler | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const time = (value: unknown): number | null =>
+    typeof value === "number" && Number.isFinite(value) ? value : null;
+  if (typeof obj.stale !== "boolean" || time(obj.quiet_s) === null) {
+    return null;
+  }
+  return {
+    stale: obj.stale,
+    last_tick: time(obj.last_tick),
+    next_tick: time(obj.next_tick),
+    quiet_s: obj.quiet_s as number,
+  };
+}
+
 export function adaptSchedulerStatus(raw: unknown): SchedulerStatus {
   const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  return {
+  const status: SchedulerStatus = {
     schema_version: typeof obj.schema_version === "string" ? obj.schema_version : "1",
     installed: obj.installed === true,
     enabled: obj.enabled === true,
     last_error: typeof obj.last_error === "string" ? obj.last_error : null,
   };
+  const container = obj.kind === "container" ? adaptContainerScheduler(obj.container) : null;
+  if (container !== null) {
+    status.kind = "container";
+    status.container = container;
+  }
+  return status;
 }
 
 async function postScheduler(url: string, label: string): Promise<SchedulerStatus> {

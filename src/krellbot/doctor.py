@@ -14,7 +14,9 @@ Checks (each a row in text and a field in JSON):
 - For `kraken` and `coinbase`: key present or absent. Permission probe is
   injected; with no probe we report present/absent only, never a live
   `WithdrawMethods` call.
-- Service unit file exists for this platform under the injected root.
+- Service unit file exists for this platform under the injected root, or a
+  container scheduler's heartbeat file is under two hours old (older is
+  stale and warns).
 - Last `kind=tick` journal `ts` age. Stale when age is greater than or equal
   to `2 * 3600` seconds. Missing journal is stale.
 - Clock skew versus injected Kraken `unixtime`. Warn when
@@ -159,6 +161,28 @@ def _service_installed(write_root: Path) -> bool:
     if sys.platform == "win32":
         return (write_root / "Tasks" / "krellbot-tick.xml").exists()
     return False
+
+
+def _scheduler_check(home: Path, write_root: Path, now: int, warnings: list[str]) -> tuple[bool, str | None]:
+    """Return (service_installed, text note), counting a container scheduler.
+
+    The container loop (``krellbot service run --container``) writes a
+    heartbeat file under the home. Under two hours old it counts as an
+    installed scheduler. Older, it is stale and adds a warning, unless the
+    platform unit is installed, which then decides. With no file, the
+    platform unit decides.
+    """
+    from krellbot.service import container as kb_container
+
+    installed = _service_installed(write_root)
+    found = kb_container.read_status(home, now=now)
+    if found is None or (not found.fresh and installed):
+        return installed, None
+    note = f"container scheduler, last seen {found.age_s}s ago"
+    if not found.fresh:
+        note += ", stale"
+        warnings.append(f"container scheduler last seen {found.age_s}s ago (stale)")
+    return True, note
 
 
 def _last_tick_age(home: Path, now: int) -> int | None:
@@ -316,7 +340,7 @@ def _format_bundle_preview(redacted: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _render_text(report: dict[str, Any]) -> str:
+def _render_text(report: dict[str, Any], *, service_note: str | None = None) -> str:
     lines = []
     home_mode_ok = report["home_mode_ok"]
     if home_mode_ok is None:
@@ -334,7 +358,10 @@ def _render_text(report: dict[str, Any]) -> str:
             lines.append(f"{venue} key: present (trade={t}, withdraw={w})")
         else:
             lines.append(f"{venue} key: {'present' if present else 'absent'}")
-    lines.append(f"service installed: {'yes' if report['service_installed'] else 'no'}")
+    installed_text = "yes" if report["service_installed"] else "no"
+    if service_note:
+        installed_text += f" ({service_note})"
+    lines.append(f"service installed: {installed_text}")
     age = report["last_tick_age_s"]
     if age is None:
         lines.append("last tick: never")
@@ -402,7 +429,7 @@ def run(
         if not info["present"]:
             warnings.append(f"{venue}: key not stored")
 
-    service_installed = _service_installed(write_root)
+    service_installed, service_note = _scheduler_check(home, write_root, now, warnings)
 
     last_tick_age_s = _last_tick_age(home, now)
     last_tick_stale = last_tick_age_s is None or last_tick_age_s >= TICK_STALE_SECONDS
@@ -478,4 +505,4 @@ def run(
 
     if as_json:
         return (0 if ok else 1, json.dumps(report, sort_keys=True))
-    return (0 if ok else 1, _render_text(report))
+    return (0 if ok else 1, _render_text(report, service_note=service_note))
