@@ -1464,7 +1464,9 @@ class JobManager:
         if "nodes" in request_payload:
             kwargs["nodes"] = request_payload.get("nodes")
         request = ResearchRequest(**kwargs)
-        service = ResearchService(home=self._home)
+        # The job stores the trade list and risk metrics, so only this
+        # service builds them (for the nominal run, not the cost reruns).
+        service = ResearchService(home=self._home, analytics=True)
         # The nominal run is the stored result; the zero-cost and stressed
         # reruns only complete the costs side-car.
         result = service.run_with_cost_reruns(request)

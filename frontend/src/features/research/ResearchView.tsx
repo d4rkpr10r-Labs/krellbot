@@ -2490,28 +2490,28 @@ function buildRiskCells(risk: ResearchAnalytics["risk"]): MetricCell[] {
       testId: "research-analytics-volatility",
       value: volatility,
       title: exactWhenRounded(risk.volatility_pct, volatility),
-      source: `risk.volatility_pct · per-bar returns${perYear}`,
+      source: `risk.volatility_pct · sample standard deviation of per-bar returns${perYear}`,
     },
     {
       label: "Sharpe ratio",
       testId: "research-analytics-sharpe",
       value: sharpe,
       title: exactWhenRounded(risk.sharpe, sharpe),
-      source: "risk.sharpe · per-bar returns, risk-free rate 0",
+      source: "risk.sharpe · mean over sample standard deviation of per-bar returns, risk-free rate 0",
     },
     {
       label: "Sortino ratio",
       testId: "research-analytics-sortino",
       value: sortino,
       title: exactWhenRounded(risk.sortino, sortino),
-      source: "risk.sortino · losing bars only, risk-free rate 0",
+      source: "risk.sortino · mean over downside deviation across all bars, risk-free rate 0",
     },
     {
       label: "Longest drawdown",
       testId: "research-analytics-longest-drawdown",
       value: describeLongestDrawdown(risk.longest_drawdown),
       title: drawdownSpan(risk.longest_drawdown),
-      source: "risk.longest_drawdown · bars from a peak until equity is back at it",
+      source: "risk.longest_drawdown · bars from the last bar at a peak until equity is back at it, or to the end",
     },
     {
       label: "Round trips",
@@ -2524,21 +2524,21 @@ function buildRiskCells(risk: ResearchAnalytics["risk"]): MetricCell[] {
       testId: "research-analytics-win-rate",
       value: winRate,
       title: exactWhenRounded(risk.win_rate_pct, winRate),
-      source: "risk.win_rate_pct · round trips with a net profit after fees",
+      source: "risk.win_rate_pct · share of round trips with a net profit after fees",
     },
     {
       label: "Profit factor",
       testId: "research-analytics-profit-factor",
       value: profitFactor,
       title: exactWhenRounded(risk.profit_factor, profitFactor),
-      source: "risk.profit_factor · gross profit / gross loss",
+      source: "risk.profit_factor · gross profit / gross loss of round trips, after fees",
     },
     {
       label: "Expectancy",
       testId: "research-analytics-expectancy",
       value: expectancy,
       title: exactWhenRounded(risk.expectancy, expectancy),
-      source: "risk.expectancy · quote currency per round trip, after fees",
+      source: "risk.expectancy · mean net profit per round trip after fees, quote currency",
     },
   ];
 }
@@ -2558,6 +2558,16 @@ function TradeTime({ ms }: { ms: number }): JSX.Element {
 
 function priceText(value: string | null, missing = "unavailable"): string {
   return value === null ? missing : (formatPrice(value) ?? "unavailable");
+}
+
+/** A price in running text, with the exact wire value in its title when rounded. */
+function ExactPrice({ exact, testId }: { exact: string | null; testId: string }): JSX.Element {
+  const shown = priceText(exact);
+  return (
+    <span data-testid={testId} title={exactWhenRounded(exact, shown)}>
+      {shown}
+    </span>
+  );
 }
 
 function TradeRow({ trade, index }: { trade: ResearchTrade; index: number }): JSX.Element {
@@ -2632,9 +2642,9 @@ function AnalyticsBody({ analytics }: { analytics: ResearchAnalytics }): JSX.Ele
                 <th scope="col">Stop fill</th>
                 <th scope="col">Fees</th>
                 <th scope="col">Net after fees</th>
-                <th scope="col">Return</th>
-                <th scope="col">MAE</th>
-                <th scope="col">MFE</th>
+                <th scope="col">Return on entry</th>
+                <th scope="col">Lowest vs entry (MAE)</th>
+                <th scope="col">Highest vs entry (MFE)</th>
               </tr>
             </thead>
             <tbody>
@@ -2648,8 +2658,10 @@ function AnalyticsBody({ analytics }: { analytics: ResearchAnalytics }): JSX.Ele
       {open !== null ? (
         <p className="kbot-research__panel-note" data-testid="research-analytics-open-trade">
           Still open at the last bar: entered <TradeTime ms={open.entry_ts_ms} /> at{" "}
-          {priceText(open.entry_price)}, held {barsText(open.bars_held)}, planned stop{" "}
-          {priceText(open.planned_stop)}. Not counted as a round trip.
+          <ExactPrice testId="research-analytics-open-entry-price" exact={open.entry_price} />, held{" "}
+          {barsText(open.bars_held)}, planned stop{" "}
+          <ExactPrice testId="research-analytics-open-planned-stop" exact={open.planned_stop} />. Not
+          counted as a round trip.
         </p>
       ) : null}
       {missed !== null ? (

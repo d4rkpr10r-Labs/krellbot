@@ -1,8 +1,10 @@
 """The backtest trade list: fill legs and round trips from ``BarRecord``s.
 
 Public surface:
-    * ``record_legs`` / ``bar_legs`` - every simulated fill leg, reconciled
-      with the ledger (the one leg derivation; research fills and costs use it)
+    * ``record_legs`` - every simulated fill leg per record, reconciled with
+      the ledger: the one leg derivation, which the research costs block and
+      the trade list read per record and the fills side-car keys by bar_ts
+      (``legs_by_bar_ts``)
     * ``round_trips`` - the round trips, the position still open at the last
       bar and the missed entries
     * ``trade_list_to_json`` - exact decimal text for the analytics side-car
@@ -180,28 +182,14 @@ def record_legs(
     return out
 
 
-def bar_legs(
-    records: Sequence[BarRecord],
-    *,
-    starting_cash: Decimal,
-    fee_bps: int,
-    slippage_bps: int,
-    slippage_mult: float,
-) -> dict[int, list[dict]] | None:
-    """``record_legs`` keyed by the ``bar_ts`` each bar's legs filled on.
+def legs_by_bar_ts(records: Sequence[BarRecord], per_record: Sequence[list[dict]]) -> dict[int, list[dict]]:
+    """``record_legs`` output keyed by the ``bar_ts`` each bar's legs filled on.
 
-    Bars without a leg are left out. ``None`` exactly when ``record_legs``
-    is ``None``.
+    This is the research fills side-car's shape. Bars without a leg are left
+    out. A later bar with the same ``bar_ts`` replaces an earlier one's legs
+    (docs/milestones/PARKING.md); the costs block and the trade list read
+    ``record_legs`` per record instead.
     """
-    per_record = record_legs(
-        records,
-        starting_cash=starting_cash,
-        fee_bps=fee_bps,
-        slippage_bps=slippage_bps,
-        slippage_mult=slippage_mult,
-    )
-    if per_record is None:
-        return None
     out: dict[int, list[dict]] = {}
     for record, legs in zip(records, per_record, strict=True):
         if legs:

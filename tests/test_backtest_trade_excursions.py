@@ -449,8 +449,9 @@ def test_backtester_exposes_the_targets_it_ran_without_changing_its_records() ->
 # ---------------------------------------------------------------------------
 
 
-def test_trade_list_leaves_receipt_fills_costs_and_detail_byte_identical(tmp_path: Path) -> None:
-    result = ResearchService(home=tmp_path).run(_request(tmp_path))
+@pytest.mark.parametrize("with_analytics", [False, True])
+def test_trade_list_leaves_receipt_fills_costs_and_detail_byte_identical(tmp_path: Path, with_analytics: bool) -> None:
+    result = ResearchService(home=tmp_path).run(_request(tmp_path), with_analytics=with_analytics)
     assert result.ok is True, result.refusal
     receipt = dict(result.legacy_receipt)
     receipt["engine_version"] = "pinned"
@@ -461,15 +462,16 @@ def test_trade_list_leaves_receipt_fills_costs_and_detail_byte_identical(tmp_pat
     assert set(result.legacy_receipt) == RECEIPT_KEYS
     assert set(result.legacy_receipt["metrics"]) == METRIC_KEYS
     assert set(result.detail) == DETAIL_KEYS
-    # The analytics stand beside the receipt, never inside it or the detail.
-    assert isinstance(result.analytics, dict)
+    # The analytics stand beside the receipt, never inside it or the detail,
+    # and only a caller that asks for them gets them.
+    assert isinstance(result.analytics, dict) is with_analytics
     for key in ("trades", "risk", "analytics", "sharpe", "sortino", "win_rate_pct"):
         assert key not in result.legacy_receipt
         assert key not in result.legacy_receipt["metrics"]
         assert key not in result.detail
 
 
-def test_cost_reruns_report_only_the_nominal_runs_analytics(tmp_path: Path, monkeypatch) -> None:
+def _count_analytics(monkeypatch) -> list[int]:
     built: list[int] = []
     real = research_module.research_analytics
 
@@ -478,29 +480,75 @@ def test_cost_reruns_report_only_the_nominal_runs_analytics(tmp_path: Path, monk
         return real(records, **kwargs)
 
     monkeypatch.setattr(research_module, "research_analytics", counting)
-    service = ResearchService(home=tmp_path)
+    return built
+
+
+def test_only_the_job_paths_nominal_run_builds_analytics(tmp_path: Path, monkeypatch) -> None:
+    built = _count_analytics(monkeypatch)
     request = _request(tmp_path)
-    nominal = service.run(request)
+    # A service as the CLI and the agent tools build it builds none, with or
+    # without the cost reruns.
+    plain_service = ResearchService(home=tmp_path)
+    assert plain_service.run(request).analytics is None
+    assert plain_service.run_with_cost_reruns(request).analytics is None
+    assert built == []
+
+    nominal = plain_service.run(request, with_analytics=True)
     assert built == [10]
 
     built.clear()
-    full = service.run_with_cost_reruns(request)
-    # The zero-cost and 2x reruns need only their return; the trade list is the nominal run's.
+    # The job runner's service: the zero-cost and 2x reruns need only their
+    # return, so only the nominal run builds the trade list.
+    full = ResearchService(home=tmp_path, analytics=True).run_with_cost_reruns(request)
     assert built == [10]
     assert full.analytics == nominal.analytics
     assert Decimal(full.analytics["trades"][0]["net_pnl"]) == A_NET
 
 
-def test_a_backtester_without_targets_leaves_analytics_unavailable_and_the_run_standing(
+def test_cli_and_agent_backtests_build_no_analytics(home: Path, monkeypatch, capsys) -> None:
+    from krellbot import cli
+    from tests.test_agent_research_tools import CURSOR, _core
+
+    built = _count_analytics(monkeypatch)
+    pack_path, csv_path = _write_inputs(home)
+    argv = ["krellbot", "backtest", str(pack_path), "--venue", "kraken", "--data", str(csv_path), "--json"]
+    assert cli.main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["metrics"]["trade_count"] == 3
+    # The agent tools read packs and datasets from inside the home only.
+    (home / "packs").mkdir(exist_ok=True)
+    (home / "cache").mkdir(exist_ok=True)
+    agent_pack = pack_path.replace(home / "packs" / pack_path.name)
+    agent_csv = csv_path.replace(home / "cache" / "kraken__SUIUSD__1h.csv")
+    tool = _core(home).call(CURSOR, "backtest", {"pack_path": str(agent_pack), "dataset_csv": str(agent_csv)})
+    assert tool["ok"] is True, tool
+    assert built == []
+
+
+def test_a_stand_in_backtester_without_targets_gets_no_analytics_and_its_run_stands(
     tmp_path: Path, monkeypatch
 ) -> None:
-    class _NoTargets(Backtester):
-        @property
-        def targets(self):
-            return ()
+    # The shape of the holdout tests' recording spies
+    # (tests/test_int04_research_holdout.py, tests/test_int05_job_holdout.py):
+    # not the engine's class, only ``run`` and ``trade_count``, no ``targets``.
+    class _Spy:
+        def __init__(self, pack, candles, *, starting_cash, fee_bps, slippage_bps, slippage_mult):
+            self._inner = Backtester(
+                pack,
+                candles,
+                starting_cash=starting_cash,
+                fee_bps=fee_bps,
+                slippage_bps=slippage_bps,
+                slippage_mult=slippage_mult,
+            )
+            self.trade_count = 0
 
-    monkeypatch.setattr(research_module, "Backtester", _NoTargets)
-    result = ResearchService(home=tmp_path).run(_request(tmp_path))
+        def run(self):
+            records = self._inner.run()
+            self.trade_count = self._inner.trade_count
+            return records
+
+    monkeypatch.setattr(research_module, "Backtester", _Spy)
+    result = ResearchService(home=tmp_path, analytics=True).run_with_cost_reruns(_request(tmp_path))
     assert result.ok is True, result.refusal
     # No planned stops to name: no trade list, never a guessed one.
     assert result.analytics is None
@@ -509,8 +557,80 @@ def test_a_backtester_without_targets_leaves_analytics_unavailable_and_the_run_s
     assert hashlib.sha256(canonical_receipt_bytes(receipt)).hexdigest() == PINNED_RECEIPT_SHA256
 
 
+def test_an_engine_backtester_whose_targets_do_not_match_its_records_fails_loudly(tmp_path: Path, monkeypatch) -> None:
+    # A real engine bug (targets missing or short) must not read as
+    # "Trades and risk unavailable": it raises, and a job running it fails.
+    class _ShortTargets(Backtester):
+        @property
+        def targets(self):
+            return super().targets[:-1]
+
+    monkeypatch.setattr(research_module, "Backtester", _ShortTargets)
+    with pytest.raises(ValueError, match="stop_prices"):
+        ResearchService(home=tmp_path, analytics=True).run_with_cost_reruns(_request(tmp_path))
+    # A caller that asks for no analytics never reads the targets.
+    assert ResearchService(home=tmp_path).run_with_cost_reruns(_request(tmp_path)).ok is True
+
+
+# Two round trips where the first one's sell and the second one's buy fill on
+# two bars that carry the same timestamp (5H). The CSV parser and the gap
+# check keep repeated timestamps.
+#   bar 2 entry signal (stop 99); bar 3 buys at 110 * 1.002 = 110.22
+#   bar 4 exit signal; bar 5 sells at 112 * 0.998 = 111.776, and its close
+#         110 > 108 after a fall is a new entry signal (stop 99)
+#   bar 6 (also stamped 5H) buys at 110 * 1.002 = 110.22
+#   bar 7 exit signal; bar 8 sells at 106 * 0.998 = 105.788
+REPEATED_TS_BARS = (
+    (0, "100", "100", "100", "100"),
+    (1, "100", "100", "100", "100"),
+    (2, "100", "110", "100", "110"),
+    (3, "110", "120", "105", "115"),
+    (4, "115", "118", "104", "108"),
+    (5, "112", "125", "100", "110"),
+    (5, "110", "115", "105", "112"),
+    (6, "112", "113", "104", "105"),
+    (7, "106", "106", "106", "106"),
+)
+
+
+def test_costs_and_the_trade_list_count_the_same_fills_when_a_bar_timestamp_repeats(tmp_path: Path) -> None:
+    pack_path = tmp_path / "pack.json"
+    pack_path.write_text(json.dumps(_pack()), encoding="utf-8")
+    csv_path = tmp_path / "repeated-ts.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["ts_ms", "open", "high", "low", "close", "volume"])
+        for hour, o, h, low, c in REPEATED_TS_BARS:
+            writer.writerow([hour * H, o, h, low, c, VOLUME])
+    request = ResearchRequest(
+        pack_path=pack_path,
+        dataset_csv=csv_path,
+        venue="kraken",
+        starting_cash=CASH0,
+        fee_bps=10,
+        slippage_bps=20,
+    )
+    result = ResearchService(home=tmp_path, analytics=True).run_with_cost_reruns(request)
+    assert result.ok is True, result.refusal
+    trips = result.analytics["trades"]
+    assert [(t["entry_ts_ms"], t["exit_ts_ms"], t["exit_kind"]) for t in trips] == [
+        (3 * H, 5 * H, "signal"),
+        (5 * H, 7 * H, "signal"),
+    ]
+    assert result.analytics["open_trade"] is None
+    # Four fills, read per bar, in both places: the Costs panel's fee total
+    # is the trade table's fees summed.
+    assert result.costs["fill_count"] == 4
+    assert Decimal(result.costs["total_fees"]) == sum((Decimal(t["fees"]) for t in trips), Decimal(0))
+    # By hand: 100 @ 110.22 in, @ 111.776 out (fees 11.022 + 11.1776), then
+    # q2 = floor(11166.4224 / (110.22 * 1.001), 8) @ 110.22 in, @ 105.788 out.
+    q2 = (Decimal("11166.4224") / (Decimal("110.22") * (1 + FEE))).quantize(QTY, rounding=ROUND_DOWN)
+    fees = Decimal("11.022") + Decimal("11.1776") + q2 * Decimal("110.22") * FEE + q2 * Decimal("105.788") * FEE
+    assert Decimal(result.costs["total_fees"]) == fees
+
+
 def test_research_analytics_serialize_the_trade_list_as_exact_decimal_text(tmp_path: Path) -> None:
-    result = ResearchService(home=tmp_path).run(_request(tmp_path))
+    result = ResearchService(home=tmp_path).run(_request(tmp_path), with_analytics=True)
     analytics = result.analytics
     assert analytics["schema_version"] == "1"
     assert analytics["basis"] == "backtest"
@@ -554,6 +674,12 @@ def test_research_analytics_serialize_the_trade_list_as_exact_decimal_text(tmp_p
     assert open_trade["bars_held"] == 2
     assert Decimal(open_trade["qty"]) == OPEN_QTY
     assert analytics["missed_entries"] == []
+    # The Costs panel's total is the round trips' fees plus the open entry fee:
+    # the same seven fills.
+    assert result.costs["fill_count"] == 2 * len(trips) + 1
+    assert Decimal(result.costs["total_fees"]) == sum(
+        (Decimal(t["fees"]) for t in trips), Decimal(open_trade["entry_fee"])
+    )
     # Plain decimal text, never exponent notation the browser cannot read.
     for trip in trips:
         for key, value in trip.items():
@@ -562,7 +688,7 @@ def test_research_analytics_serialize_the_trade_list_as_exact_decimal_text(tmp_p
 
 
 def test_trade_statistics_derive_from_the_trade_list_itself(tmp_path: Path) -> None:
-    result = ResearchService(home=tmp_path).run(_request(tmp_path))
+    result = ResearchService(home=tmp_path).run(_request(tmp_path), with_analytics=True)
     risk = result.analytics["risk"]
     # One winner (A) and two losers (B, C); the open position is not a trade.
     assert risk["trade_count"] == 3
@@ -581,7 +707,7 @@ def test_trade_statistics_derive_from_the_trade_list_itself(tmp_path: Path) -> N
 
 
 def test_return_risk_on_a_backtest_matches_an_independent_float_computation(tmp_path: Path) -> None:
-    result = ResearchService(home=tmp_path).run(_request(tmp_path))
+    result = ResearchService(home=tmp_path).run(_request(tmp_path), with_analytics=True)
     risk = result.analytics["risk"]
     bt = Backtester(_pack(), _candles(), starting_cash=CASH0, fee_bps=10, slippage_bps=20)
     equity = [float(r.equity) for r in bt.run()]

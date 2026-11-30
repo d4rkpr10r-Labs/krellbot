@@ -13,20 +13,24 @@ import { ResearchView, type ResearchClient, type StoredResult } from "./Research
  * `GET /api/v1/jobs/{id}/analytics`.
  *
  * Transport note: the view tests use in-memory vi.fn() clients standing in
- * for the loopback research API, and the client tests stub fetch. Every
- * number below is a synthetic backtest fixture (the hand-worked one in
- * tests/test_backtest_trade_excursions.py), never market performance.
+ * for the loopback research API, and the client tests stub fetch.
+ *
+ * Fixtures: `analytics` is the side-car body the hand-worked backend fixture
+ * in tests/test_backtest_trade_excursions.py produces
+ * (`ResearchService.run_with_cost_reruns` over its BARS, 11033.022 starting
+ * cash, 10 bps fee, 20 bps slippage), copied verbatim; `dustAnalytics` is the
+ * same fixture at 0.0000001 starting cash, where every entry buys nothing.
+ * The wire body also carries `schema_version`, `bar_count`, `job_id`,
+ * `run_id` and `receipt_canonical_sha256`, which the client does not keep.
+ * The bars are stamped from the epoch (bar i opens at i hours). A test that
+ * changes a field says which and why. All of it is synthetic backtest data,
+ * never market performance.
  */
 
 afterEach(() => {
   vi.unstubAllGlobals();
   cleanup();
 });
-
-const H = 3_600_000;
-// 2024-01-01T00:00:00Z: the fixture's bar i opens at BASE + i hours.
-const BASE = 1_704_067_200_000;
-const at = (bar: number): number => BASE + bar * H;
 
 const receipt = {
   engine_version: "0.9.7",
@@ -35,8 +39,8 @@ const receipt = {
   venue: "kraken",
   pair: "SUIUSD",
   tf: "1h",
-  from: "2024-01-01",
-  to: "2024-01-01",
+  from: "1970-01-01",
+  to: "1970-01-01",
   fee_bps: 10,
   slippage_bps: 20,
   slippage_mult: 1.0,
@@ -51,8 +55,8 @@ const analytics: ResearchAnalytics = {
   tf: "1h",
   trades: [
     {
-      entry_ts_ms: at(3),
-      exit_ts_ms: at(5),
+      entry_ts_ms: 10800000,
+      exit_ts_ms: 18000000,
       bars_held: 2,
       qty: "100.00000000",
       entry_price: "110.2200",
@@ -71,8 +75,8 @@ const analytics: ResearchAnalytics = {
       mfe_pct: "8.873162765378334240609689700",
     },
     {
-      entry_ts_ms: at(8),
-      exit_ts_ms: at(10),
+      entry_ts_ms: 28800000,
+      exit_ts_ms: 36000000,
       bars_held: 2,
       qty: "85.63847023",
       entry_price: "130.2600",
@@ -90,9 +94,29 @@ const analytics: ResearchAnalytics = {
       mfe_price: "140",
       mfe_pct: "7.477352986335022263165975700",
     },
+    {
+      entry_ts_ms: 46800000,
+      exit_ts_ms: 46800000,
+      bars_held: 0,
+      qty: "79.67810196",
+      entry_price: "125.2500",
+      exit_price: "112.27500",
+      entry_fee: "9.979682270490",
+      exit_fee: "8.9458588975590",
+      fees: "18.9255411680490",
+      exit_kind: "stop",
+      planned_stop: "112.5",
+      stop_fill: "112.27500",
+      net_pnl: "-1052.7489140990490",
+      return_pct: "-10.53838377191670604844257539",
+      mae_price: "112.5",
+      mae_pct: "-10.17964071856287425149700599",
+      mfe_price: "125",
+      mfe_pct: "-0.1996007984031936127744511000",
+    },
   ],
   open_trade: {
-    entry_ts_ms: at(16),
+    entry_ts_ms: 57600000,
     bars_held: 2,
     qty: "74.25137271",
     entry_price: "120.2400",
@@ -103,22 +127,61 @@ const analytics: ResearchAnalytics = {
     mfe_price: "126",
     mfe_pct: "4.790419161676646706586826300",
   },
-  missed_entries: [{ ts_ms: at(13), price: "125.2500" }],
+  missed_entries: [],
   risk: {
     return_count: 17,
     bars_per_year: "8766",
-    volatility_pct: "165.5105736803543316145669541",
-    sharpe: "5.517019122678477720485565138",
-    sortino: null,
-    longest_drawdown: { bars: 6, start_ts_ms: at(7), end_ts_ms: at(13), recovered: false },
-    trade_count: 2,
+    volatility_pct: "459.3368165863840804841231356",
+    sharpe: "-16.99853707694424653263923911",
+    sortino: "-18.36479249985303749497923454",
+    longest_drawdown: { bars: 8, start_ts_ms: 32400000, end_ts_ms: 61200000, recovered: false },
+    trade_count: 3,
     wins: 1,
-    losses: 1,
-    win_rate_pct: "50",
-    profit_factor: "0.1133608870011698376218553627",
-    expectancy: "-521.68002301532799",
+    losses: 2,
+    win_rate_pct: "33.33333333333333333333333333",
+    profit_factor: "0.05983397171844088418401574214",
+    expectancy: "-698.70298670990166",
   },
 };
+
+const dustAnalytics: ResearchAnalytics = {
+  basis: "backtest",
+  tf: "1h",
+  trades: [],
+  open_trade: null,
+  missed_entries: [
+    { ts_ms: 10800000, price: "110.2200" },
+    { ts_ms: 28800000, price: "130.2600" },
+    { ts_ms: 46800000, price: "125.2500" },
+    { ts_ms: 57600000, price: "120.2400" },
+  ],
+  risk: {
+    return_count: 17,
+    bars_per_year: "8766",
+    volatility_pct: "0.00000000000000000000000000",
+    sharpe: null,
+    sortino: null,
+    longest_drawdown: { bars: 0, start_ts_ms: null, end_ts_ms: null, recovered: null },
+    trade_count: 0,
+    wins: 0,
+    losses: 0,
+    win_rate_pct: null,
+    profit_factor: null,
+    expectancy: null,
+  },
+};
+
+/** The wire body: the analytics plus the side-car fields the client drops. */
+function wireBody(body: ResearchAnalytics): Record<string, unknown> {
+  return {
+    schema_version: "1",
+    bar_count: 18,
+    ...body,
+    job_id: "job-1",
+    run_id: "3f".repeat(32),
+    receipt_canonical_sha256: "a1".repeat(32),
+  };
+}
 
 function makeClient(overrides: Partial<ResearchClient> = {}): ResearchClient {
   return {
@@ -158,7 +221,7 @@ function openDisclosure(): void {
 async function showTradesAndRisk(): Promise<void> {
   openDisclosure();
   fireEvent.click(screen.getByRole("button", { name: "Show trades and risk" }));
-  await screen.findByTestId("research-analytics-trades");
+  await screen.findByTestId("research-analytics-volatility");
 }
 
 function text(testId: string): string | null {
@@ -208,28 +271,52 @@ describe("Research trades and risk disclosure", () => {
     await runAndShowPanel(makeClient());
     await showTradesAndRisk();
 
-    expect(text("research-analytics-volatility")).toBe("165.51%");
+    expect(text("research-analytics-volatility")).toBe("459.34%");
     expect(screen.getByTestId("research-analytics-volatility").title).toBe(
-      "165.5105736803543316145669541",
+      "459.3368165863840804841231356",
     );
-    expect(text("research-analytics-sharpe")).toBe("5.52");
-    expect(screen.getByTestId("research-analytics-sharpe").title).toBe("5.517019122678477720485565138");
-    // Undefined (no losing bar, for example) reads unavailable, never a zero.
-    expect(text("research-analytics-sortino")).toBe("unavailable");
-    expect(text("research-analytics-longest-drawdown")).toBe("6 bars, still under water at the end");
-    expect(text("research-analytics-round-trips")).toBe("2");
-    expect(text("research-analytics-win-rate")).toBe("50.00%");
-    expect(text("research-analytics-profit-factor")).toBe("0.11");
-    expect(text("research-analytics-expectancy")).toBe("-521.68");
-    expect(screen.getByTestId("research-analytics-expectancy").title).toBe("-521.68002301532799");
+    expect(text("research-analytics-sharpe")).toBe("-17.00");
+    expect(screen.getByTestId("research-analytics-sharpe").title).toBe("-16.99853707694424653263923911");
+    expect(text("research-analytics-sortino")).toBe("-18.36");
+    expect(text("research-analytics-longest-drawdown")).toBe("8 bars, still under water at the end");
+    expect(screen.getByTestId("research-analytics-longest-drawdown").title).toBe(
+      "1970-01-01T09:00:00.000Z to 1970-01-01T17:00:00.000Z",
+    );
+    expect(text("research-analytics-round-trips")).toBe("3");
+    expect(text("research-analytics-win-rate")).toBe("33.33%");
+    expect(text("research-analytics-profit-factor")).toBe("0.06");
+    expect(text("research-analytics-expectancy")).toBe("-698.70");
+    expect(screen.getByTestId("research-analytics-expectancy").title).toBe("-698.70298670990166");
 
     const panel = screen.getByTestId("research-analytics");
-    // Each figure names what it reads and how.
-    expect(panel.textContent).toContain("8766 bars a year");
+    // Each figure names what it reads and how, as docs/metrics.md defines it.
+    expect(panel.textContent).toContain("sample standard deviation of per-bar returns, 8766 bars a year");
     expect(panel.textContent).toContain("risk-free rate 0");
-    expect(panel.textContent).toContain("gross profit / gross loss");
-    expect(panel.textContent).toContain("after fees");
+    expect(panel.textContent).toContain("downside deviation across all bars");
+    expect(panel.textContent).not.toMatch(/losing bars only/i);
+    expect(panel.textContent).toContain("gross profit / gross loss of round trips, after fees");
+    expect(panel.textContent).toContain("mean net profit per round trip after fees");
     expect(panel.textContent).not.toContain("$");
+  });
+
+  it("reads undefined figures as unavailable and a flat curve as a real zero, never an invented number", async () => {
+    // The dust-cash run: no round trips, flat equity.
+    await runAndShowPanel(makeClient({ getAnalytics: vi.fn().mockResolvedValue(dustAnalytics) }));
+    await showTradesAndRisk();
+    expect(text("research-analytics-volatility")).toBe("0.00%");
+    expect(text("research-analytics-sharpe")).toBe("unavailable");
+    expect(text("research-analytics-sortino")).toBe("unavailable");
+    expect(text("research-analytics-longest-drawdown")).toBe("None");
+    expect(text("research-analytics-round-trips")).toBe("0");
+    expect(text("research-analytics-win-rate")).toBe("unavailable");
+    expect(text("research-analytics-profit-factor")).toBe("unavailable");
+    expect(text("research-analytics-expectancy")).toBe("unavailable");
+    expect(text("research-analytics-no-trades")).toBe("No round trips in this window.");
+    expect(screen.queryByTestId("research-analytics-trades")).toBeNull();
+    expect(screen.queryByTestId("research-analytics-open-trade")).toBeNull();
+    expect(text("research-analytics-missed")).toBe(
+      "Missed entries: 4 (the budget bought less than the smallest quantity)",
+    );
   });
 
   it("lists every round trip with how it left, the planned stop beside the stop fill, fees and excursions", async () => {
@@ -237,14 +324,13 @@ describe("Research trades and risk disclosure", () => {
     await showTradesAndRisk();
 
     const table = screen.getByTestId("research-analytics-trades");
-    expect(within(table).getAllByRole("row")).toHaveLength(3); // header + two round trips
+    expect(within(table).getAllByRole("row")).toHaveLength(4); // header + three round trips
     const signal = screen.getByTestId("research-analytics-trade-0");
-    const stop = screen.getByTestId("research-analytics-trade-1");
 
     const entryTime = within(signal).getByTestId("research-analytics-trade-0-entry").querySelector("time");
-    expect(entryTime?.getAttribute("dateTime")).toBe("2024-01-01T03:00:00.000Z");
+    expect(entryTime?.getAttribute("dateTime")).toBe("1970-01-01T03:00:00.000Z");
     const exitTime = within(signal).getByTestId("research-analytics-trade-0-exit").querySelector("time");
-    expect(exitTime?.getAttribute("dateTime")).toBe("2024-01-01T05:00:00.000Z");
+    expect(exitTime?.getAttribute("dateTime")).toBe("1970-01-01T05:00:00.000Z");
     expect(text("research-analytics-trade-0-bars")).toBe("2");
     expect(text("research-analytics-trade-0-entry-price")).toBe("110.2200");
     expect(text("research-analytics-trade-0-exit-price")).toBe("111.7760");
@@ -263,35 +349,49 @@ describe("Research trades and risk disclosure", () => {
     expect(text("research-analytics-trade-1-net")).toBe("-1176.76");
     expect(screen.getByTestId("research-analytics-trade-1-net").title).toBe("-1176.76044603065598");
     expect(text("research-analytics-trade-1-mae")).toBe("-10.18%");
-    expect(stop.textContent).not.toContain("$");
+
+    // Stopped on its own entry candle: held through no close, never above its fill.
+    expect(text("research-analytics-trade-2-bars")).toBe("0");
+    expect(text("research-analytics-trade-2-exit-kind")).toBe("Stop");
+    expect(text("research-analytics-trade-2-planned-stop")).toBe("112.5");
+    expect(text("research-analytics-trade-2-stop-fill")).toBe("112.27500");
+    expect(text("research-analytics-trade-2-mfe")).toBe("-0.20%");
+    expect(table.textContent).not.toContain("$");
   });
 
-  it("names the position still open at the last bar and the missed entries apart from the round trips", async () => {
+  it("names the position still open at the last bar apart from the round trips, exact values kept", async () => {
     await runAndShowPanel(makeClient());
     await showTradesAndRisk();
 
     const open = screen.getByTestId("research-analytics-open-trade");
     expect(open.textContent).toContain("Still open at the last bar");
-    expect(open.textContent).toContain("120.2400");
     expect(open.textContent).toContain("2 bars");
-    expect(open.textContent).toContain("planned stop 108.0");
-    expect(open.querySelector("time")?.getAttribute("dateTime")).toBe("2024-01-01T16:00:00.000Z");
-    expect(text("research-analytics-missed")).toBe(
-      "Missed entries: 1 (the budget bought less than the smallest quantity)",
-    );
+    expect(open.querySelector("time")?.getAttribute("dateTime")).toBe("1970-01-01T16:00:00.000Z");
+    expect(text("research-analytics-open-entry-price")).toBe("120.2400");
+    expect(text("research-analytics-open-planned-stop")).toBe("108.0");
+    // Shown exactly as sent, so no title repeats it.
+    expect(screen.getByTestId("research-analytics-open-planned-stop").title).toBe("");
+    expect(text("research-analytics-missed")).toBe("Missed entries: none");
   });
 
-  it("says when the window has no round trips and when the fills did not reconcile", async () => {
-    const none: ResearchAnalytics = { ...analytics, trades: [], open_trade: null, missed_entries: [] };
-    await runAndShowPanel(makeClient({ getAnalytics: vi.fn().mockResolvedValue(none) }));
-    openDisclosure();
-    fireEvent.click(screen.getByRole("button", { name: "Show trades and risk" }));
-    expect(await screen.findByTestId("research-analytics-no-trades")).toBeDefined();
-    expect(text("research-analytics-no-trades")).toBe("No round trips in this window.");
-    expect(text("research-analytics-missed")).toBe("Missed entries: none");
-    expect(screen.queryByTestId("research-analytics-open-trade")).toBeNull();
-    cleanup();
+  it("keeps an open position's exact planned stop in its title when the screen rounds it", async () => {
+    // Changed field: an ATR stop carries the float ATR's digits
+    // (close - Decimal(str(atr)) * mult), more than the 8 places shown.
+    const atrStop = "108.12345678901234567";
+    const body: ResearchAnalytics = {
+      ...analytics,
+      open_trade: { ...analytics.open_trade!, planned_stop: atrStop },
+    };
+    await runAndShowPanel(makeClient({ getAnalytics: vi.fn().mockResolvedValue(body) }));
+    await showTradesAndRisk();
+    expect(text("research-analytics-open-planned-stop")).toBe("108.12345679");
+    expect(screen.getByTestId("research-analytics-open-planned-stop").title).toBe(atrStop);
+  });
 
+  it("says when the fills did not reconcile, never a guessed list", async () => {
+    // Changed fields: the shape the engine sends when the legs do not
+    // reconcile with the ledger (trades, open position, missed entries and
+    // the trade statistics all null).
     const unreconciled: ResearchAnalytics = {
       ...analytics,
       trades: null,
@@ -300,12 +400,14 @@ describe("Research trades and risk disclosure", () => {
       risk: { ...analytics.risk, trade_count: null, wins: null, losses: null, win_rate_pct: null, profit_factor: null, expectancy: null },
     };
     await runAndShowPanel(makeClient({ getAnalytics: vi.fn().mockResolvedValue(unreconciled) }));
-    openDisclosure();
-    fireEvent.click(screen.getByRole("button", { name: "Show trades and risk" }));
-    expect(await screen.findByTestId("research-analytics-trades-unavailable")).toBeDefined();
+    await showTradesAndRisk();
+    expect(text("research-analytics-trades-unavailable")).toBe(
+      "Round trips unavailable: this run's fills did not reconcile with its ledger.",
+    );
     expect(text("research-analytics-win-rate")).toBe("unavailable");
     expect(text("research-analytics-round-trips")).toBe("unavailable");
     expect(screen.queryByTestId("research-analytics-trades")).toBeNull();
+    expect(screen.queryByTestId("research-analytics-missed")).toBeNull();
   });
 
   it("holds the control busy while loading and says unavailable for a job without analytics", async () => {
@@ -358,7 +460,7 @@ describe("Research trades and risk disclosure", () => {
 describe("Research analytics client", () => {
   it("reads the analytics route for the job and keeps every decimal as exact text", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ ...analytics, job_id: "job-1", run_id: "3f".repeat(32) }), {
+      new Response(JSON.stringify(wireBody(analytics)), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       }),
@@ -369,7 +471,7 @@ describe("Research analytics client", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/jobs/job%2F1/analytics");
     expect(body).toEqual(analytics);
-    expect(body?.risk.sharpe).toBe("5.517019122678477720485565138");
+    expect(body?.risk.sharpe).toBe("-16.99853707694424653263923911");
   });
 
   it("reads a missing side-car (404) as null", async () => {
@@ -381,7 +483,8 @@ describe("Research analytics client", () => {
   });
 
   it("refuses a malformed body rather than show an invented number", () => {
-    expect(readResearchAnalytics(analytics)).toEqual(analytics);
+    expect(readResearchAnalytics(wireBody(analytics))).toEqual(analytics);
+    expect(readResearchAnalytics(wireBody(dustAnalytics))).toEqual(dustAnalytics);
     expect(readResearchAnalytics(null)).toBeNull();
     expect(readResearchAnalytics([])).toBeNull();
     // A float where exact decimal text belongs.

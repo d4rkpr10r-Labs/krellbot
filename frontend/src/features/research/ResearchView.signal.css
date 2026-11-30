@@ -375,10 +375,31 @@
 
 /* ============ trades and risk (analytics side-car) ============ */
 
-/* A long trade list scrolls inside its panel, both ways, never the page. */
+/*
+ * A long trade list scrolls inside one box, both ways, never the page: both
+ * scrollbars stay within its 420px, and the header row stays in view. At
+ * phone width the shell turns every table into its own sideways scroller
+ * (.kbot-shell table, shell.css); here that would hide the sideways
+ * scrollbar at the bottom of the whole list, so this table keeps table
+ * layout and lets the box scroll it.
+ */
 .kbot-research__trade-scroll {
   max-height: 420px;
   overflow: auto;
+}
+
+.kbot-research__trade-scroll .kbot-research__trade-table {
+  display: table;
+  max-width: none;
+  overflow: visible;
+}
+
+.kbot-research__trade-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: color-mix(in srgb, var(--navy) 45%, var(--surface));
+  box-shadow: inset 0 -1px 0 var(--line);
 }
 
 .kbot-research__trade-table td:nth-child(-n + 2) {

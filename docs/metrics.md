@@ -33,7 +33,9 @@ fee and slippage are the costs block from M28.9: `cost_assumptions` and
 `src/krellbot/application/research.py`, served at
 `GET /api/v1/jobs/{job_id}/costs` and shown in the Research Costs panel.
 That is the only derivation of fee totals and fee impact. The trade list
-below shows each round trip's own fees, from the same fill legs.
+below shows each round trip's own fees, read from the same per-record fill
+legs as the costs block's total. So the Costs panel's total fees equal the
+round trips' fees plus the entry fee of a position still open at the end.
 
 ## Trade list
 
@@ -45,8 +47,13 @@ leg is rebuilt exactly as the engine priced it: the bar's open times
 `1 + slippage`, the stop's quantity, and the fee on that cost. Every bar's
 legs must reproduce the ledger's cash and quantity after the bar. If any bar
 does not, the trade list is `null` (with its statistics), never a guess.
-The research fills (`GET /api/v1/jobs/{job_id}/fills`) and the costs block
-use the same legs (`backtest/trades.bar_legs`).
+
+The costs block and the trade list read these legs per record
+(`backtest/trades.record_legs`), so they count the same fills. The research
+fills side-car (`GET /api/v1/jobs/{job_id}/fills`, the selected-bar detail)
+keys the same legs by bar timestamp. On data that repeats a bar timestamp it
+keeps only the later bar's legs; that is a known gap, recorded in
+`docs/milestones/PARKING.md`.
 
 ### Round trips
 
@@ -77,9 +84,12 @@ so they do not count. A stop on the entry bar therefore gives that bar's
 open and its stop base price only.
 
 MAE and MFE are signed and measured from the entry fill price, slippage
-included. With slippage at 0 or above, MAE is never above 0: the entry
-bar's open always counts and is at or below the fill. MFE can be below 0
-when the price never traded above the fill.
+included. A trip held through at least one close counts the entry bar's
+low; a trip stopped on its entry bar counts that bar's open. Either price is
+at or below the entry bar's open, which is at or below the fill when
+slippage is 0 or more, so MAE is not above 0. That rests on the data being
+consistent (each bar's low at or below its open), which the CSV reader does
+not check. MFE can be below 0 when the price never traded above the fill.
 
 ### Open position and missed entries
 
@@ -114,9 +124,9 @@ The risk-free rate is 0.
 | `sortino` | `mean(r) / d * sqrt(bars per year)`, with the downside deviation `d = sqrt(sum(min(r, 0)^2) / n)` over all `n` returns (target 0). |
 
 All three are `null` with fewer than two returns, an unknown bar length, or
-an equity at or below 0 (its return divides by zero). Sharpe is `null` when
-`s` is 0, and Sortino when no return is below 0. A volatility of 0 is a real
-0.
+an equity at or below 0 on any bar but the last (the next return would
+divide by it). Sharpe is `null` when `s` is 0, and Sortino when no return is
+below 0 (then `d` is 0). A volatility of 0 is a real 0.
 
 ### Longest drawdown duration
 
@@ -152,7 +162,8 @@ Every figure is computed with Decimal under a fixed 28-digit context
 (half-even rounding), so the same run gives the same digits on every
 machine. The screen rounds through `frontend/src/components/format/`: two
 places for percents and ratios, the quote's cents for money, up to 8 places
-for prices, and keeps the exact value in the cell's title.
+for prices. Wherever it shows a value rounded, the exact one is in that
+value's title.
 
 ## Assumptions and limitations
 
@@ -171,8 +182,12 @@ for prices, and keeps the exact value in the cell's title.
 - **Size-dependent money figures.** Net profit and expectancy are in the
   quote currency and depend on the starting cash and on compounding: each
   entry spends up to `max_account_pct` of the equity at the time.
-- **Gaps.** A run that allows gaps (`allow_gaps`) measures returns between
-  consecutive bars that are present, so a missing stretch is one longer
-  return, not several.
+- **Gaps and repeated bars.** Every figure here counts the bars that are
+  present, not the time that passed. A run that allows gaps (`allow_gaps`)
+  measures returns between consecutive bars that are present, so a missing
+  stretch is one longer return, not several, and annualizing still assumes
+  evenly spaced bars. `bars_held`, `return_count` and `longest_drawdown.bars`
+  also count bars present: across a gap they understate the time elapsed,
+  and a repeated bar timestamp counts as a bar of its own.
 - **Past is not future.** A backtest describes one path through past data.
   It does not predict live or paper results.
