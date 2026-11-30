@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, type JSX } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { DiagnosticReport } from "../diagnostics/DiagnosticReport";
 import { getCsrf } from "../../session";
@@ -7,6 +7,7 @@ import type {
   PaperArmDraftSummary,
   PaperClient,
   PaperCommandResult,
+  PaperDailyLossLimitClient,
   PaperPosition,
   PaperStatus,
   PaperStatusSelect,
@@ -16,6 +17,7 @@ import { PaperPnlPositionChart } from "./PaperPnlPositionChart";
 import { RehearsalPanel } from "./RehearsalPanel";
 import { TradingViewAlertPreview } from "./TradingViewAlertPreview";
 import { PaperHealthDetails, usePaperHealth } from "./paperHealth";
+import { entriesStatusText, useLossLimitHold } from "./entriesHold";
 import type { RehearsalClient } from "./rehearsalClient";
 import { summarizePaperCommandRefusal } from "./paperCommandRefusalSummary";
 import { leftInPlaceSentence } from "./leftInPlace";
@@ -45,6 +47,13 @@ export type StatusPanelProps = {
   positionSelected?: boolean;
   /** Optional market selector from a fleet deep link. */
   select?: PaperStatusSelect | null;
+  /**
+   * Bumped by the shell on every explicit request for `select` (a link, Back
+   * or Forward to one, the fleet's Open detail). A request shows that market
+   * even when it is the one already selected and the panel had followed
+   * another run after an arm or a stop.
+   */
+  selectRequest?: number;
   /** Prefer this runnable revision in the arm form (home starter handoff). */
   preferredRevisionId?: string | null;
   /** Fired after a backend-confirmed paper arm. */
@@ -525,11 +534,17 @@ function DailyLossLimitControl({
   venue,
   pair,
   refreshKey = 0,
+  client,
+  onChanged,
 }: {
   venue: string;
   pair: string;
   /** Bumped when the panel re-reads for Run: an open control reads once more. */
   refreshKey?: number;
+  /** The panel's client: its validated `getDailyLossLimit` read, when it has one. */
+  client?: Partial<PaperDailyLossLimitClient>;
+  /** A backend-confirmed change, so every entries line re-reads the hold at once. */
+  onChanged?: () => void;
 }): JSX.Element {
   const bodyId = useId();
   const inputId = useId();
@@ -549,7 +564,11 @@ function DailyLossLimitControl({
     const epoch = ++readEpochRef.current;
     setReadError(null);
     try {
-      const next = await readDailyLossLimit(venue, pair);
+      // One fetcher for the route: the client's validated read when present.
+      const next: DailyLossLimitRead =
+        typeof client?.getDailyLossLimit === "function"
+          ? await client.getDailyLossLimit({ venue, pair })
+          : await readDailyLossLimit(venue, pair);
       if (epoch !== readEpochRef.current) {
         return;
       }
@@ -563,7 +582,7 @@ function DailyLossLimitControl({
       setRead(null);
       setReadError(transportDetail(reason));
     }
-  }, [venue, pair]);
+  }, [venue, pair, client]);
 
   useEffect(() => {
     if (open) {
@@ -613,6 +632,8 @@ function DailyLossLimitControl({
         return;
       }
       setEcho(typeof result.message === "string" && result.message !== "" ? result.message : null);
+      // The change may have lifted or set a hold: every entries line reads it again now.
+      onChanged?.();
       await load();
     } finally {
       setPending(false);
@@ -721,14 +742,18 @@ function DailyLossLimitControl({
 }
 
 /**
- * What a confirmed stop did, in a polite live region at the top of the panel.
- * It takes focus so a second press never lands on another run's Stop button.
+ * What a stop did, in a polite live region at the top of the panel. After the
+ * panel's own Stop it takes focus, so a second press never lands on another
+ * run's Stop button; a stop made elsewhere (the fleet, the armed records)
+ * leaves focus where it is.
  */
-function StoppedNote({ text }: { text: string }): JSX.Element {
+function StoppedNote({ text, focus }: { text: string; focus: boolean }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    ref.current?.focus();
-  }, [text]);
+    if (focus) {
+      ref.current?.focus();
+    }
+  }, [text, focus]);
   return (
     <div
       ref={ref}
@@ -740,6 +765,24 @@ function StoppedNote({ text }: { text: string }): JSX.Element {
       <p>{text}</p>
     </div>
   );
+}
+
+/**
+ * Whether a re-read says the run the panel showed is no longer armed: it was
+ * armed, the read was for that same run, and the read finds nothing armed
+ * there. A read for no run in particular gets the first run still going, so
+ * it counts only when nothing is left; a switch to another run there shows
+ * without a note.
+ */
+function stoppedSinceShown(
+  shown: PaperStatus | null,
+  next: PaperStatus,
+  select: PaperStatusSelect | undefined,
+): boolean {
+  if (shown?.armed !== true || !shown.venue || !shown.pair || next.armed === true) {
+    return false;
+  }
+  return select === undefined || (select.venue === shown.venue && select.pair === shown.pair);
 }
 
 function marketLabel(row: Pick<PaperStatus, "pack_id" | "venue" | "pair"> | null | undefined): string {
@@ -911,10 +954,11 @@ function ArmForm({
   client: PaperClient;
   /**
    * Fired exactly once per backend-confirmed arm (never on a refusal or an
-   * unknown transport outcome): the panel bumps its arm epoch and performs
+   * unknown transport outcome), with the market it armed when the strategy
+   * names one for the chosen venue: the panel shows that run and performs
    * one bounded status read so the armed controls appear immediately.
    */
-  onArmConfirmed: () => void;
+  onArmConfirmed: (market: PaperStatusSelect | null) => void;
   /** Reports whether an arm is in flight, so the panel holds its automatic re-reads. */
   onPendingChange?: (pending: boolean) => void;
   preferredRevisionId?: string | null;
@@ -1024,6 +1068,9 @@ function ArmForm({
     if (arm === undefined || inFlightRef.current || revisionId === "") {
       return;
     }
+    // The run this arm starts, as sent: a later choice in the form never renames it.
+    const armedMarket: PaperStatusSelect | null =
+      selectedPair !== undefined ? { venue, pair: selectedPair } : null;
     inFlightRef.current = true;
     setPending(true);
     onPendingChange?.(true);
@@ -1059,7 +1106,7 @@ function ArmForm({
       writeLastArmedBalance(balance);
       // Signal the panel: its post-arm read makes the armed controls render
       // without a manual refresh, navigation or remount.
-      onArmConfirmed();
+      onArmConfirmed(armedMarket);
     } finally {
       setPending(false);
       inFlightRef.current = false;
@@ -1267,6 +1314,7 @@ export function StatusPanel({
   onPositionSelect,
   positionSelected = false,
   select = null,
+  selectRequest = 0,
   preferredRevisionId = null,
   onPaperArmed,
   onStatusMutated,
@@ -1292,17 +1340,35 @@ export function StatusPanel({
     select.pair !== ""
       ? select
       : undefined;
-  // After a stop, the panel follows another running strategy. The pick
-  // holds only while the shell's own selection is the one it replaced.
-  const propKey = propSelect ? `${propSelect.venue}\0${propSelect.pair}` : "";
+  // After an arm or a stop, the panel follows another run. The pick holds
+  // only while the shell's own selection is the one it replaced and nothing
+  // has asked for a market since.
+  const propKey = `${propSelect ? `${propSelect.venue}\0${propSelect.pair}` : ""}\0${selectRequest}`;
   const [followed, setFollowed] = useState<{ propKey: string; market: PaperStatusSelect } | null>(null);
-  const [stoppedNote, setStoppedNote] = useState<string | null>(null);
+  const [stoppedNote, setStoppedNote] = useState<{ text: string; focus: boolean } | null>(null);
   useEffect(() => {
     setStoppedNote(null);
   }, [propKey]);
   const statusSelect =
     followed !== null && followed.propKey === propKey ? followed.market : propSelect;
   const health = usePaperHealth(client, statusSelect, state.status);
+  // Whether the daily loss limit holds new buys, read beside entries_paused
+  // for the market the status shows, once per status read and once per
+  // confirmed limit change (M39.36).
+  const shownMarket =
+    state.status?.armed === true && state.status.venue && state.status.pair
+      ? { venue: state.status.venue, pair: state.status.pair }
+      : null;
+  const [lossLimitEpoch, setLossLimitEpoch] = useState(0);
+  const holdRefresh = useMemo(() => [state.status, lossLimitEpoch], [state.status, lossLimitEpoch]);
+  const lossLimitHold = useLossLimitHold(client, shownMarket, holdRefresh);
+  // A confirmed limit change re-reads the hold here, and the shell's
+  // mutation signal re-lists the fleet and the armed records, whose hold
+  // reads follow each list read.
+  const handleLossLimitChanged = useCallback((): void => {
+    setLossLimitEpoch((epoch) => epoch + 1);
+    onStatusMutated?.();
+  }, [onStatusMutated]);
 
   // The rehearsal surface is a separate client behind the same paper
   // panel: a legacy injected client without the factory renders the
@@ -1344,11 +1410,15 @@ export function StatusPanel({
   // unknown outcome): mirrors the epoch-guarded refreshSignal shape the
   // Editor inline control uses. Zero until the first confirmed arm.
   const [armEpoch, setArmEpoch] = useState(0);
+  // The arm epoch this effect last read for: a selection change alone is
+  // the mount read's job above, so it is never read twice.
+  const armEpochReadRef = useRef(0);
 
   useEffect(() => {
-    if (armEpoch === 0) {
+    if (armEpoch === armEpochReadRef.current) {
       return;
     }
+    armEpochReadRef.current = armEpoch;
     const epoch = ++epochRef.current;
     let cancelled = false;
     client
@@ -1378,12 +1448,38 @@ export function StatusPanel({
   const [lastArmedPreferredId, setLastArmedPreferredId] = useState<string | null>(
     null,
   );
-  const handleArmConfirmed = useCallback((): void => {
-    setLastArmedPreferredId(preferredRevisionId ?? null);
-    setArmEpoch((current) => current + 1);
-    onPaperArmed?.();
-    onStatusMutated?.();
-  }, [onPaperArmed, onStatusMutated, preferredRevisionId]);
+  // Confirmed arms in this mount. Start another paper run folds back to how
+  // the person left it after each one (a reload shows the same), rather than
+  // staying open from the Library's Open in Run.
+  const [armsConfirmed, setArmsConfirmed] = useState(0);
+  // The form that had focus folds away (or gives way to the armed controls)
+  // after a confirmed arm, so focus moves to the panel's title, just above
+  // the run now shown.
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (armsConfirmed > 0) {
+      titleRef.current?.focus();
+    }
+  }, [armsConfirmed]);
+  // A confirmed arm shows the run it started, not the first one armed: the
+  // panel follows that market the way it follows another run after a stop,
+  // and the selection change makes the one follow-up read. An arm of the
+  // market already shown, or of one the form can't name, re-reads in place.
+  const handleArmConfirmed = useCallback(
+    (armed: PaperStatusSelect | null): void => {
+      setLastArmedPreferredId(preferredRevisionId ?? null);
+      setArmsConfirmed((count) => count + 1);
+      setStoppedNote(null);
+      if (armed !== null && (armed.venue !== statusSelect?.venue || armed.pair !== statusSelect?.pair)) {
+        setFollowed({ propKey, market: armed });
+      } else {
+        setArmEpoch((current) => current + 1);
+      }
+      onPaperArmed?.();
+      onStatusMutated?.();
+    },
+    [onPaperArmed, onStatusMutated, preferredRevisionId, propKey, statusSelect?.venue, statusSelect?.pair],
+  );
 
   useEffect(() => {
     if (state.status === null) {
@@ -1509,6 +1605,51 @@ export function StatusPanel({
   // read or a command is still skipped, as before.
   const autoReadInFlightRef = useRef(false);
   const manualReadQueuedRef = useRef(false);
+
+  /**
+   * The run this panel showed has stopped, by its own Stop or elsewhere (the
+   * fleet, the armed records). Show another running strategy when there is
+   * one; the start form appears only when nothing is running. The note says
+   * what stopped and what it left in its paper wallet, read once the stop is
+   * known. "none" means nothing else runs (the note is set); "stale" means a
+   * newer read took over and nothing was applied.
+   */
+  const followAfterStop = async (
+    stopped: PaperStatus | null,
+    epoch: number,
+    focus: boolean,
+  ): Promise<"followed" | "none" | "stale"> => {
+    const [next, left] = await Promise.all([
+      (async (): Promise<PaperStatus | null> => {
+        try {
+          return await client.getStatus(undefined);
+        } catch {
+          // The stop is known; Refresh status reconciles the rest.
+          return null;
+        }
+      })(),
+      leftInPlaceNote(client, stopped),
+    ]);
+    if (epoch !== epochRef.current) {
+      return "stale";
+    }
+    const note = left === null ? `Stopped ${marketLabel(stopped)}.` : `Stopped ${marketLabel(stopped)}. ${left}`;
+    if (
+      !next ||
+      next.armed !== true ||
+      !next.venue ||
+      !next.pair ||
+      (next.venue === stopped?.venue && next.pair === stopped?.pair)
+    ) {
+      setStoppedNote({ text: note, focus });
+      return "none";
+    }
+    setFollowed({ propKey, market: { venue: next.venue, pair: next.pair } });
+    dispatch({ type: "status", status: next });
+    setStoppedNote({ text: `${note} Showing ${marketLabel(next)}, still running.`, focus });
+    return "followed";
+  };
+
   const refreshStatus = async (source: "manual" | "auto" = "manual"): Promise<void> => {
     if (inFlightRef.current) {
       if (source === "manual" && autoReadInFlightRef.current) {
@@ -1521,11 +1662,20 @@ export function StatusPanel({
     if (source === "manual") {
       setStoppedNote(null);
     }
+    // The run shown when this read starts, to tell a stop made elsewhere.
+    const shown = state.status;
     const epoch = ++epochRef.current;
     try {
       const next = await client.getStatus(statusSelect);
       if (epoch !== epochRef.current) {
         return;
+      }
+      if (stoppedSinceShown(shown, next, statusSelect)) {
+        // Stopped from the fleet or the armed records: follow another
+        // running strategy, as after this panel's own Stop.
+        if ((await followAfterStop(shown, epoch, false)) !== "none") {
+          return;
+        }
       }
       dispatch({ type: "status", status: next });
     } catch (reason) {
@@ -1713,38 +1863,7 @@ export function StatusPanel({
     if (!confirmed) {
       return;
     }
-    // Show another running strategy when there is one; the start form
-    // appears only when nothing is running. The note also says what the
-    // stopped run left in its paper wallet, read once the stop is confirmed.
-    const epoch = ++epochRef.current;
-    const [next, left] = await Promise.all([
-      (async (): Promise<PaperStatus | null> => {
-        try {
-          return await client.getStatus(undefined);
-        } catch {
-          // The stop is confirmed; Refresh status reconciles the rest.
-          return null;
-        }
-      })(),
-      leftInPlaceNote(client, current),
-    ]);
-    if (epoch !== epochRef.current) {
-      return;
-    }
-    const stopped = left === null ? `Stopped ${marketLabel(current)}.` : `Stopped ${marketLabel(current)}. ${left}`;
-    if (
-      next === null ||
-      next.armed !== true ||
-      !next.venue ||
-      !next.pair ||
-      (next.venue === current?.venue && next.pair === current?.pair)
-    ) {
-      setStoppedNote(stopped);
-      return;
-    }
-    setFollowed({ propKey, market: { venue: next.venue, pair: next.pair } });
-    dispatch({ type: "status", status: next });
-    setStoppedNote(`${stopped} Showing ${marketLabel(next)}, still running.`);
+    await followAfterStop(current, ++epochRef.current, true);
   };
 
   const [raiseStopValue, setRaiseStopValue] = useState("");
@@ -1836,7 +1955,9 @@ export function StatusPanel({
       data-pending={state.pending ?? ""}
     >
       <header className="kbot-paper-status__head">
-        <h2 className="kbot-paper-status__title">Paper status</h2>
+        <h2 ref={titleRef} tabIndex={-1} className="kbot-paper-status__title">
+          Paper status
+        </h2>
         <p
           className="kbot-paper-status__next"
           data-testid="paper-status-next-action"
@@ -1844,7 +1965,7 @@ export function StatusPanel({
           {nextActionLabel}
         </p>
       </header>
-      {stoppedNote !== null ? <StoppedNote text={stoppedNote} /> : null}
+      {stoppedNote !== null ? <StoppedNote text={stoppedNote.text} focus={stoppedNote.focus} /> : null}
       <div className="kbot-paper-status__body">
         <div
           className="kbot-paper-status__first-viewport"
@@ -1857,7 +1978,7 @@ export function StatusPanel({
               className="kbot-paper-status__entries"
               data-testid="paper-status-entries"
             >
-              {state.sentence}
+              {entriesStatusText(state.sentence === "Entries paused", lossLimitHold)}
             </p>
             <p
               className="kbot-paper-status__pack"
@@ -2075,6 +2196,8 @@ export function StatusPanel({
               venue={state.status?.venue ?? ""}
               pair={state.status?.pair ?? ""}
               refreshKey={runRereads}
+              client={client}
+              onChanged={handleLossLimitChanged}
             />
             {/* Close position: sells only this strategy's own quantity after
                 the operator types the pair back. The input is never
@@ -2141,6 +2264,7 @@ export function StatusPanel({
               </div>
             ) : null}
             <DisclosureSection
+              key={`arm-another-${armsConfirmed}`}
               title="Start another paper run"
               summary="Arm another validated strategy on a different venue or pair"
               badge="Advanced"
