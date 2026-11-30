@@ -17,6 +17,7 @@ import {
   seedDismissedFirstRunWizard,
   skipFirstRunWizard,
 } from "../journeys/helpers/journey-steps";
+import { percentOnScreen } from "../journeys/helpers/percentOnScreen";
 
 /**
  * NS20 studio-edit spec.
@@ -271,11 +272,20 @@ test("200-node studio edit changes a backtest result", async ({ page }) => {
   expect(Number.isFinite(typedResultA.metrics.max_drawdown_pct)).toBe(true);
   expect(typedResultA.receipt.equity).toBeUndefined();
   expect(typedResultA.receipt.metrics).toBeDefined();
-  await expect(page.getByTestId("research-result-total-return-pct")).toHaveText(
+  // Each tile's title keeps the receipt's exact value; the screen shows it rounded half to even to two places (M39.41).
+  await expect(page.getByTestId("research-result-total-return-pct")).toHaveAttribute(
+    "title",
     String(typedResultA.metrics.total_return_pct),
   );
-  await expect(page.getByTestId("research-result-max-drawdown")).toHaveText(
+  await expect(page.getByTestId("research-result-total-return-pct")).toHaveText(
+    percentOnScreen(typedResultA.metrics.total_return_pct!),
+  );
+  await expect(page.getByTestId("research-result-max-drawdown")).toHaveAttribute(
+    "title",
     `${typedResultA.metrics.max_drawdown_pct}%`,
+  );
+  await expect(page.getByTestId("research-result-max-drawdown")).toHaveText(
+    `${percentOnScreen(typedResultA.metrics.max_drawdown_pct!)}%`,
   );
   await expect(page.getByTestId("research-result-equity")).toHaveText(
     "unavailable",
@@ -489,11 +499,20 @@ test("200-node studio edit changes a backtest result", async ({ page }) => {
   expect(Number.isFinite(typedResultB.metrics.max_drawdown_pct)).toBe(true);
   expect(typedResultB.receipt.equity).toBeUndefined();
   expect(typedResultB.receipt.metrics).toBeDefined();
-  await expect(page.getByTestId("research-result-total-return-pct")).toHaveText(
+  // Each tile's title keeps the receipt's exact value; the screen shows it rounded half to even to two places (M39.41).
+  await expect(page.getByTestId("research-result-total-return-pct")).toHaveAttribute(
+    "title",
     String(typedResultB.metrics.total_return_pct),
   );
-  await expect(page.getByTestId("research-result-max-drawdown")).toHaveText(
+  await expect(page.getByTestId("research-result-total-return-pct")).toHaveText(
+    percentOnScreen(typedResultB.metrics.total_return_pct!),
+  );
+  await expect(page.getByTestId("research-result-max-drawdown")).toHaveAttribute(
+    "title",
     `${typedResultB.metrics.max_drawdown_pct}%`,
+  );
+  await expect(page.getByTestId("research-result-max-drawdown")).toHaveText(
+    `${percentOnScreen(typedResultB.metrics.max_drawdown_pct!)}%`,
   );
   await expect(page.getByTestId("research-result-equity")).toHaveText(
     "unavailable",

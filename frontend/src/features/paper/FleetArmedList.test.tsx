@@ -49,7 +49,7 @@ describe("FleetArmedList", () => {
       new Date(1_700_000_100_000).toISOString(),
     );
     expect(screen.getByTestId("fleet-armed-last-result").textContent).toBe(
-      "2 ticks, last refusal insufficient_cash",
+      "2 ticks, last refusal: insufficient cash",
     );
     const link = screen.getByTestId("fleet-armed-detail-link");
     expect(link.getAttribute("href")).toBe(

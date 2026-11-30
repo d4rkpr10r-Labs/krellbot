@@ -312,7 +312,7 @@ describe("LastRunsPanel Signal layout — runs list rows", () => {
 
     const refusedRow = screen.getByTestId("paper-last-runs-row-kraken-SUIUSD");
     const refusalCell = refusedRow.querySelector("td.kbot-paper-runs__refusal");
-    expect(refusalCell?.textContent).toBe("store_full");
+    expect(refusalCell?.textContent).toBe("Store full");
     expect(refusalCell?.className).toContain("kbot-paper-runs__refusal--present");
 
     const cleanRow = screen.getByTestId("paper-last-runs-row-kraken-DOTUSD");
@@ -582,9 +582,9 @@ describe("LastRunsPanel Signal layout — width containment", () => {
     const narrowCss = narrow ? narrow.body : "";
     // Ordinary controls keep >=44px touch targets on narrow screens.
     expect(narrowCss).toMatch(/min-height:\s*44px/);
-    // Dense tables keep an explicit internal-scroll min-width on mobile.
+    // The fills table keeps an explicit internal-scroll min-width on mobile;
+    // the runs table reflows into stacked cards instead (M39.41).
     const narrowTables = selectorBlocks(narrowCss).filter((block) =>
-      block.selector.includes("kbot-paper-runs__table") ||
       block.selector.includes("kbot-paper-runs__fills"),
     );
     expect(narrowTables.length).toBeGreaterThanOrEqual(1);

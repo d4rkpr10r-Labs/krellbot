@@ -36,6 +36,20 @@ import {
   validateRevision,
   waitForResearchResult,
 } from "./helpers/journey-steps";
+import { percentOnScreen } from "./helpers/percentOnScreen";
+
+/**
+ * A percentage tile's exact value (M39.41): the tile's title keeps every
+ * digit, and the screen shows that value rounded half to even to two places
+ * on its digits, which this checks exactly.
+ */
+async function exactPercent(tile: Locator): Promise<string> {
+  const exact = ((await tile.getAttribute("title")) ?? "").trim();
+  expect(exact, "the tile's title keeps the exact value").not.toBe("");
+  const unit = exact.endsWith("%") ? "%" : "";
+  await expect(tile).toHaveText(`${percentOnScreen(exact.slice(0, exact.length - unit.length))}${unit}`);
+  return exact;
+}
 
 test.describe("J3 research + jobs", () => {
   let page: Page;
@@ -164,13 +178,10 @@ test.describe("J3 research + jobs", () => {
     await waitForResearchResult(page);
 
     // GUI shows every metric the scenario names, read off the result
-    // panel's own tiles.
-    const guiReturn = (
-      await page.getByTestId("research-result-total-return-pct").innerText()
-    ).trim();
-    const guiDrawdown = (
-      await page.getByTestId("research-result-max-drawdown").innerText()
-    ).trim();
+    // panel's own tiles. Return and drawdown show two places; each tile's
+    // title keeps the receipt's exact value (M39.41).
+    const guiReturn = await exactPercent(page.getByTestId("research-result-total-return-pct"));
+    const guiDrawdown = await exactPercent(page.getByTestId("research-result-max-drawdown"));
     const guiTrades = (
       await page.getByTestId("research-result-trade-count").innerText()
     ).trim();
@@ -197,12 +208,8 @@ test.describe("J3 research + jobs", () => {
     });
     expect(jobId2).not.toBe(jobId);
     await waitForResearchResult(page);
-    await expect(page.getByTestId("research-result-total-return-pct")).toHaveText(
-      guiReturn,
-    );
-    await expect(page.getByTestId("research-result-max-drawdown")).toHaveText(
-      guiDrawdown,
-    );
+    expect(await exactPercent(page.getByTestId("research-result-total-return-pct"))).toBe(guiReturn);
+    expect(await exactPercent(page.getByTestId("research-result-max-drawdown"))).toBe(guiDrawdown);
     await expect(page.getByTestId("research-result-trade-count")).toHaveText(guiTrades);
     await expect(page.getByTestId("research-result-fee-bps")).toHaveText(guiFee);
     await expect(

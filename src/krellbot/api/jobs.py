@@ -412,6 +412,81 @@ def _pack_identity(path: Path) -> dict:
     return out
 
 
+def _pack_markets(pack_path: Any) -> list[tuple[str, str]]:
+    """The ``(venue, pair)`` markets a pack file names, in order; none when it cannot say."""
+
+    if not pack_path:
+        return []
+    try:
+        pack = json.loads(Path(str(pack_path)).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    markets = pack.get("markets") if isinstance(pack, dict) else None
+    if not isinstance(markets, list):
+        return []
+    return [
+        (m["venue"], m["pair"])
+        for m in markets
+        if isinstance(m, dict)
+        and isinstance(m.get("venue"), str)
+        and m["venue"]
+        and isinstance(m.get("pair"), str)
+        and m["pair"]
+    ]
+
+
+def _market_words(markets: list[tuple[str, str]]) -> str:
+    return ", ".join(f"{venue} {pair}" for venue, pair in markets)
+
+
+def _resolve_market(pack_path: Any, venue: Any, pair: Any) -> tuple[str, Any, dict | None]:
+    """The venue and pair a research request runs, or a plain-words refusal.
+
+    A request that names a venue keeps it. One that names none runs the pack's
+    only market; a pack with several markets needs one named (a ``pair`` that
+    matches exactly one market names it). A venue the pack has no market for is
+    refused with the pack's markets named. A pack that names no markets resolves
+    nothing here: the research run refuses that pack in its own words.
+    """
+
+    markets = _pack_markets(pack_path)
+    venue_text = venue if isinstance(venue, str) and venue else ""
+    pair_text = pair if isinstance(pair, str) and pair else None
+    if not markets:
+        return venue_text, pair, None
+    if venue_text:
+        if not any(v == venue_text for v, _ in markets):
+            return (
+                venue_text,
+                pair,
+                {
+                    "code": "pack_has_no_market",
+                    "message": f"This strategy has no market on {venue_text}. Its markets: {_market_words(markets)}.",
+                },
+            )
+        return venue_text, pair, None
+    candidates = [m for m in markets if pair_text is None or m[1] == pair_text]
+    if not candidates:
+        return (
+            "",
+            pair,
+            {
+                "code": "pack_has_no_market",
+                "message": f"This strategy has no market for {pair_text}. Its markets: {_market_words(markets)}.",
+            },
+        )
+    if len(set(candidates)) > 1:
+        return (
+            "",
+            pair,
+            {
+                "code": "pack_has_several_markets",
+                "message": f"This strategy trades on several markets: {_market_words(markets)}. Pick one.",
+            },
+        )
+    return candidates[0][0], candidates[0][1], None
+
+
 def _dataset_identity(path: Path) -> dict:
     """Resolve a dataset CSV's manifest digest (sha256 of its bytes), or nothing."""
 
@@ -1263,9 +1338,11 @@ class JobManager:
                 }
         if pack_path:
             identity.update(_pack_identity(Path(str(pack_path))))
-        venue = request_payload.get("venue") or "kraken"
-        identity["venue"] = str(venue)
-        pair = request_payload.get("pair")
+        venue, pair, refusal = _resolve_market(pack_path, request_payload.get("venue"), request_payload.get("pair"))
+        if refusal is not None:
+            return {"ok": False, **refusal}
+        if venue:
+            identity["venue"] = venue
         timeframe = request_payload.get("timeframe")
         dataset_id = request_payload.get("dataset_id")
         dataset_csv, refusal = _resolve_dataset_id(self._home, dataset_id, request_payload.get("dataset_csv"))

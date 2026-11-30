@@ -426,7 +426,7 @@ describe("the watch step", () => {
     expect(step()).toBe("watch");
     expect(screen.queryByTestId("run-guided-strategy-list")).toBeNull();
     await waitFor(() => {
-      expect(within(watch).getByTestId("run-guided-watch-pnl").textContent).toContain("-0.9960153588 USD");
+      expect(within(watch).getByTestId("run-guided-watch-pnl").textContent).toContain("-1.00 USD");
     });
     expect(within(watch).getByTestId("run-guided-watch-strategy").textContent).toContain("starter-dual-ma-crossover");
     expect(within(watch).getByTestId("run-guided-watch-market").textContent).toContain("kraken SUIUSD");
@@ -436,7 +436,7 @@ describe("the watch step", () => {
     expect(check).toContain(new Date(1795935447 * 1000).toLocaleString());
     expect(check).toContain("A simulated trade was made.");
     expect(within(watch).getByTestId("run-guided-watch-position").textContent).toContain(
-      "Holding 8.29598 SUI, with 750.000160300 USD of pretend cash left",
+      "Holding 8.29598 SUI, with 750.00 USD of pretend cash left",
     );
     for (const id of ["position", "pnl"]) {
       expect(within(watch).getByTestId(`run-guided-watch-${id}`).textContent).toContain("Paper · simulated");

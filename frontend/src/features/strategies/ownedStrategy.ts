@@ -1,7 +1,8 @@
 // Owned-strategy form model.
 //
 // Guided subset of the Pack DSL (src/krellbot/pack/schema.json): close versus
-// one indicator or a two-average crossover, optional single-level all/any
+// one indicator or a two-average crossover (indicator names kept as the pack
+// has them), optional single-level all/any
 // nesting with a close-vs-threshold confirm leaf, percentage or ATR protective
 // stops, and one or two kraken|coinbase|binance|gate|pionex|okx|bybit|kucoin|ourbit|toobit|xt|mexc|deepcoin|lbank|bitget|htx|btcc|cryptocom markets (paper-capable). Anything else
 // — deeper nesting, extra indicator params (power_mean / roofing), more than
@@ -398,8 +399,8 @@ function wrapGuidedCondition(
 
 /**
  * Read a pack into form state only when it is exactly the supported subset —
- * either the generated single-indicator shape (close compared to it) or the
- * generated two-average crossover shape (`fast` and `slow`), with optional
+ * either the single-indicator shape (close compared to it) or the
+ * two-average crossover shape (fast compared to slow), with optional
  * single-level all/any confirm nesting, pct or ATR stop, and one or two
  * kraken|coinbase|binance|gate|pionex|okx|bybit|kucoin|ourbit|toobit|xt|mexc|deepcoin|lbank|bitget|htx|btcc|cryptocom markets. Anything else returns null so callers keep the
  * original bytes untouched instead of guessing at a partial edit.
@@ -611,22 +612,22 @@ export function readOwnedStrategy(pack: Pack | null): OwnedStrategyFormState | n
       exitComparison: exitLeaf[1],
     };
   }
-  const [fast, slow] = indicatorEntries as [
-    { name: string; kind: MovingAverageKind; len: number },
-    { name: string; kind: MovingAverageKind; len: number },
-  ];
-  // Two-average crossover shape: the generated `fast`/`slow` names, one
-  // shared average kind, fast strictly shorter than slow, and fast compared
-  // to slow in both primary leaves.
+  const named = indicatorEntries as { name: string; kind: MovingAverageKind; len: number }[];
+  const fast = named.find((indicator) => indicator.name === entryLeaf[0]);
+  const slow = named.find((indicator) => indicator.name === entryLeaf[2]);
+  // Two-average crossover shape: the two averages under any schema-valid
+  // names (the generated `fast`/`slow`, or a starter's `fast_sma`/`slow_sma`),
+  // one shared average kind, fast strictly shorter than slow, and fast
+  // compared to slow in both primary leaves. Which one is fast comes from the
+  // rules, never from key order; the names are kept as-is on rebuild.
   if (
-    fast.name !== FAST_INDICATOR_NAME ||
-    slow.name !== SLOW_INDICATOR_NAME ||
+    fast === undefined ||
+    slow === undefined ||
+    fast === slow ||
     fast.kind !== slow.kind ||
     fast.len >= slow.len ||
-    entryLeaf[0] !== FAST_INDICATOR_NAME ||
-    entryLeaf[2] !== SLOW_INDICATOR_NAME ||
-    exitLeaf[0] !== FAST_INDICATOR_NAME ||
-    exitLeaf[2] !== SLOW_INDICATOR_NAME
+    exitLeaf[0] !== fast.name ||
+    exitLeaf[2] !== slow.name
   ) {
     return null;
   }
@@ -639,6 +640,30 @@ export function readOwnedStrategy(pack: Pack | null): OwnedStrategyFormState | n
     entryComparison: entryLeaf[1],
     exitComparison: exitLeaf[1],
   };
+}
+
+/**
+ * The names a base pack gives its two crossover averages, read from its
+ * primary entry leaf (fast on the left, slow on the right), or null when the
+ * base is not a two-average crossover. `slowFirst` keeps its key order.
+ */
+function baseCrossoverNames(
+  base: Pack,
+): { fast: string; slow: string; slowFirst: boolean } | null {
+  const indicators = base.indicators;
+  if (!indicators || typeof indicators !== "object" || Array.isArray(indicators)) {
+    return null;
+  }
+  const names = Object.keys(indicators);
+  const leaf = parseGuidedCondition(base.entry)?.leaf;
+  if (names.length !== 2 || leaf === undefined) {
+    return null;
+  }
+  const [fast, , slow] = leaf;
+  if (typeof slow !== "string" || fast === slow || !names.includes(fast) || !names.includes(slow)) {
+    return null;
+  }
+  return { fast, slow, slowFirst: names[0] === slow };
 }
 
 /**
@@ -767,21 +792,19 @@ export function buildOwnedStrategyPack(
     if (fastLength >= slowLength) {
       return null;
     }
+    // Keep a crossover's own average names, in its own key order, when the
+    // base is already that shape; otherwise use the generated names.
+    const named = baseCrossoverNames(base);
+    const fastName = named?.fast ?? FAST_INDICATOR_NAME;
+    const slowName = named?.slow ?? SLOW_INDICATOR_NAME;
+    const fastAverage = { fn: state.kind, src: "close" as const, len: fastLength };
+    const slowAverage = { fn: state.kind, src: "close" as const, len: slowLength };
     return finish(
-      {
-        [FAST_INDICATOR_NAME]: {
-          fn: state.kind,
-          src: "close",
-          len: fastLength,
-        },
-        [SLOW_INDICATOR_NAME]: {
-          fn: state.kind,
-          src: "close",
-          len: slowLength,
-        },
-      },
-      [FAST_INDICATOR_NAME, state.entryComparison, SLOW_INDICATOR_NAME],
-      [FAST_INDICATOR_NAME, state.exitComparison, SLOW_INDICATOR_NAME],
+      named !== null && named.slowFirst
+        ? { [slowName]: slowAverage, [fastName]: fastAverage }
+        : { [fastName]: fastAverage, [slowName]: slowAverage },
+      [fastName, state.entryComparison, slowName],
+      [fastName, state.exitComparison, slowName],
     );
   }
   if (state.recipe !== "close_vs_ma") {

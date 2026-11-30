@@ -566,7 +566,8 @@ def test_commands_paper_pause_resume_and_raise_stop_delegate(home: Path) -> None
         headers=base_headers,
     )
     assert raise_stop[0] == 200, raise_stop
-    assert json.loads(raise_stop[2])["code"] == "stop_raised"
+    # Delegated: the run holds nothing yet, so the service finds no resting stop to raise.
+    assert json.loads(raise_stop[2])["code"] == "no_resting_stop"
 
 
 def _run_paper_arm(home: Path) -> None:

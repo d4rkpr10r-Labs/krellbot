@@ -65,6 +65,53 @@
   padding: 4px 8px;
 }
 
+.kbot-portfolio__header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.kbot-portfolio .kbot-portfolio__refresh {
+  margin: 0;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--line, #22465d);
+  border-radius: 7px;
+  background: var(--panel, #18354a);
+  color: var(--text, #e9f0f5);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kbot-portfolio .kbot-portfolio__refresh:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+/* The Refresh announcement is for screen readers; the button's own label
+   shows the read visually. */
+.kbot-portfolio__live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 640px) {
+  .kbot-portfolio .kbot-portfolio__refresh {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 .kbot-portfolio__panel {
   display: grid;
   gap: 10px;
@@ -89,6 +136,61 @@
   margin: 0;
   color: var(--muted, #abc4d8);
   font-size: 13px;
+  font-family: var(--font-ui, "Manrope", sans-serif);
+}
+
+.kbot-portfolio__note {
+  margin: 0;
+  color: var(--muted, #abc4d8);
+  font-size: 12px;
+  font-family: var(--font-ui, "Manrope", sans-serif);
+}
+
+/* One currency's equity line. Grouped by spacing and a hairline divider
+   between currencies, never a nested box (Signal surfaces rule). */
+.kbot-portfolio__equity {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+}
+
+.kbot-portfolio__equity + .kbot-portfolio__equity {
+  border-top: 1px solid var(--line, #22465d);
+  padding-top: 10px;
+}
+
+/* The currency is HTML text, not SVG text, so it stays readable when the
+   chart scales down on a phone. */
+.kbot-portfolio__equity-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.kbot-portfolio__equity-currency {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  font-family: var(--font-ui, "Manrope", sans-serif);
+  color: var(--text, #e9f0f5);
+}
+
+.kbot-portfolio__equity-latest {
+  font-size: 12px;
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted, #abc4d8);
+  overflow-wrap: anywhere;
+}
+
+/* What the x axis counts, as HTML text under the chart so a phone can read it. */
+.kbot-portfolio__axis-note {
+  margin: 0;
+  color: var(--muted, #abc4d8);
+  font-size: 11px;
   font-family: var(--font-ui, "Manrope", sans-serif);
 }
 

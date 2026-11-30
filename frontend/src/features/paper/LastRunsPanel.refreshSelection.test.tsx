@@ -128,7 +128,7 @@ describe("LastRunsPanel — selected run vs history refresh", () => {
 
     fireEvent.click(screen.getByTestId(SUIUSD_ROW));
     expect(screen.getByTestId("paper-last-runs-detail-summary").textContent).toBe(
-      "4 ticks, 1 fill, last refusal store_full, closed",
+      "4 ticks, 1 fill, last refusal: store full, closed",
     );
 
     fireEvent.click(screen.getByTestId("paper-last-runs-refresh"));
@@ -240,7 +240,7 @@ describe("LastRunsPanel — selected run vs history refresh", () => {
     expect(screen.getByTestId("paper-last-runs-table")).toBeDefined();
     expect(screen.getByTestId("paper-last-runs-detail")).toBeDefined();
     expect(screen.getByTestId("paper-last-runs-detail-summary").textContent).toBe(
-      "4 ticks, 1 fill, last refusal store_full, closed",
+      "4 ticks, 1 fill, last refusal: store full, closed",
     );
     expect(screen.getByTestId(SUIUSD_ROW).getAttribute("aria-expanded")).toBe("true");
   });
@@ -258,7 +258,7 @@ describe("LastRunsPanel — selected run vs history refresh", () => {
     // Fresh selection while the refresh is still in flight.
     fireEvent.click(screen.getByTestId(SUIUSD_ROW));
     expect(screen.getByTestId("paper-last-runs-detail-summary").textContent).toBe(
-      "4 ticks, 1 fill, last refusal store_full, closed",
+      "4 ticks, 1 fill, last refusal: store full, closed",
     );
 
     pending.resolve(

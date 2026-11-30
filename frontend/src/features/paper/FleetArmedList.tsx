@@ -7,10 +7,12 @@ import {
   type JSX,
   type KeyboardEvent,
 } from "react";
+import { entriesStatusText, marketKey, useLossLimitHolds } from "./entriesHold";
 import "./FleetArmedList.signal.css";
 import { UnresolvedOrdersList } from "../operations/UnresolvedOrdersList";
 import type { OperationsClient } from "../operations/client";
 import { PAUSE_NEW_BUYS_DISCLOSURE, STOP_RUN_DISCLOSURE } from "./stopRunDisclosure";
+import { summaryWithPlainRefusal } from "./refusalWords";
 import type {
   FleetArmedClient,
   FleetArmedDeployment,
@@ -18,6 +20,7 @@ import type {
   FleetFreshnessClient,
   PaperClient,
   PaperCommandResult,
+  PaperDailyLossLimitClient,
 } from "./client";
 
 export type { FleetArmedClient, FleetArmedDeployment } from "./client";
@@ -32,10 +35,13 @@ export type FleetArmedListProps = {
   /**
    * ``listFleetFreshness`` is optional: without it every row's candle age
    * reads "unavailable" rather than a guessed freshness.
+   * ``getDailyLossLimit`` is optional too: without it Entries reads only
+   * ``entries_paused``, never a guessed hold.
    */
   client: FleetArmedClient &
     Partial<FleetArmedCommands> &
-    Partial<FleetFreshnessClient>;
+    Partial<FleetFreshnessClient> &
+    Partial<PaperDailyLossLimitClient>;
   /** Optional navigate hook used by the shell for in-app deep links. */
   onOpenDetail?: (href: string, venue: string, pair: string) => void;
   /**
@@ -54,6 +60,18 @@ export type FleetArmedListProps = {
    * after StatusPanel confirms an arm, pause, resume, or stop).
    */
   refreshKey?: number;
+  /**
+   * Incrementing this key re-runs the fleet's Refresh once (the person
+   * selected Run again). A bump while a row command or a Refresh is in
+   * flight is skipped: that work ends with its own read.
+   */
+  runRefreshKey?: number;
+  /**
+   * Called once when a row's pause, resume or stop is confirmed, before the
+   * fleet's own re-read, so the shell can tell the other Run panels (Paper
+   * status counts the runs left after a stop).
+   */
+  onCommandConfirmed?: (command: RowActionKind) => void;
 };
 
 type LoadState =
@@ -160,6 +178,11 @@ function entriesChipTone(entries_paused: boolean): string {
   return entries_paused ? "coral" : "sage";
 }
 
+/** The served tick result, with its refusal code as what held the buy (the refusal is history). */
+function tickResultText(row: FleetArmedDeployment): string {
+  return summaryWithPlainRefusal(row.last_tick_result, row.last_refusal_code);
+}
+
 /** UTC ISO stamp; missing/invalid → "—" (never invent a time). */
 function formatTickTime(ts_ms: number | null): string {
   if (ts_ms === null || !Number.isFinite(ts_ms)) {
@@ -188,6 +211,8 @@ export function FleetArmedList({
   onSelectionChange,
   unresolvedClient,
   refreshKey = 0,
+  runRefreshKey = 0,
+  onCommandConfirmed,
 }: FleetArmedListProps): JSX.Element {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [inFlight, setInFlight] = useState(false);
@@ -258,17 +283,25 @@ export function FleetArmedList({
     };
   }, [loadFreshness]);
 
+  /**
+   * Bumped by every fleet list read (mount, after a command, Refresh,
+   * selecting Run again): only the newest read's answer is shown, whichever
+   * order the answers land in.
+   */
+  const listReadRef = useRef(0);
+
   useEffect(() => {
     if (!canListFleet) {
       setState({ kind: "unavailable" });
       return;
     }
     let cancelled = false;
+    const read = ++listReadRef.current;
     setState({ kind: "loading" });
     client
       .listFleet()
       .then((view) => {
-        if (cancelled) {
+        if (cancelled || read !== listReadRef.current) {
           return;
         }
         setState({
@@ -282,7 +315,7 @@ export function FleetArmedList({
         setLastError(null);
       })
       .catch((err: unknown) => {
-        if (cancelled) {
+        if (cancelled || read !== listReadRef.current) {
           return;
         }
         setState({ kind: "unavailable" });
@@ -327,10 +360,12 @@ export function FleetArmedList({
     }
     loadFreshness();
     let cancelled = false;
+    const read = ++listReadRef.current;
+    const current = (): boolean => !cancelled && read === listReadRef.current;
     client
       .listFleet()
       .then((view) => {
-        if (cancelled) {
+        if (!current()) {
           return;
         }
         setState({
@@ -344,16 +379,18 @@ export function FleetArmedList({
         setLastError(null);
       })
       .catch((err: unknown) => {
-        if (cancelled) {
+        if (!current()) {
           return;
         }
+        // The read it replaced is dropped, so never leave the list loading.
+        setState((shown) => (shown.kind === "ready" ? shown : { kind: "unavailable" }));
         setLastError(err instanceof Error ? err.message : String(err));
       });
     const listUnresolved = unresolvedClient?.listUnresolvedOrders;
     if (typeof listUnresolved === "function") {
       listUnresolved()
         .then((rows) => {
-          if (!cancelled) {
+          if (current()) {
             setUnresolvedCount(rows.length);
           }
         })
@@ -409,28 +446,50 @@ export function FleetArmedList({
     }
     setInFlight(true);
     loadFreshness();
+    const read = ++listReadRef.current;
     try {
       const view = await client.listFleet();
+      if (read !== listReadRef.current) {
+        return;
+      }
       applyReadyView(view);
       setLastError(null);
       const listUnresolved = unresolvedClient?.listUnresolvedOrders;
       if (typeof listUnresolved === "function") {
         try {
           const rows = await listUnresolved();
-          setUnresolvedCount(rows.length);
+          if (read === listReadRef.current) {
+            setUnresolvedCount(rows.length);
+          }
         } catch {
           // Keep the last known summary; refresh failure is surfaceable via list.
         }
       }
     } catch (err) {
-      setLastError(err instanceof Error ? err.message : String(err));
-      if (state.kind !== "ready") {
-        setState({ kind: "unavailable" });
+      if (read !== listReadRef.current) {
+        return;
       }
+      setLastError(err instanceof Error ? err.message : String(err));
+      setState((shown) => (shown.kind === "ready" ? shown : { kind: "unavailable" }));
     } finally {
       setInFlight(false);
     }
   };
+
+  // Mount is not a bump. While the first read or a row command is in
+  // flight the bump is skipped: that read is fresh, and that command ends
+  // with its own read.
+  const lastRunRefreshKeyRef = useRef(runRefreshKey);
+  useEffect(() => {
+    if (runRefreshKey === lastRunRefreshKeyRef.current) {
+      return;
+    }
+    lastRunRefreshKeyRef.current = runRefreshKey;
+    if (rowActionInFlight || state.kind === "loading") {
+      return;
+    }
+    void refresh();
+  }, [runRefreshKey]);
 
   const openDetail = (row: FleetArmedDeployment): void => {
     if (onOpenDetail) {
@@ -491,15 +550,23 @@ export function FleetArmedList({
       if (result?.ok !== true) {
         throw new Error(result?.message || result?.code || "Command success was not confirmed");
       }
+      // Told before this list's own re-read starts. Run's refresh signal it
+      // leads to skips this list while that read is still in flight.
+      onCommandConfirmed?.(kind);
       setRowActionError(null);
       setRowActionKind(null);
+      const read = ++listReadRef.current;
       try {
         const view = await client.listFleet();
-        applyReadyView(view);
-        setLastError(null);
+        if (read === listReadRef.current) {
+          applyReadyView(view);
+          setLastError(null);
+        }
       } catch (err) {
         // A confirmed command must not be reported as failed when only its readback fails.
-        setLastError(err instanceof Error ? err.message : String(err));
+        if (read === listReadRef.current) {
+          setLastError(err instanceof Error ? err.message : String(err));
+        }
       }
     } catch (err) {
       setRowActionError(`${label} failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -510,6 +577,10 @@ export function FleetArmedList({
 
   const rows = state.kind === "ready" ? state.deployments : [];
   const armedCount = state.kind === "ready" ? state.armed_count : 0;
+  // Whether the daily loss limit holds each row's new buys, read for its own
+  // market once per fleet read and shown beside entries_paused (M39.36).
+  const lossLimitHolds = useLossLimitHolds(client, rows, state);
+  const holdFor = (row: FleetArmedDeployment) => lossLimitHolds.get(marketKey(row)) ?? null;
 
   return (
     <section
@@ -615,7 +686,8 @@ export function FleetArmedList({
                 </thead>
                 <tbody>
                   {rows.map((row) => {
-                    const tone = entriesChipTone(row.entries_paused);
+                    const hold = holdFor(row);
+                    const tone = entriesChipTone(row.entries_paused || hold !== null);
                     const key = rowKey(row);
                     const isSelected =
                       selected !== null && rowKey(selected) === key;
@@ -652,10 +724,12 @@ export function FleetArmedList({
                         </td>
                         <td>
                           <span
-                            className={`kbot-fleet__chip kbot-fleet__chip--${tone}`}
+                            className={`kbot-fleet__chip kbot-fleet__chip--${tone}${
+                              hold !== null ? " kbot-fleet__chip--wrap" : ""
+                            }`}
                             data-testid="fleet-armed-entries"
                           >
-                            {row.entries_paused ? "Entries paused" : "Entries active"}
+                            {entriesStatusText(row.entries_paused, hold)}
                           </span>
                         </td>
                         <td>
@@ -685,8 +759,9 @@ export function FleetArmedList({
                           <span
                             className="kbot-fleet__tick-result"
                             data-testid="fleet-armed-last-result"
+                            title={row.last_refusal_code ?? undefined}
                           >
-                            {row.last_tick_result}
+                            {tickResultText(row)}
                           </span>
                         </td>
                         <td>
@@ -834,14 +909,17 @@ export function FleetArmedList({
                   </div>
                   <div>
                     <dt>Result</dt>
-                    <dd data-testid="fleet-armed-selected-result">
-                      {selected.last_tick_result}
+                    <dd
+                      data-testid="fleet-armed-selected-result"
+                      title={selected.last_refusal_code ?? undefined}
+                    >
+                      {tickResultText(selected)}
                     </dd>
                   </div>
                   <div>
                     <dt>Entries</dt>
                     <dd data-testid="fleet-armed-selected-entries">
-                      {selected.entries_paused ? "Entries paused" : "Entries active"}
+                      {entriesStatusText(selected.entries_paused, holdFor(selected))}
                     </dd>
                   </div>
                 </dl>

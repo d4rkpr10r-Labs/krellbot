@@ -250,7 +250,7 @@ describe("wizard skip before the win leaves the shell celebrate unused", () => {
   });
 });
 
-describe("skip from the win screen stays silent when Run is already armed", () => {
+describe("the win screen offers only Open Krellbot and stays silent when Run is already armed", () => {
   it("consumes the celebrate toast before the shell reads paper status", async () => {
     chooseAdvancedRunMode();
     stubWorkstationFetch();
@@ -264,7 +264,9 @@ describe("skip from the win screen stays silent when Run is already armed", () =
     expect(
       screen.getByTestId("first-run-wizard").getAttribute("data-wizard-step"),
     ).toBe("win");
-    fireEvent.click(screen.getByTestId("first-run-wizard-skip"));
+    // M40.8: the last step offers only the way forward.
+    expect(screen.queryByTestId("first-run-wizard-skip")).toBeNull();
+    fireEvent.click(screen.getByTestId("first-run-wizard-primary"));
     expectQuietShell();
 
     await waitFor(() => {

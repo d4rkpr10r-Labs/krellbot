@@ -243,7 +243,8 @@ export function WorkstationShell({
    * M39.12: a hand-off that arrives with its choices made (the home starter,
    * Editor "Open in Run", the setup tour, a fleet market link, watching a
    * running paper run) shows Advanced for this visit to Run. The stored mode
-   * is unchanged; leaving Run or pressing the switch ends the visit's choice.
+   * is unchanged; leaving Run or pressing the switch ends the visit's choice,
+   * and so does the end of the setup tour when the tour made it.
    */
   const [runVisitAdvanced, setRunVisitAdvanced] = useState(() => {
     const { venue: linkVenue, pair: linkPair } = parseSearch(
@@ -251,7 +252,14 @@ export function WorkstationShell({
     );
     return Boolean(linkVenue) && Boolean(linkPair);
   });
+  /**
+   * M40.8: true while the setup tour is what showed Advanced for this visit.
+   * When the tour ends, Run goes back to the person's own mode; a hand-off
+   * or the switch takes the visit over from the tour.
+   */
+  const tourOpenedAdvanced = useRef(false);
   const openRunAdvanced = useCallback((): void => {
+    tourOpenedAdvanced.current = false;
     setRunVisitAdvanced(true);
   }, []);
   /** M25.8: brief first-win toast after first successful paper arm. */
@@ -321,13 +329,21 @@ export function WorkstationShell({
     },
     [navigateTo],
   );
-  /** Bumped when the operator re-selects Run while it is already shown. */
+  /**
+   * Bumped when the operator re-selects Run while it is already shown, and
+   * when the Armed fleet or the armed records confirm a row command: every
+   * Run panel re-reads once (the list that sent it skips while its own
+   * re-read runs).
+   */
   const [runRefreshKey, setRunRefreshKey] = useState(0);
+  const handleRunRowCommand = useCallback((): void => {
+    setRunRefreshKey((key) => key + 1);
+  }, []);
   const handleNavChange = useCallback(
     (view: View): void => {
       // Leaving and returning to Run remounts its panels, which read fresh
-      // state. Re-selecting Run keeps them mounted, so ask the paper status
-      // panel to re-read: a tick may have changed the position since.
+      // state. Re-selecting Run keeps them mounted, so ask every Run panel
+      // to re-read once: a tick may have changed what they show since.
       if (view === "workstation" && view === active) {
         setRunRefreshKey((key) => key + 1);
       }
@@ -352,8 +368,17 @@ export function WorkstationShell({
   const [statusSelect, setStatusSelect] = useState<PaperStatusSelect | null>(
     fleetSelect,
   );
+  // Bumped on every explicit request for a market: a link on arrival, Back
+  // or Forward to one, and the fleet's Open detail or Guided's Watch in
+  // Advanced (both push the run's link). Paper status then shows that
+  // market even when it is the one already selected and the panel had
+  // followed another run after an arm or a stop.
+  const [statusSelectRequest, setStatusSelectRequest] = useState(0);
   useEffect(() => {
     setStatusSelect(fleetSelect);
+    if (fleetSelect !== null) {
+      setStatusSelectRequest((value) => value + 1);
+    }
   }, [venue, pair, searchRevision]);
   // A fleet market link (`?view=workstation&venue=&pair=`) opens that
   // market's status, which only Advanced shows. Declared before the effect
@@ -366,6 +391,7 @@ export function WorkstationShell({
   useEffect(() => {
     if (active !== "workstation") {
       setRunVisitAdvanced(false);
+      tourOpenedAdvanced.current = false;
     }
   }, [active]);
   useEffect(() => {
@@ -384,6 +410,9 @@ export function WorkstationShell({
   }, []);
   const [connections, setConnections] = useState<ReadonlyArray<Connection>>([]);
   const [savedRevision, setSavedRevision] = useState<LoadedRevision | null>(null);
+  // The Editor's draft while it has no saved revision (a picked starter, a
+  // copy, pasted rules): Strategies explains it instead of an empty revision.
+  const [unsavedDraft, setUnsavedDraft] = useState<string | null>(null);
   const [editedPack, setEditedPack] = useState<Record<string, unknown> | null>(
     null,
   );
@@ -965,6 +994,7 @@ export function WorkstationShell({
         return;
       }
       // The tour points at the Advanced paper controls.
+      tourOpenedAdvanced.current = true;
       setRunVisitAdvanced(true);
       if (activeRef.current !== "workstation") {
         navigateTo("workstation");
@@ -979,6 +1009,14 @@ export function WorkstationShell({
       setTourLaunchError(null);
       if (next.status === "active") {
         revealTourStep(next.stepId, { navigateWorkspace: true });
+        return;
+      }
+      // The tour showed Advanced for its own steps. Ending it on Run (Done or
+      // Skip tour) hands Run back to the person's own mode (M39.12): Guided
+      // unless they chose Advanced. Nothing is stored for them.
+      if (tourOpenedAdvanced.current) {
+        tourOpenedAdvanced.current = false;
+        setRunVisitAdvanced(false);
       }
     },
     [revealTourStep],
@@ -1001,6 +1039,7 @@ export function WorkstationShell({
   }, [commitTour, setActive]);
   const launchPaperFromTour = useCallback(async (): Promise<string | null> => {
     // The one-click start drives the Advanced arm control.
+    tourOpenedAdvanced.current = true;
     setRunVisitAdvanced(true);
     if (activeRef.current !== "workstation") {
       setActive("workstation");
@@ -1314,6 +1353,7 @@ export function WorkstationShell({
   const chooseRunMode = runModeState.choose;
   const handleRunModeChange = useCallback(
     (mode: RunMode): void => {
+      tourOpenedAdvanced.current = false;
       setRunVisitAdvanced(false);
       chooseRunMode(mode);
     },
@@ -1378,7 +1418,12 @@ export function WorkstationShell({
         </div>
       </header>
       <main className="kbot-shell__main" inert={krellModal || undefined}>
-        {active === "krell" ? <KrellView onTakeTour={replaySetupTour} /> : null}
+        {active === "krell" ? (
+          <KrellView
+            onTakeTour={replaySetupTour}
+            tourFinished={setupTour.status === "completed" || setupTour.status === "skipped"}
+          />
+        ) : null}
         {active === "home" ? (
           <AppHome
             onNavigate={(view) => {
@@ -1487,6 +1532,7 @@ export function WorkstationShell({
                     <StatusPanel
                       client={paper}
                       select={statusSelect}
+                      selectRequest={statusSelectRequest}
                       onPositionSelect={handlePositionSelect}
                       positionSelected={
                         inspectorSelection?.kind === "position"
@@ -1503,8 +1549,10 @@ export function WorkstationShell({
                       onSelectionChange={handleFleetSelection}
                       unresolvedClient={operations}
                       refreshKey={operationsRefreshKey}
+                      runRefreshKey={runRefreshKey}
+                      onCommandConfirmed={handleRunRowCommand}
                     />
-                    <LastRunsPanel client={paperRuns} />
+                    <LastRunsPanel client={paperRuns} refreshKey={runRefreshKey} />
                     <DisclosureSection
                       title="Forward paper ledger"
                       summary="Chronological paper evidence (arms, ticks, fills, refusals) for outsider reproduction — not live P&L."
@@ -1514,7 +1562,10 @@ export function WorkstationShell({
                       storageKey="krellbot.disclosure.paper.forward-ledger"
                       data-testid="paper-forward-ledger-disclosure"
                     >
-                      <ForwardPaperLedgerPanel client={paperLedger} />
+                      <ForwardPaperLedgerPanel
+                        client={paperLedger}
+                        refreshKey={runRefreshKey}
+                      />
                     </DisclosureSection>
                     <WorkstationAlerts
                       client={operations}
@@ -1534,7 +1585,10 @@ export function WorkstationShell({
                       storageKey="krellbot.disclosure.paper.portfolio"
                       data-testid="paper-portfolio-disclosure"
                     >
-                      <PortfolioHistoryPanel client={portfolio} />
+                      <PortfolioHistoryPanel
+                        client={portfolio}
+                        refreshKey={runRefreshKey}
+                      />
                     </DisclosureSection>
                     {/* The shell factory returns PaperClient & PaperRunsClient & PaperArmedClient;
                         an injected legacy client without listArmed renders the
@@ -1556,6 +1610,8 @@ export function WorkstationShell({
                         }
                         onSelectionChange={handleDeploymentSelection}
                         refreshKey={operationsRefreshKey}
+                        runRefreshKey={runRefreshKey}
+                        onCommandConfirmed={handleRunRowCommand}
                       />
                     </DisclosureSection>
                   </>
@@ -1630,8 +1686,8 @@ export function WorkstationShell({
               </p>
             ) : null}
             <StrategyExplanation
-              bytes={savedRevision?.bytes ?? ""}
-              revisionId={savedRevision?.revision_id ?? null}
+              bytes={unsavedDraft ?? savedRevision?.bytes ?? ""}
+              revisionId={unsavedDraft !== null ? null : (savedRevision?.revision_id ?? null)}
             />
           </>
         ) : null}
@@ -1951,6 +2007,7 @@ export function WorkstationShell({
                 client={client}
                 initial={savedRevision ?? undefined}
                 copiedDraft={copiedDraft ?? undefined}
+                onUnsavedDraftChange={setUnsavedDraft}
                 onOpenInRun={(revisionId) => {
                   setPreferredArmRevisionId(revisionId);
                   openRunAdvanced();
