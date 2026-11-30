@@ -4,12 +4,12 @@ import type { ResearchCosts } from "./client";
 import { ResearchView, type ResearchClient, type StoredResult } from "./ResearchView";
 
 /**
- * Research rounds computed figures for the screen only (M39.41): CAGR,
- * exposure, buy and hold and per-year percentages show two places, rounded
- * half to even on their digits, money rounds to cents ("under 0.01" when it
- * rounds to zero but is not), and chart axes carry the precision their step
- * needs. The receipt and the exports keep every digit. Fixture numbers only,
- * never market performance.
+ * Research rounds computed figures for the screen only (M39.41): every
+ * percentage shows two places, rounded half to even on its digits (total
+ * return and max drawdown keep the receipt's exact value in a `title`),
+ * money rounds to cents ("under 0.01" when it rounds to zero but is not),
+ * and chart axes carry the precision their step needs. The receipt and the
+ * exports keep every digit. Fixture numbers only, never market performance.
  */
 
 afterEach(cleanup);
@@ -80,6 +80,16 @@ function text(testId: string): string {
 }
 
 describe("Research shows computed figures rounded for the screen", () => {
+  it("rounds total return and max drawdown to two places, with the receipt's exact value in the title", async () => {
+    await showResult();
+    const drawdown = screen.getByTestId("research-result-max-drawdown");
+    expect(drawdown.textContent).toBe("17.99%");
+    expect(drawdown.getAttribute("title")).toBe("17.993412198450123%");
+    const total = screen.getByTestId("research-result-total-return-pct");
+    expect(total.textContent).toBe("-10.09");
+    expect(total.getAttribute("title")).toBe("-10.08598743856209");
+  });
+
   it("shows CAGR, exposure, buy and hold and per-year results with exactly two places", async () => {
     await showResult();
     expect(text("research-result-cagr-pct")).toBe("5.00");
