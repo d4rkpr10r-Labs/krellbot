@@ -6,7 +6,9 @@
  *
  * - `GET /api/v1/paper/status`: strategy, new buys on or paused, still armed;
  * - `GET /api/v1/paper/health`: the last market check, read every 30 seconds
- *   by the same hook the Advanced panel uses (`usePaperHealth`);
+ *   by the same hook the Advanced panel uses (`usePaperHealth`), and whether
+ *   the hourly check is on: while it isn't, the step says nothing checks the
+ *   run yet, with one action that opens Operations → Scheduler (M39.38);
  * - `GET /api/v1/paper/position`: the open position and pretend cash;
  * - `GET /api/v1/paper/chart`: the P&L at the last simulated trade;
  * - `GET /api/v1/paper/assumptions`: the run's timeframe;
@@ -38,7 +40,7 @@ import type {
   PaperStatusSelect,
 } from "../paper/client";
 import { lossLimitHold, marketKey, useDailyLossLimitRead, useLossLimitHolds } from "../paper/entriesHold";
-import { paperHealthSentence, usePaperHealth } from "../paper/paperHealth";
+import { NothingChecksRunNote, paperHealthSentence, usePaperHealth } from "../paper/paperHealth";
 import type { LoadTimeframe } from "./guidedEngine";
 import { marketText, timeframeWords, type GuidedMarket } from "./guidedSteps";
 import {
@@ -346,6 +348,7 @@ export function WatchRunFacts({
           </Fact>
         ) : null}
       </dl>
+      <NothingChecksRunNote health={health} className="kbot-guided-run__caution" linkClassName="kbot-guided-run__link" />
       <p className="kbot-guided-run__hint" data-testid="run-guided-watch-honesty">
         {PAPER_HONESTY}
       </p>

@@ -68,6 +68,7 @@ import {
   type FirstRunWizardStepId,
 } from "./firstRunWizardPersistence";
 import { markFirstWinCelebrateShown } from "./firstWinCelebratePersistence";
+import { FirstRunSchedulerNote } from "./FirstRunSchedulerNote";
 import { WIZARD_STEP_VISUALS } from "./wizardAssets";
 import "./FirstRunWizard.signal.css";
 
@@ -1181,6 +1182,8 @@ export function FirstRunWizard({
               {alreadyRunning}
             </p>
           ) : null}
+
+          {statusWired ? <FirstRunSchedulerNote health={health} storageKey={storageKey} /> : null}
 
           {statusWired ? (
             <section
