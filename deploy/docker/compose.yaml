@@ -1,0 +1,98 @@
+# Krellbot, always on and private to your tailnet. Paper only.
+#
+#   tailscale  joins your tailnet and uses Tailscale Serve to send
+#              https://<TS_HOSTNAME>.<tailnet>.ts.net to http://127.0.0.1:8765.
+#              Never Funnel.
+#   krellbot   the workstation. It runs in the tailscale container's network
+#              namespace, so its 127.0.0.1 is shared with Serve and nothing else.
+#   scheduler  ticks paper runs hourly. It needs only outbound HTTPS for public
+#              candles, so it uses the stack's default bridge network.
+#
+# No service publishes a port. Settings come from .env (copy .env.example).
+# The Tailscale auth key comes from ./secrets/ts_authkey, a file you create.
+# See README.md.
+
+name: krellbot
+
+services:
+  tailscale:
+    image: tailscale/tailscale:v1.104.7
+    environment:
+      TS_HOSTNAME: "${TS_HOSTNAME:?Set TS_HOSTNAME in .env}"
+      # A "file:" value tells the container to read the key from that file.
+      TS_AUTHKEY: "file:/run/secrets/ts_authkey"
+      # Log in with the key only once. Later starts reuse the saved state.
+      TS_AUTH_ONCE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/tailscale-serve.json
+      # Kernel networking, not userspace. In userspace mode Tailscale forwards
+      # tailnet connections on any port to 127.0.0.1, so a device on your
+      # tailnet could reach the workstation on port 8765 without Serve and fake
+      # its login header. In kernel mode only Serve reaches it.
+      TS_USERSPACE: "false"
+    secrets:
+      - ts_authkey
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - ./tailscale-serve.json:/config/tailscale-serve.json:ro
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  krellbot:
+    image: "${KRELLBOT_IMAGE:-krellbot:local}"
+    build:
+      context: ../..
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_started
+        restart: true
+    environment:
+      KRELLBOT_TAILSCALE_ORIGIN: "${KRELLBOT_TAILSCALE_ORIGIN:?Set KRELLBOT_TAILSCALE_ORIGIN in .env}"
+      KRELLBOT_TAILSCALE_USER: "${KRELLBOT_TAILSCALE_USER:?Set KRELLBOT_TAILSCALE_USER in .env}"
+      KRELLBOT_ENABLE_LIVE: "0"
+    volumes:
+      - data:/data
+    tmpfs:
+      - /tmp
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  scheduler:
+    image: "${KRELLBOT_IMAGE:-krellbot:local}"
+    command:
+      - krellbot
+      - service
+      - run
+      - "--container"
+    environment:
+      KRELLBOT_ENABLE_LIVE: "0"
+    volumes:
+      - data:/data
+    tmpfs:
+      - /tmp
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    # The image's health check probes the workstation, which this service
+    # does not run.
+    healthcheck:
+      disable: true
+    # Let a running tick finish before Docker stops the loop.
+    stop_grace_period: 60s
+    restart: unless-stopped
+
+volumes:
+  data:
+  tailscale-state:
+
+secrets:
+  ts_authkey:
+    file: ./secrets/ts_authkey

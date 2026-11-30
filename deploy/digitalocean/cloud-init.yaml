@@ -1,0 +1,283 @@
+#cloud-config
+#
+# Krellbot on a DigitalOcean droplet. Paper only.
+#
+# Paste this file as the user data of an Ubuntu 24.04 LTS droplet, after you
+# fill in the two blocks marked FILL IN. deploy/digitalocean/README.md walks
+# you through it.
+#
+# On first boot it sets up the droplet, then runs Krellbot's Docker Compose
+# stack (deploy/docker/compose.yaml) at the release tag you choose. No port is
+# open to the internet except SSH. You open Krellbot from your own devices
+# over Tailscale, read-only by default.
+#
+# WARNING: DigitalOcean keeps this user data readable from the droplet's
+# metadata service (http://169.254.169.254/metadata/v1/user-data) for as long
+# as the droplet exists, and cloud-init keeps a root-only copy under
+# /var/lib/cloud. So:
+#   - use a Tailscale auth key that is one-off, pre-approved and expiring, and
+#     tagged (or ephemeral). Never a reusable key. A one-off key is spent by
+#     its first login, so the copy left here is useless;
+#   - put nothing else secret in this file. Paper trading needs no exchange
+#     keys.
+# Setup copies the key to the one file Tailscale reads, deletes its own staging
+# copy, and stops containers from reading the metadata service.
+
+write_files:
+  # FILL IN 1 of 2: your settings. They aren't secret, but they stay in the
+  # metadata service too.
+  #   KRELLBOT_TAG               the Krellbot release to run, such as v1.0.0.
+  #                              A release tag, never a branch.
+  #   TS_HOSTNAME                the droplet's name on your tailnet.
+  #   KRELLBOT_TAILSCALE_ORIGIN  https://, then TS_HOSTNAME, then your tailnet's
+  #                              DNS name (Tailscale admin console, DNS page).
+  #   KRELLBOT_TAILSCALE_USER    your exact Tailscale login. Only it can sign in.
+  - path: /run/krellbot-setup/settings.env
+    owner: root:root
+    permissions: "0600"
+    content: |
+      KRELLBOT_TAG=vX.Y.Z
+      TS_HOSTNAME=krellbot
+      KRELLBOT_TAILSCALE_ORIGIN=https://krellbot.REPLACE-WITH-YOUR-TAILNET.ts.net
+      KRELLBOT_TAILSCALE_USER=REPLACE-WITH-YOUR-TAILSCALE-LOGIN
+
+  # FILL IN 2 of 2: your one-off Tailscale auth key. Read the warning above.
+  - path: /run/krellbot-setup/ts_authkey
+    owner: root:root
+    permissions: "0600"
+    content: "REPLACE-WITH-A-ONE-OFF-TAILSCALE-AUTH-KEY"
+
+  # Nothing below needs changing.
+
+  # SSH takes keys only. sshd reads this file before cloud-init's own
+  # 50-cloud-init.conf, and the first value it reads wins.
+  - path: /etc/ssh/sshd_config.d/10-krellbot.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+
+  # Ubuntu's security updates install themselves every day.
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root:root
+    permissions: "0644"
+    defer: true
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+  # Docker starts only once Krellbot's data folder is there (on the volume, if
+  # you attached one), so Krellbot never writes to the wrong disk. Containers
+  # can't reach the metadata service, where this user data stays readable.
+  - path: /etc/systemd/system/docker.service.d/krellbot.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      RequiresMountsFor=/srv/krellbot/data
+
+      [Service]
+      ExecStartPost=-/bin/sh -c 'iptables -C DOCKER-USER -d 169.254.169.254/32 -j REJECT 2>/dev/null || iptables -I DOCKER-USER -d 169.254.169.254/32 -j REJECT'
+
+  # Starts the stack at boot, in order, and stops it cleanly at shutdown.
+  - path: /etc/systemd/system/krellbot.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Krellbot (Docker Compose stack, paper only)
+      Requires=docker.service
+      After=docker.service network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      WorkingDirectory=/srv/krellbot/src/deploy/docker
+      ExecStart=/usr/bin/docker compose up -d
+      ExecStop=/usr/bin/docker compose stop
+      TimeoutStopSec=90
+
+      [Install]
+      WantedBy=multi-user.target
+
+  # The setup steps. runcmd, at the end of this file, runs them once.
+  - path: /usr/local/sbin/krellbot-setup
+    owner: root:root
+    permissions: "0700"
+    content: |
+      #!/bin/bash
+      # Krellbot droplet setup. cloud-init runs this once, as root, on first
+      # boot. Its output goes to /var/log/cloud-init-output.log.
+      set -euo pipefail
+
+      ADMIN=krellbot
+      REPO=https://github.com/d4rkpr10r-Labs/krellbot.git
+      SRC=/srv/krellbot/src
+      DATA=/srv/krellbot/data
+      STAGE=/run/krellbot-setup
+      # The fingerprint of Docker's apt signing key, as
+      # https://docs.docker.com/engine/install/ubuntu/ prints it.
+      DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+      TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+
+      say() { echo "krellbot-setup: $*"; }
+      fail() {
+        echo "krellbot-setup: stopped: $*" >&2
+        exit 1
+      }
+      # Delete the staging copy of your settings and auth key, however this ends.
+      trap 'rm -rf "$STAGE"' EXIT
+
+      # 1. The admin user gets the SSH keys DigitalOcean added for root.
+      home_dir=$(getent passwd "$ADMIN" | cut -d: -f6)
+      install -d -m 0700 -o "$ADMIN" -g "$ADMIN" "$home_dir/.ssh"
+      keys="$home_dir/.ssh/authorized_keys"
+      # Keep each key and its comment, without any options in front of it.
+      grep -oE '(sk-)?(ssh|ecdsa)-[^ ]+ [A-Za-z0-9+/=]+( .*)?$' /root/.ssh/authorized_keys >"$keys" || true
+      chown "$ADMIN:$ADMIN" "$keys"
+      chmod 0600 "$keys"
+      if [ -s "$keys" ]; then
+        # Log in as the admin user from now on. Root can't log in over SSH.
+        echo "PermitRootLogin no" >/etc/ssh/sshd_config.d/11-krellbot-root.conf
+        chmod 0644 /etc/ssh/sshd_config.d/11-krellbot-root.conf
+        # sshd -t needs this folder, which ssh.service makes only once it runs.
+        install -d -m 0755 /run/sshd
+        sshd -t
+        systemctl try-reload-or-restart ssh.service
+        say "$ADMIN has your SSH keys; root SSH login is off"
+      else
+        say "found no SSH key for root, so root SSH login stays as it was"
+      fi
+
+      # 2. Check your settings before anything else changes.
+      if [ ! -s "$STAGE/settings.env" ] || [ ! -s "$STAGE/ts_authkey" ]; then
+        fail "the user data lacks the settings or the Tailscale auth key"
+      fi
+      if grep -q 'REPLACE-WITH' "$STAGE/settings.env" "$STAGE/ts_authkey"; then
+        fail "fill in every REPLACE-WITH value, then create the droplet again"
+      fi
+      tag=$(sed -n 's/^KRELLBOT_TAG=//p' "$STAGE/settings.env")
+      [[ $tag =~ $TAG_RE ]] || fail "KRELLBOT_TAG must be a release tag such as v1.0.0, not '$tag'"
+
+      # 3. Krellbot's data folder: the DigitalOcean volume if one is attached,
+      #    otherwise a folder on the droplet's disk.
+      install -d -m 0755 /srv/krellbot
+      install -d -m 0700 "$DATA"
+      udevadm settle || true
+      volumes=()
+      for volume in /dev/disk/by-id/scsi-0DO_Volume_*; do
+        [ -e "$volume" ] || continue
+        [[ $volume =~ -part[0-9]+$ ]] && continue
+        volumes+=("$volume")
+      done
+      if [ "${#volumes[@]}" -gt 1 ]; then
+        fail "${#volumes[@]} DigitalOcean volumes are attached; attach one at most"
+      elif [ "${#volumes[@]}" -eq 1 ]; then
+        volume=${volumes[0]}
+        dev=$(readlink -f "$volume")
+        # Format only a blank volume: no filesystem and no partition table.
+        if [ -z "$(blkid -p "$dev" || true)" ]; then
+          say "formatting the blank volume $volume as ext4"
+          mkfs.ext4 -q "$dev"
+        fi
+        uuid=$(blkid -p -o value -s UUID "$dev" || true)
+        [ -n "$uuid" ] || fail "found no filesystem on $volume; use a blank or ext4 volume"
+        # DigitalOcean may have mounted it under /mnt. Mount it at $DATA only.
+        for target in $(findmnt -rn -o TARGET -S "$dev" || true); do umount "$target"; done
+        cp /etc/fstab /etc/fstab.before-krellbot
+        awk -v a="$volume" -v b="UUID=$uuid" '$1 != a && $1 != b' /etc/fstab.before-krellbot >/etc/fstab
+        echo "UUID=$uuid $DATA ext4 defaults,nofail,discard,noatime 0 2" >>/etc/fstab
+        systemctl daemon-reload
+        mount "$DATA"
+        say "Krellbot's data is on the volume $volume"
+      else
+        say "no volume attached; Krellbot's data is on the droplet's disk"
+      fi
+      # The image runs as uid 10001.
+      chown 10001:10001 "$DATA"
+      chmod 0700 "$DATA"
+
+      # 4. Docker Engine and the Compose plugin, from Docker's apt repository,
+      #    once its signing key matches the fingerprint above.
+      install -d -m 0755 /etc/apt/keyrings
+      key=$(mktemp)
+      curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$key"
+      gpghome=$(mktemp -d)
+      fingerprints=$(GNUPGHOME="$gpghome" gpg --batch --with-colons --show-keys "$key" |
+        awk -F: '$1 == "pub" { want = 1; next } want && $1 == "fpr" { print $10; want = 0 }')
+      rm -rf "$gpghome"
+      [ "$fingerprints" = "$DOCKER_KEY_FINGERPRINT" ] ||
+        fail "Docker's signing key has an unexpected fingerprint: $fingerprints"
+      install -m 0644 "$key" /etc/apt/keyrings/docker.asc
+      rm -f "$key"
+      # shellcheck source=/dev/null
+      codename=$(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $codename stable" \
+        >/etc/apt/sources.list.d/docker.list
+      apt-get update
+      DEBIAN_FRONTEND=noninteractive apt-get install -y \
+        docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+      systemctl enable --now docker.service
+      usermod -aG docker "$ADMIN"
+      say "installed $(docker --version)"
+
+      # 5. Krellbot at your release tag, owned by the admin user.
+      install -d -m 0755 -o "$ADMIN" -g "$ADMIN" "$SRC"
+      runuser -u "$ADMIN" -- git clone --quiet "$REPO" "$SRC"
+      runuser -u "$ADMIN" -- git -C "$SRC" -c advice.detachedHead=false checkout --quiet "refs/tags/$tag"
+      say "checked out Krellbot $tag"
+
+      # 6. Your settings and the auth key go where deploy/docker expects them.
+      stack="$SRC/deploy/docker"
+      install -d -m 0700 -o "$ADMIN" -g "$ADMIN" "$stack/secrets"
+      install -m 0600 -o "$ADMIN" -g "$ADMIN" "$STAGE/ts_authkey" "$stack/secrets/ts_authkey"
+      install -m 0600 -o "$ADMIN" -g "$ADMIN" /dev/null "$stack/.env"
+      grep -v '^KRELLBOT_TAG=' "$STAGE/settings.env" >>"$stack/.env"
+      # Keep the data in $DATA. Compose reads compose.override.yaml on its own.
+      ln -s ../digitalocean/compose.droplet.yaml "$stack/compose.override.yaml"
+      chown -h "$ADMIN:$ADMIN" "$stack/compose.override.yaml"
+      echo "deploy/docker/compose.override.yaml" >>"$SRC/.git/info/exclude"
+
+      # 7. Build the image and start the stack, now and at every boot.
+      cd "$stack"
+      docker compose build
+      systemctl daemon-reload
+      systemctl enable --now krellbot.service
+      say "done: open https://<TS_HOSTNAME>.<your tailnet>.ts.net from a device on your tailnet"
+
+# The admin user you log in as. Setup gives it the SSH keys DigitalOcean adds
+# for root. It has no password and uses sudo.
+users:
+  - name: krellbot
+    gecos: Krellbot admin
+    shell: /bin/bash
+    groups: sudo
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+
+# No password logins over SSH.
+ssh_pwauth: false
+
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+  - git
+  - gnupg
+  - ufw
+  - unattended-upgrades
+
+runcmd:
+  # The firewall denies everything inbound except SSH. Tailscale needs no
+  # inbound port: it connects out, and uses a relay when it can't connect
+  # directly.
+  - ufw --force reset
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow OpenSSH
+  - ufw --force enable
+  # Then everything else, in order: see /usr/local/sbin/krellbot-setup above.
+  - /usr/local/sbin/krellbot-setup
