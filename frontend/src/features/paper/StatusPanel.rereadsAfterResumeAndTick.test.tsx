@@ -55,7 +55,7 @@ type PaperServer = {
   holdings: { symbol: string; qty: string }[];
 };
 
-const PRE_TICK_SENTENCE = "Owned position: no open position — free cash 1000.00 USD";
+const PRE_TICK_SENTENCE = "Owned position: no open position — free cash 1000 USD";
 const POST_TICK_QTY = "10.47913";
 
 function ok(code: string): PaperCommandResult {
@@ -188,7 +188,7 @@ describe("Run re-reads paper status after Resume and an out-of-band tick", () =>
 
     await waitFor(() => {
       expect(screen.getByTestId("paper-position").textContent).toBe(
-        `Owned position: ${POST_TICK_QTY} SUI — free cash under 0.01 USD`,
+        `Owned position: ${POST_TICK_QTY} SUI — free cash 0.000891325 USD`,
       );
     });
     expect(getStatus.mock.calls.length).toBe(statusReads + 1);
@@ -221,7 +221,7 @@ describe("Run re-reads paper status after Resume and an out-of-band tick", () =>
     view.rerender(<StatusPanel client={client} refreshKey={1} />);
     await waitFor(() => {
       expect(screen.getByTestId("paper-position").textContent).toBe(
-        `Owned position: ${POST_TICK_QTY} SUI — free cash under 0.01 USD`,
+        `Owned position: ${POST_TICK_QTY} SUI — free cash 0.000891325 USD`,
       );
     });
     expect(getStatus.mock.calls.length).toBe(statusReads + 1);

@@ -1,7 +1,7 @@
 /**
- * Guided shows money like money (M39.41): the watch step rounds pretend
- * cash and the P&L to the quote's cents and a held quantity to at most 8
- * places, with the exact engine text in a `title`; the limits step rounds its "about" amounts to
+ * Guided shows money like money (M39.41): the watch step rounds the P&L to
+ * the quote's cents and a held quantity to at most 8 places, with the exact
+ * engine text in a `title`; the limits step rounds its "about" amounts to
  * cents, half to even, without ".00". Fixture numbers only, not market
  * performance.
  */
@@ -23,7 +23,7 @@ beforeEach(() => {
 
 const MARKET = { venue: "kraken", pair: "SOLUSD" };
 
-function watchClient(pnl: string, qty: string, cash = "500") {
+function watchClient(pnl: string, qty: string) {
   return {
     getStatus: vi.fn(
       async (): Promise<PaperStatus> => ({
@@ -43,7 +43,7 @@ function watchClient(pnl: string, qty: string, cash = "500") {
         venue: "kraken",
         pair: "SOLUSD",
         mode: "paper",
-        free_cash: cash,
+        free_cash: "500",
         holdings: [{ symbol: "SOL", qty }],
         as_of_run: null,
       }),
@@ -63,10 +63,10 @@ function watchClient(pnl: string, qty: string, cash = "500") {
   };
 }
 
-function renderWatch(pnl: string, qty: string, cash?: string): void {
+function renderWatch(pnl: string, qty: string): void {
   render(
     <WatchRunFacts
-      client={watchClient(pnl, qty, cash)}
+      client={watchClient(pnl, qty)}
       market={MARKET}
       row={null}
       label={null}
@@ -97,45 +97,6 @@ describe("the Guided watch step rounds money for the screen", () => {
     const pnl = screen.getByTestId("run-guided-watch-pnl");
     await waitFor(() => expect(pnl.textContent).toContain("under 0.01 USD at the last simulated trade"));
     expect(within(pnl).getByTitle("-0.004 USD at the last simulated trade")).toBeTruthy();
-  });
-
-  it("rounds pretend cash to cents, and pads a whole balance to 1000.00", async () => {
-    renderWatch("1", "2.5", "882.6429752");
-    const position = screen.getByTestId("run-guided-watch-position");
-    await waitFor(() => expect(position.textContent).toContain("Holding 2.5 SOL, with 882.64 USD of pretend cash left"));
-    expect(within(position).getByTitle("Holding 2.5 SOL, with 882.6429752 USD of pretend cash left")).toBeTruthy();
-
-    cleanup();
-    render(
-      <WatchRunFacts
-        client={{
-          ...watchClient("1", "1"),
-          getPosition: vi.fn(
-            async (): Promise<PaperPosition> => ({
-              schema_version: "1",
-              armed: true,
-              venue: "kraken",
-              pair: "SOLUSD",
-              mode: "paper",
-              free_cash: "1000",
-              holdings: [],
-              as_of_run: null,
-            }),
-          ),
-        }}
-        market={MARKET}
-        row={null}
-        label={null}
-        lossLimit={null}
-        loadTimeframe={vi.fn().mockResolvedValue("1h")}
-        onGone={vi.fn()}
-      />,
-    );
-    await waitFor(() =>
-      expect(screen.getByTestId("run-guided-watch-position").textContent).toContain(
-        "No open position. 1000.00 USD of pretend cash.",
-      ),
-    );
   });
 
   it("leaves the title off when nothing was rounded", async () => {

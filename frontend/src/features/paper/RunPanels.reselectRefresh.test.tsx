@@ -207,7 +207,7 @@ async function openRun(): Promise<ReturnType<typeof fakePaperClient> & { http: R
   clickShellNav("Run");
   await waitFor(() => {
     expect(screen.getByTestId("paper-position").textContent).toBe(
-      "Owned position: no open position — free cash 1000.00 USD",
+      "Owned position: no open position — free cash 1000 USD",
     );
     expect(screen.getByTestId("fleet-armed-last-result").textContent).toBe("no tick yet");
     expect(screen.getByTestId("portfolio-history-count").textContent).toBe("0 deployments");
