@@ -268,6 +268,17 @@
   color: var(--danger-text, #e0a296);
 }
 
+/* A held run's chip names the hold in a sentence (M39.36). It wraps at word
+   boundaries, so a narrow cell (390 px) never clips "until 00:00 UTC". */
+.kbot-fleet .kbot-fleet__chip--wrap {
+  max-width: 100%;
+  border-radius: var(--radius-control, 7px);
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
+  text-align: start;
+}
+
 .kbot-fleet .kbot-fleet__detail {
   display: inline-flex;
   align-items: center;

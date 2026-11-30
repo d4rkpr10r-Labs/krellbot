@@ -16,7 +16,7 @@ describe("paper run health", () => {
 
   it("offers scheduler recovery while a run waits", () => {
     render(<PaperHealthDetails health={{ armed: true, state: "waiting", scheduler_installed: false }} />);
-    expect(screen.getByRole("link", { name: "Review automatic checks" }).getAttribute("href")).toBe("/?view=operations");
+    expect(screen.getByRole("link", { name: "Review automatic checks" }).getAttribute("href")).toBe("/?view=operations&focus=scheduler");
   });
 
   it("discards a delayed result for the previous market", async () => {
