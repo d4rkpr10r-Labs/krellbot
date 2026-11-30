@@ -4,6 +4,7 @@ process.env.TZ = "UTC";
 
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { plainTime } from "../../components/format/timeFormat";
 import { LastRunsPanel } from "./LastRunsPanel";
 import type { PaperClient, PaperHistory, PaperRunFill, PaperRunsClient } from "./client";
 
@@ -87,7 +88,7 @@ describe("LastRunsPanel — detail fills table", () => {
     expect(bodyRows.length).toBe(2);
   });
 
-  it("renders fill coid/side verbatim, the run-level pair, and ISO-local time per fill row", async () => {
+  it("renders fill coid/side verbatim, the run-level pair, and plain local time per fill row", async () => {
     await renderPanel(makeClient());
 
     fireEvent.click(screen.getByTestId("paper-last-runs-row-kraken-SUIUSD"));
@@ -102,8 +103,12 @@ describe("LastRunsPanel — detail fills table", () => {
     );
 
     expect(cells).toEqual([
-      ["2026-10-07T09:30:05", "SUIUSD", "buy", "coid-entry-1"],
-      ["2026-10-07T10:15:00", "SUIUSD", "sell", "coid-exit-2"],
+      [plainTime(FILL_A.ts_ms).text, "SUIUSD", "buy", "coid-entry-1"],
+      [plainTime(FILL_B.ts_ms).text, "SUIUSD", "sell", "coid-exit-2"],
+    ]);
+    expect(rows.map((row) => row.querySelector("time")?.getAttribute("title"))).toEqual([
+      "2026-10-07T09:30:05.000Z",
+      "2026-10-07T10:15:00.000Z",
     ]);
     expect(screen.getByText("coid-entry-1")).toBeDefined();
     expect(screen.getByText("sell")).toBeDefined();

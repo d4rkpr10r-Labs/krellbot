@@ -1,5 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { plainTimeFromSeconds } from "../components/format/timeFormat";
 import type { AlertRow } from "../features/operations/client";
 import type { PaperArmedRecord, PaperPosition } from "../features/paper/client";
 import {
@@ -82,15 +83,16 @@ describe("Inspector selection context (M7.4)", () => {
     expect(selection).toEqual({
       id: "alert-42",
       kind: "alert",
-      label: "Live refused · Warning",
-      detail: "kraken BTC/USD · paper_only · ×3",
+      label: "Live trading was refused: paper only",
+      detail: `kraken BTC/USD · Warning · 3 times, last ${plainTimeFromSeconds(2).text}`,
+      exact: "Alert alert-42 (live_refused, paper_only) · first 1970-01-01T00:00:01.000Z · last 1970-01-01T00:00:02.000Z",
     });
     render(<Inspector selection={selection} />);
     const selected = screen.getByTestId("inspector-selection");
     expect(selected.getAttribute("data-kind")).toBe("alert");
     expect(selected.textContent).toContain("Alert");
     expect(selected.textContent).toContain("alert-42");
-    expect(selected.textContent).toContain("Live refused · Warning");
+    expect(selected.textContent).toContain("Live trading was refused: paper only");
   });
 
   it("is not stuck on the empty state when any workstation selection is present", () => {

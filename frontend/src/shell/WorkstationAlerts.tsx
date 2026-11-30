@@ -1,7 +1,7 @@
 import { useEffect, useState, type JSX } from "react";
 import type { AlertRow, OperationsClient } from "../features/operations/client";
-import { summarizeAlertKind } from "../features/operations/alertKindLabel";
 import { summarizeAlertSeverity } from "../features/operations/alertSeverityLabel";
+import { alertHeadline, alertMarket, alertTitle, alertWhenWords } from "./alertWords";
 import "./WorkstationAlerts.signal.css";
 
 export type WorkstationAlertsProps = {
@@ -10,14 +10,40 @@ export type WorkstationAlertsProps = {
   onSelect: (alert: AlertRow | null) => void;
 };
 
+/**
+ * Where and when, after the headline: "kraken SOLUSD · since Nov 29, 9:31 AM".
+ * The local time carries its exact stamp in a title; an alert with no
+ * stamp shows no time (never an invented one).
+ */
+function AlertMeta({ alert }: { alert: AlertRow }): JSX.Element | null {
+  const market = alertMarket(alert);
+  const { lead, time: shown } = alertWhenWords(alert);
+  if (market === "" && lead === "" && shown.iso === null) {
+    return null;
+  }
+  return (
+    <span className="kbot-workstation-alerts__meta">
+      {market}
+      {market !== "" && (lead !== "" || shown.iso !== null) ? " · " : ""}
+      {lead !== "" ? `${lead}${shown.iso !== null ? " " : ""}` : ""}
+      {shown.iso !== null ? (
+        <time dateTime={shown.iso} title={shown.iso}>
+          {shown.text}
+        </time>
+      ) : null}
+    </span>
+  );
+}
+
 type LoadState =
   | { kind: "loading" }
   | { kind: "ready"; alerts: ReadonlyArray<AlertRow> }
   | { kind: "unavailable"; message: string };
 
 /**
- * Compact unacknowledged-alert peek for the paper workstation. Selection
- * is reported to the shell inspector; this list never invents alerts.
+ * Compact unacknowledged-alert peek for the paper workstation, in plain
+ * words (`alertWords`). Selection is reported to the shell inspector; this
+ * list never invents alerts.
  */
 export function WorkstationAlerts({
   client,
@@ -109,20 +135,19 @@ export function WorkstationAlerts({
                     }`}
                     data-testid="workstation-alert-row"
                     data-alert-id={alert.id}
+                    title={alertTitle(alert)}
                     aria-pressed={selected}
                     onClick={() => {
                       toggle(alert);
                     }}
                   >
                     <span className="kbot-workstation-alerts__kind">
-                      {summarizeAlertKind(alert.kind).label}
+                      {alertHeadline(alert)}
                     </span>
                     <span className="kbot-workstation-alerts__severity">
                       {summarizeAlertSeverity(alert.severity).label}
                     </span>
-                    <span className="kbot-workstation-alerts__id">
-                      {alert.id}
-                    </span>
+                    <AlertMeta alert={alert} />
                   </button>
                 </li>
               );

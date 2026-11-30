@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { plainTime } from "../../components/format/timeFormat";
 import { LastRunsPanel } from "./LastRunsPanel";
 import type { PaperClient, PaperHistory, PaperRunsClient } from "./client";
 
@@ -96,14 +97,23 @@ describe("LastRunsPanel — read-only Last runs table", () => {
       expect(screen.getByTestId("paper-last-runs-table")).toBeDefined();
     });
     expect(
-      screen.getAllByText("2026-10-07T10:00:00.000Z").length,
+      screen.getAllByText(plainTime(Date.UTC(2026, 9, 7, 10, 0, 0)).text).length,
     ).toBeGreaterThan(0);
     expect(
-      screen.getAllByText("2026-10-07T11:00:00.000Z").length,
+      screen.getAllByText(plainTime(Date.UTC(2026, 9, 7, 11, 0, 0)).text).length,
     ).toBeGreaterThan(0);
     expect(
-      screen.getAllByText("2026-10-06T10:30:00.000Z").length,
+      screen.getAllByText(plainTime(Date.UTC(2026, 9, 6, 10, 30, 0)).text).length,
     ).toBeGreaterThan(0);
+    // Each shown time carries its exact stamp.
+    for (const iso of [
+      "2026-10-07T10:00:00.000Z",
+      "2026-10-07T11:00:00.000Z",
+      "2026-10-06T10:00:00.000Z",
+      "2026-10-06T10:30:00.000Z",
+    ]) {
+      expect(screen.getAllByTitle(iso).length).toBeGreaterThan(0);
+    }
   });
 
   it("shows the empty state when there are no runs", async () => {
