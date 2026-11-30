@@ -32,7 +32,9 @@
  *     this run" empty state;
  *   - dense tables scroll inside their own region (explicit min-width
  *     inside an overflow-x wrapper) instead of widening the page;
- *     long coids, pairs and venues wrap rather than stretch;
+ *     long coids wrap rather than stretch; on a phone the runs table
+ *     reflows into one stacked card per run, so a venue, a pair or a
+ *     timestamp never breaks mid-word;
  *   - state is always carried by text (the status word, the refusal
  *     code, "none", the empty-state sentence), with color as
  *     reinforcement only.
@@ -246,6 +248,15 @@
 .kbot-paper-runs .kbot-paper-runs__pair {
   font-weight: 700;
   color: var(--text, #e9f0f5);
+}
+
+/* A run's venue, pair and timestamps read whole at every width: they never
+   break mid-word ("BTCUSD T", "2026-11-" over its time). */
+.kbot-paper-runs .kbot-paper-runs__table .kbot-paper-runs__venue,
+.kbot-paper-runs .kbot-paper-runs__table .kbot-paper-runs__pair,
+.kbot-paper-runs .kbot-paper-runs__table .kbot-paper-runs__ts {
+  white-space: nowrap;
+  overflow-wrap: normal;
 }
 
 .kbot-paper-runs .kbot-paper-runs__result {
@@ -504,9 +515,88 @@
     flex-direction: column;
   }
 
-  /* Dense tables keep their internal scroll width on mobile. */
+  /* On a phone each run reads as a stacked card: one line per column,
+     named by its data-label, so a venue, a pair or a timestamp never
+     breaks mid-word and nothing scrolls sideways. The header stays in the
+     DOM for assistive tech and reads as a visually hidden row. */
+  .kbot-paper-runs .kbot-paper-runs__table,
+  .kbot-paper-runs .kbot-paper-runs__table tbody,
+  .kbot-paper-runs .kbot-paper-runs__table tr,
+  .kbot-paper-runs .kbot-paper-runs__table td {
+    display: block;
+  }
+
   .kbot-paper-runs .kbot-paper-runs__table {
-    min-width: 680px;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow: visible;
+  }
+
+  .kbot-paper-runs .kbot-paper-runs__table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .kbot-paper-runs .kbot-paper-runs__row {
+    position: relative;
+    height: auto;
+    min-height: 44px;
+    padding: 8px 36px 8px 10px;
+    border-bottom: 1px solid color-mix(in srgb, var(--line, #22465d) 55%, transparent);
+  }
+
+  .kbot-paper-runs .kbot-paper-runs__row--selected {
+    box-shadow: inset 3px 0 0 var(--seafoam, #a8d8d1);
+  }
+
+  .kbot-paper-runs .kbot-paper-runs__row--selected > td:first-child {
+    box-shadow: none;
+  }
+
+  .kbot-paper-runs .kbot-paper-runs__table td {
+    display: grid;
+    grid-template-columns: 7.5em minmax(0, 1fr);
+    align-items: baseline;
+    gap: 8px;
+    padding: 3px 0;
+    border-bottom: 0;
+  }
+
+  .kbot-paper-runs .kbot-paper-runs__table td[data-label]::before {
+    content: attr(data-label);
+    font-family: var(--font-ui, "Manrope", sans-serif);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: color-mix(in srgb, var(--muted, #abc4d8) 85%, transparent);
+  }
+
+  /* The status chip and any left-in-place note share the value column. */
+  .kbot-paper-runs .kbot-paper-runs__table .kbot-paper-runs__status {
+    grid-template-columns: 7.5em minmax(0, 1fr);
+    justify-items: start;
+  }
+
+  .kbot-paper-runs .kbot-paper-runs__table .kbot-paper-runs__left {
+    grid-column: 2;
+    max-width: none;
+  }
+
+  /* The open chevron sits at the card's trailing edge. */
+  .kbot-paper-runs .kbot-paper-runs__table .kbot-paper-runs__row-open {
+    display: block;
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    width: auto;
+    padding: 0;
   }
 
   /* On a phone the fills table drops Pair (the selected run names it),

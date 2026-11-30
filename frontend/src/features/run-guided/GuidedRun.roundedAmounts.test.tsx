@@ -1,0 +1,189 @@
+/**
+ * Guided shows money like money (M39.41): the watch step rounds the P&L to
+ * the quote's cents and a held quantity to at most 8 places, with the exact
+ * engine text in a `title`; the limits step rounds its "about" amounts to
+ * cents, half to even, without ".00". Fixture numbers only, not market
+ * performance.
+ */
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PaperArmDraftSummary, PaperChart, PaperPosition, PaperStatus } from "../paper/client";
+import type { PolicyRead } from "../settings/userPolicyClient";
+import { GuidedRun, type GuidedRunProps } from "./GuidedRun";
+import { WatchRunFacts } from "./GuidedWatch";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
+const MARKET = { venue: "kraken", pair: "SOLUSD" };
+
+function watchClient(pnl: string, qty: string) {
+  return {
+    getStatus: vi.fn(
+      async (): Promise<PaperStatus> => ({
+        schema_version: "1",
+        armed: true,
+        venue: "kraken",
+        pair: "SOLUSD",
+        entries_paused: false,
+        mode: "paper",
+        pack_id: "my-sol-breakout",
+      }),
+    ),
+    getPosition: vi.fn(
+      async (): Promise<PaperPosition> => ({
+        schema_version: "1",
+        armed: true,
+        venue: "kraken",
+        pair: "SOLUSD",
+        mode: "paper",
+        free_cash: "500",
+        holdings: [{ symbol: "SOL", qty }],
+        as_of_run: null,
+      }),
+    ),
+    getChart: vi.fn(
+      async (): Promise<PaperChart> => ({
+        schema_version: "1",
+        armed: true,
+        venue: "kraken",
+        pair: "SOLUSD",
+        mode: "paper",
+        pnl: [{ ts_ms: 1, value: pnl }],
+        position: [],
+        marks: [],
+      }),
+    ),
+  };
+}
+
+function renderWatch(pnl: string, qty: string): void {
+  render(
+    <WatchRunFacts
+      client={watchClient(pnl, qty)}
+      market={MARKET}
+      row={null}
+      label={null}
+      lossLimit={null}
+      loadTimeframe={vi.fn().mockResolvedValue("1h")}
+      onGone={vi.fn()}
+    />,
+  );
+}
+
+describe("the Guided watch step rounds money for the screen", () => {
+  it("shows the P&L in cents and the held quantity to 8 places, with the exact engine text in the title", async () => {
+    renderWatch("-117.3570248", "2.15644000");
+
+    const pnl = screen.getByTestId("run-guided-watch-pnl");
+    await waitFor(() => expect(pnl.textContent).toContain("-117.36 USD at the last simulated trade"));
+    expect(pnl.textContent).not.toContain("117.3570248");
+    expect(within(pnl).getByTitle("-117.3570248 USD at the last simulated trade")).toBeTruthy();
+
+    const position = screen.getByTestId("run-guided-watch-position");
+    await waitFor(() => expect(position.textContent).toContain("Holding 2.15644 SOL"));
+    expect(position.querySelector("[title*='2.15644000 SOL']")).not.toBeNull();
+  });
+
+  it("says a P&L under a cent is under 0.01, never 0.00 or -0.00", async () => {
+    renderWatch("-0.004", "1");
+
+    const pnl = screen.getByTestId("run-guided-watch-pnl");
+    await waitFor(() => expect(pnl.textContent).toContain("under 0.01 USD at the last simulated trade"));
+    expect(within(pnl).getByTitle("-0.004 USD at the last simulated trade")).toBeTruthy();
+  });
+
+  it("leaves the title off when nothing was rounded", async () => {
+    renderWatch("12.50", "3");
+
+    const pnl = screen.getByTestId("run-guided-watch-pnl");
+    await waitFor(() => expect(pnl.textContent).toContain("12.50 USD at the last simulated trade"));
+    expect(pnl.querySelector("[title]")).toBeNull();
+  });
+});
+
+const DRAFT: PaperArmDraftSummary = {
+  revision_id: "rev-trend",
+  strategy_id: "trend",
+  state: "validated",
+  runnable: true,
+  label: "Trend follow",
+  pair: "SUIUSD",
+  markets: [{ venue: "kraken", pair: "SUIUSD" }],
+  timeframe: "1h",
+};
+
+const POLICY: PolicyRead = {
+  ok: true,
+  invalid: null,
+  digest: "d1",
+  policy: {
+    schema_version: "2",
+    allow_paper_arm: true,
+    allow_live: false,
+    allow_key_export: false,
+    agents: {
+      allowed_venues: null,
+      allowed_pairs: null,
+      max_paper_balance: "5000",
+      max_risk_cap_pct: "100",
+      require_daily_loss_limit: false,
+      max_agent_arms: 3,
+      krell_allow_pause_resume: true,
+      krell_allow_disarm: true,
+      mcp_allow_pause_resume: false,
+      mcp_allow_disarm: false,
+      token_budget_per_conversation: 250000,
+      token_budget_per_month: 2500000,
+    },
+  },
+};
+
+function guidedProps(): GuidedRunProps {
+  return {
+    paperClient: { listOwnedDrafts: vi.fn().mockResolvedValue([DRAFT]) },
+    packsClient: { listInstalled: vi.fn().mockResolvedValue([]) },
+    libraryClient: {
+      getJson: vi.fn(async (revisionId: string) => ({
+        revision_id: revisionId,
+        state: "validated" as const,
+        bytes: JSON.stringify({ id: "p", risk: { max_account_pct: 25, stop: { kind: "pct", pct: 5 } } }),
+      })),
+    },
+    loadPolicy: vi.fn().mockResolvedValue(POLICY),
+    onOpenStrategies: vi.fn(),
+    onAskKrell: vi.fn(),
+    onOpenAgentLimits: vi.fn(),
+    onWatchInAdvanced: vi.fn(),
+    onOpenRehearsal: vi.fn(),
+  };
+}
+
+describe("the Guided limits step rounds its approximate amounts", () => {
+  it("rounds an about-amount to cents half to even and drops .00 for a whole amount", async () => {
+    render(<GuidedRun {...guidedProps()} />);
+    const option = await screen.findByTestId("run-guided-strategy-rev-trend");
+    fireEvent.click(within(option).getByRole("radio"));
+    fireEvent.click(screen.getByTestId("run-guided-next"));
+    fireEvent.click(screen.getByTestId("run-guided-next"));
+
+    fireEvent.change(screen.getByTestId("run-guided-balance"), { target: { value: "1234.5" } });
+    // 25% of 1234.5 is 308.625 exactly: a tie, so it rounds to the even 308.62.
+    await waitFor(() =>
+      expect(screen.getByTestId("run-guided-risk-cap").textContent).toContain("about 308.62 at the start"),
+    );
+    fireEvent.change(screen.getByTestId("run-guided-balance"), { target: { value: "999.99" } });
+    fireEvent.change(screen.getByTestId("run-guided-loss-limit"), { target: { value: "7.5" } });
+    // 25% of 999.99 is 249.9975 and 7.5% is 74.99925: both round up to a whole amount.
+    expect(screen.getByTestId("run-guided-risk-cap").textContent).toContain("about 250 at the start");
+    expect(screen.getByTestId("run-guided-loss-limit-explain").textContent).toContain(
+      "7.5% of 999.99 stops new buys for the day after a 75 loss",
+    );
+  });
+});

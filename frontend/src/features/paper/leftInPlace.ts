@@ -4,6 +4,7 @@
  * nothing managing them. Paper status, Paper runs and Portfolio say it in
  * the same plain sentence.
  */
+import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 
 /** The ``left_in_place`` object the API serves for one stopped run. */
 export type PaperLeftInPlace = {
@@ -74,8 +75,13 @@ export function leftInPlaceKey(run: { venue: string; pack_id: string; pair: stri
   return `${run.venue}|${run.pack_id}|${run.pair}`;
 }
 
-/** The plain sentence each surface shows for a stopped run's leftovers. Values stay exact. */
+/**
+ * The plain sentence each surface shows for a stopped run's leftovers. The
+ * wire values stay exact; the screen shows the quantity to at most 8 places
+ * and the stop price with the digits it needs (M39.41).
+ */
 export function leftInPlaceSentence(left: PaperLeftInPlace): string {
-  const stop = left.stop === null ? "with no stop" : `stop at ${left.stop}`;
-  return `Left in place when you stopped this run: ${left.qty} ${left.asset}, ${stop}. Nothing manages it now.`;
+  const stop = left.stop === null ? "with no stop" : `stop at ${formatPrice(left.stop) ?? left.stop}`;
+  const qty = formatQuantity(left.qty) ?? left.qty;
+  return `Left in place when you stopped this run: ${qty} ${left.asset}, ${stop}. Nothing manages it now.`;
 }

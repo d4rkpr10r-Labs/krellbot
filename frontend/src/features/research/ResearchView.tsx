@@ -26,6 +26,13 @@ import {
   readPriceSeries,
   readTradeMarkers,
 } from "./PriceWithTradesChart";
+import {
+  formatMoney,
+  formatPercent,
+  formatPrice,
+  formatQuantity,
+  roundHalfEven,
+} from "../../components/format/decimalFormat";
 import { ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
 import { TraceCsvExport } from "./TraceCsvExport";
 import { summarizeResearchJobError } from "./researchJobErrorLabel";
@@ -79,6 +86,8 @@ type MetricCell = {
   testId: string;
   value: string;
   source: string;
+  /** The exact value, when the shown one is rounded. */
+  title?: string;
 };
 
 /** The costs side-car read for the result on screen, if any. */
@@ -282,11 +291,17 @@ function readPercentageMetric(
   if (metrics === null) {
     return "unavailable";
   }
-  const value = metrics[key];
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return String(value);
-  }
-  return "unavailable";
+  return formatPercentValue(metrics[key]);
+}
+
+/**
+ * A computed percentage with exactly two places (M39.41), rounded on its
+ * digits; a value that is not a finite number stays unavailable.
+ */
+function formatPercentValue(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value)
+    ? (roundHalfEven(String(value), 2) ?? "unavailable")
+    : "unavailable";
 }
 
 function readObject(value: unknown): Record<string, unknown> | null {
@@ -301,18 +316,13 @@ function readBuyAndHold(receipt: Record<string, unknown>): Record<string, unknow
 
 /** A finite ``metrics.buy_and_hold`` percentage, else unavailable. */
 function readBuyAndHoldMetric(receipt: Record<string, unknown>, key: string): string {
-  const value = readBuyAndHold(receipt)?.[key];
-  return typeof value === "number" && Number.isFinite(value)
-    ? String(value)
-    : "unavailable";
+  return formatPercentValue(readBuyAndHold(receipt)?.[key]);
 }
 
 type PerYearRow = { year: string; strategy: string; buyAndHold: string };
 
 function formatYearPct(value: unknown): string {
-  return typeof value === "number" && Number.isFinite(value)
-    ? value.toFixed(2)
-    : "unavailable";
+  return formatPercentValue(value);
 }
 
 /**
@@ -370,7 +380,7 @@ function readEquity(receipt: Record<string, unknown>): string {
 
 function readMaxDrawdown(receipt: Record<string, unknown>): string {
   // ``metrics.max_drawdown_pct`` is a typed percentage: its finite value
-  // is displayed with explicit percent units. When it is absent the
+  // is displayed with two places and explicit percent units. When it is absent the
   // legacy untyped top-level ``max_drawdown`` fixture value is preserved
   // verbatim — no invented currency/percent units are attached to it —
   // and otherwise the metric is unavailable.
@@ -378,7 +388,7 @@ function readMaxDrawdown(receipt: Record<string, unknown>): string {
   if (metrics !== null) {
     const value = metrics.max_drawdown_pct;
     if (typeof value === "number" && Number.isFinite(value)) {
-      return `${value}%`;
+      return formatPercent(value) ?? "unavailable";
     }
   }
   return formatMetric(receipt.max_drawdown);
@@ -449,9 +459,12 @@ function readOperands(condition: TraceCondition): string | null {
   ].join(" ");
 }
 
+/** The trace's stop price, with the digits a price needs (M39.41). */
 function readStopPrice(bar: TraceBar | undefined): string | null {
   const stop = bar?.target?.stop_price;
-  return typeof stop === "number" && Number.isFinite(stop) ? String(stop) : null;
+  return typeof stop === "number" && Number.isFinite(stop)
+    ? (formatPrice(String(stop)) ?? String(stop))
+    : null;
 }
 
 function readConfigHash(receipt: Record<string, unknown>): string {
@@ -591,8 +604,15 @@ function describeBarDecision(
   return { decision: "hold", note, stop: resting, legs };
 }
 
-function formatFillLeg(leg: FillLeg): string {
-  return `${leg.side} ${leg.qty} @ ${leg.price} · fee ${leg.fee}${leg.is_stop ? " · stop" : ""}`;
+/**
+ * One fill leg: the quantity to at most 8 places, the price with the digits
+ * it needs and the fee in cents (M39.41). With `exact`, the wire values.
+ */
+function formatFillLeg(leg: FillLeg, exact = false): string {
+  const qty = exact ? leg.qty : (formatQuantity(leg.qty) ?? leg.qty);
+  const price = exact ? leg.price : (formatPrice(leg.price) ?? leg.price);
+  const fee = exact ? leg.fee : (formatMoney(leg.fee, "") ?? leg.fee);
+  return `${leg.side} ${qty} @ ${price} · fee ${fee}${leg.is_stop ? " · stop" : ""}`;
 }
 
 export function ResearchView({
@@ -2009,7 +2029,7 @@ function SelectedBarDetail({
   return (
     <div className="kbot-research__bar-detail" data-testid="research-bar-detail">
       <p className="kbot-research__bar-detail-title">Selected bar detail</p>
-      <p className="kbot-research__bar-close">close: {readBarClose(bar)}</p>
+      <p className="kbot-research__bar-close">close: {formatPrice(readBarClose(bar)) ?? readBarClose(bar)}</p>
       <p className="kbot-research__bar-decision" data-testid="research-bar-decision">
         {`Decision: ${decision.decision}`}
       </p>
@@ -2069,6 +2089,7 @@ function SelectedBarDetail({
                 key={`fill-${index}`}
                 className="kbot-research__bar-fill"
                 data-testid="research-bar-fill"
+                title={formatFillLeg(leg, true) !== formatFillLeg(leg) ? formatFillLeg(leg, true) : undefined}
               >
                 {formatFillLeg(leg)}
               </li>
@@ -2160,18 +2181,17 @@ const COSTS_NOTE =
 const COSTS_LOADING_LABEL = "Loading cost figures…";
 const RUN_LOADING_LABEL = "Loading run identity…";
 
-/** Two-decimal display of exact Decimal text; never a fabricated zero. */
+/**
+ * Exact Decimal text in cents, rounded half to even on its digits (M39.41);
+ * never a fabricated zero, and an amount under a cent reads "under 0.01".
+ */
 function formatDecimalAmount(value: string | null): string {
-  if (value === null) {
-    return "unavailable";
-  }
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed.toFixed(2) : "unavailable";
+  return value === null ? "unavailable" : (formatMoney(value, "") ?? "unavailable");
 }
 
+/** An exact Decimal percentage with two places. */
 function formatDecimalPercent(value: string | null): string {
-  const amount = formatDecimalAmount(value);
-  return amount === "unavailable" ? amount : `${amount}%`;
+  return value === null ? "unavailable" : (formatPercent(value) ?? "unavailable");
 }
 
 function buildCostFigureCells(costs: ResearchCosts): MetricCell[] {
@@ -2186,6 +2206,9 @@ function buildCostFigureCells(costs: ResearchCosts): MetricCell[] {
       label: "Total fees",
       testId: "research-costs-total-fees",
       value: formatDecimalAmount(costs.total_fees),
+      title: costs.total_fees !== null && costs.total_fees !== formatDecimalAmount(costs.total_fees)
+        ? costs.total_fees
+        : undefined,
       source: `costs.total_fees · quote currency, summed over ${fills}`,
     },
     {
@@ -2221,7 +2244,7 @@ function renderMetricCell(metric: MetricCell): JSX.Element {
       key={metric.testId}
     >
       <dt className="kbot-research__metric-label">{metric.label}</dt>
-      <dd className="kbot-research__metric-value" data-testid={metric.testId}>
+      <dd className="kbot-research__metric-value" data-testid={metric.testId} title={metric.title}>
         {metric.value}
       </dd>
       <dd className="kbot-research__metric-source">{metric.source}</dd>

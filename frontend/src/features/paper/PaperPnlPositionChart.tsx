@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type JSX } from "react";
 import "./PaperPnlPositionChart.signal.css";
+import { axisDecimals, formatTick } from "../../components/format/decimalFormat";
 import type { PaperChart, PaperClient, PaperStatusSelect } from "./client";
 
 /**
@@ -183,7 +184,6 @@ export function PaperPnlPositionChart({
             testId="paper-pnl-chart"
             pair={shownPair}
             series={pnlValues.length > 0 ? pnlValues : null}
-            formatTick={formatCashTick}
             axisLabel="fill index"
           />
           <SeriesChart
@@ -200,9 +200,6 @@ export function PaperPnlPositionChart({
             }
             pair={shownPair}
             series={secondaryValues.length > 0 ? secondaryValues : null}
-            formatTick={
-              secondaryKind === "position" ? formatQtyTick : formatCashTick
-            }
             axisLabel={
               secondaryKind === "position" ? "tick index" : "fill index"
             }
@@ -220,7 +217,6 @@ type SeriesChartProps = {
   /** The drawn body's pair, named in the svg's accessible name. */
   pair?: string;
   series: number[] | null;
-  formatTick: (value: number) => string;
   axisLabel: string;
 };
 
@@ -230,7 +226,6 @@ function SeriesChart({
   testId,
   pair,
   series,
-  formatTick,
   axisLabel,
 }: SeriesChartProps): JSX.Element {
   return (
@@ -254,7 +249,6 @@ function SeriesChart({
         <SeriesSvg
           series={series}
           testId={testId}
-          formatTick={formatTick}
           axisLabel={axisLabel}
           ariaLabel={`${pair ? `${pair} ` : ""}${title}, ${series.length} points`}
         />
@@ -266,13 +260,11 @@ function SeriesChart({
 function SeriesSvg({
   series,
   testId,
-  formatTick,
   axisLabel,
   ariaLabel,
 }: {
   series: number[];
   testId: string;
-  formatTick: (value: number) => string;
   axisLabel: string;
   ariaLabel: string;
 }): JSX.Element {
@@ -301,6 +293,8 @@ function SeriesSvg({
   const zeroInRange = min <= 0 && max >= 0;
   const zeroY = PAD_TOP + ((max - 0) / range) * plotHeight;
   const yTicks = [max, (max + min) / 2, min];
+  // Labelled to the precision the step between ticks needs, no more (M39.41).
+  const tickPlaces = axisDecimals(series, yTicks);
 
   return (
     <svg
@@ -343,7 +337,7 @@ function SeriesSvg({
               y={y + 3}
               textAnchor="end"
             >
-              {formatTick(tick)}
+              {formatTick(tick, tickPlaces)}
             </text>
           </g>
         );
@@ -364,26 +358,4 @@ function SeriesSvg({
       </text>
     </svg>
   );
-}
-
-function formatCashTick(value: number): string {
-  const abs = Math.abs(value);
-  if (abs >= 1000) {
-    return value.toFixed(0);
-  }
-  if (abs >= 10) {
-    return value.toFixed(2);
-  }
-  return value.toFixed(4);
-}
-
-function formatQtyTick(value: number): string {
-  const abs = Math.abs(value);
-  if (abs >= 100) {
-    return value.toFixed(1);
-  }
-  if (abs >= 1) {
-    return value.toFixed(2);
-  }
-  return value.toFixed(4);
 }

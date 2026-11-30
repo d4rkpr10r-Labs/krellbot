@@ -426,7 +426,7 @@ describe("the watch step", () => {
     expect(step()).toBe("watch");
     expect(screen.queryByTestId("run-guided-strategy-list")).toBeNull();
     await waitFor(() => {
-      expect(within(watch).getByTestId("run-guided-watch-pnl").textContent).toContain("-0.9960153588 USD");
+      expect(within(watch).getByTestId("run-guided-watch-pnl").textContent).toContain("-1.00 USD");
     });
     expect(within(watch).getByTestId("run-guided-watch-strategy").textContent).toContain("starter-dual-ma-crossover");
     expect(within(watch).getByTestId("run-guided-watch-market").textContent).toContain("kraken SUIUSD");

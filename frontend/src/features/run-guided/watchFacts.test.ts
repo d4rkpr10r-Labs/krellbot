@@ -95,7 +95,7 @@ describe("the watch step's plain words", () => {
       { ts_ms: 1, value: "2.5" },
       { ts_ms: 2, value: "-0.9960153588" },
     ];
-    expect(pnlText(chart({ pnl }), "SUIUSD")).toBe("-0.9960153588 USD at the last simulated trade");
+    expect(pnlText(chart({ pnl }), "SUIUSD")).toBe("-1.00 USD at the last simulated trade");
     expect(pnlText(chart(), "SUIUSD")).toBe("No simulated trades yet, so there is no P&L.");
   });
 

@@ -115,7 +115,7 @@ describe("LastRunsPanel shows each fill's quantity, price and fee", () => {
     const withTrigger: PaperRunFills = { ...FILLS, fills: [FILLS.fills[0], { ...FILLS.fills[1], trigger: "3350.550" }] };
     const table = await openEthRun(clientWith(vi.fn().mockResolvedValue(withTrigger)));
 
-    await waitFor(() => expect(rows(table)[1]["Stop trigger"]).toBe("3350.550 USD"));
+    await waitFor(() => expect(rows(table)[1]["Stop trigger"]).toBe("3350.55 USD"));
   });
 
   it("shows the engine's exact digits, never a rounded or float-formatted amount", async () => {
@@ -125,8 +125,8 @@ describe("LastRunsPanel shows each fill's quantity, price and fee", () => {
     };
     const table = await openEthRun(clientWith(vi.fn().mockResolvedValue(fine)));
 
-    await waitFor(() => expect(rows(table)[0].Qty).toBe("0.100000000000000001 ETH"));
-    expect([rows(table)[0].Price, rows(table)[0].Fee]).toEqual(["3402.810 USD", "0.0950 USD"]);
+    await waitFor(() => expect(rows(table)[0].Qty).toBe("0.1 ETH"));
+    expect([rows(table)[0].Price, rows(table)[0].Fee]).toEqual(["3402.81 USD", "0.10 USD"]);
   });
 
   it("says a fee is unavailable rather than inventing one", async () => {

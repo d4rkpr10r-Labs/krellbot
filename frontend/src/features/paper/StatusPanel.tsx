@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { formatWholeOrCents } from "../../components/format/decimalFormat";
 import { DiagnosticReport } from "../diagnostics/DiagnosticReport";
 import { getCsrf } from "../../session";
 import { paperMarketAvailability } from "./marketAvailability";
@@ -504,9 +505,10 @@ function dailyLossLimitSentence(read: DailyLossLimitRead): string {
   if (pct === null) {
     return "Off. New buys are never held for a daily loss.";
   }
+  // The amount is the typed percent of the typed starting cash: cents, without ".00".
   const limit =
     typeof read.limit_amount === "string" && read.limit_amount !== ""
-      ? `${pct}% of starting cash (${read.limit_amount})`
+      ? `${pct}% of starting cash (${formatWholeOrCents(read.limit_amount) ?? read.limit_amount})`
       : `${pct}% of starting cash`;
   if (read.code === "daily_loss_limit" || read.code === "loss_limit_unavailable") {
     return refusalSentence(read.code, { limit, reason: read.reason });

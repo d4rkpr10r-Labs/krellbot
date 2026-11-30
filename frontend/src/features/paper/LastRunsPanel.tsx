@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useId, useRef, useState, type JSX } from "react";
 import "./LastRunsPanel.signal.css";
+import {
+  exactTitle,
+  formatMoney,
+  formatPrice,
+  formatQuantity,
+} from "../../components/format/decimalFormat";
 import type { PaperClient, PaperRun, PaperRunFillAmounts, PaperRunFills, PaperRunsClient } from "./client";
 import {
   LEFT_IN_PLACE_LABEL,
@@ -107,20 +113,31 @@ type FillPrices =
   | { run: PaperRun; state: "ready"; fills: PaperRunFills }
   | { run: PaperRun; state: "error"; message: string };
 
-/** An exact engine amount with its asset, shown digit for digit: never rounded. */
-function amount(value: string | null | undefined, asset: string): string | null {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  return asset === "" ? value : `${value} ${asset}`;
+/** How one fill amount reads (M39.41); the wire value stays exact. */
+type AmountKind = "quantity" | "price" | "money";
+
+/**
+ * One engine amount with its asset, rounded for the screen: a quantity or
+ * a price keeps up to 8 places (trailing zeros trimmed, a price at least
+ * 2), a fee rounds to the quote's cents. The exact value is its `title`.
+ */
+function Amount({ value, asset, kind }: { value: string; asset: string; kind: AmountKind }): JSX.Element {
+  const shown =
+    kind === "quantity"
+      ? formatQuantity(value, asset)
+      : kind === "price"
+        ? formatPrice(value, asset)
+        : formatMoney(value, asset);
+  const exact = asset === "" ? value : `${value} ${asset}`;
+  return <span title={exactTitle(value, asset, shown)}>{shown ?? exact}</span>;
 }
 
 /** What the Stop trigger cell says: nothing for a market fill, the trigger for a stop. */
-function stopTrigger(fill: PaperRunFillAmounts, quote: string): string {
+function StopTrigger({ fill, quote }: { fill: PaperRunFillAmounts; quote: string }): JSX.Element {
   if (fill.kind !== "stop") {
-    return "—";
+    return <>—</>;
   }
-  return amount(fill.trigger, quote) ?? "Not recorded";
+  return fill.trigger === null ? <>Not recorded</> : <Amount value={fill.trigger} asset={quote} kind="price" />;
 }
 
 type Leftovers = ReadonlyMap<string, PaperLeftInPlace>;
@@ -475,15 +492,15 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                         }}
                         data-testid={`paper-last-runs-row-${run.venue}-${run.pair}`}
                       >
-                        <td className="kbot-paper-runs__venue">{run.venue}</td>
-                        <td className="kbot-paper-runs__pair">{run.pair}</td>
-                        <td className="kbot-paper-runs__ts">
+                        <td className="kbot-paper-runs__venue" data-label="Venue">{run.venue}</td>
+                        <td className="kbot-paper-runs__pair" data-label="Pair">{run.pair}</td>
+                        <td className="kbot-paper-runs__ts" data-label="Started">
                           {formatTime(run.first_ts_ms)}
                         </td>
-                        <td className="kbot-paper-runs__ts">
+                        <td className="kbot-paper-runs__ts" data-label="Ended">
                           {formatTime(run.last_ts_ms)}
                         </td>
-                        <td>
+                        <td className="kbot-paper-runs__status" data-label="Status">
                           <span
                             className={`kbot-paper-runs__chip${
                               tone === "neutral"
@@ -505,6 +522,7 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                         </td>
                         <td
                           className="kbot-paper-runs__num"
+                          data-label="Fills"
                           data-testid={`paper-last-runs-fills-${run.venue}-${run.pair}`}
                         >
                           {run.recent_fills.length}
@@ -516,12 +534,14 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                               : ""
                           }`}
                           title={run.last_refusal_code ?? undefined}
+                          data-label="Last refusal"
                         >
                           {run.last_refusal_code !== null ? refusalHistory(run.last_refusal_code) : "none"}
                         </td>
                         <td
                           className="kbot-paper-runs__result"
                           title={run.last_refusal_code ?? undefined}
+                          data-label="Result"
                         >
                           {summaryOf(run, left)}
                         </td>
@@ -635,16 +655,22 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                           {readsFillPrices ? (
                             <>
                               <td className="kbot-paper-runs__num">
-                                {amount(priced?.qty, base) ?? "—"}
+                                {priced?.qty != null ? <Amount value={priced.qty} asset={base} kind="quantity" /> : "—"}
                               </td>
                               <td className="kbot-paper-runs__num">
-                                {amount(priced?.price, quote) ?? "—"}
+                                {priced?.price != null ? <Amount value={priced.price} asset={quote} kind="price" /> : "—"}
                               </td>
                               <td className="kbot-paper-runs__num">
-                                {priced === undefined ? "—" : amount(priced.fee, quote) ?? "Unavailable"}
+                                {priced === undefined ? (
+                                  "—"
+                                ) : priced.fee === null ? (
+                                  "Unavailable"
+                                ) : (
+                                  <Amount value={priced.fee} asset={quote} kind="money" />
+                                )}
                               </td>
                               <td className="kbot-paper-runs__num">
-                                {priced === undefined ? "—" : stopTrigger(priced, quote)}
+                                {priced === undefined ? "—" : <StopTrigger fill={priced} quote={quote} />}
                               </td>
                             </>
                           ) : null}

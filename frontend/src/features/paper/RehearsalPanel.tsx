@@ -14,6 +14,7 @@ import {
   canStop,
   classifyRehearsalStatus,
   cursorSentence,
+  fillAmounts,
   formatFillTs,
   lifecycleSentence,
   positionSentence,
@@ -553,6 +554,7 @@ export function RehearsalPanel({ client }: RehearsalPanelProps): JSX.Element {
                           <dd
                             className="kbot-rehearsal__num"
                             data-testid="rehearsal-balance"
+                            title={entry.amount !== entry.exact ? entry.exact : undefined}
                           >
                             {entry.amount}
                           </dd>
@@ -608,11 +610,17 @@ export function RehearsalPanel({ client }: RehearsalPanelProps): JSX.Element {
                                   {fill.side}
                                 </span>
                               </td>
-                              <td className="kbot-rehearsal__num">
-                                {fill.qty}
+                              <td
+                                className="kbot-rehearsal__num"
+                                title={fillAmounts(fill).qty !== fill.qty ? fill.qty : undefined}
+                              >
+                                {fillAmounts(fill).qty}
                               </td>
-                              <td className="kbot-rehearsal__num">
-                                {fill.price}
+                              <td
+                                className="kbot-rehearsal__num"
+                                title={fillAmounts(fill).price !== fill.price ? fill.price : undefined}
+                              >
+                                {fillAmounts(fill).price}
                               </td>
                               <td className="kbot-rehearsal__coid">
                                 {fill.coid}

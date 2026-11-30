@@ -40,6 +40,7 @@ import {
   type PaperClient,
   type PaperDailyLossLimitClient,
 } from "../paper/client";
+import { formatWholeOrCents } from "../../components/format/decimalFormat";
 import { paperMarketAvailability } from "../paper/marketAvailability";
 import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
 import { isValidLossLimitPct } from "../paper/StatusPanel";
@@ -212,11 +213,20 @@ function watchCopy(watch: Watch): { progress: string; title: string; explain: st
   };
 }
 
+/**
+ * `pct`% of a typed balance, as the explanations show it: worked out
+ * exactly, then rounded to cents for the screen without ".00" (M39.41).
+ */
+function shareOf(balance: string, pct: string): string | null {
+  const exact = percentOf(balance, pct);
+  return exact === null ? null : (formatWholeOrCents(exact) ?? exact);
+}
+
 /** The example amounts in the plain explanations: the person's own, else 10% of 1000. */
 function example(balance: string, pct: string): { balance: string; pct: string; amount: string } {
   const b = isUsableBalance(balance) ? balance : "1000";
   const p = isValidLossLimitPct(pct) ? pct : "10";
-  return { balance: b, pct: p, amount: percentOf(b, p) ?? "" };
+  return { balance: b, pct: p, amount: shareOf(b, p) ?? "" };
 }
 
 function PaperTag(): JSX.Element {
@@ -643,10 +653,10 @@ export function GuidedRun({
       : "not named by this strategy";
 
   const riskPct = riskCap?.status === "ready" ? riskCap.value : null;
-  const riskAmount = riskPct !== null && balanceOk ? percentOf(choices.balance, String(riskPct)) : null;
+  const riskAmount = riskPct !== null && balanceOk ? shareOf(choices.balance, String(riskPct)) : null;
   const lossAmount =
     choices.lossLimitPct !== "" && lossLimitOk && balanceOk
-      ? percentOf(choices.balance, choices.lossLimitPct)
+      ? shareOf(choices.balance, choices.lossLimitPct)
       : null;
 
   let body: ReactNode = null;
