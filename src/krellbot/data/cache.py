@@ -25,6 +25,7 @@ import re
 import sys
 from decimal import Decimal
 from pathlib import Path
+from typing import NamedTuple
 
 from krellbot import paths as kb_paths
 from krellbot.pack.model import Candle
@@ -239,3 +240,41 @@ def _parse_csv(body: bytes) -> list[Candle]:
         except (ValueError, IndexError):
             continue
     return out
+
+
+class CsvParse(NamedTuple):
+    """`_parse_csv`'s candles, plus what the parse left out or repeated."""
+
+    candles: list[Candle]
+    # Non-blank lines, other than the header, that `_parse_csv` skipped.
+    dropped_rows: int
+    # Candles whose timestamp an earlier candle already has.
+    duplicate_timestamps: int
+
+
+def parse_csv_with_counts(body: bytes) -> CsvParse:
+    """Parse CSV bytes exactly as `_parse_csv` does, and count dropped rows and duplicates.
+
+    The candles are `_parse_csv(body)` itself, so every caller of the
+    unchanged parser (the cache reader, the CLI backtest) and every caller
+    of this variant see the same list, duplicates included. A dropped row is
+    a non-blank line that is neither the header nor a candle: `_parse_csv`
+    keeps every other non-blank line, so the count is exact. Raises exactly
+    where `_parse_csv` raises.
+    """
+    candles = _parse_csv(body)
+    rows = 0
+    seen_header = False
+    for line in body.decode("utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if not seen_header and line.startswith("ts_ms,"):
+            seen_header = True
+            continue
+        rows += 1
+    return CsvParse(
+        candles=candles,
+        dropped_rows=rows - len(candles),
+        duplicate_timestamps=len(candles) - len({c.ts_ms for c in candles}),
+    )

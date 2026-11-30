@@ -267,6 +267,15 @@
   border-right: 0;
 }
 
+/* The data coverage line reads as one line across the whole strip. */
+.kbot-research__result-context-item--wide {
+  grid-column: 1 / -1;
+  border-right: 0;
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
 .kbot-research__result-context-label {
   font-size: 9.5px;
   letter-spacing: 1px;
@@ -904,6 +913,12 @@
   .kbot-research__inuse-item:last-child,
   .kbot-research__result-context-item:last-child {
     border-bottom: 0;
+  }
+
+  /* One column already: the item above draws the separator. */
+  .kbot-research__result-context-item--wide {
+    border-top: 0;
+    margin-top: 0;
   }
 
   /* Ordinary controls keep >= 44px touch targets; dense trace rows stay

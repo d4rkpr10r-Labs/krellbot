@@ -33,6 +33,13 @@ Strategy compatibility contracts:
     them. `run` constructs the backtester once; `run_with_cost_reruns` adds
     the return of a zero-cost rerun and of a rerun at twice the fee and
     slippage.
+  * Once the scored window resolves, the result carries `coverage` (see
+    `coverage_manifest`), refusals after that point included. It too lives
+    beside `legacy_receipt` and `detail`, never inside them.
+  * A request's `pin_id` is checked against the persisted window pins
+    (`research.window_pins`): a pinned window that resolves to other bytes
+    refuses with `window_changed`. The service only reads the pin store;
+    the job layer records a pin once a run completes.
 """
 
 from __future__ import annotations
@@ -48,11 +55,23 @@ from pathlib import Path
 from krellbot.backtest.engine import Backtester, BarRecord
 from krellbot.backtest.receipt import build_receipt
 from krellbot.data import TF_MS, GapError, check_gaps
-from krellbot.data.cache import _parse_csv, sha256_bytes
+from krellbot.data.cache import dataset_version_path, parse_csv_with_counts, sha256_bytes
 from krellbot.domain.trace import shared_decision_trace
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle
+from krellbot.research.datasets import coverage_label, manifest_for
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
+from krellbot.research.window_pins import (
+    CODE_INVALID_PIN_ID,
+    CODE_WINDOW_CHANGED,
+    CODE_WINDOW_PINS_UNREADABLE,
+    INVALID_PIN_ID_MESSAGE,
+    WindowPin,
+    WindowPinChanged,
+    WindowPinsUnreadable,
+    check_window_pin,
+    is_valid_pin_id,
+)
 from krellbot.strategy_ir.availability import FutureData
 from krellbot.strategy_ir.v1 import prepare_v1
 
@@ -82,6 +101,16 @@ COSTS_SCHEMA_VERSION = "1"
 FEE_MODEL = "taker, per side"
 # The stressed rerun multiplies both fee_bps and slippage_bps by this.
 COST_STRESS_FACTOR = 2
+
+COVERAGE_SCHEMA_VERSION = "1"
+# How many missing timestamps a coverage manifest lists.
+COVERAGE_MISSING_SAMPLE = 20
+# Every candle timestamp is its bar's open (`data.candles.drop_forming`).
+TIMESTAMP_SEMANTIC = "bar_open"
+# A dataset CSV the run cannot tie to its own venue's content-addressed cache.
+SOURCE_KIND_USER_CSV = "user CSV — venue not verified"
+# Candles an injected fetch returned; the service cannot verify their source.
+SOURCE_KIND_FETCHED = "fetched candles — venue not verified"
 
 _ZERO = Decimal(0)
 _ONE = Decimal(1)
@@ -115,6 +144,8 @@ class ResearchRequest:
     holdout_to_ms: int | None = None
     allow_gaps: bool = False
     nodes: list | None = None
+    # Names a persisted window pin (`research.window_pins`); None runs unpinned.
+    pin_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -140,6 +171,10 @@ class ResearchResult:
     # `run_with_cost_reruns`. ``None`` on a refusal. Never part of
     # `legacy_receipt` or `detail`.
     costs: dict | None = None
+    # The scored window's coverage manifest (see `coverage_manifest`), set
+    # once the window resolved, refusals included; ``None`` before that.
+    # Never part of `legacy_receipt` or `detail`.
+    coverage: dict | None = None
 
 
 class ResearchService:
@@ -167,8 +202,16 @@ class ResearchService:
         The return is always a `ResearchResult`; refusals come back with
         `ok=False`, `legacy_receipt=None`, and `detail["refusal"]` set.
         Successes come back with `ok=True`, the locked `legacy_receipt`,
-        and `detail["trace"]` populated.
+        and `detail["trace"]` populated. A result reached after the scored
+        window resolved, refusal or success, also carries `coverage`.
         """
+        resolved: dict = {}
+        result = self._run(request, resolved)
+        coverage = resolved.get("coverage")
+        return result if coverage is None else replace(result, coverage=coverage)
+
+    def _run(self, request: ResearchRequest, resolved: dict) -> ResearchResult:
+        """`run`'s body; records the window's coverage in `resolved` once known."""
         refusal = self._validate_request(request)
         if refusal is not None:
             return ResearchResult(
@@ -251,7 +294,9 @@ class ResearchService:
         slippage_bps = int(request.slippage_bps) if request.slippage_bps is not None else 5
         slippage_mult = float(request.slippage_mult) if request.slippage_mult is not None else 1.0
 
-        candles, manifest_sha, refusal = self._resolve_candles(request, venue=request.venue, pair=pair, tf=timeframe)
+        candles, manifest_sha, dropped_rows, refusal = self._resolve_candles(
+            request, venue=request.venue, pair=pair, tf=timeframe
+        )
         if refusal is not None:
             return ResearchResult(
                 ok=False,
@@ -276,6 +321,27 @@ class ResearchService:
                 detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
                 refusal=refusal,
             )
+
+        coverage = coverage_manifest(
+            candles,
+            tf=timeframe,
+            venue=request.venue,
+            pair=pair,
+            data_manifest_sha256=manifest_sha,
+            source_kind=self._source_kind(request, pair=pair, tf=timeframe, digest=manifest_sha),
+            dropped_rows=dropped_rows,
+        )
+        resolved["coverage"] = coverage
+
+        if request.pin_id is not None:
+            refusal = self._check_window_pin(request.pin_id, coverage)
+            if refusal is not None:
+                return ResearchResult(
+                    ok=False,
+                    legacy_receipt=None,
+                    detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
+                    refusal=refusal,
+                )
 
         try:
             check_gaps(candles, timeframe, pair=pair, allow_gaps=request.allow_gaps)
@@ -539,6 +605,8 @@ class ResearchService:
                 "code": CODE_NO_DATASET_AND_NO_FETCH,
                 "message": "no dataset and no fetch injected",
             }
+        if request.pin_id is not None and not is_valid_pin_id(request.pin_id):
+            return {"code": CODE_INVALID_PIN_ID, "message": INVALID_PIN_ID_MESSAGE}
         return None
 
     # ---- helpers ---------------------------------------------------------
@@ -568,8 +636,14 @@ class ResearchService:
         venue: str,
         pair: str,
         tf: str,
-    ) -> tuple[list[Candle] | None, str | None, dict | None]:
-        """Return (candles, manifest_sha, refusal). Exactly one of candles and refusal is set."""
+    ) -> tuple[list[Candle] | None, str | None, int | None, dict | None]:
+        """Return (candles, manifest_sha, dropped_rows, refusal).
+
+        Exactly one of candles and refusal is set. `dropped_rows` counts the
+        dataset CSV rows the parser skipped; it is None for fetched candles,
+        which have no rows to drop.
+        """
+        dropped_rows: int | None = None
         if request.dataset_csv is not None:
             csv_path = Path(request.dataset_csv)
             if not csv_path.exists():
@@ -577,17 +651,19 @@ class ResearchService:
                     "code": CODE_INVALID_DATASET,
                     "message": f"dataset file not found: {csv_path}",
                 }
-                return None, None, refusal
+                return None, None, None, refusal
             try:
                 body = csv_path.read_bytes()
-                candles = _parse_csv(body)
+                parsed = parse_csv_with_counts(body)
+                candles = parsed.candles
+                dropped_rows = parsed.dropped_rows
                 digest = sha256_bytes(body)
             except (OSError, ValueError) as exc:
                 refusal = {
                     "code": CODE_INVALID_DATASET,
                     "message": f"dataset unreadable: {type(exc).__name__}",
                 }
-                return None, None, refusal
+                return None, None, None, refusal
         else:
             assert self._fetch is not None
             try:
@@ -597,7 +673,7 @@ class ResearchService:
                     "code": CODE_INVALID_DATASET,
                     "message": f"fetch failed: {type(exc).__name__}",
                 }
-                return None, None, refusal
+                return None, None, None, refusal
             candles = list(fetched or [])
             digest = hashlib.sha256(_candles_to_canonical_bytes(candles)).hexdigest()
 
@@ -606,7 +682,7 @@ class ResearchService:
                 "code": CODE_EMPTY_DATASET,
                 "message": f"no candles for {venue} {pair} {tf}",
             }
-            return None, None, refusal
+            return None, None, None, refusal
 
         try:
             check_gaps(candles, tf, pair=pair, allow_gaps=request.allow_gaps)
@@ -615,9 +691,38 @@ class ResearchService:
                 "code": CODE_GAPPED_DATA,
                 "message": str(exc),
             }
-            return None, None, refusal
+            return None, None, None, refusal
 
-        return candles, digest, None
+        return candles, digest, dropped_rows, None
+
+    def _source_kind(self, request: ResearchRequest, *, pair: str, tf: str, digest: str) -> str:
+        """Where the run's candles came from, as far as the service can tell.
+
+        A dataset CSV counts as the content-addressed cache only when its path
+        is this home's `dataset_version_path` for the run's own venue, pair,
+        timeframe and the digest of the bytes just read; any other CSV is a
+        user CSV whose venue the service cannot verify.
+        """
+        if request.dataset_csv is None:
+            return SOURCE_KIND_FETCHED
+        try:
+            version_path = dataset_version_path(self._home, request.venue, pair, tf, digest)
+            cached = Path(request.dataset_csv).resolve() == version_path.resolve()
+        except (OSError, ValueError):
+            cached = False
+        if cached:
+            return f"content-addressed cache {request.venue}/{pair}/{tf}"
+        return SOURCE_KIND_USER_CSV
+
+    def _check_window_pin(self, pin_id: str, coverage: dict) -> dict | None:
+        """Refuse when `pin_id` is pinned to another window; read-only."""
+        try:
+            check_window_pin(self._home, pin_id, window_pin_for(coverage))
+        except WindowPinChanged as exc:
+            return {"code": CODE_WINDOW_CHANGED, "message": str(exc)}
+        except WindowPinsUnreadable as exc:
+            return {"code": CODE_WINDOW_PINS_UNREADABLE, "message": str(exc)}
+        return None
 
     # ---- trace -----------------------------------------------------------
 
@@ -640,6 +745,101 @@ def _paper_taker_bps() -> dict[str, int]:
     from krellbot.application.paper import _PAPER_TAKER_BPS
 
     return _PAPER_TAKER_BPS
+
+
+# ---- coverage ------------------------------------------------------------
+
+
+def coverage_manifest(
+    candles: list[Candle],
+    *,
+    tf: str,
+    venue: str,
+    pair: str,
+    data_manifest_sha256: str,
+    source_kind: str,
+    dropped_rows: int | None,
+) -> dict:
+    """Describe the coverage of one scored window, after window filtering.
+
+    ``candles`` is the window as the backtest scores it, duplicates
+    included, in non-decreasing time order (the gap check has already
+    refused anything else). The window is recorded through
+    `research.datasets.manifest_for` over the window's canonical candle
+    bytes, so ``window_sha256`` hashes exactly the window-filtered candles,
+    and ``label`` is its `coverage_label`.
+
+    ``expected_bars`` uses the gap check's formula, ``(last - first) // tf
+    + 1``. `check_gaps` counts rows, so a duplicate timestamp inflates the
+    bar count and hides a gap from it; here a missing bar is a slot on the
+    timeframe grid from the first bar that no distinct timestamp fills, and
+    ``missing_first`` lists the first `COVERAGE_MISSING_SAMPLE` of them. A
+    bar off that grid fills no slot. ``duplicate_count`` is the window's
+    candles whose timestamp an earlier candle already has. ``dropped_rows``
+    is the whole file's (a row that did not parse has no timestamp to place
+    in a window), or None for fetched candles.
+    """
+
+    tf_ms = TF_MS[tf]
+    first = candles[0].ts_ms
+    last = candles[-1].ts_ms
+    expected = (last - first) // tf_ms + 1
+    distinct = {c.ts_ms for c in candles}
+    on_grid = sum(1 for ts in distinct if first <= ts <= last and (ts - first) % tf_ms == 0)
+    missing_count = expected - on_grid
+    missing_first: list[int] = []
+    slot = 0
+    # Each step finds a present bar or a missing one, so this stops within
+    # (bars present + the sample size) steps on any window.
+    while slot < expected and len(missing_first) < min(missing_count, COVERAGE_MISSING_SAMPLE):
+        ts = first + slot * tf_ms
+        if ts not in distinct:
+            missing_first.append(ts)
+        slot += 1
+    manifest = manifest_for(
+        _candles_to_canonical_bytes(candles),
+        source=source_kind,
+        source_version=data_manifest_sha256,
+        venue=venue,
+        pair=pair,
+        tf=tf,
+        window_from_ms=first,
+        window_to_ms=last,
+        timestamp_semantic=TIMESTAMP_SEMANTIC,
+        missing_bars=missing_first,
+    )
+    return {
+        "schema_version": COVERAGE_SCHEMA_VERSION,
+        "label": coverage_label(manifest),
+        "source_kind": source_kind,
+        "venue": manifest.venue,
+        "pair": manifest.pair,
+        "tf": manifest.tf,
+        "timestamp_semantic": manifest.timestamp_semantic,
+        "data_manifest_sha256": data_manifest_sha256,
+        "window_sha256": manifest.content_sha256,
+        "first_bar_ms": manifest.window_from_ms,
+        "last_bar_ms": manifest.window_to_ms,
+        "bar_count": len(candles),
+        "expected_bars": expected,
+        "missing_count": missing_count,
+        "missing_first": list(manifest.missing_bars),
+        "duplicate_count": len(candles) - len(distinct),
+        "dropped_rows": dropped_rows,
+    }
+
+
+def window_pin_for(coverage: dict) -> WindowPin:
+    """The window pin a `coverage_manifest` names: its market, first and last bar, and bytes."""
+
+    return WindowPin(
+        venue=coverage["venue"],
+        pair=coverage["pair"],
+        tf=coverage["tf"],
+        window_from_ms=coverage["first_bar_ms"],
+        window_to_ms=coverage["last_bar_ms"],
+        window_sha256=coverage["window_sha256"],
+    )
 
 
 # ---- costs ---------------------------------------------------------------

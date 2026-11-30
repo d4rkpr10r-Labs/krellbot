@@ -12,8 +12,11 @@ import {
   RESEARCH_FEE_MODEL_LABEL,
   type FillLeg,
   type PackMarket,
+  researchCoverageLine,
+  researchCoverageMissingTitle,
   type ResearchClient,
   type ResearchCosts,
+  type ResearchCoverage,
   type ResearchRunIdentity,
   type StoredResult,
 } from "./client";
@@ -102,6 +105,13 @@ type CostsLoad =
 type RunIdentityLoad =
   | { status: "loading" }
   | { status: "loaded"; identity: ResearchRunIdentity }
+  | { status: "unavailable" }
+  | { status: "failed"; message: string };
+
+/** The scored window's coverage read for the result on screen (GET /api/v1/jobs/{id}/coverage). */
+type CoverageLoad =
+  | { status: "loading" }
+  | { status: "loaded"; coverage: ResearchCoverage }
   | { status: "unavailable" }
   | { status: "failed"; message: string };
 
@@ -726,6 +736,16 @@ export function ResearchView({
     setRunResult(storedResult);
     setRunLoad(null);
   }
+  // The scored window's coverage, read on request like the run record and
+  // dropped with the result it describes.
+  const [coverageLoad, setCoverageLoad] = useState<
+    { token: object; load: CoverageLoad } | null
+  >(null);
+  const [coverageResult, setCoverageResult] = useState<StoredResult | null>(null);
+  if (coverageResult !== storedResult) {
+    setCoverageResult(storedResult);
+    setCoverageLoad(null);
+  }
 
   useEffect(() => {
     setMarkets([]);
@@ -1174,6 +1194,28 @@ export function ResearchView({
       };
     }
     setRunLoad((prev) => (prev !== null && prev.token === token ? { token, load } : prev));
+  };
+
+  const handleLoadCoverage = async (): Promise<void> => {
+    // Same job identity as the run record: jobIdRef names this result's job.
+    const id = jobIdRef.current;
+    const getCoverage = client.getCoverage;
+    if (storedResult === null || id === null || getCoverage === undefined) {
+      return;
+    }
+    const token = {};
+    setCoverageLoad({ token, load: { status: "loading" } });
+    let load: CoverageLoad;
+    try {
+      const coverage = await getCoverage.call(client, id);
+      load = coverage === null ? { status: "unavailable" } : { status: "loaded", coverage };
+    } catch (err) {
+      load = {
+        status: "failed",
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+    setCoverageLoad((prev) => (prev !== null && prev.token === token ? { token, load } : prev));
   };
 
   const handleExport = async (): Promise<void> => {
@@ -1705,6 +1747,11 @@ export function ResearchView({
           onLoadRun={() => {
             void handleLoadRun();
           }}
+          coverageLoad={coverageLoad?.load ?? null}
+          canLoadCoverage={client.getCoverage !== undefined}
+          onLoadCoverage={() => {
+            void handleLoadCoverage();
+          }}
           costs={costsLoad?.load ?? null}
           canLoadCosts={client.getCosts !== undefined}
           onLoadCosts={() => {
@@ -1798,6 +1845,9 @@ type ResultPanelProps = {
   runLoad: RunIdentityLoad | null;
   canLoadRun: boolean;
   onLoadRun: () => void;
+  coverageLoad: CoverageLoad | null;
+  canLoadCoverage: boolean;
+  onLoadCoverage: () => void;
   costs: CostsLoad | null;
   canLoadCosts: boolean;
   onLoadCosts: () => void;
@@ -1815,6 +1865,9 @@ function ResultPanel({
   runLoad,
   canLoadRun,
   onLoadRun,
+  coverageLoad,
+  canLoadCoverage,
+  onLoadCoverage,
   costs,
   canLoadCosts,
   onLoadCosts,
@@ -1871,7 +1924,36 @@ function ResultPanel({
   const showRunButton =
     canLoadRun &&
     (runLoad === null || runLoad.status === "loading" || runLoad.status === "failed");
-  const provenance: Array<{ label: string; value: string; testId: string }> = [
+  const coverageValue = (): string => {
+    if (!canLoadCoverage) {
+      return "unavailable";
+    }
+    if (coverageLoad === null) {
+      return "not loaded";
+    }
+    switch (coverageLoad.status) {
+      case "loading":
+        return "loading";
+      case "failed":
+        return "read failed";
+      case "unavailable":
+        return "unavailable";
+      case "loaded":
+        return researchCoverageLine(coverageLoad.coverage);
+    }
+  };
+  const showCoverageButton =
+    canLoadCoverage &&
+    (coverageLoad === null ||
+      coverageLoad.status === "loading" ||
+      coverageLoad.status === "failed");
+  const provenance: Array<{
+    label: string;
+    value: string;
+    testId: string;
+    title?: string;
+    wide?: boolean;
+  }> = [
     {
       label: "Job",
       value: jobId ?? "unavailable",
@@ -1911,6 +1993,18 @@ function ResultPanel({
       ),
       testId: "research-result-context-variants-tried",
     },
+    {
+      // One line for the scored window: bars present against expected,
+      // missing and duplicate bars, dropped rows and the data's source.
+      label: "Data coverage",
+      value: coverageValue(),
+      testId: "research-result-context-coverage",
+      title:
+        coverageLoad?.status === "loaded"
+          ? researchCoverageMissingTitle(coverageLoad.coverage)
+          : undefined,
+      wide: true,
+    },
   ];
   return (
     <div className="kbot-research__result" data-testid="research-result">
@@ -1926,13 +2020,20 @@ function ResultPanel({
         aria-label="Result provenance"
       >
         {provenance.map((item) => (
-          <div className="kbot-research__result-context-item" key={item.testId}>
+          <div
+            className={
+              "kbot-research__result-context-item" +
+              (item.wide ? " kbot-research__result-context-item--wide" : "")
+            }
+            key={item.testId}
+          >
             <span className="kbot-research__result-context-label">
               {item.label}
             </span>
             <span
               className="kbot-research__result-context-value"
               data-testid={item.testId}
+              title={item.title}
             >
               {item.value}
             </span>
@@ -1959,6 +2060,28 @@ function ResultPanel({
           onClick={onLoadRun}
         >
           {runLoad?.status === "loading" ? RUN_LOADING_LABEL : "Show run identity"}
+        </button>
+      ) : null}
+      {coverageLoad?.status === "failed" ? (
+        <p
+          className="kbot-research__error"
+          role="alert"
+          data-testid="research-result-context-coverage-error"
+        >
+          Reading the data coverage failed ({coverageLoad.message}) — use Show
+          data coverage to retry
+        </p>
+      ) : null}
+      {showCoverageButton ? (
+        <button
+          type="button"
+          className="kbot-research__action"
+          data-testid="research-result-context-coverage-load"
+          aria-busy={coverageLoad?.status === "loading"}
+          disabled={coverageLoad?.status === "loading"}
+          onClick={onLoadCoverage}
+        >
+          {coverageLoad?.status === "loading" ? COVERAGE_LOADING_LABEL : "Show data coverage"}
         </button>
       ) : null}
       <dl className="kbot-research__metrics">
@@ -2214,6 +2337,7 @@ const COSTS_NOTE =
   "— not live trading costs.";
 const COSTS_LOADING_LABEL = "Loading cost figures…";
 const RUN_LOADING_LABEL = "Loading run identity…";
+const COVERAGE_LOADING_LABEL = "Loading data coverage…";
 
 /**
  * Exact Decimal text in cents, rounded half to even on its digits (M39.41);

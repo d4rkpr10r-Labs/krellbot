@@ -1,4 +1,5 @@
 import { getCsrf } from "../../session";
+import { plainTime } from "../../components/format/timeFormat";
 
 /**
  * How the backtest engine charges fees: the same taker fee on every buy and
@@ -101,6 +102,31 @@ export type ResearchRunIdentity = {
   variants_tried: number | null;
 };
 
+/** At most this many missing bar stamps travel with a coverage manifest. */
+const COVERAGE_MISSING_SAMPLE = 20;
+
+/**
+ * The coverage of a run's scored window, read from
+ * `GET /api/v1/jobs/{id}/coverage`. Missing bars are counted over distinct
+ * timestamps on the timeframe grid, so a duplicate never hides a gap.
+ */
+export type ResearchCoverage = {
+  label: "complete" | "incomplete";
+  /** Where the candles came from, e.g. "user CSV — venue not verified". */
+  source_kind: string;
+  first_bar_ms: number;
+  last_bar_ms: number;
+  /** Candles scored, duplicates included. */
+  bar_count: number;
+  expected_bars: number;
+  missing_count: number;
+  /** The first missing bar stamps (epoch ms), at most 20. */
+  missing_first: number[];
+  duplicate_count: number;
+  /** Dataset rows that did not parse; `null` for fetched candles, which have none. */
+  dropped_rows: number | null;
+};
+
 export type ResearchClient = {
   submitRun(request: RunRequest): Promise<ResearchJobSummary>;
   cancelJob(jobId: string): Promise<void>;
@@ -113,6 +139,8 @@ export type ResearchClient = {
   getCosts?(jobId: string): Promise<ResearchCosts | null>;
   /** `null` when the job has no run record (404) or the body is malformed. */
   getRun?(jobId: string): Promise<ResearchRunIdentity | null>;
+  /** `null` when the job has no coverage manifest (404) or the body is malformed. */
+  getCoverage?(jobId: string): Promise<ResearchCoverage | null>;
   /** The markets of a saved revision's pack; `null` when they cannot be read. */
   getPackMarkets?(revisionId: string): Promise<PackMarket[] | null>;
 };
@@ -175,6 +203,103 @@ export function readResearchRunIdentity(raw: unknown): ResearchRunIdentity | nul
     return null;
   }
   return { run_id: runId, variants_tried: variants };
+}
+
+function readCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * Validate a coverage body. A missing, wrong-typed or inconsistent field
+ * makes the whole manifest unavailable rather than showing an invented
+ * count.
+ */
+export function readResearchCoverage(raw: unknown): ResearchCoverage | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const coverage = (raw as Record<string, unknown>).coverage;
+  if (coverage === null || typeof coverage !== "object" || Array.isArray(coverage)) {
+    return null;
+  }
+  const c = coverage as Record<string, unknown>;
+  const label = c.label;
+  const firstBar = readCount(c.first_bar_ms);
+  const lastBar = readCount(c.last_bar_ms);
+  const barCount = readCount(c.bar_count);
+  const expected = readCount(c.expected_bars);
+  const missing = readCount(c.missing_count);
+  const duplicates = readCount(c.duplicate_count);
+  const dropped = c.dropped_rows === null ? null : readCount(c.dropped_rows);
+  const missingFirst = Array.isArray(c.missing_first) ? c.missing_first.map(readCount) : null;
+  if (
+    (label !== "complete" && label !== "incomplete") ||
+    typeof c.source_kind !== "string" ||
+    c.source_kind === "" ||
+    firstBar === null ||
+    lastBar === null ||
+    barCount === null ||
+    expected === null ||
+    missing === null ||
+    duplicates === null ||
+    (dropped === null && c.dropped_rows !== null) ||
+    missingFirst === null ||
+    missingFirst.some((ts) => ts === null) ||
+    missing > expected ||
+    missingFirst.length !== Math.min(missing, COVERAGE_MISSING_SAMPLE) ||
+    (label === "complete") !== (missing === 0)
+  ) {
+    return null;
+  }
+  return {
+    label,
+    source_kind: c.source_kind,
+    first_bar_ms: firstBar,
+    last_bar_ms: lastBar,
+    bar_count: barCount,
+    expected_bars: expected,
+    missing_count: missing,
+    missing_first: missingFirst as number[],
+    duplicate_count: duplicates,
+    dropped_rows: dropped,
+  };
+}
+
+function countWords(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/**
+ * The one coverage line the provenance strip shows: bars present against
+ * the bars the window should hold, the first missing bar in plain time,
+ * duplicates, dropped rows and where the candles came from.
+ */
+export function researchCoverageLine(coverage: ResearchCoverage): string {
+  const present = coverage.expected_bars - coverage.missing_count;
+  const parts = [
+    `${coverage.label === "complete" ? "Complete" : "Incomplete"}: ${present} of ${coverage.expected_bars} expected bars`,
+  ];
+  if (coverage.missing_count > 0 && coverage.missing_first.length > 0) {
+    parts.push(`${coverage.missing_count} missing, first ${plainTime(coverage.missing_first[0]).text}`);
+  }
+  parts.push(countWords(coverage.duplicate_count, "duplicate timestamp", "duplicate timestamps"));
+  if (coverage.dropped_rows !== null) {
+    parts.push(countWords(coverage.dropped_rows, "row dropped", "rows dropped"));
+  }
+  parts.push(coverage.source_kind);
+  return parts.join(" · ");
+}
+
+/** The exact stamps of the listed missing bars, for a `title`; `undefined` when none are missing. */
+export function researchCoverageMissingTitle(coverage: ResearchCoverage): string | undefined {
+  const stamps = coverage.missing_first
+    .map((ms) => plainTime(ms).iso)
+    .filter((iso): iso is string => iso !== null);
+  if (stamps.length === 0) {
+    return undefined;
+  }
+  const more = coverage.missing_count - stamps.length;
+  return `First missing bars (UTC): ${stamps.join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
 }
 
 function readFiniteNumber(value: unknown): number | null {
@@ -483,6 +608,12 @@ export function createHttpClient(): ResearchClient {
         `/api/v1/jobs/${encodeURIComponent(jobId)}/run`,
       );
       return readResearchRunIdentity(raw);
+    },
+    async getCoverage(jobId: string): Promise<ResearchCoverage | null> {
+      const raw = await getJson(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/coverage`,
+      );
+      return readResearchCoverage(raw);
     },
     async getResultDownload(jobId: string): Promise<Response> {
       const response = await fetch(

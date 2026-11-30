@@ -311,7 +311,7 @@ def test_succeeded_job_persists_a_run_record_beside_the_unchanged_result(home: P
 
     # The job file gains exactly one key, and no other *.json lands under research-jobs/.
     persisted = _job_file(home, job_id)
-    assert set(persisted) == {"job", "result", "run"}
+    assert set(persisted) == {"job", "result", "run", "coverage"}
     assert persisted["result"] == stored
     assert sorted(p.name for p in (home / "research-jobs").rglob("*.json")) == [f"{job_id}.json"]
 

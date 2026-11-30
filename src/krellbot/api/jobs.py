@@ -9,6 +9,7 @@ v1 API exposes at:
   * ``GET  /api/v1/jobs/{id}/fills``
   * ``GET  /api/v1/jobs/{id}/costs`` (side-car, see ``costs_for``)
   * ``GET  /api/v1/jobs/{id}/run`` (run record, see ``run_for``)
+  * ``GET  /api/v1/jobs/{id}/coverage`` (coverage manifest, see ``coverage_for``)
   * ``GET  /api/v1/events``
 
 Jobs expose bounded execution and typed observable status.
@@ -35,6 +36,14 @@ from pathlib import Path
 from typing import Any
 
 from krellbot.paths import atomic_write
+from krellbot.research.window_pins import (
+    CODE_WINDOW_CHANGED,
+    CODE_WINDOW_PINS_UNREADABLE,
+    WindowPinChanged,
+    WindowPinsUnreadable,
+    is_valid_pin_id,
+    record_window_pin,
+)
 
 SCHEMA_VERSION = "1"
 
@@ -62,6 +71,7 @@ JOB_ERROR_RESULT_UNAVAILABLE = "result_unavailable"
 JOB_ERROR_FILLS_UNAVAILABLE = "fills_unavailable"
 JOB_ERROR_COSTS_UNAVAILABLE = "costs_unavailable"
 JOB_ERROR_RUN_UNAVAILABLE = "run_unavailable"
+JOB_ERROR_COVERAGE_UNAVAILABLE = "coverage_unavailable"
 
 # Research side-cars live outside ``research-jobs/``: ``_restore_jobs``
 # parses every ``*.json`` file there as a job record.
@@ -365,13 +375,19 @@ def build_run_record(
     if not isinstance(revision_id, str) or not revision_id or request.get("pack_path"):
         revision_id = None
 
+    echo: dict[str, Any] = {"revision_id": revision_id, "strategy_id": strategy_id}
+    # A run that named a window pin echoes it; an unpinned run's echo is unchanged.
+    pin_id = request.get("pin_id")
+    if is_valid_pin_id(pin_id):
+        echo["pin_id"] = pin_id
+
     complete = len(known) == len(RUN_ID_INPUT_KEYS)
     return {
         "schema_version": RUN_RECORD_SCHEMA_VERSION,
         "run_id": compute_run_id(**known) if complete else None,
         "inputs": {key: known.get(key) for key in RUN_ID_INPUT_KEYS},
         "receipt_canonical_sha256": receipt_digest,
-        "request": {"revision_id": revision_id, "strategy_id": strategy_id},
+        "request": echo,
         "state": state,
     }
 
@@ -702,6 +718,10 @@ class _InternalJob:
     # them). ``None`` before that, and for jobs stored before records were
     # kept. Evidence only: never read to queue or replay a job.
     run: dict | None = None
+    # The coverage manifest of the window the run scored, set at the
+    # terminal state when the runner resolved that window (refusals after
+    # it included); ``None`` otherwise. Evidence only, like ``run``.
+    coverage: dict | None = None
 
     def snapshot(self) -> JobV1:
         return copy.deepcopy(self.job)
@@ -749,7 +769,12 @@ class JobManager:
         """Persist observable evidence, never a request to replay on restart."""
         directory = self._home / "research-jobs"
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        payload = {"job": internal.job.to_dict(), "result": internal.result, "run": internal.run}
+        payload = {
+            "job": internal.job.to_dict(),
+            "result": internal.result,
+            "run": internal.run,
+            "coverage": internal.coverage,
+        }
         atomic_write(directory / f"{internal.id}.json", json.dumps(payload).encode("utf-8"))
 
     def _record_run(self, internal: _InternalJob, *, outcome: Any = None, identity: dict | None = None) -> None:
@@ -806,8 +831,9 @@ class JobManager:
         for path in (self._home / "research-jobs").glob("*.json"):
             payload = json.loads(path.read_text(encoding="utf-8"))
             job = JobV1(**payload["job"])
-            # Older files have no ``run``; a record is evidence, never a replay request.
+            # Older files have no ``run`` or ``coverage``; both are evidence, never a replay request.
             run = payload.get("run")
+            coverage = payload.get("coverage")
             internal = _InternalJob(
                 id=job.id,
                 kind=job.kind,
@@ -816,6 +842,7 @@ class JobManager:
                 job=job,
                 result=payload["result"],
                 run=run if isinstance(run, dict) else None,
+                coverage=coverage if isinstance(coverage, dict) else None,
             )
             if job.state not in JOB_STATES_TERMINAL:
                 job.state = JOB_STATE_INTERRUPTED
@@ -1040,6 +1067,23 @@ class JobManager:
                 variants = len(packs)
         return {"run": record, "variants_tried": variants}
 
+    def coverage_for(self, job_id: str) -> dict | None:
+        """Return the coverage manifest of a finished job's scored window, or ``None``.
+
+        ``None`` covers an unknown job, a job that has not ended, a run that
+        never resolved its window (it refused before, or an injected runner
+        reported none) and a job stored before coverage was kept. A failed
+        or cancelled run that resolved its window keeps its coverage.
+        """
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if internal is None or internal.job.state not in JOB_STATES_TERMINAL:
+                return None
+            if not isinstance(internal.coverage, dict):
+                return None
+            return copy.deepcopy(internal.coverage)
+
     def cancel(self, job_id: str) -> JobV1 | None:
         """Cancel ``job_id`` if known and not already terminal. Idempotent.
 
@@ -1192,6 +1236,9 @@ class JobManager:
                 identity = resolved
                 if isinstance(outcome, dict) and isinstance(outcome.get("run_identity"), dict):
                     identity = outcome["run_identity"]
+                # Coverage describes the data the run scored, whatever state it ends in.
+                if isinstance(outcome, dict) and isinstance(outcome.get("coverage"), dict):
+                    internal.coverage = outcome["coverage"]
                 cancel_requested = cancel_event.is_set()
                 if cancel_requested and internal.job.state in JOB_STATES_CANCEL:
                     self._finalize_cancelled(internal, outcome=outcome, identity=identity)
@@ -1320,7 +1367,7 @@ class JobManager:
 
     def _run_default(self, request_payload: dict, identity: dict) -> dict:
         from krellbot import __version__ as engine_version
-        from krellbot.application.research import ResearchRequest, ResearchService, fills_to_json
+        from krellbot.application.research import ResearchRequest, ResearchService, fills_to_json, window_pin_for
 
         identity["engine_version"] = engine_version
         pack_path = request_payload.get("pack_path", "")
@@ -1400,11 +1447,19 @@ class JobManager:
             kwargs["holdout_to_ms"] = holdout_to_ms_raw
         if "nodes" in request_payload:
             kwargs["nodes"] = request_payload.get("nodes")
+        # The service refuses a malformed pin id (``invalid_pin_id``) itself.
+        pin_id = request_payload.get("pin_id")
+        kwargs["pin_id"] = pin_id
         request = ResearchRequest(**kwargs)
         service = ResearchService(home=self._home)
         # The nominal run is the stored result; the zero-cost and stressed
         # reruns only complete the costs side-car.
         result = service.run_with_cost_reruns(request)
+        # The coverage of the scored window, when the run resolved it; kept
+        # beside the run record whatever state the job ends in.
+        coverage = getattr(result, "coverage", None)
+        if not isinstance(coverage, dict):
+            coverage = None
         if not result.ok:
             refusal = result.refusal if isinstance(result.refusal, dict) else {}
             code = refusal.get("code") if isinstance(refusal.get("code"), str) else None
@@ -1413,7 +1468,17 @@ class JobManager:
             if code is not None:
                 payload["code"] = code
             payload["message"] = message
+            if coverage is not None:
+                payload["coverage"] = coverage
             return payload
+        if pin_id is not None and coverage is not None:
+            # The first run that completes under a pin id records its window.
+            try:
+                record_window_pin(self._home, pin_id, window_pin_for(coverage))
+            except WindowPinChanged as exc:
+                return {"ok": False, "code": CODE_WINDOW_CHANGED, "message": str(exc), "coverage": coverage}
+            except WindowPinsUnreadable as exc:
+                return {"ok": False, "code": CODE_WINDOW_PINS_UNREADABLE, "message": str(exc), "coverage": coverage}
         correlation_id = str(request_payload.get("correlation_id") or "")
         job_id = str(request_payload.get("id") or "unknown")
         # Pass the receipt + trace back to the worker verbatim. The worker
@@ -1434,6 +1499,9 @@ class JobManager:
             # Side-car only: ``_extract_result`` never stores this key.
             "fills": fills_to_json(result.fills) if result.fills is not None else None,
         }
+        if coverage is not None:
+            # Kept beside the run record, never inside the stored result.
+            outcome["coverage"] = coverage
         costs = getattr(result, "costs", None)
         if isinstance(costs, dict):
             # The side-car names the receipt it describes.
