@@ -382,3 +382,48 @@ def test_smoke_script_builds_locally_and_never_publishes():
     assert not re.search(r"\s(-p|--publish|--publish-all|-P)\s", text), "the smoke publishes no port"
     if sys.platform != "win32":
         assert os.access(SMOKE, os.X_OK), "the smoke script is executable"
+
+
+# ---- the scheduler container ---------------------------------------------
+
+SCHEDULER_COMMAND = "krellbot service run --container"
+
+
+def _header_comment() -> str:
+    lines = []
+    for line in DOCKERFILE.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("#"):
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def test_dockerfile_header_names_the_scheduler_command():
+    assert SCHEDULER_COMMAND in _header_comment()
+
+
+def test_the_named_scheduler_command_is_the_cli_scheduler_entry(home, fresh_keyring, monkeypatch):
+    """The command the header names reaches the container scheduler loop, not a usage error."""
+
+    from krellbot import cli
+    from krellbot.service import container
+
+    seen: list = []
+
+    def fake_run_loop(loop_home, **kwargs):
+        seen.append(loop_home)
+        return 0
+
+    monkeypatch.setattr(container, "run_loop", fake_run_loop)
+    assert cli.main(SCHEDULER_COMMAND.split()) == 0
+    assert seen == [home]
+
+
+def test_smoke_script_runs_the_scheduler_offline_on_a_shared_volume():
+    text = SMOKE.read_text(encoding="utf-8")
+    assert SCHEDULER_COMMAND in text
+    assert "--offline-candles" in text, "the scheduler ticks a fixture, not the network"
+    assert "--network none" in text
+    assert "scheduler_heartbeat.json" in text
+    assert "/api/v1/paper/health" in text
+    assert "docker stop" in text

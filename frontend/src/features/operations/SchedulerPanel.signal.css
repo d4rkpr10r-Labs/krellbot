@@ -66,6 +66,7 @@
 .kbot-ops__scheduler .kbot-ops__scheduler-feedback,
 .kbot-ops__scheduler .kbot-ops__scheduler-error,
 .kbot-ops__scheduler .kbot-ops__scheduler-last-error,
+.kbot-ops__scheduler .kbot-ops__scheduler-container-fix,
 .kbot-ops__scheduler .kbot-ops__scheduler-unavailable {
   margin: 0;
   font-size: 13px;
@@ -79,7 +80,8 @@
 }
 
 .kbot-ops__scheduler .kbot-ops__scheduler-unavailable,
-.kbot-ops__scheduler .kbot-ops__scheduler-last-error {
+.kbot-ops__scheduler .kbot-ops__scheduler-last-error,
+.kbot-ops__scheduler .kbot-ops__scheduler-container-fix {
   padding: 10px 12px;
   border: 1px solid var(--caution-border, #8a5f55);
   border-radius: 8px;

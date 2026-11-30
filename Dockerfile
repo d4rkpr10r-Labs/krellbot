@@ -20,6 +20,10 @@
 # With the Tailscale options set, every request needs the Tailscale owner
 # login, so there the healthy answer is the workstation's own 403.
 #
+# Scheduled ticks: run a second container from this image on the same /data
+# volume, with its command set to `krellbot service run --container`. It ticks
+# paper runs hourly at :01 UTC and runs the 15-minute heartbeat.
+#
 # Build with BuildKit (the default since Docker 23):  docker build -t krellbot .
 
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS frontend
