@@ -268,7 +268,7 @@ describe("LastRunsPanel Signal layout — runs list rows", () => {
     );
     expect(
       row.querySelectorAll("td.kbot-paper-runs__ts")[1]?.textContent,
-    ).toBe(plainTime(Date.UTC(2026, 9, 7, 11, 0, 0)).text);
+    ).toBe(`Stop time unknown. Last check: ${plainTime(Date.UTC(2026, 9, 7, 11, 0, 0)).text}`);
     expect(
       Array.from(row.querySelectorAll("td.kbot-paper-runs__ts time")).map((time) => time.getAttribute("title")),
     ).toEqual(["2026-10-07T10:00:00.000Z", "2026-10-07T11:00:00.000Z"]);
