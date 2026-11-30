@@ -131,7 +131,7 @@ const SLIPPAGE_ERROR = "Slippage basis points must be a nonnegative integer";
 function buildMetricCells(receipt: Record<string, unknown>): MetricCell[] {
   const equity = readEquity(receipt);
   const maxDrawdown = readMaxDrawdown(receipt);
-  const totalReturn = readPercentageMetric(receipt, "total_return_pct");
+  const totalReturn = readExactPercentageMetric(receipt, "total_return_pct");
   const feeBps = formatMetric(receipt.fee_bps);
   const tradeCount = readTradeCount(receipt);
   const manifest = formatMetric(receipt.data_manifest_sha256);
@@ -279,6 +279,16 @@ function readMetrics(receipt: Record<string, unknown>): Record<string, unknown> 
   return null;
 }
 
+/**
+ * A typed percentage metric exactly as the receipt states it, for the
+ * figures journeys compare digit for digit with the CLI receipt and the
+ * export (total return).
+ */
+function readExactPercentageMetric(receipt: Record<string, unknown>, key: string): string {
+  const value = readMetrics(receipt)?.[key];
+  return typeof value === "number" && Number.isFinite(value) ? String(value) : "unavailable";
+}
+
 function readPercentageMetric(
   receipt: Record<string, unknown>,
   key: string,
@@ -380,7 +390,7 @@ function readEquity(receipt: Record<string, unknown>): string {
 
 function readMaxDrawdown(receipt: Record<string, unknown>): string {
   // ``metrics.max_drawdown_pct`` is a typed percentage: its finite value
-  // is displayed with two places and explicit percent units. When it is absent the
+  // is displayed with explicit percent units. When it is absent the
   // legacy untyped top-level ``max_drawdown`` fixture value is preserved
   // verbatim — no invented currency/percent units are attached to it —
   // and otherwise the metric is unavailable.
@@ -388,7 +398,7 @@ function readMaxDrawdown(receipt: Record<string, unknown>): string {
   if (metrics !== null) {
     const value = metrics.max_drawdown_pct;
     if (typeof value === "number" && Number.isFinite(value)) {
-      return formatPercent(value) ?? "unavailable";
+      return `${value}%`;
     }
   }
   return formatMetric(receipt.max_drawdown);

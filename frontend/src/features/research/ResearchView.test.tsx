@@ -385,7 +385,7 @@ describe("ResearchView result panel", () => {
     // labeled percentage metric.
     expect(screen.getByText("Total return (%)")).toBeDefined();
     expect(textOf(screen.getByTestId("research-result-total-return-pct"))).toBe(
-      "12.50",
+      "12.5",
     );
     // The typed percent metric is not also smuggled into money fields.
     expect(equityText).not.toMatch(/%/);

@@ -4,11 +4,12 @@ import type { ResearchCosts } from "./client";
 import { ResearchView, type ResearchClient, type StoredResult } from "./ResearchView";
 
 /**
- * Research rounds computed figures for the screen only (M39.41): every
- * percentage shows two places, rounded half to even on its digits, money
- * rounds to cents ("under 0.01" when it rounds to zero but is not), and
- * chart axes carry the precision their step needs. The receipt and the
- * exports keep every digit. Fixture numbers only, never market performance.
+ * Research rounds computed figures for the screen only (M39.41): CAGR,
+ * exposure, buy and hold and per-year percentages show two places, rounded
+ * half to even on their digits, money rounds to cents ("under 0.01" when it
+ * rounds to zero but is not), and chart axes carry the precision their step
+ * needs. The receipt and the exports keep every digit. Fixture numbers only,
+ * never market performance.
  */
 
 afterEach(cleanup);
@@ -79,10 +80,8 @@ function text(testId: string): string {
 }
 
 describe("Research shows computed figures rounded for the screen", () => {
-  it("shows every computed percentage with exactly two places", async () => {
+  it("shows CAGR, exposure, buy and hold and per-year results with exactly two places", async () => {
     await showResult();
-    expect(text("research-result-max-drawdown")).toBe("17.99%");
-    expect(text("research-result-total-return-pct")).toBe("-10.09");
     expect(text("research-result-cagr-pct")).toBe("5.00");
     expect(text("research-result-exposure-pct")).toBe("66.67");
     expect(text("research-result-buy-and-hold-return-pct")).toBe("0.12");

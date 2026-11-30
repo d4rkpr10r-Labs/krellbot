@@ -251,7 +251,7 @@ describe("ResearchView Signal layout: result presentation", () => {
     expect(result.textContent ?? "").toContain("receipt.data_manifest_sha256 · sha256");
 
     // Percentage return is displayed as a percentage, never as currency.
-    expect(screen.getByTestId("research-result-total-return-pct").textContent).toBe("12.50");
+    expect(screen.getByTestId("research-result-total-return-pct").textContent).toBe("12.5");
     expect(screen.getByTestId("research-result-max-drawdown").textContent).toBe("-3.25%");
     expect(screen.getByTestId("research-result-equity").textContent).toBe("unavailable");
     expect(screen.getByTestId("research-result-trade-count").textContent).toBe("7");
