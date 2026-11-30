@@ -159,10 +159,12 @@
   align-items: center;
 }
 
-/* The watch's hint takes its own line; Start another and Watch it in
-   Advanced sit under it, as Back and Next do on the steps. */
+/* The watch's hint takes its own line (without its 62ch measure, which
+   would leave room beside it); Start another and Watch it in Advanced sit
+   under it on one row, as Back and Next do on the steps. */
 .kbot-guided-run__watch .kbot-guided-run__nav > p {
   flex: 1 1 100%;
+  max-width: none;
 }
 
 /* Choices: radio rows split by lines, no boxes of their own. */
@@ -347,6 +349,11 @@
 
   .kbot-guided-run__nav > button {
     flex: 1 1 0;
+  }
+
+  /* When one watch action's label wraps, both keep the same height. */
+  .kbot-guided-run__watch .kbot-guided-run__nav {
+    align-items: stretch;
   }
 
   .kbot-guided-run__link {

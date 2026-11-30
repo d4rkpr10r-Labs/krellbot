@@ -56,9 +56,6 @@ export type EditorProps = {
   onUnsavedDraftChange?: (bytes: string | null) => void;
 };
 
-/** Where the current draft came from: a shipped starter, or anything else. */
-type DraftOrigin = "starter" | "other";
-
 const JSON_ONLY_LINE =
   "Edit this strategy's rules in Technical JSON below. The form doesn't cover them.";
 
@@ -92,6 +89,24 @@ function parsePack(text: string): Pack | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The shipped starter a pack comes from, by the marks every starter carries
+ * and Save and Copy as new keep (`author` "krellbot", an `origin` that opens
+ * "Shipped starter example."): its pack id, or null. A saved or copied
+ * starter is the person's own, not an imported pack.
+ */
+function starterIdOf(pack: Pack | null): string | null {
+  if (
+    pack?.author === "krellbot" &&
+    typeof pack.origin === "string" &&
+    pack.origin.startsWith("Shipped starter example.") &&
+    typeof pack.id === "string"
+  ) {
+    return pack.id;
+  }
+  return null;
 }
 
 function readLabel(pack: Pack | null): string {
@@ -130,11 +145,15 @@ export function Editor({
     };
   });
   const [importError, setImportError] = useState<ImportRefusal | null>(null);
-  // A shipped starter stays a starter while the person edits it (in the
-  // form, the label or Technical JSON); a new seed (a pack file, a fresh
-  // owned strategy) replaces it. Only a draft that is not a starter gets the
+  // The pack id of the shipped starter this draft comes from: picked here,
+  // or saved or copied from one (its bytes keep the starter's marks). It
+  // stays a starter while the person edits it in the form, the label or
+  // Technical JSON; a pack with another id pasted over it, a pack file or a
+  // fresh owned strategy is not. Only a draft that is not a starter gets the
   // imported-pack ownership line.
-  const [draftOrigin, setDraftOrigin] = useState<DraftOrigin>("other");
+  const [starterId, setStarterId] = useState<string | null>(() =>
+    starterIdOf(parsePack(initialRawJson)),
+  );
   // True after a starter example seeded the draft: the next Save must
   // create a fresh revision even when an `initial` revision was
   // previously loaded (a starter pick is never a reopen/edit).
@@ -190,6 +209,9 @@ export function Editor({
     () => (rawJson.trim() === "" ? true : readOwnedStrategy(currentPack) !== null),
     [rawJson, currentPack],
   );
+  // Unreadable JSON mid-edit leaves a starter a starter.
+  const starterDraft =
+    starterId !== null && (currentPack === null || currentPack.id === starterId);
 
   // Until the draft has a saved revision, its own bytes are what the
   // explanation beside the Editor describes.
@@ -213,7 +235,7 @@ export function Editor({
     const pack = seedOwnedStrategyPack(form.name);
     invalidatePendingFileRead();
     seedFreshDraft();
-    setDraftOrigin("other");
+    setStarterId(null);
     setOwnedForm({ ...form, id: pack.id as string });
     setTrackedLastSummary(null);
     setSeededFresh(true);
@@ -255,7 +277,7 @@ export function Editor({
     // plain line points at Technical JSON.
     invalidatePendingFileRead();
     seedFreshDraft();
-    setDraftOrigin("starter");
+    setStarterId(typeof example.pack.id === "string" ? example.pack.id : null);
     setOwnedForm(readOwnedStrategy(example.pack));
     setRawJson(JSON.stringify(example.pack, null, 2));
     setTrackedLastSummary(null);
@@ -460,7 +482,8 @@ export function Editor({
       // completions still in flight for the replaced draft are dropped
       // rather than reattaching its revision here.
       seedFreshDraft();
-      setDraftOrigin("other");
+      // A pack file is imported, whatever it says about itself.
+      setStarterId(null);
       setOwnedForm(readOwnedStrategy(pack));
       setTrackedLastSummary(null);
       setSeededFresh(true);
@@ -586,7 +609,7 @@ export function Editor({
                   onApply={(pack) => handleOwnedApply(pack)}
                 />
               ) : null}
-              {!formSupported && draftOrigin === "starter" ? (
+              {!formSupported && starterDraft ? (
                 <p
                   className="kbot-strategy-editor__json-only"
                   data-testid="owned-strategy-form-json-only"
@@ -594,7 +617,7 @@ export function Editor({
                   {JSON_ONLY_LINE}
                 </p>
               ) : null}
-              {!formSupported && draftOrigin !== "starter" ? (
+              {!formSupported && !starterDraft ? (
                 <p
                   className="kbot-strategy-editor__unsupported"
                   data-testid="owned-strategy-form-unsupported"

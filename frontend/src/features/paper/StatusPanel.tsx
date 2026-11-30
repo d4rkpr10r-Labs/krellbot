@@ -47,6 +47,13 @@ export type StatusPanelProps = {
   positionSelected?: boolean;
   /** Optional market selector from a fleet deep link. */
   select?: PaperStatusSelect | null;
+  /**
+   * Bumped by the shell on every explicit request for `select` (a link, Back
+   * or Forward to one, the fleet's Open detail). A request shows that market
+   * even when it is the one already selected and the panel had followed
+   * another run after an arm or a stop.
+   */
+  selectRequest?: number;
   /** Prefer this runnable revision in the arm form (home starter handoff). */
   preferredRevisionId?: string | null;
   /** Fired after a backend-confirmed paper arm. */
@@ -752,8 +759,10 @@ function StoppedNote({ text, focus }: { text: string; focus: boolean }): JSX.Ele
 
 /**
  * Whether a re-read says the run the panel showed is no longer armed: it was
- * armed, the read was for that same run (or for no run in particular), and
- * the read finds nothing armed there.
+ * armed, the read was for that same run, and the read finds nothing armed
+ * there. A read for no run in particular gets the first run still going, so
+ * it counts only when nothing is left; a switch to another run there shows
+ * without a note.
  */
 function stoppedSinceShown(
   shown: PaperStatus | null,
@@ -1295,6 +1304,7 @@ export function StatusPanel({
   onPositionSelect,
   positionSelected = false,
   select = null,
+  selectRequest = 0,
   preferredRevisionId = null,
   onPaperArmed,
   onStatusMutated,
@@ -1320,9 +1330,10 @@ export function StatusPanel({
     select.pair !== ""
       ? select
       : undefined;
-  // After a stop, the panel follows another running strategy. The pick
-  // holds only while the shell's own selection is the one it replaced.
-  const propKey = propSelect ? `${propSelect.venue}\0${propSelect.pair}` : "";
+  // After an arm or a stop, the panel follows another run. The pick holds
+  // only while the shell's own selection is the one it replaced and nothing
+  // has asked for a market since.
+  const propKey = `${propSelect ? `${propSelect.venue}\0${propSelect.pair}` : ""}\0${selectRequest}`;
   const [followed, setFollowed] = useState<{ propKey: string; market: PaperStatusSelect } | null>(null);
   const [stoppedNote, setStoppedNote] = useState<{ text: string; focus: boolean } | null>(null);
   useEffect(() => {
@@ -1431,6 +1442,15 @@ export function StatusPanel({
   // the person left it after each one (a reload shows the same), rather than
   // staying open from the Library's Open in Run.
   const [armsConfirmed, setArmsConfirmed] = useState(0);
+  // The form that had focus folds away (or gives way to the armed controls)
+  // after a confirmed arm, so focus moves to the panel's title, just above
+  // the run now shown.
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (armsConfirmed > 0) {
+      titleRef.current?.focus();
+    }
+  }, [armsConfirmed]);
   // A confirmed arm shows the run it started, not the first one armed: the
   // panel follows that market the way it follows another run after a stop,
   // and the selection change makes the one follow-up read. An arm of the
@@ -1923,7 +1943,9 @@ export function StatusPanel({
       data-pending={state.pending ?? ""}
     >
       <header className="kbot-paper-status__head">
-        <h2 className="kbot-paper-status__title">Paper status</h2>
+        <h2 ref={titleRef} tabIndex={-1} className="kbot-paper-status__title">
+          Paper status
+        </h2>
         <p
           className="kbot-paper-status__next"
           data-testid="paper-status-next-action"

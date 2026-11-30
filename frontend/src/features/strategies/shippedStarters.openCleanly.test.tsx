@@ -9,7 +9,10 @@
  * - a starter the form can edit opens in the form, and one whose rules the
  *   form doesn't cover gets one plain line pointing at Technical JSON;
  * - the explanation explains its rules from the unsaved draft, never "not
- *   readable JSON" and never an unknown construct.
+ *   readable JSON" and never an unknown construct;
+ * - saved and reopened, or copied as new, it is still the person's own: no
+ *   ownership line. A pasted pack or a pack file is imported, whatever it
+ *   says about itself.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -20,6 +23,7 @@ import { Editor, type StrategyClient } from "./Editor";
 import { StrategyExplanation } from "./StrategyExplanation";
 import { fetchStarters, type StarterExample } from "./StarterPicker.client";
 import { readOwnedStrategy } from "./ownedStrategy";
+import { buildOwnedDraftCopy } from "./ownedDraftCopy";
 import type { Pack } from "./client";
 
 vi.mock("./StarterPicker.client", async (importOriginal) => {
@@ -182,5 +186,97 @@ describe("shipped starters open cleanly", () => {
       /Imported pack ownership is not verified/,
     );
     expect(screen.queryByTestId("owned-strategy-form-json-only")).toBeNull();
+  });
+});
+
+/** What the Editor says about a draft: the form, the plain line, or neither, and never the ownership line. */
+function expectOwnStarter(example: StarterExample): void {
+  expect(screen.queryByTestId("owned-strategy-form-unsupported")).toBeNull();
+  expect(document.body.textContent).not.toMatch(/not supported by the form/i);
+  expect(document.body.textContent).not.toMatch(/ownership is not verified/i);
+  if (readOwnedStrategy(example.pack) !== null) {
+    expect(screen.getByTestId("owned-strategy-form")).toBeDefined();
+    expect(screen.queryByTestId("owned-strategy-form-json-only")).toBeNull();
+  } else {
+    expect(screen.queryByTestId("owned-strategy-form")).toBeNull();
+    expect(screen.getByTestId("owned-strategy-form-json-only").textContent).toBe(JSON_ONLY_LINE);
+  }
+}
+
+/** Pick the starter, press Save, and return the bytes the engine stored (as its JSON read returns them). */
+async function saveStarter(example: StarterExample): Promise<string> {
+  const client = makeClient();
+  vi.mocked(client.create).mockImplementation(async (pack) => ({
+    revision_id: "rev-saved",
+    state: "draft",
+    pack,
+    errors: [],
+  }));
+  render(<Editor client={client} />);
+  await pick(example);
+  fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+  await waitFor(() => expect(client.create).toHaveBeenCalledTimes(1));
+  const saved = vi.mocked(client.create).mock.calls[0][0];
+  cleanup();
+  return JSON.stringify(saved);
+}
+
+describe("a saved or copied starter stays the person's own", () => {
+  it.each(SHIPPED.map((example) => [example.label, example] as const))(
+    "%s, saved and reopened from the Library, shows no ownership line",
+    async (_label, example) => {
+      const bytes = await saveStarter(example);
+      render(<Editor client={makeClient()} initial={{ revision_id: "rev-saved", state: "draft", bytes }} />);
+      expectOwnStarter(example);
+    },
+  );
+
+  it.each(SHIPPED.map((example) => [example.label, example] as const))(
+    "%s, copied as new from the Library, shows no ownership line",
+    async (_label, example) => {
+      const bytes = await saveStarter(example);
+      const copy = buildOwnedDraftCopy(bytes, { revision_id: "rev-saved", state: "draft" });
+      expect(copy).not.toBeNull();
+      render(<Editor client={makeClient()} copiedDraft={copy!} />);
+      expectOwnStarter(example);
+    },
+  );
+
+  it("a pack pasted over a picked starter is an imported pack", async () => {
+    const breakout = SHIPPED.find((example) => example.id === "starter-range-breakout") as StarterExample;
+    render(<Strategies />);
+    await pick(breakout);
+    expect(screen.getByTestId("owned-strategy-form-json-only")).toBeDefined();
+    const foreign = { ...breakout.pack, id: "someone-elses-breakout", author: "someone else", origin: "a forum post" };
+    fireEvent.change(screen.getByLabelText(/raw json/i), { target: { value: JSON.stringify(foreign, null, 2) } });
+    expect(screen.getByTestId("owned-strategy-form-unsupported").textContent).toMatch(
+      /Imported pack ownership is not verified/,
+    );
+    expect(screen.queryByTestId("owned-strategy-form-json-only")).toBeNull();
+  });
+
+  it("a pack file is imported even when it carries a starter's marks", async () => {
+    const breakout = SHIPPED.find((example) => example.id === "starter-range-breakout") as StarterExample;
+    const text = JSON.stringify(breakout.pack, null, 2);
+    render(<Editor client={makeClient()} />);
+    fireEvent.change(screen.getByLabelText(/import pack file/i), {
+      target: { files: [new File([text], "pack.json", { type: "application/json" })] },
+    });
+    await waitFor(() => expect((screen.getByLabelText(/raw json/i) as HTMLTextAreaElement).value).toBe(text));
+    expect(screen.getByTestId("owned-strategy-form-unsupported").textContent).toMatch(
+      /Imported pack ownership is not verified/,
+    );
+    expect(screen.queryByTestId("owned-strategy-form-json-only")).toBeNull();
+  });
+
+  it("a saved pack that isn't a starter keeps the ownership line", () => {
+    const breakout = SHIPPED.find((example) => example.id === "starter-range-breakout") as StarterExample;
+    const foreign = { ...breakout.pack, id: "someone-elses-breakout", author: "someone else", origin: "a forum post" };
+    render(
+      <Editor client={makeClient()} initial={{ revision_id: "rev-x", state: "draft", bytes: JSON.stringify(foreign) }} />,
+    );
+    expect(screen.getByTestId("owned-strategy-form-unsupported").textContent).toMatch(
+      /Imported pack ownership is not verified/,
+    );
   });
 });

@@ -360,8 +360,17 @@ export function WorkstationShell({
   const [statusSelect, setStatusSelect] = useState<PaperStatusSelect | null>(
     fleetSelect,
   );
+  // Bumped on every explicit request for a market: a link on arrival, Back
+  // or Forward to one, and the fleet's Open detail or Guided's Watch in
+  // Advanced (both push the run's link). Paper status then shows that
+  // market even when it is the one already selected and the panel had
+  // followed another run after an arm or a stop.
+  const [statusSelectRequest, setStatusSelectRequest] = useState(0);
   useEffect(() => {
     setStatusSelect(fleetSelect);
+    if (fleetSelect !== null) {
+      setStatusSelectRequest((value) => value + 1);
+    }
   }, [venue, pair, searchRevision]);
   // A fleet market link (`?view=workstation&venue=&pair=`) opens that
   // market's status, which only Advanced shows. Declared before the effect
@@ -1498,6 +1507,7 @@ export function WorkstationShell({
                     <StatusPanel
                       client={paper}
                       select={statusSelect}
+                      selectRequest={statusSelectRequest}
                       onPositionSelect={handlePositionSelect}
                       positionSelected={
                         inspectorSelection?.kind === "position"

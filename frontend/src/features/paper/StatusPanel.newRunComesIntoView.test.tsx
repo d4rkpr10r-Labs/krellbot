@@ -3,7 +3,9 @@
  *
  * - Starting another run from Paper status ("Start another paper run", or the
  *   form Library → Open in Run opens) shows that new run, not the first one.
- *   The arm's one follow-up read is for the new run, and the form folds back.
+ *   The arm's one follow-up read is for the new run, and the form folds back
+ *   with focus on Paper status's title. A new request for a market (the
+ *   shell's `selectRequest`) still wins over the run it followed.
  * - A run stopped somewhere else (the fleet, the armed records) comes into
  *   view on Run's refresh signal: "Showing 1 of N" counts what is left, and
  *   when the stopped run was the one shown, Paper status follows another
@@ -103,6 +105,60 @@ describe("a new run comes into view", () => {
     expect(screen.getByTestId("paper-status-multi-deploy").textContent).toContain("Showing 1 of 2 armed deployments");
     // Its job done, the form folds back as a reload would show it.
     expect(screen.getByTestId("paper-arm-another-disclosure").getAttribute("data-open")).toBe("0");
+  });
+
+  it("moves focus to Paper status's title once the form that started the run folds away", async () => {
+    const { client } = engine([SOL]);
+    render(<StatusPanel client={client} select={{ venue: SOL.venue, pair: SOL.pair }} />);
+    await waitFor(() => expect(pack()).toBe("mode-dca on kraken SOLUSD"));
+    fireEvent.click(screen.getByTestId("paper-arm-another-disclosure-toggle"));
+    const submit = (await screen.findByTestId("paper-arm-submit")) as HTMLButtonElement;
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    submit.focus();
+    fireEvent.click(submit);
+    await waitFor(() => expect(pack()).toBe("x-eth-breakout on coinbase ETH-USD"));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Paper status" }));
+  });
+
+  it("an arm of the market already shown re-reads it once, and a later selection reads once", async () => {
+    const { client } = engine([BTC]);
+    const view = render(
+      <StatusPanel client={client} select={{ venue: ETH.venue, pair: ETH.pair }} preferredRevisionId="rev-eth" />,
+    );
+    const submit = (await screen.findByTestId("paper-arm-submit")) as HTMLButtonElement;
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    const beforeArm = client.getStatus.mock.calls.length;
+    fireEvent.click(submit);
+    await waitFor(() => expect(pack()).toBe("x-eth-breakout on coinbase ETH-USD"));
+    expect(client.getStatus.mock.calls.slice(beforeArm)).toEqual([[{ venue: "coinbase", pair: "ETH-USD" }]]);
+
+    const beforeSelect = client.getStatus.mock.calls.length;
+    view.rerender(
+      <StatusPanel client={client} select={{ venue: BTC.venue, pair: BTC.pair }} preferredRevisionId="rev-eth" />,
+    );
+    await waitFor(() => expect(pack()).toBe("btc-sma-cross on binance BTCUSDT"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(client.getStatus.mock.calls.slice(beforeSelect)).toEqual([[{ venue: "binance", pair: "BTCUSDT" }]]);
+  });
+
+  it("a new request for the market already selected shows it again after following a new run", async () => {
+    const { client } = engine([SOL, BTC]);
+    const view = render(<StatusPanel client={client} select={{ venue: SOL.venue, pair: SOL.pair }} selectRequest={1} />);
+    await waitFor(() => expect(pack()).toBe("mode-dca on kraken SOLUSD"));
+    fireEvent.click(screen.getByTestId("paper-arm-another-disclosure-toggle"));
+    const submit = (await screen.findByTestId("paper-arm-submit")) as HTMLButtonElement;
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+    await waitFor(() => expect(pack()).toBe("x-eth-breakout on coinbase ETH-USD"));
+
+    // A rerender alone keeps the run it followed.
+    view.rerender(<StatusPanel client={client} select={{ venue: SOL.venue, pair: SOL.pair }} selectRequest={1} />);
+    expect(pack()).toBe("x-eth-breakout on coinbase ETH-USD");
+
+    view.rerender(<StatusPanel client={client} select={{ venue: SOL.venue, pair: SOL.pair }} selectRequest={2} />);
+    await waitFor(() => expect(pack()).toBe("mode-dca on kraken SOLUSD"));
   });
 });
 
