@@ -286,6 +286,7 @@ test("an API key goes only to the model list and the add, and never into the pag
   await expect(wizard.getByTestId("ai-connect-title")).toHaveText("Choose a model");
   expect(keyed).toEqual(["POST /api/v1/ai/models"]);
   expect(await leaked()).toEqual([]);
+  await expect(wizard.getByRole("radio")).toHaveCount(3); // the list has loaded
   const order = await wizard.getByRole("radio").evaluateAll((radios) => radios.map((r) => (r as HTMLInputElement).value));
   expect(order, "recommended first: flagship, then balanced, then the rest").toEqual(["claude-opus-9", "claude-sonnet-9", "claude-haiku-9"]);
   await wizard.getByLabel("Search models", { exact: true }).fill("opus");

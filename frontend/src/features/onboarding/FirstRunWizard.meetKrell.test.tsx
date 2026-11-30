@@ -452,7 +452,7 @@ describe("Connecting a model through Meet Krell", () => {
     await openMeetKrell();
     expect(retrySession).toHaveBeenCalledTimes(2);
     expect(screen.queryByTestId("first-run-wizard-meet-krell-error")).toBeNull();
-    expect(engine.calls[0]).toEqual({ method: "GET", path: "/api/v1/ai/providers" });
+    await waitFor(() => expect(engine.calls[0]).toEqual({ method: "GET", path: "/api/v1/ai/providers" }));
     expect(window.localStorage.getItem(FIRST_RUN_WIZARD_STORAGE_KEY)).toBeNull();
   });
 });
