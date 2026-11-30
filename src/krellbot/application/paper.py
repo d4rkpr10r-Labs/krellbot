@@ -38,13 +38,20 @@ Command contracts:
     is validated before any write, set in the same paper command transaction
     as the arm, and an arm whose limit cannot be set is rolled back. Without
     it, `arm` behaves and writes exactly as before.
+  * `raise_stop` moves the stop the paper wallet rests for the run, under one
+    of the run's journaled order coids, through the venue's `raise_stop`. It
+    never writes config: `armed.stop` keeps the pack's stop setting. Each
+    attempt that reaches its checks leaves one `paper_command` receipt in
+    the journal, applied or refused.
 """
 
 from __future__ import annotations
 
 import base64
+import datetime
 import hashlib
 import json
+import os
 import re
 import time
 from collections.abc import Callable
@@ -54,6 +61,7 @@ from pathlib import Path
 
 from krellbot import catalog as kb_catalog
 from krellbot import config as kb_config
+from krellbot import sanitize
 from krellbot import secrets as kb_secrets
 from krellbot.data import TF_MS
 from krellbot.data.instruments import (
@@ -98,6 +106,20 @@ CODE_INVALID_LOSS_LIMIT = "invalid_loss_limit"
 CODE_CONFIG_BUSY = "config_busy"
 CODE_LOSS_LIMIT_NOT_APPLIED = "loss_limit_not_applied"
 CODE_LOSS_LIMIT_ROLLBACK_FAILED = "loss_limit_rollback_failed"
+# A stop raise: the run holds nothing or rests no stop of its own; a tick is
+# running on the venue (the code ``run.close_position`` uses); the wallet did
+# not take the new stop.
+CODE_NO_RESTING_STOP = "no_resting_stop"
+CODE_TICK_RUNNING = "tick_running"
+CODE_STOP_NOT_APPLIED = "stop_not_applied"
+_NO_RESTING_STOP = "No resting stop to raise: this run holds nothing."
+_NOT_CHECKED_FIRST = (
+    "Another run's stop on this market is checked first, so this raise wouldn't take effect. "
+    "Stop that run, or raise its stop instead."
+)
+
+# The journal receipt every person-initiated paper command leaves.
+PAPER_COMMAND_KIND = "paper_command"
 
 
 @dataclass(frozen=True)
@@ -687,6 +709,37 @@ def _tick_mode(detail: dict) -> str | None:
     return "paper" if "decision_trace_bars" in detail else None
 
 
+def _journaled_order_coids(ticks: list[dict]) -> set[str]:
+    """The order coids a run's ticks journaled (``entry_coid``): its entries, and its repaired stops."""
+    return {c for t in ticks if isinstance(c := t["detail"].get("entry_coid"), str) and c}
+
+
+def _own_resting_stop(state: dict, *, pair: str, order_coids: set[str]) -> tuple[str, Decimal | None] | None:
+    """The first stop resting on ``pair`` under one of ``order_coids``: ``(coid, price)``, else ``None``.
+
+    A paper stop rests under its entry's coid, so a run's own stop is the one
+    under a coid the run journaled. The price is ``None`` when the wallet's
+    value is not a finite number.
+    """
+    orders = state.get("open_orders")
+    for order in orders if isinstance(orders, list) else []:
+        if not isinstance(order, dict) or order.get("pair") != pair or order.get("stop_price") is None:
+            continue
+        coid = order.get("coid")
+        if isinstance(coid, str) and coid in order_coids:
+            return coid, _wallet_decimal(order["stop_price"])
+    return None
+
+
+def _first_resting_stop_coid(state: dict, *, pair: str) -> object:
+    """The coid of the stop the paper venue checks for ``pair``: the first one resting on it (``resting_stop``)."""
+    orders = state.get("open_orders")
+    for order in orders if isinstance(orders, list) else []:
+        if isinstance(order, dict) and order.get("pair") == pair and order.get("stop_price") is not None:
+            return order.get("coid")
+    return None
+
+
 def _left_in_place(state: dict, *, venue: str, pair: str, ticks: list[dict]) -> dict | None:
     """What one stopped paper run still holds in ``state``, from its paper ticks (journal order).
 
@@ -714,7 +767,7 @@ def _left_in_place(state: dict, *, venue: str, pair: str, ticks: list[dict]) -> 
 
     # The run's own resting stops share its journaled order coids; a fill the
     # tick explained is listed in that tick's ``stop_fill_ids``.
-    order_coids = {c for t in ticks if isinstance(c := t["detail"].get("entry_coid"), str) and c}
+    order_coids = _journaled_order_coids(ticks)
     accounted: set[str] = set()
     for t in ticks:
         ids = t["detail"].get("stop_fill_ids")
@@ -739,15 +792,8 @@ def _left_in_place(state: dict, *, venue: str, pair: str, ticks: list[dict]) -> 
     if qty <= 0:
         return None
 
-    stop = None
-    orders = state.get("open_orders")
-    for order in orders if isinstance(orders, list) else []:
-        if not isinstance(order, dict) or order.get("pair") != pair or order.get("stop_price") is None:
-            continue
-        coid = order.get("coid")
-        if isinstance(coid, str) and coid in order_coids:
-            stop = _wallet_decimal(order["stop_price"])
-            break
+    own = _own_resting_stop(state, pair=pair, order_coids=order_coids)
+    stop = own[1] if own is not None else None
     # The simulator persists Kraken's historical pair-derived balance key (see project_owned_position).
     asset = "BTC" if venue == "kraken" and pair == PAPER_WAVE_KRAKEN_BTC_USD else base
     return {"asset": asset, "qty": format(qty, "f"), "stop": format(stop, "f") if stop is not None else None}
@@ -816,6 +862,124 @@ def project_left_in_place(home: Path) -> list[dict]:
     ]
 
 
+# ---- paper command receipts and the stop raise's reads -------------------------
+
+
+def _append_paper_command_receipt(
+    home: Path,
+    *,
+    ts: int,
+    command: str,
+    mode: str,
+    venue: str,
+    pair: object,
+    pack_id: str | None,
+    values: dict[str, str | None],
+    outcome: str,
+    code: str,
+    actor: str = "person",
+) -> None:
+    """Append one paper command's receipt to ``home/journal``.
+
+    ``kind`` is ``paper_command`` and ``detail`` names the command, the
+    ``actor`` (``person`` unless told otherwise), the ``mode`` of the record
+    it acted on (so a refused command on a live record never reads as
+    paper), the market and run, the command's own ``values`` (a stop raise's
+    ``from`` and ``to``), the ``outcome`` (``applied`` or ``refused``) and its
+    ``code``. A requested pair is kept only as short plain text. Written
+    under the explicit ``home``, never the process environment's. A failed
+    write is swallowed, as the agent audit's is, so a read-only journal never
+    turns a refusal into a crash or a success.
+    """
+    record = {
+        "ts": int(ts),
+        "kind": PAPER_COMMAND_KIND,
+        "venue": venue,
+        "pack": pack_id or "-",
+        "bar_ts": 0,
+        "detail": {
+            "command": command,
+            "actor": actor,
+            "mode": mode,
+            "venue": venue,
+            "pair": sanitize.text(pair[:256], max_len=64) if isinstance(pair, str) else None,
+            "pack_id": pack_id,
+            **values,
+            "outcome": outcome,
+            "code": code,
+        },
+    }
+    journal_dir = Path(home) / "journal"
+    try:
+        journal_dir.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            os.chmod(journal_dir, 0o700)
+        month = datetime.datetime.fromtimestamp(int(ts), tz=datetime.timezone.utc)
+        path = journal_dir / f"{month:%Y-%m}.jsonl"
+        line = json.dumps(sanitize.redact(record), separators=(",", ":"), ensure_ascii=False, default=str) + "\n"
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            with os.fdopen(fd, "a", encoding="utf-8", newline="\n", closefd=False) as fh:
+                fh.write(line)
+                fh.flush()
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        if os.name != "nt":
+            os.chmod(path, 0o600)
+    except (OSError, ValueError, OverflowError):
+        return
+
+
+def _paper_run_ticks(home: Path, armed: kb_config.ArmedPack) -> list[dict]:
+    """The armed run's paper ticks in journal order, as Paper runs groups them by venue, pack and pair."""
+    ticks = []
+    for record in _read_journal_dicts(home):
+        detail = record.get("detail")
+        if record.get("kind") != "tick" or not isinstance(detail, dict):
+            continue
+        if (record.get("venue"), record.get("pack"), detail.get("pair")) != (armed.venue, armed.pack_id, armed.pair):
+            continue
+        if _tick_mode(detail) == "paper":
+            ticks.append(record)
+    return ticks
+
+
+def _paper_rules_provider(home: Path, venue: str, *, clock: Callable[[], float]) -> Callable[[str], object]:
+    """The paper venue's pair rules, read as the tick's provider reads them (``cli._build_paper_rules_provider``).
+
+    The persisted instrument snapshot wins; SUIUSD without a record has the
+    venue's built-in rules; any other pair without a usable record raises
+    ``InstrumentMetadataError``.
+    """
+    from krellbot.venues.paper import default_rules
+
+    snapshot = InstrumentRulesSnapshot(home, clock=clock)
+
+    def provider(pair: str):
+        try:
+            return pairrules_from_instrument(snapshot.read_pair(venue, pair, offline=True))
+        except InstrumentMetadataError as exc:
+            if pair == "SUIUSD" and exc.code == METADATA_UNAVAILABLE:
+                return default_rules(pair)
+            raise
+
+    return provider
+
+
+class _CandlesNotRead(RuntimeError):
+    """A stop raise reads no candles; a wallet that needs them first refuses the raise."""
+
+
+def _no_candles(_venue: str, _pair: str) -> list:
+    raise _CandlesNotRead("a stop raise reads no candles")
+
+
+def _stop_text(value: Decimal) -> str:
+    """A requested stop as exact text, including a non-finite one."""
+    return format(value, "f") if value.is_finite() else str(value)
+
+
 # Cap for portfolio deployment cards — same order of magnitude as the
 # paper "Last runs" panel so the wire stays bounded.
 PORTFOLIO_HISTORY_MAX_DEPLOYMENTS = 20
@@ -855,24 +1019,26 @@ def _all_fills(state: dict) -> list[dict]:
     return fills
 
 
-def _venue_equity_series(
+def _account_equity_points(
     *,
     venue: str,
     starting_cash: Decimal,
     fills: list[dict],
     price_decimals_by_pair: dict[str, int | None],
-) -> list[dict]:
-    """Replay a venue's fills into absolute equity points (cash + marks).
+) -> tuple[list[tuple[int, Decimal]], Decimal]:
+    """Replay one wallet account's fills into equity points (cash + marks), and its final cash.
 
-    Tracks per-pair qty and last mark so multi-pair wallets mark correctly
-    after each fill. Fees are charged as the P&L chart charges them: the
-    venue's taker bps, rounded down to each pair's price step.
+    An account is a venue's paper wallet in one quote currency, with the pairs
+    priced in it. Tracks per-pair qty and last mark so multi-pair wallets mark
+    correctly after each fill. Each fee is the one the venue recorded with the
+    fill; an older fill is charged the venue's taker bps, rounded down to its
+    pair's price step, as the P&L chart charges it.
     """
     fee_bps = Decimal(_PAPER_TAKER_BPS.get(venue, 40))
     cash = starting_cash
     qty_by_pair: dict[str, Decimal] = {}
     mark_by_pair: dict[str, Decimal] = {}
-    points: list[dict] = []
+    points: list[tuple[int, Decimal]] = []
 
     for fill in fills:
         pair = fill["pair"]
@@ -895,39 +1061,208 @@ def _venue_equity_series(
             (qty_by_pair.get(p, Decimal(0)) * mark_by_pair.get(p, Decimal(0)) for p in qty_by_pair),
             Decimal(0),
         )
-        equity_text = _chart_decimal(cash + marked)
-        if equity_text is None:
+        points.append((fill["ts_ms"], cash + marked))
+    return points, cash
+
+
+@dataclass
+class _EquityAccount:
+    """One paper wallet's cash in one quote currency, as Portfolio's equity counts it.
+
+    The deposit is read back from the wallet (``_seeded_cash``): a venue's
+    wallet is seeded once, by its first run's first tick, and a later run
+    there adds no money. ``armed_cash`` is what that first tick would seed
+    while no wallet exists yet: the starting cash of the first run armed on
+    the venue, in config order, when it is paper and priced in this quote;
+    else ``None``. ``start_ms`` is when the account began to count: its
+    earliest arm time or first paper tick, or ``None`` when neither is known.
+    """
+
+    venue: str
+    quote: str
+    armed_cash: Decimal | None = None
+    start_ms: int | None = None
+
+    def counts_from(self, ts_ms: int) -> None:
+        self.start_ms = ts_ms if self.start_ms is None else min(self.start_ms, ts_ms)
+
+
+def _equity_accounts(config: kb_config.Config, records: list[dict]) -> dict[tuple[str, str], _EquityAccount]:
+    """Every paper wallet account a paper run counts in, keyed ``(venue, quote)``.
+
+    An armed paper run brings its arm time, and the first run armed on a
+    venue the cash its first tick seeds the wallet with. A run the journal
+    records counts from its first tick when its last tick is paper, as
+    ``_left_in_place_by_run`` reads a stopped run, so a stopped run's wallet
+    still counts and a live run's is never read. Runs on one venue and quote
+    share one wallet, and so one account and one deposit.
+    """
+    accounts: dict[tuple[str, str], _EquityAccount] = {}
+
+    def account(venue: str, pair: str) -> _EquityAccount | None:
+        quote = base_quote(pair)[1]
+        if not quote or not _PAPER_WALLET_VENUE.fullmatch(venue):
+            return None
+        return accounts.setdefault((venue, quote), _EquityAccount(venue, quote))
+
+    seeders: set[str] = set()
+    for armed in config.armed:
+        # The tick seeds a new wallet from the first record armed on its venue (``cli._tick_one_venue``).
+        first_on_venue = armed.venue not in seeders
+        seeders.add(armed.venue)
+        if armed.mode != "paper" or (found := account(armed.venue, armed.pair)) is None:
             continue
-        points.append({"ts_ms": fill["ts_ms"], "value": equity_text})
-    return _downsample_points(points)
+        if first_on_venue and armed.starting_cash is not None:
+            found.armed_cash = Decimal(str(armed.starting_cash))
+        if armed.armed_at_ts:
+            found.counts_from(int(armed.armed_at_ts) * 1000)
+
+    runs: dict[tuple[str, str, str], list[dict]] = {}
+    for record in records:
+        if record.get("kind") != "tick":
+            continue
+        venue, pack_id, detail = record.get("venue"), record.get("pack"), record.get("detail")
+        if not isinstance(venue, str) or not isinstance(pack_id, str) or not pack_id or not isinstance(detail, dict):
+            continue
+        pair = detail.get("pair")
+        if isinstance(pair, str) and pair:
+            runs.setdefault((venue, pack_id, pair), []).append(record)
+    for (venue, _pack_id, pair), ticks in runs.items():
+        if _tick_mode(ticks[-1]["detail"]) != "paper" or (found := account(venue, pair)) is None:
+            continue
+        stamps = [int(t["ts"]) * 1000 for t in ticks if _tick_mode(t["detail"]) == "paper" and _is_stamp(t.get("ts"))]
+        if stamps:
+            found.counts_from(min(stamps))
+    return accounts
 
 
-def _merge_venue_equity(series_by_venue: dict[str, list[dict]]) -> list[dict]:
-    """Sum last-known per-venue equity at every fill timestamp across venues."""
-    if not series_by_venue:
-        return []
-    if len(series_by_venue) == 1:
-        return next(iter(series_by_venue.values()))
+def _is_stamp(value: object) -> bool:
+    """A journal ``ts`` that names a moment: a positive, finite number of seconds."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return value > 0 and value != float("inf")
 
-    events: list[tuple[int, str, Decimal]] = []
-    for venue, series in series_by_venue.items():
-        for point in series:
-            value = _chart_decimal(point.get("value"))
-            if value is None:
-                continue
-            events.append((int(point["ts_ms"]), venue, Decimal(value)))
-    events.sort(key=lambda row: row[0])
 
-    last: dict[str, Decimal] = {}
+def _seeded_cash(state: dict, quote: str, net_flow: Decimal) -> Decimal | None:
+    """The cash a wallet account started with: its ``quote`` balance now, less every fill's cash flow.
+
+    A venue's wallet is seeded once, so this is its deposit whichever runs are
+    armed there now, and stopping or arming a run never changes it. Each
+    fill's flow uses the fee the venue recorded, so it is the deposit to the
+    cent. ``None`` when the wallet holds none of ``quote`` or the result is
+    not positive: nothing is guessed.
+    """
+    balances = state.get("balances")
+    balance = _wallet_decimal(balances.get(quote)) if isinstance(balances, dict) else None
+    if balance is None:
+        return None
+    seeded = balance - net_flow
+    return seeded if seeded > 0 else None
+
+
+def _merge_account_equity(
+    accounts: list[tuple[int | None, Decimal, list[tuple[int, Decimal]]]],
+) -> tuple[list[dict], list[int]]:
+    """One currency's total equity over time, from its accounts' ``(start_ms, starting_cash, points)``.
+
+    Each account counts from its start (or its first fill, if that is
+    earlier): its starting cash until its first fill, then its last known
+    equity, which stays flat after its run stops. The series opens with the
+    total of the accounts already counting when the first fill came, as one
+    point at that fill's time just before the fill's own point; it then has
+    a point at each fill and at each later start. Empty when no account has
+    a fill: never a flat fabricated line.
+
+    Also returns the times of those later starts: where the total steps up
+    by a new account's starting cash, which is not a gain.
+    """
+    firsts = [points[0][0] for _start, _cash, points in accounts if points]
+    if not firsts:
+        return [], []
+    first_fill = min(firsts)
+    events: list[tuple[int, int, int, Decimal]] = []  # (ts_ms, 0 start / 1 fill, account, value)
+    for index, (start_ms, cash, points) in enumerate(accounts):
+        if points:
+            start_ms = points[0][0] if start_ms is None else min(start_ms, points[0][0])
+        # An account with no known start and no fill counts from the first fill.
+        events.append((first_fill if start_ms is None else start_ms, 0, index, cash))
+        events.extend((ts_ms, 1, index, value) for ts_ms, value in points)
+    # Starts before fills at the same moment; fills keep their replay order.
+    events.sort(key=lambda event: (event[0], event[1]))
+
+    last: dict[int, Decimal] = {}
     merged: list[dict] = []
-    for ts_ms, venue, value in events:
-        last[venue] = value
-        total = sum(last.values(), Decimal(0))
-        text = _chart_decimal(total)
-        if text is None:
+
+    def emit(ts_ms: int) -> None:
+        text = _chart_decimal(sum(last.values(), Decimal(0)))
+        if text is not None:
+            merged.append({"ts_ms": ts_ms, "value": text})
+
+    # Nothing fills before the first fill, so the starts before it lead the sorted events. Their total
+    # opens the series, stamped with the first fill's time: a stopped run's arm time is not kept, but
+    # the fills are, so the opening point stays when a run stops.
+    opening = [event for event in events if event[0] < first_fill]
+    for _ts, _kind, index, cash in opening:
+        last[index] = cash
+    if opening:
+        emit(first_fill)
+    later = events[len(opening) :]
+    new_runs: set[int] = set()
+    for position, (ts_ms, kind, index, value) in enumerate(later):
+        last[index] = value
+        if kind == 0:
+            new_runs.add(ts_ms)
+        # A start at the moment of a fill is in that fill's point; a start alone gets its own point.
+        alone = position + 1 == len(later) or later[position + 1][0] != ts_ms
+        if kind == 1 or alone:
+            emit(ts_ms)
+    return _downsample_points(merged), sorted(new_runs)
+
+
+def _equity_by_quote(
+    home: Path, accounts: dict[tuple[str, str], _EquityAccount], venue_states: dict[str, dict]
+) -> tuple[dict[str, list[dict]], dict[str, list[int]]]:
+    """Each quote currency's total equity series and new-run steps, from its wallet accounts.
+
+    An account's deposit is read back from its wallet (``_seeded_cash``), or
+    is its ``armed_cash`` while the wallet does not exist yet. An account
+    whose deposit cannot be known, such as one in a quote its wallet holds
+    none of, is left out, never guessed. Reads only the paper wallets in
+    ``venue_states`` (read when missing) and whether each wallet file exists.
+    See ``_merge_account_equity`` for the series.
+    """
+    by_quote: dict[str, list[tuple[int | None, Decimal, list[tuple[int, Decimal]]]]] = {}
+    for (venue, quote), found in sorted(accounts.items()):
+        if venue not in venue_states:
+            venue_states[venue] = read_paper_state(home, venue)
+        state = venue_states[venue]
+        fills = [fill for fill in _all_fills(state) if base_quote(fill["pair"])[1] == quote]
+        fills_by_pair: dict[str, list[dict]] = {}
+        for fill in fills:
+            fills_by_pair.setdefault(fill["pair"], []).append(fill)
+        price_decimals = {
+            pair: _paper_fee_price_decimals(home, venue, pair, pair_fills) for pair, pair_fills in fills_by_pair.items()
+        }
+        if (Path(home) / "run" / f"paper-{venue}.json").is_file():
+            _points, net_flow = _account_equity_points(
+                venue=venue, starting_cash=Decimal(0), fills=fills, price_decimals_by_pair=price_decimals
+            )
+            starting = _seeded_cash(state, quote, net_flow)
+        else:
+            starting = found.armed_cash
+        if starting is None:
             continue
-        merged.append({"ts_ms": ts_ms, "value": text})
-    return _downsample_points(merged)
+        points, _cash = _account_equity_points(
+            venue=venue, starting_cash=starting, fills=fills, price_decimals_by_pair=price_decimals
+        )
+        by_quote.setdefault(quote, []).append((found.start_ms, starting, points))
+    series: dict[str, list[dict]] = {}
+    new_runs: dict[str, list[int]] = {}
+    for quote, accounts_in_quote in sorted(by_quote.items()):
+        series[quote], steps = _merge_account_equity(accounts_in_quote)
+        if steps:
+            new_runs[quote] = steps
+    return series, new_runs
 
 
 def project_portfolio_history(home: Path) -> dict:
@@ -938,10 +1273,26 @@ def project_portfolio_history(home: Path) -> dict:
       ``last_ts_ms`` first, capped at ``PORTFOLIO_HISTORY_MAX_DEPLOYMENTS``.
       Pair-scoped ``pnl`` / ``last_pnl`` appear only when ``starting_cash``
       is known from the armed config for that market.
-    * ``equity`` — absolute portfolio equity over time from venue-level
-      fill replay (shared paper wallet per venue; multi-venue series are
-      summed by last-known carry). Empty when no starting cash is known
-      or no fills exist — never a fabricated flat zero series.
+    * ``equity_by_quote`` — total paper equity over time, one series per
+      quote currency (``{"USD": [...], "USDT": [...]}``), never added
+      across currencies. Each paper wallet (one per venue, shared by its
+      runs) is replayed from its fills, as cash plus each held coin marked
+      at its pair's last fill, from the one deposit it was seeded with, read
+      back from the wallet. It counts from its runs' arm time, so before its
+      first fill it is worth that deposit, never 0. A stopped run's wallet
+      keeps counting at its last known equity. Its arm time is not kept, so
+      it counts from its first paper tick: its past points stay when that
+      tick came before any other same-currency wallet's first fill, and
+      otherwise lose its deposit before that tick, never gain one
+      (``_merge_account_equity``). A currency's series is empty until a fill
+      exists, never a fabricated flat line. Omitted when no paper wallet
+      account is known.
+    * ``equity`` — the one currency's series while exactly one exists
+      (``[]`` when none does). Omitted with several, since a sum of USD and
+      USDT means nothing.
+    * ``equity_new_runs_by_quote`` — for a currency whose total stepped up
+      after it began because a new wallet's deposit joined it, the times of
+      those steps: a new run's starting cash, not a gain. Omitted when none.
 
     Each deployment row's ``left_in_place`` is what a stopped paper run
     still holds (``project_left_in_place``), or ``None``.
@@ -1018,16 +1369,11 @@ def project_portfolio_history(home: Path) -> dict:
             row["starting_cash"] = _chart_decimal(armed.starting_cash)
 
     venue_states: dict[str, dict] = {}
-    venue_start: dict[str, Decimal] = {}
 
     for row in deployments.values():
         armed = armed_by_market.get((row["venue"], row["pair"]))
         if armed is not None and armed.starting_cash is not None:
-            cash = Decimal(str(armed.starting_cash))
-            row["starting_cash"] = _chart_decimal(cash)
-            prior = venue_start.get(row["venue"])
-            if prior is None or cash > prior:
-                venue_start[row["venue"]] = cash
+            row["starting_cash"] = _chart_decimal(Decimal(str(armed.starting_cash)))
 
         if row["venue"] not in venue_states:
             venue_states[row["venue"]] = read_paper_state(home, row["venue"])
@@ -1055,22 +1401,7 @@ def project_portfolio_history(home: Path) -> dict:
         if pnl:
             row["last_pnl"] = pnl[-1]["value"]
 
-    series_by_venue: dict[str, list[dict]] = {}
-    for venue, starting in venue_start.items():
-        state = venue_states.get(venue) or read_paper_state(home, venue)
-        venue_fills = _all_fills(state)
-        fills_by_pair: dict[str, list[dict]] = {}
-        for fill in venue_fills:
-            fills_by_pair.setdefault(fill["pair"], []).append(fill)
-        series_by_venue[venue] = _venue_equity_series(
-            venue=venue,
-            starting_cash=starting,
-            fills=venue_fills,
-            price_decimals_by_pair={
-                pair: _paper_fee_price_decimals(home, venue, pair, pair_fills)
-                for pair, pair_fills in fills_by_pair.items()
-            },
-        )
+    equity_by_quote, new_runs_by_quote = _equity_by_quote(home, _equity_accounts(config, records), venue_states)
 
     left_in_place = _left_in_place_by_run(home, config, records)
     for key, row in deployments.items():
@@ -1082,11 +1413,15 @@ def project_portfolio_history(home: Path) -> dict:
         reverse=True,
     )[:PORTFOLIO_HISTORY_MAX_DEPLOYMENTS]
 
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "equity": _merge_venue_equity(series_by_venue),
-        "deployments": body_deployments,
-    }
+    body: dict = {"schema_version": SCHEMA_VERSION}
+    if len(equity_by_quote) <= 1:
+        body["equity"] = next(iter(equity_by_quote.values()), [])
+    if equity_by_quote:
+        body["equity_by_quote"] = equity_by_quote
+    if new_runs_by_quote:
+        body["equity_new_runs_by_quote"] = new_runs_by_quote
+    body["deployments"] = body_deployments
+    return body
 
 
 # Cap keeps the wire bounded while preserving oldest→newest order for
@@ -1589,9 +1924,22 @@ def _now_seconds_default() -> float:
 class PaperService:
     """Single application-service boundary for paper commands."""
 
-    def __init__(self, home: Path, *, clock: Callable[[], float] | None = None) -> None:
+    def __init__(
+        self,
+        home: Path,
+        *,
+        clock: Callable[[], float] | None = None,
+        last_close: Callable[[str, str], Decimal | None] | None = None,
+    ) -> None:
+        """``last_close(venue, pair)`` is the last closed bar's close, or None when unknown.
+
+        ``raise_stop`` refuses a stop at or above it. Without one, that check
+        is skipped: nothing local records a close, and the venue fills such a
+        stop on the next bar by its usual rules.
+        """
         self._home = Path(home)
         self._clock = clock or _now_seconds_default
+        self._last_close = last_close
 
     @property
     def home(self) -> Path:
@@ -2075,6 +2423,14 @@ class PaperService:
         new_stop: Decimal,
         correlation_id: str,
     ) -> CommandResultV1:
+        """Move the run's resting paper stop up to ``new_stop``, or refuse with no config or wallet byte changed.
+
+        Checks, in order: armed and paper; a position and a resting stop of
+        the run's own; above that stop; below the last closed bar's close when
+        one is known. Config is never written: ``armed.stop`` keeps the pack's
+        stop setting, so both revisions stay equal. Every outcome after the
+        venue check leaves one receipt.
+        """
         rev_before = _revision(self._home)
 
         if venue not in kb_secrets.VENUES:
@@ -2087,47 +2443,161 @@ class PaperService:
 
         config = kb_config.load_config(self._home)
         armed = kb_config.find_armed(config, venue, pair)
-        if armed is None:
-            return self._refusal(
-                CODE_NOT_ARMED,
-                f"not armed: {venue} {pair}",
-                correlation_id,
-                rev_before,
-            )
+        # From here on, a file or lock name only ever comes from the stored
+        # record's venue, once it is a plain paper wallet name.
+        if armed is not None and not _PAPER_WALLET_VENUE.fullmatch(armed.venue):
+            return self._refusal(CODE_UNKNOWN_VENUE, f"unknown venue: {venue}", correlation_id, rev_before)
 
-        # F01: refuse before any byte change. The caller payload does not
-        # override the stored-mode check.
+        def refuse(code: str, message: str, *, current: str | None = None, to: str) -> CommandResultV1:
+            market = (armed.venue, armed.pair) if armed is not None else (venue, pair)
+            self._raise_stop_receipt(*market, armed, current=current, to=to, outcome="refused", code=code)
+            return self._refusal(code, message, correlation_id, rev_before)
+
+        requested = _stop_text(new_stop)
+        if armed is None:
+            return refuse(CODE_NOT_ARMED, f"not armed: {venue} {pair}", to=requested)
+
+        # F01: refuse before any byte change or wallet read. The caller payload
+        # does not override the stored-mode check, and a live arm's raise
+        # stays on the live path.
         if armed.mode != "paper":
-            return self._refusal(
+            return refuse(
                 CODE_STORED_MODE_NOT_PAPER,
                 f"stored mode is {armed.mode!r}; paper service only mutates paper targets",
-                correlation_id,
-                rev_before,
+                to=requested,
             )
 
         if not new_stop.is_finite():
-            return self._refusal(CODE_INVALID_STOP, "new stop must be finite", correlation_id, rev_before)
-        if new_stop <= armed.stop:
-            return self._refusal(
+            return refuse(CODE_INVALID_STOP, "new stop must be finite", to=requested)
+        if new_stop <= 0:
+            return refuse(CODE_INVALID_STOP, "The new stop must be above 0.", to=requested)
+
+        # A run that never ticked has no wallet, and so nothing to raise; it
+        # takes no venue lock either.
+        if not (self._home / "run" / f"paper-{armed.venue}.json").is_file():
+            return refuse(CODE_NO_RESTING_STOP, _NO_RESTING_STOP, to=requested)
+
+        # The venue's tick lock: no tick reads or writes the wallet meanwhile.
+        from krellbot.run.lock import TickLock
+
+        lock = TickLock(self._home, armed.venue)
+        if not lock.acquire():
+            return refuse(
+                CODE_TICK_RUNNING,
+                "A check is running for this market right now. Try again in a moment.",
+                to=requested,
+            )
+        try:
+            return self._raise_run_stop(armed, new_stop, refuse=refuse, correlation_id=correlation_id, rev=rev_before)
+        finally:
+            lock.release()
+
+    def _raise_run_stop(
+        self,
+        armed: kb_config.ArmedPack,
+        new_stop: Decimal,
+        *,
+        refuse: Callable[..., CommandResultV1],
+        correlation_id: str,
+        rev: str | None,
+    ) -> CommandResultV1:
+        """The raise under the venue's tick lock: find the run's own stop, check, move it, read it back."""
+        venue, pair = armed.venue, armed.pair
+        requested = _stop_text(new_stop)
+
+        # The run's own stop: the one the wallet rests under an order coid the
+        # run journaled (as Paper status reads a stopped run's), with a
+        # position the strategy owns behind it.
+        ticks = _paper_run_ticks(self._home, armed)
+        state = _read_paper_wallet(self._home, venue)
+        held = _left_in_place(state, venue=venue, pair=pair, ticks=ticks)
+        own = _own_resting_stop(state, pair=pair, order_coids=_journaled_order_coids(ticks))
+        if held is None or own is None or own[1] is None:
+            return refuse(CODE_NO_RESTING_STOP, _NO_RESTING_STOP, to=requested)
+        coid, current = own
+        current_text = format(current, "f")
+        not_moved = f"The stop didn't move. It is still {current_text}."
+        # The paper venue checks only the first stop resting on a pair. Behind
+        # another run's stop, a raised stop would never fire, so say so.
+        if _first_resting_stop_coid(state, pair=pair) != coid:
+            return refuse(CODE_STOP_NOT_APPLIED, _NOT_CHECKED_FIRST, current=current_text, to=requested)
+
+        provider = _paper_rules_provider(self._home, venue, clock=self._clock)
+        try:
+            decimals = provider(pair).price_decimals
+        except (InstrumentMetadataError, ValueError):
+            return refuse(CODE_STOP_NOT_APPLIED, not_moved, current=current_text, to=requested)
+        # Rounded down to the pair's price step, as the venue rests a stop.
+        try:
+            price = new_stop.quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_DOWN) if decimals >= 0 else new_stop
+        except InvalidOperation:
+            return refuse(CODE_INVALID_STOP, "The new stop is too large.", current=current_text, to=requested)
+        to = format(price, "f")
+        if price <= current:
+            return refuse(
                 CODE_INVALID_STOP,
-                "new stop must be strictly above the current stop",
-                correlation_id,
-                rev_before,
+                f"The new stop must be above the current stop, {current_text}.",
+                current=current_text,
+                to=to,
+            )
+        close = self._last_close(venue, pair) if self._last_close is not None else None
+        if isinstance(close, Decimal) and close.is_finite() and close > 0 and price >= close:
+            return refuse(
+                CODE_INVALID_STOP,
+                "A stop at or above the price would sell at once. To sell now, use Close position.",
+                current=current_text,
+                to=to,
             )
 
-        armed.stop = new_stop
-        kb_config.save_config(self._home, config)
-        rev_after = _revision(self._home)
+        from krellbot.venues.paper import PaperVenue
 
+        try:
+            # No candle is read: a wallet that would need one first refuses, unchanged.
+            wallet = PaperVenue(venue, rules_provider=provider, candle_reader=_no_candles, home=self._home)
+            wallet.raise_stop(pair, price, coid=coid)
+        except (RuntimeError, ValueError, OSError):
+            pass  # what the wallet now holds decides, below
+        after = _own_resting_stop(_read_paper_wallet(self._home, venue), pair=pair, order_coids={coid})
+        if after is None or after[1] != price:
+            return refuse(CODE_STOP_NOT_APPLIED, not_moved, current=current_text, to=to)
+
+        raised = format(after[1], "f")
+        self._raise_stop_receipt(
+            venue, pair, armed, current=current_text, to=raised, outcome="applied", code=CODE_STOP_RAISED
+        )
         return CommandResultV1(
             schema_version=SCHEMA_VERSION,
             correlation_id=correlation_id,
             code=CODE_STOP_RAISED,
             ok=True,
-            message=f"stop set: {venue} {pair} -> {new_stop}",
+            message=f"Stop raised to {raised} (was {current_text})",
             effect="changed",
-            revision_before=rev_before,
-            revision_after=rev_after,
+            revision_before=rev,
+            revision_after=_revision(self._home),
+        )
+
+    def _raise_stop_receipt(
+        self,
+        venue: str,
+        pair: object,
+        armed: kb_config.ArmedPack | None,
+        *,
+        current: str | None,
+        to: str,
+        outcome: str,
+        code: str,
+    ) -> None:
+        _append_paper_command_receipt(
+            self._home,
+            ts=int(self._clock()),
+            command="raise_stop",
+            mode=armed.mode if armed is not None else "paper",
+            venue=venue,
+            pair=pair,
+            pack_id=armed.pack_id if armed is not None else None,
+            values={"from": current, "to": to},
+            outcome=outcome,
+            code=code,
         )
 
     # ---- export ----------------------------------------------------------

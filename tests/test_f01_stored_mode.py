@@ -268,7 +268,8 @@ def test_paper_service_resume_and_raise_stop_succeed_against_stored_paper(home: 
     assert resume.ok and resume.code == "entries_resumed", resume
 
     raise_result = service.raise_stop(venue="kraken", pair="SUIUSD", new_stop=Decimal(10), correlation_id="seed-stop")
-    assert raise_result.ok and raise_result.code == "stop_raised", raise_result
+    # Past the stored-mode check; the run holds nothing yet, so it rests no stop to raise.
+    assert raise_result.code == "no_resting_stop", raise_result
 
 
 # ---- 3. caller payload must not override stored mode ----------------------
@@ -595,13 +596,14 @@ def test_api_paper_commands_succeed_against_stored_paper_record(home: Path) -> N
         headers=headers,
     )
     assert raise_stop[0] == 200, raise_stop
-    assert json.loads(raise_stop[2])["code"] == "stop_raised"
+    # Past the stored-mode check; the run holds nothing yet, so it rests no stop to raise.
+    assert json.loads(raise_stop[2])["code"] == "no_resting_stop"
 
     from krellbot import config as cfg
 
-    assert json.loads(raise_stop[2])["ok"] is True
-    assert json.loads(raise_stop[2])["message"] == "stop set: kraken SUIUSD -> 10"
-    assert cfg.load_config(home).armed[0].stop == Decimal(10)
+    assert json.loads(raise_stop[2])["ok"] is False
+    assert json.loads(raise_stop[2])["message"] == "No resting stop to raise: this run holds nothing."
+    assert cfg.load_config(home).armed[0].stop == Decimal(5)  # the pack's 5% stop setting, untouched
 
     disarm = _post_json(
         app,

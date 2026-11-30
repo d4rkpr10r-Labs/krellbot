@@ -892,7 +892,13 @@ def _render_stop_cli(result) -> int:
     if result.code == kb_paper.CODE_STOP_RAISED:
         print(result.message, flush=True)
         return 0
-    if result.code in (kb_paper.CODE_NOT_ARMED, kb_paper.CODE_INVALID_STOP):
+    if result.code in (
+        kb_paper.CODE_NOT_ARMED,
+        kb_paper.CODE_INVALID_STOP,
+        kb_paper.CODE_NO_RESTING_STOP,
+        kb_paper.CODE_TICK_RUNNING,
+        kb_paper.CODE_STOP_NOT_APPLIED,
+    ):
         print(result.message, flush=True)
         return 1
     if result.code == kb_paper.CODE_UNKNOWN_VENUE:

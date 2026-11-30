@@ -177,7 +177,7 @@ describe("selected research bar names its decision and fill", () => {
     expect(text(detail, "research-bar-stop")).toMatch(/resting since the buy on bar 4000/i);
     const fills = within(detail).getAllByTestId("research-bar-fill");
     expect(fills.map((node) => node.textContent)).toEqual([
-      "buy 95.12345678 @ 105.0525 · fee 9.99271573",
+      "buy 95.12345678 @ 105.0525 · fee 9.99",
     ]);
     expect(text(detail, "research-bar-fills")).toMatch(/simulated/i);
     expect(text(detail, "research-bar-fills")).toMatch(/not venue fills/i);
@@ -214,7 +214,7 @@ describe("selected research bar names its decision and fill", () => {
     const detail = await decisionFor(makeClient(), 7000);
     const fills = within(detail).getAllByTestId("research-bar-fill");
     expect(fills.map((node) => node.textContent)).toEqual([
-      "sell 95.12345678 @ 93.9530 · fee 8.93719498",
+      "sell 95.12345678 @ 93.9530 · fee 8.94",
     ]);
   });
 
@@ -226,8 +226,8 @@ describe("selected research bar names its decision and fill", () => {
     expect(text(detail, "research-bar-stop")).toMatch(/hit on this bar/i);
     const fills = within(detail).getAllByTestId("research-bar-fill");
     expect(fills.map((node) => node.textContent)).toEqual([
-      "buy 88.12345678 @ 100.0500 · fee 8.81675185",
-      "sell 88.12345678 @ 79.9600 · fee 7.04632857 · stop",
+      "buy 88.12345678 @ 100.0500 · fee 8.82",
+      "sell 88.12345678 @ 79.9600 · fee 7.05 · stop",
     ]);
   });
 

@@ -338,7 +338,7 @@ describe("setup tour paper launch helpers", () => {
 });
 
 describe("setup tour stays unmounted during the intro wizard", () => {
-  it("appears after skip and does not steal a studio deep link", () => {
+  it("stays idle after Skip setup and does not steal a studio deep link", () => {
     window.history.pushState({}, "", "/?view=studio");
     render(<App />);
     expect(screen.getByTestId("first-run-wizard")).toBeDefined();
@@ -350,17 +350,11 @@ describe("setup tour stays unmounted during the intro wizard", () => {
 
     expect(screen.queryByTestId("first-run-wizard")).toBeNull();
     expect(screen.getByTestId("kbot-shell")).toBeDefined();
-    expect(screen.getByTestId("workspace-setup-tour").getAttribute("data-setup-step")).toBe(
-      "workspace",
-    );
+    // M40.8: Skip setup means skip, so no tour opens.
+    expect(screen.queryByTestId("workspace-setup-tour")).toBeNull();
     expect(screen.queryByTestId("first-win-celebrate")).toBeNull();
     expect(screen.queryByTestId("first-run-coach")).toBeNull();
     expect(window.location.search).toContain("view=studio");
-    expect(readWorkspaceSetupTourState().status).toBe("active");
-
-    fireEvent.click(screen.getByTestId("workspace-setup-tour-skip"));
-    expect(screen.queryByTestId("workspace-setup-tour")).toBeNull();
-    expect(readWorkspaceSetupTourState().status).toBe("skipped");
-    expect(window.location.search).toContain("view=studio");
+    expect(readWorkspaceSetupTourState().status).toBe("idle");
   });
 });

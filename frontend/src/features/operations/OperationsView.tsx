@@ -37,6 +37,7 @@ import {
   type HomeRestoreClient,
 } from "./homeRestoreClient";
 import { SchedulerPanel } from "./SchedulerPanel";
+import { clearSchedulerFocus, schedulerFocusRequested } from "./schedulerFocus";
 import { UnresolvedOrdersList } from "./UnresolvedOrdersList";
 import { JournalBrowsePanel } from "./JournalBrowsePanel";
 import { AgentActivity } from "./AgentActivity";
@@ -76,6 +77,11 @@ const PACK_LABEL = "Pack";
 const MARKET_LABEL = "Market";
 const MODE_LABEL = "Mode";
 const ENTRIES_LABEL = "Entries";
+const SCHEDULER_SUMMARY =
+  "Optional OS hourly tick unit. Paper ticks only in this release.";
+// While a paper run is armed, nothing else checks it on its own (M39.38).
+const SCHEDULER_SUMMARY_PAPER_ARMED =
+  "Needed for armed paper runs to check on their own. Paper ticks only in this release.";
 
 export type { OperationsClient } from "./client";
 export type OperationsViewProps = {
@@ -311,6 +317,19 @@ export function OperationsView({
   const [resumeErrors, setResumeErrors] = useState<Record<string, string>>({});
   const [ackErrors, setAckErrors] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<Set<string>>(new Set());
+  // `?focus=scheduler` (M39.38): open the Scheduler and focus its install
+  // control once. The address drops it, so a reload doesn't repeat it.
+  const [schedulerFocus, setSchedulerFocus] = useState(
+    () => typeof window !== "undefined" && schedulerFocusRequested(window.location.search),
+  );
+  useEffect(() => {
+    if (schedulerFocus) {
+      clearSchedulerFocus();
+    }
+  }, [schedulerFocus]);
+  const handleSchedulerFocused = useCallback((): void => {
+    setSchedulerFocus(false);
+  }, []);
 
   const { view, fetchError, refreshing, lastSuccessAgeMs, refresh } =
     useOperationsRefresh(client);
@@ -503,6 +522,7 @@ export function OperationsView({
 
   const killEngaged = view.live.kill_switch.engaged;
   const modes = distinctModes(view.deployments);
+  const paperArmed = view.deployments.some((deployment) => deployment.mode === "paper");
 
   return (
     <section className="kbot-ops" data-testid="operations-view">
@@ -895,14 +915,19 @@ export function OperationsView({
 
         <DisclosureSection
           title="Scheduler"
-          summary="Optional OS hourly tick unit. Paper ticks only in this release."
+          summary={paperArmed ? SCHEDULER_SUMMARY_PAPER_ARMED : SCHEDULER_SUMMARY}
           badge="Advanced"
           badgeTone="advanced"
           defaultOpen={false}
+          forceOpen={schedulerFocus}
           storageKey="krellbot.disclosure.ops.scheduler"
           data-testid="ops-scheduler-panel"
         >
-          <SchedulerPanel client={client} />
+          <SchedulerPanel
+            client={client}
+            focusSetup={schedulerFocus}
+            onSetupFocused={handleSchedulerFocused}
+          />
         </DisclosureSection>
 
         <DisclosureSection

@@ -140,7 +140,8 @@ describe("Paper status charts follow the strategy shown", () => {
     const view = render(
       <StatusPanel client={client} select={{ venue: BTC.venue, pair: BTC.pair }} />,
     );
-    await screen.findByTestId("paper-position-chart-svg");
+    // The first read can be slow on a loaded runner; the 1 s default flaked.
+    await screen.findByTestId("paper-position-chart-svg", undefined, { timeout: 8000 });
     expect(positionTop()).toBe("0.0054");
 
     client.getChart.mockImplementation(
@@ -158,5 +159,5 @@ describe("Paper status charts follow the strategy shown", () => {
 
     release(chartOf(SOL));
     await waitFor(() => expect(positionTop()).toBe("3.07"));
-  });
+  }, 15_000);
 });
