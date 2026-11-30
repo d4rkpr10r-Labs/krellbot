@@ -32,6 +32,7 @@ from krellbot.agent import audit as agent_audit
 from krellbot.api.jobs import (
     JOB_ERROR_ANALYTICS_UNAVAILABLE,
     JOB_ERROR_COSTS_UNAVAILABLE,
+    JOB_ERROR_COVERAGE_UNAVAILABLE,
     JOB_ERROR_FILLS_UNAVAILABLE,
     JOB_ERROR_NOT_FOUND,
     JOB_ERROR_RESULT_UNAVAILABLE,
@@ -75,6 +76,7 @@ from krellbot.application.strategy import (
     StrategyDraftService,
     StrategyIdMismatch,
 )
+from krellbot.research.window_pins import CODE_INVALID_PIN_ID, INVALID_PIN_ID_MESSAGE, is_valid_pin_id
 from krellbot.trust import trust_snapshot
 
 SCHEMA_VERSION = "1"
@@ -2488,6 +2490,19 @@ def create_app(
                 status_code=400,
             )
 
+        # A window pin id is a key in the persisted pin store; a malformed one
+        # is refused before a job exists. A null pin id runs unpinned.
+        pin_id = payload.get("pin_id")
+        if pin_id is not None and not is_valid_pin_id(pin_id):
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": CODE_INVALID_PIN_ID,
+                    "message": INVALID_PIN_ID_MESSAGE,
+                },
+                status_code=400,
+            )
+
         try:
             job = s.jobs.submit(kind=kind, correlation_id=correlation_id, request=payload)
         except QueueFull as qf:
@@ -2694,6 +2709,38 @@ def create_app(
                 status_code=404,
             )
         return JSONResponse(analytics, status_code=200, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v1/jobs/{job_id}/coverage")
+    async def get_job_coverage(request: Request, job_id: str) -> Response:
+        """Serve the coverage manifest of a finished research job's scored window.
+
+        Same session gate as the result route (``_gate_get``); read-only.
+        Coverage describes the data, not the result: a failed or cancelled
+        run that resolved its window keeps it. The stored ``{legacy_receipt,
+        trace}`` result is untouched. A job that has not ended, never
+        resolved its window, or was stored before coverage was kept is 404
+        ``coverage_unavailable``.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        snap = s.jobs.get(job_id)
+        if snap is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
+                status_code=404,
+            )
+        coverage = s.jobs.coverage_for(job_id)
+        if coverage is None:
+            return JSONResponse({"code": JOB_ERROR_COVERAGE_UNAVAILABLE}, status_code=404)
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, "job_id": job_id, "coverage": coverage},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/v1/events")
     async def events(request: Request) -> Response:

@@ -10,6 +10,7 @@ v1 API exposes at:
   * ``GET  /api/v1/jobs/{id}/costs`` (side-car, see ``costs_for``)
   * ``GET  /api/v1/jobs/{id}/run`` (run record, see ``run_for``)
   * ``GET  /api/v1/jobs/{id}/analytics`` (side-car, see ``analytics_for``)
+  * ``GET  /api/v1/jobs/{id}/coverage`` (coverage manifest, see ``coverage_for``)
   * ``GET  /api/v1/events``
 
 Jobs expose bounded execution and typed observable status.
@@ -36,6 +37,16 @@ from pathlib import Path
 from typing import Any
 
 from krellbot.paths import atomic_write
+from krellbot.research.window_pins import (
+    CODE_WINDOW_CHANGED,
+    CODE_WINDOW_PINS_UNREADABLE,
+    STORE_NAME,
+    WindowPin,
+    WindowPinChanged,
+    WindowPinsUnreadable,
+    is_valid_pin_id,
+    record_window_pin,
+)
 
 SCHEMA_VERSION = "1"
 
@@ -64,6 +75,14 @@ JOB_ERROR_FILLS_UNAVAILABLE = "fills_unavailable"
 JOB_ERROR_COSTS_UNAVAILABLE = "costs_unavailable"
 JOB_ERROR_RUN_UNAVAILABLE = "run_unavailable"
 JOB_ERROR_ANALYTICS_UNAVAILABLE = "analytics_unavailable"
+JOB_ERROR_COVERAGE_UNAVAILABLE = "coverage_unavailable"
+
+# A pinned run whose window could not be written to the pin file keeps its
+# result; its run record says so in these words.
+WINDOW_PIN_NOT_SAVED_NOTE = (
+    f"Krellbot could not save this window's pin to {STORE_NAME}, so the window is not pinned. "
+    "The result stands. Run it again with the same pin id to pin the window."
+)
 
 # Research side-cars live outside ``research-jobs/``: ``_restore_jobs``
 # parses every ``*.json`` file there as a job record.
@@ -325,6 +344,7 @@ def build_run_record(
     identity: dict | None,
     receipt: dict | None,
     receipt_digest: str | None,
+    window_pin: dict | None = None,
 ) -> dict:
     """Build the terminal run record stored as ``run`` in the job file.
 
@@ -368,15 +388,28 @@ def build_run_record(
     if not isinstance(revision_id, str) or not revision_id or request.get("pack_path"):
         revision_id = None
 
+    echo: dict[str, Any] = {"revision_id": revision_id, "strategy_id": strategy_id}
+    # A run that named a window pin echoes it; an unpinned run's echo is unchanged.
+    pin_id = request.get("pin_id")
+    pinned = is_valid_pin_id(pin_id)
+    if pinned:
+        echo["pin_id"] = pin_id
+
     complete = len(known) == len(RUN_ID_INPUT_KEYS)
-    return {
+    record = {
         "schema_version": RUN_RECORD_SCHEMA_VERSION,
         "run_id": compute_run_id(**known) if complete else None,
         "inputs": {key: known.get(key) for key in RUN_ID_INPUT_KEYS},
         "receipt_canonical_sha256": receipt_digest,
-        "request": {"revision_id": revision_id, "strategy_id": strategy_id},
+        "request": echo,
         "state": state,
     }
+    if pinned:
+        # Whether this run's window is now the one pinned under ``pin_id``.
+        # Only a run that succeeds records a pin; a failed or cancelled one
+        # leaves the pin file as it was.
+        record["window_pin"] = dict(window_pin) if isinstance(window_pin, dict) else {"recorded": False, "note": None}
+    return record
 
 
 def _record_text(record: Any, section: str, key: str) -> str | None:
@@ -705,6 +738,13 @@ class _InternalJob:
     # them). ``None`` before that, and for jobs stored before records were
     # kept. Evidence only: never read to queue or replay a job.
     run: dict | None = None
+    # The coverage manifest of the window the run scored, set at the
+    # terminal state when the runner resolved that window (refusals after
+    # it included); ``None`` otherwise. Evidence only, like ``run``.
+    coverage: dict | None = None
+    # Whether a pinned run's window was recorded (see ``_record_window_pin``);
+    # ``None`` until the worker tried, and for runs that named no pin.
+    window_pin: dict | None = None
 
     def snapshot(self) -> JobV1:
         return copy.deepcopy(self.job)
@@ -752,7 +792,12 @@ class JobManager:
         """Persist observable evidence, never a request to replay on restart."""
         directory = self._home / "research-jobs"
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        payload = {"job": internal.job.to_dict(), "result": internal.result, "run": internal.run}
+        payload = {
+            "job": internal.job.to_dict(),
+            "result": internal.result,
+            "run": internal.run,
+            "coverage": internal.coverage,
+        }
         atomic_write(directory / f"{internal.id}.json", json.dumps(payload).encode("utf-8"))
 
     def _record_run(self, internal: _InternalJob, *, outcome: Any = None, identity: dict | None = None) -> None:
@@ -781,6 +826,7 @@ class JobManager:
             identity=identity,
             receipt=receipt,
             receipt_digest=digest,
+            window_pin=internal.window_pin,
         )
 
     def _costs_path(self, job_id: str) -> Path | None:
@@ -837,8 +883,9 @@ class JobManager:
         for path in (self._home / "research-jobs").glob("*.json"):
             payload = json.loads(path.read_text(encoding="utf-8"))
             job = JobV1(**payload["job"])
-            # Older files have no ``run``; a record is evidence, never a replay request.
+            # Older files have no ``run`` or ``coverage``; both are evidence, never a replay request.
             run = payload.get("run")
+            coverage = payload.get("coverage")
             internal = _InternalJob(
                 id=job.id,
                 kind=job.kind,
@@ -847,6 +894,7 @@ class JobManager:
                 job=job,
                 result=payload["result"],
                 run=run if isinstance(run, dict) else None,
+                coverage=coverage if isinstance(coverage, dict) else None,
             )
             if job.state not in JOB_STATES_TERMINAL:
                 job.state = JOB_STATE_INTERRUPTED
@@ -1096,6 +1144,23 @@ class JobManager:
                 variants = len(packs)
         return {"run": record, "variants_tried": variants}
 
+    def coverage_for(self, job_id: str) -> dict | None:
+        """Return the coverage manifest of a finished job's scored window, or ``None``.
+
+        ``None`` covers an unknown job, a job that has not ended, a run that
+        never resolved its window (it refused before, or an injected runner
+        reported none) and a job stored before coverage was kept. A failed
+        or cancelled run that resolved its window keeps its coverage.
+        """
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if internal is None or internal.job.state not in JOB_STATES_TERMINAL:
+                return None
+            if not isinstance(internal.coverage, dict):
+                return None
+            return copy.deepcopy(internal.coverage)
+
     def cancel(self, job_id: str) -> JobV1 | None:
         """Cancel ``job_id`` if known and not already terminal. Idempotent.
 
@@ -1248,6 +1313,9 @@ class JobManager:
                 identity = resolved
                 if isinstance(outcome, dict) and isinstance(outcome.get("run_identity"), dict):
                     identity = outcome["run_identity"]
+                # Coverage describes the data the run scored, whatever state it ends in.
+                if isinstance(outcome, dict) and isinstance(outcome.get("coverage"), dict):
+                    internal.coverage = outcome["coverage"]
                 cancel_requested = cancel_event.is_set()
                 if cancel_requested and internal.job.state in JOB_STATES_CANCEL:
                     self._finalize_cancelled(internal, outcome=outcome, identity=identity)
@@ -1255,7 +1323,17 @@ class JobManager:
                     self._finalize_failed(internal, code=JOB_ERROR_JOB_FAILED, message="job failed", identity=identity)
                 elif isinstance(outcome, dict) and outcome.get("ok") is True:
                     ref = outcome.get("result_ref")
-                    if isinstance(ref, str) and ref:
+                    # The window pin is recorded only here: after the cancel
+                    # check, for a run whose result is about to be stored.
+                    pin_refusal = self._record_window_pin(internal, outcome) if isinstance(ref, str) and ref else None
+                    if pin_refusal is not None:
+                        self._finalize_failed(
+                            internal,
+                            code=pin_refusal["code"],
+                            message=pin_refusal["message"],
+                            identity=identity,
+                        )
+                    elif isinstance(ref, str) and ref:
                         internal.job.result_ref = ref
                         # Store the receipt + trace exactly as the runner
                         # returned them. We deliberately do not add keys
@@ -1310,6 +1388,33 @@ class JobManager:
         # Outside the lock: wake any waiters so the next queued job gets
         # its turn on the worker thread.
         self._wake.set()
+
+    def _record_window_pin(self, internal: _InternalJob, outcome: dict) -> dict | None:
+        """Record the window pin a succeeding run names; a refusal dict, or ``None``.
+
+        Runs under the manager lock, once the job is known to succeed. A pin
+        id already bound to another window (another process pinned it after
+        this run's own check) or a pin file that has become unreadable
+        refuses the job as the service would have. A pin file that cannot be
+        written keeps the result and the coverage: the run record's
+        ``window_pin`` says, in plain words, that the window is not pinned.
+        """
+
+        pin = outcome.get("window_pin")
+        pin_id = internal.request.get("pin_id")
+        if not isinstance(pin, WindowPin) or not is_valid_pin_id(pin_id):
+            return None
+        try:
+            record_window_pin(self._home, pin_id, pin)
+        except WindowPinChanged as exc:
+            return {"code": CODE_WINDOW_CHANGED, "message": str(exc)}
+        except WindowPinsUnreadable as exc:
+            return {"code": CODE_WINDOW_PINS_UNREADABLE, "message": str(exc)}
+        except OSError:
+            internal.window_pin = {"recorded": False, "note": WINDOW_PIN_NOT_SAVED_NOTE}
+            return None
+        internal.window_pin = {"recorded": True, "note": None}
+        return None
 
     # ---- finalize helpers ------------------------------------------------
 
@@ -1383,7 +1488,7 @@ class JobManager:
 
     def _run_default(self, request_payload: dict, identity: dict) -> dict:
         from krellbot import __version__ as engine_version
-        from krellbot.application.research import ResearchRequest, ResearchService, fills_to_json
+        from krellbot.application.research import ResearchRequest, ResearchService, fills_to_json, window_pin_for
 
         identity["engine_version"] = engine_version
         pack_path = request_payload.get("pack_path", "")
@@ -1463,6 +1568,9 @@ class JobManager:
             kwargs["holdout_to_ms"] = holdout_to_ms_raw
         if "nodes" in request_payload:
             kwargs["nodes"] = request_payload.get("nodes")
+        # The service refuses a malformed pin id (``invalid_pin_id``) itself.
+        pin_id = request_payload.get("pin_id")
+        kwargs["pin_id"] = pin_id
         request = ResearchRequest(**kwargs)
         # The job stores the trade list and risk metrics, so only this
         # service builds them (for the nominal run, not the cost reruns).
@@ -1470,6 +1578,15 @@ class JobManager:
         # The nominal run is the stored result; the zero-cost and stressed
         # reruns only complete the costs side-car.
         result = service.run_with_cost_reruns(request)
+        # The coverage of the scored window, when the run resolved it; kept
+        # beside the run record whatever state the job ends in.
+        coverage = getattr(result, "coverage", None)
+        if not isinstance(coverage, dict):
+            coverage = None
+        else:
+            # The record names the bytes the run scored: the job layer read
+            # the file before the run did, and it may have changed since.
+            identity["data_manifest_sha256"] = coverage["data_manifest_sha256"]
         if not result.ok:
             refusal = result.refusal if isinstance(result.refusal, dict) else {}
             code = refusal.get("code") if isinstance(refusal.get("code"), str) else None
@@ -1478,6 +1595,8 @@ class JobManager:
             if code is not None:
                 payload["code"] = code
             payload["message"] = message
+            if coverage is not None:
+                payload["coverage"] = coverage
             return payload
         correlation_id = str(request_payload.get("correlation_id") or "")
         job_id = str(request_payload.get("id") or "unknown")
@@ -1499,6 +1618,12 @@ class JobManager:
             # Side-car only: ``_extract_result`` never stores this key.
             "fills": fills_to_json(result.fills) if result.fills is not None else None,
         }
+        if coverage is not None:
+            # Kept beside the run record, never inside the stored result.
+            outcome["coverage"] = coverage
+            if pin_id is not None:
+                # Recorded by the worker only once the job is known to succeed.
+                outcome["window_pin"] = window_pin_for(coverage)
         costs = getattr(result, "costs", None)
         if isinstance(costs, dict):
             # The side-car names the receipt it describes.
