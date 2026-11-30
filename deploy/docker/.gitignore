@@ -1,0 +1,4 @@
+# Your settings and the Tailscale auth key stay on this machine.
+.env
+secrets/
+!.env.example

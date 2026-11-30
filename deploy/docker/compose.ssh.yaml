@@ -1,0 +1,56 @@
+# Krellbot over an SSH tunnel, without Tailscale. Paper only. Linux hosts.
+#
+# Both services use the host's network, so the workstation listens on the
+# host's 127.0.0.1:8765 and nowhere else. From your computer:
+#   ssh -N -L 8765:127.0.0.1:8765 you@your-host
+# then open http://127.0.0.1:8765.
+#
+# No service publishes a port. It uses the same project name and data volume
+# as compose.yaml. See README.md.
+
+name: krellbot
+
+services:
+  krellbot:
+    image: "${KRELLBOT_IMAGE:-krellbot:local}"
+    build:
+      context: ../..
+    network_mode: host
+    environment:
+      KRELLBOT_ENABLE_LIVE: "0"
+    volumes:
+      - data:/data
+    tmpfs:
+      - /tmp
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  scheduler:
+    image: "${KRELLBOT_IMAGE:-krellbot:local}"
+    command:
+      - krellbot
+      - service
+      - run
+      - "--container"
+    network_mode: host
+    environment:
+      KRELLBOT_ENABLE_LIVE: "0"
+    volumes:
+      - data:/data
+    tmpfs:
+      - /tmp
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    # On the host network the image's health check would probe the
+    # workstation, not this loop.
+    healthcheck:
+      disable: true
+    # Let a running tick finish before Docker stops the loop.
+    stop_grace_period: 60s
+    restart: unless-stopped
+
+volumes:
+  data:
