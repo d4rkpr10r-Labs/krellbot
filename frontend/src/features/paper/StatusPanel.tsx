@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, us
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import {
   exactTitle,
+  formatMoney,
   formatPrice,
   formatQuantity,
   formatWholeOrCents,
@@ -312,10 +313,10 @@ function quoteAssetFromPair(pair: string | undefined): string {
 
 /**
  * The owned-position sentence the armed paper branch renders, from the
- * `GET /api/v1/paper/position` body, never computed. A held quantity reads
- * as sent up to 8 places and is rounded for display only past 8 (M39.41).
- * With `exact` the sentence quotes the persisted `paper-<venue>.json`
- * strings digit for digit, for its `title`.
+ * `GET /api/v1/paper/position` body, never computed. The screen rounds for
+ * display only (M39.41): free cash to the quote's cents, and a held
+ * quantity only past 8 places. With `exact` the sentence quotes the
+ * persisted `paper-<venue>.json` strings digit for digit, for its `title`.
  */
 function positionSentence(position: PaperPosition, exact = false): string {
   const parts = (position.holdings ?? []).map(
@@ -323,9 +324,11 @@ function positionSentence(position: PaperPosition, exact = false): string {
   );
   const owned = parts.length > 0 ? parts.join(", ") : "no open position";
   const quote = quoteAssetFromPair(position.pair);
+  const rounded =
+    position.free_cash !== undefined && !exact ? formatMoney(position.free_cash, quote) : null;
   const cash =
     position.free_cash !== undefined
-      ? `${position.free_cash}${quote !== "" ? ` ${quote}` : ""}`
+      ? (rounded ?? `${position.free_cash}${quote !== "" ? ` ${quote}` : ""}`)
       : "";
   return cash !== "" ? `Owned position: ${owned} — free cash ${cash}` : `Owned position: ${owned}`;
 }
@@ -2018,8 +2021,8 @@ export function StatusPanel({
               </p>
             ) : null}
             {/* The owned position + free cash, read from the persisted
-                paper state via `GET /api/v1/paper/position`; a quantity
-                rounds for display only past 8 places. Never computed: a refused wire variant or a failed
+                paper state via `GET /api/v1/paper/position`; free cash is
+                rounded for display only. Never computed: a refused wire variant or a failed
                 read renders the honest unavailable line instead of a
                 zero position. */}
             {state.positionError !== null ? (

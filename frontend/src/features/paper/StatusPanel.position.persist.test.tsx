@@ -121,7 +121,7 @@ function makeClient(overrides: Partial<PaperClient> = {}): PaperClient {
 }
 
 const EXPECTED_SENTENCE =
-  "Owned position: 62.53818266 SUI — free cash 748.874640020 USD";
+  "Owned position: 62.53818266 SUI — free cash 748.87 USD";
 /** The persisted digits, which the sentence's title quotes exactly. */
 const EXACT_SENTENCE =
   "Owned position: 62.538182660 SUI — free cash 748.874640020 USD";
