@@ -59,6 +59,7 @@ from krellbot.application.live_preflight import build_venue_preflight_transport
 from krellbot.application.live_preflight import evaluate as live_preflight_evaluate
 from krellbot.application.paper import (
     PaperChartMarketError,
+    paper_run_stop_times,
     project_forward_paper_ledger,
     project_left_in_place,
     project_owned_position,
@@ -683,7 +684,6 @@ def _select_armed_for_request(
 # to turn the limit off. It only ever holds new entries, so paper and live arms
 # may both carry one.
 DAILY_LOSS_LIMIT_COMMAND = "risk.set_daily_loss_limit"
-_LOSS_LIMIT_PCT = re.compile(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
 _LOSS_LIMIT_MESSAGES = {
     "bad_input": "Send venue, pair and pct: a percent as text, or null to turn the limit off.",
     "invalid_loss_limit": "Enter the daily loss limit as a plain percent above 0 and at most 100, e.g. 5 or 2.5.",
@@ -702,14 +702,12 @@ def _set_daily_loss_limit(s: _AppState, inner: dict) -> Response:
     pct: Decimal | None = None
     if not isinstance(venue, str) or not venue or not isinstance(pair, str) or not pair or "pct" not in inner:
         code = "bad_input"
-    elif raw is not None and (
-        not isinstance(raw, str) or not _LOSS_LIMIT_PCT.fullmatch(raw) or not Decimal(0) < Decimal(raw) <= 100
-    ):
-        code = "invalid_loss_limit"
     else:
-        pct = None if raw is None else Decimal(raw)
-        outcome = kb_config.set_daily_loss_limit(s.home, venue=venue, pair=pair, pct=pct)
+        # The paper service checks the percent, makes the change and leaves its receipt.
+        outcome = _paper_service(s).set_daily_loss_limit(venue=venue, pair=pair, pct=raw)
         code = {"busy": "config_busy"}.get(outcome, outcome)
+        if code in ("changed", "unchanged") and raw is not None:
+            pct = Decimal(raw)
     if code in ("changed", "unchanged"):
         shown = None if pct is None else kb_daily_loss.plain(pct)
         message = (
@@ -1080,13 +1078,18 @@ def _paper_history_view(home: Path) -> dict:
     triple — the identity the tick journal actually records. Runs sort
     most-recent-first and cap at ``PAPER_HISTORY_MAX_RUNS``. ``status``
     is ``"active"`` when the config still arms that triple, else
-    ``"closed"``. No cash, quantity, stop, cap, pack path, or pack
-    digest is read into or returned by this view.
+    ``"closed"``. ``ended_ts_ms`` is when a closed run was stopped, from
+    its stop's journal receipt; ``None`` while it runs, and when no stop
+    was recorded after its last check (a run stopped before receipts
+    existed), so no end time is made up. No cash, quantity, stop, cap,
+    pack path, or pack digest is read into or returned by this view.
     """
 
     home = Path(home)
     runs: dict[tuple[str, str, str], dict] = {}
-    for record in _read_journal_records(home):
+    records = _read_journal_records(home)
+    stopped_at = paper_run_stop_times(records)
+    for record in records:
         if record.get("kind") != "tick":
             continue
         venue = record.get("venue")
@@ -1158,12 +1161,17 @@ def _paper_history_view(home: Path) -> dict:
         else:
             parts.append("no refusal")
         parts.append(run["status"])
+        ended_ts_ms = None
+        stop_ts = stopped_at.get((run["venue"], run["pack_id"], run["pair"]))
+        if run["status"] == "closed" and stop_ts is not None and stop_ts * 1000 >= run["last_ts_ms"]:
+            ended_ts_ms = stop_ts * 1000
         exposed_run: dict = {
             "venue": run["venue"],
             "pair": run["pair"],
             "pack_id": run["pack_id"],
             "first_ts_ms": run["first_ts_ms"],
             "last_ts_ms": run["last_ts_ms"],
+            "ended_ts_ms": ended_ts_ms,
             "ticks_total": run["ticks_total"],
             "last_refusal_code": refusal_code,
             "mode": run["mode"],

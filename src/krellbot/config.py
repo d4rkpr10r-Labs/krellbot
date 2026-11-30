@@ -264,19 +264,28 @@ def set_daily_loss_limit(home: Path, *, venue: str, pair: str, pct: Decimal | No
     with _paper_command_transaction(home) as acquired:
         if not acquired:
             return "busy"
-        config = load_config(home)
-        armed = find_armed(config, venue, pair)
-        if armed is None:
-            return "not_armed"
-        cash = armed.starting_cash
-        if pct is not None and (cash is None or not cash.is_finite() or cash <= 0):
-            return "starting_cash_unknown"
-        current = armed.daily_loss_limit_pct
-        if current is pct or (current is not None and pct is not None and current == pct):
-            return "unchanged"
-        armed.daily_loss_limit_pct = pct
-        save_config(home, config)
-        return "changed"
+        return set_daily_loss_limit_locked(home, venue=venue, pair=pair, pct=pct)
+
+
+def set_daily_loss_limit_locked(home: Path, *, venue: str, pair: str, pct: Decimal | None) -> str:
+    """``set_daily_loss_limit`` for a caller that already holds the paper command lock.
+
+    The paper service holds it to read the record it changes for its receipt.
+    Returns ``changed``, ``unchanged``, ``not_armed`` or ``starting_cash_unknown``.
+    """
+    config = load_config(home)
+    armed = find_armed(config, venue, pair)
+    if armed is None:
+        return "not_armed"
+    cash = armed.starting_cash
+    if pct is not None and (cash is None or not cash.is_finite() or cash <= 0):
+        return "starting_cash_unknown"
+    current = armed.daily_loss_limit_pct
+    if current is pct or (current is not None and pct is not None and current == pct):
+        return "unchanged"
+    armed.daily_loss_limit_pct = pct
+    save_config(home, config)
+    return "changed"
 
 
 def find_armed(config: Config, venue: str, pair: str) -> ArmedPack | None:

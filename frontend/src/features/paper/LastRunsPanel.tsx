@@ -78,6 +78,24 @@ function runCountLabel(count: number): string {
   return count === 1 ? "1 run" : `${count} runs`;
 }
 
+const END_NOT_RECORDED = "No stop time was recorded for this run. This is its last check.";
+
+/**
+ * The Ended cell (M39.37): a stopped run's stop time, as its stop's receipt
+ * recorded it. A run still running has no end, so no time. A run stopped
+ * before stop times were recorded shows its last check, and its title says so.
+ */
+function endedCell(run: PaperRun): { text: string; title?: string } {
+  if (run.status === "active") {
+    return { text: "—" };
+  }
+  if (run.ended_ts_ms !== undefined) {
+    return { text: formatTime(run.ended_ts_ms) };
+  }
+  const text = formatTime(run.last_ts_ms);
+  return text === "—" ? { text } : { text, title: END_NOT_RECORDED };
+}
+
 /** Status chip tone: sage for an armed/active run, coral for a failed
  *  one, neutral otherwise. The verbatim status word carries the state. */
 function statusChipTone(status: string): string {
@@ -481,6 +499,7 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                     const left = leftoverOf(run, leftovers);
                     const tone = left !== undefined ? "caution" : statusChipTone(run.status);
                     const isSelected = selected === run;
+                    const ended = endedCell(run);
                     return (
                       <tr
                         key={runIdentity(run)}
@@ -507,8 +526,8 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                         <td className="kbot-paper-runs__ts" data-label="Started">
                           {formatTime(run.first_ts_ms)}
                         </td>
-                        <td className="kbot-paper-runs__ts" data-label="Ended">
-                          {formatTime(run.last_ts_ms)}
+                        <td className="kbot-paper-runs__ts" data-label="Ended" title={ended.title}>
+                          {ended.text}
                         </td>
                         <td className="kbot-paper-runs__status" data-label="Status">
                           <span

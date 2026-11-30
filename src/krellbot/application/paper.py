@@ -40,9 +40,17 @@ Command contracts:
     it, `arm` behaves and writes exactly as before.
   * `raise_stop` moves the stop the paper wallet rests for the run, under one
     of the run's journaled order coids, through the venue's `raise_stop`. It
-    never writes config: `armed.stop` keeps the pack's stop setting. Each
-    attempt that reaches its checks leaves one `paper_command` receipt in
-    the journal, applied or refused.
+    never writes config: `armed.stop` keeps the pack's stop setting.
+  * `set_daily_loss_limit` is the workstation's ``risk.set_daily_loss_limit``:
+    it sets or clears an arm's daily loss limit under the paper command lock.
+  * Receipts: each stop, pause, resume, stop raise and loss-limit change that
+    names a known venue leaves one `paper_command` record in the journal:
+    who gave it (the person, ``krell`` or ``mcp:<client>``), the command,
+    the market and run, and the outcome (`applied`, `unchanged` or
+    `refused`, with the command's code). A request naming no known venue
+    names no market, so it is refused without one. A stop's receipt names
+    the arm it ended, so the forward ledger keeps that arm's row and Paper
+    runs dates the run's end at the stop.
 """
 
 from __future__ import annotations
@@ -118,8 +126,21 @@ _NOT_CHECKED_FIRST = (
     "Stop that run, or raise its stop instead."
 )
 
-# The journal receipt every person-initiated paper command leaves.
+# The journal receipt every paper command leaves, its commands and its outcomes.
 PAPER_COMMAND_KIND = "paper_command"
+COMMAND_DISARM = "disarm"
+COMMAND_PAUSE_ENTRIES = "pause_entries"
+COMMAND_RESUME_ENTRIES = "resume_entries"
+COMMAND_RAISE_STOP = "raise_stop"
+COMMAND_SET_DAILY_LOSS_LIMIT = "set_daily_loss_limit"
+OUTCOME_APPLIED = "applied"
+OUTCOME_UNCHANGED = "unchanged"
+OUTCOME_REFUSED = "refused"
+# Who gave a command when no agent did.
+ACTOR_PERSON = "person"
+_BUSY_MESSAGE = "another paper command is updating config"
+# A refused stop ended no arm.
+_NO_ARM_ENDED: dict[str, object] = {"armed_at_ts": None, "pack_version": None}
 
 
 @dataclass(frozen=True)
@@ -874,10 +895,10 @@ def _append_paper_command_receipt(
     venue: str,
     pair: object,
     pack_id: str | None,
-    values: dict[str, str | None],
+    values: dict[str, object],
     outcome: str,
     code: str,
-    actor: str = "person",
+    actor: str = ACTOR_PERSON,
 ) -> None:
     """Append one paper command's receipt to ``home/journal``.
 
@@ -885,9 +906,11 @@ def _append_paper_command_receipt(
     ``actor`` (``person`` unless told otherwise), the ``mode`` of the record
     it acted on (so a refused command on a live record never reads as
     paper), the market and run, the command's own ``values`` (a stop raise's
-    ``from`` and ``to``), the ``outcome`` (``applied`` or ``refused``) and its
-    ``code``. A requested pair is kept only as short plain text. Written
-    under the explicit ``home``, never the process environment's. A failed
+    or a loss limit's ``from`` and ``to``, a stop's ``armed_at_ts`` and
+    ``pack_version``), the ``outcome`` (``applied``, ``unchanged`` or
+    ``refused``) and its ``code``. A requested pair is kept only as short
+    plain text. Written under the explicit ``home``, never the process
+    environment's. A failed
     write is swallowed, as the agent audit's is, so a read-only journal never
     turns a refusal into a crash or a success.
     """
@@ -929,6 +952,73 @@ def _append_paper_command_receipt(
             os.chmod(path, 0o600)
     except (OSError, ValueError, OverflowError):
         return
+
+
+def _names_a_market(venue: object) -> bool:
+    """True when a command's venue is one Krellbot knows, as a plain name: only then does it leave a receipt."""
+    return isinstance(venue, str) and venue in kb_secrets.VENUES and _PAPER_WALLET_VENUE.fullmatch(venue) is not None
+
+
+def _percent_text(pct: Decimal | None) -> str | None:
+    """A loss-limit percent as plain text, without exponent or trailing zeros (``50``, ``2.5``)."""
+    if pct is None:
+        return None
+    if not pct.is_finite():
+        return None
+    text = format(pct, "f")
+    return (text.rstrip("0").rstrip(".") if "." in text else text) or "0"
+
+
+def _paper_stops(records: list[dict]) -> list[dict]:
+    """The journal's applied paper stops, in journal order.
+
+    One ``{"ts", "venue", "pack_id", "pair", "armed_at_ts", "pack_version"}``
+    per ``disarm`` receipt whose outcome is ``applied`` and whose record was
+    paper. ``armed_at_ts`` and ``pack_version`` are the arm the stop ended,
+    or ``None`` when the receipt does not carry them. Read-only.
+    """
+    stops: list[dict] = []
+    for record in records:
+        detail = record.get("detail")
+        if record.get("kind") != PAPER_COMMAND_KIND or not isinstance(detail, dict):
+            continue
+        if (detail.get("command"), detail.get("outcome"), detail.get("mode")) != (
+            COMMAND_DISARM,
+            OUTCOME_APPLIED,
+            "paper",
+        ):
+            continue
+        ts, venue, pack_id, pair = record.get("ts"), record.get("venue"), detail.get("pack_id"), detail.get("pair")
+        if isinstance(ts, bool) or not isinstance(ts, int):
+            continue
+        if not all(isinstance(text, str) and text for text in (venue, pack_id, pair)):
+            continue
+        armed_at = detail.get("armed_at_ts")
+        version = detail.get("pack_version")
+        stops.append(
+            {
+                "ts": ts,
+                "venue": venue,
+                "pack_id": pack_id,
+                "pair": pair,
+                "armed_at_ts": armed_at if isinstance(armed_at, int) and not isinstance(armed_at, bool) else None,
+                "pack_version": version if isinstance(version, str) and version else None,
+            }
+        )
+    return stops
+
+
+def paper_run_stop_times(records: list[dict]) -> dict[tuple[str, str, str], int]:
+    """When each paper run was last stopped, in seconds, keyed ``(venue, pack, pair)`` as Paper runs keys runs.
+
+    Read from the stop receipts in ``records`` (the journal); a run stopped
+    before receipts existed has none.
+    """
+    stopped: dict[tuple[str, str, str], int] = {}
+    for stop in _paper_stops(records):
+        key = (stop["venue"], stop["pack_id"], stop["pair"])
+        stopped[key] = max(stopped.get(key, stop["ts"]), stop["ts"])
+    return stopped
 
 
 def _paper_run_ticks(home: Path, armed: kb_config.ArmedPack) -> list[dict]:
@@ -1461,39 +1551,56 @@ def project_forward_paper_ledger(home: Path) -> dict:
 
     Projects journal-backed ticks and refusals, paper-state fills, and
     paper-mode arm records into a single chronological ``events`` list.
-    Never fabricates live P&L: fill qty/price and owned cash stay off the
-    wire; the body is labeled ``mode: paper`` / ``presentation:
-    local_evidence``. Read-only over ``<home>/journal`` +
-    ``<home>/run/paper-*.json`` + paper armed config.
+    An arm is listed while it is armed and after it is stopped: a stop's
+    journal receipt names the arm it ended. Never fabricates live P&L: fill
+    qty/price and owned cash stay off the wire; the body is labeled ``mode:
+    paper`` / ``presentation: local_evidence``. Read-only over
+    ``<home>/journal`` + ``<home>/run/paper-*.json`` + paper armed config.
     """
 
     home = Path(home)
     events: list[dict] = []
+    records = _read_journal_dicts(home)
 
     try:
         config = kb_config.load_config(home)
     except (OSError, ValueError):
         config = kb_config.Config()
 
-    for armed in config.armed:
-        if armed.mode != "paper":
-            continue
-        pack_version = armed.pack_version
+    def arm_row(*, ts: int, venue: str, pack_id: str, pair: str, pack_version: object) -> dict:
         detail: dict = {"mode": "paper"}
         if isinstance(pack_version, str) and pack_version:
             detail["pack_version"] = pack_version
+        return {"ts": ts, "kind": "arm", "venue": venue, "pack": pack_id, "pair": pair, "detail": detail}
+
+    arms: set[tuple[int, str, str, str]] = set()
+    for armed in config.armed:
+        if armed.mode != "paper":
+            continue
+        ts = int(armed.armed_at_ts) if armed.armed_at_ts else 0
+        arms.add((ts, armed.venue, armed.pack_id, armed.pair))
         events.append(
-            {
-                "ts": int(armed.armed_at_ts) if armed.armed_at_ts else 0,
-                "kind": "arm",
-                "venue": armed.venue,
-                "pack": armed.pack_id,
-                "pair": armed.pair,
-                "detail": detail,
-            }
+            arm_row(ts=ts, venue=armed.venue, pack_id=armed.pack_id, pair=armed.pair, pack_version=armed.pack_version)
+        )
+    # A stopped run's arm: its stop's receipt names it. Each arm is listed once.
+    for stop in _paper_stops(records):
+        if stop["armed_at_ts"] is None:
+            continue
+        key = (stop["armed_at_ts"], stop["venue"], stop["pack_id"], stop["pair"])
+        if key in arms:
+            continue
+        arms.add(key)
+        events.append(
+            arm_row(
+                ts=stop["armed_at_ts"],
+                venue=stop["venue"],
+                pack_id=stop["pack_id"],
+                pair=stop["pair"],
+                pack_version=stop["pack_version"],
+            )
         )
 
-    for record in _read_journal_dicts(home):
+    for record in records:
         if record.get("kind") != "tick":
             continue
         venue = record.get("venue")
@@ -1930,16 +2037,22 @@ class PaperService:
         *,
         clock: Callable[[], float] | None = None,
         last_close: Callable[[str, str], Decimal | None] | None = None,
+        actor: str = ACTOR_PERSON,
     ) -> None:
         """``last_close(venue, pair)`` is the last closed bar's close, or None when unknown.
 
         ``raise_stop`` refuses a stop at or above it. Without one, that check
         is skipped: nothing local records a close, and the venue fills such a
         stop on the next bar by its usual rules.
+
+        ``actor`` is who gives this service's commands, as their receipts name
+        them: ``person`` (the screen and the CLI), or an agent's label
+        (``krell``, ``mcp:<client>``) when the command came through it.
         """
         self._home = Path(home)
         self._clock = clock or _now_seconds_default
         self._last_close = last_close
+        self._actor = actor
 
     @property
     def home(self) -> Path:
@@ -2251,30 +2364,40 @@ class PaperService:
                 rev_before,
             )
 
+        def refuse(code: str, message: str, armed: kb_config.ArmedPack | None) -> CommandResultV1:
+            self._command_receipt(
+                COMMAND_DISARM, venue, pair, armed, outcome=OUTCOME_REFUSED, code=code, values=_NO_ARM_ENDED
+            )
+            return self._refusal(code, message, correlation_id, rev_before)
+
         config = kb_config.load_config(self._home)
         armed = kb_config.find_armed(config, venue, pair)
         if armed is None:
-            return self._refusal(
-                CODE_NOT_ARMED,
-                f"not armed: {venue} {pair}",
-                correlation_id,
-                rev_before,
-            )
+            return refuse(CODE_NOT_ARMED, f"not armed: {venue} {pair}", None)
 
         # F01: paper commands read the stored record's mode and refuse to
         # mutate a non-paper target. The caller payload does not override
         # this check; live authority stays in the legacy CLI path.
         if armed.mode != "paper":
-            return self._refusal(
+            return refuse(
                 CODE_STORED_MODE_NOT_PAPER,
                 f"stored mode is {armed.mode!r}; paper service only mutates paper targets",
-                correlation_id,
-                rev_before,
+                armed,
             )
 
         disarmed_pack_id = armed.pack_id
         config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
         kb_config.save_config(self._home, config)
+        # The stop names the arm it ended, so the ledger keeps that arm's row.
+        self._command_receipt(
+            COMMAND_DISARM,
+            venue,
+            pair,
+            armed,
+            outcome=OUTCOME_APPLIED,
+            code=CODE_DISARMED,
+            values={"armed_at_ts": int(armed.armed_at_ts), "pack_version": armed.pack_version or None},
+        )
 
         # Still-armed copies of the same pack keep the deployed marker;
         # only demote when this pack_id is no longer armed anywhere.
@@ -2310,11 +2433,14 @@ class PaperService:
         return self._set_entries_paused(venue=venue, pair=pair, paused=False, correlation_id=correlation_id)
 
     def _set_entries_paused(self, *, venue: str, pair: str, paused: bool, correlation_id: str) -> CommandResultV1:
+        command = COMMAND_PAUSE_ENTRIES if paused else COMMAND_RESUME_ENTRIES
         with kb_config._paper_command_transaction(self._home) as acquired:
             if not acquired:
+                stored = self._stored(venue, pair)
+                self._command_receipt(command, venue, pair, stored, outcome=OUTCOME_REFUSED, code=CODE_INVALID_REQUEST)
                 return self._refusal(
                     CODE_INVALID_REQUEST,
-                    "another paper command is updating config",
+                    _BUSY_MESSAGE,
                     correlation_id,
                     _revision(self._home),
                 )
@@ -2324,6 +2450,7 @@ class PaperService:
         self, *, venue: str, pair: str, paused: bool, correlation_id: str
     ) -> CommandResultV1:
         rev_before = _revision(self._home)
+        command = COMMAND_PAUSE_ENTRIES if paused else COMMAND_RESUME_ENTRIES
 
         if venue not in kb_secrets.VENUES:
             return self._refusal(
@@ -2333,24 +2460,22 @@ class PaperService:
                 rev_before,
             )
 
+        def refuse(code: str, message: str, armed: kb_config.ArmedPack | None) -> CommandResultV1:
+            self._command_receipt(command, venue, pair, armed, outcome=OUTCOME_REFUSED, code=code)
+            return self._refusal(code, message, correlation_id, rev_before)
+
         config = kb_config.load_config(self._home)
         armed = kb_config.find_armed(config, venue, pair)
         if armed is None:
-            return self._refusal(
-                CODE_NOT_ARMED,
-                f"not armed: {venue} {pair}",
-                correlation_id,
-                rev_before,
-            )
+            return refuse(CODE_NOT_ARMED, f"not armed: {venue} {pair}", None)
 
         # F01: refuse before any byte change. The caller payload does not
         # override the stored-mode check.
         if armed.mode != "paper":
-            return self._refusal(
+            return refuse(
                 CODE_STORED_MODE_NOT_PAPER,
                 f"stored mode is {armed.mode!r}; paper service only mutates paper targets",
-                correlation_id,
-                rev_before,
+                armed,
             )
 
         # Resume also lifts an operator close's entry hold
@@ -2362,6 +2487,8 @@ class PaperService:
                 code, msg = CODE_ALREADY_PAUSED, f"already paused: {venue} {pair}"
             else:
                 code, msg = CODE_ALREADY_RESUMED, f"already resumed: {venue} {pair}"
+            # A command that changed nothing says so.
+            self._command_receipt(command, venue, pair, armed, outcome=OUTCOME_UNCHANGED, code=code)
             return CommandResultV1(
                 schema_version=SCHEMA_VERSION,
                 correlation_id=correlation_id,
@@ -2383,6 +2510,7 @@ class PaperService:
             code, msg = CODE_ENTRIES_PAUSED, f"entries paused: {venue} {pair}"
         else:
             code, msg = CODE_ENTRIES_RESUMED, f"entries resumed: {venue} {pair}"
+        self._command_receipt(command, venue, pair, armed, outcome=OUTCOME_APPLIED, code=code)
 
         return CommandResultV1(
             schema_version=SCHEMA_VERSION,
@@ -2407,9 +2535,18 @@ class PaperService:
     ) -> CommandResultV1:
         with kb_config._paper_command_transaction(self._home) as acquired:
             if not acquired:
+                self._command_receipt(
+                    COMMAND_RAISE_STOP,
+                    venue,
+                    pair,
+                    self._stored(venue, pair),
+                    outcome=OUTCOME_REFUSED,
+                    code=CODE_INVALID_REQUEST,
+                    values={"from": None, "to": _stop_text(new_stop) if isinstance(new_stop, Decimal) else None},
+                )
                 return self._refusal(
                     CODE_INVALID_REQUEST,
-                    "another paper command is updating config",
+                    _BUSY_MESSAGE,
                     correlation_id,
                     _revision(self._home),
                 )
@@ -2587,17 +2724,101 @@ class PaperService:
         outcome: str,
         code: str,
     ) -> None:
+        self._command_receipt(
+            COMMAND_RAISE_STOP, venue, pair, armed, outcome=outcome, code=code, values={"from": current, "to": to}
+        )
+
+    # ---- daily loss limit ------------------------------------------------
+
+    def set_daily_loss_limit(self, *, venue: str, pair: str, pct: object) -> str:
+        """Set the daily loss limit of the arm on ``venue`` ``pair`` to ``pct``, or clear it with ``None``.
+
+        The workstation's ``risk.set_daily_loss_limit``. ``pct`` is the
+        request's value as sent: a plain decimal percent string in (0, 100],
+        or ``None`` to turn the limit off; anything else is
+        ``invalid_loss_limit`` before any read. Otherwise the change is
+        ``config.set_daily_loss_limit``'s, made under the paper command lock,
+        and so is the result: ``changed``, ``unchanged``, ``not_armed``,
+        ``starting_cash_unknown`` or ``busy``.
+
+        A paper record's change, and any refusal for a known venue, leaves
+        one receipt with the limit's ``from`` and ``to`` as plain percents
+        (``to`` only when the request sent a plain decimal) and the code the
+        workstation answers with (``daily_loss_limit_set`` or
+        ``daily_loss_limit_off`` when it went through, else the refusal's).
+        The daily loss limit also holds a live arm's entries; that change is
+        not a paper command, so it leaves none.
+        """
+        requested = pct if isinstance(pct, str) and _LOSS_LIMIT_PCT.fullmatch(pct) else None
+        value = None if requested is None else Decimal(requested)
+
+        def receipt(armed: kb_config.ArmedPack | None, outcome: str, code: str) -> None:
+            if armed is not None and armed.mode != "paper":
+                return
+            current = armed.daily_loss_limit_pct if armed is not None else None
+            values = {"from": _percent_text(current), "to": _percent_text(value)}
+            self._command_receipt(
+                COMMAND_SET_DAILY_LOSS_LIMIT, venue, pair, armed, outcome=outcome, code=code, values=values
+            )
+
+        if pct is not None and (value is None or not valid_daily_loss_limit(value)):
+            receipt(self._stored(venue, pair), OUTCOME_REFUSED, CODE_INVALID_LOSS_LIMIT)
+            return CODE_INVALID_LOSS_LIMIT
+        with kb_config._paper_command_transaction(self._home) as acquired:
+            if not acquired:
+                receipt(self._stored(venue, pair), OUTCOME_REFUSED, CODE_CONFIG_BUSY)
+                return "busy"
+            armed = kb_config.find_armed(kb_config.load_config(self._home), venue, pair)
+            result = kb_config.set_daily_loss_limit_locked(self._home, venue=venue, pair=pair, pct=value)
+        if result in ("changed", "unchanged"):
+            code = "daily_loss_limit_off" if value is None else "daily_loss_limit_set"
+            receipt(armed, OUTCOME_APPLIED if result == "changed" else OUTCOME_UNCHANGED, code)
+        else:
+            receipt(armed, OUTCOME_REFUSED, result)
+        return result
+
+    def _stored(self, venue: str, pair: str) -> kb_config.ArmedPack | None:
+        """The stored record on a known venue's ``pair``, read only, for a receipt; ``None`` when there is none."""
+        if not _names_a_market(venue):
+            return None
+        try:
+            return kb_config.find_armed(kb_config.load_config(self._home), venue, pair)
+        except (OSError, ValueError):
+            return None
+
+    # ---- receipts ----------------------------------------------------------
+
+    def _command_receipt(
+        self,
+        command: str,
+        venue: str,
+        pair: object,
+        armed: kb_config.ArmedPack | None,
+        *,
+        outcome: str,
+        code: str,
+        values: dict[str, object] | None = None,
+    ) -> None:
+        """One receipt for ``command`` on ``venue`` ``pair``, by this service's actor; none for an unknown venue.
+
+        The run and mode come from the stored record the command acted on
+        (``armed``), else the requested pair with no run, as paper. Never
+        raises, as the journal write never does.
+        """
+        if not _names_a_market(venue):
+            return
         _append_paper_command_receipt(
             self._home,
             ts=int(self._clock()),
-            command="raise_stop",
+            command=command,
             mode=armed.mode if armed is not None else "paper",
-            venue=venue,
-            pair=pair,
+            venue=armed.venue if armed is not None else venue,
+            pair=armed.pair if armed is not None else pair,
             pack_id=armed.pack_id if armed is not None else None,
-            values={"from": current, "to": to},
+            values=values or {},
             outcome=outcome,
             code=code,
+            actor=self._actor,
         )
 
     # ---- export ----------------------------------------------------------

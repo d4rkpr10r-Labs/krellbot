@@ -1452,7 +1452,8 @@ def _paper_arm(ctx: ToolContext, params: dict) -> dict:
             return prepared
     correlation_id = params.get("correlation_id", "") or ""
 
-    paper = PaperService(home=ctx.home, clock=ctx.clock)
+    # Undoing an arm that must not stand is a stop the agent's call made; its receipt names the agent.
+    paper = PaperService(home=ctx.home, clock=ctx.clock, actor=ctx.actor.label)
     before = arm_keys(load_config(ctx.home))
     result = None
     failure: Exception | None = None
