@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./ForwardPaperLedgerPanel.signal.css";
+import { plainTimeFromSeconds } from "../../components/format/timeFormat";
 import type {
   ForwardPaperLedgerClient,
   ForwardPaperLedgerEvent,
 } from "./client";
+import { ledgerDetailSummary } from "./ledgerDetail";
 
 const PANEL_TITLE = "Forward paper ledger";
 const LOCAL_PREVIEW_BADGE = "Local preview";
@@ -16,7 +18,7 @@ const LIST_ERROR_PREFIX =
 const RETRY_TEXT = "Retry";
 const REFRESH_LABEL = "Refresh";
 const REFRESH_BUSY_LABEL = "Refreshing…";
-const COL_TS = "Time (UTC)";
+const COL_TS = "Time";
 const COL_KIND = "Kind";
 const COL_VENUE = "Venue";
 const COL_PACK = "Pack";
@@ -32,29 +34,53 @@ export type ForwardPaperLedgerPanelProps = {
   refreshKey?: number;
 };
 
-function formatTs(ts: number): string {
-  if (!Number.isFinite(ts)) {
-    return "—";
-  }
-  const date = new Date(ts * 1000);
-  if (Number.isNaN(date.getTime())) {
-    return "—";
-  }
-  return date.toISOString().replace("T", " ").slice(0, 19);
+/**
+ * The row's time in the viewer's local time, in plain words, with the
+ * exact stamp in its title (M40.9). No stamp (an arm the engine never
+ * dated sends 0) reads "—", never 1970.
+ */
+function LedgerTime({ ts }: { ts: number }): JSX.Element {
+  const shown = plainTimeFromSeconds(ts);
+  return shown.iso === null ? (
+    <>{shown.text}</>
+  ) : (
+    <time dateTime={shown.iso} title={shown.iso}>
+      {shown.text}
+    </time>
+  );
 }
 
-function formatDetail(detail: unknown): string {
-  if (detail === null || detail === undefined) {
-    return "—";
-  }
-  if (typeof detail === "string") {
-    return detail;
-  }
-  try {
-    return JSON.stringify(detail);
-  } catch {
-    return String(detail);
-  }
+/**
+ * The row's Detail: a short summary in plain words (`ledgerDetail`), and
+ * the full detail exactly as served, as JSON, under a collapsed Details
+ * disclosure. An empty detail has nothing to disclose.
+ */
+/** The Details toggle's name, so each one says which entry it opens: "Details for tick, Nov 29, 9:32 AM". */
+function detailsName(row: ForwardPaperLedgerEvent): string {
+  const shown = plainTimeFromSeconds(row.ts);
+  const kind = row.kind !== "" ? row.kind : "entry";
+  return shown.iso === null ? `Details for ${kind}` : `Details for ${kind}, ${shown.text}`;
+}
+
+function LedgerDetail({ row }: { row: ForwardPaperLedgerEvent }): JSX.Element {
+  const hasDetail = Object.keys(row.detail).length > 0;
+  return (
+    <>
+      <span className="kbot-paper-ledger__summary" data-testid="paper-forward-ledger-detail-summary">
+        {ledgerDetailSummary(row)}
+      </span>
+      {hasDetail ? (
+        <details className="kbot-paper-ledger__json">
+          <summary className="kbot-paper-ledger__json-toggle" aria-label={detailsName(row)}>
+            Details
+          </summary>
+          <pre className="kbot-paper-ledger__json-body" data-testid="paper-forward-ledger-detail-json">
+            {JSON.stringify(row.detail, null, 2)}
+          </pre>
+        </details>
+      ) : null}
+    </>
+  );
 }
 
 function rowKey(row: ForwardPaperLedgerEvent, index: number): string {
@@ -181,12 +207,16 @@ export function ForwardPaperLedgerPanel({
             <tbody>
               {rows!.map((row, index) => (
                 <tr key={rowKey(row, index)} data-testid={`paper-forward-ledger-row-${index}`}>
-                  <td className="kbot-paper-ledger__ts">{formatTs(row.ts)}</td>
+                  <td className="kbot-paper-ledger__ts">
+                    <LedgerTime ts={row.ts} />
+                  </td>
                   <td className="kbot-paper-ledger__kind">{row.kind}</td>
                   <td className="kbot-paper-ledger__venue">{row.venue || "—"}</td>
                   <td className="kbot-paper-ledger__pack">{row.pack || "—"}</td>
                   <td className="kbot-paper-ledger__pair">{row.pair || "—"}</td>
-                  <td className="kbot-paper-ledger__detail">{formatDetail(row.detail)}</td>
+                  <td className="kbot-paper-ledger__detail">
+                    <LedgerDetail row={row} />
+                  </td>
                 </tr>
               ))}
             </tbody>
