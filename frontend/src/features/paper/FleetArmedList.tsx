@@ -66,6 +66,12 @@ export type FleetArmedListProps = {
    * flight is skipped: that work ends with its own read.
    */
   runRefreshKey?: number;
+  /**
+   * Called once when a row's pause, resume or stop is confirmed, before the
+   * fleet's own re-read, so the shell can tell the other Run panels (Paper
+   * status counts the runs left after a stop).
+   */
+  onCommandConfirmed?: (command: RowActionKind) => void;
 };
 
 type LoadState =
@@ -206,6 +212,7 @@ export function FleetArmedList({
   unresolvedClient,
   refreshKey = 0,
   runRefreshKey = 0,
+  onCommandConfirmed,
 }: FleetArmedListProps): JSX.Element {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [inFlight, setInFlight] = useState(false);
@@ -543,6 +550,9 @@ export function FleetArmedList({
       if (result?.ok !== true) {
         throw new Error(result?.message || result?.code || "Command success was not confirmed");
       }
+      // Told before this list's own re-read starts. Run's refresh signal it
+      // leads to skips this list while that read is still in flight.
+      onCommandConfirmed?.(kind);
       setRowActionError(null);
       setRowActionKind(null);
       const read = ++listReadRef.current;

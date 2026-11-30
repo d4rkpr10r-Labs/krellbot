@@ -321,8 +321,16 @@ export function WorkstationShell({
     },
     [navigateTo],
   );
-  /** Bumped when the operator re-selects Run while it is already shown. */
+  /**
+   * Bumped when the operator re-selects Run while it is already shown, and
+   * when the Armed fleet or the armed records confirm a row command: every
+   * Run panel re-reads once (the list that sent it skips while its own
+   * re-read runs).
+   */
   const [runRefreshKey, setRunRefreshKey] = useState(0);
+  const handleRunRowCommand = useCallback((): void => {
+    setRunRefreshKey((key) => key + 1);
+  }, []);
   const handleNavChange = useCallback(
     (view: View): void => {
       // Leaving and returning to Run remounts its panels, which read fresh
@@ -352,8 +360,17 @@ export function WorkstationShell({
   const [statusSelect, setStatusSelect] = useState<PaperStatusSelect | null>(
     fleetSelect,
   );
+  // Bumped on every explicit request for a market: a link on arrival, Back
+  // or Forward to one, and the fleet's Open detail or Guided's Watch in
+  // Advanced (both push the run's link). Paper status then shows that
+  // market even when it is the one already selected and the panel had
+  // followed another run after an arm or a stop.
+  const [statusSelectRequest, setStatusSelectRequest] = useState(0);
   useEffect(() => {
     setStatusSelect(fleetSelect);
+    if (fleetSelect !== null) {
+      setStatusSelectRequest((value) => value + 1);
+    }
   }, [venue, pair, searchRevision]);
   // A fleet market link (`?view=workstation&venue=&pair=`) opens that
   // market's status, which only Advanced shows. Declared before the effect
@@ -384,6 +401,9 @@ export function WorkstationShell({
   }, []);
   const [connections, setConnections] = useState<ReadonlyArray<Connection>>([]);
   const [savedRevision, setSavedRevision] = useState<LoadedRevision | null>(null);
+  // The Editor's draft while it has no saved revision (a picked starter, a
+  // copy, pasted rules): Strategies explains it instead of an empty revision.
+  const [unsavedDraft, setUnsavedDraft] = useState<string | null>(null);
   const [editedPack, setEditedPack] = useState<Record<string, unknown> | null>(
     null,
   );
@@ -1487,6 +1507,7 @@ export function WorkstationShell({
                     <StatusPanel
                       client={paper}
                       select={statusSelect}
+                      selectRequest={statusSelectRequest}
                       onPositionSelect={handlePositionSelect}
                       positionSelected={
                         inspectorSelection?.kind === "position"
@@ -1504,6 +1525,7 @@ export function WorkstationShell({
                       unresolvedClient={operations}
                       refreshKey={operationsRefreshKey}
                       runRefreshKey={runRefreshKey}
+                      onCommandConfirmed={handleRunRowCommand}
                     />
                     <LastRunsPanel client={paperRuns} refreshKey={runRefreshKey} />
                     <DisclosureSection
@@ -1564,6 +1586,7 @@ export function WorkstationShell({
                         onSelectionChange={handleDeploymentSelection}
                         refreshKey={operationsRefreshKey}
                         runRefreshKey={runRefreshKey}
+                        onCommandConfirmed={handleRunRowCommand}
                       />
                     </DisclosureSection>
                   </>
@@ -1638,8 +1661,8 @@ export function WorkstationShell({
               </p>
             ) : null}
             <StrategyExplanation
-              bytes={savedRevision?.bytes ?? ""}
-              revisionId={savedRevision?.revision_id ?? null}
+              bytes={unsavedDraft ?? savedRevision?.bytes ?? ""}
+              revisionId={unsavedDraft !== null ? null : (savedRevision?.revision_id ?? null)}
             />
           </>
         ) : null}
@@ -1959,6 +1982,7 @@ export function WorkstationShell({
                 client={client}
                 initial={savedRevision ?? undefined}
                 copiedDraft={copiedDraft ?? undefined}
+                onUnsavedDraftChange={setUnsavedDraft}
                 onOpenInRun={(revisionId) => {
                   setPreferredArmRevisionId(revisionId);
                   openRunAdvanced();

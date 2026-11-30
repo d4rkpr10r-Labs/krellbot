@@ -23,6 +23,12 @@ export type ArmedRecordsListProps = {
    * flight is skipped: that work ends with its own read.
    */
   runRefreshKey?: number;
+  /**
+   * Called once when a row's pause, resume or stop is confirmed, before the
+   * list's own re-read, so the shell can tell the other Run panels (Paper
+   * status counts the runs left after a stop).
+   */
+  onCommandConfirmed?: (command: "pause" | "resume" | "disarm") => void;
 };
 
 type LoadState =
@@ -77,6 +83,7 @@ export function ArmedRecordsList({
   onSelectionChange,
   refreshKey = 0,
   runRefreshKey = 0,
+  onCommandConfirmed,
 }: ArmedRecordsListProps): JSX.Element {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [selected, setSelected] = useState<PaperArmedRecord | null>(null);
@@ -324,6 +331,9 @@ export function ArmedRecordsList({
       if (result?.ok !== true) {
         throw new Error(result?.message || result?.code || "Command success was not confirmed");
       }
+      // Told before this list's own re-read starts. Run's refresh signal it
+      // leads to skips this list while that read is still in flight.
+      onCommandConfirmed?.(kind);
       setRowActionError(null);
       setSelected(null);
       const generation = ++listGeneration.current;
