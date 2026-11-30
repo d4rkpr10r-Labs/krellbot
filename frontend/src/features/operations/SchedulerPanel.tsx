@@ -17,6 +17,14 @@ const CLIENT_UNAVAILABLE =
 
 export type SchedulerPanelProps = {
   client: OperationsClient;
+  /**
+   * Reached through the Scheduler deep link (M39.38): once the status is
+   * read, put keyboard focus on Install, or on Enable once installed, or on
+   * the status line when neither applies (Retry when the read failed).
+   */
+  focusSetup?: boolean;
+  /** Called once that focus has moved. */
+  onSetupFocused?: () => void;
 };
 
 /** True when last_error means this OS cannot enable the scheduler unit. */
@@ -37,7 +45,11 @@ function describeStatus(status: SchedulerStatus): string {
   return "Installed, not enabled.";
 }
 
-export function SchedulerPanel({ client }: SchedulerPanelProps): JSX.Element {
+export function SchedulerPanel({
+  client,
+  focusSetup = false,
+  onSetupFocused,
+}: SchedulerPanelProps): JSX.Element {
   const [status, setStatus] = useState<SchedulerStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -45,6 +57,12 @@ export function SchedulerPanel({ client }: SchedulerPanelProps): JSX.Element {
   const [feedback, setFeedback] = useState<string | null>(null);
   const requestRef = useRef(0);
   const inFlight = useRef(false);
+  const retryRef = useRef<HTMLButtonElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const installRef = useRef<HTMLButtonElement>(null);
+  const enableRef = useRef<HTMLButtonElement>(null);
+  const onSetupFocusedRef = useRef(onSetupFocused);
+  onSetupFocusedRef.current = onSetupFocused;
 
   const hasClient =
     typeof client.getScheduler === "function" &&
@@ -152,11 +170,28 @@ export function SchedulerPanel({ client }: SchedulerPanelProps): JSX.Element {
     status.enabled ||
     platformUnavailable;
 
+  useEffect(() => {
+    if (!focusSetup || loading) {
+      return;
+    }
+    const target =
+      status === null
+        ? retryRef.current
+        : !installDisabled
+          ? installRef.current
+          : !enableDisabled
+            ? enableRef.current
+            : statusRef.current;
+    target?.focus();
+    onSetupFocusedRef.current?.();
+  }, [focusSetup, loading, status, installDisabled, enableDisabled]);
+
   return (
     <div className="kbot-ops__scheduler" data-testid="ops-scheduler">
       <div className="kbot-ops__scheduler-head">
         <h3 className="kbot-ops__panel-title">{PANEL_TITLE}</h3>
         <button
+          ref={retryRef}
           type="button"
           className="kbot-ops__scheduler-refresh"
           data-testid="ops-scheduler-refresh"
@@ -184,7 +219,12 @@ export function SchedulerPanel({ client }: SchedulerPanelProps): JSX.Element {
 
       {status !== null ? (
         <>
-          <p className="kbot-ops__scheduler-status" data-testid="ops-scheduler-status">
+          <p
+            ref={statusRef}
+            tabIndex={-1}
+            className="kbot-ops__scheduler-status"
+            data-testid="ops-scheduler-status"
+          >
             {describeStatus(status)}
           </p>
 
@@ -222,6 +262,7 @@ export function SchedulerPanel({ client }: SchedulerPanelProps): JSX.Element {
 
           <div className="kbot-ops__scheduler-buttons">
             <button
+              ref={installRef}
               type="button"
               className="kbot-ops__scheduler-install"
               data-testid="ops-scheduler-install"
@@ -234,6 +275,7 @@ export function SchedulerPanel({ client }: SchedulerPanelProps): JSX.Element {
               {INSTALL_LABEL}
             </button>
             <button
+              ref={enableRef}
               type="button"
               className="kbot-ops__scheduler-enable"
               data-testid="ops-scheduler-enable"

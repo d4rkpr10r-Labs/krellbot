@@ -136,7 +136,7 @@ describe("AppHome armed paper run status", () => {
     }
   });
 
-  it("shows Waiting when entries are paused on the armed paper run", () => {
+  it("shows Paused when entries are paused on the armed paper run", () => {
     render(
       <AppHome
         onNavigate={() => {}}
@@ -150,8 +150,8 @@ describe("AppHome armed paper run status", () => {
     );
 
     const status = screen.getByTestId("app-home-active-paper");
-    expect(status.getAttribute("data-paper-state")).toBe("waiting");
-    expect(status.textContent).toContain("Waiting: Mean reversion");
+    expect(status.getAttribute("data-paper-state")).toBe("paused");
+    expect(status.textContent).toContain("Paused: Mean reversion");
   });
 
   it("surfaces real armed paper deployments from StatusStrip's /api/v1/operations poll without extra fetches", async () => {
