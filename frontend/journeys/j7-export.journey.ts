@@ -2,6 +2,7 @@ import type {Page, Locator} from "@playwright/test";
 import {readFileSync} from "node:fs";
 import {join} from "node:path";
 import {test, expect} from "../e2e/journey-harness/journey-harness";
+import {percentOnScreen} from "./helpers/percentOnScreen";
 import {armPaper, holdRehearsal} from "./helpers/paper-steps";
 import {chooseAdvancedRunMode, clickNav, saveJson, validateRevision, SMA_CROSS_FIXTURE_JSON, COMMITTED_CANDLE_CSV, runResearch, waitForResearchResult, readJournalTicks} from "./helpers/journey-steps";
 
@@ -40,8 +41,11 @@ test("J7.1 I can export a backtest's results and its bar-by-bar trace, and the f
   const receipt=await download(page,page.getByTestId("research-export-result"));
   expect(receipt.name).toBe(`research-receipt-${id}.json`);const result=JSON.parse(receipt.text);
   expect(result).toEqual(visible.legacy_receipt);
-  await expect(page.getByTestId("research-result-total-return-pct")).toHaveText(String(result.metrics.total_return_pct));
-  await expect(page.getByTestId("research-result-max-drawdown")).toHaveText(`${result.metrics.max_drawdown_pct}%`);
+  // Each tile's title keeps the exported value; the screen shows it rounded half to even to two places (M39.41).
+  await expect(page.getByTestId("research-result-total-return-pct")).toHaveAttribute("title", String(result.metrics.total_return_pct));
+  await expect(page.getByTestId("research-result-total-return-pct")).toHaveText(percentOnScreen(result.metrics.total_return_pct));
+  await expect(page.getByTestId("research-result-max-drawdown")).toHaveAttribute("title", `${result.metrics.max_drawdown_pct}%`);
+  await expect(page.getByTestId("research-result-max-drawdown")).toHaveText(`${percentOnScreen(result.metrics.max_drawdown_pct)}%`);
   await expect(page.getByTestId("research-result-trade-count")).toHaveText(String(result.metrics.trade_count));
   const trace=await download(page,page.getByTestId("research-trace-csv-export"));const [columns,...rows]=csv(trace.text);
   const expected=visible.trace as Array<Record<string,unknown>>;

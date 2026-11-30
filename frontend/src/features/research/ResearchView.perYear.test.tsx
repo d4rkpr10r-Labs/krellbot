@@ -130,8 +130,8 @@ describe("Research CAGR, exposure and buy-and-hold cells", () => {
   it("shows each figure from the receipt with the field it reads", async () => {
     const result = await showResult(receiptWith());
     expect(text("research-result-cagr-pct")).toBe("1.75");
-    expect(text("research-result-exposure-pct")).toBe("41.5");
-    expect(text("research-result-buy-and-hold-return-pct")).toBe("20");
+    expect(text("research-result-exposure-pct")).toBe("41.50");
+    expect(text("research-result-buy-and-hold-return-pct")).toBe("20.00");
     expect(text("research-result-buy-and-hold-cagr-pct")).toBe("6.25");
     const body = result.textContent ?? "";
     expect(body).toContain("metrics.cagr_pct");

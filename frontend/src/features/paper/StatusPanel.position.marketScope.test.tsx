@@ -140,7 +140,7 @@ describe("StatusPanel owned position market scope (#173)", () => {
 
     const suiSentence = await screen.findByTestId("paper-position");
     expect(suiSentence.textContent).toBe(
-      "Owned position: 2.5000 SUI — free cash 748.123400 USD",
+      "Owned position: 2.5000 SUI — free cash 748.12 USD",
     );
     expect(screen.getByTestId("paper-status-pack").textContent).toMatch(
       /SUIUSD/,
@@ -175,7 +175,7 @@ describe("StatusPanel owned position market scope (#173)", () => {
 
     const ethSentence = await screen.findByTestId("paper-position");
     expect(ethSentence.textContent).toBe(
-      "Owned position: 0.1250 ETH — free cash 900.000000 USD",
+      "Owned position: 0.1250 ETH — free cash 900.00 USD",
     );
     expect(ethSentence.textContent).not.toMatch(/SUI/);
   });
@@ -217,7 +217,7 @@ describe("StatusPanel owned position market scope (#173)", () => {
 
     const first = await screen.findByTestId("paper-position");
     expect(first.textContent).toBe(
-      "Owned position: 2.5000 SUI — free cash 748.123400 USD",
+      "Owned position: 2.5000 SUI — free cash 748.12 USD",
     );
 
     paperRefreshButton().click();
@@ -227,7 +227,7 @@ describe("StatusPanel owned position market scope (#173)", () => {
     });
     const again = await screen.findByTestId("paper-position");
     expect(again.textContent).toBe(
-      "Owned position: 2.5000 SUI — free cash 748.123400 USD",
+      "Owned position: 2.5000 SUI — free cash 748.12 USD",
     );
   });
 });
