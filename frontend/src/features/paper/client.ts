@@ -131,12 +131,38 @@ export type PaperDetailsClient = {
   getDetails(select?: PaperStatusSelect): Promise<PaperDetails>;
 };
 
+/**
+ * One armed record's daily loss limit and the entry gate as of its last
+ * tick, from ``GET /api/v1/paper/daily-loss-limit``. ``code`` is
+ * ``daily_loss_limit`` or ``loss_limit_unavailable`` (with ``reason``)
+ * while new buys are held, otherwise null. Values are the server's decimal
+ * strings, quoted; the projection fields exist only when ``armed`` is true.
+ */
+export type PaperDailyLossLimit = {
+  schema_version: string;
+  armed: boolean;
+  venue?: string;
+  pair?: string;
+  mode?: string;
+  daily_loss_limit_pct?: string | null;
+  limit_amount?: string | null;
+  code?: string | null;
+  reason?: string | null;
+};
+
+/** Reads one armed record's daily loss limit, selected by venue and pair. */
+export type PaperDailyLossLimitClient = {
+  getDailyLossLimit(select: PaperStatusSelect): Promise<PaperDailyLossLimit>;
+};
+
 export type PaperClient = {
   getStatus(select?: PaperStatusSelect): Promise<PaperStatus>;
   getHealth?(select?: PaperStatusSelect): Promise<PaperHealth>;
   getPosition?(select?: PaperStatusSelect): Promise<PaperPosition>;
   getDetails?(select?: PaperStatusSelect): Promise<PaperDetails>;
   getChart?(select?: PaperStatusSelect): Promise<PaperChart>;
+  /** Whether the daily loss limit holds new buys; a client without it shows no hold. */
+  getDailyLossLimit?(select: PaperStatusSelect): Promise<PaperDailyLossLimit>;
   pauseEntries(venue: string, pair: string): Promise<PaperCommandResult>;
   resumeEntries(venue: string, pair: string): Promise<PaperCommandResult>;
   disarm(venue: string, pair: string): Promise<PaperCommandResult>;
@@ -1159,6 +1185,57 @@ async function getPaperDetails(select?: PaperStatusSelect): Promise<PaperDetails
   return adaptDetails(raw);
 }
 
+function stringOrNull(raw: unknown): string | null {
+  return typeof raw === "string" && raw !== "" ? raw : null;
+}
+
+/**
+ * Decode the ``GET /api/v1/paper/daily-loss-limit`` body for ``select``.
+ * Decimals are quoted as served (anything else becomes ``null``); an armed
+ * body for another market is refused, never shown under this one.
+ */
+function adaptDailyLossLimit(raw: Record<string, unknown>, select: PaperStatusSelect): PaperDailyLossLimit {
+  const out: PaperDailyLossLimit = {
+    schema_version: typeof raw.schema_version === "string" ? raw.schema_version : "1",
+    armed: raw.armed === true,
+  };
+  if (!out.armed) {
+    return out;
+  }
+  if (raw.venue !== select.venue || raw.pair !== select.pair) {
+    throw new Error("daily loss limit read answered for another market");
+  }
+  out.venue = select.venue;
+  out.pair = select.pair;
+  if (typeof raw.mode === "string") out.mode = raw.mode;
+  out.daily_loss_limit_pct = detailsDecimal(raw.daily_loss_limit_pct);
+  out.limit_amount = detailsDecimal(raw.limit_amount);
+  out.code = stringOrNull(raw.code);
+  out.reason = stringOrNull(raw.reason);
+  return out;
+}
+
+/**
+ * GET ``/api/v1/paper/daily-loss-limit?venue=&pair=``: one armed record's
+ * daily loss limit and whether it holds new buys. Same authenticated GET
+ * envelope as the other paper reads; no retry.
+ */
+async function getPaperDailyLossLimit(select: PaperStatusSelect): Promise<PaperDailyLossLimit> {
+  const query = new URLSearchParams({ venue: select.venue, pair: select.pair }).toString();
+  const response = await fetch(`/api/v1/paper/daily-loss-limit?${query}`, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`daily loss limit read failed: ${response.status}`);
+  }
+  const raw = (await response.json()) as Record<string, unknown>;
+  return adaptDailyLossLimit(raw, select);
+}
+
 function adaptChartPoint(
   raw: unknown,
   valueKey: "value" | "qty" | "price",
@@ -1281,6 +1358,7 @@ export function createHttpClient(): PaperClient &
   PaperArmedClient &
   PaperChartClient &
   PaperDetailsClient &
+  PaperDailyLossLimitClient &
   FleetArmedClient &
   FleetFreshnessClient &
   ForwardPaperLedgerClient &
@@ -1311,6 +1389,9 @@ export function createHttpClient(): PaperClient &
     },
     getChart(select?: PaperStatusSelect): Promise<PaperChart> {
       return getPaperChart(select);
+    },
+    getDailyLossLimit(select: PaperStatusSelect): Promise<PaperDailyLossLimit> {
+      return getPaperDailyLossLimit(select);
     },
     listArmed(): Promise<PaperArmedView> {
       return getArmedJson("/api/v1/paper/armed");

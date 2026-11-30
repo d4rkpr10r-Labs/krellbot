@@ -4,6 +4,12 @@ import type { DeploymentRow } from "../features/operations/client";
 import { PaperStarterChooser } from "../features/onboarding/PaperStarterChooser";
 import type { StrategyClient } from "../features/strategies/client";
 import type { PaperClient } from "../features/paper/client";
+import {
+  lossLimitHold,
+  lossLimitHoldText,
+  useDailyLossLimitRead,
+  type LossLimitHold,
+} from "../features/paper/entriesHold";
 import { paperHealthSentence, usePaperHealth } from "../features/paper/paperHealth";
 import { CONSUMER_STARTER_CARDS } from "../features/strategies/consumerStarterCopy";
 import type { StarterCatalogue } from "../features/strategies/StarterPicker.client";
@@ -51,6 +57,15 @@ type AppHomeProps = {
 function friendlyPaperRunName(packId: string): string {
   return CONSUMER_STARTER_CARDS[packId]?.title ?? packId;
 }
+
+type HomePaperState = "running" | "waiting" | "held" | "paused";
+
+const HOME_PAPER_TITLE: Record<HomePaperState, string> = {
+  running: "Running",
+  waiting: "Waiting",
+  held: "Held",
+  paused: "Paused",
+};
 
 export function AppHome({
   onNavigate,
@@ -113,6 +128,31 @@ export function AppHome({
     venue: primaryPaperRun.venue,
     pair: primaryPaperRun.pair,
   } : undefined, primaryPaperRun);
+  // Whether the daily loss limit holds the run's new buys, read beside the
+  // pause, again after each new market check (M39.36). The engine's current
+  // limit read wins whenever it answers: a limit turned off or raised, or a
+  // new UTC day, lifts the hold before the next tick. The last check's hold
+  // stands in only while that read has no answer (no reader, reading, failed).
+  const primaryMarket = primaryPaperRun ? { venue: primaryPaperRun.venue, pair: primaryPaperRun.pair } : null;
+  const lossRead = useDailyLossLimitRead(
+    primaryPaperRun ? paperClient : undefined,
+    primaryMarket,
+    `${health?.state ?? ""}|${health?.last_check ?? ""}`,
+  );
+  const engineAnswered = lossRead.status === "ready" && primaryMarket !== null;
+  const hold: LossLimitHold | null = engineAnswered
+    ? lossLimitHold(lossRead.value, primaryMarket)
+    : health?.state === "held" && health.held_reason === "daily_loss_limit"
+      ? "daily_loss_limit"
+      : null;
+  const paperState: HomePaperState =
+    health?.state === "paused" || primaryPaperRun?.entries_paused === true
+      ? "paused"
+      : hold !== null || (!engineAnswered && health?.state === "held")
+        ? "held"
+        : health?.state === "checked" || health?.state === "filled" || health?.state === "held"
+          ? "running"
+          : "waiting";
   const hasPaperRun = primaryPaperRun !== null;
   const primaryPaperTitle = primaryPaperRun
     ? friendlyPaperRunName(primaryPaperRun.pack_id)
@@ -140,14 +180,12 @@ export function AppHome({
               <div
                 className="app-home__active-paper"
                 data-testid="app-home-active-paper"
-                data-paper-state={
-                  health?.state === "checked" || health?.state === "filled" ? "running" : "waiting"
-                }
+                data-paper-state={paperState}
                 role="status"
               >
                 <span
                   className={
-                    health?.state !== "checked" && health?.state !== "filled"
+                    paperState !== "running"
                       ? "app-home__active-paper-dot app-home__active-paper-dot--waiting"
                       : "app-home__active-paper-dot"
                   }
@@ -155,7 +193,7 @@ export function AppHome({
                 />
                 <div className="app-home__active-paper-copy">
                   <p className="app-home__active-paper-title">
-                    {health?.state === "checked" || health?.state === "filled" ? "Running" : "Waiting"}:{" "}
+                    {HOME_PAPER_TITLE[paperState]}:{" "}
                     {primaryPaperTitle}
                     {extraPaperRunCount > 0
                       ? ` (+${extraPaperRunCount} more)`
@@ -164,6 +202,11 @@ export function AppHome({
                   <p className="app-home__active-paper-note">
                     {paperClient?.getHealth ? paperHealthSentence(health) : "Paper only on this computer — pretend money, no real orders."}
                   </p>
+                  {hold !== null ? (
+                    <p className="app-home__active-paper-note" data-testid="app-home-active-paper-hold">
+                      {lossLimitHoldText(hold)}.
+                    </p>
+                  ) : null}
                 </div>
               </div>
             ) : (
