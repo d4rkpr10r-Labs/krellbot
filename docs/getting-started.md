@@ -1,69 +1,150 @@
 # Getting started
 
-The client is free. It runs on your computer. It does not hold your money.
+Krellbot is free and runs on your computer. It does not hold your money. The
+public release is paper-only: it places no live orders. You can start with an
+included strategy and no exchange account.
 
-## Start with paper (no exchange credentials)
+## Install
 
-[Install the free client](#install-the-free-client), start the local app
-with `krellbot`, then
-[start a free paper strategy](../README.md#arm-your-first-paper-strategy).
-Building from source is only for working on the engine; see
-[Working on the engine](../README.md#working-on-the-engine).
+Run the command for your system. [Install details](#install-details) below
+cover what it writes and how to remove it. Use the Linux command on Linux and
+the macOS command on macOS; they are different installers.
 
-On a fresh install the workstation’s first-run path aims at a
-**full-screen Krell wizard**: pick a free starter, start a paper run, and
-see honest status — with almost no text and no cockpit chrome until setup
-is done (M26; supersedes the M25 coach overlay; not a reading list).
+```sh
+# Linux
+curl -fsSL 'https://krellbot.dev/api/install?os=linux' | sh
+# macOS
+curl -fsSL 'https://krellbot.dev/api/install?os=mac' | sh
+```
 
-Paper mode needs neither an exchange account nor a key or paid license. Skip
-the exchange-key instructions below for paper.
-Headless/keychain warnings in `doctor` are not a request to load credentials;
-verify your paper deployment in Operations and `krellbot status`. Live trading
-stays unavailable in this release.
+```powershell
+# Windows
+irm 'https://krellbot.dev/api/install?os=win' | iex
+```
 
-## What an API key is
+Then run `krellbot`. It starts the workstation on your computer only
+(loopback) and opens it in your browser.
 
-An API key lets Krellbot connect to your exchange. When you connect Kraken
-or Coinbase through **Settings → Exchange keys**, the workstation stores
-the credential in your operating system’s keychain. krellbot.dev never
-receives it. You can run paper trading without connecting an exchange.
+## Your first run
 
-## Turn trade on. Turn withdraw off.
+On a fresh install the first-run wizard opens. It has five short steps:
 
-You need an exchange account before a pack can place a **live** order. You do
-not need one to read these docs, install the client, or run **paper**.
+1. **Welcome.** Press **Let's go**. If you want Krell now, choose **Meet Krell
+   (connect your AI)** instead. You can also do that later.
+2. **Pick one free strategy to try.** Press **Use** on a starter.
+3. **Start it with pretend money.** Press **Start paper run**.
+4. **Check the status.** It says the run is on this computer, paper only.
+   Press **Looks good**.
+5. **You're set.** Press **Open Krellbot** to reach your workspace.
 
-Qualified live venues for this distribution cut are **Kraken** and
-**Coinbase** (wave pair `BTC-USD`). Both stay behind the workstation live
-grant and the paper-only release rail until the owner flips
-`PAPER_ONLY_RELEASE`. Binance is paper-only — do not create a Binance key
-expecting qualified live.
+You need no exchange account, key or license for any of this.
 
-When you create a Kraken or Coinbase key:
+## Run: Guided or Advanced
 
-- Trade permission on.
-- Withdraw / transfer permission off.
+The **Run** tab has a **Guided** and an **Advanced** switch.
 
-## Install the free client
+- **Guided** sets up a paper run one choice at a time:
+  1. Pick a strategy.
+  2. Pick a market and timeframe. Load price data if it is missing.
+  3. Set the paper balance and limits.
+  4. Review.
+
+  Then **Arm on paper** starts the run. Guided shows how it is doing in plain
+  words. With runs already going, Guided shows them instead of the setup steps.
+- **Advanced** is the full panel: **Paper status**, controls for each run, and
+  the history disclosures. Use it to pause new buys, stop a run, or read the
+  details.
+
+Guided uses the same paper engine as Advanced. Your choice is remembered.
+
+## Arm a paper strategy
+
+1. Open **Run** and stay on **Guided**.
+2. Choose a strategy, a market and a timeframe.
+3. Set the paper balance and your limits, then review them.
+4. Press **Arm on paper**.
+
+In **Advanced**, the same step is the **Start paper run** button under
+**Start your paper run**.
+
+An armed run confirms the setup. A completed tick means the engine checked the
+strategy. A strategy can complete a tick without making a trade. Armed paper
+runs use simulated cash. Offline demo fixtures are described in
+[paper trading](paper.md); their results are not market performance.
+
+## What Paper status and Portfolio show
+
+**Paper status** (Run, Advanced) shows one run at a time:
+
+- the next action, the strategy and its market;
+- your paper position and free cash;
+- that run's own charts;
+- **Pause new buys (doesn't sell)** and **Stop paper run**. A stopped run
+  shows what it leaves behind.
+
+Past paper fills are listed with side, quantity, price and fee. A stop fill
+also shows its trigger price.
+
+**Portfolio history** (Run, Advanced, in a disclosure) shows the journal and
+paper fills across your runs. **Equity** and **Deployments** stay empty until
+a run has a known starting balance. Everything here comes from paper
+simulation. It is not market performance.
+
+## Connect Krell
+
+Krell is the guide in the workstation. Your AI model is her brain. It is
+optional, and Krellbot works without it.
+
+1. Open the **Krell** tab and start the connect wizard. You can also find it
+   under **Settings → AI model**.
+2. **Give Krell a brain.** Read the note, then press **Next** or **Skip**.
+3. **Choose your AI.** Pick a provider, then add your API key or sign in.
+   OpenRouter and ChatGPT offer a sign-in.
+4. **Choose a model.** Recommended models come first. You can search the rest.
+5. **Test the connection**, then press **Finish**.
+
+Your key or sign-in is stored in your operating system's keychain. Krellbot
+never shows a key again and krellbot.dev never receives it. On a machine
+without a persistent keychain, Krellbot shows a warning and stores nothing.
+
+Krell works on paper only. She asks you to confirm changes before they run.
+She cannot go live, read your exchange keys or place real orders. Read every
+action she takes under **Operations → Agent activity**. Set limits under
+**Settings → Agents & limits**.
+
+To use Krellbot from Claude Desktop, Claude Code, Cursor or VS Code instead,
+see [MCP](mcp.md). The client runs `krellbot mcp`.
+
+## Exchange keys (optional)
+
+You do not need an exchange key for paper. If you add one, **Settings →
+Exchange keys** stores it in your operating system's keychain. Create it with
+trade permission on and withdraw permission off. Live trading stays blocked in
+this release, so a key does not let Krellbot place a live order. See
+[live trading](live.md).
+
+## Always-on and cloud
+
+To keep paper runs ticking on a machine that stays on, see
+[Headless / always-on runner](cli.md#headless--always-on-runner-scheduler-plumbing)
+and [private access with Tailscale](cli.md#private-access-from-your-tailscale-devices).
+Cloud lane: [docs/cloud.md](cloud.md) (coming with the cloud lane).
+
+## Where to get help
+
+- Docs: [krellbot.dev/docs](https://krellbot.dev/docs/).
+- Check your install: **Settings → This computer** shows a diagnostic report.
+  In a terminal, `krellbot doctor` prints the same checks, and
+  `krellbot status` lists your armed paper runs.
+- Build details and signing: **Settings → About**, or [evidence](evidence.md).
+- Terminal commands: [CLI commands](cli.md).
+- Security: [SECURITY.md](../SECURITY.md).
+
+## Install details
 
 The site installer downloads a per-user, one-directory frozen release,
 verifies its SHA-256 digest before staging anything, and writes the
 launcher next to your shell's `PATH`.
-
-Choose the endpoint for your OS; `os=mac` is not a Linux installer:
-
-```sh
-# Linux
-curl -fsSL https://krellbot.dev/api/install?os=linux | sh
-# macOS
-curl -fsSL https://krellbot.dev/api/install?os=mac | sh
-```
-
-On Windows (PowerShell):
-
-```powershell
-irm https://krellbot.dev/api/install?os=win | iex
-```
 
 Running `krellbot` with no arguments starts the workstation on loopback
 and opens it in your default browser. `krellbot ui --open` and
@@ -176,7 +257,3 @@ A window is the dates the chart covers. A return without those dates is not a re
 ## What a drawdown is
 
 A drawdown is how far the result fell from a high point before it recovered. A high return with a large drawdown is still a large drawdown.
-
-## What it will not do yet
-
-The client will not place an order until that path exists. With no packs, it tells you none are installed. With a pack, it can show that pack's past history. That history is not a Krellbot fill.
