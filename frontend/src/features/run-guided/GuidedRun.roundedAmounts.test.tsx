@@ -1,6 +1,6 @@
 /**
  * Guided shows money like money (M39.41): the watch step rounds the P&L to
- * the quote's cents and a held quantity to at most 8 places, with the exact
+ * the quote's cents and a held quantity only past 8 places, with the exact
  * engine text in a `title`; the limits step rounds its "about" amounts to
  * cents, half to even, without ".00". Fixture numbers only, not market
  * performance.
@@ -78,8 +78,8 @@ function renderWatch(pnl: string, qty: string): void {
 }
 
 describe("the Guided watch step rounds money for the screen", () => {
-  it("shows the P&L in cents and the held quantity to 8 places, with the exact engine text in the title", async () => {
-    renderWatch("-117.3570248", "2.15644000");
+  it("shows the P&L in cents and rounds a quantity past 8 places, with the exact engine text in the title", async () => {
+    renderWatch("-117.3570248", "2.156440004");
 
     const pnl = screen.getByTestId("run-guided-watch-pnl");
     await waitFor(() => expect(pnl.textContent).toContain("-117.36 USD at the last simulated trade"));
@@ -88,7 +88,13 @@ describe("the Guided watch step rounds money for the screen", () => {
 
     const position = screen.getByTestId("run-guided-watch-position");
     await waitFor(() => expect(position.textContent).toContain("Holding 2.15644 SOL"));
-    expect(position.querySelector("[title*='2.15644000 SOL']")).not.toBeNull();
+    expect(position.querySelector("[title*='2.156440004 SOL']")).not.toBeNull();
+  });
+
+  it("shows a quantity with 8 places or fewer exactly as the engine sends it", async () => {
+    renderWatch("1", "0.00540");
+    const position = screen.getByTestId("run-guided-watch-position");
+    await waitFor(() => expect(position.textContent).toContain("Holding 0.00540 SOL"));
   });
 
   it("says a P&L under a cent is under 0.01, never 0.00 or -0.00", async () => {

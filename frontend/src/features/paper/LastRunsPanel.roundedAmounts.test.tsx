@@ -1,9 +1,9 @@
 /**
  * Paper runs rounds each fill's amounts for the screen only (M39.41): a
- * quantity keeps at most 8 places, a price the digits it needs (at least 2,
- * at most 8), and a fee rounds to the quote's cents, reading "under 0.01"
- * when it is not zero but rounds to it. Each rounded cell keeps the exact
- * engine value in its `title`. On a phone the runs table reflows into one
+ * quantity or a price shows exactly as sent up to 8 places and rounds only
+ * past 8, and a fee rounds to the quote's cents, reading "under 0.01" when
+ * it is not zero but rounds to it. Each rounded cell keeps the exact engine
+ * value in its `title`. On a phone the runs table reflows into one
  * stacked card per run, so a venue, a pair or a timestamp never breaks
  * mid-word. Fixture numbers only, not market performance.
  */
@@ -51,8 +51,8 @@ const FILLS: PaperRunFills = {
   base: "DOGE",
   quote: "USD",
   fills: [
-    { coid: "entry-DOGEUSD-1", side: "buy", kind: "market", qty: "1230.50000000", price: "0.08120000", fee: "0.0034", trigger: null, ts_ms: TS },
-    { coid: "stop-DOGEUSD-1", side: "sell", kind: "stop", qty: "1230.5", price: "0.0797", fee: "0.2650", trigger: "0.080000001", ts_ms: TS },
+    { coid: "entry-DOGEUSD-1", side: "buy", kind: "market", qty: "1230.500000004", price: "0.081200004", fee: "0.0034", trigger: null, ts_ms: TS },
+    { coid: "stop-DOGEUSD-1", side: "sell", kind: "stop", qty: "1230.50000", price: "0.07970", fee: "0.2650", trigger: "0.080000001", ts_ms: TS },
   ],
 };
 
@@ -72,7 +72,7 @@ function cells(row: Element): HTMLElement[] {
 }
 
 describe("Paper runs shows each fill's amounts rounded for the screen", () => {
-  it("rounds quantity, price, fee and stop trigger, keeping the exact engine values in titles", async () => {
+  it("rounds a quantity, price or trigger only past 8 places and a fee to cents, keeping exact values in titles", async () => {
     render(<LastRunsPanel client={client()} />);
     await waitFor(() => expect(screen.getByTestId("paper-last-runs-table")).toBeDefined());
     fireEvent.click(screen.getByTestId("paper-last-runs-row-kraken-DOGEUSD"));
@@ -87,14 +87,15 @@ describe("Paper runs shows each fill's amounts rounded for the screen", () => {
       "under 0.01 USD",
       "—",
     ]);
-    expect(cells(buy)[3].querySelector("[title='1230.50000000 DOGE']")).not.toBeNull();
-    expect(cells(buy)[4].querySelector("[title='0.08120000 USD']")).not.toBeNull();
+    expect(cells(buy)[3].querySelector("[title='1230.500000004 DOGE']")).not.toBeNull();
+    expect(cells(buy)[4].querySelector("[title='0.081200004 USD']")).not.toBeNull();
     expect(cells(buy)[5].querySelector("[title='0.0034 USD']")).not.toBeNull();
 
+    // Up to 8 places a quantity and a price read as sent, trailing zeros and all.
     // 0.2650 is a tie at the cent: half to even keeps 0.26, not 0.27.
     expect(cells(sell).slice(3, 7).map((cell) => cell.textContent)).toEqual([
-      "1230.5 DOGE",
-      "0.0797 USD",
+      "1230.50000 DOGE",
+      "0.07970 USD",
       "0.26 USD",
       "0.08 USD",
     ]);

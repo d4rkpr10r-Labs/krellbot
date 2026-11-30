@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
-import { formatWholeOrCents } from "../../components/format/decimalFormat";
+import {
+  exactTitle,
+  formatPrice,
+  formatQuantity,
+  formatWholeOrCents,
+} from "../../components/format/decimalFormat";
 import { DiagnosticReport } from "../diagnostics/DiagnosticReport";
 import { getCsrf } from "../../session";
 import { paperMarketAvailability } from "./marketAvailability";
@@ -286,12 +291,6 @@ function unknownMessage(command: CommandName, reason: unknown): string {
   );
 }
 
-/**
- * The owned-position sentence the armed paper branch renders. Every value
- * is quoted verbatim from the `GET /api/v1/paper/position` body — the
- * decimal strings are never re-formatted or zero-trimmed, so the sentence
- * is evidence about the persisted `paper-<venue>.json`, not a computation.
- */
 /** Quote asset from a venue pair spelling (mirrors paper ``base_quote``). */
 function quoteAssetFromPair(pair: string | undefined): string {
   if (pair === undefined || pair === "") {
@@ -311,8 +310,17 @@ function quoteAssetFromPair(pair: string | undefined): string {
   return pair.length >= 3 ? pair.slice(-3) : "";
 }
 
-function positionSentence(position: PaperPosition): string {
-  const parts = (position.holdings ?? []).map((row) => `${row.qty} ${row.symbol}`);
+/**
+ * The owned-position sentence the armed paper branch renders, from the
+ * `GET /api/v1/paper/position` body, never computed. A held quantity reads
+ * as sent up to 8 places and is rounded for display only past 8 (M39.41).
+ * With `exact` the sentence quotes the persisted `paper-<venue>.json`
+ * strings digit for digit, for its `title`.
+ */
+function positionSentence(position: PaperPosition, exact = false): string {
+  const parts = (position.holdings ?? []).map(
+    (row) => `${exact ? row.qty : (formatQuantity(row.qty) ?? row.qty)} ${row.symbol}`,
+  );
   const owned = parts.length > 0 ? parts.join(", ") : "no open position";
   const quote = quoteAssetFromPair(position.pair);
   const cash =
@@ -320,6 +328,12 @@ function positionSentence(position: PaperPosition): string {
       ? `${position.free_cash}${quote !== "" ? ` ${quote}` : ""}`
       : "";
   return cash !== "" ? `Owned position: ${owned} — free cash ${cash}` : `Owned position: ${owned}`;
+}
+
+/** The exact position sentence for a `title`, when the rounded one differs. */
+function positionTitle(position: PaperPosition): string | undefined {
+  const exact = positionSentence(position, true);
+  return exact === positionSentence(position) ? undefined : exact;
 }
 
 /**
@@ -339,8 +353,10 @@ function keptRestingStop(
 
 /**
  * The resting stop line beside the Owned position sentence. The stop is
- * quoted as `/api/v1/paper/details` serves it, in the pair's quote asset,
- * with the time this panel read it. A missing value is 'unavailable'.
+ * the price `/api/v1/paper/details` serves, through the shared price rule
+ * (M39.41: as sent up to 8 places), in the pair's quote asset, with the
+ * time this panel read it. A rounded stop keeps its exact price in a
+ * `title`. A missing value is 'unavailable'.
  */
 function RestingStopLine({
   read,
@@ -372,9 +388,13 @@ function RestingStopLine({
       className={read.stop !== null ? "kbot-paper-status__pack" : "kbot-paper-status__empty"}
       data-testid="paper-resting-stop"
     >
-      {read.stop !== null
-        ? `Resting stop ${read.stop}${quote !== "" ? ` ${quote}` : ""}`
-        : "Resting stop unavailable"}
+      {read.stop !== null ? (
+        <span title={exactTitle(read.stop, quote, formatPrice(read.stop, quote))}>
+          Resting stop {formatPrice(read.stop, quote) ?? `${read.stop}${quote !== "" ? ` ${quote}` : ""}`}
+        </span>
+      ) : (
+        "Resting stop unavailable"
+      )}
       , as of <time dateTime={readAt.toISOString()}>{readAt.toLocaleTimeString()}</time>
     </p>
   );
@@ -1987,9 +2007,9 @@ export function StatusPanel({
                 see Armed paper runs for the full list.
               </p>
             ) : null}
-            {/* The owned position + free cash, read verbatim from the
-                persisted paper state via `GET /api/v1/paper/position`.
-                Quoted, never computed: a refused wire variant or a failed
+            {/* The owned position + free cash, read from the persisted
+                paper state via `GET /api/v1/paper/position`; a quantity
+                rounds for display only past 8 places. Never computed: a refused wire variant or a failed
                 read renders the honest unavailable line instead of a
                 zero position. */}
             {state.positionError !== null ? (
@@ -2010,6 +2030,7 @@ export function StatusPanel({
                       : ""
                   }`}
                   data-testid="paper-position"
+                  title={positionTitle(state.position)}
                   aria-pressed={positionSelected}
                   onClick={() => {
                     onPositionSelect(
@@ -2023,6 +2044,7 @@ export function StatusPanel({
                 <p
                   className="kbot-paper-status__position"
                   data-testid="paper-position"
+                  title={positionTitle(state.position)}
                 >
                   {positionSentence(state.position)}
                 </p>

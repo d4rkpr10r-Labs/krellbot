@@ -1,9 +1,11 @@
 /**
- * Paper status rounds engine amounts for the screen only (M39.41): the
- * daily loss limit's amount reads in cents without ".00". Fixture numbers
- * only, not market performance.
+ * Paper status rounds engine amounts for the screen only (M39.41): a held
+ * quantity and the resting stop read exactly as sent up to 8 places and
+ * round only past 8, the exact text stays in a `title`, and the daily loss
+ * limit's amount reads in cents without ".00". Fixture numbers only, not
+ * market performance.
  */
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StatusPanel } from "./StatusPanel";
 import type { PaperClient, PaperDailyLossLimit, PaperDetails, PaperPosition, PaperStatus } from "./client";
@@ -103,6 +105,43 @@ function makeClient(overrides: Partial<PaperClient> = {}): PaperClient {
 }
 
 describe("Paper status shows engine amounts rounded for the screen", () => {
+  it("shows a held quantity with 8 places or fewer exactly as sent", async () => {
+    render(<StatusPanel client={makeClient({ getPosition: vi.fn().mockResolvedValue(position({ free_cash: "250.50" })) })} />);
+
+    const owned = await screen.findByTestId("paper-position");
+    expect(owned.textContent).toBe("Owned position: 2153.12345000 DOGE — free cash 250.50 USD");
+    expect(owned.getAttribute("title")).toBeNull();
+  });
+
+  it("rounds a held quantity past 8 places, with the exact sentence in the title", async () => {
+    const long = position({ free_cash: "250.50", holdings: [{ symbol: "DOGE", qty: "2153.123450004" }] });
+    render(<StatusPanel client={makeClient({ getPosition: vi.fn().mockResolvedValue(long) })} />);
+
+    const owned = await screen.findByTestId("paper-position");
+    expect(owned.textContent).toBe("Owned position: 2153.12345 DOGE — free cash 250.50 USD");
+    expect(owned.getAttribute("title")).toBe("Owned position: 2153.123450004 DOGE — free cash 250.50 USD");
+  });
+
+  it("shows a resting stop as sent up to 8 places: 0.0812 never reads 0.08, 1634.1 is not padded", async () => {
+    render(<StatusPanel client={makeClient()} />);
+    const stop = await screen.findByTestId("paper-resting-stop");
+    await waitFor(() => expect(stop.textContent).toMatch(/^Resting stop 0\.0812 USD, as of /));
+    expect(stop.querySelector("[title]")).toBeNull();
+
+    cleanup();
+    render(<StatusPanel client={makeClient({ getDetails: vi.fn().mockResolvedValue(details({ resting_stop: "1634.1" })) })} />);
+    const canonical = await screen.findByTestId("paper-resting-stop");
+    await waitFor(() => expect(canonical.textContent).toMatch(/^Resting stop 1634\.1 USD, as of /));
+  });
+
+  it("rounds a resting stop past 8 places and keeps the exact price in the title", async () => {
+    render(<StatusPanel client={makeClient({ getDetails: vi.fn().mockResolvedValue(details({ resting_stop: "165.670000004" })) })} />);
+
+    const stop = await screen.findByTestId("paper-resting-stop");
+    await waitFor(() => expect(stop.textContent).toMatch(/^Resting stop 165\.67 USD, as of /));
+    expect(stop.querySelector("[title='165.670000004 USD']")).not.toBeNull();
+  });
+
   it("reads the daily loss limit's amount in cents, without .00 for a whole amount", async () => {
     render(<StatusPanel client={makeClient()} />);
     fireEvent.click(await screen.findByTestId("paper-daily-loss-limit-toggle"));

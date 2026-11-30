@@ -123,29 +123,36 @@ describe("money in the quote's cents", () => {
 });
 
 describe("unit prices, quantities and percentages", () => {
-  it("keeps the digits a price needs: at least 2, at most 8, trailing zeros trimmed", () => {
+  it("shows a price exactly as sent up to 8 places, neither padded nor trimmed", () => {
     expect(formatPrice("0.0812")).toBe("0.0812");
-    expect(formatPrice("0.08120000")).toBe("0.0812");
+    expect(formatPrice("0.08120000")).toBe("0.08120000");
     expect(formatPrice("62408.91")).toBe("62408.91");
-    expect(formatPrice("1634.1")).toBe("1634.10");
+    expect(formatPrice("1634.1")).toBe("1634.1");
+    expect(formatPrice("1634.10")).toBe("1634.10");
     expect(formatPrice("165.67", "USD")).toBe("165.67 USD");
-    expect(formatPrice("100")).toBe("100.00");
-    expect(formatPrice("0.000012345678")).toBe("0.00001235");
+    expect(formatPrice("100")).toBe("100");
+    expect(formatPrice(" 3.8 ")).toBe("3.8");
     expect(formatPrice("x")).toBeNull();
   });
 
-  it("keeps a price under a cent readable instead of 0.00", () => {
-    expect(formatPrice("0.0034")).toBe("0.0034");
-    expect(formatPrice("0.000000004")).toBe("0.00");
+  it("rounds a price past 8 places half to even to 8, trailing zeros trimmed", () => {
+    expect(formatPrice("0.000012345678")).toBe("0.00001235");
+    expect(formatPrice("165.670000004", "USD")).toBe("165.67 USD");
+    expect(formatPrice("0.123456785")).toBe("0.12345678");
+    expect(formatPrice("0.123456775")).toBe("0.12345678");
+    expect(formatPrice("0.000000004")).toBe("0");
+    expect(formatPrice("1.5E-3")).toBe("0.0015");
   });
 
-  it("keeps up to 8 places of a base quantity, trailing zeros trimmed", () => {
-    expect(formatQuantity("2.15644000")).toBe("2.15644");
-    expect(formatQuantity("0.00540")).toBe("0.0054");
+  it("shows a base quantity exactly as sent up to 8 places, and rounds a longer one", () => {
+    expect(formatQuantity("2.15644000")).toBe("2.15644000");
+    expect(formatQuantity("0.00540")).toBe("0.00540");
     expect(formatQuantity("26.56026")).toBe("26.56026");
+    expect(formatQuantity("3.000", "SOL")).toBe("3.000 SOL");
+    expect(formatQuantity("0.00000")).toBe("0.00000");
+    expect(formatQuantity("62.538182660")).toBe("62.53818266");
     expect(formatQuantity("0.123456789")).toBe("0.12345679");
-    expect(formatQuantity("3.000", "SOL")).toBe("3 SOL");
-    expect(formatQuantity("0.00000")).toBe("0");
+    expect(formatQuantity("0.100000000000000001", "ETH")).toBe("0.1 ETH");
   });
 
   it("shows a computed percentage with exactly two places", () => {

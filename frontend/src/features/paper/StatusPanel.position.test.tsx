@@ -105,7 +105,7 @@ describe("StatusPanel owned position (after Arm)", () => {
     // Every decimal string is quoted from the wire, never re-formatted:
     // the seeded values keep their full precision exactly as persisted.
     expect(sentence.textContent).toBe(
-      "Owned position: 62.538182660 SUI — free cash 748.874640020 USD",
+      "Owned position: 62.53818266 SUI — free cash 748.874640020 USD",
     );
     await waitFor(() => {
       expect(client.getPosition).toHaveBeenCalledTimes(1);

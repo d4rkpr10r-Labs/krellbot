@@ -8,8 +8,8 @@
  *
  * - Money (cash, P&L, fees, notional): the quote's cents. An amount that
  *   is not zero but rounds to zero reads "under 0.01 USD".
- * - Unit prices: the digits they need, at least 2 and at most 8.
- * - Base quantities: up to 8 places.
+ * - Unit prices and base quantities: exactly as the wire gives them up to 8
+ *   places; a longer value rounds to 8 places, trailing zeros trimmed.
  * - Computed percentages: two places.
  * - Chart axes: the precision the step between ticks needs.
  */
@@ -105,10 +105,31 @@ export function formatQuoteCents(text: string): string | null {
   return roundHalfEven(text, 2);
 }
 
-/** Up to `maxPlaces` (half to even), trailing zeros trimmed down to `minPlaces`. */
-function trimmedDecimal(text: string, minPlaces: number, maxPlaces: number): string | null {
-  const rounded = roundHalfEven(text, maxPlaces);
-  return rounded === null ? null : trimZeros(rounded, minPlaces);
+/** Most places a unit price or a base quantity shows. */
+const UNIT_PLACES = 8;
+
+const PLAIN_DECIMAL = /^[-+]?\d+(?:\.(\d+))?$/;
+
+/**
+ * A price or a quantity: a plain decimal with at most 8 places is shown
+ * exactly as sent, neither padded nor trimmed ("1634.1", "0.00540"). A
+ * longer one rounds half to even to 8 places, trailing zeros trimmed.
+ */
+function upToEightPlaces(text: string): string | null {
+  const trimmed = text.trim();
+  const plain = PLAIN_DECIMAL.exec(trimmed);
+  if (plain !== null && (plain[1] ?? "").length <= UNIT_PLACES) {
+    return trimmed;
+  }
+  const value = parseDecimal(trimmed);
+  if (value === null) {
+    return null;
+  }
+  if (value.scale <= UNIT_PLACES) {
+    // Exponent notation within 8 places, spelled out at its own places.
+    return render(value.digits, value.scale, value.negative);
+  }
+  return trimZeros(render(toUnits(value, UNIT_PLACES), UNIT_PLACES, value.negative), 0);
 }
 
 const QUOTE_CENTS: Readonly<Record<string, number>> = {
@@ -158,17 +179,17 @@ export function formatMoneyNumber(text: string, quote: string): string | null {
 }
 
 /**
- * A unit price keeps the digits it needs: at least 2 places, at most 8,
- * trailing zeros trimmed. "0.0812" stays "0.0812", "1634.1" reads "1634.10".
+ * A unit price: as sent up to 8 places ("0.0812", "1634.1"), else rounded
+ * to 8 and trimmed ("0.000012345678" → "0.00001235").
  */
 export function formatPrice(text: string, quote = ""): string | null {
-  const price = trimmedDecimal(text, 2, 8);
+  const price = upToEightPlaces(text);
   return price === null ? null : withCode(price, quote);
 }
 
-/** A base quantity: up to 8 places, trailing zeros trimmed ("2.15644000" → "2.15644"). */
+/** A base quantity: as sent up to 8 places ("0.00540"), else rounded to 8 and trimmed. */
 export function formatQuantity(text: string, asset = ""): string | null {
-  const qty = trimmedDecimal(text, 0, 8);
+  const qty = upToEightPlaces(text);
   return qty === null ? null : withCode(qty, asset);
 }
 

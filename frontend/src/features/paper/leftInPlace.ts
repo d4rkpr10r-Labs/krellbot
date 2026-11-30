@@ -77,8 +77,8 @@ export function leftInPlaceKey(run: { venue: string; pack_id: string; pair: stri
 
 /**
  * The plain sentence each surface shows for a stopped run's leftovers. The
- * wire values stay exact; the screen shows the quantity to at most 8 places
- * and the stop price with the digits it needs (M39.41).
+ * wire values stay exact; the screen shows the quantity and the stop price
+ * as sent up to 8 places, rounding only past 8 (M39.41).
  */
 export function leftInPlaceSentence(left: PaperLeftInPlace): string {
   const stop = left.stop === null ? "with no stop" : `stop at ${formatPrice(left.stop) ?? left.stop}`;

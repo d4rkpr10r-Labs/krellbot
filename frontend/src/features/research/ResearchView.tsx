@@ -459,7 +459,7 @@ function readOperands(condition: TraceCondition): string | null {
   ].join(" ");
 }
 
-/** The trace's stop price, with the digits a price needs (M39.41). */
+/** The trace's stop price, through the shared price rule (M39.41). */
 function readStopPrice(bar: TraceBar | undefined): string | null {
   const stop = bar?.target?.stop_price;
   return typeof stop === "number" && Number.isFinite(stop)
@@ -605,8 +605,8 @@ function describeBarDecision(
 }
 
 /**
- * One fill leg: the quantity to at most 8 places, the price with the digits
- * it needs and the fee in cents (M39.41). With `exact`, the wire values.
+ * One fill leg: the quantity and the price as sent up to 8 places (rounded
+ * only past 8) and the fee in cents (M39.41). With `exact`, the wire values.
  */
 function formatFillLeg(leg: FillLeg, exact = false): string {
   const qty = exact ? leg.qty : (formatQuantity(leg.qty) ?? leg.qty);

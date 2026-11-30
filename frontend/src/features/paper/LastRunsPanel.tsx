@@ -117,9 +117,9 @@ type FillPrices =
 type AmountKind = "quantity" | "price" | "money";
 
 /**
- * One engine amount with its asset, rounded for the screen: a quantity or
- * a price keeps up to 8 places (trailing zeros trimmed, a price at least
- * 2), a fee rounds to the quote's cents. The exact value is its `title`.
+ * One engine amount with its asset, as the screen shows it: a quantity or a
+ * price exactly as sent up to 8 places (rounded only past 8), a fee in the
+ * quote's cents. A rounded value keeps its exact text in a `title`.
  */
 function Amount({ value, asset, kind }: { value: string; asset: string; kind: AmountKind }): JSX.Element {
   const shown =
