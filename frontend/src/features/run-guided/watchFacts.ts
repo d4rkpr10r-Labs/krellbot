@@ -1,7 +1,10 @@
 /**
- * The watch step's plain words (M39.13). Every value is quoted from an
- * engine read: decimal strings are never reformatted or recomputed, and the
- * paper label comes from the read's own `mode` field, never from this file.
+ * The watch step's plain words (M39.13). Every value comes from an engine
+ * read and is never recomputed. The screen rounds it for display only
+ * (M39.41, `components/format`): a quantity only past 8 places, and pretend
+ * cash and P&L to the quote's cents; with `exact` each sentence quotes the
+ * wire text, for a `title`. The paper label comes from the read's own
+ * `mode` field, never from this file.
  */
 import type {
   FleetArmedDeployment,
@@ -12,6 +15,7 @@ import type {
   PaperPosition,
   PaperStatusSelect,
 } from "../paper/client";
+import { formatMoney, formatQuantity, isUnderText } from "../../components/format/decimalFormat";
 import { lossLimitHoldText, type LossLimitHold } from "../paper/entriesHold";
 import { heldEntriesClause } from "../paper/refusalWords";
 
@@ -108,25 +112,51 @@ export function engineLossLimitText(read: PaperDailyLossLimit): string {
     : "Off. New buys are never held for a daily loss.";
 }
 
-/** The owned position and pretend cash, quoted from `GET /api/v1/paper/position`. */
-export function positionText(position: PaperPosition): string {
+/** How a sentence shows the engine's numbers: rounded for the screen, or the exact wire text. */
+export type FactWording = { exact?: boolean };
+
+/** The owned position and pretend cash, from `GET /api/v1/paper/position`. */
+export function positionText(position: PaperPosition, { exact = false }: FactWording = {}): string {
   const pair = position.pair ?? "";
-  const cash = typeof position.free_cash === "string" ? withQuote(position.free_cash, pair) : null;
-  const held = (position.holdings ?? []).map((row) => `${row.qty} ${row.symbol}`);
+  const cash =
+    typeof position.free_cash === "string"
+      ? ((exact ? null : formatMoney(position.free_cash, quoteAssetOf(pair))) ?? withQuote(position.free_cash, pair))
+      : null;
+  const held = (position.holdings ?? []).map(
+    (row) => `${exact ? row.qty : (formatQuantity(row.qty) ?? row.qty)} ${row.symbol}`,
+  );
   if (held.length > 0) {
     const holding = `Holding ${held.join(", ")}`;
     return cash !== null ? `${holding}, with ${cash} of pretend cash left` : holding;
   }
-  return cash !== null ? `No open position. ${cash} of pretend cash.` : "No open position.";
+  if (cash === null) {
+    return "No open position.";
+  }
+  // The cash opens its own sentence: "Under 0.01 USD of pretend cash."
+  const opening = isUnderText(cash) ? `U${cash.slice(1)}` : cash;
+  return `No open position. ${opening} of pretend cash.`;
 }
 
-/** The engine's P&L at the run's last simulated trade (`GET /api/v1/paper/chart`). */
-export function pnlText(chart: PaperChart, pair: string): string {
+/**
+ * The engine's P&L at the run's last simulated trade (`GET /api/v1/paper/chart`),
+ * in the quote's cents. A P&L under a cent keeps its sign in words: "A loss
+ * under 0.01 USD …" or "A gain under 0.01 USD …".
+ */
+export function pnlText(chart: PaperChart, pair: string, { exact = false }: FactWording = {}): string {
   const last = chart.pnl.at(-1);
   if (last === undefined) {
     return "No simulated trades yet, so there is no P&L.";
   }
-  return `${withQuote(last.value, pair)} at the last simulated trade`;
+  const shown = exact ? null : formatMoney(last.value, quoteAssetOf(pair));
+  if (shown !== null && isUnderText(shown)) {
+    return `${last.value.trim().startsWith("-") ? "A loss" : "A gain"} ${shown} at the last simulated trade`;
+  }
+  return `${shown ?? withQuote(last.value, pair)} at the last simulated trade`;
+}
+
+/** The exact sentence for a `title`, when the rounded one on screen differs. */
+export function exactWording(shown: string, exact: string): string | undefined {
+  return shown === exact ? undefined : exact;
 }
 
 /** A market check time from the engine, in milliseconds since 1970, as local time. */

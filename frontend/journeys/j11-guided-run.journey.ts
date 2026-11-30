@@ -25,6 +25,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../e2e/journey-harness/journey-harness";
 import { REPO_ROOT } from "../e2e/journey-harness/spawn-layer";
 import { clickNav, readJournalTicks, readRevisionId, validateRevision } from "./helpers/journey-steps";
+import { cashOnScreen } from "./helpers/cashOnScreen";
 import { tickPaper } from "./helpers/paper-steps";
 
 const STARTER_ID = "starter-dual-ma-crossover";
@@ -144,7 +145,7 @@ test("J11.1 From a fresh home I can check a free starter, arm it on paper from G
   await expect(fact(page, "timeframe")).toContainText("1h, one price bar every hour");
   await expect(fact(page, "entries")).toHaveText(/New buys\s*On$/);
   await expect(fact(page, "last-check")).toContainText("Waiting for the first market check.");
-  await expect(fact(page, "position")).toContainText("No open position. 1000 USD of pretend cash.");
+  await expect(fact(page, "position")).toContainText("No open position. 1000.00 USD of pretend cash.");
   await expect(fact(page, "position")).toContainText("Paper · simulated");
   await expect(fact(page, "pnl")).toContainText("No simulated trades yet, so there is no P&L.");
   await expect(fact(page, "pnl")).toContainText("Paper · simulated");
@@ -185,9 +186,15 @@ test("J11.1 From a fresh home I can check a free starter, arm it on paper from G
   expect(state.balances.SUI).toBe(bought.owned_qty_after);
 
   // The watch step updates by itself after the market check.
-  await expect(fact(page, "position")).toContainText(
-    `Holding ${state.balances.SUI} SUI, with ${state.balances.USD} USD of pretend cash left`,
+  // Pretend cash on screen is the wallet's cash to the cent (M39.41); the sentence's title quotes it exactly.
+  const position = fact(page, "position");
+  await expect(position).toContainText(
+    `Holding ${state.balances.SUI} SUI, with ${cashOnScreen(state.balances.USD)} USD of pretend cash left`,
     { timeout: NEXT_HEALTH_READ },
+  );
+  const titled = position.locator("[title]");
+  expect((await titled.count()) > 0 ? await titled.first().getAttribute("title") : await position.innerText()).toContain(
+    `Holding ${state.balances.SUI} SUI, with ${state.balances.USD} USD of pretend cash left`,
   );
   await expect(fact(page, "position")).toContainText("Paper · simulated");
   const pnl = fact(page, "pnl");

@@ -48,6 +48,7 @@ import {
   engineLossLimitText,
   engineStrategyLabel,
   entriesText,
+  exactWording,
   isPaperLabel,
   pnlText,
   positionText,
@@ -319,7 +320,10 @@ export function WatchRunFacts({
         <Fact id="position" term="Position">
           {position.status === "ready" && forMarket(position.value, select) ? (
             <>
-              {positionText(position.value)} <EngineTag mode={position.value.mode} />
+              <span title={exactWording(positionText(position.value), positionText(position.value, { exact: true }))}>
+                {positionText(position.value)}
+              </span>{" "}
+              <EngineTag mode={position.value.mode} />
             </>
           ) : position.status === "loading" ? (
             reading
@@ -332,7 +336,10 @@ export function WatchRunFacts({
         <Fact id="pnl" term="P&L">
           {chart.status === "ready" && forMarket(chart.value, select) ? (
             <>
-              {pnlText(chart.value, pair)} <EngineTag mode={chart.value.mode} />
+              <span title={exactWording(pnlText(chart.value, pair), pnlText(chart.value, pair, { exact: true }))}>
+                {pnlText(chart.value, pair)}
+              </span>{" "}
+              <EngineTag mode={chart.value.mode} />
             </>
           ) : chart.status === "loading" ? (
             reading

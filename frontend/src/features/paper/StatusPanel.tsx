@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import {
+  exactTitle,
+  formatMoney,
+  formatPrice,
+  formatQuantity,
+  formatWholeOrCents,
+} from "../../components/format/decimalFormat";
 import { DiagnosticReport } from "../diagnostics/DiagnosticReport";
 import { getCsrf } from "../../session";
 import { paperMarketAvailability } from "./marketAvailability";
@@ -20,7 +27,7 @@ import { PaperHealthDetails, usePaperHealth } from "./paperHealth";
 import { entriesStatusText, useLossLimitHold } from "./entriesHold";
 import type { RehearsalClient } from "./rehearsalClient";
 import { summarizePaperCommandRefusal } from "./paperCommandRefusalSummary";
-import { leftInPlaceSentence } from "./leftInPlace";
+import { leftInPlaceSentence, leftInPlaceTitle } from "./leftInPlace";
 import { refusalSentence } from "./refusalWords";
 import {
   CLOSE_POSITION_DISCLOSURE,
@@ -285,12 +292,6 @@ function unknownMessage(command: CommandName, reason: unknown): string {
   );
 }
 
-/**
- * The owned-position sentence the armed paper branch renders. Every value
- * is quoted verbatim from the `GET /api/v1/paper/position` body — the
- * decimal strings are never re-formatted or zero-trimmed, so the sentence
- * is evidence about the persisted `paper-<venue>.json`, not a computation.
- */
 /** Quote asset from a venue pair spelling (mirrors paper ``base_quote``). */
 function quoteAssetFromPair(pair: string | undefined): string {
   if (pair === undefined || pair === "") {
@@ -310,15 +311,32 @@ function quoteAssetFromPair(pair: string | undefined): string {
   return pair.length >= 3 ? pair.slice(-3) : "";
 }
 
-function positionSentence(position: PaperPosition): string {
-  const parts = (position.holdings ?? []).map((row) => `${row.qty} ${row.symbol}`);
+/**
+ * The owned-position sentence the armed paper branch renders, from the
+ * `GET /api/v1/paper/position` body, never computed. The screen rounds for
+ * display only (M39.41): free cash to the quote's cents, and a held
+ * quantity only past 8 places. With `exact` the sentence quotes the
+ * persisted `paper-<venue>.json` strings digit for digit, for its `title`.
+ */
+function positionSentence(position: PaperPosition, exact = false): string {
+  const parts = (position.holdings ?? []).map(
+    (row) => `${exact ? row.qty : (formatQuantity(row.qty) ?? row.qty)} ${row.symbol}`,
+  );
   const owned = parts.length > 0 ? parts.join(", ") : "no open position";
   const quote = quoteAssetFromPair(position.pair);
+  const rounded =
+    position.free_cash !== undefined && !exact ? formatMoney(position.free_cash, quote) : null;
   const cash =
     position.free_cash !== undefined
-      ? `${position.free_cash}${quote !== "" ? ` ${quote}` : ""}`
+      ? (rounded ?? `${position.free_cash}${quote !== "" ? ` ${quote}` : ""}`)
       : "";
   return cash !== "" ? `Owned position: ${owned} — free cash ${cash}` : `Owned position: ${owned}`;
+}
+
+/** The exact position sentence for a `title`, when the rounded one differs. */
+function positionTitle(position: PaperPosition): string | undefined {
+  const exact = positionSentence(position, true);
+  return exact === positionSentence(position) ? undefined : exact;
 }
 
 /**
@@ -338,8 +356,10 @@ function keptRestingStop(
 
 /**
  * The resting stop line beside the Owned position sentence. The stop is
- * quoted as `/api/v1/paper/details` serves it, in the pair's quote asset,
- * with the time this panel read it. A missing value is 'unavailable'.
+ * the price `/api/v1/paper/details` serves, through the shared price rule
+ * (M39.41: as sent up to 8 places), in the pair's quote asset, with the
+ * time this panel read it. A rounded stop keeps its exact price in a
+ * `title`. A missing value is 'unavailable'.
  */
 function RestingStopLine({
   read,
@@ -371,9 +391,13 @@ function RestingStopLine({
       className={read.stop !== null ? "kbot-paper-status__pack" : "kbot-paper-status__empty"}
       data-testid="paper-resting-stop"
     >
-      {read.stop !== null
-        ? `Resting stop ${read.stop}${quote !== "" ? ` ${quote}` : ""}`
-        : "Resting stop unavailable"}
+      {read.stop !== null ? (
+        <span title={exactTitle(read.stop, quote, formatPrice(read.stop, quote))}>
+          Resting stop {formatPrice(read.stop, quote) ?? `${read.stop}${quote !== "" ? ` ${quote}` : ""}`}
+        </span>
+      ) : (
+        "Resting stop unavailable"
+      )}
       , as of <time dateTime={readAt.toISOString()}>{readAt.toLocaleTimeString()}</time>
     </p>
   );
@@ -504,9 +528,10 @@ function dailyLossLimitSentence(read: DailyLossLimitRead): string {
   if (pct === null) {
     return "Off. New buys are never held for a daily loss.";
   }
+  // The amount is the typed percent of the typed starting cash: cents, without ".00".
   const limit =
     typeof read.limit_amount === "string" && read.limit_amount !== ""
-      ? `${pct}% of starting cash (${read.limit_amount})`
+      ? `${pct}% of starting cash (${formatWholeOrCents(read.limit_amount) ?? read.limit_amount})`
       : `${pct}% of starting cash`;
   if (read.code === "daily_loss_limit" || read.code === "loss_limit_unavailable") {
     return refusalSentence(read.code, { limit, reason: read.reason });
@@ -737,7 +762,7 @@ function DailyLossLimitControl({
  * run's Stop button; a stop made elsewhere (the fleet, the armed records)
  * leaves focus where it is.
  */
-function StoppedNote({ text, focus }: { text: string; focus: boolean }): JSX.Element {
+function StoppedNote({ text, title, focus }: { text: string; title?: string; focus: boolean }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (focus) {
@@ -752,7 +777,7 @@ function StoppedNote({ text, focus }: { text: string; focus: boolean }): JSX.Ele
       className="kbot-paper-status__stopped-note"
       data-testid="paper-status-stopped-note"
     >
-      <p>{text}</p>
+      <p title={title}>{text}</p>
     </div>
   );
 }
@@ -781,9 +806,13 @@ function marketLabel(row: Pick<PaperStatus, "pack_id" | "venue" | "pair"> | null
 
 /**
  * What a just-stopped run left in its paper wallet, as the stop note's
- * sentence, or null when nothing is left or it cannot be read. Never throws.
+ * sentence and, when the sentence is rounded, its exact form for a `title`;
+ * null when nothing is left or it cannot be read. Never throws.
  */
-async function leftInPlaceNote(client: PaperClient, stopped: PaperStatus | null): Promise<string | null> {
+async function leftInPlaceNote(
+  client: PaperClient,
+  stopped: PaperStatus | null,
+): Promise<{ text: string; exact: string | undefined } | null> {
   const read = client.getLeftInPlace;
   if (typeof read !== "function" || !stopped?.venue || !stopped.pair) {
     return null;
@@ -795,7 +824,9 @@ async function leftInPlaceNote(client: PaperClient, stopped: PaperStatus | null)
       (row) =>
         row.venue === venue && row.pair === pair && (pack_id === undefined || row.pack_id === pack_id),
     );
-    return run !== undefined ? leftInPlaceSentence(run.left_in_place) : null;
+    return run !== undefined
+      ? { text: leftInPlaceSentence(run.left_in_place), exact: leftInPlaceTitle(run.left_in_place) }
+      : null;
   } catch {
     return null;
   }
@@ -1335,7 +1366,7 @@ export function StatusPanel({
   // has asked for a market since.
   const propKey = `${propSelect ? `${propSelect.venue}\0${propSelect.pair}` : ""}\0${selectRequest}`;
   const [followed, setFollowed] = useState<{ propKey: string; market: PaperStatusSelect } | null>(null);
-  const [stoppedNote, setStoppedNote] = useState<{ text: string; focus: boolean } | null>(null);
+  const [stoppedNote, setStoppedNote] = useState<{ text: string; title?: string; focus: boolean } | null>(null);
   useEffect(() => {
     setStoppedNote(null);
   }, [propKey]);
@@ -1623,7 +1654,8 @@ export function StatusPanel({
     if (epoch !== epochRef.current) {
       return "stale";
     }
-    const note = left === null ? `Stopped ${marketLabel(stopped)}.` : `Stopped ${marketLabel(stopped)}. ${left}`;
+    const note = left === null ? `Stopped ${marketLabel(stopped)}.` : `Stopped ${marketLabel(stopped)}. ${left.text}`;
+    const exactNote = left?.exact !== undefined ? `Stopped ${marketLabel(stopped)}. ${left.exact}` : undefined;
     if (
       !next ||
       next.armed !== true ||
@@ -1631,12 +1663,13 @@ export function StatusPanel({
       !next.pair ||
       (next.venue === stopped?.venue && next.pair === stopped?.pair)
     ) {
-      setStoppedNote({ text: note, focus });
+      setStoppedNote({ text: note, title: exactNote, focus });
       return "none";
     }
     setFollowed({ propKey, market: { venue: next.venue, pair: next.pair } });
     dispatch({ type: "status", status: next });
-    setStoppedNote({ text: `${note} Showing ${marketLabel(next)}, still running.`, focus });
+    const still = ` Showing ${marketLabel(next)}, still running.`;
+    setStoppedNote({ text: `${note}${still}`, title: exactNote !== undefined ? `${exactNote}${still}` : undefined, focus });
     return "followed";
   };
 
@@ -1953,7 +1986,9 @@ export function StatusPanel({
           {nextActionLabel}
         </p>
       </header>
-      {stoppedNote !== null ? <StoppedNote text={stoppedNote.text} focus={stoppedNote.focus} /> : null}
+      {stoppedNote !== null ? (
+        <StoppedNote text={stoppedNote.text} title={stoppedNote.title} focus={stoppedNote.focus} />
+      ) : null}
       <div className="kbot-paper-status__body">
         <div
           className="kbot-paper-status__first-viewport"
@@ -1985,9 +2020,9 @@ export function StatusPanel({
                 see Armed paper runs for the full list.
               </p>
             ) : null}
-            {/* The owned position + free cash, read verbatim from the
-                persisted paper state via `GET /api/v1/paper/position`.
-                Quoted, never computed: a refused wire variant or a failed
+            {/* The owned position + free cash, read from the persisted
+                paper state via `GET /api/v1/paper/position`; free cash is
+                rounded for display only. Never computed: a refused wire variant or a failed
                 read renders the honest unavailable line instead of a
                 zero position. */}
             {state.positionError !== null ? (
@@ -2008,6 +2043,7 @@ export function StatusPanel({
                       : ""
                   }`}
                   data-testid="paper-position"
+                  title={positionTitle(state.position)}
                   aria-pressed={positionSelected}
                   onClick={() => {
                     onPositionSelect(
@@ -2021,6 +2057,7 @@ export function StatusPanel({
                 <p
                   className="kbot-paper-status__position"
                   data-testid="paper-position"
+                  title={positionTitle(state.position)}
                 >
                   {positionSentence(state.position)}
                 </p>

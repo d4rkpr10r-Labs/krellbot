@@ -40,6 +40,7 @@ import {
   type PaperClient,
   type PaperDailyLossLimitClient,
 } from "../paper/client";
+import { formatWholeOrCents, isUnderText } from "../../components/format/decimalFormat";
 import { paperMarketAvailability } from "../paper/marketAvailability";
 import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
 import { isValidLossLimitPct } from "../paper/StatusPanel";
@@ -212,11 +213,26 @@ function watchCopy(watch: Watch): { progress: string; title: string; explain: st
   };
 }
 
-/** The example amounts in the plain explanations: the person's own, else 10% of 1000. */
-function example(balance: string, pct: string): { balance: string; pct: string; amount: string } {
+/**
+ * `pct`% of a typed balance, as the explanations show it: worked out
+ * exactly, then rounded to cents for the screen without ".00" (M39.41).
+ * Null when it rounds under a cent, so the sentence drops that clause.
+ */
+function shareOf(balance: string, pct: string): string | null {
+  const exact = percentOf(balance, pct);
+  const shown = exact === null ? null : (formatWholeOrCents(exact) ?? exact);
+  return shown === null || isUnderText(shown) ? null : shown;
+}
+
+/**
+ * The example amounts in the plain explanations: the person's own, else
+ * 10% of 1000. Null when the example would be under a cent.
+ */
+function example(balance: string, pct: string): { balance: string; pct: string; amount: string } | null {
   const b = isUsableBalance(balance) ? balance : "1000";
   const p = isValidLossLimitPct(pct) ? pct : "10";
-  return { balance: b, pct: p, amount: percentOf(b, p) ?? "" };
+  const amount = shareOf(b, p);
+  return amount === null ? null : { balance: b, pct: p, amount };
 }
 
 function PaperTag(): JSX.Element {
@@ -643,10 +659,10 @@ export function GuidedRun({
       : "not named by this strategy";
 
   const riskPct = riskCap?.status === "ready" ? riskCap.value : null;
-  const riskAmount = riskPct !== null && balanceOk ? percentOf(choices.balance, String(riskPct)) : null;
+  const riskAmount = riskPct !== null && balanceOk ? shareOf(choices.balance, String(riskPct)) : null;
   const lossAmount =
     choices.lossLimitPct !== "" && lossLimitOk && balanceOk
-      ? percentOf(choices.balance, choices.lossLimitPct)
+      ? shareOf(choices.balance, choices.lossLimitPct)
       : null;
 
   let body: ReactNode = null;
@@ -857,8 +873,11 @@ export function GuidedRun({
           />
           <p id={`${ids}-loss-explain`} className="kbot-guided-run__hint" data-testid="run-guided-loss-limit-explain">
             If today&apos;s losses reach this share of the balance, the run stops buying until 00:00 UTC.
-            Selling and stops keep working. For example, {lossExample.pct}% of {lossExample.balance} stops
-            new buys for the day after a {lossExample.amount} loss. Leave it empty for no limit.
+            Selling and stops keep working.{" "}
+            {lossExample !== null
+              ? `For example, ${lossExample.pct}% of ${lossExample.balance} stops new buys for the day after a ${lossExample.amount} loss. `
+              : ""}
+            Leave it empty for no limit.
           </p>
           {!lossLimitOk ? (
             <p id={`${ids}-loss-error`} className="kbot-guided-run__error" data-testid="run-guided-loss-limit-error">
