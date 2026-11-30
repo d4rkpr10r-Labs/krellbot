@@ -129,8 +129,15 @@ export function StrategyExplanation({
           className="kbot-feature__strategy-explanation-unparsed"
           data-testid="strategy-explanation-unparsed"
         >
-          The saved content is not readable JSON, so its rules cannot be explained
-          here. Nothing about it is assumed or invented.
+          {explanation.savedStatus === "saved" ? (
+            <>
+              The saved content is not readable JSON, so its rules cannot be explained
+              here. Nothing about it is assumed or invented.
+            </>
+          ) : (
+            // The Editor's unsaved draft, mid-edit (M39.40): nothing is saved yet.
+            "This draft isn't readable JSON yet, so its rules cannot be explained here. Nothing about it is assumed or invented."
+          )}
         </p>
       ) : (
         <>

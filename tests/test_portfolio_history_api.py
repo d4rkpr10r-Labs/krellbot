@@ -323,13 +323,13 @@ def test_portfolio_history_lists_every_armed_deployment(home: Path) -> None:
     _seed_paper_state(
         home,
         "kraken",
-        balances={"USD": "999.6"},
+        balances={"USD": "899.6"},
         fills=[_fill(coid="k1", pair="SUIUSD", side="buy", qty="10", price="10", ts_ms=5_000)],
     )
     _seed_paper_state(
         home,
         "coinbase",
-        balances={"USD": "1997.6"},
+        balances={"USD": "1997.976"},
         fills=[
             _fill(coid="c1", pair="BTC-USD", side="buy", qty="0.01", price="200", ts_ms=6_000),
         ],

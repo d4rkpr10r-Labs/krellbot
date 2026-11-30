@@ -78,10 +78,10 @@ describe("LastRunsPanel — read-only Last runs table", () => {
     expect(screen.getAllByText("DOTUSD").length).toBeGreaterThan(0);
     expect(screen.getByTestId("paper-last-runs-fills-kraken-SUIUSD").textContent).toBe("1");
     expect(screen.getByTestId("paper-last-runs-fills-kraken-DOTUSD").textContent).toBe("0");
-    expect(screen.getByText("store_full")).toBeDefined();
+    expect(screen.getByText("Store full")).toBeDefined();
     expect(screen.getByText("none")).toBeDefined();
     expect(
-      screen.getByText("4 ticks, 1 fill, last refusal store_full, closed"),
+      screen.getByText("4 ticks, 1 fill, last refusal: store full, closed"),
     ).toBeDefined();
     expect(
       screen.getByText("1 tick, 0 fills, no refusal, closed"),
@@ -159,7 +159,7 @@ describe("LastRunsPanel — read-only Last runs table", () => {
       );
     render(<LastRunsPanel client={client} />);
     await waitFor(() => {
-      expect(screen.getByText("4 ticks, 1 fill, last refusal store_full, closed")).toBeDefined();
+      expect(screen.getByText("4 ticks, 1 fill, last refusal: store full, closed")).toBeDefined();
     });
 
     fireEvent.click(screen.getByTestId("paper-last-runs-refresh"));
@@ -169,7 +169,7 @@ describe("LastRunsPanel — read-only Last runs table", () => {
     });
     expect(client.listRuns).toHaveBeenCalledTimes(2);
     expect(
-      screen.queryByText("4 ticks, 1 fill, last refusal store_full, closed"),
+      screen.queryByText("4 ticks, 1 fill, last refusal: store full, closed"),
     ).toBeNull();
   });
 
@@ -208,7 +208,7 @@ describe("LastRunsPanel — read-only Last runs table", () => {
     expect(screen.getByTestId("paper-last-runs-detail")).toBeDefined();
     expect(
       screen.getByTestId("paper-last-runs-detail-summary").textContent,
-    ).toBe("4 ticks, 1 fill, last refusal store_full, closed");
+    ).toBe("4 ticks, 1 fill, last refusal: store full, closed");
 
     fireEvent.click(screen.getByTestId("paper-last-runs-detail-close"));
     expect(screen.queryByTestId("paper-last-runs-detail")).toBeNull();
