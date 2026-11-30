@@ -159,6 +159,12 @@
   align-items: center;
 }
 
+/* The watch's hint takes its own line; Start another and Watch it in
+   Advanced sit under it, as Back and Next do on the steps. */
+.kbot-guided-run__watch .kbot-guided-run__nav > p {
+  flex: 1 1 100%;
+}
+
 /* Choices: radio rows split by lines, no boxes of their own. */
 .kbot-guided-run__choices {
   margin: 0;
@@ -341,10 +347,6 @@
 
   .kbot-guided-run__nav > button {
     flex: 1 1 0;
-  }
-
-  .kbot-guided-run__watch .kbot-guided-run__nav > p {
-    flex: 1 1 100%;
   }
 
   .kbot-guided-run__link {

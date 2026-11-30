@@ -426,6 +426,14 @@
   overflow-wrap: anywhere;
 }
 
+/* A starter whose rules the form doesn't cover: one plain line, no box. */
+.kbot-strategy-editor .kbot-strategy-editor__json-only {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted, #abc4d8);
+}
+
 /* --- nested owned-strategy form --- */
 
 .kbot-strategy-editor .kbot-owned-strategy-form {

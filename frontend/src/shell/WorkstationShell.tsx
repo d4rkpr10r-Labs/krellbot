@@ -321,8 +321,16 @@ export function WorkstationShell({
     },
     [navigateTo],
   );
-  /** Bumped when the operator re-selects Run while it is already shown. */
+  /**
+   * Bumped when the operator re-selects Run while it is already shown, and
+   * when the Armed fleet or the armed records confirm a row command: every
+   * Run panel re-reads once (the list that sent it skips while its own
+   * re-read runs).
+   */
   const [runRefreshKey, setRunRefreshKey] = useState(0);
+  const handleRunRowCommand = useCallback((): void => {
+    setRunRefreshKey((key) => key + 1);
+  }, []);
   const handleNavChange = useCallback(
     (view: View): void => {
       // Leaving and returning to Run remounts its panels, which read fresh
@@ -384,6 +392,9 @@ export function WorkstationShell({
   }, []);
   const [connections, setConnections] = useState<ReadonlyArray<Connection>>([]);
   const [savedRevision, setSavedRevision] = useState<LoadedRevision | null>(null);
+  // The Editor's draft while it has no saved revision (a picked starter, a
+  // copy, pasted rules): Strategies explains it instead of an empty revision.
+  const [unsavedDraft, setUnsavedDraft] = useState<string | null>(null);
   const [editedPack, setEditedPack] = useState<Record<string, unknown> | null>(
     null,
   );
@@ -1504,6 +1515,7 @@ export function WorkstationShell({
                       unresolvedClient={operations}
                       refreshKey={operationsRefreshKey}
                       runRefreshKey={runRefreshKey}
+                      onCommandConfirmed={handleRunRowCommand}
                     />
                     <LastRunsPanel client={paperRuns} refreshKey={runRefreshKey} />
                     <DisclosureSection
@@ -1564,6 +1576,7 @@ export function WorkstationShell({
                         onSelectionChange={handleDeploymentSelection}
                         refreshKey={operationsRefreshKey}
                         runRefreshKey={runRefreshKey}
+                        onCommandConfirmed={handleRunRowCommand}
                       />
                     </DisclosureSection>
                   </>
@@ -1638,8 +1651,8 @@ export function WorkstationShell({
               </p>
             ) : null}
             <StrategyExplanation
-              bytes={savedRevision?.bytes ?? ""}
-              revisionId={savedRevision?.revision_id ?? null}
+              bytes={unsavedDraft ?? savedRevision?.bytes ?? ""}
+              revisionId={unsavedDraft !== null ? null : (savedRevision?.revision_id ?? null)}
             />
           </>
         ) : null}
@@ -1959,6 +1972,7 @@ export function WorkstationShell({
                 client={client}
                 initial={savedRevision ?? undefined}
                 copiedDraft={copiedDraft ?? undefined}
+                onUnsavedDraftChange={setUnsavedDraft}
                 onOpenInRun={(revisionId) => {
                   setPreferredArmRevisionId(revisionId);
                   openRunAdvanced();

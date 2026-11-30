@@ -48,7 +48,19 @@ export type EditorProps = {
   onRevision?: (summary: DraftSummary, bytes: string) => void;
   /** Handoff a validated revision to Run (paper arming lives exclusively in Run). */
   onOpenInRun?: (revisionId: string) => void;
+  /**
+   * The draft's bytes while it has no saved revision (a picked starter, a
+   * copy, a pasted or typed pack), and null once it has one, so the view
+   * can explain what the person is looking at.
+   */
+  onUnsavedDraftChange?: (bytes: string | null) => void;
 };
+
+/** Where the current draft came from: a shipped starter, or anything else. */
+type DraftOrigin = "starter" | "other";
+
+const JSON_ONLY_LINE =
+  "Edit this strategy's rules in Technical JSON below. The form doesn't cover them.";
 
 /** A visible import refusal. `fromFile` marks refusals produced by a
  * chosen pack file: those are sticky against the Import button and are
@@ -90,7 +102,14 @@ function readLabel(pack: Pack | null): string {
   return typeof value === "string" ? value : "";
 }
 
-export function Editor({ client, initial, copiedDraft, onRevision, onOpenInRun }: EditorProps): JSX.Element {
+export function Editor({
+  client,
+  initial,
+  copiedDraft,
+  onRevision,
+  onOpenInRun,
+  onUnsavedDraftChange,
+}: EditorProps): JSX.Element {
   const initialRawJson = initial?.bytes ?? copiedDraft?.bytes ?? "";
   const [rawJson, setRawJson] = useState<string>(initialRawJson);
   const [ownedForm, setOwnedForm] = useState<OwnedStrategyFormState | null>(() =>
@@ -111,6 +130,11 @@ export function Editor({ client, initial, copiedDraft, onRevision, onOpenInRun }
     };
   });
   const [importError, setImportError] = useState<ImportRefusal | null>(null);
+  // A shipped starter stays a starter while the person edits it (in the
+  // form, the label or Technical JSON); a new seed (a pack file, a fresh
+  // owned strategy) replaces it. Only a draft that is not a starter gets the
+  // imported-pack ownership line.
+  const [draftOrigin, setDraftOrigin] = useState<DraftOrigin>("other");
   // True after a starter example seeded the draft: the next Save must
   // create a fresh revision even when an `initial` revision was
   // previously loaded (a starter pick is never a reopen/edit).
@@ -167,6 +191,15 @@ export function Editor({ client, initial, copiedDraft, onRevision, onOpenInRun }
     [rawJson, currentPack],
   );
 
+  // Until the draft has a saved revision, its own bytes are what the
+  // explanation beside the Editor describes.
+  const unsavedDraft = lastSummary === null ? rawJson : null;
+  const onUnsavedDraftChangeRef = useRef(onUnsavedDraftChange);
+  onUnsavedDraftChangeRef.current = onUnsavedDraftChange;
+  useEffect(() => {
+    onUnsavedDraftChangeRef.current?.(unsavedDraft);
+  }, [unsavedDraft]);
+
   const handleStartOwnedStrategy = (): void => {
     // An explicit fresh-owned seed starts a NEW draft, exactly like a
     // starter pick or a chosen pack file: the previously-loaded or
@@ -180,6 +213,7 @@ export function Editor({ client, initial, copiedDraft, onRevision, onOpenInRun }
     const pack = seedOwnedStrategyPack(form.name);
     invalidatePendingFileRead();
     seedFreshDraft();
+    setDraftOrigin("other");
     setOwnedForm({ ...form, id: pack.id as string });
     setTrackedLastSummary(null);
     setSeededFresh(true);
@@ -217,8 +251,12 @@ export function Editor({ client, initial, copiedDraft, onRevision, onOpenInRun }
     // fresh revision through client.create (never edit on the loaded
     // parent), and transient errors from the prior draft do not leak
     // into the seeded one.
+    // The form shows the starter when it covers its rules; otherwise one
+    // plain line points at Technical JSON.
     invalidatePendingFileRead();
     seedFreshDraft();
+    setDraftOrigin("starter");
+    setOwnedForm(readOwnedStrategy(example.pack));
     setRawJson(JSON.stringify(example.pack, null, 2));
     setTrackedLastSummary(null);
     setSeededFresh(true);
@@ -422,6 +460,7 @@ export function Editor({ client, initial, copiedDraft, onRevision, onOpenInRun }
       // completions still in flight for the replaced draft are dropped
       // rather than reattaching its revision here.
       seedFreshDraft();
+      setDraftOrigin("other");
       setOwnedForm(readOwnedStrategy(pack));
       setTrackedLastSummary(null);
       setSeededFresh(true);
@@ -547,7 +586,15 @@ export function Editor({ client, initial, copiedDraft, onRevision, onOpenInRun }
                   onApply={(pack) => handleOwnedApply(pack)}
                 />
               ) : null}
-              {!formSupported ? (
+              {!formSupported && draftOrigin === "starter" ? (
+                <p
+                  className="kbot-strategy-editor__json-only"
+                  data-testid="owned-strategy-form-json-only"
+                >
+                  {JSON_ONLY_LINE}
+                </p>
+              ) : null}
+              {!formSupported && draftOrigin !== "starter" ? (
                 <p
                   className="kbot-strategy-editor__unsupported"
                   data-testid="owned-strategy-form-unsupported"
