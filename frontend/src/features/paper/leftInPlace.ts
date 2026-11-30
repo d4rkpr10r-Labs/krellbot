@@ -78,10 +78,18 @@ export function leftInPlaceKey(run: { venue: string; pack_id: string; pair: stri
 /**
  * The plain sentence each surface shows for a stopped run's leftovers. The
  * wire values stay exact; the screen shows the quantity and the stop price
- * as sent up to 8 places, rounding only past 8 (M39.41).
+ * as sent up to 8 places, rounding only past 8 (M39.41). With `exact` the
+ * sentence quotes the wire values, for a `title`.
  */
-export function leftInPlaceSentence(left: PaperLeftInPlace): string {
-  const stop = left.stop === null ? "with no stop" : `stop at ${formatPrice(left.stop) ?? left.stop}`;
-  const qty = formatQuantity(left.qty) ?? left.qty;
+export function leftInPlaceSentence(left: PaperLeftInPlace, exact = false): string {
+  const price = exact || left.stop === null ? left.stop : (formatPrice(left.stop) ?? left.stop);
+  const stop = price === null ? "with no stop" : `stop at ${price}`;
+  const qty = exact ? left.qty : (formatQuantity(left.qty) ?? left.qty);
   return `Left in place when you stopped this run: ${qty} ${left.asset}, ${stop}. Nothing manages it now.`;
+}
+
+/** The exact sentence for a `title`, when the one on screen is rounded. */
+export function leftInPlaceTitle(left: PaperLeftInPlace): string | undefined {
+  const exact = leftInPlaceSentence(left, true);
+  return exact === leftInPlaceSentence(left) ? undefined : exact;
 }

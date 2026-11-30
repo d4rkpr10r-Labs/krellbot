@@ -10,6 +10,7 @@ import {
   formatQuoteCents,
   formatTick,
   formatWholeOrCents,
+  isUnderText,
   quoteCents,
   roundHalfEven,
   tickDecimals,
@@ -140,8 +141,19 @@ describe("unit prices, quantities and percentages", () => {
     expect(formatPrice("165.670000004", "USD")).toBe("165.67 USD");
     expect(formatPrice("0.123456785")).toBe("0.12345678");
     expect(formatPrice("0.123456775")).toBe("0.12345678");
-    expect(formatPrice("0.000000004")).toBe("0");
     expect(formatPrice("1.5E-3")).toBe("0.0015");
+  });
+
+  it("reads a nonzero price or quantity that rounds to zero at 8 places as under 0.00000001, never 0", () => {
+    expect(formatPrice("0.000000004")).toBe("under 0.00000001");
+    expect(formatPrice("1e-9", "USD")).toBe("under 0.00000001 USD");
+    expect(formatQuantity("0.000000004", "BTC")).toBe("under 0.00000001 BTC");
+    expect(formatQuantity("-0.000000004", "BTC")).toBe("under 0.00000001 BTC");
+    expect(formatQuantity("0.000000000", "BTC")).toBe("0 BTC");
+    expect(formatQuantity("0.000000005")).toBe("under 0.00000001");
+    expect(formatQuantity("0.000000006")).toBe("0.00000001");
+    expect(isUnderText("under 0.00000001 BTC")).toBe(true);
+    expect(isUnderText("0.00000001 BTC")).toBe(false);
   });
 
   it("shows a base quantity exactly as sent up to 8 places, and rounds a longer one", () => {

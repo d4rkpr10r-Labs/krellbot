@@ -97,12 +97,18 @@ describe("the Guided watch step rounds money for the screen", () => {
     await waitFor(() => expect(position.textContent).toContain("Holding 0.00540 SOL"));
   });
 
-  it("says a P&L under a cent is under 0.01, never 0.00 or -0.00", async () => {
+  it("says a P&L under a cent is a loss or a gain under 0.01, never 0.00 or -0.00", async () => {
     renderWatch("-0.004", "1");
 
     const pnl = screen.getByTestId("run-guided-watch-pnl");
-    await waitFor(() => expect(pnl.textContent).toContain("under 0.01 USD at the last simulated trade"));
+    await waitFor(() => expect(pnl.textContent).toContain("A loss under 0.01 USD at the last simulated trade"));
     expect(within(pnl).getByTitle("-0.004 USD at the last simulated trade")).toBeTruthy();
+
+    cleanup();
+    renderWatch("0.004", "1");
+    const gain = screen.getByTestId("run-guided-watch-pnl");
+    await waitFor(() => expect(gain.textContent).toContain("A gain under 0.01 USD at the last simulated trade"));
+    expect(within(gain).getByTitle("0.004 USD at the last simulated trade")).toBeTruthy();
   });
 
   it("leaves the title off when nothing was rounded", async () => {
@@ -172,6 +178,30 @@ function guidedProps(): GuidedRunProps {
 }
 
 describe("the Guided limits step rounds its approximate amounts", () => {
+  it("drops an about-amount that would be under a cent, never 'about under 0.01'", async () => {
+    render(<GuidedRun {...guidedProps()} />);
+    const option = await screen.findByTestId("run-guided-strategy-rev-trend");
+    fireEvent.click(within(option).getByRole("radio"));
+    fireEvent.click(screen.getByTestId("run-guided-next"));
+    fireEvent.click(screen.getByTestId("run-guided-next"));
+
+    fireEvent.change(screen.getByTestId("run-guided-balance"), { target: { value: "0.01" } });
+    fireEvent.change(screen.getByTestId("run-guided-loss-limit"), { target: { value: "1" } });
+    // 25% of 0.01 and 1% of 0.01 are both under a cent: the amount clauses are left out.
+    await waitFor(() =>
+      expect(screen.getByTestId("run-guided-risk-cap").textContent).toContain(
+        "This strategy puts at most 25% of the balance into each buy. Later buys",
+      ),
+    );
+    const explain = screen.getByTestId("run-guided-loss-limit-explain").textContent ?? "";
+    expect(explain).toBe(
+      "If today's losses reach this share of the balance, the run stops buying until 00:00 UTC. Selling and stops keep working. Leave it empty for no limit.",
+    );
+    for (const text of [screen.getByTestId("run-guided-risk-cap").textContent ?? "", explain]) {
+      expect(text).not.toMatch(/under 0\.01/);
+    }
+  });
+
   it("rounds an about-amount to cents half to even and drops .00 for a whole amount", async () => {
     render(<GuidedRun {...guidedProps()} />);
     const option = await screen.findByTestId("run-guided-strategy-rev-trend");

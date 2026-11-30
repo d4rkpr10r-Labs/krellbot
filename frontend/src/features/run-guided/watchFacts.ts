@@ -15,7 +15,7 @@ import type {
   PaperPosition,
   PaperStatusSelect,
 } from "../paper/client";
-import { formatMoney, formatQuantity } from "../../components/format/decimalFormat";
+import { formatMoney, formatQuantity, isUnderText } from "../../components/format/decimalFormat";
 import { lossLimitHoldText, type LossLimitHold } from "../paper/entriesHold";
 import { heldEntriesClause } from "../paper/refusalWords";
 
@@ -129,13 +129,20 @@ export function positionText(position: PaperPosition, { exact = false }: FactWor
   return cash !== null ? `No open position. ${cash} of pretend cash.` : "No open position.";
 }
 
-/** The engine's P&L at the run's last simulated trade (`GET /api/v1/paper/chart`), in the quote's cents. */
+/**
+ * The engine's P&L at the run's last simulated trade (`GET /api/v1/paper/chart`),
+ * in the quote's cents. A P&L under a cent keeps its sign in words: "A loss
+ * under 0.01 USD …" or "A gain under 0.01 USD …".
+ */
 export function pnlText(chart: PaperChart, pair: string, { exact = false }: FactWording = {}): string {
   const last = chart.pnl.at(-1);
   if (last === undefined) {
     return "No simulated trades yet, so there is no P&L.";
   }
   const shown = exact ? null : formatMoney(last.value, quoteAssetOf(pair));
+  if (shown !== null && isUnderText(shown)) {
+    return `${last.value.trim().startsWith("-") ? "A loss" : "A gain"} ${shown} at the last simulated trade`;
+  }
   return `${shown ?? withQuote(last.value, pair)} at the last simulated trade`;
 }
 

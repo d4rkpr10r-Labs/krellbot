@@ -11,6 +11,7 @@ import {
   LEFT_IN_PLACE_LABEL,
   leftInPlaceKey,
   leftInPlaceSentence,
+  leftInPlaceTitle,
   type PaperLeftInPlace,
 } from "./leftInPlace";
 import { refusalHistory, summaryWithPlainRefusal } from "./refusalWords";
@@ -119,7 +120,9 @@ type AmountKind = "quantity" | "price" | "money";
 /**
  * One engine amount with its asset, as the screen shows it: a quantity or a
  * price exactly as sent up to 8 places (rounded only past 8), a fee in the
- * quote's cents. A rounded value keeps its exact text in a `title`.
+ * quote's cents. A rounded value keeps its exact text in a `title`. The
+ * number ("under 0.01" included) never wraps inside itself; on a phone the
+ * line may break only before the asset.
  */
 function Amount({ value, asset, kind }: { value: string; asset: string; kind: AmountKind }): JSX.Element {
   const shown =
@@ -128,8 +131,15 @@ function Amount({ value, asset, kind }: { value: string; asset: string; kind: Am
       : kind === "price"
         ? formatPrice(value, asset)
         : formatMoney(value, asset);
-  const exact = asset === "" ? value : `${value} ${asset}`;
-  return <span title={exactTitle(value, asset, shown)}>{shown ?? exact}</span>;
+  const text = shown ?? (asset === "" ? value : `${value} ${asset}`);
+  const suffix = asset === "" ? "" : ` ${asset}`;
+  const number = suffix !== "" && text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
+  return (
+    <span title={exactTitle(value, asset, shown)}>
+      <span className="kbot-paper-runs__amount-number">{number}</span>
+      {text.slice(number.length)}
+    </span>
+  );
 }
 
 /** What the Stop trigger cell says: nothing for a market fill, the trigger for a stop. */
@@ -515,6 +525,7 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                             <span
                               className="kbot-paper-runs__left"
                               data-testid={`paper-last-runs-left-${run.venue}-${run.pair}`}
+                              title={leftInPlaceTitle(left)}
                             >
                               {leftInPlaceSentence(left)}
                             </span>
@@ -584,6 +595,7 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
               <p
                 className="kbot-paper-runs__left-callout"
                 data-testid="paper-last-runs-detail-left"
+                title={leftInPlaceTitle(selectedLeft)}
               >
                 {leftInPlaceSentence(selectedLeft)}
               </p>

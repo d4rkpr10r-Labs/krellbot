@@ -124,16 +124,23 @@ export function cursorSentence(status: RehearsalStatus): string {
   return `Bar ${status.cursor} of ${status.total_bars}`;
 }
 
-/** The rehearsal's position, as sent up to 8 places (M39.41). */
-export function positionSentence(status: RehearsalStatus): string {
-  return `Position ${formatQuantity(status.position) ?? status.position}`;
+/** The rehearsal's position, as sent up to 8 places (M39.41); with `exact`, the wire value. */
+export function positionSentence(status: RehearsalStatus, exact = false): string {
+  return `Position ${exact ? status.position : (formatQuantity(status.position) ?? status.position)}`;
 }
 
-/** The rehearsal's resting stop, as sent up to 8 places (M39.41). */
-export function stopSentence(status: RehearsalStatus): string {
-  return status.resting_stop === null
-    ? "No resting stop"
-    : `Resting stop ${formatPrice(status.resting_stop) ?? status.resting_stop}`;
+/** The rehearsal's resting stop, as sent up to 8 places (M39.41); with `exact`, the wire value. */
+export function stopSentence(status: RehearsalStatus, exact = false): string {
+  if (status.resting_stop === null) {
+    return "No resting stop";
+  }
+  return `Resting stop ${exact ? status.resting_stop : (formatPrice(status.resting_stop) ?? status.resting_stop)}`;
+}
+
+/** A rehearsal line's exact form for a `title`, when the shown one is rounded. */
+export function exactLineTitle(line: (status: RehearsalStatus, exact?: boolean) => string, status: RehearsalStatus): string | undefined {
+  const exact = line(status, true);
+  return exact === line(status) ? undefined : exact;
 }
 
 /** A rehearsal fill's quantity and price as the fills table shows them. */

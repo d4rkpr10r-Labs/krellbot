@@ -118,7 +118,7 @@ describe("LastRunsPanel shows each fill's quantity, price and fee", () => {
     await waitFor(() => expect(rows(table)[1]["Stop trigger"]).toBe("3350.550 USD"));
   });
 
-  it("shows the engine's exact digits, never a rounded or float-formatted amount", async () => {
+  it("shows a price as sent, rounds a quantity past 8 places and a fee to cents, never a float-formatted amount", async () => {
     const fine: PaperRunFills = {
       ...FILLS,
       fills: [{ ...FILLS.fills[0], qty: "0.100000000000000001", price: "3402.810", fee: "0.0950" }, FILLS.fills[1]],

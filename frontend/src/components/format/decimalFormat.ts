@@ -9,7 +9,8 @@
  * - Money (cash, P&L, fees, notional): the quote's cents. An amount that
  *   is not zero but rounds to zero reads "under 0.01 USD".
  * - Unit prices and base quantities: exactly as the wire gives them up to 8
- *   places; a longer value rounds to 8 places, trailing zeros trimmed.
+ *   places; a longer value rounds to 8 places, trailing zeros trimmed, and
+ *   one that is not zero but rounds to it reads "under 0.00000001".
  * - Computed percentages: two places.
  * - Chart axes: the precision the step between ticks needs.
  */
@@ -113,7 +114,8 @@ const PLAIN_DECIMAL = /^[-+]?\d+(?:\.(\d+))?$/;
 /**
  * A price or a quantity: a plain decimal with at most 8 places is shown
  * exactly as sent, neither padded nor trimmed ("1634.1", "0.00540"). A
- * longer one rounds half to even to 8 places, trailing zeros trimmed.
+ * longer one rounds half to even to 8 places, trailing zeros trimmed; if it
+ * is not zero but rounds to zero it reads "under 0.00000001", never "0".
  */
 function upToEightPlaces(text: string): string | null {
   const trimmed = text.trim();
@@ -129,7 +131,16 @@ function upToEightPlaces(text: string): string | null {
     // Exponent notation within 8 places, spelled out at its own places.
     return render(value.digits, value.scale, value.negative);
   }
-  return trimZeros(render(toUnits(value, UNIT_PLACES), UNIT_PLACES, value.negative), 0);
+  const units = toUnits(value, UNIT_PLACES);
+  if (units === 0n && value.digits !== 0n) {
+    return `under ${oneUnit(UNIT_PLACES)}`;
+  }
+  return trimZeros(render(units, UNIT_PLACES, value.negative), 0);
+}
+
+/** True when a formatted amount is the "under …" text for a nonzero value that rounds to zero. */
+export function isUnderText(shown: string): boolean {
+  return shown.startsWith("under ");
 }
 
 const QUOTE_CENTS: Readonly<Record<string, number>> = {

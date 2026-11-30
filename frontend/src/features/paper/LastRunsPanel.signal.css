@@ -415,6 +415,12 @@
   overflow-wrap: normal;
 }
 
+/* An amount's number reads whole, "under 0.01" included; only the asset may
+   move to the next line on a phone. */
+.kbot-paper-runs .kbot-paper-runs__amount-number {
+  white-space: nowrap;
+}
+
 .kbot-paper-runs .kbot-paper-runs__coid {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
   font-size: 11.5px;
@@ -568,8 +574,12 @@
     border-bottom: 0;
   }
 
+  /* The label is visual only: the alt text "" keeps it out of each cell's
+     accessible name, which the column header already gives. Browsers
+     without alt-text support keep the first declaration. */
   .kbot-paper-runs .kbot-paper-runs__table td[data-label]::before {
     content: attr(data-label);
+    content: attr(data-label) / "";
     font-family: var(--font-ui, "Manrope", sans-serif);
     font-size: 10px;
     font-weight: 700;

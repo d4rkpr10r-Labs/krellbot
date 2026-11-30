@@ -27,6 +27,7 @@ import {
   readTradeMarkers,
 } from "./PriceWithTradesChart";
 import {
+  exactTitle,
   formatMoney,
   formatPercent,
   formatPrice,
@@ -469,12 +470,13 @@ function readOperands(condition: TraceCondition): string | null {
   ].join(" ");
 }
 
-/** The trace's stop price, through the shared price rule (M39.41). */
-function readStopPrice(bar: TraceBar | undefined): string | null {
+/** The trace's stop price, through the shared price rule (M39.41); with `exact`, every digit. */
+function readStopPrice(bar: TraceBar | undefined, exact = false): string | null {
   const stop = bar?.target?.stop_price;
-  return typeof stop === "number" && Number.isFinite(stop)
-    ? (formatPrice(String(stop)) ?? String(stop))
-    : null;
+  if (typeof stop !== "number" || !Number.isFinite(stop)) {
+    return null;
+  }
+  return exact ? String(stop) : (formatPrice(String(stop)) ?? String(stop));
 }
 
 function readConfigHash(receipt: Record<string, unknown>): string {
@@ -510,6 +512,7 @@ function describeBarDecision(
   fills: FillsState,
   fillBars: number[],
   firstEntryIndex: number,
+  exact = false,
 ): BarDecision {
   const bar = trace[index];
   const reason = typeof bar.target?.reason === "string" ? bar.target.reason : null;
@@ -564,10 +567,10 @@ function describeBarDecision(
   const stopOfBuy = (): string => {
     if (lastBuyAt === null) return "unavailable";
     const buyIndex = trace.findIndex((row) => String(row.bar_ts) === lastBuyAt);
-    return (buyIndex > 0 ? readStopPrice(trace[buyIndex - 1]) : null) ?? "unavailable";
+    return (buyIndex > 0 ? readStopPrice(trace[buyIndex - 1], exact) : null) ?? "unavailable";
   };
   const hasNextBar = index + 1 < trace.length;
-  const signalStop = reason === "entry" ? readStopPrice(bar) : null;
+  const signalStop = reason === "entry" ? readStopPrice(bar, exact) : null;
 
   if (legs.some((leg) => leg.side === "sell" && leg.is_stop)) {
     return {
@@ -2013,6 +2016,9 @@ function ResultPanel({
               fillBars,
               firstEntryIndex,
             )}
+            exactStop={
+              describeBarDecision(trace, selectedIndex, fills, fillBars, firstEntryIndex, true).stop
+            }
             configHash={readConfigHash(receipt)}
             fills={fills}
           />
@@ -2025,6 +2031,8 @@ function ResultPanel({
 type SelectedBarDetailProps = {
   bar: TraceBar;
   decision: BarDecision;
+  /** The same decision's stop line with every digit, for a `title` when rounded. */
+  exactStop?: string;
   configHash: string;
   fills: FillsState;
 };
@@ -2032,6 +2040,7 @@ type SelectedBarDetailProps = {
 function SelectedBarDetail({
   bar,
   decision,
+  exactStop,
   configHash,
   fills,
 }: SelectedBarDetailProps): JSX.Element {
@@ -2039,14 +2048,23 @@ function SelectedBarDetail({
   return (
     <div className="kbot-research__bar-detail" data-testid="research-bar-detail">
       <p className="kbot-research__bar-detail-title">Selected bar detail</p>
-      <p className="kbot-research__bar-close">close: {formatPrice(readBarClose(bar)) ?? readBarClose(bar)}</p>
+      <p
+        className="kbot-research__bar-close"
+        title={exactTitle(readBarClose(bar), "", formatPrice(readBarClose(bar)))}
+      >
+        close: {formatPrice(readBarClose(bar)) ?? readBarClose(bar)}
+      </p>
       <p className="kbot-research__bar-decision" data-testid="research-bar-decision">
         {`Decision: ${decision.decision}`}
       </p>
       <p className="kbot-research__bar-note" data-testid="research-bar-decision-note">
         {decision.note}
       </p>
-      <p className="kbot-research__bar-stop" data-testid="research-bar-stop">
+      <p
+        className="kbot-research__bar-stop"
+        data-testid="research-bar-stop"
+        title={exactStop !== undefined && exactStop !== decision.stop ? exactStop : undefined}
+      >
         {decision.stop}
       </p>
       <p className="kbot-research__bar-hash" data-testid="research-bar-config-hash">

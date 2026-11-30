@@ -97,13 +97,13 @@ function makeClient(overrides: Partial<PaperClient> = {}): PaperClient {
 }
 
 describe("StatusPanel owned position (after Arm)", () => {
-  it("renders the owned position sentence and free cash verbatim from /api/v1/paper/position", async () => {
+  it("renders the owned position sentence from /api/v1/paper/position: a quantity past 8 places rounded, free cash as sent", async () => {
     const client = makeClient();
     render(<StatusPanel client={client} />);
 
     const sentence = await screen.findByTestId("paper-position");
-    // Every decimal string is quoted from the wire, never re-formatted:
-    // the seeded values keep their full precision exactly as persisted.
+    // A held quantity past 8 places rounds to 8 for the screen; free cash is
+    // quoted as persisted. The title keeps every persisted digit.
     expect(sentence.textContent).toBe(
       "Owned position: 62.53818266 SUI — free cash 748.874640020 USD",
     );

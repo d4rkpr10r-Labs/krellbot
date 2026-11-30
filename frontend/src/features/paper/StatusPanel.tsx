@@ -26,7 +26,7 @@ import { PaperHealthDetails, usePaperHealth } from "./paperHealth";
 import { entriesStatusText, useLossLimitHold } from "./entriesHold";
 import type { RehearsalClient } from "./rehearsalClient";
 import { summarizePaperCommandRefusal } from "./paperCommandRefusalSummary";
-import { leftInPlaceSentence } from "./leftInPlace";
+import { leftInPlaceSentence, leftInPlaceTitle } from "./leftInPlace";
 import { refusalSentence } from "./refusalWords";
 import {
   CLOSE_POSITION_DISCLOSURE,
@@ -759,7 +759,7 @@ function DailyLossLimitControl({
  * run's Stop button; a stop made elsewhere (the fleet, the armed records)
  * leaves focus where it is.
  */
-function StoppedNote({ text, focus }: { text: string; focus: boolean }): JSX.Element {
+function StoppedNote({ text, title, focus }: { text: string; title?: string; focus: boolean }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (focus) {
@@ -774,7 +774,7 @@ function StoppedNote({ text, focus }: { text: string; focus: boolean }): JSX.Ele
       className="kbot-paper-status__stopped-note"
       data-testid="paper-status-stopped-note"
     >
-      <p>{text}</p>
+      <p title={title}>{text}</p>
     </div>
   );
 }
@@ -803,9 +803,13 @@ function marketLabel(row: Pick<PaperStatus, "pack_id" | "venue" | "pair"> | null
 
 /**
  * What a just-stopped run left in its paper wallet, as the stop note's
- * sentence, or null when nothing is left or it cannot be read. Never throws.
+ * sentence and, when the sentence is rounded, its exact form for a `title`;
+ * null when nothing is left or it cannot be read. Never throws.
  */
-async function leftInPlaceNote(client: PaperClient, stopped: PaperStatus | null): Promise<string | null> {
+async function leftInPlaceNote(
+  client: PaperClient,
+  stopped: PaperStatus | null,
+): Promise<{ text: string; exact: string | undefined } | null> {
   const read = client.getLeftInPlace;
   if (typeof read !== "function" || !stopped?.venue || !stopped.pair) {
     return null;
@@ -817,7 +821,9 @@ async function leftInPlaceNote(client: PaperClient, stopped: PaperStatus | null)
       (row) =>
         row.venue === venue && row.pair === pair && (pack_id === undefined || row.pack_id === pack_id),
     );
-    return run !== undefined ? leftInPlaceSentence(run.left_in_place) : null;
+    return run !== undefined
+      ? { text: leftInPlaceSentence(run.left_in_place), exact: leftInPlaceTitle(run.left_in_place) }
+      : null;
   } catch {
     return null;
   }
@@ -1357,7 +1363,7 @@ export function StatusPanel({
   // has asked for a market since.
   const propKey = `${propSelect ? `${propSelect.venue}\0${propSelect.pair}` : ""}\0${selectRequest}`;
   const [followed, setFollowed] = useState<{ propKey: string; market: PaperStatusSelect } | null>(null);
-  const [stoppedNote, setStoppedNote] = useState<{ text: string; focus: boolean } | null>(null);
+  const [stoppedNote, setStoppedNote] = useState<{ text: string; title?: string; focus: boolean } | null>(null);
   useEffect(() => {
     setStoppedNote(null);
   }, [propKey]);
@@ -1645,7 +1651,8 @@ export function StatusPanel({
     if (epoch !== epochRef.current) {
       return "stale";
     }
-    const note = left === null ? `Stopped ${marketLabel(stopped)}.` : `Stopped ${marketLabel(stopped)}. ${left}`;
+    const note = left === null ? `Stopped ${marketLabel(stopped)}.` : `Stopped ${marketLabel(stopped)}. ${left.text}`;
+    const exactNote = left?.exact !== undefined ? `Stopped ${marketLabel(stopped)}. ${left.exact}` : undefined;
     if (
       !next ||
       next.armed !== true ||
@@ -1653,12 +1660,13 @@ export function StatusPanel({
       !next.pair ||
       (next.venue === stopped?.venue && next.pair === stopped?.pair)
     ) {
-      setStoppedNote({ text: note, focus });
+      setStoppedNote({ text: note, title: exactNote, focus });
       return "none";
     }
     setFollowed({ propKey, market: { venue: next.venue, pair: next.pair } });
     dispatch({ type: "status", status: next });
-    setStoppedNote({ text: `${note} Showing ${marketLabel(next)}, still running.`, focus });
+    const still = ` Showing ${marketLabel(next)}, still running.`;
+    setStoppedNote({ text: `${note}${still}`, title: exactNote !== undefined ? `${exactNote}${still}` : undefined, focus });
     return "followed";
   };
 
@@ -1975,7 +1983,9 @@ export function StatusPanel({
           {nextActionLabel}
         </p>
       </header>
-      {stoppedNote !== null ? <StoppedNote text={stoppedNote.text} focus={stoppedNote.focus} /> : null}
+      {stoppedNote !== null ? (
+        <StoppedNote text={stoppedNote.text} title={stoppedNote.title} focus={stoppedNote.focus} />
+      ) : null}
       <div className="kbot-paper-status__body">
         <div
           className="kbot-paper-status__first-viewport"

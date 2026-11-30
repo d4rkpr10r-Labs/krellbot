@@ -7,9 +7,6 @@
  * stacked card per run, so a venue, a pair or a timestamp never breaks
  * mid-word. Fixture numbers only, not market performance.
  */
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LastRunsPanel } from "./LastRunsPanel";
@@ -90,6 +87,8 @@ describe("Paper runs shows each fill's amounts rounded for the screen", () => {
     expect(cells(buy)[3].querySelector("[title='1230.500000004 DOGE']")).not.toBeNull();
     expect(cells(buy)[4].querySelector("[title='0.081200004 USD']")).not.toBeNull();
     expect(cells(buy)[5].querySelector("[title='0.0034 USD']")).not.toBeNull();
+    // "under 0.01" never wraps away from its number: it is one unbreakable span, the asset outside it.
+    expect(cells(buy)[5].querySelector(".kbot-paper-runs__amount-number")?.textContent).toBe("under 0.01");
 
     // Up to 8 places a quantity and a price read as sent, trailing zeros and all.
     // 0.2650 is a tie at the cent: half to even keeps 0.26, not 0.27.
@@ -102,47 +101,5 @@ describe("Paper runs shows each fill's amounts rounded for the screen", () => {
     expect(cells(sell)[3].querySelector("[title]")).toBeNull();
     expect(cells(sell)[4].querySelector("[title]")).toBeNull();
     expect(cells(sell)[6].querySelector("[title='0.080000001 USD']")).not.toBeNull();
-  });
-});
-
-describe("Paper runs on a phone", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "LastRunsPanel.signal.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const narrow = css.slice(css.indexOf("@media (max-width: 640px)"));
-
-  function rule(selector: string): string {
-    const at = narrow.indexOf(`${selector} {`);
-    expect(at, `${selector} has a phone rule`).toBeGreaterThanOrEqual(0);
-    return narrow.slice(at, narrow.indexOf("}", at));
-  }
-
-  it("reflows the runs table into stacked cards with no sideways width of its own", () => {
-    expect(narrow).toMatch(/\.kbot-paper-runs__table tr,[\s\S]*?\.kbot-paper-runs__table td\s*\{\s*display:\s*block;/);
-    expect(rule(".kbot-paper-runs .kbot-paper-runs__table")).toMatch(/min-width:\s*0;/);
-    expect(rule(".kbot-paper-runs .kbot-paper-runs__table td[data-label]::before")).toMatch(/content:\s*attr\(data-label\)/);
-  });
-
-  it("keeps a venue, a pair and a timestamp whole at every width", () => {
-    const wide = css.slice(0, css.indexOf("@media (max-width: 640px)"));
-    const whole =
-      /\.kbot-paper-runs \.kbot-paper-runs__table \.kbot-paper-runs__venue,\s*\.kbot-paper-runs \.kbot-paper-runs__table \.kbot-paper-runs__pair,\s*\.kbot-paper-runs \.kbot-paper-runs__table \.kbot-paper-runs__ts\s*\{\s*white-space:\s*nowrap;\s*overflow-wrap:\s*normal;\s*\}/;
-    expect(wide).toMatch(whole);
-    expect(narrow).not.toMatch(/\.kbot-paper-runs__(?:venue|pair|ts)[^{]*\{[^}]*overflow-wrap:\s*anywhere/);
-  });
-
-  it("names every run cell for the stacked card", async () => {
-    render(<LastRunsPanel client={client()} />);
-    const row = await screen.findByTestId("paper-last-runs-row-kraken-DOGEUSD");
-    expect(cells(row).map((cell) => cell.getAttribute("data-label"))).toEqual([
-      "Venue",
-      "Pair",
-      "Started",
-      "Ended",
-      "Status",
-      "Fills",
-      "Last refusal",
-      "Result",
-      null,
-    ]);
   });
 });

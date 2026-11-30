@@ -122,6 +122,9 @@ function makeClient(overrides: Partial<PaperClient> = {}): PaperClient {
 
 const EXPECTED_SENTENCE =
   "Owned position: 62.53818266 SUI — free cash 748.874640020 USD";
+/** The persisted digits, which the sentence's title quotes exactly. */
+const EXACT_SENTENCE =
+  "Owned position: 62.538182660 SUI — free cash 748.874640020 USD";
 
 describe("StatusPanel owned position persistence (backend stoppage + reopen)", () => {
   it("re-renders the identical owned position after a simulated backend stoppage and reopen", async () => {
@@ -131,6 +134,7 @@ describe("StatusPanel owned position persistence (backend stoppage + reopen)", (
     const { unmount } = render(<StatusPanel client={firstClient} />);
     const first = await screen.findByTestId("paper-position");
     expect(first.textContent).toBe(EXPECTED_SENTENCE);
+    expect(first.getAttribute("title")).toBe(EXACT_SENTENCE);
     await waitFor(() => {
       expect(firstClient.getPosition).toHaveBeenCalledTimes(1);
     });
@@ -147,6 +151,7 @@ describe("StatusPanel owned position persistence (backend stoppage + reopen)", (
     render(<StatusPanel client={secondClient} />);
     const second = await screen.findByTestId("paper-position");
     expect(second.textContent).toBe(EXPECTED_SENTENCE);
+    expect(second.getAttribute("title")).toBe(EXACT_SENTENCE);
     await waitFor(() => {
       expect(secondClient.getPosition).toHaveBeenCalledTimes(1);
     });

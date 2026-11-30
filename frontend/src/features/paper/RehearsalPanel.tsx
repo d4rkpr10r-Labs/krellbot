@@ -14,6 +14,7 @@ import {
   canStop,
   classifyRehearsalStatus,
   cursorSentence,
+  exactLineTitle,
   fillAmounts,
   formatFillTs,
   lifecycleSentence,
@@ -534,6 +535,7 @@ export function RehearsalPanel({ client }: RehearsalPanelProps): JSX.Element {
                     <dd
                       className="kbot-rehearsal__num"
                       data-testid="rehearsal-position"
+                      title={exactLineTitle(positionSentence, state.status)}
                     >
                       {positionSentence(state.status)}
                     </dd>
@@ -543,6 +545,7 @@ export function RehearsalPanel({ client }: RehearsalPanelProps): JSX.Element {
                     <dd
                       className="kbot-rehearsal__num"
                       data-testid="rehearsal-stop"
+                      title={exactLineTitle(stopSentence, state.status)}
                     >
                       {stopSentence(state.status)}
                     </dd>
