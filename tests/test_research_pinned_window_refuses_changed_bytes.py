@@ -20,15 +20,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import threading
 from pathlib import Path
 
 import pytest
 
+import krellbot.research.window_pins as window_pins_module
+from krellbot.api.jobs import WINDOW_PIN_NOT_SAVED_NOTE
 from krellbot.application.research import ResearchRequest, ResearchService
 from krellbot.research.datasets import manifest_for
 from krellbot.research.window_pins import WINDOW_PIN_KEYS, window_pins_path
 from krellbot.research.windows import pin_window
-from tests.test_ns06_jobs import _bootstrap_session, _build_app, _get_job, _submit_job
+from tests.test_ns06_jobs import _bootstrap_session, _build_app, _cancel_job, _get_job, _submit_job
 from tests.test_research_coverage_manifest import (
     GAPPY_ROWS,
     HEADER,
@@ -91,6 +95,13 @@ def _edit_volume(ts: int) -> list[str]:
     return edited
 
 
+def _assert_plain(message: str) -> None:
+    """A pin message a person reads names no raw field of the pin file."""
+
+    for key in WINDOW_PIN_KEYS:
+        assert re.search(rf"\b{key}\b", message) is None, (key, message)
+
+
 def _wait_failed(app, csrf: str, session: str, job_id: str) -> dict:
     final = _wait_terminal(app, csrf, session, job_id)
     assert final["state"] == "failed", final
@@ -146,6 +157,9 @@ def test_the_first_completed_run_with_a_pin_id_records_the_window_and_its_digest
 
     record = _run_record(app, csrf, session, job_id)
     assert record["request"] == {"revision_id": None, "strategy_id": "synthetic-coverage", "pin_id": PIN}
+    assert record["window_pin"] == {"recorded": True, "note": None}
+    # A later run of the same window under the same pin is the pinned window too.
+    assert _run_record(app, csrf, session, shifted)["window_pin"] == {"recorded": True, "note": None}
     # No other *.json lands under research-jobs/ for the pin.
     assert all(p.name.endswith(".json") and p.stem in {job_id, shifted} for p in (home / "research-jobs").iterdir())
 
@@ -154,10 +168,13 @@ def test_a_run_without_a_pin_id_records_no_pin_and_echoes_none(home: Path) -> No
     pack_path, csv_path, app, csrf, session = _setup(home)
     job_id = _run(app, csrf, session, _payload(pack_path, csv_path, pin_id=None))
     assert not window_pins_path(home).exists()
-    assert _run_record(app, csrf, session, job_id)["request"] == {
+    record = _run_record(app, csrf, session, job_id)
+    assert record["request"] == {
         "revision_id": None,
         "strategy_id": "synthetic-coverage",
     }
+    # An unpinned run's record keeps M29.1's key set.
+    assert set(record) == {"schema_version", "run_id", "inputs", "receipt_canonical_sha256", "request", "state"}
 
 
 # ---------------------------------------------------------------------------
@@ -198,14 +215,19 @@ def test_changed_bytes_inside_the_pinned_window_refuse_with_window_changed(home:
     assert status == 200, job
     final = _wait_failed(app, csrf, session, job["id"])
     assert final["error"]["code"] == "window_changed"
-    assert PIN in final["error"]["message"]
-    assert "window_sha256" in final["error"]["message"]
+    message = final["error"]["message"]
+    assert message == (
+        f"This run's window does not match the window pinned as {PIN!r}: "
+        "the candles in the window changed. Use a new pin id to pin this window."
+    )
+    _assert_plain(message)
 
     assert window_pins_path(home).read_bytes() == before
     assert _job_file(home, job["id"])["result"] is None
     record = _run_record(app, csrf, session, job["id"])
     assert record["state"] == "failed"
     assert record["request"]["pin_id"] == PIN
+    assert record["window_pin"] == {"recorded": False, "note": None}
     # The refused run still names the window it resolved.
     coverage = _coverage_body(app, csrf, session, job["id"])
     assert coverage["window_sha256"] == _window_sha(edited.read_bytes(), WINDOW_FROM_MS, WINDOW_TO_MS)
@@ -228,7 +250,13 @@ def test_another_window_under_the_same_pin_refuses(home: Path, change: dict) -> 
 
     status, job = _submit_job(app, csrf, session, _payload(pack_path, csv_path, **change))
     assert status == 200, job
-    assert _wait_failed(app, csrf, session, job["id"])["error"]["code"] == "window_changed"
+    error = _wait_failed(app, csrf, session, job["id"])["error"]
+    assert error["code"] == "window_changed"
+    # The message names what moved in plain words, never a raw field name.
+    assert "the candles in the window" in error["message"]
+    assert ("the first bar" in error["message"]) == ("from_ms" in change)
+    assert ("the last bar" in error["message"]) == ("to_ms" in change)
+    _assert_plain(error["message"])
     assert window_pins_path(home).read_bytes() == before
 
     # A new pin id pins the new window beside the old one.
@@ -268,6 +296,66 @@ def test_a_pin_is_recorded_only_by_a_run_that_completes(home: Path) -> None:
     _run(app, csrf, session, _payload(pack_path, csv_path, from_ms=T0 + 4 * HOUR_MS, to_ms=T0 + 6 * HOUR_MS))
     assert _pins(home)["pins"][PIN]["window_from_ms"] == T0 + 4 * HOUR_MS
     assert _pins(home)["pins"][PIN]["window_to_ms"] == T0 + 6 * HOUR_MS
+
+
+def test_a_pinned_job_cancelled_mid_run_records_no_pin(home: Path, monkeypatch) -> None:
+    pack_path, csv_path, app, csrf, session = _setup(home)
+    entered = threading.Event()
+    release = threading.Event()
+    real = ResearchService.run_with_cost_reruns
+
+    def held(self, request):
+        result = real(self, request)
+        # The run itself has completed; the job is cancelled before it finalizes.
+        entered.set()
+        assert release.wait(10), "test never released the held run"
+        return result
+
+    monkeypatch.setattr(ResearchService, "run_with_cost_reruns", held)
+    status, job = _submit_job(app, csrf, session, _payload(pack_path, csv_path))
+    assert status == 200 and job["state"] == "running", job
+    assert entered.wait(10)
+    status, snap = _cancel_job(app, csrf, session, job["id"])
+    assert status == 200 and snap["state"] == "cancelling", snap
+    release.set()
+    assert _wait_terminal(app, csrf, session, job["id"])["state"] == "cancelled"
+
+    # No visible result scored the window, so nothing is pinned under the id.
+    assert not window_pins_path(home).exists()
+    record = _run_record(app, csrf, session, job["id"])
+    assert record["state"] == "cancelled"
+    assert record["window_pin"] == {"recorded": False, "note": None}
+    # The same pin id then pins whatever window the next completed run scores.
+    _run(app, csrf, session, _payload(pack_path, csv_path, to_ms=T0 + 6 * HOUR_MS))
+    assert _pins(home)["pins"][PIN]["window_to_ms"] == T0 + 6 * HOUR_MS
+
+
+def test_a_pin_file_that_cannot_be_written_keeps_the_result_and_says_so(home: Path, monkeypatch) -> None:
+    pack_path, csv_path, app, csrf, session = _setup(home)
+
+    def disk_full(path, data, mode=0o600):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(window_pins_module, "atomic_write", disk_full)
+    job_id = _run(app, csrf, session, _payload(pack_path, csv_path))
+
+    # The run's result and coverage stand.
+    status, stored = _get(app, f"/api/v1/jobs/{job_id}/result", _read_headers(csrf, session))
+    assert status == 200 and set(stored) == {"legacy_receipt", "trace"}
+    coverage = _coverage_body(app, csrf, session, job_id)
+    record = _run_record(app, csrf, session, job_id)
+    assert record["receipt_canonical_sha256"] is not None
+    # The record says, in plain words, that the window is not pinned.
+    assert record["window_pin"] == {"recorded": False, "note": WINDOW_PIN_NOT_SAVED_NOTE}
+    assert "research/window-pins.json" in WINDOW_PIN_NOT_SAVED_NOTE
+    _assert_plain(WINDOW_PIN_NOT_SAVED_NOTE)
+    assert not window_pins_path(home).exists()
+
+    # Once the file can be written, the same pin id pins that window.
+    monkeypatch.undo()
+    again = _run(app, csrf, session, _payload(pack_path, csv_path))
+    assert _run_record(app, csrf, session, again)["window_pin"] == {"recorded": True, "note": None}
+    assert _pins(home)["pins"][PIN]["window_sha256"] == coverage["window_sha256"]
 
 
 # ---------------------------------------------------------------------------
@@ -327,7 +415,11 @@ def test_an_unreadable_pin_store_refuses_pinned_runs_and_is_never_overwritten(ho
 
     status, job = _submit_job(app, csrf, session, _payload(pack_path, csv_path))
     assert status == 200, job
-    assert _wait_failed(app, csrf, session, job["id"])["error"]["code"] == "window_pins_unreadable"
+    error = _wait_failed(app, csrf, session, job["id"])["error"]
+    assert error["code"] == "window_pins_unreadable"
+    # It names the file to fix.
+    assert "research/window-pins.json" in error["message"]
+    _assert_plain(error["message"])
     assert store.read_bytes() == b"{not json"
     # A run without a pin never reads the store.
     _run(app, csrf, session, _payload(pack_path, csv_path, pin_id=None))

@@ -13,6 +13,7 @@ import {
   type FillLeg,
   type PackMarket,
   researchCoverageLine,
+  researchCoverageMissingBars,
   researchCoverageMissingTitle,
   type ResearchClient,
   type ResearchCosts,
@@ -1947,6 +1948,9 @@ function ResultPanel({
     (coverageLoad === null ||
       coverageLoad.status === "loading" ||
       coverageLoad.status === "failed");
+  // Every listed missing bar, reachable without hover (touch screens).
+  const missingBars =
+    coverageLoad?.status === "loaded" ? researchCoverageMissingBars(coverageLoad.coverage) : [];
   const provenance: Array<{
     label: string;
     value: string;
@@ -2083,6 +2087,27 @@ function ResultPanel({
         >
           {coverageLoad?.status === "loading" ? COVERAGE_LOADING_LABEL : "Show data coverage"}
         </button>
+      ) : null}
+      {missingBars.length > 0 && coverageLoad?.status === "loaded" ? (
+        <details
+          className="kbot-research__coverage-missing"
+          data-testid="research-result-context-coverage-missing"
+        >
+          <summary>
+            {missingBars.length < coverageLoad.coverage.missing_count
+              ? `First ${missingBars.length} of ${coverageLoad.coverage.missing_count} missing bars`
+              : `Missing bars (${missingBars.length})`}
+          </summary>
+          <ul className="kbot-research__coverage-missing-list">
+            {missingBars.map((bar) => (
+              <li key={bar.iso}>
+                <time dateTime={bar.iso} title={bar.iso}>
+                  {bar.text}
+                </time>
+              </li>
+            ))}
+          </ul>
+        </details>
       ) : null}
       <dl className="kbot-research__metrics">
         {metrics.map((metric) => (

@@ -13,9 +13,12 @@ the same `pin_id` whose window resolves to anything else is refused
 byte-identical.
 
 The research service only reads the store (`check_window_pin`); the job
-layer records a pin once a run completes (`record_window_pin`). A store
-that cannot be read is never overwritten: pinned runs refuse with
-`window_pins_unreadable` until it is fixed by hand.
+layer records a pin (`record_window_pin`) only for a job that succeeds,
+after its cancel check. A store that cannot be read is never overwritten:
+pinned runs refuse with `window_pins_unreadable` until it is fixed by hand.
+
+Writers are serialised inside one process only; two workstation processes
+on one home are not locked against each other (parked in PARKING.md).
 
 The module does no network IO and reads no keyring and no clock.
 """
@@ -46,8 +49,27 @@ WINDOW_PIN_KEYS: tuple[str, ...] = ("venue", "pair", "tf", "window_from_ms", "wi
 _PIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
+# Where the store sits, in the words a message names it by.
+STORE_NAME = f"research/{WINDOW_PINS_FILENAME} in the Krellbot home"
+
+# What each pin field means to a reader; the market is one thing to them.
+_FIELD_WORDS = {
+    "venue": "the market",
+    "pair": "the market",
+    "tf": "the timeframe",
+    "window_from_ms": "the first bar",
+    "window_to_ms": "the last bar",
+    "window_sha256": "the candles in the window",
+}
+
 # One writer at a time inside this process; the job worker runs one job at a time.
 _WRITE_LOCK = threading.Lock()
+
+
+def _plain_list(words: list[str]) -> str:
+    if len(words) == 1:
+        return words[0]
+    return ", ".join(words[:-1]) + " and " + words[-1]
 
 
 class WindowPinChanged(Exception):
@@ -58,10 +80,13 @@ class WindowPinChanged(Exception):
         self.stored = stored
         self.requested = requested
         self.changed = tuple(key for key in WINDOW_PIN_KEYS if getattr(stored, key) != getattr(requested, key))
-        verb = "differs" if len(self.changed) == 1 else "differ"
+        words: list[str] = []
+        for key in self.changed:
+            if _FIELD_WORDS[key] not in words:
+                words.append(_FIELD_WORDS[key])
         super().__init__(
-            f"Pinned window {pin_id!r} changed: {', '.join(self.changed)} {verb} from the pin. "
-            "Use a new pin id to pin this window."
+            f"This run's window does not match the window pinned as {pin_id!r}: "
+            f"{_plain_list(words)} changed. Use a new pin id to pin this window."
         )
 
 
@@ -70,7 +95,10 @@ class WindowPinsUnreadable(Exception):
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        super().__init__("The window pin store cannot be read, so pinned runs refuse until it is fixed.")
+        super().__init__(
+            f"Krellbot cannot read the window pin file, {STORE_NAME}. "
+            "Runs with a pin id are refused until that file is fixed."
+        )
 
 
 @dataclass(frozen=True)
@@ -182,6 +210,7 @@ __all__ = [
     "CODE_WINDOW_CHANGED",
     "CODE_WINDOW_PINS_UNREADABLE",
     "INVALID_PIN_ID_MESSAGE",
+    "STORE_NAME",
     "WINDOW_PIN_KEYS",
     "WindowPin",
     "WindowPinChanged",

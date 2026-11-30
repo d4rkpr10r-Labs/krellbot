@@ -39,7 +39,7 @@ Strategy compatibility contracts:
   * A request's `pin_id` is checked against the persisted window pins
     (`research.window_pins`): a pinned window that resolves to other bytes
     refuses with `window_changed`. The service only reads the pin store;
-    the job layer records a pin once a run completes.
+    the job layer records a pin only for a job that succeeds.
 """
 
 from __future__ import annotations
@@ -47,6 +47,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, DecimalException
@@ -59,7 +61,7 @@ from krellbot.data.cache import dataset_version_path, parse_csv_with_counts, sha
 from krellbot.domain.trace import shared_decision_trace
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle
-from krellbot.research.datasets import coverage_label, manifest_for
+from krellbot.research.datasets import coverage_label, manifest_for_sha256
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
 from krellbot.research.window_pins import (
     CODE_INVALID_PIN_ID,
@@ -111,6 +113,10 @@ TIMESTAMP_SEMANTIC = "bar_open"
 SOURCE_KIND_USER_CSV = "user CSV — venue not verified"
 # Candles an injected fetch returned; the service cannot verify their source.
 SOURCE_KIND_FETCHED = "fetched candles — venue not verified"
+# The canonical candle CSV header the window digest starts from.
+_CANONICAL_HEADER = b"ts_ms,open,high,low,close,volume\n"
+# Rows encoded per hash update when the window digest is streamed.
+_HASH_BLOCK_ROWS = 4096
 
 _ZERO = Decimal(0)
 _ONE = Decimal(1)
@@ -210,8 +216,14 @@ class ResearchService:
         coverage = resolved.get("coverage")
         return result if coverage is None else replace(result, coverage=coverage)
 
-    def _run(self, request: ResearchRequest, resolved: dict) -> ResearchResult:
-        """`run`'s body; records the window's coverage in `resolved` once known."""
+    def _run(self, request: ResearchRequest, resolved: dict, *, with_coverage: bool = True) -> ResearchResult:
+        """`run`'s body; records the window's coverage in `resolved` once known.
+
+        A cost rerun passes ``with_coverage=False``: it scores the nominal
+        run's window again, so it neither rebuilds the coverage manifest nor
+        checks the window pin (`run_with_cost_reruns` ties it to the nominal
+        run's bytes instead).
+        """
         refusal = self._validate_request(request)
         if refusal is not None:
             return ResearchResult(
@@ -294,7 +306,7 @@ class ResearchService:
         slippage_bps = int(request.slippage_bps) if request.slippage_bps is not None else 5
         slippage_mult = float(request.slippage_mult) if request.slippage_mult is not None else 1.0
 
-        candles, manifest_sha, dropped_rows, refusal = self._resolve_candles(
+        candles, manifest_sha, dropped_at, refusal = self._resolve_candles(
             request, venue=request.venue, pair=pair, tf=timeframe
         )
         if refusal is not None:
@@ -306,6 +318,7 @@ class ResearchService:
             )
         assert candles is not None and manifest_sha is not None
 
+        dataset = candles
         if request.from_ms is not None:
             candles = [c for c in candles if c.ts_ms >= int(request.from_ms)]
         if request.to_ms is not None:
@@ -322,26 +335,27 @@ class ResearchService:
                 refusal=refusal,
             )
 
-        coverage = coverage_manifest(
-            candles,
-            tf=timeframe,
-            venue=request.venue,
-            pair=pair,
-            data_manifest_sha256=manifest_sha,
-            source_kind=self._source_kind(request, pair=pair, tf=timeframe, digest=manifest_sha),
-            dropped_rows=dropped_rows,
-        )
-        resolved["coverage"] = coverage
+        if with_coverage:
+            coverage = coverage_manifest(
+                candles,
+                tf=timeframe,
+                venue=request.venue,
+                pair=pair,
+                data_manifest_sha256=manifest_sha,
+                source_kind=self._source_kind(request, pair=pair, tf=timeframe, digest=manifest_sha),
+                dropped_rows=_window_dropped_rows(dataset, candles, dropped_at),
+            )
+            resolved["coverage"] = coverage
 
-        if request.pin_id is not None:
-            refusal = self._check_window_pin(request.pin_id, coverage)
-            if refusal is not None:
-                return ResearchResult(
-                    ok=False,
-                    legacy_receipt=None,
-                    detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
-                    refusal=refusal,
-                )
+            if request.pin_id is not None:
+                refusal = self._check_window_pin(request.pin_id, coverage)
+                if refusal is not None:
+                    return ResearchResult(
+                        ok=False,
+                        legacy_receipt=None,
+                        detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
+                        refusal=refusal,
+                    )
 
         try:
             check_gaps(candles, timeframe, pair=pair, allow_gaps=request.allow_gaps)
@@ -543,6 +557,11 @@ class ResearchService:
         unchanged; only prices, fees and quantities differ. A rerun that
         refuses reports its return as ``None``. A nominal refusal is
         returned as is, with no reruns.
+
+        The reruns reuse the nominal run's coverage rather than rebuild it,
+        and each must read the very bytes the nominal receipt names: a rerun
+        that finds the dataset changed reports ``None``, never a return over
+        other data.
         """
 
         result = self.run(request)
@@ -552,11 +571,15 @@ class ResearchService:
         slippage_bps = int(result.costs["slippage_bps"])
         stressed_fee_bps = fee_bps * COST_STRESS_FACTOR
         stressed_slippage_bps = slippage_bps * COST_STRESS_FACTOR
-        gross = self.cost_rerun_return_pct(request, fee_bps=0, slippage_bps=0)
+        receipt = result.legacy_receipt if isinstance(result.legacy_receipt, dict) else {}
+        data_sha = receipt.get("data_manifest_sha256")
+        data_sha = data_sha if isinstance(data_sha, str) else None
+        gross = self.cost_rerun_return_pct(request, fee_bps=0, slippage_bps=0, data_manifest_sha256=data_sha)
         stressed = self.cost_rerun_return_pct(
             request,
             fee_bps=stressed_fee_bps,
             slippage_bps=stressed_slippage_bps,
+            data_manifest_sha256=data_sha,
         )
         costs = {
             **result.costs,
@@ -577,15 +600,26 @@ class ResearchService:
         *,
         fee_bps: int,
         slippage_bps: int,
+        data_manifest_sha256: str | None = None,
     ) -> Decimal | None:
         """Rerun ``request`` at another fee and slippage; its exact return in percent.
 
         ``None`` when the rerun refuses (for example it leaves the engine's
-        numeric range) or reports no return.
+        numeric range) or reports no return, and, when
+        ``data_manifest_sha256`` is given, when the rerun read other dataset
+        bytes than that digest names. The rerun builds no coverage manifest
+        and checks no window pin: it scores the window its caller already
+        resolved.
         """
 
-        rerun = self.run(replace(request, fee_bps=int(fee_bps), slippage_bps=int(slippage_bps)))
+        rerun_request = replace(request, fee_bps=int(fee_bps), slippage_bps=int(slippage_bps), pin_id=None)
+        rerun = self._run(rerun_request, {}, with_coverage=False)
         if not rerun.ok or rerun.costs is None:
+            return None
+        if data_manifest_sha256 is not None and (
+            not isinstance(rerun.legacy_receipt, dict)
+            or rerun.legacy_receipt.get("data_manifest_sha256") != data_manifest_sha256
+        ):
             return None
         net = rerun.costs.get("net_return_pct")
         return Decimal(net) if isinstance(net, str) else None
@@ -636,14 +670,14 @@ class ResearchService:
         venue: str,
         pair: str,
         tf: str,
-    ) -> tuple[list[Candle] | None, str | None, int | None, dict | None]:
-        """Return (candles, manifest_sha, dropped_rows, refusal).
+    ) -> tuple[list[Candle] | None, str | None, tuple[int, ...] | None, dict | None]:
+        """Return (candles, manifest_sha, dropped_at, refusal).
 
-        Exactly one of candles and refusal is set. `dropped_rows` counts the
-        dataset CSV rows the parser skipped; it is None for fetched candles,
-        which have no rows to drop.
+        Exactly one of candles and refusal is set. `dropped_at` places each
+        dataset CSV row the parser skipped (see `parse_csv_with_counts`); it
+        is None for fetched candles, which have no rows to drop.
         """
-        dropped_rows: int | None = None
+        dropped_at: tuple[int, ...] | None = None
         if request.dataset_csv is not None:
             csv_path = Path(request.dataset_csv)
             if not csv_path.exists():
@@ -656,7 +690,7 @@ class ResearchService:
                 body = csv_path.read_bytes()
                 parsed = parse_csv_with_counts(body)
                 candles = parsed.candles
-                dropped_rows = parsed.dropped_rows
+                dropped_at = parsed.dropped_at
                 digest = sha256_bytes(body)
             except (OSError, ValueError) as exc:
                 refusal = {
@@ -693,7 +727,7 @@ class ResearchService:
             }
             return None, None, None, refusal
 
-        return candles, digest, dropped_rows, None
+        return candles, digest, dropped_at, None
 
     def _source_kind(self, request: ResearchRequest, *, pair: str, tf: str, digest: str) -> str:
         """Where the run's candles came from, as far as the service can tell.
@@ -765,39 +799,53 @@ def coverage_manifest(
     ``candles`` is the window as the backtest scores it, duplicates
     included, in non-decreasing time order (the gap check has already
     refused anything else). The window is recorded through
-    `research.datasets.manifest_for` over the window's canonical candle
-    bytes, so ``window_sha256`` hashes exactly the window-filtered candles,
-    and ``label`` is its `coverage_label`.
+    `research.datasets.manifest_for_sha256` (`manifest_for` for a digest
+    streamed row by row), so ``window_sha256`` hashes exactly the
+    window-filtered candles in their canonical CSV form.
 
-    ``expected_bars`` uses the gap check's formula, ``(last - first) // tf
-    + 1``. `check_gaps` counts rows, so a duplicate timestamp inflates the
-    bar count and hides a gap from it; here a missing bar is a slot on the
-    timeframe grid from the first bar that no distinct timestamp fills, and
-    ``missing_first`` lists the first `COVERAGE_MISSING_SAMPLE` of them. A
-    bar off that grid fills no slot. ``duplicate_count`` is the window's
-    candles whose timestamp an earlier candle already has. ``dropped_rows``
-    is the whole file's (a row that did not parse has no timestamp to place
-    in a window), or None for fetched candles.
+    The timeframe grid is the phase most of the window's distinct
+    timestamps share (the hour for hourly bars), so one stray bar neither
+    shifts the grid nor invents gaps. ``expected_bars`` counts the grid
+    slots from the first to the last slot inside the window; for a window
+    on its grid that is the gap check's ``(last - first) // tf + 1``.
+    `check_gaps` counts rows, so a duplicate timestamp inflates the bar
+    count and hides a gap from it; here a missing bar is a grid slot that
+    no distinct timestamp fills, and ``missing_first`` lists the first
+    `COVERAGE_MISSING_SAMPLE` of them. ``off_grid_count`` counts the
+    distinct timestamps off that grid: the backtest scores them, but they
+    fill no slot. ``label`` is `coverage_label` of the manifest, and reads
+    "incomplete" as well when any bar is off the grid.
+
+    ``duplicate_count`` is the window's candles whose timestamp an earlier
+    candle already has. ``dropped_rows`` is the caller's count of the
+    dataset rows between the window's first and last bar that did not
+    parse (see `_window_dropped_rows`), or None for fetched candles.
     """
 
     tf_ms = TF_MS[tf]
     first = candles[0].ts_ms
     last = candles[-1].ts_ms
-    expected = (last - first) // tf_ms + 1
     distinct = {c.ts_ms for c in candles}
-    on_grid = sum(1 for ts in distinct if first <= ts <= last and (ts - first) % tf_ms == 0)
+    phases = Counter(ts % tf_ms for ts in distinct)
+    top = max(phases.values())
+    phase = min(p for p, count in phases.items() if count == top)
+    first_slot = first + (phase - first) % tf_ms
+    last_slot = last - (last - phase) % tf_ms
+    expected = (last_slot - first_slot) // tf_ms + 1
+    on_grid = phases[phase]
+    off_grid = len(distinct) - on_grid
     missing_count = expected - on_grid
     missing_first: list[int] = []
     slot = 0
     # Each step finds a present bar or a missing one, so this stops within
     # (bars present + the sample size) steps on any window.
     while slot < expected and len(missing_first) < min(missing_count, COVERAGE_MISSING_SAMPLE):
-        ts = first + slot * tf_ms
+        ts = first_slot + slot * tf_ms
         if ts not in distinct:
             missing_first.append(ts)
         slot += 1
-    manifest = manifest_for(
-        _candles_to_canonical_bytes(candles),
+    manifest = manifest_for_sha256(
+        _window_sha256(candles),
         source=source_kind,
         source_version=data_manifest_sha256,
         venue=venue,
@@ -808,9 +856,10 @@ def coverage_manifest(
         timestamp_semantic=TIMESTAMP_SEMANTIC,
         missing_bars=missing_first,
     )
+    label = coverage_label(manifest) if off_grid == 0 else "incomplete"
     return {
         "schema_version": COVERAGE_SCHEMA_VERSION,
-        "label": coverage_label(manifest),
+        "label": label,
         "source_kind": source_kind,
         "venue": manifest.venue,
         "pair": manifest.pair,
@@ -824,9 +873,47 @@ def coverage_manifest(
         "expected_bars": expected,
         "missing_count": missing_count,
         "missing_first": list(manifest.missing_bars),
+        "off_grid_count": off_grid,
         "duplicate_count": len(candles) - len(distinct),
         "dropped_rows": dropped_rows,
     }
+
+
+def _window_sha256(candles: list[Candle]) -> str:
+    """sha256 of `_candles_to_canonical_bytes(candles)`, streamed a block of rows at a time."""
+
+    digest = hashlib.sha256(_CANONICAL_HEADER)
+    rows: list[str] = []
+    for c in candles:
+        rows.append(f"{c.ts_ms},{c.open},{c.high},{c.low},{c.close},{c.volume}\n")
+        if len(rows) == _HASH_BLOCK_ROWS:
+            digest.update("".join(rows).encode("utf-8"))
+            rows.clear()
+    if rows:
+        digest.update("".join(rows).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _window_dropped_rows(
+    dataset: list[Candle],
+    window: list[Candle],
+    dropped_at: tuple[int, ...] | None,
+) -> int | None:
+    """How many dataset rows that did not parse sit between the window's first and last bar.
+
+    ``dropped_at`` places each dropped row by the number of candles parsed
+    before it (`parse_csv_with_counts`). The dataset is in non-decreasing
+    time order, so the window is the contiguous run of candles from its
+    first timestamp to its last; a dropped row counts when a window candle
+    comes both before and after it in the file. None for fetched candles.
+    """
+
+    if dropped_at is None:
+        return None
+    stamps = [c.ts_ms for c in dataset]
+    start = bisect_left(stamps, window[0].ts_ms)
+    end = bisect_right(stamps, window[-1].ts_ms) - 1
+    return sum(1 for position in dropped_at if start < position <= end)
 
 
 def window_pin_for(coverage: dict) -> WindowPin:

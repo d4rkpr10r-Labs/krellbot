@@ -50,12 +50,14 @@ const stored: StoredResult = { legacy_receipt: receipt, trace: [] };
 const complete: ResearchCoverage = {
   label: "complete",
   source_kind: "user CSV — venue not verified",
+  tf: "1h",
   first_bar_ms: T0,
   last_bar_ms: T0 + 23 * HOUR_MS,
   bar_count: 24,
   expected_bars: 24,
   missing_count: 0,
   missing_first: [],
+  off_grid_count: 0,
   duplicate_count: 0,
   dropped_rows: 0,
 };
@@ -63,18 +65,20 @@ const complete: ResearchCoverage = {
 const incomplete: ResearchCoverage = {
   label: "incomplete",
   source_kind: "content-addressed cache kraken/SUIUSD/1h",
+  tf: "1h",
   first_bar_ms: T0,
   last_bar_ms: T0 + 9 * HOUR_MS,
   bar_count: 10,
   expected_bars: 10,
   missing_count: 2,
   missing_first: [T0 + 4 * HOUR_MS, T0 + 7 * HOUR_MS],
+  off_grid_count: 0,
   duplicate_count: 2,
   dropped_rows: 1,
 };
 
-const COMPLETE_LINE =
-  "Complete: 24 of 24 expected bars · 0 duplicate timestamps · 0 rows dropped · user CSV — venue not verified";
+// Zero counts are left out: the line names only what is wrong.
+const COMPLETE_LINE = "Complete: 24 of 24 expected bars · user CSV — venue not verified";
 
 function makeClient(overrides: Partial<ResearchClient> = {}): ResearchClient {
   return {
@@ -155,15 +159,49 @@ describe("Research result provenance: data coverage line", () => {
 
     showCoverage();
     const firstMissing = plainTime(T0 + 4 * HOUR_MS);
+    const secondMissing = plainTime(T0 + 7 * HOUR_MS);
     await waitFor(() => {
       expect(coverageText()).toBe(
-        `Incomplete: 8 of 10 expected bars · 2 missing, first ${firstMissing.text} · 2 duplicate timestamps · 1 row dropped · content-addressed cache kraken/SUIUSD/1h`,
+        `Incomplete: 8 of 10 expected bars · 2 missing, first ${firstMissing.text} · 2 duplicate timestamps · 1 row did not parse · content-addressed cache kraken/SUIUSD/1h`,
       );
     });
     const value = screen.getByTestId("research-result-context-coverage");
-    expect(value.getAttribute("title")).toBe(
-      `First missing bars (UTC): ${firstMissing.iso}, ${plainTime(T0 + 7 * HOUR_MS).iso}`,
-    );
+    expect(value.getAttribute("title")).toBe(`First missing bars (UTC): ${firstMissing.iso}, ${secondMissing.iso}`);
+
+    // Every listed missing bar is reachable without hover, in plain time
+    // with its exact stamp on the <time> element.
+    const list = screen.getByTestId("research-result-context-coverage-missing");
+    expect(list.tagName).toBe("DETAILS");
+    expect(within(list).getByText("Missing bars (2)")).toBeDefined();
+    const times = list.querySelectorAll("time");
+    expect(Array.from(times, (t) => t.textContent)).toEqual([firstMissing.text, secondMissing.text]);
+    expect(Array.from(times, (t) => t.getAttribute("datetime"))).toEqual([firstMissing.iso, secondMissing.iso]);
+  });
+
+  it("says how many of the missing bars it lists when there are more", async () => {
+    const many: ResearchCoverage = {
+      ...incomplete,
+      expected_bars: 40,
+      missing_count: 25,
+      missing_first: Array.from({ length: 20 }, (_, k) => T0 + (k + 1) * HOUR_MS),
+    };
+    await runAndShowStrip(makeClient({ getCoverage: vi.fn().mockResolvedValue(many) }));
+
+    showCoverage();
+    const list = await screen.findByTestId("research-result-context-coverage-missing");
+    expect(within(list).getByText("First 20 of 25 missing bars")).toBeDefined();
+    expect(list.querySelectorAll("li")).toHaveLength(20);
+    expect(screen.getByTestId("research-result-context-coverage").getAttribute("title")).toContain("and 5 more");
+  });
+
+  it("lists no missing bars for complete coverage", async () => {
+    await runAndShowStrip(makeClient());
+    showCoverage();
+    await waitFor(() => {
+      expect(coverageText()).toBe(COMPLETE_LINE);
+    });
+    expect(screen.queryByTestId("research-result-context-coverage-missing")).toBeNull();
+    expect(screen.getByTestId("research-result-context-coverage").getAttribute("title")).toBeNull();
   });
 
   it("says loading and holds the control busy while the read is in flight", async () => {
@@ -292,7 +330,7 @@ describe("Research result provenance: data coverage line", () => {
 });
 
 describe("research coverage line copy", () => {
-  it("counts in plain words and leaves out dropped rows a fetch never had", () => {
+  it("counts in plain words and leaves out zero counts and dropped rows a fetch never had", () => {
     expect(researchCoverageLine(complete)).toBe(COMPLETE_LINE);
     expect(
       researchCoverageLine({
@@ -302,6 +340,25 @@ describe("research coverage line copy", () => {
         dropped_rows: null,
       }),
     ).toBe("Complete: 24 of 24 expected bars · 1 duplicate timestamp · fetched candles — venue not verified");
+    expect(researchCoverageLine({ ...complete, dropped_rows: 3 })).toBe(
+      "Complete: 24 of 24 expected bars · 3 rows did not parse · user CSV — venue not verified",
+    );
+  });
+
+  it("shows scored bars off the timeframe grid", () => {
+    // :00, 1:00, 1:01 and 2:00: every slot filled, one bar scored off the grid.
+    expect(
+      researchCoverageLine({
+        ...complete,
+        label: "incomplete",
+        bar_count: 4,
+        expected_bars: 3,
+        off_grid_count: 1,
+      }),
+    ).toBe("Incomplete: 3 of 3 expected bars · 1 bar off the 1h grid · user CSV — venue not verified");
+    expect(researchCoverageLine({ ...complete, label: "incomplete", tf: "4h", off_grid_count: 2 })).toContain(
+      "2 bars off the 4h grid",
+    );
   });
 });
 
@@ -325,6 +382,7 @@ describe("research http client coverage read", () => {
       expected_bars: 10,
       missing_count: 2,
       missing_first: [T0 + 4 * HOUR_MS, T0 + 7 * HOUR_MS],
+      off_grid_count: 0,
       duplicate_count: 2,
       dropped_rows: 1,
     },
@@ -380,6 +438,12 @@ describe("research http client coverage read", () => {
       { duplicate_count: null },
       { dropped_rows: -3 },
       { first_bar_ms: null },
+      { off_grid_count: -1 },
+      { off_grid_count: undefined },
+      { tf: "" },
+      { tf: 1 },
+      // Bars off the grid never read as complete.
+      { label: "complete", missing_count: 0, missing_first: [], off_grid_count: 1 },
     ]) {
       expect(readResearchCoverage({ ...body, coverage: { ...coverage, ...bad } })).toBeNull();
     }

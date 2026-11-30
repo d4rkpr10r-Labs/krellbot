@@ -114,6 +114,8 @@ export type ResearchCoverage = {
   label: "complete" | "incomplete";
   /** Where the candles came from, e.g. "user CSV — venue not verified". */
   source_kind: string;
+  /** The timeframe whose grid the bars are counted on, e.g. "1h". */
+  tf: string;
   first_bar_ms: number;
   last_bar_ms: number;
   /** Candles scored, duplicates included. */
@@ -122,8 +124,13 @@ export type ResearchCoverage = {
   missing_count: number;
   /** The first missing bar stamps (epoch ms), at most 20. */
   missing_first: number[];
+  /** Scored bars whose stamp is off the timeframe grid; they fill no slot. */
+  off_grid_count: number;
   duplicate_count: number;
-  /** Dataset rows that did not parse; `null` for fetched candles, which have none. */
+  /**
+   * Dataset rows between the window's first and last bar that did not
+   * parse; `null` for fetched candles, which have no rows.
+   */
   dropped_rows: number | null;
 };
 
@@ -229,6 +236,7 @@ export function readResearchCoverage(raw: unknown): ResearchCoverage | null {
   const barCount = readCount(c.bar_count);
   const expected = readCount(c.expected_bars);
   const missing = readCount(c.missing_count);
+  const offGrid = readCount(c.off_grid_count);
   const duplicates = readCount(c.duplicate_count);
   const dropped = c.dropped_rows === null ? null : readCount(c.dropped_rows);
   const missingFirst = Array.isArray(c.missing_first) ? c.missing_first.map(readCount) : null;
@@ -236,30 +244,35 @@ export function readResearchCoverage(raw: unknown): ResearchCoverage | null {
     (label !== "complete" && label !== "incomplete") ||
     typeof c.source_kind !== "string" ||
     c.source_kind === "" ||
+    typeof c.tf !== "string" ||
+    c.tf === "" ||
     firstBar === null ||
     lastBar === null ||
     barCount === null ||
     expected === null ||
     missing === null ||
+    offGrid === null ||
     duplicates === null ||
     (dropped === null && c.dropped_rows !== null) ||
     missingFirst === null ||
     missingFirst.some((ts) => ts === null) ||
     missing > expected ||
     missingFirst.length !== Math.min(missing, COVERAGE_MISSING_SAMPLE) ||
-    (label === "complete") !== (missing === 0)
+    (label === "complete") !== (missing === 0 && offGrid === 0)
   ) {
     return null;
   }
   return {
     label,
     source_kind: c.source_kind,
+    tf: c.tf,
     first_bar_ms: firstBar,
     last_bar_ms: lastBar,
     bar_count: barCount,
     expected_bars: expected,
     missing_count: missing,
     missing_first: missingFirst as number[],
+    off_grid_count: offGrid,
     duplicate_count: duplicates,
     dropped_rows: dropped,
   };
@@ -271,8 +284,10 @@ function countWords(count: number, one: string, many: string): string {
 
 /**
  * The one coverage line the provenance strip shows: bars present against
- * the bars the window should hold, the first missing bar in plain time,
- * duplicates, dropped rows and where the candles came from.
+ * the bars the window should hold, then only what is wrong with them (the
+ * first missing bar in plain time, bars off the timeframe grid, duplicate
+ * stamps, rows in the window that did not parse), and where the candles
+ * came from.
  */
 export function researchCoverageLine(coverage: ResearchCoverage): string {
   const present = coverage.expected_bars - coverage.missing_count;
@@ -282,12 +297,31 @@ export function researchCoverageLine(coverage: ResearchCoverage): string {
   if (coverage.missing_count > 0 && coverage.missing_first.length > 0) {
     parts.push(`${coverage.missing_count} missing, first ${plainTime(coverage.missing_first[0]).text}`);
   }
-  parts.push(countWords(coverage.duplicate_count, "duplicate timestamp", "duplicate timestamps"));
-  if (coverage.dropped_rows !== null) {
-    parts.push(countWords(coverage.dropped_rows, "row dropped", "rows dropped"));
+  if (coverage.off_grid_count > 0) {
+    parts.push(`${countWords(coverage.off_grid_count, "bar", "bars")} off the ${coverage.tf} grid`);
+  }
+  if (coverage.duplicate_count > 0) {
+    parts.push(countWords(coverage.duplicate_count, "duplicate timestamp", "duplicate timestamps"));
+  }
+  if (coverage.dropped_rows !== null && coverage.dropped_rows > 0) {
+    parts.push(`${countWords(coverage.dropped_rows, "row", "rows")} did not parse`);
   }
   parts.push(coverage.source_kind);
   return parts.join(" · ");
+}
+
+/** The listed missing bars in plain local time, each with its exact ISO stamp. */
+export function researchCoverageMissingBars(
+  coverage: ResearchCoverage,
+): Array<{ text: string; iso: string }> {
+  const out: Array<{ text: string; iso: string }> = [];
+  for (const ms of coverage.missing_first) {
+    const time = plainTime(ms);
+    if (time.iso !== null) {
+      out.push({ text: time.text, iso: time.iso });
+    }
+  }
+  return out;
 }
 
 /** The exact stamps of the listed missing bars, for a `title`; `undefined` when none are missing. */
