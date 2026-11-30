@@ -106,6 +106,19 @@ it is local and free. Hosted services, tiers and
 pricing stay owner decisions; see
 [platform-initiative.md](platform-initiative.md) and ADRs 0002–0004.
 
+## Prediction markets proposal
+
+[M41](milestones/M41.md) proposes prediction markets as a separate
+instrument class, Kalshi first and paper only:
+
+- browse and read markets from public data, with no key or account;
+- paper trading through close and settlement;
+- a gated route to a Kalshi demo connection.
+
+The architecture is [ADR 0005](adr/0005-event-contracts.md). The paper-only
+release policy and venue qualification continue to apply, and basic
+prediction-market support needs no paid account.
+
 ## Preserved engineering requirements
 
 - One shared application/domain implementation for GUI and CLI plumbing;
