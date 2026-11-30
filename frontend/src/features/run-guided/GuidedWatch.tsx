@@ -6,14 +6,24 @@
  *
  * - `GET /api/v1/paper/status`: strategy, new buys on or paused, still armed;
  * - `GET /api/v1/paper/health`: the last market check, read every 30 seconds
- *   by the same hook the Advanced panel uses (`usePaperHealth`);
+ *   by the same hook the Advanced panel uses (`usePaperHealth`), and whether
+ *   the hourly check is on: while it isn't, the step says nothing checks the
+ *   run yet, with one action that opens Operations → Scheduler (M39.38);
  * - `GET /api/v1/paper/position`: the open position and pretend cash;
  * - `GET /api/v1/paper/chart`: the P&L at the last simulated trade;
- * - `GET /api/v1/paper/assumptions`: the run's timeframe.
+ * - `GET /api/v1/paper/assumptions`: the run's timeframe;
+ * - `GET /api/v1/paper/daily-loss-limit`: the run's daily loss limit and
+ *   whether it holds new buys (M39.36), read beside `entries_paused`.
  *
- * Status, position and P&L are read when the step opens and again whenever
- * the health read reports a new market check. Nothing here polls on its own,
- * and nothing here pauses, resumes or stops a run: Advanced keeps those.
+ * The strategy's label comes from the drafts read Guided already makes
+ * (`GET /api/v1/strategies/drafts`), so the label and the loss limit both
+ * survive leaving Run and coming back; what this screen armed is only a
+ * fallback while those reads don't name them.
+ *
+ * Status, position, P&L and the loss limit are read when the step opens and
+ * again whenever the health read reports a new market check. Nothing here
+ * polls on its own, and nothing here pauses, resumes or stops a run:
+ * Advanced keeps those.
  *
  * `RunsList` lists several runs going in short form, from the fleet read,
  * and links each one to its market in Advanced.
@@ -21,18 +31,33 @@
 import { useEffect, useId, useMemo, useRef, useState, type JSX, type MouseEvent, type ReactNode } from "react";
 import type {
   FleetArmedDeployment,
+  PaperArmDraftSummary,
   PaperChart,
   PaperClient,
+  PaperDailyLossLimitClient,
   PaperPosition,
   PaperStatus,
   PaperStatusSelect,
 } from "../paper/client";
-import { paperHealthSentence, usePaperHealth } from "../paper/paperHealth";
+import { lossLimitHold, marketKey, useDailyLossLimitRead, useLossLimitHolds } from "../paper/entriesHold";
+import { NothingChecksRunNote, paperHealthSentence, usePaperHealth } from "../paper/paperHealth";
 import type { LoadTimeframe } from "./guidedEngine";
 import { marketText, timeframeWords, type GuidedMarket } from "./guidedSteps";
-import { checkTimeText, entriesText, isPaperLabel, pnlText, positionText } from "./watchFacts";
+import {
+  checkTimeText,
+  engineLossLimitText,
+  engineStrategyLabel,
+  entriesText,
+  exactWording,
+  isPaperLabel,
+  pnlText,
+  positionText,
+  runEntriesText,
+} from "./watchFacts";
 
-export type WatchClient = Partial<Pick<PaperClient, "getStatus" | "getHealth" | "getPosition" | "getChart">>;
+export type WatchClient = Partial<
+  Pick<PaperClient, "getStatus" | "getHealth" | "getPosition" | "getChart" | "getDailyLossLimit">
+>;
 
 /** What became of the daily loss limit chosen in setup, sent after the arm. */
 export type LossLimitOutcome =
@@ -48,6 +73,9 @@ type Read<T> =
   | { status: "none" };
 
 const PAPER_HONESTY = "Paper results are not evidence of live returns.";
+
+/** New buys when the daily-loss-limit read failed: never a bare "On" for a hold not known. */
+const HOLD_NOT_READ = "Whether the daily loss limit holds them couldn't be read.";
 
 function errorText(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
@@ -93,13 +121,18 @@ export type WatchRunFactsProps = {
   market: GuidedMarket;
   /** The fleet row for this market, when the runs read has it. */
   row: FleetArmedDeployment | null;
-  /** The strategy's label, when this screen armed it. */
+  /** The strategy's label, when this screen armed it: a fallback for the drafts read. */
   label: string | null;
+  /** What became of the limit this screen sent: a fallback for the engine's read. */
   lossLimit: LossLimitOutcome | null;
+  /** The runnable strategies from the drafts read, which name the armed strategy. */
+  strategies?: readonly PaperArmDraftSummary[] | null;
   loadTimeframe: LoadTimeframe;
   /** The status read says this market has no run going any more. */
   onGone(market: GuidedMarket): void;
 };
+
+type LossLimitRow = { text: string; caution: boolean };
 
 export function WatchRunFacts({
   client,
@@ -107,6 +140,7 @@ export function WatchRunFacts({
   row,
   label,
   lossLimit,
+  strategies = null,
   loadTimeframe,
   onGone,
 }: WatchRunFactsProps): JSX.Element {
@@ -199,10 +233,36 @@ export function WatchRunFacts({
     }
   }, [health]);
 
+  // The run's daily loss limit and whether it holds new buys, read with the
+  // status and again after each new market check.
+  const lossRead = useDailyLossLimitRead(client, select, readEpoch);
+  const lossValue = lossRead.status === "ready" && forMarket(lossRead.value, select) ? lossRead.value : null;
+  const hold = lossLimitHold(lossValue, select);
+
   const statusValue = status.status === "ready" && forMarket(status.value, select) ? status.value : null;
   const packId = statusValue?.pack_id ?? row?.pack_id ?? null;
+  const strategyLabel = engineStrategyLabel(strategies, packId, select) ?? label;
   const paused =
     statusValue !== null ? statusValue.entries_paused === true : row !== null ? row.entries_paused : null;
+
+  // The engine's limit wins; what this screen sent explains a limit that isn't set.
+  let lossLimitRow: LossLimitRow | null = null;
+  if (lossValue !== null) {
+    const notSet = (lossValue.daily_loss_limit_pct ?? null) === null;
+    if (notSet && lossLimit?.kind === "refused") {
+      lossLimitRow = { text: lossLimitText(lossLimit), caution: true };
+    } else if (notSet && (lossLimit?.kind === "unknown" || lossLimit?.kind === "not-sent")) {
+      lossLimitRow = { text: lossLimitText({ kind: "not-sent", pct: lossLimit.pct }), caution: true };
+    } else {
+      lossLimitRow = { text: engineLossLimitText(lossValue), caution: false };
+    }
+  } else if (lossLimit !== null) {
+    lossLimitRow = { text: lossLimitText(lossLimit), caution: lossLimit.kind !== "set" };
+  } else if (lossRead.status === "loading") {
+    lossLimitRow = { text: "Reading…", caution: false };
+  } else if (lossRead.status === "failed") {
+    lossLimitRow = { text: `The daily loss limit couldn't be read: ${trimEnd(lossRead.message)}.`, caution: true };
+  }
 
   const reading = "Reading…";
   const unreadable = (what: string, read: Read<unknown>): string =>
@@ -212,9 +272,9 @@ export function WatchRunFacts({
     <>
       <dl className="kbot-guided-run__review kbot-guided-run__facts">
         <Fact id="strategy" term="Strategy">
-          {label !== null ? (
+          {strategyLabel !== null ? (
             <>
-              {label}
+              {strategyLabel}
               {packId !== null ? <span className="kbot-guided-run__choice-detail"> {packId}</span> : null}
             </>
           ) : packId !== null ? (
@@ -239,7 +299,11 @@ export function WatchRunFacts({
         </Fact>
         <Fact id="entries" term="New buys">
           {paused !== null
-            ? entriesText(paused)
+            ? lossRead.status === "loading"
+              ? reading
+              : lossRead.status === "failed"
+                ? `${entriesText(paused, null).replace(/\.?$/, ".")} ${HOLD_NOT_READ}`
+                : entriesText(paused, hold)
             : status.status === "loading"
               ? reading
               : unreadable("Whether new buys are on", status)}
@@ -256,7 +320,10 @@ export function WatchRunFacts({
         <Fact id="position" term="Position">
           {position.status === "ready" && forMarket(position.value, select) ? (
             <>
-              {positionText(position.value)} <EngineTag mode={position.value.mode} />
+              <span title={exactWording(positionText(position.value), positionText(position.value, { exact: true }))}>
+                {positionText(position.value)}
+              </span>{" "}
+              <EngineTag mode={position.value.mode} />
             </>
           ) : position.status === "loading" ? (
             reading
@@ -269,7 +336,10 @@ export function WatchRunFacts({
         <Fact id="pnl" term="P&L">
           {chart.status === "ready" && forMarket(chart.value, select) ? (
             <>
-              {pnlText(chart.value, pair)} <EngineTag mode={chart.value.mode} />
+              <span title={exactWording(pnlText(chart.value, pair), pnlText(chart.value, pair, { exact: true }))}>
+                {pnlText(chart.value, pair)}
+              </span>{" "}
+              <EngineTag mode={chart.value.mode} />
             </>
           ) : chart.status === "loading" ? (
             reading
@@ -279,14 +349,13 @@ export function WatchRunFacts({
             unreadable("The P&L", chart)
           )}
         </Fact>
-        {lossLimit !== null ? (
+        {lossLimitRow !== null ? (
           <Fact id="loss-limit" term="Daily loss limit">
-            <span className={lossLimit.kind === "set" ? undefined : "kbot-guided-run__caution"}>
-              {lossLimitText(lossLimit)}
-            </span>
+            <span className={lossLimitRow.caution ? "kbot-guided-run__caution" : undefined}>{lossLimitRow.text}</span>
           </Fact>
         ) : null}
       </dl>
+      <NothingChecksRunNote health={health} className="kbot-guided-run__caution" linkClassName="kbot-guided-run__link" />
       <p className="kbot-guided-run__hint" data-testid="run-guided-watch-honesty">
         {PAPER_HONESTY}
       </p>
@@ -300,13 +369,17 @@ function plainClick(event: MouseEvent<HTMLAnchorElement>): boolean {
 
 export type RunsListProps = {
   runs: readonly FleetArmedDeployment[];
+  /** Reads each run's daily loss limit hold; without it each line reads only `entries_paused`. */
+  client?: Partial<PaperDailyLossLimitClient>;
   /** Opens one run in Advanced without a reload; without it the link navigates. */
   onOpenRunInAdvanced?: (href: string, venue: string, pair: string) => void;
 };
 
 /** Several runs going, one line each, from `GET /api/v1/paper/fleet`. */
-export function RunsList({ runs, onOpenRunInAdvanced }: RunsListProps): JSX.Element {
+export function RunsList({ runs, client, onOpenRunInAdvanced }: RunsListProps): JSX.Element {
   const ids = useId();
+  // One hold read per run, again with each runs read.
+  const holds = useLossLimitHolds(client, runs, runs);
   return (
     <ul className="kbot-guided-run__runs" data-testid="run-guided-runs">
       {runs.map((run, index) => {
@@ -320,7 +393,7 @@ export function RunsList({ runs, onOpenRunInAdvanced }: RunsListProps): JSX.Elem
             <span className="kbot-guided-run__choice-text" id={describedBy}>
               <span className="kbot-guided-run__choice-title">{run.pack_id}</span>
               <span className="kbot-guided-run__choice-detail">
-                {marketText(run)} · New buys {run.entries_paused ? "paused" : "on"} ·{" "}
+                {marketText(run)} · {runEntriesText(run.entries_paused, holds.get(marketKey(run)) ?? null)} ·{" "}
                 {run.last_tick_ts_ms !== null
                   ? `Last check ${checkTimeText(run.last_tick_ts_ms)}`
                   : "No market check yet"}

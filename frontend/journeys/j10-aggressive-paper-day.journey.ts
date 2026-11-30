@@ -23,9 +23,10 @@
  * Every assertion reads the screen. Engine state (wallets, journal) is read
  * only to cross-check what the screen shows. J10.1 and J10.2 pass. J10.2's
  * Home export "matches the on-screen ledger to the cent" means: each coin's
- * exported cash equals its on-screen free cash as an exact decimal string
- * (ETH's as shown before its run was stopped), holdings are equal by Decimal
- * value, and each pair's fills are equal by pair, side and coid. Fill
+ * on-screen free cash is its exported cash rounded to the cent, and the
+ * status's title (M39.41) quotes that exported cash as an exact decimal
+ * string (ETH's as shown before its run was stopped); holdings are equal by
+ * Decimal value, and each pair's fills are equal by pair, side and coid. Fill
  * quantities and prices are not on screen until M39.29, so they are not
  * compared.
  *
@@ -41,6 +42,7 @@ import type {Locator, Page} from "@playwright/test";
 import {test, expect, type JourneyScope} from "../e2e/journey-harness/journey-harness";
 import {REPO_ROOT} from "../e2e/journey-harness/spawn-layer";
 import {tickPaperFixture, persistedState} from "./helpers/paper-steps";
+import {cashOnScreen} from "./helpers/cashOnScreen";
 import {chooseAdvancedRunMode, clickNav, expandDisclosure, readJournalTicks, saveJson, validateRevision, type TickRecord} from "./helpers/journey-steps";
 
 test.beforeEach(async ({journey}) => {
@@ -319,19 +321,17 @@ async function armStrategies(journey: JourneyScope, strategies: Strategy[], {try
 }
 
 /**
- * Read current state the way a person gets it: leave Run and come back
- * (its panels re-read on mount), then press Refresh on the fleet, Paper
- * runs and the ledger. Waits until each shows the latest tick.
+ * Read current state the way a person gets it: select Run again (every Run
+ * panel re-reads once; from another view, they read as Run opens), then
+ * press Portfolio's Refresh. Waits until each shows the latest tick.
  */
 async function refreshRun(page: Page, day?: Day): Promise<void> {
-  await clickNav(page, "Operations");
   await clickNav(page, "Workstation");
   await expandDisclosure(page, "paper-forward-ledger-disclosure");
   await expandDisclosure(page, "paper-portfolio-disclosure");
-  await page.getByTestId("fleet-armed-head").getByRole("button", {name: "Refresh", exact: true}).click();
-  await page.getByTestId("paper-last-runs-refresh").click();
-  await page.getByTestId("paper-forward-ledger-refresh").click();
   await expect(page.getByTestId("paper-forward-ledger-refresh")).toHaveText("Refresh");
+  await page.getByTestId("portfolio-history-refresh").click();
+  await expect(page.getByTestId("portfolio-history-refresh")).toHaveText("Refresh");
   await expect(page.getByTestId("portfolio-history-count")).toBeVisible();
   if (day === undefined) return;
   for (const s of day.strategies.filter((x) => day.ticks[x.coin] > 0)) {
@@ -344,7 +344,7 @@ async function refreshRun(page: Page, day?: Day): Promise<void> {
 type Position = {qty: string | null; coin: string | null; cash: string; quote: string};
 type Status = {entries: string; position: Position; stop: string | null; text: string};
 function parsePosition(text: string): Position {
-  const m = /^Owned position: (?:no open position|(\S+) (\S+)) — free cash (\S+) (\S+)$/.exec(text.trim());
+  const m = /^Owned position: (?:no open position|(\S+) (\S+)) — free cash ((?:under )?\S+) (\S+)$/.exec(text.trim());
   if (!m) throw new Error(`unexpected position line: ${JSON.stringify(text)}`);
   return {qty: m[1] ?? null, coin: m[2] ?? null, cash: m[3], quote: m[4]};
 }
@@ -352,7 +352,12 @@ async function readStatus(page: Page, s: Strategy): Promise<Status> {
   await openStrategy(page, s);
   const stopLine = await page.getByTestId("paper-resting-stop").innerText();
   const stop = /^Resting stop (\d+(?:\.\d+)?) /.exec(stopLine)?.[1] ?? null;
-  return {entries: await page.getByTestId("paper-status-entries").innerText(), position: parsePosition(await page.getByTestId("paper-position").innerText()),
+  // The screen rounds free cash to the cent; the sentence's title quotes the exact cash (M39.41).
+  const line = page.getByTestId("paper-position");
+  const shown = parsePosition(await line.innerText());
+  const position = parsePosition((await line.getAttribute("title")) ?? (await line.innerText()));
+  expect(shown, "free cash on screen is the exact cash to the cent").toEqual({...position, cash: cashOnScreen(position.cash)});
+  return {entries: await page.getByTestId("paper-status-entries").innerText(), position,
     stop, text: await settledText(page.getByTestId("paper-workstation-first-viewport"))};
 }
 
@@ -725,7 +730,7 @@ test("J10.2 Through the chop, pausing BTC holds its next entry and resuming lets
 
   await test.step("the Home export matches the on-screen ledger to the cent: cash, holdings and fills", async () => {
     const files = await homeExport(page);
-    // Cash: each coin's exported cash is the exact decimal its status showed, so it matches to the cent and beyond.
+    // Cash: each coin's exported cash is the exact decimal its status quotes in its title, and its screen to the cent.
     // Holdings: equal by Decimal value (the wallet writes "0.00000" where the status says "no open position").
     for (const s of [BTC, SOL]) {
       const shown = after.positions.get(s.coin)!;
@@ -863,7 +868,7 @@ test("J10.7 A strategy's P&L on screen matches the Home export's wallet to the c
   await tickTo(day, 10);
   await refreshRun(page, day);
   // Preconditions: BTC is flat after its bar-10 exit, so its P&L is exactly its cash less 1,000; the export's cash is
-  // the free cash on screen; the screen shows a P&L.
+  // the free cash its status quotes (to the cent on screen, exactly in its title); the screen shows a P&L.
   const status = await readStatus(page, BTC);
   expect(status.position.qty, "BTC is flat after bar 10").toBeNull();
   const pnlText = await portfolioPnl(page, BTC);
