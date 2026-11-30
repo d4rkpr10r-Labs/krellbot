@@ -49,6 +49,9 @@ describe("FleetArmedList", () => {
     expect(screen.getByTestId("fleet-armed-last-tick").textContent).toBe(
       plainTime(1_700_000_100_000).text,
     );
+    expect(screen.getByTestId("fleet-armed-last-tick").getAttribute("title")).toBe(
+      "2023-11-14T22:15:00.000Z",
+    );
     expect(screen.getByTestId("fleet-armed-last-result").textContent).toBe(
       "2 ticks, last refusal: insufficient cash",
     );

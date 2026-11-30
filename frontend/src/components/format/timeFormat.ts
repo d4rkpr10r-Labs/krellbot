@@ -16,7 +16,7 @@
 export const NO_TIME = "—";
 
 export type TimeOptions = {
-  /** The moment the current year is read from. Defaults to now. */
+  /** The moment the current year is read from. Defaults to now, as does an unusable value. */
   now?: number;
   /** An IANA zone. Defaults to the viewer's own; tests pin one. */
   timeZone?: string;
@@ -76,6 +76,12 @@ function yearOf(parts: Parts): string {
   return parts.era !== undefined && parts.era !== "AD" ? `${year} ${parts.era}` : year;
 }
 
+/** The moment the current year is read from: `now` when it is a usable date, else the real clock. */
+function nowDate(now: number | undefined): Date {
+  const date = new Date(typeof now === "number" && Number.isFinite(now) ? now : Date.now());
+  return Number.isNaN(date.getTime()) ? new Date() : date;
+}
+
 /** A stamp in epoch milliseconds as plain local words, with its exact ISO stamp. */
 export function plainTime(ms: number | null | undefined, options: TimeOptions = {}): PlainTime {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms === 0) {
@@ -88,7 +94,7 @@ export function plainTime(ms: number | null | undefined, options: TimeOptions = 
   const formatter = formatterFor(options.timeZone);
   const parts = partsOf(formatter, date);
   const year = yearOf(parts);
-  const currentYear = yearOf(partsOf(formatter, new Date(options.now ?? Date.now())));
+  const currentYear = yearOf(partsOf(formatter, nowDate(options.now)));
   const day = `${parts.month ?? ""} ${parts.day ?? ""}`;
   const shownDate = year === currentYear ? day : `${day}, ${year}`;
   const clock = `${parts.hour ?? ""}:${parts.minute ?? ""} ${parts.dayPeriod ?? ""}`;

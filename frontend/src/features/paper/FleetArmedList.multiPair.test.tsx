@@ -96,6 +96,10 @@ describe("FleetArmedList multi-pair (M16.2)", () => {
     const ticks = screen.getAllByTestId("fleet-armed-last-tick");
     expect(ticks[0].textContent).toBe(plainTime(1_700_000_100_000).text);
     expect(ticks[1].textContent).toBe(plainTime(1_700_000_200_000).text);
+    expect(ticks.map((tick) => tick.getAttribute("title"))).toEqual([
+      "2023-11-14T22:15:00.000Z",
+      "2023-11-14T22:16:40.000Z",
+    ]);
     const results = screen.getAllByTestId("fleet-armed-last-result");
     expect(results[0].textContent).toBe("2 ticks, no refusal");
     expect(results[1].textContent).toBe("1 tick, no refusal");

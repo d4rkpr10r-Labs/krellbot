@@ -1,8 +1,7 @@
 import { useEffect, useState, type JSX } from "react";
-import { plainTimeFromSeconds } from "../components/format/timeFormat";
 import type { AlertRow, OperationsClient } from "../features/operations/client";
 import { summarizeAlertSeverity } from "../features/operations/alertSeverityLabel";
-import { alertHeadline, alertMarket, alertTitle, alertWhen } from "./alertWords";
+import { alertHeadline, alertMarket, alertTitle, alertWhenWords } from "./alertWords";
 import "./WorkstationAlerts.signal.css";
 
 export type WorkstationAlertsProps = {
@@ -18,9 +17,7 @@ export type WorkstationAlertsProps = {
  */
 function AlertMeta({ alert }: { alert: AlertRow }): JSX.Element | null {
   const market = alertMarket(alert);
-  const when = alertWhen(alert);
-  const shown = plainTimeFromSeconds(when.seconds);
-  const lead = shown.iso === null ? (alert.count > 1 ? `${alert.count} times` : "") : when.lead;
+  const { lead, time: shown } = alertWhenWords(alert);
   if (market === "" && lead === "" && shown.iso === null) {
     return null;
   }

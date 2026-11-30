@@ -4,8 +4,9 @@ import type {
   PaperArmedRecord,
   PaperPosition,
 } from "../features/paper/client";
-import { summarizeAlertKind } from "../features/operations/alertKindLabel";
 import { summarizeAlertSeverity } from "../features/operations/alertSeverityLabel";
+import { plainTimeFromSeconds } from "../components/format/timeFormat";
+import { alertHeadline, alertMarket, alertTitle, alertWhenText } from "./alertWords";
 import "./Inspector.signal.css";
 
 /**
@@ -23,6 +24,12 @@ export type InspectorSelection = {
   kind?: InspectorSelectionKind;
   label?: string;
   detail?: string;
+  /**
+   * Exact values for operators (M40.9). When set, the label is the
+   * headline and these, the raw id included, sit behind a collapsed
+   * Details toggle instead of the id.
+   */
+  exact?: string;
 };
 
 export type InspectorProps = {
@@ -80,25 +87,32 @@ export function selectionFromPosition(
   };
 }
 
-/** Map an operations alert row into inspector selection context. */
+/**
+ * Map an operations alert row into inspector selection context, in the
+ * same plain words as Run's alert list (`alertWords`): the headline, then
+ * where, severity and when. The raw id, kind, code and exact stamps are
+ * the `exact` facts.
+ */
 export function selectionFromAlert(alert: AlertRow): InspectorSelection {
-  const kindLabel = summarizeAlertKind(alert.kind).label;
   const severityLabel = summarizeAlertSeverity(alert.severity).label;
-  const market =
-    alert.venue !== null || alert.pair !== null
-      ? [alert.venue ?? "", alert.pair ?? ""].filter(Boolean).join(" ")
-      : "";
-  const code = alert.code ?? "";
-  const bits = [
-    market !== "" ? market : null,
-    code !== "" ? code : null,
-    `×${alert.count}`,
-  ].filter((part): part is string => part !== null);
+  const detail = [alertMarket(alert), severityLabel, alertWhenText(alert)]
+    .filter((part) => part !== "")
+    .join(" · ");
+  const first = plainTimeFromSeconds(alert.first_ts).iso;
+  const last = plainTimeFromSeconds(alert.last_ts).iso;
+  const exact = [
+    alertTitle(alert),
+    first !== null ? `first ${first}` : "",
+    last !== null ? `last ${last}` : "",
+  ]
+    .filter((part) => part !== "")
+    .join(" · ");
   return {
     id: alert.id,
     kind: "alert",
-    label: `${kindLabel} · ${severityLabel}`,
-    detail: bits.length > 0 ? bits.join(" · ") : undefined,
+    label: alertHeadline(alert),
+    detail: detail !== "" ? detail : undefined,
+    exact,
   };
 }
 
@@ -162,9 +176,17 @@ export function Inspector({
             <p className="kbot-inspector__selected-label">
               {kindEyebrow(selection)}
             </p>
-            <p className="kbot-inspector__selected-id">{selection.id}</p>
+            {selection.exact === undefined ? (
+              <p className="kbot-inspector__selected-id">{selection.id}</p>
+            ) : null}
             {selection.label ? (
-              <p className="kbot-inspector__selected-detail">
+              <p
+                className={
+                  selection.exact === undefined
+                    ? "kbot-inspector__selected-detail"
+                    : "kbot-inspector__selected-title"
+                }
+              >
                 {selection.label}
               </p>
             ) : null}
@@ -175,6 +197,17 @@ export function Inspector({
               >
                 {selection.detail}
               </p>
+            ) : null}
+            {selection.exact !== undefined ? (
+              <details className="kbot-inspector__exact">
+                <summary className="kbot-inspector__exact-toggle">Details</summary>
+                <p
+                  className="kbot-inspector__exact-body"
+                  data-testid="inspector-selection-exact"
+                >
+                  {selection.exact}
+                </p>
+              </details>
             ) : null}
           </div>
         ) : null}

@@ -93,6 +93,10 @@ describe("LastRunsPanel shows each fill's quantity, price and fee", () => {
       { Time: plainTime(ENTRY_TS).text, Pair: "ETH-USD", Side: "buy", Qty: "0.10696 ETH", Price: "3402.81 USD", Fee: "4.36 USD", "Stop trigger": "—", Coid: "entry-ETH-USD-1" },
       { Time: plainTime(STOP_TS).text, Pair: "ETH-USD", Side: "sell", Qty: "0.10696 ETH", Price: "3059.98 USD", Fee: "3.92 USD", "Stop trigger": "Not recorded", Coid: "stop-ETH-USD-1" },
     ]);
+    expect(Array.from(table.querySelectorAll("tbody tr td:first-child time")).map((time) => time.getAttribute("title"))).toEqual([
+      "2026-03-02T05:00:00.000Z",
+      "2026-03-02T10:00:00.000Z",
+    ]);
   });
 
   it("puts the fills in a named, focusable region a keyboard can scroll, with a table named for the run", async () => {

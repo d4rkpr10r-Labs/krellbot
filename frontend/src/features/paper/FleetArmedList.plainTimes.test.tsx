@@ -1,6 +1,9 @@
 // The viewer's zone and "now" are pinned, so the plain times below never depend on the host.
 process.env.TZ = "America/New_York";
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FleetArmedList } from "./FleetArmedList";
@@ -74,6 +77,12 @@ describe("the fleet's last check in plain local time", () => {
     const selected = await screen.findByTestId("fleet-armed-selected-tick");
     expect(selected.textContent).toBe("Nov 29, 9:31 AM");
     expect(selected.getAttribute("title")).toBe("2026-11-29T14:31:32.000Z");
+  });
+
+  it("keeps a last check on one line, so AM or PM never wraps away from the clock", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const css = readFileSync(join(here, "FleetArmedList.signal.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(css).toMatch(/\.kbot-fleet \.kbot-fleet__tick-time\s*\{[^}]*white-space:\s*nowrap;/);
   });
 
   it("says a run with no check yet has none, with no stamp behind it", async () => {

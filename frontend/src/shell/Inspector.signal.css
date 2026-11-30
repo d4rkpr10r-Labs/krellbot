@@ -191,6 +191,42 @@
   overflow-wrap: anywhere;
 }
 
+/* An alert's plain headline (M40.9), with its exact values behind Details. */
+.kbot-shell__inspector-root .kbot-inspector__selected-title {
+  margin: 0;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--text, #e9f0f5);
+  overflow-wrap: anywhere;
+}
+
+.kbot-shell__inspector-root .kbot-inspector__exact-toggle {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  min-height: 28px;
+  color: var(--muted, #abc4d8);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kbot-shell__inspector-root .kbot-inspector__exact-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--seafoam, #a8d8d1));
+  outline-offset: 2px;
+}
+
+.kbot-shell__inspector-root .kbot-inspector__exact-body {
+  margin: 4px 0 0;
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted, #abc4d8);
+  overflow-wrap: anywhere;
+}
+
 /* ============ any nested interactive control ============ */
 
 .kbot-shell__inspector-root button,
@@ -214,7 +250,8 @@
   }
 
   .kbot-shell__inspector-root button,
-  .kbot-shell__inspector-root a {
+  .kbot-shell__inspector-root a,
+  .kbot-shell__inspector-root .kbot-inspector__exact-toggle {
     min-height: 44px;
   }
 }

@@ -118,6 +118,19 @@ describe("Run's alerts in plain words", () => {
     ]);
   });
 
+  it("dates each alert from its own moment: an overdue check by the last check, a missing stop price by when it was first seen", async () => {
+    const metas = (await rows([
+      alert({ id: "w1", kind: "scheduler_stale", code: "tick_stale", pair: null }),
+      alert({ id: "w2", kind: "stop_price_unavailable", severity: "critical", code: "stop_price_unavailable", count: 2 }),
+      alert({ id: "w3", kind: "unresolved_order_aging", code: "coid-2", venue: null, pair: null }),
+    ])).map((row) => row.querySelector(".kbot-workstation-alerts__meta")?.textContent);
+    expect(metas).toEqual([
+      "kraken · last check Nov 29, 9:31 AM",
+      "kraken SOLUSD · first Nov 29, 9:31 AM",
+      "since Nov 29, 9:31 AM",
+    ]);
+  });
+
   it("lays the headline and severity on one line and where and when on the next, over the shell's centred button", () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const css = readFileSync(join(here, "WorkstationAlerts.signal.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");

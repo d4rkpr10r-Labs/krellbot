@@ -10,7 +10,7 @@ process.env.TZ = "UTC";
  * strategies surfaces:
  *
  *  - a header panel naming "Paper runs" carrying the run-count chip;
- *  - a runs list panel whose rows render the UTC time in restrained
+ *  - a runs list panel whose rows render the local time in restrained
  *    mono, the pair bold, a status chip (sage for an armed/active run,
  *    coral for a failed one) and the last refusal in the coral tone;
  *  - the selected row carries the seafoam selection affordance and a
@@ -269,6 +269,9 @@ describe("LastRunsPanel Signal layout — runs list rows", () => {
     expect(
       row.querySelectorAll("td.kbot-paper-runs__ts")[1]?.textContent,
     ).toBe(plainTime(Date.UTC(2026, 9, 7, 11, 0, 0)).text);
+    expect(
+      Array.from(row.querySelectorAll("td.kbot-paper-runs__ts time")).map((time) => time.getAttribute("title")),
+    ).toEqual(["2026-10-07T10:00:00.000Z", "2026-10-07T11:00:00.000Z"]);
     expect(row.querySelector("td.kbot-paper-runs__pair")?.textContent).toBe(
       "SUIUSD",
     );
@@ -416,6 +419,9 @@ describe("LastRunsPanel Signal layout — run detail panel", () => {
     // Local-time mono cell, side badge and mono coid keep their classes.
     expect(rows[0]?.querySelector("td.kbot-paper-runs__ts")?.textContent).toBe(
       plainTime(Date.UTC(2026, 9, 7, 9, 30, 5)).text,
+    );
+    expect(rows[0]?.querySelector("td.kbot-paper-runs__ts time")?.getAttribute("title")).toBe(
+      "2026-10-07T09:30:05.000Z",
     );
     expect(rows[0]?.querySelector(".kbot-paper-runs__side")?.textContent).toBe(
       "buy",

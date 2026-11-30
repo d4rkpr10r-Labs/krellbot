@@ -105,6 +105,15 @@ describe("LastRunsPanel — read-only Last runs table", () => {
     expect(
       screen.getAllByText(plainTime(Date.UTC(2026, 9, 6, 10, 30, 0)).text).length,
     ).toBeGreaterThan(0);
+    // Each shown time carries its exact stamp.
+    for (const iso of [
+      "2026-10-07T10:00:00.000Z",
+      "2026-10-07T11:00:00.000Z",
+      "2026-10-06T10:00:00.000Z",
+      "2026-10-06T10:30:00.000Z",
+    ]) {
+      expect(screen.getAllByTitle(iso).length).toBeGreaterThan(0);
+    }
   });
 
   it("shows the empty state when there are no runs", async () => {

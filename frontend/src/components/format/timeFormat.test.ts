@@ -86,6 +86,14 @@ describe("an engine time in plain local words", () => {
     );
   });
 
+  it("never throws on an unusable 'now': it reads the current year from the real clock instead", () => {
+    const ms = Date.UTC(2026, 10, 29, 14, 31, 32);
+    const real = plainTime(ms, { timeZone: NEW_YORK });
+    for (const now of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 8_640_000_000_000_001]) {
+      expect(plainTime(ms, { timeZone: NEW_YORK, now })).toEqual(real);
+    }
+  });
+
   it("reads a stamp in whole seconds the same way", () => {
     const seconds = Date.UTC(2026, 10, 29, 14, 31, 32) / 1000;
     expect(plainTimeFromSeconds(seconds, { timeZone: NEW_YORK, now: NOW })).toEqual(

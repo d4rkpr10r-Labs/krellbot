@@ -106,6 +106,10 @@ describe("LastRunsPanel — detail fills table", () => {
       [plainTime(FILL_A.ts_ms).text, "SUIUSD", "buy", "coid-entry-1"],
       [plainTime(FILL_B.ts_ms).text, "SUIUSD", "sell", "coid-exit-2"],
     ]);
+    expect(rows.map((row) => row.querySelector("time")?.getAttribute("title"))).toEqual([
+      "2026-10-07T09:30:05.000Z",
+      "2026-10-07T10:15:00.000Z",
+    ]);
     expect(screen.getByText("coid-entry-1")).toBeDefined();
     expect(screen.getByText("sell")).toBeDefined();
   });

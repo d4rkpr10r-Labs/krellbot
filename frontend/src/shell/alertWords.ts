@@ -1,3 +1,4 @@
+import { plainTimeFromSeconds, type PlainTime } from "../components/format/timeFormat";
 import type { AlertRow } from "../features/operations/client";
 import { summarizeAlertKind } from "../features/operations/alertKindLabel";
 import { heldEntriesClause, inLine, refusalHistory } from "../features/paper/refusalWords";
@@ -33,14 +34,20 @@ const REFUSAL_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Conditions that stay true between reads (`alerts._ONGOING_KINDS`): their
- * `last_ts` is the read time, so they are dated from when they began.
+ * Kinds dated by their own `first_ts`, with the words before it, as
+ * `application/alerts.py` stamps them:
+ * - `feed_stale`: the tick that first read a stale candle, until a fresh one;
+ * - `unresolved_order_aging`: the order's first stamp, while it is unresolved;
+ * - `scheduler_stale`: the venue's last tick (its `last_ts` is the read time);
+ * - `stop_price_unavailable`: the first tick that found no stop price; it
+ *   stays listed after it ends, so it is never "since".
+ * Every other kind is dated by its latest occurrence (`last_ts`).
  */
-const ONGOING_KINDS: ReadonlySet<string> = new Set([
-  "scheduler_stale",
-  "unresolved_order_aging",
-  "feed_stale",
-  "stop_price_unavailable",
+const FIRST_SEEN_WORDS: ReadonlyMap<string, string> = new Map([
+  ["feed_stale", "since"],
+  ["unresolved_order_aging", "since"],
+  ["scheduler_stale", "last check"],
+  ["stop_price_unavailable", "first"],
 ]);
 
 /** "Market data was out of date at the last check"; a held buy says what held it. */
@@ -63,13 +70,35 @@ export function alertMarket(alert: AlertRow): string {
 
 /**
  * Which stamp dates the alert, in epoch seconds, and the words before it:
- * "since" for an ongoing condition, "3 times, last" for a repeated one.
+ * the kind's own words for a first-seen stamp ("since", "last check",
+ * "first"), else "3 times, last" for a repeated alert.
  */
 export function alertWhen(alert: AlertRow): { lead: string; seconds: number } {
-  if (ONGOING_KINDS.has(alert.kind)) {
-    return { lead: "since", seconds: alert.first_ts };
+  const firstSeen = FIRST_SEEN_WORDS.get(alert.kind);
+  if (firstSeen !== undefined) {
+    return { lead: firstSeen, seconds: alert.first_ts };
   }
   return { lead: alert.count > 1 ? `${alert.count} times, last` : "", seconds: alert.last_ts };
+}
+
+/**
+ * When, in words, with the local time apart so a screen can give it its
+ * exact stamp: lead "since" and the time, or, for an alert with no stamp,
+ * "3 times" (or nothing) and no time.
+ */
+export function alertWhenWords(alert: AlertRow): { lead: string; time: PlainTime } {
+  const when = alertWhen(alert);
+  const time = plainTimeFromSeconds(when.seconds);
+  if (time.iso === null) {
+    return { lead: alert.count > 1 ? `${alert.count} times` : "", time };
+  }
+  return { lead: when.lead, time };
+}
+
+/** "since Nov 29, 9:31 AM", "3 times", or "" when there is nothing to say. */
+export function alertWhenText(alert: AlertRow): string {
+  const { lead, time } = alertWhenWords(alert);
+  return [lead, time.iso !== null ? time.text : ""].filter((part) => part !== "").join(" ");
 }
 
 /** The row's title: the raw id, kind and code, for operators. */

@@ -26,7 +26,7 @@ process.env.TZ = "UTC";
  *    its actual identity/summary/status — records are not dropped;
  *  - healthy finite timestamps render as plain local time (M40.9),
  *    including the Date valid boundaries ±8,640,000,000,000,000 ms;
- *  - the fills table's separate local-time path is unchanged;
+ *  - the fills table's local times keep working beside them;
  *  - row detail, filters and refresh stay usable with invalid rows present.
  *
  * Transport note: the HTTP adapter is real, but every response here is a
@@ -169,6 +169,12 @@ function endedCell(rowTestId: string): string {
   return row.cells[3].textContent ?? "";
 }
 
+/** The exact stamps behind a row's Started and Ended times (null for "—"). */
+function stampTitles(rowTestId: string): Array<string | null> {
+  const row = screen.getByTestId(rowTestId) as HTMLTableRowElement;
+  return [2, 3].map((cell) => row.cells[cell].querySelector("time")?.getAttribute("title") ?? null);
+}
+
 describe("LastRunsPanel — out-of-Date-range timestamp containment", () => {
   it("renders the whole mixed history through the real HTTP adapter instead of crashing on out-of-range stamps", async () => {
     const { client } = httpPanelClient();
@@ -188,6 +194,9 @@ describe("LastRunsPanel — out-of-Date-range timestamp containment", () => {
       "Oct 27, 2024, 3:33 AM",
     );
     expect(endedCell("paper-last-runs-row-kraken-BADLST")).toBe(EMDASH);
+    // Times in the same minute read alike; each keeps its own exact stamp.
+    expect(stampTitles("paper-last-runs-row-kraken-BADFST")).toEqual([null, "2024-10-27T03:33:20.123Z"]);
+    expect(stampTitles("paper-last-runs-row-kraken-BADLST")).toEqual(["2024-10-27T03:33:20.456Z", null]);
     expect(startedCell("paper-last-runs-row-kraken-OVEREDG")).toBe(EMDASH);
     expect(endedCell("paper-last-runs-row-kraken-OVEREDG")).toBe(EMDASH);
     expect(startedCell("paper-last-runs-row-kraken-ZEROS")).toBe(EMDASH);
@@ -201,6 +210,10 @@ describe("LastRunsPanel — out-of-Date-range timestamp containment", () => {
     expect(endedCell("paper-last-runs-row-kraken-NGBDY")).toBe(
       "Oct 27, 2024, 3:33 AM",
     );
+    expect(stampTitles("paper-last-runs-row-kraken-NGBDY")).toEqual([
+      "2024-10-27T03:33:20.000Z",
+      "2024-10-27T03:33:29.999Z",
+    ]);
     expect(screen.getByText("healthy neighbor run, closed")).toBeDefined();
 
     // Date valid boundaries stay valid: a real date, not em dashes.
@@ -208,6 +221,14 @@ describe("LastRunsPanel — out-of-Date-range timestamp containment", () => {
     expect(endedCell("paper-last-runs-row-kraken-MAXEDG")).toBe(MAX_DATE_ISO);
     expect(startedCell("paper-last-runs-row-kraken-MINEDG")).toBe(MIN_DATE_ISO);
     expect(endedCell("paper-last-runs-row-kraken-MINEDG")).toBe(MIN_DATE_ISO);
+    expect(stampTitles("paper-last-runs-row-kraken-MAXEDG")).toEqual([
+      "+275760-09-13T00:00:00.000Z",
+      "+275760-09-13T00:00:00.000Z",
+    ]);
+    expect(stampTitles("paper-last-runs-row-kraken-MINEDG")).toEqual([
+      "-271821-04-20T00:00:00.000Z",
+      "-271821-04-20T00:00:00.000Z",
+    ]);
 
     // Every record is still counted and rendered: nothing was dropped to
     // contain the fault.
