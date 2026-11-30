@@ -1,0 +1,24 @@
+# On a droplet, Krellbot keeps its data in /srv/krellbot/data: the DigitalOcean
+# volume when one is attached, otherwise a folder on the droplet's disk. This
+# replaces the krellbot_data volume from compose.yaml for both services.
+#
+# cloud-init.yaml links this file in as deploy/docker/compose.override.yaml,
+# which Docker Compose reads on its own next to compose.yaml. The folder must
+# already exist, owned by uid 10001 with mode 0700; Compose won't create it.
+
+services:
+  krellbot:
+    volumes:
+      - type: bind
+        source: /srv/krellbot/data
+        target: /data
+        bind:
+          create_host_path: false
+
+  scheduler:
+    volumes:
+      - type: bind
+        source: /srv/krellbot/data
+        target: /data
+        bind:
+          create_host_path: false
