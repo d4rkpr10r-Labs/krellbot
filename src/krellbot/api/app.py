@@ -30,6 +30,7 @@ from krellbot import config as kb_config
 from krellbot import release_policy
 from krellbot.agent import audit as agent_audit
 from krellbot.api.jobs import (
+    JOB_ERROR_ANALYTICS_UNAVAILABLE,
     JOB_ERROR_COSTS_UNAVAILABLE,
     JOB_ERROR_FILLS_UNAVAILABLE,
     JOB_ERROR_NOT_FOUND,
@@ -2662,6 +2663,37 @@ def create_app(
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.get("/api/v1/jobs/{job_id}/analytics")
+    async def get_job_analytics(request: Request, job_id: str) -> Response:
+        """Serve a succeeded research job's trade list and risk metrics side-car.
+
+        Same session gate as the result route (``_gate_get``); read-only. The
+        side-car names the job's run id and the receipt it describes; the
+        stored ``{legacy_receipt, trace}`` result and the receipt metrics are
+        untouched. These are backtest figures, not market performance. A job
+        without a side-car (not succeeded, or run before analytics were
+        recorded) is 404 ``analytics_unavailable``.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        snap = s.jobs.get(job_id)
+        if snap is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
+                status_code=404,
+            )
+        analytics = s.jobs.analytics_for(job_id)
+        if analytics is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_ANALYTICS_UNAVAILABLE, "message": "this run has no recorded trades or risk metrics"},
+                status_code=404,
+            )
+        return JSONResponse(analytics, status_code=200, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/v1/events")
     async def events(request: Request) -> Response:

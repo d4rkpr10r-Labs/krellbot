@@ -373,6 +373,18 @@
   color: var(--muted);
 }
 
+/* ============ trades and risk (analytics side-car) ============ */
+
+/* A long trade list scrolls inside its panel, both ways, never the page. */
+.kbot-research__trade-scroll {
+  max-height: 420px;
+  overflow: auto;
+}
+
+.kbot-research__trade-table td:nth-child(-n + 2) {
+  text-align: left;
+}
+
 /* ============ equity curve (receipt.equity_curve) ============ */
 
 .kbot-research__equity-curve {

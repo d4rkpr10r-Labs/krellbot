@@ -1,0 +1,178 @@
+# Backtest metrics
+
+Every figure on this page comes from a backtest: simulated fills on
+historical bars. None of it is market performance, and none of it is a
+forecast. Research labels these figures as backtest wherever it shows them.
+
+A research run has two sets of metrics:
+
+- **Receipt metrics.** Total return, CAGR, maximum drawdown, return over
+  drawdown, per-year returns, trade count, exposure and buy-and-hold. They
+  live in the 13-key receipt (`receipt.metrics`) and are described in
+  [backtest.md](backtest.md#receipt). This page does not change them.
+- **Analytics.** The trade list and the risk metrics below. They are never
+  part of `receipt.metrics`, `ResearchResult.detail` or the stored
+  `{legacy_receipt, trace}` result. A research job stores them in a side-car,
+  `<home>/research-analytics/<job_id>.json`, which names the job's run id
+  and the `receipt_canonical_sha256` of the receipt it describes. The
+  workstation serves it at `GET /api/v1/jobs/{job_id}/analytics`, and
+  Research shows it under **Trades and risk** (Advanced) in the result.
+
+Code: `src/krellbot/backtest/trades.py` (trade list),
+`src/krellbot/backtest/metrics.py` (risk metrics, outside
+`compute_metrics`), `src/krellbot/application/research.py`
+(`research_analytics`, the side-car block). Reference values worked out by
+hand: `tests/test_backtest_trade_excursions.py` and
+`tests/test_backtest_risk_metrics_reference.py`.
+
+## Fee totals and fee impact
+
+Fee totals, the zero-cost rerun (gross return) and the rerun at twice the
+fee and slippage are the costs block from M28.9: `cost_assumptions` and
+`ResearchService.run_with_cost_reruns` in
+`src/krellbot/application/research.py`, served at
+`GET /api/v1/jobs/{job_id}/costs` and shown in the Research Costs panel.
+That is the only derivation of fee totals and fee impact. The trade list
+below shows each round trip's own fees, from the same fill legs.
+
+## Trade list
+
+### Fill legs
+
+The engine keeps one fill slot per bar (`BarRecord.fill`). When a fresh long
+is stopped on its own entry bar, that slot holds only the stop. The entry
+leg is rebuilt exactly as the engine priced it: the bar's open times
+`1 + slippage`, the stop's quantity, and the fee on that cost. Every bar's
+legs must reproduce the ledger's cash and quantity after the bar. If any bar
+does not, the trade list is `null` (with its statistics), never a guess.
+The research fills (`GET /api/v1/jobs/{job_id}/fills`) and the costs block
+use the same legs (`backtest/trades.bar_legs`).
+
+### Round trips
+
+A round trip is one position from the buy that opened it to the sell that
+closed it. For each one:
+
+| Field | Meaning |
+| --- | --- |
+| `entry_ts_ms`, `exit_ts_ms` | The bars whose fills opened and closed the position. |
+| `bars_held` | Bar closes the position was held through: exit bar minus entry bar. A stop on the entry bar holds through none (0). |
+| `qty` | The quantity bought and sold (the engine always sells the whole position). |
+| `entry_price`, `exit_price` | Fill prices, slippage included. |
+| `entry_fee`, `exit_fee`, `fees` | The fee on each fill and their sum. |
+| `exit_kind` | `stop` or `signal`. |
+| `planned_stop` | The stop the entry signal set: `target.stop_price` on the bar before the entry bar, as the decision trace shows it. |
+| `stop_fill` | For a stop exit, the realized fill: `min(stop, open) * (1 - slippage)` on the bar that triggered it. `null` for a signal exit. |
+| `net_pnl` | Exit proceeds less both fees less the entry cost, in the quote currency. |
+| `return_pct` | `net_pnl / (qty * entry_price + entry_fee) * 100`: the return on what the entry spent. |
+| `mae_price`, `mae_pct` | Maximum adverse excursion: the lowest price seen while held, and `(price / entry_price - 1) * 100`. |
+| `mfe_price`, `mfe_pct` | Maximum favourable excursion: the highest price seen while held, as a percent the same way. |
+
+**Excursion inclusion rule.** Every bar from the entry bar to the bar before
+the exit bar gives its low and high: the entry fills at the entry bar's
+open, so that whole bar follows it. The exit bar gives only prices known to
+come before the exit: its open, and for a stop the stop's base price
+`min(stop, open)`. Its high and low may have come after the position left,
+so they do not count. A stop on the entry bar therefore gives that bar's
+open and its stop base price only.
+
+MAE and MFE are signed and measured from the entry fill price, slippage
+included. With slippage at 0 or above, MAE is never above 0: the entry
+bar's open always counts and is at or below the fill. MFE can be below 0
+when the price never traded above the fill.
+
+### Open position and missed entries
+
+A position still held at the last bar is reported as `open_trade` (entry,
+bars held through the last close, planned stop, excursions over every bar
+through the last). It is not a round trip and is left out of every trade
+statistic.
+
+A buy whose quantity rounds down to zero (the budget bought less than
+0.00000001) bought nothing. It is a missed entry (`missed_entries`: the bar
+it would have filled on and the price it would have paid), never a trade.
+
+## Risk metrics
+
+### Per-bar returns and annualization
+
+The per-bar return is `r_t = equity_t / equity_(t-1) - 1` for every bar after
+the first, from the backtest's equity at each close. A run with `n` bars has
+`n - 1` returns (`return_count`).
+
+Returns are annualized by timeframe. Crypto trades around the clock, so a
+year is 365.25 days of bars, as for CAGR:
+`bars per year = 365.25 * 86,400,000 / bar length in ms`. That is 8766 for
+`1h`, 2191.5 for `4h` and 365.25 for `1d`.
+
+The risk-free rate is 0.
+
+| Metric | Definition |
+| --- | --- |
+| `volatility_pct` | Sample standard deviation `s` of the returns (`n - 1` denominator), times `sqrt(bars per year)`, times 100. |
+| `sharpe` | `mean(r) / s * sqrt(bars per year)`. |
+| `sortino` | `mean(r) / d * sqrt(bars per year)`, with the downside deviation `d = sqrt(sum(min(r, 0)^2) / n)` over all `n` returns (target 0). |
+
+All three are `null` with fewer than two returns, an unknown bar length, or
+an equity at or below 0 (its return divides by zero). Sharpe is `null` when
+`s` is 0, and Sortino when no return is below 0. A volatility of 0 is a real
+0.
+
+### Longest drawdown duration
+
+`longest_drawdown` is the longest stretch under a running equity peak, in
+bars: from the last bar at the peak (`start_ts_ms`) to the first bar back at
+or above it (`end_ts_ms`, `recovered: true`). A bar equal to the peak is
+back at it and becomes the new peak bar. A drawdown still open at the end
+runs to the last bar (`recovered: false`). Of two equal spells the earlier
+is kept. With no bar below its peak, `bars` is 0 and the other fields are
+`null`. The receipt's `max_drawdown_pct` is the depth; this is the length.
+
+### Trade statistics
+
+These come from the trade list above and nowhere else. Net profit is after
+both fees. A win is a round trip with a net profit above 0, a loss one below
+0; a breakeven trip is neither.
+
+| Metric | Definition |
+| --- | --- |
+| `trade_count`, `wins`, `losses` | Closed round trips, and how many won and lost. |
+| `win_rate_pct` | `wins / trade_count * 100`. |
+| `profit_factor` | Gross profit (sum of winning net profits) over gross loss (the size of the sum of losing net profits). `null` with no losing trip; 0 with no winning one. |
+| `expectancy` | Mean net profit per round trip, in the quote currency. |
+
+All are `null` when there are no round trips, and when the trade list itself
+is `null`.
+
+## Number format and determinism
+
+Prices, money, returns and ratios are exact Decimal text on the wire (plain
+digits, never exponent notation); counts, bars and timestamps are integers.
+Every figure is computed with Decimal under a fixed 28-digit context
+(half-even rounding), so the same run gives the same digits on every
+machine. The screen rounds through `frontend/src/components/format/`: two
+places for percents and ratios, the quote's cents for money, up to 8 places
+for prices, and keeps the exact value in the cell's title.
+
+## Assumptions and limitations
+
+- **Simulated fills.** Fills follow the engine's rules in
+  [backtest.md](backtest.md#fill-rules): signals fill at the next bar's open,
+  stops fill on the triggering bar at `min(stop, open)`, slippage is a fixed
+  number of basis points, and the fee is the same taker fee on every fill.
+  There is no spread beyond slippage, no partial fill, no queue position, no
+  market impact and no funding. Real fills can be worse.
+- **Bar data only.** The order of prices inside a bar is unknown. That is
+  why the exit bar's high and low are left out of the excursions, and why a
+  stop is assumed to fill at the stop or the open, whichever is lower.
+- **Short samples are noisy.** Volatility, Sharpe and Sortino from a short
+  window, or from few trades, can swing widely with one bar or one trade.
+  No statistical confidence is computed here.
+- **Size-dependent money figures.** Net profit and expectancy are in the
+  quote currency and depend on the starting cash and on compounding: each
+  entry spends up to `max_account_pct` of the equity at the time.
+- **Gaps.** A run that allows gaps (`allow_gaps`) measures returns between
+  consecutive bars that are present, so a missing stretch is one longer
+  return, not several.
+- **Past is not future.** A backtest describes one path through past data.
+  It does not predict live or paper results.

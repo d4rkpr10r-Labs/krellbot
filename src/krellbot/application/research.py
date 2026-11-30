@@ -33,6 +33,9 @@ Strategy compatibility contracts:
     them. `run` constructs the backtester once; `run_with_cost_reruns` adds
     the return of a zero-cost rerun and of a rerun at twice the fee and
     slippage.
+  * A success also carries `analytics` (see `research_analytics`): the
+    trade list and the risk metrics, derived from the same records and fill
+    legs. Like `costs` it is never part of `legacy_receipt` or `detail`.
 """
 
 from __future__ import annotations
@@ -46,7 +49,9 @@ from decimal import Decimal, DecimalException
 from pathlib import Path
 
 from krellbot.backtest.engine import Backtester, BarRecord
+from krellbot.backtest.metrics import longest_drawdown, return_risk, trade_stats
 from krellbot.backtest.receipt import build_receipt
+from krellbot.backtest.trades import bar_legs, round_trips, trade_list_to_json
 from krellbot.data import TF_MS, GapError, check_gaps
 from krellbot.data.cache import _parse_csv, sha256_bytes
 from krellbot.domain.trace import shared_decision_trace
@@ -86,7 +91,6 @@ COST_STRESS_FACTOR = 2
 _ZERO = Decimal(0)
 _ONE = Decimal(1)
 _HUNDRED = Decimal(100)
-_TEN_THOUSAND = Decimal(10000)
 
 
 FetchFn = Callable[[str, str, str], list[Candle]]
@@ -140,6 +144,10 @@ class ResearchResult:
     # `run_with_cost_reruns`. ``None`` on a refusal. Never part of
     # `legacy_receipt` or `detail`.
     costs: dict | None = None
+    # The trade list and risk metrics (see `research_analytics`). ``None`` on
+    # a refusal, or when they leave the numeric range. Never part of
+    # `legacy_receipt` or `detail`.
+    analytics: dict | None = None
 
 
 class ResearchService:
@@ -168,6 +176,14 @@ class ResearchService:
         `ok=False`, `legacy_receipt=None`, and `detail["refusal"]` set.
         Successes come back with `ok=True`, the locked `legacy_receipt`,
         and `detail["trace"]` populated.
+        """
+        return self._run(request, with_analytics=True)
+
+    def _run(self, request: ResearchRequest, *, with_analytics: bool) -> ResearchResult:
+        """`run`, with the trade list and risk metrics only when asked for.
+
+        The cost reruns need only their return, so they skip the analytics;
+        everything else, the receipt included, is the same either way.
         """
         refusal = self._validate_request(request)
         if refusal is not None:
@@ -457,6 +473,27 @@ class ResearchService:
         except (DecimalException, OverflowError):
             # The receipt already stands; costs are then reported unavailable.
             costs = None
+        analytics: dict | None = None
+        # A trade's planned stop comes from the targets the backtester ran.
+        # One that exposes none for these records (a stand-in that implements
+        # only ``run`` and ``trade_count``) leaves the analytics unavailable,
+        # never guessed, and the run itself stands.
+        targets = getattr(bt, "targets", None)
+        if with_analytics and isinstance(targets, tuple) and len(targets) == len(records):
+            try:
+                analytics = research_analytics(
+                    records,
+                    stop_prices=[target.stop_price for target in targets],
+                    bar_ms=TF_MS.get(timeframe),
+                    timeframe=timeframe,
+                    starting_cash=Decimal(request.starting_cash),
+                    fee_bps=fee_bps,
+                    slippage_bps=slippage_bps,
+                    slippage_mult=slippage_mult,
+                )
+            except ArithmeticError:
+                # As for costs: the receipt stands and the analytics read unavailable.
+                analytics = None
         return ResearchResult(
             ok=True,
             legacy_receipt=receipt,
@@ -464,6 +501,7 @@ class ResearchService:
             refusal=None,
             fills=fills,
             costs=costs,
+            analytics=analytics,
         )
 
     def run_with_cost_reruns(self, request: ResearchRequest) -> ResearchResult:
@@ -515,10 +553,14 @@ class ResearchService:
         """Rerun ``request`` at another fee and slippage; its exact return in percent.
 
         ``None`` when the rerun refuses (for example it leaves the engine's
-        numeric range) or reports no return.
+        numeric range) or reports no return. The rerun builds no trade list
+        or risk metrics: only the nominal run's are reported.
         """
 
-        rerun = self.run(replace(request, fee_bps=int(fee_bps), slippage_bps=int(slippage_bps)))
+        rerun = self._run(
+            replace(request, fee_bps=int(fee_bps), slippage_bps=int(slippage_bps)),
+            with_analytics=False,
+        )
         if not rerun.ok or rerun.costs is None:
             return None
         net = rerun.costs.get("net_return_pct")
@@ -688,6 +730,80 @@ def _return_pct(final_equity: Decimal, starting_cash: Decimal) -> Decimal:
     return (final_equity / starting_cash - _ONE) * _HUNDRED
 
 
+# ---- analytics -----------------------------------------------------------
+
+ANALYTICS_SCHEMA_VERSION = "1"
+
+
+def research_analytics(
+    records: list[BarRecord],
+    *,
+    stop_prices: list[Decimal | None],
+    bar_ms: int | None,
+    timeframe: str,
+    starting_cash: Decimal,
+    fee_bps: int,
+    slippage_bps: int,
+    slippage_mult: float,
+) -> dict:
+    """Build the trade list and risk metrics block for one completed backtest.
+
+    The trade list (``krellbot.backtest.trades.round_trips``) comes from the
+    records and the same reconciled fill legs as `bar_fills`; win rate,
+    profit factor and expectancy come from that list, and volatility,
+    Sharpe, Sortino and the longest drawdown from the per-bar equity
+    (``krellbot.backtest.metrics``). When the legs do not reconcile the
+    trade fields are ``None``, never a guess. Money, prices and ratios are
+    plain Decimal text; counts, bars and timestamps are ints. Definitions
+    are in docs/metrics.md. These are backtest figures, not market
+    performance; fee totals and fee impact are the costs block's.
+    """
+
+    trade_list = round_trips(
+        records,
+        stop_prices=stop_prices,
+        starting_cash=starting_cash,
+        fee_bps=fee_bps,
+        slippage_bps=slippage_bps,
+        slippage_mult=slippage_mult,
+    )
+    curve = [(r.ts_ms, r.equity) for r in records]
+    returns = return_risk(curve, bar_ms)
+    spell = longest_drawdown(curve)
+    stats = trade_stats(trade_list.trips) if trade_list is not None else None
+    trades = (
+        trade_list_to_json(trade_list)
+        if trade_list is not None
+        else {"trades": None, "open_trade": None, "missed_entries": None}
+    )
+    return {
+        "schema_version": ANALYTICS_SCHEMA_VERSION,
+        "basis": "backtest",
+        "tf": timeframe,
+        "bar_count": len(records),
+        **trades,
+        "risk": {
+            "return_count": returns.return_count,
+            "bars_per_year": _decimal_text(returns.bars_per_year),
+            "volatility_pct": _decimal_text(returns.volatility_pct),
+            "sharpe": _decimal_text(returns.sharpe),
+            "sortino": _decimal_text(returns.sortino),
+            "longest_drawdown": {
+                "bars": spell.bars,
+                "start_ts_ms": spell.start_ts_ms,
+                "end_ts_ms": spell.end_ts_ms,
+                "recovered": spell.recovered,
+            },
+            "trade_count": None if stats is None else stats.trade_count,
+            "wins": None if stats is None else stats.wins,
+            "losses": None if stats is None else stats.losses,
+            "win_rate_pct": None if stats is None else _decimal_text(stats.win_rate_pct),
+            "profit_factor": None if stats is None else _decimal_text(stats.profit_factor),
+            "expectancy": None if stats is None else _decimal_text(stats.expectancy),
+        },
+    }
+
+
 def _decimal_text(value: Decimal | None) -> str | None:
     """Render a Decimal as plain fixed-point text, or ``None``."""
     if value is None:
@@ -728,51 +844,17 @@ def bar_fills(
     Every bar's legs must reproduce the ledger's `cash_after` and
     `qty_after` exactly; if any bar does not, this returns None rather than
     report fills that disagree with the result.
+
+    The derivation is `krellbot.backtest.trades.bar_legs`, the one the
+    trade list is built from.
     """
-    fee = Decimal(int(fee_bps))
-    slip = (Decimal(int(slippage_bps)) / _TEN_THOUSAND) * Decimal(str(slippage_mult))
-    out: dict[int, list[dict]] = {}
-    cash = Decimal(starting_cash)
-    qty = Decimal(0)
-    for record in records:
-        legs: list[dict] = []
-        slot = record.fill
-        if slot is not None:
-            if slot["side"] == "sell" and slot["is_stop"] and qty == 0:
-                # Entry-candle stop: the buy filled at this bar's open first.
-                price = record.open * (Decimal(1) + slip)
-                legs.append(
-                    {
-                        "side": "buy",
-                        "price": price,
-                        "qty": slot["qty"],
-                        "fee": slot["qty"] * price * fee / _TEN_THOUSAND,
-                        "is_stop": False,
-                    }
-                )
-            if slot["qty"] > 0:
-                legs.append(
-                    {
-                        "side": slot["side"],
-                        "price": slot["price"],
-                        "qty": slot["qty"],
-                        "fee": slot["fee"],
-                        "is_stop": bool(slot["is_stop"]),
-                    }
-                )
-        for leg in legs:
-            amount = leg["qty"] * leg["price"]
-            if leg["side"] == "buy":
-                cash -= amount + leg["fee"]
-                qty += leg["qty"]
-            else:
-                cash += amount - leg["fee"]
-                qty -= leg["qty"]
-        if cash != record.cash_after or qty != record.qty_after:
-            return None
-        if legs:
-            out[record.ts_ms] = legs
-    return out
+    return bar_legs(
+        records,
+        starting_cash=starting_cash,
+        fee_bps=fee_bps,
+        slippage_bps=slippage_bps,
+        slippage_mult=slippage_mult,
+    )
 
 
 def fills_to_json(fills: dict[int, list[dict]]) -> dict[str, list[dict]]:

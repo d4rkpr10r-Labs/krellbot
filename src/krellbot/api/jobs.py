@@ -9,6 +9,7 @@ v1 API exposes at:
   * ``GET  /api/v1/jobs/{id}/fills``
   * ``GET  /api/v1/jobs/{id}/costs`` (side-car, see ``costs_for``)
   * ``GET  /api/v1/jobs/{id}/run`` (run record, see ``run_for``)
+  * ``GET  /api/v1/jobs/{id}/analytics`` (side-car, see ``analytics_for``)
   * ``GET  /api/v1/events``
 
 Jobs expose bounded execution and typed observable status.
@@ -62,11 +63,13 @@ JOB_ERROR_RESULT_UNAVAILABLE = "result_unavailable"
 JOB_ERROR_FILLS_UNAVAILABLE = "fills_unavailable"
 JOB_ERROR_COSTS_UNAVAILABLE = "costs_unavailable"
 JOB_ERROR_RUN_UNAVAILABLE = "run_unavailable"
+JOB_ERROR_ANALYTICS_UNAVAILABLE = "analytics_unavailable"
 
 # Research side-cars live outside ``research-jobs/``: ``_restore_jobs``
 # parses every ``*.json`` file there as a job record.
 FILLS_DIRNAME = "research-fills"
 COSTS_DIRNAME = "research-costs"
+ANALYTICS_DIRNAME = "research-analytics"
 # Job ids are ``secrets.token_urlsafe`` text; a side-car path is only ever
 # built from such an id, so a restored record cannot point outside its dir.
 _SIDE_CAR_JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -801,6 +804,34 @@ class JobManager:
         except (OSError, TypeError, ValueError):
             return
 
+    def _analytics_path(self, job_id: str) -> Path | None:
+        if _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:
+            return None
+        return self._home / ANALYTICS_DIRNAME / f"{job_id}.json"
+
+    def _persist_analytics(self, internal: _InternalJob, analytics: dict) -> None:
+        """Write the trade list and risk metrics side-car for a succeeded job.
+
+        It names the job, its run id (the M29.1 run record, already attached)
+        and the receipt it describes. Evidence beside the stored result, never
+        part of it: a failed write leaves the result untouched and the route
+        reports the analytics unavailable.
+        """
+        path = self._analytics_path(internal.id)
+        if path is None:
+            return
+        run = internal.run if isinstance(internal.run, dict) else {}
+        payload = {
+            **analytics,
+            "job_id": internal.id,
+            "run_id": run.get("run_id"),
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write(path, json.dumps(payload).encode("utf-8"))
+        except (OSError, TypeError, ValueError):
+            return
+
     def _restore_jobs(self) -> None:
         records = []
         for path in (self._home / "research-jobs").glob("*.json"):
@@ -1010,6 +1041,31 @@ class JobManager:
             return None
         return costs if isinstance(costs, dict) else None
 
+    def analytics_for(self, job_id: str) -> dict | None:
+        """Return the trade list and risk metrics side-car for ``job_id``, or ``None``.
+
+        Only a known, succeeded job with a stored result has analytics, and
+        the side-car must name that job. The path is built from the known
+        job's own id. Jobs that ran before analytics were recorded, injected
+        runners that return none, and unreadable side-cars all read as
+        ``None``; nothing is recomputed here.
+        """
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if internal is None or internal.job.state != JOB_STATE_SUCCEEDED or internal.result is None:
+                return None
+            path = self._analytics_path(internal.id)
+        if path is None:
+            return None
+        try:
+            analytics = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(analytics, dict) or analytics.get("job_id") != job_id:
+            return None
+        return analytics
+
     def run_for(self, job_id: str) -> dict | None:
         """Return ``{"run", "variants_tried"}`` for ``job_id``, or ``None``.
 
@@ -1218,6 +1274,13 @@ class JobManager:
                         if isinstance(costs, dict):
                             self._persist_costs(internal, costs)
                         self._finalize_state(internal, JOB_STATE_SUCCEEDED, outcome=outcome, identity=identity)
+                        # The analytics side-car names the run id, which the
+                        # run record only has once the job has finalized. The
+                        # lock is still held, so no route reads the job as
+                        # succeeded before the side-car exists.
+                        analytics = outcome.get("analytics")
+                        if isinstance(analytics, dict):
+                            self._persist_analytics(internal, analytics)
                     else:
                         self._finalize_failed(
                             internal,
@@ -1438,4 +1501,8 @@ class JobManager:
         if isinstance(costs, dict):
             # The side-car names the receipt it describes.
             outcome["costs"] = {**costs, "receipt_canonical_sha256": receipt_digest}
+        analytics = getattr(result, "analytics", None)
+        if isinstance(analytics, dict):
+            # Side-car only, like costs: ``_extract_result`` never stores it.
+            outcome["analytics"] = {**analytics, "receipt_canonical_sha256": receipt_digest}
         return outcome
