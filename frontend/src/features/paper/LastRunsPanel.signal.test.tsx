@@ -41,6 +41,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { plainTime } from "../../components/format/timeFormat";
 import { LastRunsPanel } from "./LastRunsPanel";
 import type { PaperClient, PaperHistory, PaperRunsClient } from "./client";
 
@@ -258,16 +259,16 @@ describe("LastRunsPanel Signal layout — header panel", () => {
 /* ------------------------------------------------------------------ */
 
 describe("LastRunsPanel Signal layout — runs list rows", () => {
-  it("renders each row with UTC time mono, bold pair, status chip and fills count", async () => {
+  it("renders each row with local time mono, bold pair, status chip and fills count", async () => {
     await renderPanel(makeClient());
 
     const row = screen.getByTestId("paper-last-runs-row-kraken-SUIUSD");
     expect(row.querySelector("td.kbot-paper-runs__ts")?.textContent).toBe(
-      "2026-10-07T10:00:00.000Z",
+      plainTime(Date.UTC(2026, 9, 7, 10, 0, 0)).text,
     );
     expect(
       row.querySelectorAll("td.kbot-paper-runs__ts")[1]?.textContent,
-    ).toBe("2026-10-07T11:00:00.000Z");
+    ).toBe(plainTime(Date.UTC(2026, 9, 7, 11, 0, 0)).text);
     expect(row.querySelector("td.kbot-paper-runs__pair")?.textContent).toBe(
       "SUIUSD",
     );
@@ -410,11 +411,11 @@ describe("LastRunsPanel Signal layout — run detail panel", () => {
     const cells = rows[0]
       ? Array.from(rows[0].querySelectorAll("td")).map((c) => c.textContent)
       : [];
-    expect(cells).toEqual(["2026-10-07T09:30:05", "SUIUSD", "buy", "coid-entry-1"]);
+    expect(cells).toEqual([plainTime(Date.UTC(2026, 9, 7, 9, 30, 5)).text, "SUIUSD", "buy", "coid-entry-1"]);
 
     // Local-time mono cell, side badge and mono coid keep their classes.
     expect(rows[0]?.querySelector("td.kbot-paper-runs__ts")?.textContent).toBe(
-      "2026-10-07T09:30:05",
+      plainTime(Date.UTC(2026, 9, 7, 9, 30, 5)).text,
     );
     expect(rows[0]?.querySelector(".kbot-paper-runs__side")?.textContent).toBe(
       "buy",

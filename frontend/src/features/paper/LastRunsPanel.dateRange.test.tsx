@@ -24,8 +24,8 @@ process.env.TZ = "UTC";
  *  - an unavailable/invalid timestamp renders the panel's existing em dash
  *    "—", never a fabricated epoch/current date, and the invalid row keeps
  *    its actual identity/summary/status — records are not dropped;
- *  - healthy finite timestamps keep rendering their exact UTC `toISOString`
- *    bytes, including the Date valid boundaries ±8,640,000,000,000,000 ms;
+ *  - healthy finite timestamps render as plain local time (M40.9),
+ *    including the Date valid boundaries ±8,640,000,000,000,000 ms;
  *  - the fills table's separate local-time path is unchanged;
  *  - row detail, filters and refresh stay usable with invalid rows present.
  *
@@ -42,12 +42,12 @@ import type { PaperClient, PaperHistory, PaperRunsClient } from "./client";
 
 const EMDASH = "—";
 const HEALTHY_MS = 1_730_000_000_000;
-const HEALTHY_ISO = "2024-10-27T03:33:20.000Z";
+const HEALTHY_ISO = "Oct 27, 2024, 3:33 AM";
 const OVER_RANGE = 10_000_000_000_000_000;
 const MAX_DATE_MS = 8_640_000_000_000_000;
-const MAX_DATE_ISO = "+275760-09-13T00:00:00.000Z";
+const MAX_DATE_ISO = "Sep 13, 275760, 12:00 AM";
 const MIN_DATE_MS = -8_640_000_000_000_000;
-const MIN_DATE_ISO = "-271821-04-20T00:00:00.000Z";
+const MIN_DATE_ISO = "Apr 20, 271822 BC, 12:00 AM";
 
 afterEach(() => {
   cleanup();
@@ -182,10 +182,10 @@ describe("LastRunsPanel — out-of-Date-range timestamp containment", () => {
     // fabricated epoch or today's date.
     expect(startedCell("paper-last-runs-row-kraken-BADFST")).toBe(EMDASH);
     expect(endedCell("paper-last-runs-row-kraken-BADFST")).toBe(
-      "2024-10-27T03:33:20.123Z",
+      "Oct 27, 2024, 3:33 AM",
     );
     expect(startedCell("paper-last-runs-row-kraken-BADLST")).toBe(
-      "2024-10-27T03:33:20.456Z",
+      "Oct 27, 2024, 3:33 AM",
     );
     expect(endedCell("paper-last-runs-row-kraken-BADLST")).toBe(EMDASH);
     expect(startedCell("paper-last-runs-row-kraken-OVEREDG")).toBe(EMDASH);
@@ -195,16 +195,15 @@ describe("LastRunsPanel — out-of-Date-range timestamp containment", () => {
     expect(startedCell("paper-last-runs-row-kraken-MISSING")).toBe(EMDASH);
     expect(endedCell("paper-last-runs-row-kraken-MISSING")).toBe(EMDASH);
 
-    // Healthy neighbors keep their exact UTC toISOString bytes and stay
-    // visible next to the faulting rows.
+    // Healthy neighbors keep their plain local time and stay visible next
+    // to the faulting rows.
     expect(startedCell("paper-last-runs-row-kraken-NGBDY")).toBe(HEALTHY_ISO);
     expect(endedCell("paper-last-runs-row-kraken-NGBDY")).toBe(
-      "2024-10-27T03:33:29.999Z",
+      "Oct 27, 2024, 3:33 AM",
     );
     expect(screen.getByText("healthy neighbor run, closed")).toBeDefined();
 
-    // Date valid boundaries stay valid: byte-equivalent UTC rendering,
-    // not em dashes.
+    // Date valid boundaries stay valid: a real date, not em dashes.
     expect(startedCell("paper-last-runs-row-kraken-MAXEDG")).toBe(MAX_DATE_ISO);
     expect(endedCell("paper-last-runs-row-kraken-MAXEDG")).toBe(MAX_DATE_ISO);
     expect(startedCell("paper-last-runs-row-kraken-MINEDG")).toBe(MIN_DATE_ISO);
@@ -335,7 +334,7 @@ describe("LastRunsPanel — out-of-Date-range timestamp containment", () => {
     // on the unchanged fills path.
     expect(
       within(screen.getByTestId("paper-last-runs-fills-table")).getByText(
-        "2024-10-27T03:34:05",
+        "Oct 27, 2024, 3:34 AM",
       ),
     ).toBeDefined();
     fireEvent.click(screen.getByTestId("paper-last-runs-detail-close"));

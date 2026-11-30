@@ -10,6 +10,7 @@ export const NOT_SUPPLIED = "not supplied";
 
 export type OperandExplanation =
   | { kind: "price"; text: string }
+  | { kind: "volume"; text: string }
   | { kind: "indicator"; text: string }
   | { kind: "number"; text: string }
   | { kind: "unknown"; text: string };
@@ -146,15 +147,24 @@ function formatNumber(value: number): string {
   return Number.isFinite(value) ? String(value) : safelyStringify(value);
 }
 
+/*
+ * An operand in plain words, as the engine reads it (`pack/evaluate`
+ * `_operand`): "open", "high", "low" and "close" are that bar's prices,
+ * "volume" is that bar's traded volume (not a price), any other name is an
+ * indicator, and a number is just that number.
+ */
 function describeOperand(value: Json): OperandExplanation {
   if (typeof value === "string") {
+    if (value === "volume") {
+      return { kind: "volume", text: "the volume" };
+    }
     if ((PRICE_FIELDS as readonly string[]).includes(value)) {
       return { kind: "price", text: `the ${value} price` };
     }
     return { kind: "indicator", text: `the indicator "${value}"` };
   }
   if (typeof value === "number") {
-    return { kind: "number", text: `the fixed number ${formatNumber(value)}` };
+    return { kind: "number", text: formatNumber(value) };
   }
   if (typeof value === "boolean" || value === null || typeof value === "undefined") {
     return { kind: "unknown", text: `an unusable value (${safelyStringify(value)})` };

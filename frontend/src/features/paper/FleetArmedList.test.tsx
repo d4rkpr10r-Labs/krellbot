@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { plainTime } from "../../components/format/timeFormat";
 import { FleetArmedList } from "./FleetArmedList";
 import type { FleetArmedClient, FleetArmedDeployment, FleetArmedView } from "./client";
 
@@ -46,7 +47,7 @@ describe("FleetArmedList", () => {
       "1 armed deployment",
     );
     expect(screen.getByTestId("fleet-armed-last-tick").textContent).toBe(
-      new Date(1_700_000_100_000).toISOString(),
+      plainTime(1_700_000_100_000).text,
     );
     expect(screen.getByTestId("fleet-armed-last-result").textContent).toBe(
       "2 ticks, last refusal: insufficient cash",

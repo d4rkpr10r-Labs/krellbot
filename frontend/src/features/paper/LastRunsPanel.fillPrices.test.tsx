@@ -3,6 +3,7 @@ process.env.TZ = "UTC";
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { plainTime } from "../../components/format/timeFormat";
 import { LastRunsPanel } from "./LastRunsPanel";
 import type { PaperClient, PaperHistory, PaperRunFills, PaperRunsClient } from "./client";
 
@@ -89,8 +90,8 @@ describe("LastRunsPanel shows each fill's quantity, price and fee", () => {
       "Time", "Pair", "Side", "Qty", "Price", "Fee", "Stop trigger", "Coid",
     ]);
     expect(rows(table)).toEqual([
-      { Time: "2026-03-02T05:00:00", Pair: "ETH-USD", Side: "buy", Qty: "0.10696 ETH", Price: "3402.81 USD", Fee: "4.36 USD", "Stop trigger": "—", Coid: "entry-ETH-USD-1" },
-      { Time: "2026-03-02T10:00:00", Pair: "ETH-USD", Side: "sell", Qty: "0.10696 ETH", Price: "3059.98 USD", Fee: "3.92 USD", "Stop trigger": "Not recorded", Coid: "stop-ETH-USD-1" },
+      { Time: plainTime(ENTRY_TS).text, Pair: "ETH-USD", Side: "buy", Qty: "0.10696 ETH", Price: "3402.81 USD", Fee: "4.36 USD", "Stop trigger": "—", Coid: "entry-ETH-USD-1" },
+      { Time: plainTime(STOP_TS).text, Pair: "ETH-USD", Side: "sell", Qty: "0.10696 ETH", Price: "3059.98 USD", Fee: "3.92 USD", "Stop trigger": "Not recorded", Coid: "stop-ETH-USD-1" },
     ]);
   });
 
@@ -103,12 +104,15 @@ describe("LastRunsPanel shows each fill's quantity, price and fee", () => {
     expect(within(region).getByRole("table", { name: "Fills for ETH-USD on coinbase" })).toBe(table);
   });
 
-  it("can break a fill's stamp only between its date and its time, keeping the text one ISO stamp", async () => {
+  it("can break a fill's stamp only between its date and its time, keeping the text one plain local time", async () => {
     const table = await openEthRun(clientWith(vi.fn().mockResolvedValue(FILLS)));
 
     const stamp = table.querySelector("tbody tr td") as HTMLElement;
-    expect(stamp.textContent).toBe("2026-03-02T05:00:00");
-    expect(stamp.innerHTML).toBe('2026-03-02<br class="kbot-paper-runs__stamp-break">T05:00:00');
+    const shown = plainTime(ENTRY_TS);
+    expect(stamp.textContent).toBe(shown.text);
+    expect(stamp.innerHTML).toBe(
+      `<time datetime="${shown.iso}" title="${shown.iso}">${shown.date}, <br class="kbot-paper-runs__stamp-break">${shown.clock}</time>`,
+    );
   });
 
   it("shows a stop fill's trigger when the engine sends one, exactly as sent", async () => {

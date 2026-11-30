@@ -32,12 +32,12 @@ const supportedPack = {
   markets: [{ venue: "kraken", pair: "SUIUSD" }],
 };
 
-const leaf10 = "the close price is greater than the fixed number 10";
-const leaf20 = "the close price is greater than the fixed number 20";
-const leaf30 = "the close price is greater than the fixed number 30";
-const exitLeaf10 = "the close price is less than the fixed number 10";
-const exitLeaf20 = "the close price is less than the fixed number 20";
-const exitLeaf30 = "the close price is less than the fixed number 30";
+const leaf10 = "the close price is greater than 10";
+const leaf20 = "the close price is greater than 20";
+const leaf30 = "the close price is greater than 30";
+const exitLeaf10 = "the close price is less than 10";
+const exitLeaf20 = "the close price is less than 20";
+const exitLeaf30 = "the close price is less than 30";
 
 const requiredSiblingEntry = {
   all: [{ any: [["close", ">", 10], ["close", ">", 20]] }, ["close", ">", 30]],

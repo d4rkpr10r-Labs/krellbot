@@ -95,7 +95,7 @@ describe("StrategyExplanation supported content", () => {
     expect(entry).toContain("All of these are true:");
     expect(entry).toContain("Any of these is true:");
     expect(entry).toContain("crosses above");
-    expect(entry).toContain("the volume price is greater than the fixed number 100");
+    expect(entry).toContain("the volume is greater than 100");
   });
 
   it("states that costs and results are not provided", () => {
