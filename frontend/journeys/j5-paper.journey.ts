@@ -2,6 +2,7 @@ import {readFileSync} from "node:fs";
 import {join} from "node:path";
 import {test, expect} from "../e2e/journey-harness/journey-harness";
 import {armPaper, tickPaper, paperRefresh, holdRehearsal, quantity, expandArmedRecords} from "./helpers/paper-steps";
+import {cashOnScreen} from "./helpers/cashOnScreen";
 import {chooseAdvancedRunMode, clickNav, pickStarter, saveJson, validateRevision, SMA_CROSS_FIXTURE_JSON, readJournalTicks} from "./helpers/journey-steps";
 
 test.beforeEach(async ({journey}) => {await chooseAdvancedRunMode(journey.page); await journey.page.goto(journey.workstation.baseURL); await journey.waitForSessionReady(journey.page);});
@@ -58,7 +59,9 @@ test("J5.3 As paper ticks run, the status shows position, cash, resting stop and
   await clickNav(page,"Workstation"); await paperRefresh(page).click();
   const position=page.getByTestId("paper-position");
   await expect(position).toContainText(String(last.detail.owned_qty_after));
-  await expect(position).toContainText(state.balances.USD);
+  // Free cash on screen is the wallet's cash to the cent (M39.41); the sentence's title quotes it exactly.
+  await expect(position).toContainText(`free cash ${cashOnScreen(state.balances.USD)} USD`);
+  expect((await position.getAttribute("title")) ?? (await position.innerText())).toContain(`free cash ${state.balances.USD} USD`);
   await page.getByTestId("paper-last-runs-refresh").click();
   const history=page.getByTestId("paper-last-runs-panel");
   await expect(history).toContainText("4 ticks");

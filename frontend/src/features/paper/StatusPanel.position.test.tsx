@@ -97,15 +97,15 @@ function makeClient(overrides: Partial<PaperClient> = {}): PaperClient {
 }
 
 describe("StatusPanel owned position (after Arm)", () => {
-  it("renders the owned position sentence and free cash verbatim from /api/v1/paper/position", async () => {
+  it("renders the owned position sentence from /api/v1/paper/position: a quantity past 8 places rounded, free cash in cents", async () => {
     const client = makeClient();
     render(<StatusPanel client={client} />);
 
     const sentence = await screen.findByTestId("paper-position");
-    // Every decimal string is quoted from the wire, never re-formatted:
-    // the seeded values keep their full precision exactly as persisted.
+    // A held quantity past 8 places rounds to 8 for the screen and free cash
+    // to the cent. The title keeps every persisted digit.
     expect(sentence.textContent).toBe(
-      "Owned position: 62.538182660 SUI — free cash 748.874640020 USD",
+      "Owned position: 62.53818266 SUI — free cash 748.87 USD",
     );
     await waitFor(() => {
       expect(client.getPosition).toHaveBeenCalledTimes(1);
@@ -122,7 +122,7 @@ describe("StatusPanel owned position (after Arm)", () => {
 
     const sentence = await screen.findByTestId("paper-position");
     expect(sentence.textContent).toBe(
-      "Owned position: no open position — free cash 1000 USD",
+      "Owned position: no open position — free cash 1000.00 USD",
     );
   });
 
@@ -141,7 +141,7 @@ describe("StatusPanel owned position (after Arm)", () => {
 
     const sentence = await screen.findByTestId("paper-position");
     expect(sentence.textContent).toBe(
-      "Owned position: 62.5 SUI, 0.001 BTC — free cash 748.874640020 USD",
+      "Owned position: 62.5 SUI, 0.001 BTC — free cash 748.87 USD",
     );
   });
 
