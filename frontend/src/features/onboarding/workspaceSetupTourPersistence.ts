@@ -1,8 +1,10 @@
 /**
  * Workspace setup tour persistence (KRELL-SIGNAL-20261010).
  *
- * The tour arms only when the intro wizard is finished or skipped. Skip
- * and complete survive reloads so the cockpit is never re-trapped.
+ * The tour arms only when the intro wizard is finished (Skip setup leaves
+ * it idle), or when the person asks for it from Workspace or the Krell
+ * welcome. Skip and complete survive reloads so the cockpit is never
+ * re-trapped.
  * Idle (the default) stays hidden, including shell renders that never
  * passed through the wizard.
  */
@@ -103,7 +105,7 @@ export function isWorkspaceSetupTourActive(
 }
 
 /**
- * Arm the tour after the intro wizard exits. A prior skip or complete
+ * Arm the tour after the intro wizard is finished. A prior skip or complete
  * stays dismissed so a later reload cannot trap the cockpit again.
  */
 export function armWorkspaceSetupTour(

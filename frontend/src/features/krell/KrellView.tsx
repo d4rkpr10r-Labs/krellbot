@@ -8,6 +8,8 @@
  * of its own. Past the wizard's first screen the welcome folds away, so the
  * tab keeps one primary button and no Skip that could drop work in
  * progress; it returns on Back to the first screen, and after Finish.
+ * Once the setup tour is done or skipped, the welcome stops offering it
+ * and does not show (M40.8).
  * Contract: KRELL-SIGNAL-20261010.
  */
 import { useEffect, useId, useRef, useState, type JSX } from "react";
@@ -58,7 +60,17 @@ function KrellWelcome({ onTakeTour, onSkip }: { onTakeTour?: () => void; onSkip?
   );
 }
 
-export function KrellView({ onTakeTour }: { onTakeTour?: () => void } = {}): JSX.Element {
+export type KrellViewProps = {
+  /** Opens the setup tour; the welcome and the Tour button offer it. */
+  onTakeTour?: () => void;
+  /**
+   * The setup tour was done or skipped (M40.8). The welcome exists to offer
+   * it, so it no longer shows; the connect wizard keeps its own Skip.
+   */
+  tourFinished?: boolean;
+};
+
+export function KrellView({ onTakeTour, tourFinished = false }: KrellViewProps = {}): JSX.Element {
   const krell = useKrell();
   const guided = useGuidedPrompts();
   const headingId = useId();
@@ -78,7 +90,7 @@ export function KrellView({ onTakeTour }: { onTakeTour?: () => void } = {}): JSX
   const started = krell.messages.some((item) => item.kind === "user");
   // Past the wizard's first screen, the welcome steps aside.
   const wizardUnderway = noModel && !skipped && wizardStep > 1;
-  const showWelcome = guided && krell.status === "ready" && !started && !wizardUnderway;
+  const showWelcome = guided && !tourFinished && krell.status === "ready" && !started && !wizardUnderway;
   const showTourButton = guided && krell.status === "ready" && started && onTakeTour !== undefined;
 
   useEffect(() => {
