@@ -78,22 +78,34 @@ function runCountLabel(count: number): string {
   return count === 1 ? "1 run" : `${count} runs`;
 }
 
-const END_NOT_RECORDED = "No stop time was recorded for this run. This is its last check.";
+/** What the Ended cell says for a run that is still running: it has no end. */
+const STILL_RUNNING = "Still running";
+/** Shown, not only in a title, before the last check of a stopped run whose stop time isn't known. */
+const STOP_TIME_UNKNOWN = "Stop time unknown. Last check:";
 
 /**
- * The Ended cell (M39.37): a stopped run's stop time, as its stop's receipt
- * recorded it. A run still running has no end, so no time. A run stopped
- * before stop times were recorded shows its last check, and its title says so.
+ * The Ended cell (M39.37). A stopped run ends at its stop, as its stop's
+ * receipt recorded it (`ended_ts_ms`). A run still running has no end time.
+ * When a stopped run's stop time isn't known (it was stopped before stop
+ * times were recorded, or a check landed after its stop), the cell shows its
+ * last check and says, in visible text, that the stop time is unknown.
  */
-function endedCell(run: PaperRun): { text: string; title?: string } {
+function EndedCell({ run }: { run: PaperRun }): JSX.Element {
   if (run.status === "active") {
-    return { text: "—" };
+    return <>{STILL_RUNNING}</>;
   }
   if (run.ended_ts_ms !== undefined) {
-    return { text: formatTime(run.ended_ts_ms) };
+    return <>{formatTime(run.ended_ts_ms)}</>;
   }
-  const text = formatTime(run.last_ts_ms);
-  return text === "—" ? { text } : { text, title: END_NOT_RECORDED };
+  const lastCheck = formatTime(run.last_ts_ms);
+  if (lastCheck === "—") {
+    return <>{lastCheck}</>;
+  }
+  return (
+    <>
+      <span className="kbot-paper-runs__ended-unknown">{STOP_TIME_UNKNOWN}</span> <span>{lastCheck}</span>
+    </>
+  );
 }
 
 /** Status chip tone: sage for an armed/active run, coral for a failed
@@ -499,7 +511,6 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                     const left = leftoverOf(run, leftovers);
                     const tone = left !== undefined ? "caution" : statusChipTone(run.status);
                     const isSelected = selected === run;
-                    const ended = endedCell(run);
                     return (
                       <tr
                         key={runIdentity(run)}
@@ -526,8 +537,8 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                         <td className="kbot-paper-runs__ts" data-label="Started">
                           {formatTime(run.first_ts_ms)}
                         </td>
-                        <td className="kbot-paper-runs__ts" data-label="Ended" title={ended.title}>
-                          {ended.text}
+                        <td className="kbot-paper-runs__ts" data-label="Ended">
+                          <EndedCell run={run} />
                         </td>
                         <td className="kbot-paper-runs__status" data-label="Status">
                           <span

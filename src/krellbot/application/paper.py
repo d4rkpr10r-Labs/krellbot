@@ -50,7 +50,9 @@ Command contracts:
     `refused`, with the command's code). A request naming no known venue
     names no market, so it is refused without one. A stop's receipt names
     the arm it ended, so the forward ledger keeps that arm's row and Paper
-    runs dates the run's end at the stop.
+    runs dates the run's end at the stop. An agent's new arm that its limits
+    refused and that was removed again is no stop: its one receipt is an
+    ``undo_arm`` (``agent_arm_undone``), never an arm row or an end time.
 """
 
 from __future__ import annotations
@@ -133,6 +135,11 @@ COMMAND_PAUSE_ENTRIES = "pause_entries"
 COMMAND_RESUME_ENTRIES = "resume_entries"
 COMMAND_RAISE_STOP = "raise_stop"
 COMMAND_SET_DAILY_LOSS_LIMIT = "set_daily_loss_limit"
+# An agent's new arm that its limits refused (or that could not be checked),
+# removed again: not a stop anyone gave, so never a run's end or arm row.
+COMMAND_UNDO_ARM = "undo_arm"
+CODE_AGENT_ARM_UNDONE = "agent_arm_undone"
+_REFUSAL_CODE = re.compile(r"[a-z0-9_]{1,64}")
 OUTCOME_APPLIED = "applied"
 OUTCOME_UNCHANGED = "unchanged"
 OUTCOME_REFUSED = "refused"
@@ -1065,9 +1072,27 @@ def _no_candles(_venue: str, _pair: str) -> list:
     raise _CandlesNotRead("a stop raise reads no candles")
 
 
-def _stop_text(value: Decimal) -> str:
-    """A requested stop as exact text, including a non-finite one."""
-    return format(value, "f") if value.is_finite() else str(value)
+# The longest requested stop a receipt records as text.
+_MAX_STOP_TEXT = 64
+
+
+def _stop_text(value: Decimal) -> str | None:
+    """A requested stop as exact text for a receipt, including a non-finite one; ``None`` past 64 characters.
+
+    The plain text's length is worked out from the digits and exponent before
+    any text is built, so a stop such as ``1E+999999`` never becomes a
+    megabyte of zeros in the journal.
+    """
+    if not value.is_finite():
+        text = str(value)
+        return text if len(text) <= _MAX_STOP_TEXT else None
+    _sign, digits, exponent = value.as_tuple()
+    assert isinstance(exponent, int)
+    length = len(digits) + exponent if exponent >= 0 else max(len(digits), 1 - exponent) + 1
+    if length + 1 > _MAX_STOP_TEXT:
+        return None
+    text = format(value, "f")
+    return text if len(text) <= _MAX_STOP_TEXT else None
 
 
 # Cap for portfolio deployment cards — same order of magnitude as the
@@ -2038,6 +2063,7 @@ class PaperService:
         clock: Callable[[], float] | None = None,
         last_close: Callable[[str, str], Decimal | None] | None = None,
         actor: str = ACTOR_PERSON,
+        undoing_arm: str | None = None,
     ) -> None:
         """``last_close(venue, pair)`` is the last closed bar's close, or None when unknown.
 
@@ -2048,11 +2074,29 @@ class PaperService:
         ``actor`` is who gives this service's commands, as their receipts name
         them: ``person`` (the screen and the CLI), or an agent's label
         (``krell``, ``mcp:<client>``) when the command came through it.
+
+        ``undoing_arm`` is set only by :meth:`for_undoing_arm`: then
+        ``disarm`` removes an agent's new arm that must not stand, and its
+        receipt says so instead of recording a stop.
         """
         self._home = Path(home)
         self._clock = clock or _now_seconds_default
         self._last_close = last_close
         self._actor = actor
+        self._undoing_arm = undoing_arm
+
+    def for_undoing_arm(self, refusal_code: str) -> PaperService:
+        """This service for undoing an agent's new arm that ``refusal_code`` refused.
+
+        Its ``disarm`` removes the arm exactly as a stop does, but nobody gave
+        a stop: the arm never ran. So it leaves one ``undo_arm`` receipt
+        (code ``agent_arm_undone``, with the refusal's code) when it removed
+        the arm, none when it removed nothing, and no stop receipt, so the
+        ledger keeps no arm row for it and Paper runs no end time.
+        """
+        return PaperService(
+            self._home, clock=self._clock, last_close=self._last_close, actor=self._actor, undoing_arm=refusal_code
+        )
 
     @property
     def home(self) -> Path:
@@ -2365,9 +2409,11 @@ class PaperService:
             )
 
         def refuse(code: str, message: str, armed: kb_config.ArmedPack | None) -> CommandResultV1:
-            self._command_receipt(
-                COMMAND_DISARM, venue, pair, armed, outcome=OUTCOME_REFUSED, code=code, values=_NO_ARM_ENDED
-            )
+            # An undo that removed nothing undid nothing; the agent's audit says the cleanup failed.
+            if self._undoing_arm is None:
+                self._command_receipt(
+                    COMMAND_DISARM, venue, pair, armed, outcome=OUTCOME_REFUSED, code=code, values=_NO_ARM_ENDED
+                )
             return self._refusal(code, message, correlation_id, rev_before)
 
         config = kb_config.load_config(self._home)
@@ -2388,16 +2434,29 @@ class PaperService:
         disarmed_pack_id = armed.pack_id
         config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
         kb_config.save_config(self._home, config)
-        # The stop names the arm it ended, so the ledger keeps that arm's row.
-        self._command_receipt(
-            COMMAND_DISARM,
-            venue,
-            pair,
-            armed,
-            outcome=OUTCOME_APPLIED,
-            code=CODE_DISARMED,
-            values={"armed_at_ts": int(armed.armed_at_ts), "pack_version": armed.pack_version or None},
-        )
+        if self._undoing_arm is not None:
+            # Not a stop: an agent's arm that must not stand, removed again. Never an arm row or an end time.
+            refused = self._undoing_arm if _REFUSAL_CODE.fullmatch(self._undoing_arm) else None
+            self._command_receipt(
+                COMMAND_UNDO_ARM,
+                venue,
+                pair,
+                armed,
+                outcome=OUTCOME_APPLIED,
+                code=CODE_AGENT_ARM_UNDONE,
+                values={"refusal_code": refused},
+            )
+        else:
+            # The stop names the arm it ended, so the ledger keeps that arm's row.
+            self._command_receipt(
+                COMMAND_DISARM,
+                venue,
+                pair,
+                armed,
+                outcome=OUTCOME_APPLIED,
+                code=CODE_DISARMED,
+                values={"armed_at_ts": int(armed.armed_at_ts), "pack_version": armed.pack_version or None},
+            )
 
         # Still-armed copies of the same pack keep the deployed marker;
         # only demote when this pack_id is no longer armed anywhere.
@@ -2585,7 +2644,7 @@ class PaperService:
         if armed is not None and not _PAPER_WALLET_VENUE.fullmatch(armed.venue):
             return self._refusal(CODE_UNKNOWN_VENUE, f"unknown venue: {venue}", correlation_id, rev_before)
 
-        def refuse(code: str, message: str, *, current: str | None = None, to: str) -> CommandResultV1:
+        def refuse(code: str, message: str, *, current: str | None = None, to: str | None) -> CommandResultV1:
             market = (armed.venue, armed.pair) if armed is not None else (venue, pair)
             self._raise_stop_receipt(*market, armed, current=current, to=to, outcome="refused", code=code)
             return self._refusal(code, message, correlation_id, rev_before)
@@ -2720,7 +2779,7 @@ class PaperService:
         armed: kb_config.ArmedPack | None,
         *,
         current: str | None,
-        to: str,
+        to: str | None,
         outcome: str,
         code: str,
     ) -> None:
@@ -2770,11 +2829,12 @@ class PaperService:
                 return "busy"
             armed = kb_config.find_armed(kb_config.load_config(self._home), venue, pair)
             result = kb_config.set_daily_loss_limit_locked(self._home, venue=venue, pair=pair, pct=value)
-        if result in ("changed", "unchanged"):
-            code = "daily_loss_limit_off" if value is None else "daily_loss_limit_set"
-            receipt(armed, OUTCOME_APPLIED if result == "changed" else OUTCOME_UNCHANGED, code)
-        else:
-            receipt(armed, OUTCOME_REFUSED, result)
+            # Inside the lock, as pause, resume and raise stop: receipts land in the order the changes did.
+            if result in ("changed", "unchanged"):
+                code = "daily_loss_limit_off" if value is None else "daily_loss_limit_set"
+                receipt(armed, OUTCOME_APPLIED if result == "changed" else OUTCOME_UNCHANGED, code)
+            else:
+                receipt(armed, OUTCOME_REFUSED, result)
         return result
 
     def _stored(self, venue: str, pair: str) -> kb_config.ArmedPack | None:

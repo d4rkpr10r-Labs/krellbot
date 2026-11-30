@@ -259,6 +259,13 @@
   overflow-wrap: normal;
 }
 
+/* A stopped run whose stop time isn't known says so on its own line, above
+   its last check, so the stamp still never breaks (M39.37). */
+.kbot-paper-runs .kbot-paper-runs__table .kbot-paper-runs__ended-unknown {
+  display: block;
+  white-space: normal;
+}
+
 .kbot-paper-runs .kbot-paper-runs__result {
   font-size: 11.5px;
   line-height: 1.55;

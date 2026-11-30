@@ -16,6 +16,10 @@ stopped run's end at its last tick. The contract pinned here:
      stop's receipt carries the arm it ended.
   4. Paper runs dates a stopped run's end at its stop, not at its last tick;
      a run still running has no end.
+  5. An agent's new arm that its limits refuse and that is removed again is
+     no stop anyone gave: its one receipt is an ``undo_arm``
+     (``agent_arm_undone``), and it leaves no arm row and no end time, as on
+     main.
 
 Every armed record and tick below is a local fixture under an isolated home:
 no exchange, key, order or network is touched, and no number here is market
@@ -36,7 +40,8 @@ from krellbot.agent.actors import KRELL, Actor
 from krellbot.agent.confirm import ConfirmLedger
 from krellbot.agent.core import AgentToolCore
 from krellbot.agent.tools_change import register_change_tools
-from krellbot.application import user_policy
+from krellbot.application import pack_library, user_policy
+from krellbot.application import paper as paper_app
 from krellbot.application.paper import PaperService, project_forward_paper_ledger
 from krellbot.journal import classify_mode as journal_classify_mode
 from tests.test_ns06_api import (
@@ -691,3 +696,213 @@ def test_another_runs_stop_on_the_same_market_is_not_this_runs_end(home: Path) -
     ended = {run["pack_id"]: run["ended_ts_ms"] for run in _runs(home)}
 
     assert ended == {"eth-a": CLOCK * 1000, "eth-b": None}
+
+
+# ---- 5: an agent's refused arm, undone, is no stop -------------------------------------
+
+
+def _agent_pack(home: Path) -> Path:
+    """A SUIUSD pack risking 25% per trade: more than the 2% cap the policy below lets agents arm."""
+    work = home / "agent-work"
+    work.mkdir(parents=True, exist_ok=True)
+    body = {
+        "schema_version": 1,
+        "id": "agent-suiusd",
+        "version": "1.0.0",
+        "label": "Agent arm",
+        "author": "paper command receipt tests",
+        "timeframe": "1h",
+        "indicators": {"sma20": {"fn": "sma", "src": "close", "len": 20}},
+        "entry": ["close", ">", "sma20"],
+        "exit": ["close", "<", "sma20"],
+        "risk": {"max_account_pct": 25, "stop": {"type": "pct", "pct": 5}},
+        "markets": [{"venue": "kraken", "pair": "SUIUSD"}],
+    }
+    path = work / "agent-suiusd.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return path
+
+
+def _agents_capped_at_two_percent(home: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """A 2% agent risk cap, and a pre-check that reads the pack as 1%: the stored 25% arm is refused after it is made."""
+    section = user_policy.DEFAULT_AGENT_LIMITS.to_dict() | {"max_risk_cap_pct": "2"}
+    payload = {
+        "schema_version": "2",
+        "allow_paper_arm": True,
+        "allow_live": False,
+        "allow_key_export": False,
+        "agents": section,
+    }
+    user_policy.policy_path(home).write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr("krellbot.agent.core.arm_terms", lambda _raw, _venue: ("SUIUSD", Decimal(1)))
+    return {
+        "pack_path": str(_agent_pack(home)),
+        "venue": "kraken",
+        "mode": "paper",
+        "paper_balance": "1000",
+        "daily_loss_limit_pct": "5",
+    }
+
+
+def _assert_undone_without_a_stop(home: Path, result: dict, actor: str) -> None:
+    assert (result["ok"], result["code"]) == (False, "agent_limit_risk_cap")
+    assert "was disarmed" in result["message"]
+    assert kb_config.load_config(home).armed == []
+    (receipt,) = _receipts(home)
+    assert receipt["detail"] == {
+        "command": "undo_arm",
+        "actor": actor,
+        "mode": "paper",
+        "venue": "kraken",
+        "pair": "SUIUSD",
+        "pack_id": "agent-suiusd",
+        "refusal_code": "agent_limit_risk_cap",
+        "outcome": "applied",
+        "code": "agent_arm_undone",
+    }
+    # No stop: the arm never ran, so the ledger lists no arm row for it, as on main, and no run ends.
+    assert _arm_rows(home) == []
+    assert paper_app.paper_run_stop_times(_journal(home)) == {}
+
+
+def test_a_refused_mcp_arm_that_is_undone_is_no_stop_and_leaves_no_arm_row(home: Path, monkeypatch) -> None:
+    params = _agents_capped_at_two_percent(home, monkeypatch)
+
+    result = AgentToolCore(home).call(Actor.mcp("cursor"), "paper_arm", params)
+
+    _assert_undone_without_a_stop(home, result, "mcp:cursor")
+
+
+def test_a_refused_krell_arm_that_is_undone_is_no_stop_and_leaves_no_arm_row(home: Path, monkeypatch) -> None:
+    params = _agents_capped_at_two_percent(home, monkeypatch)
+    core = AgentToolCore(home, confirm=ConfirmLedger(clock=lambda: CLOCK))
+
+    asked = core.call(KRELL, "paper_arm", params)
+    assert asked["effect"] == "needs_confirm"
+    result = core.call(KRELL, "paper_arm", params, confirm_token=asked["confirm"]["ticket_id"])
+
+    _assert_undone_without_a_stop(home, result, "krell")
+
+
+def test_an_undo_that_removes_nothing_leaves_no_receipt(home: Path) -> None:
+    _save(home, _record())
+
+    result = _service(home, actor="krell").for_undoing_arm("agent_limit_risk_cap").disarm(**ETH)
+
+    assert (result.ok, result.code) == (False, "not_armed")
+    assert _receipts(home) == []
+
+
+def test_an_undo_records_only_a_plain_refusal_code(home: Path) -> None:
+    _save(home, _record())
+
+    assert _service(home).for_undoing_arm("Over the cap: {secret}").disarm(**SOL).ok
+
+    assert _receipt(home)["detail"]["refusal_code"] is None
+
+
+# ---- gaps: the limit's own refusals, ordering and failures ------------------------------
+
+
+def test_a_loss_limit_on_a_run_with_no_starting_cash_leaves_a_refusal_receipt(home: Path) -> None:
+    record = _record()
+    record.starting_cash = None
+    _save(home, record)
+    app, headers = _api(home)
+
+    answer = _command(app, headers, "risk.set_daily_loss_limit", {**SOL, "pct": "5"})
+
+    assert (answer["ok"], answer["code"]) == (False, "starting_cash_unknown")
+    detail = _receipt(home)["detail"]
+    assert (detail["outcome"], detail["code"], detail["from"], detail["to"]) == (
+        "refused",
+        "starting_cash_unknown",
+        None,
+        "5",
+    )
+
+
+def test_a_limit_written_another_way_but_equal_to_the_stored_one_changes_nothing(home: Path) -> None:
+    _save(home, _record(loss_limit=Decimal(5)))
+    app, headers = _api(home)
+
+    answer = _command(app, headers, "risk.set_daily_loss_limit", {**SOL, "pct": "5.00"})
+
+    assert (answer["ok"], answer["effect"]) == (True, "unchanged")
+    detail = _receipt(home)["detail"]
+    assert (detail["outcome"], detail["from"], detail["to"]) == ("unchanged", "5", "5")
+
+
+def test_a_loss_limit_receipt_is_written_while_the_change_holds_the_lock(home: Path, monkeypatch) -> None:
+    # Inside the lock, as pause, resume and raise stop: two changes journal in the order they were made.
+    _save(home, _record())
+    real_append = paper_app._append_paper_command_receipt
+    held: list[bool] = []
+
+    def append(target: Path, **kwargs: object) -> None:
+        with kb_config._paper_command_transaction(target, timeout=0.01) as acquired:
+            held.append(not acquired)
+        real_append(target, **kwargs)
+
+    monkeypatch.setattr(paper_app, "_append_paper_command_receipt", append)
+    service = _service(home)
+
+    assert service.set_daily_loss_limit(**SOL, pct="5") == "changed"
+    assert service.set_daily_loss_limit(**SOL, pct="7") == "changed"
+
+    assert held == [True, True]
+    assert [r["detail"]["to"] for r in _receipts(home)] == ["5", "7"]
+
+
+def test_a_journal_that_cannot_be_written_never_changes_a_commands_outcome(home: Path) -> None:
+    _save(home, _record())
+    (home / "journal").write_text("not a directory", encoding="utf-8")
+    service = _service(home)
+
+    paused = service.pause_entries(**SOL)
+    stopped = service.disarm(**SOL)
+
+    assert [(r.ok, r.code, r.effect) for r in (paused, stopped)] == [
+        (True, "entries_paused", "changed"),
+        (True, "disarmed", "changed"),
+    ]
+    assert kb_config.load_config(home).armed == []
+
+
+def test_a_stop_whose_library_update_fails_after_the_save_still_has_its_one_receipt(home: Path, monkeypatch) -> None:
+    _save(home, _record())
+
+    def demote_fails(*_args, **_kwargs):
+        raise OSError("library is read-only")
+
+    monkeypatch.setattr(pack_library, "demote_deployed_to_configured", demote_fails)
+
+    with pytest.raises(OSError):
+        _service(home).disarm(**SOL)
+
+    # The arm is gone, so the stop happened: it has exactly one applied receipt.
+    assert kb_config.load_config(home).armed == []
+    detail = _receipt(home)["detail"]
+    assert (detail["command"], detail["outcome"], detail["code"]) == ("disarm", "applied", "disarmed")
+
+
+@pytest.mark.parametrize(
+    ("stop", "recorded"),
+    [("1E+999999", None), ("1E-999999", None), ("1" * 80, None), ("1E+30", "1" + "0" * 30), ("3250.5", "3250.5")],
+)
+def test_a_requested_stop_is_recorded_only_as_short_text(
+    home: Path, monkeypatch, stop: str, recorded: str | None
+) -> None:
+    _save(home, _record())
+    real = kb_config._paper_command_transaction
+
+    # Refused as not armed, and refused while another command holds the lock: both record what was asked.
+    assert _service(home).raise_stop(venue="kraken", pair="ETHUSD", new_stop=Decimal(stop)).code == "not_armed"
+    with real(home) as acquired:
+        assert acquired
+        monkeypatch.setattr(kb_config, "_paper_command_transaction", lambda target, **_k: real(target, timeout=0.05))
+        assert _service(home).raise_stop(**SOL, new_stop=Decimal(stop)).code == "invalid_request"
+
+    assert [r["detail"]["to"] for r in _receipts(home)] == [recorded, recorded]
+    lines = [line for path in (home / "journal").glob("*.jsonl") for line in path.read_text().splitlines()]
+    assert lines and max(len(line) for line in lines) < 2000

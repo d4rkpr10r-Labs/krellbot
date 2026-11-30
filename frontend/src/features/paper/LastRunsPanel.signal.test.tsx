@@ -267,7 +267,7 @@ describe("LastRunsPanel Signal layout — runs list rows", () => {
     );
     expect(
       row.querySelectorAll("td.kbot-paper-runs__ts")[1]?.textContent,
-    ).toBe("2026-10-07T11:00:00.000Z");
+    ).toBe("Stop time unknown. Last check: 2026-10-07T11:00:00.000Z");
     expect(row.querySelector("td.kbot-paper-runs__pair")?.textContent).toBe(
       "SUIUSD",
     );

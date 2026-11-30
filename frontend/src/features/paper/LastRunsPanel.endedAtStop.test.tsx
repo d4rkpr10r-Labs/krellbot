@@ -1,9 +1,10 @@
 /**
  * Paper runs dates a stopped run's end at its stop (M39.37): the time its
  * stop's receipt recorded, served as `ended_ts_ms`, not its last check. A
- * run still running shows no end time. A run stopped before stop times were
- * recorded shows its last check, and its title says so. Every run here is
- * a fixture standing in for the loopback paper API.
+ * run still running has no end time: it reads "Still running". When a
+ * stopped run's stop time isn't known, the cell shows its last check and
+ * says, in visible text, that the stop time is unknown. Every run here is a
+ * fixture standing in for the loopback paper API.
  */
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -48,54 +49,72 @@ function httpClient(runs: Record<string, unknown>[]): PaperClient & PaperRunsCli
   return createHttpClient();
 }
 
-async function endedCell(runs: Record<string, unknown>[], pair: string): Promise<HTMLTableCellElement> {
+async function renderRuns(runs: Record<string, unknown>[]): Promise<void> {
   render(<LastRunsPanel client={httpClient(runs)} />);
   await waitFor(() => {
     expect(screen.getByTestId("paper-last-runs-table")).toBeDefined();
   });
+}
+
+function endedCell(pair: string): HTMLTableCellElement {
   const row = screen.getByTestId(`paper-last-runs-row-binance-${pair}`) as HTMLTableRowElement;
   return row.querySelector('td[data-label="Ended"]') as HTMLTableCellElement;
 }
 
 describe("LastRunsPanel — Ended is the stop time", () => {
   it("shows a stopped run's stop time, not its last check", async () => {
-    const cell = await endedCell([wireRun({ ended_ts_ms: STOPPED_AT })], "BTCUSDT");
+    await renderRuns([wireRun({ ended_ts_ms: STOPPED_AT })]);
+    const cell = endedCell("BTCUSDT");
 
     expect(cell.textContent).toBe(new Date(STOPPED_AT).toISOString());
-    expect(cell.textContent).not.toBe(new Date(LAST_CHECK).toISOString());
-    expect(cell.getAttribute("title")).toBeNull();
+    expect(cell.textContent).not.toContain(new Date(LAST_CHECK).toISOString());
+    expect(cell.textContent).not.toMatch(/unknown/i);
   });
 
-  it("shows no end time for a run still running", async () => {
-    const cell = await endedCell([wireRun({ status: "active", summary: "6 ticks, 2 fills, no refusal, active" })], "BTCUSDT");
+  it("says a run still running is still running, with no end time", async () => {
+    await renderRuns([wireRun({ status: "active", summary: "6 ticks, 2 fills, no refusal, active" })]);
+    const cell = endedCell("BTCUSDT");
 
-    expect(cell.textContent).toBe("—");
+    expect(cell.textContent).toBe("Still running");
     expect(cell.textContent).not.toContain("2026");
   });
 
-  it("says when a stopped run's end is only its last check", async () => {
-    const cell = await endedCell([wireRun({})], "BTCUSDT");
+  it("says, in visible text, when a stopped run's stop time is unknown", async () => {
+    await renderRuns([wireRun({})]);
+    const cell = endedCell("BTCUSDT");
 
-    expect(cell.textContent).toBe(new Date(LAST_CHECK).toISOString());
-    expect(cell.getAttribute("title")).toBe("No stop time was recorded for this run. This is its last check.");
+    expect(cell.textContent).toBe(`Stop time unknown. Last check: ${new Date(LAST_CHECK).toISOString()}`);
+    // Visible text, not only a title: a phone and a screen reader both get it.
+    const note = cell.querySelector(".kbot-paper-runs__ended-unknown");
+    expect(note?.textContent).toBe("Stop time unknown. Last check:");
+    expect(cell.getAttribute("title")).toBeNull();
+  });
+
+  it("never says the stop time is unknown when it was recorded, or for a run still running", async () => {
+    await renderRuns([
+      wireRun({ ended_ts_ms: STOPPED_AT }),
+      wireRun({ pair: "ETHUSDT", pack_id: "eth-run", status: "active", summary: "1 tick, 0 fills, no refusal, active" }),
+    ]);
+
+    for (const pair of ["BTCUSDT", "ETHUSDT"]) {
+      expect(endedCell(pair).textContent).not.toMatch(/unknown/i);
+      expect(endedCell(pair).querySelector(".kbot-paper-runs__ended-unknown")).toBeNull();
+    }
+  });
+
+  it("shows no note beside a last check it can't read", async () => {
+    await renderRuns([wireRun({ last_ts_ms: 0 })]);
+
+    expect(endedCell("BTCUSDT").textContent).toBe("—");
   });
 
   it("keeps each run's own end beside the others", async () => {
-    render(
-      <LastRunsPanel
-        client={httpClient([
-          wireRun({ ended_ts_ms: STOPPED_AT }),
-          wireRun({ pair: "ETHUSDT", pack_id: "eth-run", status: "active", summary: "1 tick, 0 fills, no refusal, active" }),
-        ])}
-      />,
-    );
-    await waitFor(() => {
-      expect(screen.getByTestId("paper-last-runs-table")).toBeDefined();
-    });
-    const ended = (pair: string) =>
-      screen.getByTestId(`paper-last-runs-row-binance-${pair}`).querySelector('td[data-label="Ended"]')?.textContent;
+    await renderRuns([
+      wireRun({ ended_ts_ms: STOPPED_AT }),
+      wireRun({ pair: "ETHUSDT", pack_id: "eth-run", status: "active", summary: "1 tick, 0 fills, no refusal, active" }),
+    ]);
 
-    expect(ended("BTCUSDT")).toBe(new Date(STOPPED_AT).toISOString());
-    expect(ended("ETHUSDT")).toBe("—");
+    expect(endedCell("BTCUSDT").textContent).toBe(new Date(STOPPED_AT).toISOString());
+    expect(endedCell("ETHUSDT").textContent).toBe("Still running");
   });
 });

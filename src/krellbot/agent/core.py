@@ -1348,7 +1348,8 @@ def _undo_agent_arm(
     """
     code, message = refusal
     try:
-        undone = paper.disarm(venue=armed.venue, pair=armed.pair, correlation_id="")
+        # An undo, not a stop: its journal receipt says the arm was refused and undone.
+        undone = paper.for_undoing_arm(code).disarm(venue=armed.venue, pair=armed.pair, correlation_id="")
         disarmed = undone.ok or undone.code == CODE_NOT_ARMED
     except Exception:  # noqa: BLE001 — a failed cleanup is reported, never raised.
         disarmed = False
@@ -1452,7 +1453,7 @@ def _paper_arm(ctx: ToolContext, params: dict) -> dict:
             return prepared
     correlation_id = params.get("correlation_id", "") or ""
 
-    # Undoing an arm that must not stand is a stop the agent's call made; its receipt names the agent.
+    # An arm that must not stand is undone by this service; the undo's receipt names the agent whose arm it was.
     paper = PaperService(home=ctx.home, clock=ctx.clock, actor=ctx.actor.label)
     before = arm_keys(load_config(ctx.home))
     result = None
