@@ -323,20 +323,13 @@ def set_stop(
     new_stop: Decimal,
     home: Path | None = None,
 ) -> int:
-    """Raise (only) the stop for an armed pack."""
+    """Raise this run's resting paper stop through ``PaperService.raise_stop``. Never writes ``armed.stop``."""
+    from krellbot.application.paper import PaperService
+
     home = Path(home) if home is not None else kb_paths.home()
-    config = kb_config.load_config(home)
-    armed = kb_config.find_armed(config, venue, pair)
-    if armed is None:
-        print(f"not armed: {venue} {pair}", flush=True)
-        return 1
-    if new_stop <= armed.stop:
-        print("new stop must be strictly above the current stop", flush=True)
-        return 1
-    armed.stop = new_stop
-    kb_config.save_config(home, config)
-    print(f"stop set: {venue} {pair} -> {new_stop}", flush=True)
-    return 0
+    result = PaperService(home=home).raise_stop(venue=venue, pair=pair, new_stop=new_stop)
+    print(result.message, flush=True)
+    return 0 if result.ok else 1
 
 
 # ---- paper send + fault-fill audit ---------------------------------------

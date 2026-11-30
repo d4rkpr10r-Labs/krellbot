@@ -222,7 +222,7 @@ test("mobile wizard handoff keeps every arrow step inside 390×844", async ({
   await expect(page.getByTestId("workspace-setup-tour-replay")).toBeVisible();
 });
 
-test("skipping the wizard still opens the tour and one click starts a paper simulation", async ({
+test("skipping the wizard opens no tour; Workspace still offers it and one click starts a paper simulation", async ({
   journey,
 }) => {
   const page = journey.page;
@@ -231,6 +231,9 @@ test("skipping the wizard still opens the tour and one click starts a paper simu
   await expect(page.getByTestId("workspace-setup-tour")).toHaveCount(0);
   await journey.waitForSessionReady(page);
   await expect(page.getByTestId("first-run-wizard")).toHaveCount(0);
+  // Skip setup means skip: no tour until the person asks for it.
+  await expect(page.getByTestId("workspace-setup-tour")).toHaveCount(0);
+  await page.getByTestId("workspace-setup-tour-replay").click();
   await expect(page.getByTestId("workspace-setup-tour")).toBeVisible();
   await expect(page.getByTestId("first-win-celebrate")).toHaveCount(0);
   await expectPointerPassThrough(page);
@@ -270,4 +273,29 @@ test("skipping the wizard still opens the tour and one click starts a paper simu
     timeout: 15_000,
   });
   await shot(page, "desktop-step-4-launched.png");
+});
+
+test("the tour's Done ends on Guided Run for a new person, not Advanced", async ({
+  journey,
+}) => {
+  const page = journey.page;
+  await page.setViewportSize(DESKTOP);
+  await page.goto(journey.workstation.baseURL);
+  await openShellFromWizard(page);
+  // The tour points at the Advanced paper controls while it runs.
+  await walkArmedTour(page, DESKTOP, "desktop-guided-end");
+
+  // Done hands Run back to the person's own mode: Guided for a new person.
+  const modes = page.getByTestId("run-mode-switch");
+  await expect(modes.getByRole("button", { name: "Guided", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.getByTestId("run-guided")).toBeVisible();
+  await expect(page.getByTestId("paper-status-panel")).toHaveCount(0);
+  await shot(page, "desktop-after-done.png");
+  // Nothing was stored for them: the mode is still theirs to choose.
+  expect(
+    await page.evaluate(() => window.localStorage.getItem("krellbot.run.mode.v1")),
+  ).toBeNull();
 });

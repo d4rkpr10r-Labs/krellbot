@@ -417,11 +417,12 @@ class PaperVenue:
         ]
         self._persist()
 
-    def raise_stop(self, pair: str, new_stop: Decimal) -> None:
+    def raise_stop(self, pair: str, new_stop: Decimal, *, coid: str | None = None) -> None:
+        """Raise the stops resting on ``pair``; with ``coid``, only the order with that coid."""
         rules = self.rules(pair)
         price = _quantize(new_stop, rules.price_decimals)
         for o in self._state["open_orders"]:
-            if o["pair"] == pair and o.get("stop_price") is not None:
+            if o["pair"] == pair and o.get("stop_price") is not None and (coid is None or o.get("coid") == coid):
                 current = Decimal(str(o["stop_price"]))
                 if price > current:
                     o["stop_price"] = format(price, "f")
