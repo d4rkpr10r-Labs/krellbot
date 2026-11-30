@@ -22,7 +22,7 @@ const KIND_WORDS: ReadonlyMap<string, string> = new Map([
   ["live_refused", "Live trading was refused"],
   ["store_refused", "The order store refused an order"],
   ["intent_refused", "An order was refused"],
-  ["metadata_refusal", "The market's order rules refused an order"],
+  ["metadata_refusal", "The market's trading rules couldn't be used"],
 ]);
 
 /** Kinds whose code is the refusal's reason, shown in its plain words (`refusalWords`). */

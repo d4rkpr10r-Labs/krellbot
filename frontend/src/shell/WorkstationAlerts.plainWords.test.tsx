@@ -102,7 +102,7 @@ describe("Run's alerts in plain words", () => {
       alert({ id: "k5", kind: "unresolved_order_aging", code: "coid-2", venue: null, pair: null }),
       alert({ id: "k6", kind: "stop_price_unavailable", severity: "critical", code: "stop_price_unavailable" }),
       alert({ id: "k7", kind: "store_fault", severity: "critical", code: "store_corrupt", venue: null, pair: null }),
-      alert({ id: "k8", kind: "metadata_refusal", code: "min_notional" }),
+      alert({ id: "k8", kind: "metadata_refusal", code: "metadata_stale" }),
       alert({ id: "k9", kind: "rate_limited", code: "rl" }),
     ])).map((row) => row.querySelector(".kbot-workstation-alerts__kind")?.textContent);
     expect(headlines).toEqual([
@@ -113,7 +113,7 @@ describe("Run's alerts in plain words", () => {
       "An order is still unresolved after an hour",
       "The stop rule gave no price for a held position",
       "The order store couldn't be read",
-      "The market's order rules refused an order: min notional",
+      "The market's trading rules couldn't be used: metadata stale",
       "Rate limited",
     ]);
   });
