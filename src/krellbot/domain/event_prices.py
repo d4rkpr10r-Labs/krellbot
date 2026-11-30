@@ -22,18 +22,23 @@ are both bids. Whether an order opens or reduces exposure is decided by the
 ownership checks of whatever submits it, never by this mapping.
 
 Every amount is a ``decimal.Decimal``. A ``float`` raises ``TypeError``.
-Provider strings are parsed with :func:`parse_fixed_point`, which accepts
-plain decimals only (no exponents, no NaN, bounded length). Nothing here
-does IO, reads a clock, or imports a venue adapter.
+Amounts are bounded (at most ``MAX_PLACES`` decimal places and
+``MAX_INTEGER_DIGITS`` integer digits), and all arithmetic runs in a private
+exact context that raises instead of rounding, so no result depends on the
+caller's Decimal context. Provider strings are parsed with
+:func:`parse_fixed_point`, which accepts plain decimals only (no exponents,
+no NaN, no whitespace). Nothing here does IO, reads a clock, or imports a
+venue adapter.
 """
 
 from __future__ import annotations
 
+import functools
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
-from typing import Any
+from decimal import Context, Decimal, DivisionByZero, Inexact, InvalidOperation, Overflow, localcontext
+from typing import Any, TypeVar
 
 YES = "yes"
 NO = "no"
@@ -55,22 +60,59 @@ _SIDE_BY_INTENT = {BUY_YES: BID, SELL_NO: BID, SELL_YES: ASK, BUY_NO: ASK}
 _OUTCOME_BY_INTENT = {BUY_YES: YES, SELL_YES: YES, BUY_NO: NO, SELL_NO: NO}
 _BUYS = frozenset({BUY_YES, BUY_NO})
 
+# Bounds on every amount. Kalshi prices have at most 6 places and counts 2;
+# the bounds leave room while keeping all arithmetic exact.
+MAX_PLACES = 12
+MAX_INTEGER_DIGITS = 18
+
 # Plain decimals only: optional sign, at most 18 integer digits, a bounded
-# fraction. The fraction bound is checked separately so the error names it.
-_FIXED_POINT = re.compile(r"^-?(?:0|[1-9][0-9]{0,17})(?:\.([0-9]+))?$")
+# fraction. Matched against the whole string, so a trailing newline fails.
+# The fraction bound is checked separately so the error names it.
+_FIXED_POINT = re.compile(r"-?(?:0|[1-9][0-9]{0,17})(?:\.([0-9]+))?")
+
+# Arithmetic on bounded amounts never needs more than 31 digits. Any result
+# that would be rounded, and any invalid operation, raises instead.
+_EXACT = Context(prec=50, traps=[InvalidOperation, DivisionByZero, Overflow, Inexact])
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def exact(fn: _F) -> _F:
+    """Run ``fn`` in the private exact Decimal context, whatever the caller's is."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        with localcontext(_EXACT):
+            return fn(*args, **kwargs)
+
+    return wrapper  # type: ignore[return-value]
 
 
 # ---- exact values -------------------------------------------------------------
 
 
-def _decimal(name: str, value: Any) -> Decimal:
+def require_decimal(name: str, value: Any) -> Decimal:
+    """``value`` as a bounded, finite Decimal, or a ``TypeError``/``ValueError`` naming ``name``."""
     if isinstance(value, float):
         raise TypeError(f"event contract: {name} must be decimal.Decimal; got float ({value!r}); do not coerce a float")
     if isinstance(value, bool) or not isinstance(value, Decimal):
         raise TypeError(f"event contract: {name} must be decimal.Decimal; got {type(value).__name__}")
     if not value.is_finite():
         raise ValueError(f"event contract: {name} must be finite; got {value!r}")
+    exponent = value.as_tuple().exponent
+    if isinstance(exponent, int) and exponent < -MAX_PLACES:
+        raise ValueError(f"event contract: {name} has more than {MAX_PLACES} decimal places")
+    if value != 0 and value.adjusted() >= MAX_INTEGER_DIGITS:
+        raise ValueError(f"event contract: {name} has more than {MAX_INTEGER_DIGITS} integer digits")
     return value
+
+
+_decimal = require_decimal
+
+
+def decimal_text(value: Decimal) -> str:
+    """Plain fixed-point text for a bounded Decimal; :func:`parse_fixed_point` reads it back."""
+    return format(require_decimal("value", value), "f")
 
 
 def parse_fixed_point(name: str, text: str, *, max_places: int) -> Decimal:
@@ -82,7 +124,7 @@ def parse_fixed_point(name: str, text: str, *, max_places: int) -> Decimal:
     """
     if not isinstance(text, str):
         raise TypeError(f"event contract: {name} must be a string; got {type(text).__name__}")
-    match = _FIXED_POINT.match(text)
+    match = _FIXED_POINT.fullmatch(text)
     if match is None:
         raise ValueError(f"event contract: {name} is not a plain decimal string")
     fraction = match.group(1) or ""
@@ -91,6 +133,7 @@ def parse_fixed_point(name: str, text: str, *, max_places: int) -> Decimal:
     return Decimal(text)
 
 
+@exact
 def complement(price: Decimal, payout: Decimal = UNIT_PAYOUT) -> Decimal:
     """Return ``payout - price``: the other leg's price for the same contract."""
     price = _decimal("price", price)
@@ -144,6 +187,7 @@ class BookOrder:
         _decimal("yes_price", self.yes_price)
 
 
+@exact
 def to_book_order(intent: str, leg_price: Decimal, *, payout: Decimal = UNIT_PAYOUT) -> BookOrder:
     """Map a person's intent at a leg price to a book side and YES price."""
     side = book_side(intent)
@@ -153,6 +197,7 @@ def to_book_order(intent: str, leg_price: Decimal, *, payout: Decimal = UNIT_PAY
     return BookOrder(side=side, yes_price=yes_price)
 
 
+@exact
 def leg_price(intent: str, yes_price: Decimal, *, payout: Decimal = UNIT_PAYOUT) -> Decimal:
     """Inverse of :func:`to_book_order`: the leg price for a YES-coordinate price."""
     _require_intent(intent)
@@ -172,6 +217,7 @@ class PriceBand:
     end: Decimal
     step: Decimal
 
+    @exact
     def __post_init__(self) -> None:
         _decimal("band start", self.start)
         _decimal("band end", self.end)
@@ -185,23 +231,30 @@ class PriceBand:
         if (self.end - self.start) % self.step != 0:
             raise ValueError("event contract: a price band step must divide the band exactly")
 
+    def _grid_digits(self, value: Decimal) -> Decimal:
+        # A grid point has no digits finer than the band's own; show it that way.
+        start_exp = int(self.start.as_tuple().exponent)
+        step_exp = int(self.step.as_tuple().exponent)
+        return value.quantize(Decimal(1).scaleb(min(start_exp, step_exp)))
+
+    @exact
     def floor(self, price: Decimal) -> Decimal | None:
         """The greatest grid point in this band at or below ``price``."""
         if price < self.start:
             return None
         if price >= self.end:
             return self.end
-        steps = ((price - self.start) / self.step).to_integral_value(rounding=ROUND_FLOOR)
-        return self.start + steps * self.step
+        return self._grid_digits(price - (price - self.start) % self.step)
 
+    @exact
     def ceil(self, price: Decimal) -> Decimal | None:
         """The least grid point in this band at or above ``price``."""
         if price > self.end:
             return None
         if price <= self.start:
             return self.start
-        steps = ((price - self.start) / self.step).to_integral_value(rounding=ROUND_CEILING)
-        return self.start + steps * self.step
+        remainder = (price - self.start) % self.step
+        return self._grid_digits(price if remainder == 0 else price - remainder + self.step)
 
 
 @dataclass(frozen=True)
@@ -226,6 +279,7 @@ class PriceGrid:
     bands: tuple[PriceBand, ...]
     payout: Decimal = UNIT_PAYOUT
 
+    @exact
     def __post_init__(self) -> None:
         payout = _decimal("payout", self.payout)
         if payout <= 0:
@@ -242,12 +296,14 @@ class PriceGrid:
                 raise ValueError("event contract: price bands must be ordered and must not overlap")
             previous_end = band.end
 
+    @exact
     def _on_grid(self, price: Decimal) -> bool:
         return any(band.start <= price <= band.end and (price - band.start) % band.step == 0 for band in self.bands)
 
     def _tradable(self, price: Decimal) -> bool:
         return Decimal(0) < price < self.payout
 
+    @exact
     def floor(self, price: Decimal) -> Decimal | None:
         """The greatest tradable grid price at or below ``price``, if any."""
         price = _decimal("price", price)
@@ -262,6 +318,7 @@ class PriceGrid:
                 best = candidate
         return best
 
+    @exact
     def ceil(self, price: Decimal) -> Decimal | None:
         """The least tradable grid price at or above ``price``, if any."""
         price = _decimal("price", price)
@@ -276,6 +333,7 @@ class PriceGrid:
                 best = candidate
         return best
 
+    @exact
     def check(self, price: Decimal) -> PriceCheck:
         """Tradable on this grid? Otherwise why, and the nearest tradable prices."""
         price = _decimal("price", price)
@@ -300,6 +358,7 @@ class PriceRefusal:
     suggested_leg_price: Decimal | None
 
 
+@exact
 def limit_order(
     intent: str,
     leg_price: Decimal,
@@ -337,12 +396,14 @@ class QuantityRule:
     step: Decimal = Decimal("0.01")
     minimum: Decimal = Decimal("0.01")
 
+    @exact
     def __post_init__(self) -> None:
         if _decimal("quantity step", self.step) <= 0:
             raise ValueError("event contract: quantity step must be positive")
         if _decimal("quantity minimum", self.minimum) <= 0:
             raise ValueError("event contract: quantity minimum must be positive")
 
+    @exact
     def check(self, qty: Decimal) -> str | None:
         """``None`` when ``qty`` is valid, else ``not_positive``, ``off_step`` or ``below_minimum``."""
         qty = _decimal("quantity", qty)
@@ -354,13 +415,13 @@ class QuantityRule:
             return "below_minimum"
         return None
 
+    @exact
     def floor(self, qty: Decimal) -> Decimal:
         """Round down to the step. Never rounds a quantity up."""
         qty = _decimal("quantity", qty)
         if qty <= 0:
             return Decimal(0)
-        steps = (qty / self.step).to_integral_value(rounding=ROUND_FLOOR)
-        return steps * self.step
+        return qty - qty % self.step
 
 
 # ---- books ------------------------------------------------------------------------
@@ -412,14 +473,24 @@ class EventContractBook:
     asks: tuple[Level, ...]
     payout: Decimal = UNIT_PAYOUT
 
+    @exact
     def __post_init__(self) -> None:
-        _decimal("payout", self.payout)
+        payout = _decimal("payout", self.payout)
+        for name, side in (("bids", self.bids), ("asks", self.asks)):
+            if not isinstance(side, tuple):
+                raise TypeError(f"event contract: book {name} must be a tuple of Level")
+            for level in side:
+                if not isinstance(level, Level):
+                    raise TypeError(f"event contract: book {name} must hold Level values")
+                if not (Decimal(0) < level.price < payout):
+                    raise ValueError(f"event contract: book {name} level {level.price} is outside (0, {payout})")
         if any(a.price <= b.price for a, b in zip(self.bids, self.bids[1:])):
             raise ValueError("event contract: bids must be strictly descending")
         if any(b.price <= a.price for a, b in zip(self.asks, self.asks[1:])):
             raise ValueError("event contract: asks must be strictly ascending")
 
     @classmethod
+    @exact
     def from_leg_bids(
         cls,
         yes_bids: Iterable[tuple[Decimal, Decimal]],
@@ -443,6 +514,7 @@ class EventContractBook:
         )
 
     @classmethod
+    @exact
     def from_yes_coordinate(
         cls,
         *,
@@ -469,12 +541,14 @@ class EventContractBook:
         """True when the best bid meets or crosses the best ask (locked or crossed)."""
         return bool(self.bids and self.asks and self.bids[0].price >= self.asks[0].price)
 
+    @exact
     def leg_bids(self) -> tuple[list[tuple[Decimal, Decimal]], list[tuple[Decimal, Decimal]]]:
         """Back to the REST shape: (YES bids at YES prices, NO bids at NO prices)."""
         yes_bids = [(lvl.price, lvl.qty) for lvl in self.bids]
         no_bids = [(self.payout - lvl.price, lvl.qty) for lvl in self.asks]
         return yes_bids, no_bids
 
+    @exact
     def executable(self, intent: str) -> tuple[Level, ...]:
         """Levels an order with ``intent`` would trade against, best first, in its leg price.
 

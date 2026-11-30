@@ -6,7 +6,8 @@ module holds what an event contract needs instead:
 
 - **Identity.** A market is ``(provider, environment, market ticker)``. A
   title is display text and never identity. Demo and production markets never
-  share an id, and an event-contract id can never equal a spot ``venue:pair``.
+  share an id, and every event-contract id starts with ``event_contract:``,
+  which is not a spot venue.
 - **Modes.** Where data comes from and where orders go are separate. Only
   ``provider_demo`` and ``production_execution`` may ever submit to a
   provider; local paper and replay never can. Production execution stays
@@ -36,10 +37,14 @@ from decimal import Decimal
 from typing import Any
 
 from .event_prices import (
+    MAX_PLACES,
     PriceBand,
     PriceGrid,
     QuantityRule,
+    decimal_text,
+    exact,
     parse_fixed_point,
+    require_decimal,
 )
 from .records import STOP_UNSUPPORTED
 
@@ -53,12 +58,14 @@ PRODUCTION = "production"
 DEMO = "demo"
 ENVIRONMENTS = frozenset({PRODUCTION, DEMO})
 
-_PROVIDER = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
-_TICKER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-_ACCOUNT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
-_STRATEGY_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
-_REVISION = re.compile(r"^[0-9a-f]{64}$")
-_PLAIN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+# Identifier patterns, always matched against the whole string (``fullmatch``)
+# so a trailing newline can never create a second identity.
+_PROVIDER = re.compile(r"[a-z][a-z0-9_]{1,31}")
+_TICKER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_ACCOUNT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
+_STRATEGY_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+_REVISION = re.compile(r"[0-9a-f]{64}")
+_PLAIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
 # Provider text (titles, rules) is untrusted. It is stored as-is for display
 # and later sanitized at each output boundary, but it is bounded here.
@@ -102,22 +109,15 @@ def _require_mode(mode: str) -> str:
 # ---- helpers ------------------------------------------------------------------------
 
 
+_decimal = require_decimal
+
+
 def _optional_decimal(name: str, value: Any) -> Decimal | None:
     return None if value is None else _decimal(name, value)
 
 
-def _decimal(name: str, value: Any) -> Decimal:
-    if isinstance(value, float):
-        raise TypeError(f"event contract: {name} must be decimal.Decimal; got float ({value!r}); do not coerce a float")
-    if isinstance(value, bool) or not isinstance(value, Decimal):
-        raise TypeError(f"event contract: {name} must be decimal.Decimal; got {type(value).__name__}")
-    if not value.is_finite():
-        raise ValueError(f"event contract: {name} must be finite")
-    return value
-
-
 def _match(name: str, pattern: re.Pattern[str], value: Any) -> str:
-    if not isinstance(value, str) or pattern.match(value) is None:
+    if not isinstance(value, str) or pattern.fullmatch(value) is None:
         raise ValueError(f"event contract: malformed {name} {value!r}")
     return value
 
@@ -157,7 +157,7 @@ class EventContractId:
 
     @property
     def instrument_id(self) -> str:
-        """Stable string id, prefixed so it can never equal a spot ``venue:pair``."""
+        """Stable string id, prefixed with ``event_contract:``, which is not a spot venue."""
         return f"{EVENT_CONTRACT}:{self.provider}:{self.environment}:{self.market_ticker}"
 
     def to_dict(self) -> dict[str, str]:
@@ -176,6 +176,10 @@ class AccountRef:
     environment, so they can never be mistaken for a provider account. Provider
     accounts must name the environment their mode requires: demo for
     ``provider_demo``, production for the production modes.
+
+    :attr:`ledger` is where its positions live. Paper and replay are separate
+    local ledgers. A provider account's inventory is the provider's, so the
+    same production account has one ledger whether it is read or traded.
     """
 
     mode: str
@@ -200,6 +204,10 @@ class AccountRef:
                 f"event contract: a {self.mode} account must be in the {required} environment, not {self.environment!r}"
             )
 
+    @property
+    def ledger(self) -> str:
+        return self.mode if self.mode in _LOCAL_MODES else "provider"
+
 
 EXTERNAL_OWNER = "external"
 _STRATEGY_PREFIX = "strategy:"
@@ -217,7 +225,7 @@ def _require_owner(owner: Any) -> str:
     if (
         isinstance(owner, str)
         and owner.startswith(_STRATEGY_PREFIX)
-        and _STRATEGY_ID.match(owner[len(_STRATEGY_PREFIX) :])
+        and _STRATEGY_ID.fullmatch(owner[len(_STRATEGY_PREFIX) :])
     ):
         return owner
     raise ValueError(f"event contract: owner must be {EXTERNAL_OWNER!r} or 'strategy:<id>'; got {owner!r}")
@@ -231,7 +239,8 @@ class PositionKey:
     positions must name it, and it is part of the stored key, so a later
     cancel or reconcile after a restart targets the right shard and a position
     reported on another shard is never silently merged with this one. Local
-    paper and replay positions may leave it unset.
+    paper and replay positions are not sharded and leave it unset, so one
+    local position never has two keys.
     """
 
     account: AccountRef
@@ -250,9 +259,11 @@ class PositionKey:
                 f"event contract: a {self.account.environment} account cannot hold a "
                 f"{self.market.environment} environment market"
             )
-        if self.exchange_index is None:
-            if self.account.mode not in _LOCAL_MODES:
-                raise ValueError("event contract: a provider position must name its exchange_index shard")
+        if self.account.mode in _LOCAL_MODES:
+            if self.exchange_index is not None:
+                raise ValueError("event contract: a local position has no exchange_index shard")
+        elif self.exchange_index is None:
+            raise ValueError("event contract: a provider position must name its exchange_index shard")
         elif (
             isinstance(self.exchange_index, bool) or not isinstance(self.exchange_index, int) or self.exchange_index < 0
         ):
@@ -264,7 +275,7 @@ class PositionKey:
         a = self.account
         return "|".join(
             (
-                a.mode,
+                a.ledger,
                 a.provider,
                 a.environment or "local",
                 a.account,
@@ -280,8 +291,10 @@ class PositionKey:
 class OrderProvenance:
     """Immutable record of which strategy revision decided an order.
 
-    The owner stays the same across revisions; the revision says exactly which
-    pack bytes made this decision.
+    The owner is the strategy's pack id, as spot ownership is (``pack_version``
+    is never part of it), so it stays the same across revisions; the revision
+    says exactly which pack bytes made this decision. Moving inventory to
+    another owner is a separate, explicit record, never a side effect.
     """
 
     owner: str
@@ -295,7 +308,9 @@ class OrderProvenance:
         if _require_owner(self.owner) == EXTERNAL_OWNER:
             raise ValueError("event contract: an order's owner must be a strategy, never external inventory")
         _match("pack id", _STRATEGY_ID, self.pack_id)
-        if not isinstance(self.pack_revision, str) or _REVISION.match(self.pack_revision) is None:
+        if self.owner != strategy_owner(self.pack_id):
+            raise ValueError("event contract: an order's owner must be its own strategy (strategy:<pack id>)")
+        if not isinstance(self.pack_revision, str) or _REVISION.fullmatch(self.pack_revision) is None:
             raise ValueError("event contract: pack revision must be a lower-case sha256 hex digest")
         _match("decision id", _PLAIN_ID, self.decision_id)
         _match("intent id", _PLAIN_ID, self.intent_id)
@@ -335,6 +350,12 @@ def lifecycle_from_kalshi(status: Any) -> str:
     if not isinstance(status, str):
         return UNKNOWN
     return KALSHI_STATUS_TO_LIFECYCLE.get(status, UNKNOWN)
+
+
+# How each provider's raw market status maps to the domain lifecycle. A market
+# record must agree with it, so a stored lifecycle can never claim more than
+# the provider said.
+_STATUS_MAPPERS = {KALSHI: lifecycle_from_kalshi}
 
 
 def _require_lifecycle(state: Any) -> str:
@@ -382,6 +403,8 @@ class Payoff:
             raise ValueError(f"event contract: unknown payoff model {self.model!r}")
         if (self.model == UNSUPPORTED_PAYOFF) != (self.unsupported_reason is not None):
             raise ValueError("event contract: an unsupported payoff, and only that, names its reason")
+        if self.model == BINARY_UNIT and notional != 1:
+            raise ValueError("event contract: a unit binary payoff has a notional of exactly 1")
 
     @property
     def supported(self) -> bool:
@@ -447,6 +470,7 @@ class SettlementUnresolved:
 _KNOWN_RESULTS = frozenset({"yes", "no", "scalar", ""})
 
 
+@exact
 def settlement_payout(
     payoff: Payoff, observation: SettlementObservation
 ) -> SettlementPayout | SettlementPending | SettlementUnresolved:
@@ -619,12 +643,24 @@ class EventContractMarket:
         _timestamp("latest expiration time", self.latest_expiration_ts_ms, optional=True)
         _timestamp("settled time", self.settled_ts_ms, optional=True)
         _timestamp("observed time", self.observed_at_ms)
+        if self.close_ts_ms < self.open_ts_ms:
+            raise ValueError("event contract: a market cannot close before it opens")
+        mapper = _STATUS_MAPPERS.get(self.id.provider)
+        if mapper is None:
+            raise ValueError(f"event contract: no status mapping for provider {self.id.provider!r}")
+        if mapper(self.provider_status) != self.lifecycle:
+            raise ValueError(
+                f"event contract: lifecycle {self.lifecycle!r} is not what provider status "
+                f"{self.provider_status!r} says"
+            )
         if not isinstance(self.can_close_early, bool) or not isinstance(self.is_combination, bool):
             raise TypeError("event contract: can_close_early and is_combination must be booleans")
         if not isinstance(self.payoff, Payoff) or not isinstance(self.price_grid, PriceGrid):
             raise TypeError("event contract: payoff and price grid must be domain records")
         if not isinstance(self.quantity_rule, QuantityRule):
             raise TypeError("event contract: quantity rule must be a QuantityRule")
+        if self.payoff.supported and self.price_grid.payout != self.payoff.notional:
+            raise ValueError("event contract: the price grid's payout must equal the contract's notional")
         _text("result", self.result)
         _optional_decimal("settlement value", self.settlement_value)
         _text("settlement bounds", self.settlement_bounds)
@@ -660,19 +696,23 @@ class EventContractMarket:
             "can_close_early": self.can_close_early,
             "payoff": {
                 "model": self.payoff.model,
-                "notional": str(self.payoff.notional),
+                "notional": decimal_text(self.payoff.notional),
                 "currency": self.payoff.currency,
                 "unsupported_reason": self.payoff.unsupported_reason,
             },
             "price_grid": {
-                "payout": str(self.price_grid.payout),
+                "payout": decimal_text(self.price_grid.payout),
                 "bands": [
-                    {"start": str(b.start), "end": str(b.end), "step": str(b.step)} for b in self.price_grid.bands
+                    {"start": decimal_text(b.start), "end": decimal_text(b.end), "step": decimal_text(b.step)}
+                    for b in self.price_grid.bands
                 ],
             },
-            "quantity_rule": {"step": str(self.quantity_rule.step), "minimum": str(self.quantity_rule.minimum)},
+            "quantity_rule": {
+                "step": decimal_text(self.quantity_rule.step),
+                "minimum": decimal_text(self.quantity_rule.minimum),
+            },
             "result": self.result,
-            "settlement_value": None if self.settlement_value is None else str(self.settlement_value),
+            "settlement_value": None if self.settlement_value is None else decimal_text(self.settlement_value),
             "settlement_bounds": self.settlement_bounds,
             "is_combination": self.is_combination,
             "exchange_index": self.exchange_index,
@@ -693,7 +733,7 @@ class EventContractMarket:
             raise ValueError(f"event contract: asset_class must be {EVENT_CONTRACT!r}")
 
         def dec(name: str, text: Any) -> Decimal:
-            return parse_fixed_point(name, text, max_places=8)
+            return parse_fixed_point(name, text, max_places=MAX_PLACES)
 
         payoff = data["payoff"]
         grid = data["price_grid"]
@@ -752,7 +792,7 @@ class Eligibility:
 def trading_eligibility(market: EventContractMarket, *, now_ms: int) -> Eligibility:
     """New exposure is allowed only on an open, unit-binary, ordinary market inside its trading window.
 
-    Reasons are collected, not short-circuited, so a person sees all of them:
+    Every reason is collected, in this order, so a person sees all of them:
     ``unsupported_payoff``, ``combination_market``,
     ``settlement_bounds_unsupported`` (settlement floors are not launched),
     ``not_open``, ``before_open_time``, ``past_close_time``. A status that
@@ -767,10 +807,10 @@ def trading_eligibility(market: EventContractMarket, *, now_ms: int) -> Eligibil
         reasons.append("combination_market")
     if market.settlement_bounds != SETTLEMENT_BOUNDS_DEFAULT:
         reasons.append("settlement_bounds_unsupported")
+    if not accepts_new_exposure(market.lifecycle):
+        reasons.append("not_open")
+    if now_ms < market.open_ts_ms:
+        reasons.append("before_open_time")
     if now_ms >= market.close_ts_ms:
         reasons.append("past_close_time")
-    elif not accepts_new_exposure(market.lifecycle):
-        reasons.append("not_open")
-    elif now_ms < market.open_ts_ms:
-        reasons.append("before_open_time")
     return Eligibility(eligible=not reasons, reasons=tuple(reasons))

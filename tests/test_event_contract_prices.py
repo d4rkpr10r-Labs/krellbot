@@ -7,7 +7,7 @@ the executable quote for each intent. Every price is an exact Decimal.
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 
 import pytest
 
@@ -115,7 +115,9 @@ def test_fixed_point_strings_parse_exactly(text, places, expected):
     assert str(value) == expected
 
 
-@pytest.mark.parametrize("text", ["1E+999999", "NaN", "Infinity", "0x10", " 0.5", "0.1234567", "", "1,000.00", "--1"])
+@pytest.mark.parametrize(
+    "text", ["1E+999999", "NaN", "Infinity", "0x10", " 0.5", "0.56\n", "0.1234567", "", "1,000.00", "--1"]
+)
 def test_fixed_point_parser_refuses_anything_but_plain_decimals(text):
     with pytest.raises(ValueError, match="price"):
         parse_fixed_point("price", text, max_places=6)
@@ -326,3 +328,86 @@ def test_malformed_book_levels_are_refused_not_merged(yes_bids, no_bids):
 def test_book_offers_no_midpoint_to_fill_from():
     assert not hasattr(EventContractBook, "midpoint")
     assert not hasattr(EventContractBook, "mid")
+
+
+# ---- exactness: no silent rounding ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "price",
+    [
+        D("0.04") - D("1E-29"),  # more places than any provider price
+        D("0.3" + "9" * 30),
+        D("1E+30"),
+    ],
+)
+def test_prices_beyond_supported_precision_are_refused_not_rounded(price):
+    with pytest.raises(ValueError, match="price"):
+        to_book_order(BUY_NO, price)
+    with pytest.raises(ValueError, match="price"):
+        CENT_GRID.check(price)
+
+
+@pytest.mark.parametrize("qty", [D("2.50" + "9" * 27), D("1E+30")])
+def test_quantities_beyond_supported_precision_are_refused_not_rounded(qty):
+    with pytest.raises(ValueError, match="quantity"):
+        QuantityRule().floor(qty)
+    with pytest.raises(ValueError, match="quantity"):
+        QuantityRule().check(qty)
+
+
+def test_results_do_not_depend_on_the_callers_decimal_context():
+    with localcontext(Context(prec=2)):
+        # Buy NO paying at most 0.375 → ask at YES 0.63 → NO costs 0.37.
+        assert limit_order(BUY_NO, D("0.375"), CENT_GRID, snap=True) == BookOrder(side=ASK, yes_price=D("0.63"))
+        assert to_book_order(BUY_NO, D("0.375")) == BookOrder(side=ASK, yes_price=D("0.625"))
+        assert QuantityRule().floor(D("123.456")) == D("123.45")
+        assert TAPERED_GRID.floor(D("0.5057")) == D("0.50")
+
+
+def _brute_force_tradable(grid: PriceGrid) -> list[Decimal]:
+    points: set[Decimal] = set()
+    for band in grid.bands:
+        price = band.start
+        while price <= band.end:
+            if D(0) < price < grid.payout:
+                points.add(price)
+            price += band.step
+    return sorted(points)
+
+
+@pytest.mark.parametrize("intent", [BUY_YES, SELL_YES, BUY_NO, SELL_NO])
+def test_snapping_matches_a_brute_force_reference_on_a_tapered_grid(intent):
+    tradable = _brute_force_tradable(TAPERED_GRID)
+    leg = D("0.0005")
+    while leg < D("1"):
+        result = limit_order(intent, leg, TAPERED_GRID, snap=True)
+        yes = to_book_order(intent, leg).yes_price
+        if ep.book_side(intent) == BID:
+            expected = max((p for p in tradable if p <= yes), default=None)
+        else:
+            expected = min((p for p in tradable if p >= yes), default=None)
+        if expected is None:
+            assert isinstance(result, PriceRefusal)
+        else:
+            assert result == BookOrder(side=ep.book_side(intent), yes_price=expected)
+            snapped_leg = ep.leg_price(intent, expected)
+            assert snapped_leg <= leg if ep.intent_is_buy(intent) else snapped_leg >= leg
+        leg += D("0.0005")
+
+
+# ---- books built directly are validated too -------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("bids", "asks", "error"),
+    [
+        ((Level(D("1.5"), D("1")),), (), ValueError),  # outside (0, payout)
+        ((), (Level(D("0"), D("1")),), ValueError),
+        ([Level(D("0.4"), D("1"))], (), TypeError),  # not a tuple
+        (((D("0.4"), D("1")),), (), TypeError),  # not a Level
+    ],
+)
+def test_a_book_built_directly_is_validated_like_one_built_from_rows(bids, asks, error):
+    with pytest.raises(error):
+        EventContractBook(bids=bids, asks=asks)

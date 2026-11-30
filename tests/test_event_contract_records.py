@@ -437,7 +437,13 @@ def test_an_active_status_past_its_close_time_is_not_trusted():
 
 
 def test_market_record_round_trips_exactly():
-    market = _market(settlement_value=D("0.50"), result="scalar", lifecycle=ec.FINALIZED, settled_ts_ms=NOW)
+    market = _market(
+        settlement_value=D("0.50"),
+        result="scalar",
+        provider_status="finalized",
+        lifecycle=ec.FINALIZED,
+        settled_ts_ms=NOW,
+    )
     data = market.to_dict()
     assert data["schema_version"] == ec.SCHEMA_VERSION == "1"
     assert data["asset_class"] == EVENT_CONTRACT
@@ -507,3 +513,104 @@ def test_event_contract_domain_never_imports_venue_adapters():
     done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=60, check=False)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
+
+
+# ---- review hardening ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: strategy_owner("edge-pack\n"),
+        lambda: EventContractId(provider=KALSHI, environment=PRODUCTION, market_ticker="KX-T\n"),
+        lambda: EventContractId(provider="kalshi\n", environment=PRODUCTION, market_ticker="KX-T"),
+        lambda: OrderProvenance(
+            owner=strategy_owner("p"), pack_id="p", pack_revision=REV_A + "\n", decision_id="d", intent_id="i"
+        ),
+        lambda: AccountRef(mode=LOCAL_PAPER, provider=KALSHI, account="paper-1\n"),
+    ],
+)
+def test_a_trailing_newline_never_makes_a_second_identity(build):
+    with pytest.raises(ValueError):
+        build()
+
+
+def test_record_reads_back_any_decimal_it_wrote():
+    market = _market(
+        price_grid=PriceGrid((PriceBand(D("0E-8"), D("1.00000000"), D("0.01000000")),)),
+        quantity_rule=QuantityRule(step=D("1E-2"), minimum=D("1E-2")),
+        provider_status="finalized",
+        lifecycle=ec.FINALIZED,
+        result="no",
+        settlement_value=D("0E-7"),
+    )
+    data = market.to_dict()
+    assert data["price_grid"]["bands"][0]["start"] == "0.00000000"
+    assert data["settlement_value"] == "0.0000000"
+    assert EventContractMarket.from_dict(data) == market
+
+
+@pytest.mark.parametrize(
+    ("provider_status", "lifecycle"),
+    [("determined", ec.FINALIZED), ("closed", ec.OPEN), ("", ec.OPEN), ("active", ec.UNKNOWN)],
+)
+def test_lifecycle_must_be_what_the_provider_status_says(provider_status, lifecycle):
+    with pytest.raises(ValueError, match="status"):
+        _market(provider_status=provider_status, lifecycle=lifecycle)
+
+
+def test_a_unit_binary_payoff_is_exactly_one_unit():
+    with pytest.raises(ValueError, match="notional"):
+        Payoff(model=ec.BINARY_UNIT, notional=D("10"))
+
+
+def test_a_supported_market_grid_pays_what_its_payoff_pays():
+    with pytest.raises(ValueError, match="payout"):
+        _market(price_grid=PriceGrid((PriceBand(D("0"), D("100"), D("1")),), payout=D("100")))
+
+
+def test_local_positions_are_never_split_by_a_shard():
+    paper = AccountRef(mode=LOCAL_PAPER, provider=KALSHI, account="paper-1")
+    with pytest.raises(ValueError, match="exchange_index"):
+        PositionKey(account=paper, market=_market_id(), owner=strategy_owner("edge-pack"), exchange_index=0)
+
+
+def test_a_production_position_is_the_same_whether_read_or_traded():
+    read_only = AccountRef(mode=PRODUCTION_READ_ONLY, provider=KALSHI, account="acct", environment=PRODUCTION)
+    execution = AccountRef(mode=PRODUCTION_EXECUTION, provider=KALSHI, account="acct", environment=PRODUCTION)
+    owner = strategy_owner("edge-pack")
+    a = PositionKey(account=read_only, market=_market_id(), owner=owner, exchange_index=0)
+    b = PositionKey(account=execution, market=_market_id(), owner=owner, exchange_index=0)
+    assert a.storage_key == b.storage_key
+    # Local paper and replay ledgers stay apart from each other and from the provider.
+    paper = AccountRef(mode=LOCAL_PAPER, provider=KALSHI, account="acct")
+    replay = AccountRef(mode=OFFLINE_REPLAY, provider=KALSHI, account="acct")
+    keys = {
+        PositionKey(account=paper, market=_market_id(), owner=owner).storage_key,
+        PositionKey(account=replay, market=_market_id(), owner=owner).storage_key,
+        a.storage_key,
+    }
+    assert len(keys) == 3
+
+
+def test_an_orders_owner_is_its_strategy():
+    with pytest.raises(ValueError, match="owner"):
+        OrderProvenance(
+            owner=strategy_owner("alpha"), pack_id="beta", pack_revision=REV_A, decision_id="d", intent_id="i"
+        )
+
+
+def test_eligibility_lists_every_reason_at_once():
+    paused_early = _market(provider_status="inactive", lifecycle=ec.PAUSED, open_ts_ms=NOW + 1)
+    assert trading_eligibility(paused_early, now_ms=NOW).reasons == ("not_open", "before_open_time")
+
+
+def test_a_market_that_closes_before_it_opens_is_refused():
+    with pytest.raises(ValueError, match="close"):
+        _market(open_ts_ms=NOW, close_ts_ms=NOW - 1)
+
+
+def test_the_event_contract_prefix_is_not_a_spot_venue():
+    from krellbot import secrets as kb_secrets
+
+    assert EVENT_CONTRACT not in kb_secrets.VENUES
