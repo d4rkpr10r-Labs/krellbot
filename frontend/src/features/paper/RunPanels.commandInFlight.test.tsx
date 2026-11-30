@@ -104,7 +104,7 @@ describe("Paper status refreshes once per selection, never during a command", ()
     const view = render(<StatusPanel client={client} refreshKey={0} />);
     await waitFor(() => {
       expect(screen.getByTestId("paper-position").textContent).toBe(
-        "Owned position: no open position — free cash 1000 USD",
+        "Owned position: no open position — free cash 1000.00 USD",
       );
     });
     await settle();

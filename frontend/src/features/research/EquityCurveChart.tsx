@@ -1,4 +1,5 @@
 import type { JSX } from "react";
+import { axisDecimals, formatPercent, formatTick } from "../../components/format/decimalFormat";
 
 /**
  * Read ``receipt.equity_curve`` as a finite percent-return series.
@@ -97,6 +98,8 @@ function EquityCurveSvg({ series }: { series: number[] }): JSX.Element {
   const zeroInRange = min <= 0 && max >= 0;
   const zeroY = PAD_TOP + ((max - 0) / range) * plotHeight;
   const yTicks = [max, (max + min) / 2, min];
+  // Labelled to the precision the step between ticks needs, no more (M39.41).
+  const tickPlaces = axisDecimals(series, yTicks);
 
   return (
     <svg
@@ -104,7 +107,9 @@ function EquityCurveSvg({ series }: { series: number[] }): JSX.Element {
       data-testid="research-equity-curve-svg"
       viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
       role="img"
-      aria-label={`Equity curve, ${series.length} points from ${series[0]}% to ${series[series.length - 1]}%`}
+      aria-label={`Equity curve, ${series.length} points from ${formatPercent(series[0]) ?? "unavailable"} to ${
+        formatPercent(series[series.length - 1]) ?? "unavailable"
+      }`}
     >
       <rect
         className="kbot-research__equity-curve-plot"
@@ -139,7 +144,7 @@ function EquityCurveSvg({ series }: { series: number[] }): JSX.Element {
               y={y + 3}
               textAnchor="end"
             >
-              {formatPctTick(tick)}
+              {`${formatTick(tick, tickPlaces)}%`}
             </text>
           </g>
         );
@@ -160,9 +165,4 @@ function EquityCurveSvg({ series }: { series: number[] }): JSX.Element {
       </text>
     </svg>
   );
-}
-
-function formatPctTick(value: number): string {
-  const rounded = Math.abs(value) >= 10 ? value.toFixed(1) : value.toFixed(2);
-  return `${rounded}%`;
 }

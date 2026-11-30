@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useId, useRef, useState, type JSX } from "react";
 import "./LastRunsPanel.signal.css";
+import {
+  exactTitle,
+  formatMoney,
+  formatPrice,
+  formatQuantity,
+} from "../../components/format/decimalFormat";
 import type { PaperClient, PaperRun, PaperRunFillAmounts, PaperRunFills, PaperRunsClient } from "./client";
 import {
   LEFT_IN_PLACE_LABEL,
   leftInPlaceKey,
   leftInPlaceSentence,
+  leftInPlaceTitle,
   type PaperLeftInPlace,
 } from "./leftInPlace";
 import { refusalHistory, summaryWithPlainRefusal } from "./refusalWords";
@@ -107,20 +114,40 @@ type FillPrices =
   | { run: PaperRun; state: "ready"; fills: PaperRunFills }
   | { run: PaperRun; state: "error"; message: string };
 
-/** An exact engine amount with its asset, shown digit for digit: never rounded. */
-function amount(value: string | null | undefined, asset: string): string | null {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  return asset === "" ? value : `${value} ${asset}`;
+/** How one fill amount reads (M39.41); the wire value stays exact. */
+type AmountKind = "quantity" | "price" | "money";
+
+/**
+ * One engine amount with its asset, as the screen shows it: a quantity or a
+ * price exactly as sent up to 8 places (rounded only past 8), a fee in the
+ * quote's cents. A rounded value keeps its exact text in a `title`. The
+ * number ("under 0.01" included) never wraps inside itself; on a phone the
+ * line may break only before the asset.
+ */
+function Amount({ value, asset, kind }: { value: string; asset: string; kind: AmountKind }): JSX.Element {
+  const shown =
+    kind === "quantity"
+      ? formatQuantity(value, asset)
+      : kind === "price"
+        ? formatPrice(value, asset)
+        : formatMoney(value, asset);
+  const text = shown ?? (asset === "" ? value : `${value} ${asset}`);
+  const suffix = asset === "" ? "" : ` ${asset}`;
+  const number = suffix !== "" && text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
+  return (
+    <span title={exactTitle(value, asset, shown)}>
+      <span className="kbot-paper-runs__amount-number">{number}</span>
+      {text.slice(number.length)}
+    </span>
+  );
 }
 
 /** What the Stop trigger cell says: nothing for a market fill, the trigger for a stop. */
-function stopTrigger(fill: PaperRunFillAmounts, quote: string): string {
+function StopTrigger({ fill, quote }: { fill: PaperRunFillAmounts; quote: string }): JSX.Element {
   if (fill.kind !== "stop") {
-    return "—";
+    return <>—</>;
   }
-  return amount(fill.trigger, quote) ?? "Not recorded";
+  return fill.trigger === null ? <>Not recorded</> : <Amount value={fill.trigger} asset={quote} kind="price" />;
 }
 
 type Leftovers = ReadonlyMap<string, PaperLeftInPlace>;
@@ -475,15 +502,15 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                         }}
                         data-testid={`paper-last-runs-row-${run.venue}-${run.pair}`}
                       >
-                        <td className="kbot-paper-runs__venue">{run.venue}</td>
-                        <td className="kbot-paper-runs__pair">{run.pair}</td>
-                        <td className="kbot-paper-runs__ts">
+                        <td className="kbot-paper-runs__venue" data-label="Venue">{run.venue}</td>
+                        <td className="kbot-paper-runs__pair" data-label="Pair">{run.pair}</td>
+                        <td className="kbot-paper-runs__ts" data-label="Started">
                           {formatTime(run.first_ts_ms)}
                         </td>
-                        <td className="kbot-paper-runs__ts">
+                        <td className="kbot-paper-runs__ts" data-label="Ended">
                           {formatTime(run.last_ts_ms)}
                         </td>
-                        <td>
+                        <td className="kbot-paper-runs__status" data-label="Status">
                           <span
                             className={`kbot-paper-runs__chip${
                               tone === "neutral"
@@ -498,6 +525,7 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                             <span
                               className="kbot-paper-runs__left"
                               data-testid={`paper-last-runs-left-${run.venue}-${run.pair}`}
+                              title={leftInPlaceTitle(left)}
                             >
                               {leftInPlaceSentence(left)}
                             </span>
@@ -505,6 +533,7 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                         </td>
                         <td
                           className="kbot-paper-runs__num"
+                          data-label="Fills"
                           data-testid={`paper-last-runs-fills-${run.venue}-${run.pair}`}
                         >
                           {run.recent_fills.length}
@@ -516,12 +545,14 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                               : ""
                           }`}
                           title={run.last_refusal_code ?? undefined}
+                          data-label="Last refusal"
                         >
                           {run.last_refusal_code !== null ? refusalHistory(run.last_refusal_code) : "none"}
                         </td>
                         <td
                           className="kbot-paper-runs__result"
                           title={run.last_refusal_code ?? undefined}
+                          data-label="Result"
                         >
                           {summaryOf(run, left)}
                         </td>
@@ -564,6 +595,7 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
               <p
                 className="kbot-paper-runs__left-callout"
                 data-testid="paper-last-runs-detail-left"
+                title={leftInPlaceTitle(selectedLeft)}
               >
                 {leftInPlaceSentence(selectedLeft)}
               </p>
@@ -635,16 +667,22 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
                           {readsFillPrices ? (
                             <>
                               <td className="kbot-paper-runs__num">
-                                {amount(priced?.qty, base) ?? "—"}
+                                {priced?.qty != null ? <Amount value={priced.qty} asset={base} kind="quantity" /> : "—"}
                               </td>
                               <td className="kbot-paper-runs__num">
-                                {amount(priced?.price, quote) ?? "—"}
+                                {priced?.price != null ? <Amount value={priced.price} asset={quote} kind="price" /> : "—"}
                               </td>
                               <td className="kbot-paper-runs__num">
-                                {priced === undefined ? "—" : amount(priced.fee, quote) ?? "Unavailable"}
+                                {priced === undefined ? (
+                                  "—"
+                                ) : priced.fee === null ? (
+                                  "Unavailable"
+                                ) : (
+                                  <Amount value={priced.fee} asset={quote} kind="money" />
+                                )}
                               </td>
                               <td className="kbot-paper-runs__num">
-                                {priced === undefined ? "—" : stopTrigger(priced, quote)}
+                                {priced === undefined ? "—" : <StopTrigger fill={priced} quote={quote} />}
                               </td>
                             </>
                           ) : null}

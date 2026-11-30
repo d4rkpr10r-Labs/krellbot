@@ -1,3 +1,4 @@
+import { formatMoneyNumber, formatPrice, formatQuantity, quoteCents } from "../../components/format/decimalFormat";
 import type { RehearsalStatus } from "./rehearsalClient";
 
 /**
@@ -86,13 +87,21 @@ export function lifecycleSentence(lifecycle: RehearsalLifecycle): string {
 }
 
 export type RehearsalBalances = {
-  entries: { asset: string; amount: string }[];
+  /** `amount` is rounded for the screen (M39.41); `exact` is the wire value. */
+  entries: { asset: string; amount: string; exact: string }[];
 };
+
+/** Cash in a fiat or stablecoin rounds to its cents; a coin balance keeps up to 8 places. */
+function balanceAmount(asset: string, amount: string): string {
+  const shown = quoteCents(asset) !== null ? formatMoneyNumber(amount, asset) : formatQuantity(amount);
+  return shown ?? amount;
+}
 
 export function rehearsalBalances(status: RehearsalStatus): RehearsalBalances {
   const entries = Object.entries(status.balances).map(([asset, amount]) => ({
     asset,
-    amount,
+    amount: balanceAmount(asset, amount),
+    exact: amount,
   }));
   entries.sort((a, b) => a.asset.localeCompare(b.asset));
   return { entries };
@@ -115,12 +124,26 @@ export function cursorSentence(status: RehearsalStatus): string {
   return `Bar ${status.cursor} of ${status.total_bars}`;
 }
 
-export function positionSentence(status: RehearsalStatus): string {
-  return `Position ${status.position}`;
+/** The rehearsal's position, as sent up to 8 places (M39.41); with `exact`, the wire value. */
+export function positionSentence(status: RehearsalStatus, exact = false): string {
+  return `Position ${exact ? status.position : (formatQuantity(status.position) ?? status.position)}`;
 }
 
-export function stopSentence(status: RehearsalStatus): string {
-  return status.resting_stop === null
-    ? "No resting stop"
-    : `Resting stop ${status.resting_stop}`;
+/** The rehearsal's resting stop, as sent up to 8 places (M39.41); with `exact`, the wire value. */
+export function stopSentence(status: RehearsalStatus, exact = false): string {
+  if (status.resting_stop === null) {
+    return "No resting stop";
+  }
+  return `Resting stop ${exact ? status.resting_stop : (formatPrice(status.resting_stop) ?? status.resting_stop)}`;
+}
+
+/** A rehearsal line's exact form for a `title`, when the shown one is rounded. */
+export function exactLineTitle(line: (status: RehearsalStatus, exact?: boolean) => string, status: RehearsalStatus): string | undefined {
+  const exact = line(status, true);
+  return exact === line(status) ? undefined : exact;
+}
+
+/** A rehearsal fill's quantity and price as the fills table shows them. */
+export function fillAmounts(fill: { qty: string; price: string }): { qty: string; price: string } {
+  return { qty: formatQuantity(fill.qty) ?? fill.qty, price: formatPrice(fill.price) ?? fill.price };
 }

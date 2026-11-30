@@ -1,4 +1,5 @@
 import type { JSX } from "react";
+import { axisDecimals, formatTick } from "../../components/format/decimalFormat";
 
 /**
  * Price series + trade markers from a research result/trace
@@ -286,6 +287,8 @@ function PriceWithTradesSvg({
     .join(" ");
 
   const yTicks = [max, (max + min) / 2, min];
+  // Labelled to the precision the step between ticks needs, no more (M39.41).
+  const tickPlaces = axisDecimals(series.map((point) => point.close), yTicks);
   const buys = markers.filter((marker) => marker.side === "buy").length;
   const sells = markers.filter((marker) => marker.side === "sell").length;
 
@@ -321,7 +324,7 @@ function PriceWithTradesSvg({
               y={y + 3}
               textAnchor="end"
             >
-              {formatPriceTick(tick)}
+              {formatTick(tick, tickPlaces)}
             </text>
           </g>
         );
@@ -365,15 +368,4 @@ function PriceWithTradesSvg({
       </text>
     </svg>
   );
-}
-
-function formatPriceTick(value: number): string {
-  const abs = Math.abs(value);
-  if (abs >= 1000) {
-    return value.toFixed(0);
-  }
-  if (abs >= 10) {
-    return value.toFixed(2);
-  }
-  return value.toFixed(4);
 }
