@@ -4,6 +4,8 @@ Krellbot is a free, open-source workstation for testing crypto trading rules on 
 
 Site: https://krellbot.dev
 Docs: https://krellbot.dev/docs/
+Getting started: [docs/getting-started.md](docs/getting-started.md)
+Changelog: [CHANGELOG.md](CHANGELOG.md)
 Security: [SECURITY.md](SECURITY.md)
 
 ## Install

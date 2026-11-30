@@ -2,12 +2,14 @@
  * Full-screen Krell first-run wizard (KRELL-SIGNAL-20261010).
  *
  * ≤5 steps; one visual; ≤1 short sentence; one big sage CTA; quiet Skip
- * setup after welcome; persist complete/skip so users are never re-trapped.
+ * setup after welcome until the paper run starts; persist complete/skip so
+ * users are never re-trapped. Once the paper run has started (status) and
+ * on the win screen, only the way forward is offered, with no Skip setup.
  * When strategy and paper clients are passed (the App gate does), step 2
  * saves a free starter, step 3 arms paper only, and step 4 quotes real
  * paper status. Without those clients the shell still walks the steps.
- * The win screen is the celebration: completing it (or skipping from
- * that screen) consumes the shell toast so the workspace stays quiet.
+ * The win screen is the celebration: completing it consumes the shell
+ * toast so the workspace stays quiet.
  *
  * Recovery (KQ-04): after a lost arm response, Check status advances only
  * when the chosen venue and pair show this revision's paper arm, and a
@@ -68,6 +70,7 @@ import {
   type FirstRunWizardStepId,
 } from "./firstRunWizardPersistence";
 import { markFirstWinCelebrateShown } from "./firstWinCelebratePersistence";
+import { FirstRunSchedulerNote } from "./FirstRunSchedulerNote";
 import { WIZARD_STEP_VISUALS } from "./wizardAssets";
 import "./FirstRunWizard.signal.css";
 
@@ -693,8 +696,13 @@ export function FirstRunWizard({
   /** The open connect frame's token; the frame shows on the welcome step only. */
   const connectGen = activeStep.id === "welcome" ? meetKrellGen : null;
   const connecting = connectGen !== null;
+  // Once the paper run has started (status) or setup is done (win), only
+  // the way forward is offered.
+  const pastStart = activeStep.id === "status" || activeStep.id === "win";
   const showSkip =
-    !connecting && (state.status === "active" || activeStep.id !== "welcome");
+    !connecting &&
+    !pastStart &&
+    (state.status === "active" || activeStep.id !== "welcome");
   const visual = WIZARD_STEP_VISUALS[activeStep.id];
   const stepNumber = stepIndexOf(steps, activeStep.id) + 1;
   const isWin = activeStep.id === "win";
@@ -1085,10 +1093,6 @@ export function FirstRunWizard({
   }
 
   function handleSkip(): void {
-    // Skipping from the win screen has already shown the celebration.
-    if (activeStep.id === "win") {
-      markFirstWinCelebrateShown();
-    }
     persist(
       persisted(
         "skipped",
@@ -1181,6 +1185,8 @@ export function FirstRunWizard({
               {alreadyRunning}
             </p>
           ) : null}
+
+          {statusWired ? <FirstRunSchedulerNote health={health} storageKey={storageKey} /> : null}
 
           {statusWired ? (
             <section

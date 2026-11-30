@@ -31,6 +31,12 @@
   color: var(--text);
 }
 
+/* Focus lands here after a confirmed arm (M39.40). */
+.kbot-paper-status__title:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 .kbot-paper-status__next {
   margin: 0;
   font-size: 12.5px;
@@ -183,6 +189,12 @@
   flex: 1 0 100%;
   margin: 0;
   font-size: 12px;
+}
+
+/* The always-on note under the field and action, as Close position's. */
+.kbot-paper-status__raise-stop .kbot-paper-status__empty {
+  flex: 1 0 100%;
+  margin: 0;
 }
 
 /* Close position: the same field + action row as the raise-stop control. */

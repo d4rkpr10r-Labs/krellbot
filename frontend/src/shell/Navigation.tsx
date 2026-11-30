@@ -61,14 +61,37 @@ type NavigationProps = {
   onChange: (view: View) => void;
 };
 
+/**
+ * On a phone the tab strip scrolls sideways (M40.8). Bring the whole tab
+ * into its strip's view: the browser's own focus scroll leaves a tab that
+ * is already partly shown cut off at the edge.
+ */
+function revealInStrip(button: HTMLElement): void {
+  const strip = button.parentElement;
+  if (!strip || strip.scrollWidth <= strip.clientWidth) {
+    return;
+  }
+  const stripBox = strip.getBoundingClientRect();
+  const box = button.getBoundingClientRect();
+  if (box.left < stripBox.left) {
+    strip.scrollLeft -= stripBox.left - box.left;
+  } else if (box.right > stripBox.right) {
+    strip.scrollLeft += box.right - stripBox.right;
+  }
+}
+
 function focusNavTarget(nav: Element | null, target: FocusTarget): void {
   if (!nav) {
     return;
   }
   if (target.kind === "more") {
-    nav
-      .querySelector<HTMLButtonElement>('[data-testid="kbot-nav-more-toggle"]')
-      ?.focus();
+    const toggle = nav.querySelector<HTMLButtonElement>(
+      '[data-testid="kbot-nav-more-toggle"]',
+    );
+    toggle?.focus();
+    if (toggle) {
+      revealInStrip(toggle);
+    }
     return;
   }
   for (const button of nav.querySelectorAll<HTMLButtonElement>(
@@ -76,6 +99,7 @@ function focusNavTarget(nav: Element | null, target: FocusTarget): void {
   )) {
     if (button.dataset.view === target.id) {
       button.focus();
+      revealInStrip(button);
       return;
     }
   }
@@ -139,6 +163,29 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
     const observer = new ResizeObserver(place);
     observer.observe(nav);
     return () => observer.disconnect();
+  }, [active, effectiveMoreOpen]);
+
+  // The current tab shows in full in a sideways-scrolling strip, however
+  // the view was reached (a click, a link, the palette), and again once the
+  // bundled fonts have set the tabs' final widths.
+  useEffect(() => {
+    let cancelled = false;
+    const reveal = (): void => {
+      const tab = navRef.current?.querySelector<HTMLElement>(
+        ".kbot-nav__item--active",
+      );
+      if (!cancelled && tab) {
+        revealInStrip(tab);
+      }
+    };
+    reveal();
+    const fonts = typeof document === "undefined" ? undefined : document.fonts;
+    if (fonts && typeof fonts.ready?.then === "function") {
+      void fonts.ready.then(reveal);
+    }
+    return () => {
+      cancelled = true;
+    };
   }, [active, effectiveMoreOpen]);
 
   const focusOrder: FocusTarget[] = [

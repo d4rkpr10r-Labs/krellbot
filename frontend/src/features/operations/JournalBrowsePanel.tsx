@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./JournalBrowsePanel.signal.css";
 import type { JournalBrowseQuery, JournalRecordRow, OperationsClient } from "./client";
+import { HELD_BY_KILL_SWITCH, HELD_BY_PAUSE, inLine, refusalHistory } from "../paper/refusalWords";
 
 const PANEL_TITLE = "Journal";
 const LOCAL_PREVIEW_BADGE = "Local preview";
@@ -128,7 +129,48 @@ function formatReadableDetail(detail: unknown): string {
   }
 }
 
+/** The refusal codes the daily loss limit holds new buys with. */
+const LOSS_LIMIT_CODES: ReadonlySet<string> = new Set(["daily_loss_limit", "loss_limit_unavailable"]);
+
+function isZeroQty(value: unknown): boolean {
+  return Number(String(value ?? "0")) === 0;
+}
+
+/**
+ * The line for a tick whose entry the daily loss limit, the pause or the
+ * kill switch held, from the fields the tick already carries; null for any
+ * other record. A held entry bought nothing and holds nothing: the engine
+ * records the limit's code only then, and an entry signal with new buys
+ * paused and nothing bought, sold or held after the tick is one the pause
+ * held. A stop that filled earlier in the same tick is shown beside it.
+ * The words are history: the journal never says a hold is still on.
+ */
+function heldEntryLine(row: JournalRecordRow): string | null {
+  if (row.kind !== "tick" || row.detail === null || typeof row.detail !== "object" || Array.isArray(row.detail)) {
+    return null;
+  }
+  const d = row.detail as Record<string, unknown>;
+  const refused = typeof d.intent_refused === "string" ? d.intent_refused : "";
+  const flat = ["entry_qty", "exit_qty", "owned_qty_after"].every((key) => isZeroQty(d[key]));
+  let held: string | null = null;
+  if (LOSS_LIMIT_CODES.has(refused)) {
+    held = refusalHistory(refused);
+  } else if (refused === "" && d.reason === "entry" && d.entries_paused === true && flat) {
+    held = d.kill_switch === true ? HELD_BY_KILL_SWITCH : HELD_BY_PAUSE;
+  }
+  if (held === null) {
+    return null;
+  }
+  const stopFill = isZeroQty(d.stop_qty) ? "" : ` · Stop filled, sold ${String(d.stop_qty)}`;
+  const pair = typeof d.pair === "string" && d.pair !== "" ? ` (${d.pair})` : "";
+  return `Buy ${inLine(held)}${stopFill}${pair}`;
+}
+
 function formatDetail(row: JournalRecordRow): string {
+  const held = heldEntryLine(row);
+  if (held !== null) {
+    return held;
+  }
   if (typeof row.summary === "string" && row.summary.trim()) {
     return row.summary;
   }

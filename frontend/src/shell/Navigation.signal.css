@@ -53,6 +53,8 @@
   max-width: 100%;
 }
 
+/* More's row spans the strip but adds nothing to the strip's own width, so
+ * opening More never pushes the header utilities onto another row. */
 .kbot-shell__nav-root .kbot-nav__more {
   display: flex;
   flex-wrap: wrap;
@@ -61,6 +63,7 @@
   width: 100%;
   min-width: 0;
   padding: 2px 0 0;
+  contain: inline-size;
 }
 
 .kbot-shell__nav-root .kbot-nav__more[hidden] {
@@ -162,6 +165,17 @@
     min-width: 44px;
     padding: 8px 10px;
     font-size: 12.5px;
+  }
+}
+
+/* ============ laptop layouts (641–1439px) ============ */
+
+/* Slightly tighter tabs, so every tab and More share the brand row at
+ * 1280px (shell.css tightens the gaps around them). */
+@media (min-width: 641px) and (max-width: 1439px) {
+  .kbot-shell__nav-root .kbot-shell__nav-item,
+  .kbot-shell__nav-root .kbot-nav__more-toggle {
+    padding-inline: 9px;
   }
 }
 
