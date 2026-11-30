@@ -38,13 +38,20 @@ Command contracts:
     is validated before any write, set in the same paper command transaction
     as the arm, and an arm whose limit cannot be set is rolled back. Without
     it, `arm` behaves and writes exactly as before.
+  * `raise_stop` moves the stop the paper wallet rests for the run, under one
+    of the run's journaled order coids, through the venue's `raise_stop`. It
+    never writes config: `armed.stop` keeps the pack's stop setting. Each
+    attempt that reaches its checks leaves one `paper_command` receipt in
+    the journal, applied or refused.
 """
 
 from __future__ import annotations
 
 import base64
+import datetime
 import hashlib
 import json
+import os
 import re
 import time
 from collections.abc import Callable
@@ -54,6 +61,7 @@ from pathlib import Path
 
 from krellbot import catalog as kb_catalog
 from krellbot import config as kb_config
+from krellbot import sanitize
 from krellbot import secrets as kb_secrets
 from krellbot.data import TF_MS
 from krellbot.data.instruments import (
@@ -98,6 +106,20 @@ CODE_INVALID_LOSS_LIMIT = "invalid_loss_limit"
 CODE_CONFIG_BUSY = "config_busy"
 CODE_LOSS_LIMIT_NOT_APPLIED = "loss_limit_not_applied"
 CODE_LOSS_LIMIT_ROLLBACK_FAILED = "loss_limit_rollback_failed"
+# A stop raise: the run holds nothing or rests no stop of its own; a tick is
+# running on the venue (the code ``run.close_position`` uses); the wallet did
+# not take the new stop.
+CODE_NO_RESTING_STOP = "no_resting_stop"
+CODE_TICK_RUNNING = "tick_running"
+CODE_STOP_NOT_APPLIED = "stop_not_applied"
+_NO_RESTING_STOP = "No resting stop to raise: this run holds nothing."
+_NOT_CHECKED_FIRST = (
+    "Another run's stop on this market is checked first, so this raise wouldn't take effect. "
+    "Stop that run, or raise its stop instead."
+)
+
+# The journal receipt every person-initiated paper command leaves.
+PAPER_COMMAND_KIND = "paper_command"
 
 
 @dataclass(frozen=True)
@@ -687,6 +709,37 @@ def _tick_mode(detail: dict) -> str | None:
     return "paper" if "decision_trace_bars" in detail else None
 
 
+def _journaled_order_coids(ticks: list[dict]) -> set[str]:
+    """The order coids a run's ticks journaled (``entry_coid``): its entries, and its repaired stops."""
+    return {c for t in ticks if isinstance(c := t["detail"].get("entry_coid"), str) and c}
+
+
+def _own_resting_stop(state: dict, *, pair: str, order_coids: set[str]) -> tuple[str, Decimal | None] | None:
+    """The first stop resting on ``pair`` under one of ``order_coids``: ``(coid, price)``, else ``None``.
+
+    A paper stop rests under its entry's coid, so a run's own stop is the one
+    under a coid the run journaled. The price is ``None`` when the wallet's
+    value is not a finite number.
+    """
+    orders = state.get("open_orders")
+    for order in orders if isinstance(orders, list) else []:
+        if not isinstance(order, dict) or order.get("pair") != pair or order.get("stop_price") is None:
+            continue
+        coid = order.get("coid")
+        if isinstance(coid, str) and coid in order_coids:
+            return coid, _wallet_decimal(order["stop_price"])
+    return None
+
+
+def _first_resting_stop_coid(state: dict, *, pair: str) -> object:
+    """The coid of the stop the paper venue checks for ``pair``: the first one resting on it (``resting_stop``)."""
+    orders = state.get("open_orders")
+    for order in orders if isinstance(orders, list) else []:
+        if isinstance(order, dict) and order.get("pair") == pair and order.get("stop_price") is not None:
+            return order.get("coid")
+    return None
+
+
 def _left_in_place(state: dict, *, venue: str, pair: str, ticks: list[dict]) -> dict | None:
     """What one stopped paper run still holds in ``state``, from its paper ticks (journal order).
 
@@ -714,7 +767,7 @@ def _left_in_place(state: dict, *, venue: str, pair: str, ticks: list[dict]) -> 
 
     # The run's own resting stops share its journaled order coids; a fill the
     # tick explained is listed in that tick's ``stop_fill_ids``.
-    order_coids = {c for t in ticks if isinstance(c := t["detail"].get("entry_coid"), str) and c}
+    order_coids = _journaled_order_coids(ticks)
     accounted: set[str] = set()
     for t in ticks:
         ids = t["detail"].get("stop_fill_ids")
@@ -739,15 +792,8 @@ def _left_in_place(state: dict, *, venue: str, pair: str, ticks: list[dict]) -> 
     if qty <= 0:
         return None
 
-    stop = None
-    orders = state.get("open_orders")
-    for order in orders if isinstance(orders, list) else []:
-        if not isinstance(order, dict) or order.get("pair") != pair or order.get("stop_price") is None:
-            continue
-        coid = order.get("coid")
-        if isinstance(coid, str) and coid in order_coids:
-            stop = _wallet_decimal(order["stop_price"])
-            break
+    own = _own_resting_stop(state, pair=pair, order_coids=order_coids)
+    stop = own[1] if own is not None else None
     # The simulator persists Kraken's historical pair-derived balance key (see project_owned_position).
     asset = "BTC" if venue == "kraken" and pair == PAPER_WAVE_KRAKEN_BTC_USD else base
     return {"asset": asset, "qty": format(qty, "f"), "stop": format(stop, "f") if stop is not None else None}
@@ -814,6 +860,124 @@ def project_left_in_place(home: Path) -> list[dict]:
         {"venue": venue, "pair": pair, "pack_id": pack_id, "left_in_place": found}
         for (venue, pack_id, pair), found in left.items()
     ]
+
+
+# ---- paper command receipts and the stop raise's reads -------------------------
+
+
+def _append_paper_command_receipt(
+    home: Path,
+    *,
+    ts: int,
+    command: str,
+    mode: str,
+    venue: str,
+    pair: object,
+    pack_id: str | None,
+    values: dict[str, str | None],
+    outcome: str,
+    code: str,
+    actor: str = "person",
+) -> None:
+    """Append one paper command's receipt to ``home/journal``.
+
+    ``kind`` is ``paper_command`` and ``detail`` names the command, the
+    ``actor`` (``person`` unless told otherwise), the ``mode`` of the record
+    it acted on (so a refused command on a live record never reads as
+    paper), the market and run, the command's own ``values`` (a stop raise's
+    ``from`` and ``to``), the ``outcome`` (``applied`` or ``refused``) and its
+    ``code``. A requested pair is kept only as short plain text. Written
+    under the explicit ``home``, never the process environment's. A failed
+    write is swallowed, as the agent audit's is, so a read-only journal never
+    turns a refusal into a crash or a success.
+    """
+    record = {
+        "ts": int(ts),
+        "kind": PAPER_COMMAND_KIND,
+        "venue": venue,
+        "pack": pack_id or "-",
+        "bar_ts": 0,
+        "detail": {
+            "command": command,
+            "actor": actor,
+            "mode": mode,
+            "venue": venue,
+            "pair": sanitize.text(pair[:256], max_len=64) if isinstance(pair, str) else None,
+            "pack_id": pack_id,
+            **values,
+            "outcome": outcome,
+            "code": code,
+        },
+    }
+    journal_dir = Path(home) / "journal"
+    try:
+        journal_dir.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            os.chmod(journal_dir, 0o700)
+        month = datetime.datetime.fromtimestamp(int(ts), tz=datetime.timezone.utc)
+        path = journal_dir / f"{month:%Y-%m}.jsonl"
+        line = json.dumps(sanitize.redact(record), separators=(",", ":"), ensure_ascii=False, default=str) + "\n"
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            with os.fdopen(fd, "a", encoding="utf-8", newline="\n", closefd=False) as fh:
+                fh.write(line)
+                fh.flush()
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        if os.name != "nt":
+            os.chmod(path, 0o600)
+    except (OSError, ValueError, OverflowError):
+        return
+
+
+def _paper_run_ticks(home: Path, armed: kb_config.ArmedPack) -> list[dict]:
+    """The armed run's paper ticks in journal order, as Paper runs groups them by venue, pack and pair."""
+    ticks = []
+    for record in _read_journal_dicts(home):
+        detail = record.get("detail")
+        if record.get("kind") != "tick" or not isinstance(detail, dict):
+            continue
+        if (record.get("venue"), record.get("pack"), detail.get("pair")) != (armed.venue, armed.pack_id, armed.pair):
+            continue
+        if _tick_mode(detail) == "paper":
+            ticks.append(record)
+    return ticks
+
+
+def _paper_rules_provider(home: Path, venue: str, *, clock: Callable[[], float]) -> Callable[[str], object]:
+    """The paper venue's pair rules, read as the tick's provider reads them (``cli._build_paper_rules_provider``).
+
+    The persisted instrument snapshot wins; SUIUSD without a record has the
+    venue's built-in rules; any other pair without a usable record raises
+    ``InstrumentMetadataError``.
+    """
+    from krellbot.venues.paper import default_rules
+
+    snapshot = InstrumentRulesSnapshot(home, clock=clock)
+
+    def provider(pair: str):
+        try:
+            return pairrules_from_instrument(snapshot.read_pair(venue, pair, offline=True))
+        except InstrumentMetadataError as exc:
+            if pair == "SUIUSD" and exc.code == METADATA_UNAVAILABLE:
+                return default_rules(pair)
+            raise
+
+    return provider
+
+
+class _CandlesNotRead(RuntimeError):
+    """A stop raise reads no candles; a wallet that needs them first refuses the raise."""
+
+
+def _no_candles(_venue: str, _pair: str) -> list:
+    raise _CandlesNotRead("a stop raise reads no candles")
+
+
+def _stop_text(value: Decimal) -> str:
+    """A requested stop as exact text, including a non-finite one."""
+    return format(value, "f") if value.is_finite() else str(value)
 
 
 # Cap for portfolio deployment cards — same order of magnitude as the
@@ -1760,9 +1924,22 @@ def _now_seconds_default() -> float:
 class PaperService:
     """Single application-service boundary for paper commands."""
 
-    def __init__(self, home: Path, *, clock: Callable[[], float] | None = None) -> None:
+    def __init__(
+        self,
+        home: Path,
+        *,
+        clock: Callable[[], float] | None = None,
+        last_close: Callable[[str, str], Decimal | None] | None = None,
+    ) -> None:
+        """``last_close(venue, pair)`` is the last closed bar's close, or None when unknown.
+
+        ``raise_stop`` refuses a stop at or above it. Without one, that check
+        is skipped: nothing local records a close, and the venue fills such a
+        stop on the next bar by its usual rules.
+        """
         self._home = Path(home)
         self._clock = clock or _now_seconds_default
+        self._last_close = last_close
 
     @property
     def home(self) -> Path:
@@ -2246,6 +2423,14 @@ class PaperService:
         new_stop: Decimal,
         correlation_id: str,
     ) -> CommandResultV1:
+        """Move the run's resting paper stop up to ``new_stop``, or refuse with no config or wallet byte changed.
+
+        Checks, in order: armed and paper; a position and a resting stop of
+        the run's own; above that stop; below the last closed bar's close when
+        one is known. Config is never written: ``armed.stop`` keeps the pack's
+        stop setting, so both revisions stay equal. Every outcome after the
+        venue check leaves one receipt.
+        """
         rev_before = _revision(self._home)
 
         if venue not in kb_secrets.VENUES:
@@ -2258,47 +2443,161 @@ class PaperService:
 
         config = kb_config.load_config(self._home)
         armed = kb_config.find_armed(config, venue, pair)
-        if armed is None:
-            return self._refusal(
-                CODE_NOT_ARMED,
-                f"not armed: {venue} {pair}",
-                correlation_id,
-                rev_before,
-            )
+        # From here on, a file or lock name only ever comes from the stored
+        # record's venue, once it is a plain paper wallet name.
+        if armed is not None and not _PAPER_WALLET_VENUE.fullmatch(armed.venue):
+            return self._refusal(CODE_UNKNOWN_VENUE, f"unknown venue: {venue}", correlation_id, rev_before)
 
-        # F01: refuse before any byte change. The caller payload does not
-        # override the stored-mode check.
+        def refuse(code: str, message: str, *, current: str | None = None, to: str) -> CommandResultV1:
+            market = (armed.venue, armed.pair) if armed is not None else (venue, pair)
+            self._raise_stop_receipt(*market, armed, current=current, to=to, outcome="refused", code=code)
+            return self._refusal(code, message, correlation_id, rev_before)
+
+        requested = _stop_text(new_stop)
+        if armed is None:
+            return refuse(CODE_NOT_ARMED, f"not armed: {venue} {pair}", to=requested)
+
+        # F01: refuse before any byte change or wallet read. The caller payload
+        # does not override the stored-mode check, and a live arm's raise
+        # stays on the live path.
         if armed.mode != "paper":
-            return self._refusal(
+            return refuse(
                 CODE_STORED_MODE_NOT_PAPER,
                 f"stored mode is {armed.mode!r}; paper service only mutates paper targets",
-                correlation_id,
-                rev_before,
+                to=requested,
             )
 
         if not new_stop.is_finite():
-            return self._refusal(CODE_INVALID_STOP, "new stop must be finite", correlation_id, rev_before)
-        if new_stop <= armed.stop:
-            return self._refusal(
+            return refuse(CODE_INVALID_STOP, "new stop must be finite", to=requested)
+        if new_stop <= 0:
+            return refuse(CODE_INVALID_STOP, "The new stop must be above 0.", to=requested)
+
+        # A run that never ticked has no wallet, and so nothing to raise; it
+        # takes no venue lock either.
+        if not (self._home / "run" / f"paper-{armed.venue}.json").is_file():
+            return refuse(CODE_NO_RESTING_STOP, _NO_RESTING_STOP, to=requested)
+
+        # The venue's tick lock: no tick reads or writes the wallet meanwhile.
+        from krellbot.run.lock import TickLock
+
+        lock = TickLock(self._home, armed.venue)
+        if not lock.acquire():
+            return refuse(
+                CODE_TICK_RUNNING,
+                "A check is running for this market right now. Try again in a moment.",
+                to=requested,
+            )
+        try:
+            return self._raise_run_stop(armed, new_stop, refuse=refuse, correlation_id=correlation_id, rev=rev_before)
+        finally:
+            lock.release()
+
+    def _raise_run_stop(
+        self,
+        armed: kb_config.ArmedPack,
+        new_stop: Decimal,
+        *,
+        refuse: Callable[..., CommandResultV1],
+        correlation_id: str,
+        rev: str | None,
+    ) -> CommandResultV1:
+        """The raise under the venue's tick lock: find the run's own stop, check, move it, read it back."""
+        venue, pair = armed.venue, armed.pair
+        requested = _stop_text(new_stop)
+
+        # The run's own stop: the one the wallet rests under an order coid the
+        # run journaled (as Paper status reads a stopped run's), with a
+        # position the strategy owns behind it.
+        ticks = _paper_run_ticks(self._home, armed)
+        state = _read_paper_wallet(self._home, venue)
+        held = _left_in_place(state, venue=venue, pair=pair, ticks=ticks)
+        own = _own_resting_stop(state, pair=pair, order_coids=_journaled_order_coids(ticks))
+        if held is None or own is None or own[1] is None:
+            return refuse(CODE_NO_RESTING_STOP, _NO_RESTING_STOP, to=requested)
+        coid, current = own
+        current_text = format(current, "f")
+        not_moved = f"The stop didn't move. It is still {current_text}."
+        # The paper venue checks only the first stop resting on a pair. Behind
+        # another run's stop, a raised stop would never fire, so say so.
+        if _first_resting_stop_coid(state, pair=pair) != coid:
+            return refuse(CODE_STOP_NOT_APPLIED, _NOT_CHECKED_FIRST, current=current_text, to=requested)
+
+        provider = _paper_rules_provider(self._home, venue, clock=self._clock)
+        try:
+            decimals = provider(pair).price_decimals
+        except (InstrumentMetadataError, ValueError):
+            return refuse(CODE_STOP_NOT_APPLIED, not_moved, current=current_text, to=requested)
+        # Rounded down to the pair's price step, as the venue rests a stop.
+        try:
+            price = new_stop.quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_DOWN) if decimals >= 0 else new_stop
+        except InvalidOperation:
+            return refuse(CODE_INVALID_STOP, "The new stop is too large.", current=current_text, to=requested)
+        to = format(price, "f")
+        if price <= current:
+            return refuse(
                 CODE_INVALID_STOP,
-                "new stop must be strictly above the current stop",
-                correlation_id,
-                rev_before,
+                f"The new stop must be above the current stop, {current_text}.",
+                current=current_text,
+                to=to,
+            )
+        close = self._last_close(venue, pair) if self._last_close is not None else None
+        if isinstance(close, Decimal) and close.is_finite() and close > 0 and price >= close:
+            return refuse(
+                CODE_INVALID_STOP,
+                "A stop at or above the price would sell at once. To sell now, use Close position.",
+                current=current_text,
+                to=to,
             )
 
-        armed.stop = new_stop
-        kb_config.save_config(self._home, config)
-        rev_after = _revision(self._home)
+        from krellbot.venues.paper import PaperVenue
 
+        try:
+            # No candle is read: a wallet that would need one first refuses, unchanged.
+            wallet = PaperVenue(venue, rules_provider=provider, candle_reader=_no_candles, home=self._home)
+            wallet.raise_stop(pair, price, coid=coid)
+        except (RuntimeError, ValueError, OSError):
+            pass  # what the wallet now holds decides, below
+        after = _own_resting_stop(_read_paper_wallet(self._home, venue), pair=pair, order_coids={coid})
+        if after is None or after[1] != price:
+            return refuse(CODE_STOP_NOT_APPLIED, not_moved, current=current_text, to=to)
+
+        raised = format(after[1], "f")
+        self._raise_stop_receipt(
+            venue, pair, armed, current=current_text, to=raised, outcome="applied", code=CODE_STOP_RAISED
+        )
         return CommandResultV1(
             schema_version=SCHEMA_VERSION,
             correlation_id=correlation_id,
             code=CODE_STOP_RAISED,
             ok=True,
-            message=f"stop set: {venue} {pair} -> {new_stop}",
+            message=f"Stop raised to {raised} (was {current_text})",
             effect="changed",
-            revision_before=rev_before,
-            revision_after=rev_after,
+            revision_before=rev,
+            revision_after=_revision(self._home),
+        )
+
+    def _raise_stop_receipt(
+        self,
+        venue: str,
+        pair: object,
+        armed: kb_config.ArmedPack | None,
+        *,
+        current: str | None,
+        to: str,
+        outcome: str,
+        code: str,
+    ) -> None:
+        _append_paper_command_receipt(
+            self._home,
+            ts=int(self._clock()),
+            command="raise_stop",
+            mode=armed.mode if armed is not None else "paper",
+            venue=venue,
+            pair=pair,
+            pack_id=armed.pack_id if armed is not None else None,
+            values={"from": current, "to": to},
+            outcome=outcome,
+            code=code,
         )
 
     # ---- export ----------------------------------------------------------
