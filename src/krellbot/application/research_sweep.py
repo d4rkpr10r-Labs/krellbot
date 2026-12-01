@@ -215,7 +215,7 @@ _TRIAL_MESSAGES: dict[str, str] = {
     "empty_dataset": "No candles fall inside this window.",
     "gapped_data": "The data for this window has gaps.",
     "invalid_holdout": "The holdout bounds must be two whole numbers, the start on or before the end.",
-    "holdout_overlap": "This window overlaps the locked holdout, which no trial may score.",
+    "holdout_overlap": "This window overlaps the holdout, which no trial may score.",
     "holdout_lock_changed": "The holdout for this market is locked to other dates. Leave it blank or send the locked one.",
     "holdout_locks_unreadable": "Krellbot cannot read the holdout lock file, so it refuses research runs until it is restored.",
     "holdout_lock_not_saved": "Krellbot could not save the holdout lock or reveal for this run, so it kept no result for it.",

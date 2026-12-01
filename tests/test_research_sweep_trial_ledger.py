@@ -1085,7 +1085,7 @@ def test_a_sweep_meets_a_lock_another_run_recorded_and_no_trial_may_score_it(hom
     over = _run(app, csrf, session, _sweep(pack_path, csv_path, stamps, to_ms=stamps[23]))
     sweep = _sweep_body(app, csrf, session, over)["sweep"]
     assert {(t["state"], t["code"]) for t in sweep["trials"]} == {("failed", "holdout_overlap")}
-    assert sweep["trials"][0]["message"] == "This window overlaps the locked holdout, which no trial may score."
+    assert sweep["trials"][0]["message"] == "This window overlaps the holdout, which no trial may score."
     assert sweep["best"] is None
     assert sweep["holdout"]["status"] == "not_scored" and sweep["holdout"]["code"] == "no_best_trial"
     (lock,) = holdout_locks_for_strategy(home, STRATEGY)

@@ -148,4 +148,9 @@
     min-width: 44px;
     min-height: 44px;
   }
+
+  /* A phone row is "label | value": Details belongs under the value, never under the label. */
+  .kbot-research__sweep-table tbody td .kbot-research__sweep-code {
+    grid-column: 2;
+  }
 }
