@@ -40,9 +40,33 @@
       "maxItems": 4,
       "items": { "$ref": "#/$defs/market" }
     },
-    "mode": { "$ref": "#/$defs/mode" }
+    "mode": { "$ref": "#/$defs/mode" },
+    "parameters": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": { "$ref": "#/$defs/parameter" }
+    }
   },
   "$defs": {
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "type", "values"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^(indicators\\.[a-z][a-z0-9_]*|risk(\\.stop)?)\\.[a-z][a-z0-9_]*$"
+        },
+        "type": { "enum": ["integer", "number"] },
+        "values": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": { "type": "number" }
+        }
+      }
+    },
     "mode": {
       "oneOf": [
         { "$ref": "#/$defs/mode_dca" },
