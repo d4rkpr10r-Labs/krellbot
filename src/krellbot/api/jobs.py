@@ -1442,22 +1442,24 @@ class JobManager:
         """Return ``{"label", "members"}`` for a finished job's run record, or ``None``.
 
         ``label`` is ``research.run_label.run_label`` of the job's stored run
-        record: ``development``, or ``confirmation — holdout revealed N
-        times`` for a run M29.6 recorded as a reveal. It is derived on every
-        read and never written, so a record stored before labels existed
-        reads its label the same way and no record's bytes or ``run_id``
-        change. ``members`` is each member's label for a research.batch job
-        (``None`` for a member that never ran, and for an unreadable batch
-        file), and ``None`` for every other kind. ``None`` covers an unknown
-        job, a job that has not ended and one stored before run records
-        were kept.
+        record, with the job's stored error code (which tells a refused
+        confirmation from a failed one): ``development``, or ``confirmation —
+        holdout revealed N times`` for a run M29.6 recorded as a reveal. It
+        is derived on every read and never written, so a record stored
+        before labels existed reads its label the same way and no record's
+        bytes or ``run_id`` change. ``members`` is each member's label for a
+        research.batch job (``None`` for a member that never ran, and for an
+        unreadable batch file), and ``None`` for every other kind. ``None``
+        covers an unknown job, a job that has not ended and one stored
+        before run records were kept.
         """
 
         with self._lock:
             internal = self._jobs.get(job_id)
             if internal is None or not isinstance(internal.run, dict):
                 return None
-            label = run_label(internal.run)
+            error = internal.job.error
+            label = run_label(internal.run, error_code=error.get("code") if isinstance(error, dict) else None)
             stored_id = internal.id
             is_batch = internal.kind == JOB_KIND_RESEARCH_BATCH
         members = batch_member_labels(self._read_batch(stored_id)) if is_batch else None

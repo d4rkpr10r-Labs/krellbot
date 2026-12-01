@@ -20,6 +20,7 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import json
+import re
 from decimal import ROUND_DOWN, Context, Decimal, localcontext
 from pathlib import Path
 
@@ -57,6 +58,16 @@ from tests.test_research_run_identity import RUN_RECORD_KEYS
 
 # Two Decimal evaluations of one closed form may differ in the 28th digit.
 CLOSE = Decimal("1E-20")
+REPO_ROOT = Path(__file__).resolve().parents[1]
+# The view test whose fixtures say they are this module's output, copied verbatim.
+FRONTEND_FIXTURE_TEST = REPO_ROOT / "frontend" / "src" / "features" / "research" / "ResearchView.resultLabel.test.tsx"
+# The trade-list fixture's three round trips (tests/test_backtest_trade_excursions),
+# to the digit: the block the side-car stores for them.
+THREE_TRIPS_TEXT = {
+    "mean_return_pct": "-6.62255545216895244113534805",
+    "stdev_return_pct": "6.782413603520176488429874048",
+    "stderr_return_pct": "3.915828319747753607307227339",
+}
 TWELVE = Decimal("0.000000000001")
 
 UNCERTAINTY_KEYS = {
@@ -238,6 +249,44 @@ def test_thirty_round_trips_are_the_first_to_get_an_interval() -> None:
     assert u.interval_note is None
 
 
+def test_a_third_is_pinned_to_its_exact_28_digits() -> None:
+    # Returns 0%, 0% and 1%. Each step is one Decimal operation rounded to 28
+    # significant digits, half to even, as the code takes them:
+    #   mean = 1 / 3                      = 0.3333333333333333333333333333
+    #   deviations: 0 - mean (twice)      = -0.3333333333333333333333333333
+    #               1 - mean              = 0.6666666666666666666666666667
+    #   squares: 0.33...33^2 = 0.111...1110888...889 -> 0.1111111111111111111111111111
+    #            0.66...67^2 = 0.444...4448888...889 -> 0.4444444444444444444444444445
+    #   sum = 0.1111...1111 * 2 + 0.4444...4445   = 0.6666666666666666666666666667
+    #   variance = sum / (3 - 1) = 0.33333333333333333333333333335
+    #            -> half to even on its 28th digit = 0.3333333333333333333333333334
+    #   s = sqrt(0.3333333333333333333333333334) = 0.5773502691896257645091487806
+    #     (the closed form sqrt(1/3) = 0.57735026918962576450914878050196... rounds
+    #     to ...805; the variance above is a hair over 1/3, so s rounds to ...806)
+    #   sqrt(3) = 1.732050807568877293527446342
+    #   se = s / sqrt(3)                  = 0.3333333333333333333333333333
+    u = round_trip_return_uncertainty(_trips((2, "0"), (1, "1")))
+    assert str(u.mean_return_pct) == "0.3333333333333333333333333333"
+    assert str(u.stdev_return_pct) == "0.5773502691896257645091487806"
+    assert str(u.stderr_return_pct) == "0.3333333333333333333333333333"
+    # Within one unit of the 28th digit of the closed forms.
+    with localcontext(Context(prec=60)):
+        third = Decimal(1) / Decimal(3)
+        root_third = third.sqrt()
+    assert abs(u.mean_return_pct - third) < Decimal("1E-28")
+    assert abs(u.stdev_return_pct - root_third) < Decimal("2E-28")
+    assert abs(u.stderr_return_pct - third) < Decimal("1E-28")
+    # The side-car carries the same digits as text.
+    from krellbot.application.research import _uncertainty_json
+
+    block = _uncertainty_json(u)
+    assert (block["mean_return_pct"], block["stdev_return_pct"], block["stderr_return_pct"]) == (
+        "0.3333333333333333333333333333",
+        "0.5773502691896257645091487806",
+        "0.3333333333333333333333333333",
+    )
+
+
 def test_equal_returns_give_a_zero_width_interval_not_a_guess() -> None:
     # 30 trips at 1.2%: every deviation is 0, so s = 0, se = 0 and the
     # interval is 1.2 to 1.2. The sample did not vary; nothing is invented.
@@ -330,6 +379,8 @@ def test_research_analytics_carries_the_uncertainty_block_as_exact_text() -> Non
     returns = [Decimal(t["return_pct"]) for t in block["trades"]]
     with localcontext(Context(prec=28)):
         assert Decimal(u["mean_return_pct"]) == sum(returns, Decimal(0)) / Decimal(3)
+    # Every digit, as the frontend fixture copies it.
+    assert {key: u[key] for key in THREE_TRIPS_TEXT} == THREE_TRIPS_TEXT
     for key in ("mean_return_pct", "stdev_return_pct", "stderr_return_pct"):
         assert isinstance(u[key], str) and "E" not in u[key]
     assert u["interval"] is None
@@ -462,3 +513,31 @@ def test_an_older_side_car_without_uncertainty_still_loads_as_it_was(home: Path,
     # Served as stored: nothing is recomputed or added on read, and the file is untouched.
     assert body == older and "uncertainty" not in body
     assert path.read_bytes() == before
+
+
+def _frontend_fixture(name: str) -> dict[str, str]:
+    """The quoted string fields of ``const <name>: ResearchUncertainty = {...}`` in the view test."""
+    source = FRONTEND_FIXTURE_TEST.read_text(encoding="utf-8")
+    match = re.search(rf"const {name}: ResearchUncertainty = \{{(.*?)\n\}};", source, re.DOTALL)
+    assert match is not None, name
+    return dict(re.findall(r'(\w+): "([^"]*)"', match.group(1)))
+
+
+def test_the_frontend_fixtures_are_this_modules_own_output() -> None:
+    # threeTrips: the trade-list fixture's three round trips.
+    _bt, _records, trades = _backtest()
+    from krellbot.application.research import _uncertainty_json
+
+    three = _uncertainty_json(round_trip_return_uncertainty(trades.trips))
+    fixture = _frontend_fixture("threeTrips")
+    assert fixture == {**THREE_TRIPS_TEXT, "interval_note": "too few round trips for an interval (3)"}
+    assert {key: three[key] for key in fixture} == fixture
+
+    # sixtyFourTrips: the hand-worked 64-trip fixture above.
+    sixty_four = _uncertainty_json(round_trip_return_uncertainty(_trips((14, "3.5"), (14, "-2.5"), (36, "0.5"))))
+    fixture = _frontend_fixture("sixtyFourTrips")
+    flat = {
+        **{key: sixty_four[key] for key in ("mean_return_pct", "stdev_return_pct", "stderr_return_pct")},
+        **{key: sixty_four["interval"][key] for key in ("z", "method", "low_return_pct", "high_return_pct")},
+    }
+    assert fixture == flat

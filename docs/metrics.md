@@ -260,27 +260,40 @@ value's title.
 
 Every research run record (M29.1) has a label, which Research shows in the
 result's provenance strip (**Development or confirmation**) and in each
-batch member's row. It is not a metric, and it is derived from the run
-record alone, on every read (`src/krellbot/research/run_label.py`); it is
-served at `GET /api/v1/jobs/{job_id}/label`, with each member's label for a
-batch. It is never written into the record, so the record's bytes, its key
-set and its `run_id` (which hashes the 13 run inputs only) are unchanged,
-and a record written before labels existed reads the same label a new one
-does.
+batch member's row. It is not a metric. It is derived on every read from the
+run record and, for a failed job, the error code its job file stores beside
+the record (`src/krellbot/research/run_label.py`); it is served at
+`GET /api/v1/jobs/{job_id}/label`, with each member's label for a batch. It
+is never written into the record, so the record's bytes, its key set and its
+`run_id` (which hashes the 13 run inputs only) are unchanged, and a record
+written before labels existed reads the same label a new one does.
 
 - `confirmation — holdout revealed N times` (`1 time` for N = 1): the run
-  asked for confirmation (`request.confirmation` is `true`) and M29.6
-  recorded it as a reveal of the locked holdout (`holdout_reveal.recorded`
-  is `true`, with an integer `count` of at least 1). N is that count: how
-  many times the holdout had been revealed when this run revealed it, this
-  reveal included. A reveal on record counts whatever state the job ended
-  in.
-- A confirmation run with no reveal on record is not labelled a
-  confirmation: `confirmation refused — no reveal recorded` when the job
-  failed (refused, or the reveal could not be saved),
-  `confirmation cancelled — no reveal recorded` when it was cancelled, and
-  `confirmation not recorded — no reveal recorded` in any other state.
+  is on record as a reveal of the locked holdout
+  (`holdout_reveal.recorded` is `true`, with an integer `count` of at least
+  1), whatever its request echoes, so a recorded reveal is never hidden. N
+  is that count: how many times the holdout had been revealed when this run
+  revealed it, this reveal included. A reveal on record counts whatever
+  state the job ended in.
+- A run that asked for confirmation (`request.confirmation` is `true`) and
+  has no reveal on record is not labelled a confirmation:
+  - `confirmation refused — no reveal recorded` when the job failed with a
+    refusal code (for example `holdout_not_locked` or
+    `confirmation_outside_holdout`);
+  - `confirmation failed — no reveal recorded` when it failed otherwise:
+    the runner raised (`job_failed`), returned no result
+    (`missing_result_ref`), the reveal could not be saved
+    (`holdout_lock_not_saved`), or no error code is known;
+  - `confirmation cancelled — no reveal recorded` when it was cancelled;
+  - `confirmation not recorded — no reveal recorded` in any other state.
 - Every other run is `development`. Batch members always are: a batch
-  refuses `confirmation`. A job a restart interrupted keeps no request, so
-  its record names no confirmation and it reads `development`; it recorded
-  no reveal either way.
+  refuses `confirmation`.
+
+A job a restart interrupted keeps no request (requests are never
+persisted), so its record names no confirmation and it reads `development`.
+That label says only what the record kept. If Krellbot stopped after a
+confirmation run's reveal reached the holdout lock store and before the
+job's file was saved, the lock store still holds that reveal under the
+job's id, and the next confirmation counts it. The holdout-locks route,
+`GET /api/v1/research/holdout-locks/{strategy_id}`, is the source for
+reveals.

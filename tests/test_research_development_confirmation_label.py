@@ -1,14 +1,15 @@
 """Every research run record reads as development or a recorded confirmation (F20).
 
 ``krellbot.research.run_label.run_label`` derives a run record's label from
-the record alone: ``confirmation — holdout revealed N times`` only when the
-record echoes ``confirmation: true`` and M29.6 recorded this run as a reveal
-with an integer count N of at least 1; ``confirmation refused`` or
-``confirmation cancelled — no reveal recorded`` for a confirmation run that
-recorded none; ``development`` for every other run, batch members included.
-``GET /api/v1/jobs/{id}/label`` serves it. The label is derived on read and
-never written, so the run record, its ``run_id`` and every pinned digest stay
-as they were, and records written before labels existed read the same way.
+the record and, for a failed job, its stored error code: ``confirmation —
+holdout revealed N times`` whenever M29.6 recorded the run as a reveal with
+an integer count N of at least 1, whatever the request echoes; for a run
+that asked for confirmation and recorded no reveal, ``confirmation refused``,
+``failed`` or ``cancelled — no reveal recorded``; ``development`` for every
+other run, batch members included. ``GET /api/v1/jobs/{id}/label`` serves
+it. The label is derived on read and never written, so the run record, its
+``run_id`` and every pinned digest stay as they were, and records written
+before labels existed read the same way.
 
 Every candle is synthetic local data and every number a backtest fixture,
 never market performance.
@@ -22,15 +23,19 @@ from pathlib import Path
 import pytest
 
 import krellbot.backtest.receipt as receipt_module
+import krellbot.research.holdout_locks as holdout_locks_module
 from krellbot.api.jobs import RUN_ID_INPUT_KEYS, compute_run_id, receipt_canonical_sha256
 from krellbot.application.research import ResearchService
 from krellbot.research.run_label import (
+    FAILURE_CODES,
     LABEL_CONFIRMATION_CANCELLED,
+    LABEL_CONFIRMATION_FAILED,
     LABEL_CONFIRMATION_NOT_RECORDED,
     LABEL_CONFIRMATION_REFUSED,
     LABEL_DEVELOPMENT,
     batch_member_labels,
     confirmation_label,
+    recorded_reveal_count,
     run_label,
 )
 from tests.test_ns06_api import TEST_PORT
@@ -108,9 +113,20 @@ def test_a_run_that_asked_for_no_confirmation_is_development() -> None:
     assert run_label(_record()) == "development" == LABEL_DEVELOPMENT
     for state in ("succeeded", "failed", "cancelled", "interrupted"):
         assert run_label(_record(state=state)) == "development"
-    # confirmation: false, or a reveal with no confirmation echo, is no confirmation.
+    # confirmation: false, or a reveal marked not recorded, is no confirmation.
     assert run_label(_record(confirmation=False)) == "development"
-    assert run_label({**_record(), "holdout_reveal": _reveal(3)}) == "development"
+    assert run_label({**_record(), "holdout_reveal": UNRECORDED}) == "development"
+
+
+def test_a_recorded_reveal_is_never_hidden_whatever_the_request_echoes() -> None:
+    # M29.6 always echoes confirmation beside a reveal, but a later writer (a
+    # sweep scoring its best trial's holdout, M29.9) may not: a reveal on
+    # record still reads as a confirmation, with its count.
+    assert run_label({**_record(), "holdout_reveal": _reveal(3)}) == "confirmation — holdout revealed 3 times"
+    assert run_label(_record(confirmation=False, reveal=_reveal(1))) == "confirmation — holdout revealed 1 time"
+    assert run_label(_record(confirmation="true", reveal=_reveal(2))) == confirmation_label(2)
+    assert run_label(_record(state="cancelled", reveal=_reveal(5))) == confirmation_label(5)
+    assert recorded_reveal_count({**_record(), "holdout_reveal": _reveal(3)}) == 3
 
 
 def test_a_recorded_reveal_labels_a_confirmation_with_its_count() -> None:
@@ -122,27 +138,58 @@ def test_a_recorded_reveal_labels_a_confirmation_with_its_count() -> None:
     assert run_label(_record(state="failed", confirmation=True, reveal=_reveal(4))) == confirmation_label(4)
 
 
-def test_a_refused_or_cancelled_confirmation_recorded_no_reveal_and_is_not_labelled_one() -> None:
-    refused = run_label(_record(state="failed", confirmation=True, reveal=UNRECORDED))
+def test_a_refused_failed_or_cancelled_confirmation_recorded_no_reveal_and_is_not_labelled_one() -> None:
+    failed_record = _record(state="failed", confirmation=True, reveal=UNRECORDED)
+    refused = run_label(failed_record, error_code="holdout_not_locked")
+    failed = run_label(failed_record, error_code="job_failed")
     cancelled = run_label(_record(state="cancelled", confirmation=True, reveal=UNRECORDED))
     other = run_label(_record(state="succeeded", confirmation=True, reveal=UNRECORDED))
     assert refused == LABEL_CONFIRMATION_REFUSED == "confirmation refused — no reveal recorded"
+    assert failed == LABEL_CONFIRMATION_FAILED == "confirmation failed — no reveal recorded"
     assert cancelled == LABEL_CONFIRMATION_CANCELLED == "confirmation cancelled — no reveal recorded"
     assert other == LABEL_CONFIRMATION_NOT_RECORDED == "confirmation not recorded — no reveal recorded"
-    for label in (refused, cancelled, other):
+    for label in (refused, failed, cancelled, other):
         assert "revealed" not in label and label != "development"
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["holdout_not_locked", "confirmation_outside_holdout", "holdout_overlap", "holdout_lock_changed", "window_changed"],
+)
+def test_a_failed_confirmation_with_a_refusal_code_reads_refused(code: str) -> None:
+    record = _record(state="failed", confirmation=True, reveal=UNRECORDED)
+    assert run_label(record, error_code=code) == LABEL_CONFIRMATION_REFUSED
+
+
+@pytest.mark.parametrize("code", ["job_failed", "missing_result_ref", "holdout_lock_not_saved", None, "", 7])
+def test_a_failed_confirmation_that_was_not_refused_reads_failed(code) -> None:
+    # The runner raised or returned no result, the reveal could not be saved, or no code is known.
+    record = _record(state="failed", confirmation=True, reveal=UNRECORDED)
+    assert run_label(record, error_code=code) == LABEL_CONFIRMATION_FAILED
+
+
+def test_the_failure_codes_are_the_job_layers_own() -> None:
+    from krellbot.api.jobs import JOB_ERROR_JOB_FAILED, JOB_ERROR_MISSING_RESULT_REF
+    from krellbot.research.holdout_locks import CODE_HOLDOUT_LOCK_NOT_SAVED
+
+    assert FAILURE_CODES == {JOB_ERROR_JOB_FAILED, JOB_ERROR_MISSING_RESULT_REF, CODE_HOLDOUT_LOCK_NOT_SAVED}
 
 
 @pytest.mark.parametrize("count", [0, -1, None, True, "1", 1.0, [1]])
 def test_a_reveal_count_that_is_not_a_whole_number_of_at_least_one_is_no_reveal(count) -> None:
-    assert run_label(_record(state="failed", confirmation=True, reveal=_reveal(count))) == LABEL_CONFIRMATION_REFUSED
+    record = _record(state="failed", confirmation=True, reveal=_reveal(count))
+    assert run_label(record, error_code="confirmation_outside_holdout") == LABEL_CONFIRMATION_REFUSED
+    # Without a confirmation echo, such a reveal is no reveal and the run is development.
+    assert run_label({**_record(), "holdout_reveal": _reveal(count)}) == "development"
 
 
 def test_a_reveal_marked_not_recorded_is_no_reveal_whatever_its_count() -> None:
     record = _record(state="cancelled", confirmation=True, reveal=_reveal(2, recorded=False))
     assert run_label(record) == LABEL_CONFIRMATION_CANCELLED
-    # Only the literal True confirms, as M29.6 echoes it.
-    assert run_label(_record(confirmation="true", reveal=_reveal(2))) == "development"
+    # Only the literal True asks for confirmation, as M29.6 echoes it: a
+    # truthy echo with no reveal on record is a development run.
+    unrecorded = _record(state="failed", confirmation="true", reveal=UNRECORDED)
+    assert run_label(unrecorded, error_code="holdout_not_locked") == "development"
 
 
 def test_no_record_has_no_label() -> None:
@@ -258,6 +305,8 @@ def test_a_refused_confirmation_run_reads_refused_not_confirmation(home: Path) -
     unlocked = _failed(app, csrf, session, _payload(pack_path, csv_path, confirmation=True, **_over_holdout()))
     assert unlocked["code"] == "holdout_not_locked"
     assert _label(app, csrf, session, unlocked["id"])["label"] == "confirmation refused — no reveal recorded"
+    # The refusal code lives in the job file beside the record; the record itself is M29.6's.
+    assert _job_file(home, unlocked["id"])["job"]["error"]["code"] == "holdout_not_locked"
 
     _run(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
     # A confirmation run whose window misses the locked holdout is refused.
@@ -266,6 +315,37 @@ def test_a_refused_confirmation_run_reads_refused_not_confirmation(home: Path) -
     record = _job_file(home, missed["id"])["run"]
     assert record["holdout_reveal"]["recorded"] is False
     assert _label(app, csrf, session, missed["id"])["label"] == LABEL_CONFIRMATION_REFUSED
+
+
+def test_a_confirmation_run_that_failed_rather_than_was_refused_reads_failed(home: Path, monkeypatch) -> None:
+    pack_path, csv_path, app, csrf, session = _setup(home)
+    _run(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
+
+    # The runner raises: a failure, not a refusal.
+    original = ResearchService.run_with_cost_reruns
+
+    def raising(self, request):
+        if request.confirmation:
+            raise RuntimeError("synthetic runner failure")
+        return original(self, request)
+
+    monkeypatch.setattr(ResearchService, "run_with_cost_reruns", raising)
+    crashed = _failed(app, csrf, session, _payload(pack_path, csv_path, confirmation=True, **_over_holdout()))
+    assert crashed["code"] == "job_failed"
+    assert _job_file(home, crashed["id"])["run"]["holdout_reveal"]["recorded"] is False
+    body = _label(app, csrf, session, crashed["id"])
+    assert body["label"] == "confirmation failed — no reveal recorded"
+    assert "synthetic" not in json.dumps(body)
+    monkeypatch.setattr(ResearchService, "run_with_cost_reruns", original)
+
+    # The reveal could not be saved: also a failure, not a refusal.
+    def refuse_write(path, data, mode=0o600):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(holdout_locks_module, "atomic_write", refuse_write)
+    unsaved = _failed(app, csrf, session, _payload(pack_path, csv_path, confirmation=True, **_over_holdout()))
+    assert unsaved["code"] == "holdout_lock_not_saved"
+    assert _label(app, csrf, session, unsaved["id"])["label"] == LABEL_CONFIRMATION_FAILED
 
 
 def test_a_cancelled_confirmation_run_reads_cancelled_not_confirmation(home: Path, monkeypatch) -> None:
@@ -308,7 +388,7 @@ def test_batch_members_are_development_and_a_batch_cannot_confirm(home: Path) ->
 # ---------------------------------------------------------------------------
 
 
-def _job(job_id: str, state: str) -> dict:
+def _job(job_id: str, state: str, error: dict | None = None) -> dict:
     return {
         "schema_version": "1",
         "id": job_id,
@@ -319,7 +399,7 @@ def _job(job_id: str, state: str) -> dict:
         "finished_at": None if state == "running" else "2026-11-01T00:00:02Z",
         "progress": None,
         "result_ref": None,
-        "error": None,
+        "error": error,
         "correlation_id": "older",
     }
 
@@ -333,25 +413,40 @@ def _write_job_file(home: Path, job_id: str, payload: dict) -> Path:
 
 
 def test_records_written_before_labels_existed_load_and_read_the_same_label(home: Path) -> None:
+    unrecorded_failure = _record(state="failed", confirmation=True, reveal=UNRECORDED)
     files = {
         # M29.1: no confirmation echo, no reveal.
-        "older-development": (_record(), "development"),
+        "older-development": (_record(), "development", None),
         # M29.6: a confirmation recorded as the holdout's second reveal.
         "older-confirmation": (
             _record(confirmation=True, reveal=_reveal(2)),
             "confirmation — holdout revealed 2 times",
+            None,
         ),
-        # M29.6: refused and cancelled confirmation runs recorded no reveal.
-        "older-refused": (_record(state="failed", confirmation=True, reveal=UNRECORDED), LABEL_CONFIRMATION_REFUSED),
+        # M29.6: refused, failed and cancelled confirmation runs recorded no
+        # reveal; the job's stored error code tells refused from failed.
+        "older-refused": (
+            unrecorded_failure,
+            LABEL_CONFIRMATION_REFUSED,
+            {"code": "holdout_not_locked", "message": "There is no locked holdout to confirm."},
+        ),
+        "older-failed": (
+            unrecorded_failure,
+            LABEL_CONFIRMATION_FAILED,
+            {"code": "job_failed", "message": "job failed"},
+        ),
         "older-cancelled": (
             _record(state="cancelled", confirmation=True, reveal=UNRECORDED),
             LABEL_CONFIRMATION_CANCELLED,
+            None,
         ),
     }
     paths = {}
-    for job_id, (record, _expected) in files.items():
+    for job_id, (record, _expected, error) in files.items():
         paths[job_id] = _write_job_file(
-            home, job_id, {"job": _job(job_id, record["state"]), "result": None, "run": record, "coverage": None}
+            home,
+            job_id,
+            {"job": _job(job_id, record["state"], error), "result": None, "run": record, "coverage": None},
         )
     # Before M29.1: no run record at all.
     paths["older-no-record"] = _write_job_file(
@@ -363,7 +458,7 @@ def test_records_written_before_labels_existed_load_and_read_the_same_label(home
 
     app = _build_app(home)
     csrf, session = _bootstrap_session(app)
-    for job_id, (_record_value, expected) in files.items():
+    for job_id, (_record_value, expected, _error) in files.items():
         body = _label(app, csrf, session, job_id)
         assert body["label"] == expected, job_id
         assert body["members"] is None
