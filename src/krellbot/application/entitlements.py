@@ -10,19 +10,24 @@ Two records on this computer hold commercial entitlement state:
   adds a SKU and a refund removes it. They decide whether a paid catalogue
   entry may install.
 
-Every entitlement reader goes through this module: the tick's entry gate
-(``run.tick``), paid install (``pack_library.install_from_catalogue``), the
-Packs view's entitlement lists (checkout and refund outcomes, through
-``checkout.read_entitlements``) and Settings' Trust & billing
-(``GET /api/v1/entitlements``).
+These readers go through this module, each for the record it needs:
+
+* the tick's entry gate (``run.tick``): the license cache only;
+* paid install (``pack_library.install_from_catalogue``): the SKU record only;
+* the Packs view's entitlement lists (checkout and refund outcomes, through
+  ``checkout.read_entitlements``): the SKU record only;
+* Settings' Trust & billing (``GET /api/v1/entitlements``): both.
+
+The one reader outside it is the CLI diagnostics line,
+``doctor._license_status``, which still calls ``license.read_cache``.
 
 This module only reads. It writes nothing, refreshes nothing and opens no
 socket. ``license.py`` keeps the signature check and the cache writer;
 ``checkout`` keeps the SKU writers. No license key is ever read here: the
 license cache holds only ``status``, ``period_end`` and ``grace_until``.
 
-Lapse (roadmap decision 10, D10 in M28). A refund, an expiry and a missing
-cache all reach the tick through the license cache:
+Lapse (roadmap decision 10, D10 in M28). An expiry and a missing cache reach
+the tick through the license cache:
 
 * packs from the paid catalogue open no new position once
   ``license.entries_allowed`` is false: after the grace date last verified
@@ -32,9 +37,9 @@ cache all reach the tick through the license cache:
   consult it, and export and diagnostics never read this module;
 * nothing is force-closed.
 
-A refund removes the SKU entitlement and leaves the license cache as it was,
-so new entries of a refunded pack follow the license cache like any other
-paid catalogue pack.
+A refund does not reach the tick. It removes the SKU entitlement and leaves
+the license cache as it was, so a refunded pack that is already armed keeps
+opening new positions until the license lapses.
 """
 
 from __future__ import annotations
@@ -62,7 +67,7 @@ class EntryGate:
 
     __slots__ = ("_cache", "_now")
 
-    def __init__(self, cache: dict | None, now: int) -> None:
+    def __init__(self, cache: dict | None, now: float) -> None:
         self._cache = cache
         self._now = now
 
@@ -71,14 +76,14 @@ class EntryGate:
 
         Only an arm whose record requires a license (a pack installed from
         the paid catalogue) is judged, so a free pack never evaluates the
-        cache. Exits and stops are not gated here.
+        cache or the clock. Exits and stops are not gated here.
         """
-        return requires_license and not kb_license.entries_allowed(self._cache, now=self._now)
+        return requires_license and not kb_license.entries_allowed(self._cache, now=int(self._now))
 
 
 def entry_gate(home: Path, *, now: float) -> EntryGate:
     """Read the license cache once for a tick's entry decisions."""
-    return EntryGate(kb_license.read_cache(home), int(now))
+    return EntryGate(kb_license.read_cache(home), now)
 
 
 def read_sku_entitlements(home: Path) -> list[str]:

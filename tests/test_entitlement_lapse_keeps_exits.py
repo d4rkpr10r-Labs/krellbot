@@ -18,7 +18,10 @@ and nothing here describes performance.
 
 from __future__ import annotations
 
+import ast
+import builtins
 import json
+import os
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -95,7 +98,7 @@ ACTIVE = IN_GRACE["active"]
 # ----------------------------------------------------------------- helpers
 
 
-def _pack(pack_id: str) -> dict:
+def _pack(pack_id: str, pair: str = PAIR, pct: int = 50) -> dict:
     return {
         "schema_version": 1,
         "id": pack_id,
@@ -106,8 +109,8 @@ def _pack(pack_id: str) -> dict:
         "indicators": {"sma2": {"fn": "sma", "src": "close", "len": 2}},
         "entry": ["close", "crosses_above", "sma2"],
         "exit": ["close", "crosses_below", "sma2"],
-        "risk": {"max_account_pct": 50, "stop": {"type": "pct", "pct": 10}},
-        "markets": [{"venue": VENUE, "pair": PAIR}],
+        "risk": {"max_account_pct": pct, "stop": {"type": "pct", "pct": 10}},
+        "markets": [{"venue": VENUE, "pair": pair}],
     }
 
 
@@ -147,13 +150,14 @@ def _apply(home: Path, state: tuple[dict | None, bool]) -> None:
         kb_license.write_cache(home, **cache)
 
 
-def _arm(home: Path, where: str = "catalog") -> str:
+def _arm(home: Path, where: str = "catalog", *, pack_id: str | None = None, pair: str = PAIR, pct: int = 50) -> str:
     """Arm an SMA pack from ``packs/catalog/`` (paid), ``packs/`` or ``packs/community/``."""
-    pack_id = PAID if where == "catalog" else f"{where}-sma"
+    if pack_id is None:
+        pack_id = PAID if where == "catalog" else f"{where}-sma"
     root = home / "packs" if where == "own" else home / "packs" / where
     root.mkdir(parents=True, exist_ok=True)
     path = root / f"{pack_id}.json"
-    path.write_text(json.dumps(_pack(pack_id)), encoding="utf-8")
+    path.write_text(json.dumps(_pack(pack_id, pair, pct)), encoding="utf-8")
     # ``requires_license`` is left to ``catalog.requires_license_for``, as the
     # workstation's paper arm does.
     assert run.arm_pack(path, venue=VENUE, mode="paper", paper_balance=Decimal(1000), home=home) == 0
@@ -171,19 +175,64 @@ def _venue(home: Path, feed: _Feed) -> PaperVenue:
     )
 
 
-def _tick(home: Path, venue: PaperVenue, feed: _Feed, bars: int) -> dict:
-    """Tick on the first ``bars`` bars and return this tick's journal detail."""
-    feed.n = bars
-    assert run.tick(venue=VENUE, venue_obj=venue, reader=feed.read, clock=feed.now, home=home) == 0
-    ticks = [
+def _tick_records(home: Path) -> list[dict]:
+    records = [
         json.loads(line)
         for path in sorted((home / "journal").glob("*.jsonl"))
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    ticks = [r for r in ticks if r.get("kind") == "tick"]
+    return [r for r in records if r.get("kind") == "tick"]
+
+
+def _tick(home: Path, venue: PaperVenue, feed: _Feed, bars: int, *, clock=None, reader=None) -> dict:
+    """Tick on the first ``bars`` bars and return this tick's last journal detail."""
+    feed.n = bars
+    rc = run.tick(
+        venue=VENUE,
+        venue_obj=venue,
+        reader=reader if reader is not None else feed.read,
+        clock=clock if clock is not None else feed.now,
+        home=home,
+    )
+    assert rc == 0
+    ticks = _tick_records(home)
     assert ticks and ticks[-1]["bar_ts"] == T0 + (bars - 1) * H
     return ticks[-1]["detail"]
+
+
+def _detail(home: Path, pack_id: str) -> dict:
+    return [r for r in _tick_records(home) if r["pack"] == pack_id][-1]["detail"]
+
+
+class _SnapshotHookVenue(PaperVenue):
+    """A paper venue that runs ``on_snapshot`` on its first snapshot."""
+
+    on_snapshot = None
+    snapshots = 0
+
+    def snapshot(self):  # type: ignore[override]
+        self.snapshots += 1
+        if self.snapshots == 1 and self.on_snapshot is not None:
+            self.on_snapshot()
+        return super().snapshot()
+
+
+def _hook_venue(home: Path, feed: _Feed) -> _SnapshotHookVenue:
+    return _SnapshotHookVenue(
+        VENUE,
+        rules_provider=lambda _pair: RULES,
+        candle_reader=feed.read,
+        home=home,
+        starting_cash=Decimal(1000),
+        clock=feed.now,
+    )
+
+
+def _write_raw_cache(home: Path, raw: bytes) -> None:
+    path = kb_license.cache_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(raw)
 
 
 def _sells(venue: PaperVenue) -> list:
@@ -263,6 +312,112 @@ def test_paid_pack_entries_continue_inside_grace(state, home):
     assert detail["entries_blocked"] is False
     assert Decimal(detail["entry_qty"]) > 0
     assert venue.owned_qty(PAIR) == Decimal(detail["entry_qty"])
+
+
+@pytest.mark.parametrize(
+    ("after_grace", "enters"),
+    [(0, True), (0.5, True), (0.999, True), (1, False), (1.5, False)],
+)
+def test_grace_date_covers_its_whole_last_second(after_grace, enters, home):
+    """The tick truncates its clock to whole seconds and allows ``now <= grace_until``."""
+    feed = _Feed(CROSS)
+    feed.n = ENTRY
+    grace = int(feed.now())
+    kb_license.write_cache(home, status="past_due", period_end=grace - 10, grace_until=grace)
+    _arm(home)
+    venue = _venue(home, feed)
+
+    detail = _tick(home, venue, feed, ENTRY, clock=lambda: grace + after_grace)
+
+    assert detail["reason"] == "entry"
+    assert detail["entries_blocked"] is (not enters)
+    assert (Decimal(detail["entry_qty"]) > 0) is enters
+    assert (venue.owned_qty(PAIR) > 0) is enters
+
+
+@pytest.mark.parametrize("rewrite_during", ["first_venue_snapshot", "first_arm_candle_read"])
+def test_tick_reads_the_license_once_at_tick_start(rewrite_during, home, monkeypatch):
+    """Two paid arms are judged by the cache as it was before the first venue call."""
+    kb_license.write_cache(home, **ACTIVE[0])
+    _arm(home, pack_id="paid-a", pair="SUIUSD", pct=30)
+    _arm(home, pack_id="paid-b", pair="ADAUSD", pct=30)
+    feed = _Feed(CROSS)
+    venue = _hook_venue(home, feed)
+    reads: list[int] = []
+    real_read_cache = kb_license.read_cache
+
+    def counting_read_cache(home_arg):
+        reads.append(1)
+        return real_read_cache(home_arg)
+
+    monkeypatch.setattr(kb_license, "read_cache", counting_read_cache)
+    fired: list[str] = []
+
+    def lapse_now() -> None:
+        fired.append(rewrite_during)
+        kb_license.write_cache(home, **LAPSES["past_due_after_grace"][0])
+
+    arm_reads: list[str] = []
+
+    def reader(venue_name: str, pair: str) -> list[Candle]:
+        arm_reads.append(pair)
+        if rewrite_during == "first_arm_candle_read" and len(arm_reads) == 1:
+            lapse_now()
+        return feed.read(venue_name, pair)
+
+    if rewrite_during == "first_venue_snapshot":
+        venue.on_snapshot = lapse_now
+
+    _tick(home, venue, feed, ENTRY, reader=reader)
+
+    assert fired == [rewrite_during]
+    assert len(reads) == 1
+    for pack_id, pair in (("paid-a", "SUIUSD"), ("paid-b", "ADAUSD")):
+        detail = _detail(home, pack_id)
+        assert detail["entries_blocked"] is False, pack_id
+        assert Decimal(detail["entry_qty"]) > 0, pack_id
+        assert venue.owned_qty(pair) > 0, pack_id
+    # The next tick reads the lapsed cache.
+    assert kb_entitlements.entry_gate(home, now=feed.now()).blocks_entries(True) is True
+
+
+@pytest.mark.parametrize("broken", ["not_utf8", "directory"])
+def test_unreadable_license_cache_error_surfaces_from_the_tick(broken, home):
+    """An unreadable cache is not read as "no license": its error leaves the tick before any venue call.
+
+    Today's behaviour on main and here. PARKING records that it also stops
+    that tick's exits; if the owner changes it, this test changes with it.
+    """
+    _arm(home)
+    path = kb_license.cache_path(home)
+    if broken == "directory":
+        path.mkdir(parents=True)
+    else:
+        _write_raw_cache(home, b"\xff\xfe\x00not utf-8")
+    feed = _Feed(CROSS)
+    venue = _hook_venue(home, feed)
+
+    with pytest.raises((OSError, UnicodeDecodeError)):
+        run.tick(venue=VENUE, venue_obj=venue, reader=feed.read, clock=feed.now, home=home)
+
+    assert venue.snapshots == 0
+    assert _tick_records(home) == []
+
+
+def test_infinite_grace_date_error_surfaces_from_the_tick(home):
+    """``grace_until: Infinity`` raises out of the gate instead of reading as lapsed.
+
+    Today's behaviour on main and here; see PARKING.
+    """
+    _arm(home)
+    _write_raw_cache(home, b'{"status": "active", "period_end": 1, "grace_until": Infinity}')
+    feed = _Feed(CROSS)
+    venue = _venue(home, feed)
+
+    with pytest.raises(OverflowError):
+        run.tick(venue=VENUE, venue_obj=venue, reader=feed.read, clock=feed.now, home=home)
+
+    assert venue.owned_qty(PAIR) == 0
 
 
 @pytest.mark.parametrize("lapse", sorted(LAPSES))
@@ -431,14 +586,45 @@ def test_tick_install_and_entitlement_views_agree_through_the_facade(state, enti
     assert _install(home) == ("installed" if entitled else "activation_required")
 
 
+_FACADE = "krellbot.application.entitlements"
+
+
+def _first_caller_outside_pathlib(frame) -> str | None:
+    """The module that asked for a file, skipping ``pathlib``'s own frames."""
+    while frame is not None and str(frame.f_globals.get("__name__", "")).startswith(("pathlib", "io")):
+        frame = frame.f_back
+    return None if frame is None else frame.f_globals.get("__name__")
+
+
+def _run_source_reads_no_license_directly() -> None:
+    """No module under ``run/`` imports ``krellbot.license`` or names its readers."""
+    run_dir = Path(run.__file__).resolve().parent
+    sources = sorted(run_dir.glob("*.py"))
+    assert sources
+    for source in sources:
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert all(alias.name != "krellbot.license" for alias in node.names), source
+            elif isinstance(node, ast.ImportFrom):
+                assert not (node.module or "").endswith("license"), source
+                assert all(alias.name != "license" for alias in node.names), source
+            elif isinstance(node, ast.Attribute):
+                assert node.attr not in {"read_cache", "entries_allowed"}, (source, node.lineno)
+            elif isinstance(node, ast.Name):
+                assert node.id not in {"kb_license", "read_cache", "entries_allowed"}, (source, node.lineno)
+    assert not hasattr(run, "kb_license")
+
+
 def test_every_reader_reads_the_records_through_the_facade(home, monkeypatch):
-    """The tick, install, the Packs view and Settings read through one service."""
+    """The tick, install, the Packs view and Settings read both records only through one service."""
+    _run_source_reads_no_license_directly()
     calls: list[str] = []
 
     def guarded(name: str, real):
         def wrapper(*args, **kwargs):
             caller = sys._getframe(1).f_globals.get("__name__")
-            assert caller == "krellbot.application.entitlements", f"{name} read directly by {caller}"
+            assert caller == _FACADE, f"{name} read directly by {caller}"
             calls.append(name)
             return real(*args, **kwargs)
 
@@ -457,6 +643,32 @@ def test_every_reader_reads_the_records_through_the_facade(home, monkeypatch):
     for name in ("entry_gate", "snapshot", "read_sku_entitlements", "has_sku_entitlement"):
         monkeypatch.setattr(kb_entitlements, name, spy(name, getattr(kb_entitlements, name)))
 
+    # The SKU record is opened for reading only by the facade.
+    sku_path = kb_entitlements.sku_entitlements_path(home)
+    real_path_open = Path.open
+    real_open = builtins.open
+
+    def check_sku_read(target: object, mode: str) -> None:
+        if not isinstance(target, (str, os.PathLike)) or Path(target) != sku_path:
+            return
+        if any(flag in mode for flag in "wax+"):
+            return
+        # Frame 0 is this check, frame 1 the patched open, frame 2 its caller.
+        caller = _first_caller_outside_pathlib(sys._getframe(2))
+        assert caller == _FACADE, f"sku-entitlements.json read directly by {caller}"
+        calls.append("sku.read")
+
+    def guarded_path_open(self, mode="r", *args, **kwargs):
+        check_sku_read(self, mode)
+        return real_path_open(self, mode, *args, **kwargs)
+
+    def guarded_open(file, mode="r", *args, **kwargs):
+        check_sku_read(file, mode)
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guarded_path_open)
+    monkeypatch.setattr(builtins, "open", guarded_open)
+
     _apply(home, ACTIVE)
     _seed_paid_catalogue(home)
     payments = checkout.FakePaymentTransport()
@@ -464,29 +676,34 @@ def test_every_reader_reads_the_records_through_the_facade(home, monkeypatch):
     calls.clear()
     outcome = checkout.start_checkout(home, PAID, transport=payments, now=3)
     assert outcome.entitlements == (PAID,)
-    assert "read_sku_entitlements" in calls
+    assert "read_sku_entitlements" in calls and "sku.read" in calls
 
     calls.clear()
     assert _install(home) == "installed"
-    assert "has_sku_entitlement" in calls
+    assert "has_sku_entitlement" in calls and "sku.read" in calls
 
-    _arm(home)
+    # Two paid arms in one tick: the cache is read once, and judged once per arm.
+    _arm(home, pack_id="paid-a", pair="SUIUSD", pct=30)
+    _arm(home, pack_id="paid-b", pair="ADAUSD", pct=30)
     feed = _Feed(CROSS)
     calls.clear()
-    detail = _tick(home, _venue(home, feed), feed, ENTRY)
-    assert detail["entries_blocked"] is False
+    _tick(home, _venue(home, feed), feed, ENTRY)
+    assert _detail(home, "paid-a")["entries_blocked"] is False
+    assert _detail(home, "paid-b")["entries_blocked"] is False
     assert calls.count("entry_gate") == 1
-    assert "license.read_cache" in calls and "license.entries_allowed" in calls
+    assert calls.count("license.read_cache") == 1
+    assert calls.count("license.entries_allowed") == 2
 
     calls.clear()
     body = _entitlements_route(home, feed.now())
     assert body["sku_entitlements"] == [PAID]
-    assert "snapshot" in calls and "license.read_cache" in calls
+    assert body["license_gated_packs"] == ["paid-a", "paid-b"]
+    assert "snapshot" in calls and "license.read_cache" in calls and "sku.read" in calls
 
     calls.clear()
     outcome = checkout.request_refund(home, PAID, transport=payments, now=5)
     assert outcome.entitlements == ()
-    assert "read_sku_entitlements" in calls
+    assert "read_sku_entitlements" in calls and "sku.read" in calls
 
 
 def test_facade_writes_nothing(home):
@@ -511,9 +728,11 @@ def test_facade_writes_nothing(home):
     ]
 
 
-def test_settings_disclosure_names_the_one_entitlement_service(home):
+def test_settings_disclosure_says_a_refund_does_not_stop_entries(home):
     rules = {rule["key"]: rule["text"] for rule in _entitlements_route(home, 1)["rules"]}
     text = rules["records_can_disagree"]
-    assert "One local entitlement service reads both" in text
-    assert "today" not in text
+    assert "The license status decides new entries. The SKU entitlements decide paid installs." in text
+    assert "separate records on this computer and can disagree" in text
     assert "A refund removes the SKU entitlement but does not change the license status" in text
+    assert "keeps opening new positions until the license lapses" in text
+    assert "today" not in text

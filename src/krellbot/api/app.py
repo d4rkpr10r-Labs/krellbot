@@ -1432,10 +1432,11 @@ def _fleet_freshness_view(home: Path) -> dict:
 # gate (``license.entries_allowed`` on armed records whose
 # ``requires_license`` came from ``catalog.requires_license_for``), the
 # paid-install check (the SKU entitlements), and the export and diagnostics
-# routes, which never read the license. The tick gate, paid install, the
-# Packs view and this route read both records through one service,
-# ``application.entitlements`` (M29.13). No price or plan is named here until
-# the owner decides one (M28.34).
+# routes, which never read the license. Readers go through one service,
+# ``application.entitlements`` (M29.13): the tick gate reads the license cache
+# only, paid install and the Packs view read the SKU entitlements only, and
+# this route reads both. No price or plan is named here until the owner
+# decides one (M28.34).
 _ENTITLEMENT_RULES: tuple[tuple[str, str, str], ...] = (
     (
         "paid_catalogue_entries_need_license",
@@ -1501,9 +1502,10 @@ _ENTITLEMENT_RULES: tuple[tuple[str, str, str], ...] = (
         "records_can_disagree",
         "records",
         (
-            "The license status (new entries) and the SKU entitlements (paid installs) are separate records on "
-            "this computer and can disagree. One local entitlement service reads both for the tick, installs, "
-            "Packs and this page. A refund removes the SKU entitlement but does not change the license status."
+            "The license status decides new entries. The SKU entitlements decide paid installs. They are "
+            "separate records on this computer and can disagree. A refund removes the SKU entitlement but does "
+            "not change the license status, so a refunded pack that is already running keeps opening new "
+            "positions until the license lapses."
         ),
     ),
 )
