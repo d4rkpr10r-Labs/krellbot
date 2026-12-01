@@ -24,6 +24,11 @@ export type RunRequest = {
   /** The strategy's market. Omitted: the engine runs the pack's only market. */
   venue?: string;
   pair?: string;
+  /**
+   * `true` asks to score the strategy's locked holdout: a confirmation run,
+   * recorded as a reveal. Anything else sends no confirmation.
+   */
+  confirmation?: boolean;
 };
 
 /** One market a strategy trades: a paper venue and its pair. */
@@ -134,6 +139,38 @@ export type ResearchCoverage = {
   dropped_rows: number | null;
 };
 
+/** One recorded reveal of a locked holdout: a confirmation run, never a score. */
+export type HoldoutReveal = {
+  /** The running count: 1 for the first confirmation run. */
+  count: number;
+  revealed_at: string;
+  revealed_by: string;
+  job_id: string;
+  run_id: string | null;
+};
+
+/** The holdout locked for one strategy on one market and timeframe. */
+export type HoldoutLock = {
+  venue: string;
+  pair: string;
+  tf: string;
+  holdout_from_ms: number;
+  holdout_to_ms: number;
+  locked_at: string;
+  reveal_count: number;
+  /** The same count as the confirmation jobs' own records keep it. */
+  job_record_reveal_count: number;
+  reveals: HoldoutReveal[];
+};
+
+/** `GET /api/v1/research/holdout-locks/{strategy_id}`. */
+export type HoldoutLocks = {
+  strategy_id: string;
+  locks: HoldoutLock[];
+  /** True when the lock file shows fewer reveals than the job records. */
+  reveals_missing: boolean;
+};
+
 export type ResearchClient = {
   submitRun(request: RunRequest): Promise<ResearchJobSummary>;
   cancelJob(jobId: string): Promise<void>;
@@ -150,6 +187,10 @@ export type ResearchClient = {
   getCoverage?(jobId: string): Promise<ResearchCoverage | null>;
   /** The markets of a saved revision's pack; `null` when they cannot be read. */
   getPackMarkets?(revisionId: string): Promise<PackMarket[] | null>;
+  /** A saved revision's strategy id (its pack's `id`); `null` when it cannot be read. */
+  getStrategyId?(revisionId: string): Promise<string | null>;
+  /** A strategy's locked holdouts and their reveals; `null` when unavailable or malformed. */
+  getHoldoutLocks?(strategyId: string): Promise<HoldoutLocks | null>;
 };
 
 /** The markets named in a saved revision's body, or `null` when it names none. */
@@ -184,6 +225,127 @@ export function readPackMarkets(raw: unknown): PackMarket[] | null {
 
 const DECIMAL_TEXT = /^-?\d+(\.\d+)?$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+// A pack id as the pack schema writes it.
+const STRATEGY_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/** A saved revision's strategy id (its pack's `id`), or `null` when it names none. */
+export function readPackStrategyId(raw: unknown): string | null {
+  if (raw === null || typeof raw !== "object") {
+    return null;
+  }
+  const pack = (raw as { pack?: unknown }).pack;
+  if (pack === null || typeof pack !== "object") {
+    return null;
+  }
+  const id = (pack as { id?: unknown }).id;
+  return typeof id === "string" && STRATEGY_ID.test(id) ? id : null;
+}
+
+function readText(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+function readStamp(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) ? value : null;
+}
+
+function readHoldoutReveal(raw: unknown, count: number): HoldoutReveal | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  const revealedAt = readText(r.revealed_at);
+  const revealedBy = readText(r.revealed_by);
+  const jobId = readText(r.job_id);
+  const runId = r.run_id;
+  if (
+    r.count !== count ||
+    revealedAt === null ||
+    revealedBy === null ||
+    jobId === null ||
+    !(runId === null || (typeof runId === "string" && SHA256_HEX.test(runId)))
+  ) {
+    return null;
+  }
+  return { count, revealed_at: revealedAt, revealed_by: revealedBy, job_id: jobId, run_id: runId };
+}
+
+function readHoldoutLock(raw: unknown): HoldoutLock | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const l = raw as Record<string, unknown>;
+  const venue = readText(l.venue);
+  const pair = readText(l.pair);
+  const tf = readText(l.tf);
+  const from = readStamp(l.holdout_from_ms);
+  const to = readStamp(l.holdout_to_ms);
+  const lockedAt = readText(l.locked_at);
+  const revealCount = readCount(l.reveal_count);
+  const onJobs = readCount(l.job_record_reveal_count);
+  if (
+    venue === null ||
+    pair === null ||
+    tf === null ||
+    from === null ||
+    to === null ||
+    lockedAt === null ||
+    revealCount === null ||
+    onJobs === null ||
+    !Array.isArray(l.reveals) ||
+    l.reveals.length !== revealCount
+  ) {
+    return null;
+  }
+  const reveals: HoldoutReveal[] = [];
+  for (const [index, item] of l.reveals.entries()) {
+    const reveal = readHoldoutReveal(item, index + 1);
+    if (reveal === null) {
+      return null;
+    }
+    reveals.push(reveal);
+  }
+  return {
+    venue,
+    pair,
+    tf,
+    holdout_from_ms: from,
+    holdout_to_ms: to,
+    locked_at: lockedAt,
+    reveal_count: revealCount,
+    job_record_reveal_count: onJobs,
+    reveals,
+  };
+}
+
+/**
+ * Validate a holdout-locks body. A missing, wrong-typed or inconsistent field
+ * makes the whole answer unavailable rather than showing an invented count.
+ */
+export function readHoldoutLocks(raw: unknown): HoldoutLocks | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const strategyId = readText(obj.strategy_id);
+  if (strategyId === null || !Array.isArray(obj.locks) || typeof obj.reveals_missing !== "boolean") {
+    return null;
+  }
+  const locks: HoldoutLock[] = [];
+  for (const item of obj.locks) {
+    const lock = readHoldoutLock(item);
+    if (lock === null) {
+      return null;
+    }
+    locks.push(lock);
+  }
+  return { strategy_id: strategyId, locks, reveals_missing: obj.reveals_missing };
+}
+
+/** "Revealed 1 time", "Revealed 3 times". */
+export function holdoutRevealWords(count: number): string {
+  return `Revealed ${count} ${count === 1 ? "time" : "times"}`;
+}
 
 /**
  * Validate a run-record body. A wrong-typed field makes the whole identity
@@ -566,6 +728,9 @@ export function createHttpClient(): ResearchClient {
       if (typeof request.holdoutToMs === "number") {
         body.holdout_to_ms = request.holdoutToMs;
       }
+      if (request.confirmation === true) {
+        body.confirmation = true;
+      }
       const raw = (await postJson("/api/v1/research/jobs", body)) as {
         id?: string;
         state?: string;
@@ -676,6 +841,18 @@ export function createHttpClient(): ResearchClient {
         `/api/v1/strategies/drafts/${encodeURIComponent(revisionId)}`,
       );
       return readPackMarkets(raw);
+    },
+    async getStrategyId(revisionId: string): Promise<string | null> {
+      const raw = await getJson(
+        `/api/v1/strategies/drafts/${encodeURIComponent(revisionId)}`,
+      );
+      return readPackStrategyId(raw);
+    },
+    async getHoldoutLocks(strategyId: string): Promise<HoldoutLocks | null> {
+      const raw = await getJson(
+        `/api/v1/research/holdout-locks/${encodeURIComponent(strategyId)}`,
+      );
+      return readHoldoutLocks(raw);
     },
   };
 }

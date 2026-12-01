@@ -10,7 +10,10 @@ import {
 import {
   RESEARCH_DEFAULT_SLIPPAGE_BPS,
   RESEARCH_FEE_MODEL_LABEL,
+  holdoutRevealWords,
   type FillLeg,
+  type HoldoutLock,
+  type HoldoutLocks,
   type PackMarket,
   researchCoverageLine,
   researchCoverageMissingBars,
@@ -38,6 +41,7 @@ import {
   formatQuantity,
   roundHalfEven,
 } from "../../components/format/decimalFormat";
+import { plainTime } from "../../components/format/timeFormat";
 import { ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
 import { TraceCsvExport } from "./TraceCsvExport";
 import { summarizeResearchJobError } from "./researchJobErrorLabel";
@@ -644,6 +648,25 @@ function formatFillLeg(leg: FillLeg, exact = false): string {
   return `${leg.side} ${qty} @ ${price} · fee ${fee}${leg.is_stop ? " · stop" : ""}`;
 }
 
+/** The strategy's holdout locks, as read for the revision on screen. */
+type HoldoutLocksLoad =
+  | { status: "loading" }
+  | { status: "loaded"; locks: HoldoutLocks }
+  | { status: "unavailable" };
+
+const CONFIRMATION_NOTE =
+  "Scores the locked holdout. Krellbot records every confirmation run as a reveal.";
+
+/** "Locked holdout · kraken SUIUSD 1h: Mar 2, 8:00 AM → Mar 2, 11:00 AM", with the exact stamps for a title. */
+function holdoutLockLine(lock: HoldoutLock): { text: string; title: string } {
+  const from = plainTime(lock.holdout_from_ms);
+  const to = plainTime(lock.holdout_to_ms);
+  return {
+    text: `Locked holdout · ${lock.venue} ${lock.pair} ${lock.tf}: ${from.text} → ${to.text}`,
+    title: `${from.iso ?? lock.holdout_from_ms} → ${to.iso ?? lock.holdout_to_ms}`,
+  };
+}
+
 export function ResearchView({
   client,
   revisionId,
@@ -674,6 +697,22 @@ export function ResearchView({
   const [toEditedUtcLast, setToEditedUtcLast] = useState(false);
   const [holdoutFromEditedUtcLast, setHoldoutFromEditedUtcLast] = useState(false);
   const [holdoutToEditedUtcLast, setHoldoutToEditedUtcLast] = useState(false);
+  // A confirmation run scores the locked holdout and is recorded as a reveal.
+  // It is asked for one run at a time: Run clears it.
+  const [confirmation, setConfirmation] = useState(false);
+  // The saved revision's strategy id, which names its holdout locks.
+  const [strategyRead, setStrategyRead] = useState<
+    { revisionId: string; id: string | null } | null
+  >(null);
+  const strategyId =
+    revisionId && strategyRead !== null && strategyRead.revisionId === revisionId
+      ? strategyRead.id
+      : null;
+  // The strategy's locks, read again whenever a job ends (a run can lock or reveal).
+  const [locksRead, setLocksRead] = useState<
+    { strategyId: string; load: HoldoutLocksLoad } | null
+  >(null);
+  const [locksVersion, setLocksVersion] = useState(0);
   const [jobId, setJobId] = useState<string | null>(null);
   const jobIdRef = useRef<string | null>(null);
   // issue282 D-cancel-late-503: jobIdRef tracks the poll loop's identity
@@ -768,6 +807,55 @@ export function ResearchView({
       current = false;
     };
   }, [client, revisionId]);
+
+  useEffect(() => {
+    const readStrategyId = client.getStrategyId;
+    if (!revisionId || readStrategyId === undefined) {
+      return;
+    }
+    let current = true;
+    readStrategyId.call(client, revisionId).then(
+      (id) => {
+        if (current) setStrategyRead({ revisionId, id });
+      },
+      () => {
+        if (current) setStrategyRead({ revisionId, id: null });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [client, revisionId]);
+
+  useEffect(() => {
+    const readLocks = client.getHoldoutLocks;
+    if (strategyId === null || readLocks === undefined) {
+      return;
+    }
+    let current = true;
+    // A reread keeps the lock on screen until the new answer arrives.
+    setLocksRead((prev) =>
+      prev !== null && prev.strategyId === strategyId
+        ? prev
+        : { strategyId, load: { status: "loading" } },
+    );
+    readLocks.call(client, strategyId).then(
+      (locks) => {
+        if (current) {
+          setLocksRead({
+            strategyId,
+            load: locks === null ? { status: "unavailable" } : { status: "loaded", locks },
+          });
+        }
+      },
+      () => {
+        if (current) setLocksRead({ strategyId, load: { status: "unavailable" } });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [client, strategyId, locksVersion]);
 
   // Fills are only shown in the selected-bar detail, so they are read once
   // per loaded result, when a bar is first selected. A run never selected
@@ -1003,11 +1091,16 @@ export function ResearchView({
       if (holdoutToValue !== null) {
         request.holdoutToMs = holdoutToValue;
       }
+      if (confirmation) {
+        request.confirmation = true;
+      }
       runInFlight.current = true;
       setSubmitting(true);
       setSubmitFailed(false);
       try {
         const summary = await client.submitRun(request);
+        // One confirmation run per check: the next run is a development run.
+        setConfirmation(false);
         setJobId(summary.id);
         jobIdRef.current = summary.id;
         liveJobIdRef.current = summary.id;
@@ -1044,6 +1137,14 @@ export function ResearchView({
       if (snap === null) {
         await new Promise((resolve) => setTimeout(resolve, intervalMs));
         continue;
+      }
+      if (
+        snap.state === "succeeded" ||
+        snap.state === "failed" ||
+        snap.state === "cancelled"
+      ) {
+        // A finished run may have locked a holdout or revealed one.
+        setLocksVersion((version) => version + 1);
       }
       if (snap.state === "succeeded") {
         if (jobIdRef.current !== targetJobId) {
@@ -1284,6 +1385,81 @@ export function ResearchView({
     holdoutFrom.trim() === "" && holdoutTo.trim() === ""
       ? NOT_SET
       : `${holdoutFrom.trim() || "…"} → ${holdoutTo.trim() || "…"}`;
+  const inUseConfirmation = confirmation ? "yes, scores the locked holdout" : "no";
+
+  // The holdout lock for the market the next run uses (every market when none is read).
+  const locksLoad =
+    strategyId !== null && locksRead !== null && locksRead.strategyId === strategyId
+      ? locksRead.load
+      : null;
+  const holdoutMarket = markets[marketIndex] ?? markets[0];
+  const renderHoldoutLock = (): JSX.Element => {
+    if (!revisionId) {
+      return (
+        <p className="kbot-research__hint">
+          Holdout locks show here for a saved revision.
+        </p>
+      );
+    }
+    const reading =
+      client.getStrategyId !== undefined &&
+      client.getHoldoutLocks !== undefined &&
+      (strategyRead === null ||
+        strategyRead.revisionId !== revisionId ||
+        (strategyId !== null && (locksLoad === null || locksLoad.status === "loading")));
+    if (reading) {
+      return <p className="kbot-research__hint">Checking the holdout lock…</p>;
+    }
+    if (locksLoad === null || locksLoad.status !== "loaded") {
+      return <p className="kbot-research__hint">Holdout lock unavailable.</p>;
+    }
+    const shown = locksLoad.locks.locks.filter(
+      (lock) =>
+        holdoutMarket === undefined ||
+        (lock.venue === holdoutMarket.venue && lock.pair === holdoutMarket.pair),
+    );
+    return (
+      <>
+        {shown.length === 0 ? (
+          <p className="kbot-research__hint" data-testid="research-holdout-lock-none">
+            No holdout locked yet. A run that succeeds with holdout dates locks them.
+          </p>
+        ) : (
+          <ul className="kbot-research__holdout-locks">
+            {shown.map((lock) => {
+              const line = holdoutLockLine(lock);
+              return (
+                <li key={`${lock.venue} ${lock.pair} ${lock.tf}`}>
+                  <span
+                    className="kbot-research__holdout-bounds"
+                    data-testid="research-holdout-lock-bounds"
+                    title={line.title}
+                  >
+                    {line.text}
+                  </span>
+                  <span
+                    className="kbot-research__holdout-reveals"
+                    data-testid="research-holdout-reveals"
+                  >
+                    {holdoutRevealWords(lock.reveal_count)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {locksLoad.locks.reveals_missing ? (
+          <p
+            className="kbot-research__holdout-tamper"
+            data-testid="research-holdout-lock-tamper"
+            role="status"
+          >
+            {"The lock file shows fewer reveals than this strategy's jobs recorded. It may have been edited."}
+          </p>
+        ) : null}
+      </>
+    );
+  };
 
   return (
     <section
@@ -1418,7 +1594,8 @@ export function ResearchView({
           </h2>
           <p className="kbot-research__panel-note">
             Exact epoch-millisecond bounds submitted to the engine. Holdout
-            bounds are optional but must be set as a pair.
+            bounds are optional but must be set as a pair. The first run that
+            succeeds with them locks them for this strategy and market.
           </p>
           <div className="kbot-research__window-grid">
             <div className="kbot-research__window-ms">
@@ -1508,6 +1685,36 @@ export function ResearchView({
               onHoldoutToUtcChange={handleHoldoutToUtcChange}
             />
           </div>
+          <div
+            className="kbot-research__holdout-lock"
+            data-testid="research-holdout-lock"
+            aria-live="polite"
+          >
+            {renderHoldoutLock()}
+          </div>
+          <label
+            className="kbot-research__confirm"
+            htmlFor="kbot-research-confirmation"
+          >
+            <input
+              id="kbot-research-confirmation"
+              type="checkbox"
+              data-testid="research-confirmation"
+              checked={confirmation}
+              onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                setConfirmation(event.target.checked)
+              }
+            />
+            <span className="kbot-research__confirm-copy">
+              <span className="kbot-research__confirm-title">Confirmation run</span>
+              <span
+                className="kbot-research__hint"
+                data-testid="research-confirmation-note"
+              >
+                {CONFIRMATION_NOTE}
+              </span>
+            </span>
+          </label>
         </section>
 
         <section
@@ -1592,6 +1799,15 @@ export function ResearchView({
           <span className="kbot-research__inuse-label">Holdout (ms)</span>
           <span className="kbot-research__inuse-value" data-testid="research-inuse-holdout">
             {inUseHoldout}
+          </span>
+        </div>
+        <div className="kbot-research__inuse-item">
+          <span className="kbot-research__inuse-label">Confirmation</span>
+          <span
+            className="kbot-research__inuse-value"
+            data-testid="research-inuse-confirmation"
+          >
+            {inUseConfirmation}
           </span>
         </div>
         <div className="kbot-research__inuse-item">

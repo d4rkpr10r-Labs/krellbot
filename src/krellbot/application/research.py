@@ -40,6 +40,14 @@ Strategy compatibility contracts:
     (`research.window_pins`): a pinned window that resolves to other bytes
     refuses with `window_changed`. The service only reads the pin store;
     the job layer records a pin only for a job that succeeds.
+  * Every run of a pack with an `id` is checked against the holdout locked
+    for its `(id, venue, pair, timeframe)` (`research.holdout_locks`):
+    other declared bounds refuse with `holdout_lock_changed`, and a scored
+    window that overlaps the lock refuses with `holdout_overlap` unless the
+    request is a confirmation run (`confirmation=True`). The service only
+    reads the lock store; a success that declared bounds or confirmed
+    carries `holdout_check`, from which the job layer records the lock or
+    the reveal with its own clock.
 """
 
 from __future__ import annotations
@@ -63,6 +71,20 @@ from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle
 from krellbot.research.datasets import coverage_label, manifest_for_sha256
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
+from krellbot.research.holdout_locks import (
+    CODE_CONFIRMATION_OUTSIDE_HOLDOUT,
+    CODE_HOLDOUT_LOCK_CHANGED,
+    CODE_HOLDOUT_LOCKS_UNREADABLE,
+    CODE_HOLDOUT_NOT_LOCKED,
+    ConfirmationOutsideHoldout,
+    HoldoutCheck,
+    HoldoutLockChanged,
+    HoldoutLockKey,
+    HoldoutLocksUnreadable,
+    HoldoutNotLocked,
+    LockedHoldoutOverlap,
+    check_holdout_lock,
+)
 from krellbot.research.window_pins import (
     CODE_INVALID_PIN_ID,
     CODE_WINDOW_CHANGED,
@@ -152,6 +174,8 @@ class ResearchRequest:
     nodes: list | None = None
     # Names a persisted window pin (`research.window_pins`); None runs unpinned.
     pin_id: str | None = None
+    # Only ``True`` asks to score a locked holdout; the job layer records it as a reveal.
+    confirmation: bool = False
 
 
 @dataclass(frozen=True)
@@ -181,6 +205,10 @@ class ResearchResult:
     # once the window resolved, refusals included; ``None`` before that.
     # Never part of `legacy_receipt` or `detail`.
     coverage: dict | None = None
+    # On a success that declared holdout bounds or confirmed a locked holdout,
+    # what the job layer records (`research.holdout_locks.HoldoutCheck`);
+    # ``None`` otherwise. Never part of `legacy_receipt` or `detail`.
+    holdout_check: HoldoutCheck | None = None
 
 
 class ResearchService:
@@ -371,6 +399,7 @@ class ResearchService:
                 refusal=refusal,
             )
 
+        declared: tuple[int, int] | None = None
         if request.holdout_from_ms is not None or request.holdout_to_ms is not None:
             if (
                 request.holdout_from_ms is None
@@ -388,15 +417,34 @@ class ResearchService:
                     detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
                     refusal=refusal,
                 )
-            scored_from = candles[0].ts_ms
-            scored_to = candles[-1].ts_ms
+            declared = (int(request.holdout_from_ms), int(request.holdout_to_ms))
+
+        scored_from = candles[0].ts_ms
+        scored_to = candles[-1].ts_ms
+        confirmation = request.confirmation is True
+        holdout_check, refusal = self._check_holdout_lock(
+            pack,
+            venue=request.venue,
+            pair=pair,
+            tf=timeframe,
+            declared=declared,
+            scored_from_ms=scored_from,
+            scored_to_ms=scored_to,
+            confirmation=confirmation,
+        )
+        if refusal is not None:
+            return ResearchResult(
+                ok=False,
+                legacy_receipt=None,
+                detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
+                refusal=refusal,
+            )
+
+        # A confirmation run's declared bounds are the lock it may score; the
+        # lock check above has already held its window to them.
+        if declared is not None and not confirmation:
             try:
-                assert_disjoint(
-                    scored_from,
-                    scored_to,
-                    int(request.holdout_from_ms),
-                    int(request.holdout_to_ms),
-                )
+                assert_disjoint(scored_from, scored_to, declared[0], declared[1])
             except HoldoutOverlap:
                 refusal = {
                     "code": CODE_HOLDOUT_OVERLAP,
@@ -544,6 +592,7 @@ class ResearchService:
             refusal=None,
             fills=fills,
             costs=costs,
+            holdout_check=holdout_check,
         )
 
     def run_with_cost_reruns(self, request: ResearchRequest) -> ResearchResult:
@@ -747,6 +796,62 @@ class ResearchService:
         if cached:
             return f"content-addressed cache {request.venue}/{pair}/{tf}"
         return SOURCE_KIND_USER_CSV
+
+    def _check_holdout_lock(
+        self,
+        pack: dict,
+        *,
+        venue: str,
+        pair: str,
+        tf: str,
+        declared: tuple[int, int] | None,
+        scored_from_ms: int,
+        scored_to_ms: int,
+        confirmation: bool,
+    ) -> tuple[HoldoutCheck | None, dict | None]:
+        """Check the run against its key's holdout lock; read-only.
+
+        Returns ``(check, refusal)``: ``check`` names what the job layer
+        records for a run that declared bounds or confirmed, ``refusal`` the
+        refusal of a run the lock does not allow. The lock's key is the
+        pack's ``id`` and the run's venue, pair and timeframe.
+        """
+        strategy_id = pack.get("id")
+        if not isinstance(strategy_id, str) or not strategy_id:
+            if confirmation:
+                return None, {"code": CODE_HOLDOUT_NOT_LOCKED, "message": str(HoldoutNotLocked(None))}
+            return None, None
+        key = HoldoutLockKey(strategy_id=strategy_id, venue=venue, pair=pair, tf=tf)
+        try:
+            check_holdout_lock(
+                self._home,
+                key,
+                declared=declared,
+                scored_from_ms=scored_from_ms,
+                scored_to_ms=scored_to_ms,
+                confirmation=confirmation,
+            )
+        except HoldoutLocksUnreadable as exc:
+            return None, {"code": CODE_HOLDOUT_LOCKS_UNREADABLE, "message": str(exc)}
+        except HoldoutLockChanged as exc:
+            return None, {"code": CODE_HOLDOUT_LOCK_CHANGED, "message": str(exc)}
+        except LockedHoldoutOverlap as exc:
+            return None, {"code": CODE_HOLDOUT_OVERLAP, "message": str(exc)}
+        except HoldoutNotLocked as exc:
+            return None, {"code": CODE_HOLDOUT_NOT_LOCKED, "message": str(exc)}
+        except ConfirmationOutsideHoldout as exc:
+            return None, {"code": CODE_CONFIRMATION_OUTSIDE_HOLDOUT, "message": str(exc)}
+        if declared is None and not confirmation:
+            return None, None
+        check = HoldoutCheck(
+            key=key,
+            declared_from_ms=None if declared is None else declared[0],
+            declared_to_ms=None if declared is None else declared[1],
+            confirmation=confirmation,
+            scored_from_ms=scored_from_ms,
+            scored_to_ms=scored_to_ms,
+        )
+        return check, None
 
     def _check_window_pin(self, pin_id: str, coverage: dict) -> dict | None:
         """Refuse when `pin_id` is pinned to another window; read-only."""

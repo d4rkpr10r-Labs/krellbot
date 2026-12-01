@@ -127,6 +127,8 @@ _REFUSAL_MESSAGES: dict[str, str] = {
     research.CODE_INVALID_DATASET: "the dataset could not be read as candles",
     research.CODE_INVALID_HOLDOUT: "holdout_from_ms and holdout_to_ms must be sent together",
     research.CODE_HOLDOUT_OVERLAP: "the scored window overlaps the holdout window",
+    research.CODE_HOLDOUT_LOCK_CHANGED: "this strategy's holdout is locked to other dates; send none or the locked ones",
+    research.CODE_HOLDOUT_LOCKS_UNREADABLE: "the holdout lock file cannot be read; research runs are refused until it is",
     research.CODE_FUTURE_DATA: "the strategy read data after its decision bar",
     research.CODE_INVALID_NODES: "nodes must be a list",
     research.CODE_NUMERIC_OUT_OF_RANGE: research.NUMERIC_OUT_OF_RANGE_MESSAGE,
