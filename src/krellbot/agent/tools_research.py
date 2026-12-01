@@ -75,6 +75,7 @@ from krellbot.data.candles import TF_MS, drop_forming
 from krellbot.data.gaps import dedupe
 from krellbot.data.instruments import human_pair, native_pair
 from krellbot.pack.model import Candle
+from krellbot.research import holdout_locks
 
 TOOL_BACKTEST = "backtest"
 TOOL_COMPARE = "compare"
@@ -125,10 +126,16 @@ _REFUSAL_MESSAGES: dict[str, str] = {
         "Load them with load_candles first, then pass the cache file it names as dataset_csv."
     ),
     research.CODE_INVALID_DATASET: "the dataset could not be read as candles",
-    research.CODE_INVALID_HOLDOUT: "holdout_from_ms and holdout_to_ms must be sent together",
+    research.CODE_INVALID_HOLDOUT: (
+        "holdout_from_ms and holdout_to_ms must be sent together, with holdout_from_ms on or before holdout_to_ms"
+    ),
     research.CODE_HOLDOUT_OVERLAP: "the scored window overlaps the holdout window",
-    research.CODE_HOLDOUT_LOCK_CHANGED: "this strategy's holdout is locked to other dates; send none or the locked ones",
-    research.CODE_HOLDOUT_LOCKS_UNREADABLE: "the holdout lock file cannot be read; research runs are refused until it is",
+    holdout_locks.CODE_HOLDOUT_LOCK_CHANGED: (
+        "this strategy's holdout is locked to other dates; send none or the locked ones"
+    ),
+    holdout_locks.CODE_HOLDOUT_LOCKS_UNREADABLE: (
+        "the holdout lock file cannot be read; research runs are refused until it is restored"
+    ),
     research.CODE_FUTURE_DATA: "the strategy read data after its decision bar",
     research.CODE_INVALID_NODES: "nodes must be a list",
     research.CODE_NUMERIC_OUT_OF_RANGE: research.NUMERIC_OUT_OF_RANGE_MESSAGE,

@@ -1,7 +1,11 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { plainTime } from "../../components/format/timeFormat";
 import {
+  HOLDOUT_LOCKS_UNREADABLE,
   createHttpClient,
   holdoutRevealWords,
   readHoldoutLocks,
@@ -155,15 +159,29 @@ describe("Research holdout fields: the locked holdout", () => {
     expect(screen.queryByTestId("research-holdout-lock-bounds")).toBeNull();
   });
 
-  it("warns when the lock file shows fewer reveals than the job records", async () => {
+  it("warns when the lock file shows fewer reveals than the job records, and says it refuses nothing", async () => {
     const client = makeClient({
       getHoldoutLocks: vi.fn().mockResolvedValue(locks(1, { onJobs: 2, tamper: true })),
     });
     render(<ResearchView client={client} revisionId="rev-10" />);
     expect((await screen.findByTestId("research-holdout-lock-tamper")).textContent).toBe(
-      "The lock file shows fewer reveals than this strategy's jobs recorded. It may have been edited.",
+      "The lock file shows fewer reveals than this strategy's confirmation runs recorded. It may have been edited or deleted. This is a warning only: runs are not refused, and a lock with no reveals leaves no record to compare.",
     );
     expect(screen.getByTestId("research-holdout-reveals").textContent).toBe("Revealed 1 time");
+  });
+
+  it("says plainly that runs are refused while the lock file can't be read", async () => {
+    const client = makeClient({
+      getHoldoutLocks: vi.fn().mockResolvedValue(HOLDOUT_LOCKS_UNREADABLE),
+    });
+    render(<ResearchView client={client} revisionId="rev-13" />);
+    const caution = await screen.findByTestId("research-holdout-lock-unreadable");
+    expect(caution.textContent).toBe(
+      "The holdout lock file can't be read, so research runs on this strategy are refused until it is restored.",
+    );
+    expect(caution.getAttribute("role")).toBe("status");
+    expect(screen.queryByTestId("research-holdout-lock-bounds")).toBeNull();
+    expect(screen.getByTestId("research-holdout-lock").textContent).not.toMatch(/unavailable/i);
   });
 
   it("reads no lock without a saved revision", () => {
@@ -214,6 +232,63 @@ describe("Research holdout fields: a confirmation run", () => {
     );
   });
 
+  it("disables a confirmation run, with the reason, when the chosen market has no lock", async () => {
+    const getPackMarkets = vi.fn().mockResolvedValue([SUI, BTC]);
+    const client = makeClient({ getPackMarkets, getHoldoutLocks: vi.fn().mockResolvedValue(locks(1, { market: BTC })) });
+    render(<ResearchView client={client} revisionId="rev-14" />);
+    await screen.findByTestId("research-holdout-lock-none");
+
+    expect(confirmationBox().disabled).toBe(true);
+    expect(screen.getByTestId("research-confirmation-note").textContent).toBe(
+      "No holdout locked yet, so there is nothing to confirm.",
+    );
+    expect(confirmationBox().getAttribute("aria-describedby")).toBe("kbot-research-confirmation-note");
+    fireEvent.click(confirmationBox());
+    expect(confirmationBox().checked).toBe(false);
+    expect(screen.getByTestId("research-inuse-confirmation").textContent).toBe("no");
+    fillAndRun();
+    await waitFor(() => expect(client.submitRun).toHaveBeenCalledTimes(1));
+    expect(Object.keys((client.submitRun as ReturnType<typeof vi.fn>).mock.calls[0][0])).not.toContain(
+      "confirmation",
+    );
+
+    // The market that has a lock can be confirmed.
+    fireEvent.change(screen.getByRole("combobox", { name: /market/i }), { target: { value: "1" } });
+    await screen.findByTestId("research-holdout-lock-bounds");
+    expect(confirmationBox().disabled).toBe(false);
+    expect(screen.getByTestId("research-confirmation-note").textContent).toBe(
+      "Scores the locked holdout. Krellbot records every confirmation run as a reveal.",
+    );
+  });
+
+  it("refuses swapped holdout bounds before sending anything", async () => {
+    const client = makeClient();
+    render(<ResearchView client={client} revisionId="rev-15" />);
+    await screen.findByTestId("research-holdout-lock-bounds");
+    fireEvent.change(screen.getByLabelText(/holdout from/i), { target: { value: String(HOLDOUT_TO_MS) } });
+    fireEvent.change(screen.getByLabelText(/holdout to/i), { target: { value: String(HOLDOUT_FROM_MS) } });
+    fillAndRun();
+    expect((await screen.findByRole("alert")).textContent).toBe("Holdout from must be on or before holdout to");
+    expect(client.submitRun).not.toHaveBeenCalled();
+
+    // Equal bounds are one bar: a holdout, and sent.
+    fireEvent.change(screen.getByLabelText(/holdout to/i), { target: { value: String(HOLDOUT_TO_MS) } });
+    fireEvent.click(screen.getByRole("button", { name: /^run$/i }));
+    await waitFor(() => expect(client.submitRun).toHaveBeenCalledTimes(1));
+    expect(client.submitRun).toHaveBeenCalledWith(
+      expect.objectContaining({ holdoutFromMs: HOLDOUT_TO_MS, holdoutToMs: HOLDOUT_TO_MS }),
+    );
+  });
+
+  it("keeps the confirmation run row a 44px touch target on a narrow screen", () => {
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "ResearchView.signal.css"),
+      "utf8",
+    );
+    const narrow = css.slice(css.indexOf("@media (max-width: 640px)"));
+    expect(narrow).toMatch(/\.kbot-research__confirm\s*\{[^}]*min-height:\s*44px/);
+  });
+
   it("keeps the confirmation control inside the holdout fields with its own plain note", async () => {
     render(<ResearchView client={makeClient()} revisionId="rev-12" />);
     await screen.findByTestId("research-holdout-lock-bounds");
@@ -242,10 +317,27 @@ describe("Research client: holdout locks", () => {
     expect(url).toBe("/api/v1/research/holdout-locks/sma-cross");
     expect(init.method).toBe("GET");
     expect(read).toEqual(locks(2));
-    expect(read?.locks[0].reveal_count).toBe(2);
+    expect((read as HoldoutLocks).locks[0].reveal_count).toBe(2);
 
     expect(await createHttpClient().getStrategyId!("rev/1")).toBe("sma-cross");
     expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/strategies/drafts/rev%2F1");
+  });
+
+  it("reads a 409 for an unreadable lock file as its own state, and throws other errors", async () => {
+    const answer = (status: number, body: unknown) =>
+      ({ ok: false, status, json: async () => body }) as Response;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        answer(409, { schema_version: "1", code: "holdout_locks_unreadable", message: "fixed text" }),
+      )
+      .mockResolvedValueOnce(answer(409, { schema_version: "1", code: "another_conflict" }))
+      .mockResolvedValueOnce(answer(500, {}));
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await createHttpClient().getHoldoutLocks!("sma-cross")).toBe(HOLDOUT_LOCKS_UNREADABLE);
+    await expect(createHttpClient().getHoldoutLocks!("sma-cross")).rejects.toThrow("request failed: 409");
+    await expect(createHttpClient().getHoldoutLocks!("sma-cross")).rejects.toThrow("request failed: 500");
   });
 
   it("sends confirmation only when it is true", async () => {

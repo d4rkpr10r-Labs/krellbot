@@ -17,8 +17,12 @@ number is a backtest fixture, never market performance.
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import re
+import subprocess
+import sys
+import textwrap
 from dataclasses import replace
 from pathlib import Path
 
@@ -27,16 +31,21 @@ import pytest
 import krellbot.application.research as research_module
 import krellbot.backtest.receipt as receipt_module
 import krellbot.research.holdout_locks as holdout_locks_module
+from krellbot import cli
 from krellbot.api.jobs import receipt_canonical_sha256
 from krellbot.application.research import ResearchRequest, ResearchService
 from krellbot.mcp import McpTools
 from krellbot.research.holdout_locks import (
+    HOLDOUT_LOCKS_UNREADABLE_MESSAGE,
+    HoldoutLockChanged,
     HoldoutLockKey,
     HoldoutLocksUnreadable,
+    InvertedHoldout,
     holdout_locks_for_strategy,
     holdout_locks_path,
     record_holdout_lock,
 )
+from krellbot.research.window_pins import WindowPin, record_window_pin, window_pins_path
 from tests.test_ns06_api import TEST_PORT, asgi_call
 from tests.test_ns06_jobs import _bootstrap_session, _build_app, _cancel_job, _get_job, _submit_job
 from tests.test_research_coverage_manifest import (
@@ -69,6 +78,8 @@ HOLDOUT_FROM_MS = T0 + 8 * HOUR_MS
 HOLDOUT_TO_MS = LAST_BAR_MS
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 ISO_UTC = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+SWAPPED = {"holdout_from_ms": HOLDOUT_TO_MS, "holdout_to_ms": HOLDOUT_FROM_MS}
+ORDER_MESSAGE = "holdout_from_ms must be on or before holdout_to_ms"
 # A reveal or a lock never carries a score: the score lives only in the
 # confirmation run's own stored backtest result.
 SCORE_WORDS = ("equity", "return", "pnl", "metrics", "drawdown", "profit", "trade_count", "fill_price")
@@ -141,6 +152,38 @@ def _lock_then_reveal(home: Path):
     locking = _run(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
     confirming = _run(app, csrf, session, _payload(pack_path, csv_path, confirmation=True, **_over_holdout()))
     return pack_path, csv_path, app, csrf, session, locking, confirming
+
+
+def _agent_backtest(home: Path, pack_path: Path, csv_path: Path, **params) -> dict:
+    """The agent ``backtest`` tool, which reads packs and data from the home's own folders."""
+
+    agent_pack = _write(home / "packs" / "locked.json", pack_path.read_bytes())
+    agent_csv = _write(home / "cache" / "kraken__SUIUSD__1h.csv", csv_path.read_bytes())
+    return McpTools(home).call(
+        "backtest", pack_path=str(agent_pack), dataset_csv=str(agent_csv), venue="kraken", **params
+    )
+
+
+def _reveal_digest(reveal: dict) -> str:
+    """A reveal's ``entry_sha256``, recomputed as an editor who knows the scheme would."""
+
+    fields = {key: value for key, value in reveal.items() if key != "entry_sha256"}
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _another_locks_after_the_run(monkeypatch, home: Path, **bounds) -> None:
+    """Lock ``KEY`` to ``bounds`` once each run has passed its own check: another process, mid-run."""
+
+    original = ResearchService.run_with_cost_reruns
+
+    def run_then_another_locks(self, request):
+        result = original(self, request)
+        record_holdout_lock(
+            home, KEY, locked_at="2026-11-30T00:00:00Z", job_id="another-process", run_id=None, **bounds
+        )
+        return result
+
+    monkeypatch.setattr(ResearchService, "run_with_cost_reruns", run_then_another_locks)
 
 
 # ---------------------------------------------------------------------------
@@ -268,6 +311,110 @@ def test_a_window_off_the_lock_runs_and_the_lock_is_kept_per_strategy_market_and
     assert service.run(replace(request, from_ms=DEV_FROM_MS, to_ms=DEV_TO_MS)).ok
 
 
+@pytest.mark.parametrize("timeframe", ["4h", "1d"])
+def test_naming_another_timeframe_still_meets_the_strategys_lock(home: Path, timeframe: str, capsys) -> None:
+    pack_path, csv_path, app, csrf, session = _setup(home)
+    _run(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
+    before = holdout_locks_path(home).read_bytes()
+    over = {"timeframe": timeframe, **_over_holdout()}
+
+    # The lock is keyed by the timeframe the pack declares (1h), whatever the
+    # request names: the service, a web job and the agent tool all refuse.
+    service = ResearchService(home)
+    request = ResearchRequest(pack_path=pack_path, venue="kraken", dataset_csv=csv_path, **over)
+    assert service.run(request).refusal["code"] == "holdout_overlap"
+    assert _failed(app, csrf, session, _payload(pack_path, csv_path, **over))["code"] == "holdout_overlap"
+    agent = _agent_backtest(home, pack_path, csv_path, **over)
+    assert agent["ok"] is False and agent["code"] == "holdout_overlap"
+    # The CLI backtest names no timeframe: it scores the pack's own, and refuses too.
+    assert cli.cmd_backtest([str(pack_path), "--venue", "kraken", "--data", str(csv_path)]) == 1
+    err = capsys.readouterr().err
+    assert "overlaps the holdout locked for synthetic-coverage on kraken SUIUSD 1h" in err
+    assert "a confirmation run from Research" in err and str(home) not in err
+
+    # The lock still records the truth: the pack's timeframe, its bounds, no reveal.
+    assert holdout_locks_path(home).read_bytes() == before
+    [lock] = holdout_locks_for_strategy(home, STRATEGY)
+    assert (lock.key, lock.holdout_from_ms, lock.holdout_to_ms, lock.reveal_count) == (
+        KEY,
+        HOLDOUT_FROM_MS,
+        HOLDOUT_TO_MS,
+        0,
+    )
+    # Bounds sent with another timeframe lock the pack's own timeframe too.
+    other_pack = _write(home / "inputs" / "other.json", json.dumps(_pack(strategy_id="another-strategy")))
+    _run(app, csrf, session, _payload(other_pack, csv_path, timeframe=timeframe, **_bounds()))
+    [other] = holdout_locks_for_strategy(home, "another-strategy")
+    assert other.key == HoldoutLockKey("another-strategy", "kraken", "SUIUSD", "1h")
+
+
+def test_swapped_holdout_bounds_refuse_and_lock_nothing(home: Path) -> None:
+    pack_path, csv_path, app, csrf, session = _setup(home)
+
+    # A web job with swapped bounds is refused in the house shape before it exists.
+    status, body = _submit_job(app, csrf, session, _payload(pack_path, csv_path, **SWAPPED))
+    assert status == 400
+    assert body == {"schema_version": "1", "code": "invalid_holdout", "message": ORDER_MESSAGE}
+    status, listing = _get(app, "/api/v1/jobs", _read_headers(csrf, session))
+    assert status == 200 and listing["jobs"] == []
+    # The service refuses them itself, for the CLI and the agent tools.
+    request = ResearchRequest(pack_path=pack_path, venue="kraken", dataset_csv=csv_path, **SWAPPED)
+    refused = ResearchService(home).run(request)
+    assert refused.ok is False and refused.refusal == {"code": "invalid_holdout", "message": ORDER_MESSAGE}
+    agent = _agent_backtest(home, pack_path, csv_path, **SWAPPED)
+    assert agent["ok"] is False and agent["code"] == "invalid_holdout"
+    assert "on or before" in agent["message"]
+    # The store refuses them as well, and writes nothing.
+    with pytest.raises(InvertedHoldout):
+        record_holdout_lock(home, KEY, locked_at="2026-11-30T00:00:00Z", job_id="j", run_id=None, **SWAPPED)
+    assert not holdout_locks_path(home).exists()
+
+    # One bar is a holdout: equal bounds run and lock.
+    one_bar = {"holdout_from_ms": LAST_BAR_MS, "holdout_to_ms": LAST_BAR_MS}
+    _run(app, csrf, session, _payload(pack_path, csv_path, **one_bar))
+    assert [(lock.holdout_from_ms, lock.holdout_to_ms) for lock in holdout_locks_for_strategy(home, STRATEGY)] == [
+        (LAST_BAR_MS, LAST_BAR_MS)
+    ]
+
+
+def test_the_service_itself_refuses_other_bounds_and_the_agent_tool_says_so(home: Path) -> None:
+    pack_path, csv_path, app, csrf, session = _setup(home)
+    _run(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
+    before = holdout_locks_path(home).read_bytes()
+    # Other bounds, and a window that misses both them and the lock.
+    moved = {"holdout_from_ms": HOLDOUT_FROM_MS + HOUR_MS, "holdout_to_ms": HOLDOUT_TO_MS}
+
+    request = ResearchRequest(pack_path=pack_path, venue="kraken", dataset_csv=csv_path, **moved)
+    refused = ResearchService(home).run(replace(request, from_ms=DEV_FROM_MS, to_ms=DEV_TO_MS))
+    assert refused.ok is False and refused.legacy_receipt is None
+    assert refused.refusal["code"] == "holdout_lock_changed"
+    assert refused.refusal["message"] == (
+        "The holdout for synthetic-coverage on kraken SUIUSD 1h is locked to other dates. "
+        "Leave the holdout blank or send the locked one."
+    )
+    agent = _agent_backtest(home, pack_path, csv_path, from_ms=DEV_FROM_MS, to_ms=DEV_TO_MS, **moved)
+    assert agent["ok"] is False and agent["code"] == "holdout_lock_changed"
+    assert agent["message"] == "this strategy's holdout is locked to other dates; send none or the locked ones"
+    assert holdout_locks_path(home).read_bytes() == before
+
+
+def test_a_lock_another_process_wrote_during_the_run_fails_the_job_at_record_time(home: Path, monkeypatch) -> None:
+    pack_path, csv_path, app, csrf, session = _setup(home)
+    other = {"holdout_from_ms": HOLDOUT_FROM_MS + HOUR_MS, "holdout_to_ms": HOLDOUT_TO_MS}
+    _another_locks_after_the_run(monkeypatch, home, **other)
+
+    error = _failed(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
+    assert error["code"] == "holdout_lock_changed"
+    assert _job_file(home, error["id"])["result"] is None
+    [lock] = holdout_locks_for_strategy(home, STRATEGY)
+    assert (lock.holdout_from_ms, lock.locked_by_job_id) == (other["holdout_from_ms"], "another-process")
+    # The store refuses other bounds for a locked key itself, and writes nothing.
+    stored = holdout_locks_path(home).read_bytes()
+    with pytest.raises(HoldoutLockChanged):
+        record_holdout_lock(home, KEY, locked_at="2026-11-30T00:00:00Z", job_id="j", run_id=None, **_bounds())
+    assert holdout_locks_path(home).read_bytes() == stored
+
+
 # ---------------------------------------------------------------------------
 # 3. Confirmation runs: the only way to score a locked holdout
 # ---------------------------------------------------------------------------
@@ -390,6 +537,72 @@ def test_confirmation_must_be_a_boolean_and_only_true_confirms(home: Path) -> No
     assert _run_record(app, csrf, session, job_id)["request"] == {"revision_id": None, "strategy_id": STRATEGY}
 
 
+def test_a_runner_that_scores_a_confirmation_run_without_a_lock_check_stores_nothing(home: Path) -> None:
+    def unchecked_runner(request: dict) -> dict:
+        # Scores whatever it is sent, and names no holdout check.
+        return {
+            "ok": True,
+            "result_ref": f"backtest:{request['correlation_id']}:{request['id']}",
+            "legacy_receipt": {"pair": "SUIUSD"},
+            "trace": [],
+        }
+
+    app = _build_app(home, runner=unchecked_runner)
+    csrf, session = _bootstrap_session(app)
+    payload = {"kind": "research.backtest", "correlation_id": "unchecked", "venue": "kraken"}
+
+    error = _failed(app, csrf, session, {**payload, "confirmation": True})
+    assert error["code"] == "holdout_not_locked"
+    assert error["message"] == (
+        "A confirmation run scores a locked holdout, and this strategy has none. "
+        "Run it once with holdout dates to lock them."
+    )
+    assert _job_file(home, error["id"])["result"] is None
+    assert not holdout_locks_path(home).exists()
+    # The same runner's development run is stored as before.
+    _run(app, csrf, session, payload)
+
+
+def test_a_lock_that_cannot_be_saved_leaves_no_window_pin(home: Path, monkeypatch) -> None:
+    pack_path, csv_path, app, csrf, session = _setup(home)
+    real_write = holdout_locks_module.atomic_write
+
+    def refuse_write(path, data, mode=0o600):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(holdout_locks_module, "atomic_write", refuse_write)
+    pinned = _payload(pack_path, csv_path, pin_id="p-dev", **_bounds())
+    error = _failed(app, csrf, session, pinned)
+    assert error["code"] == "holdout_lock_not_saved"
+    # Only a job that succeeds records a pin (M29.2): this one recorded none.
+    assert not window_pins_path(home).exists()
+    assert _run_record(app, csrf, session, error["id"])["window_pin"] == {"recorded": False, "note": None}
+
+    # Once the lock can be written, the same run records both.
+    monkeypatch.setattr(holdout_locks_module, "atomic_write", real_write)
+    job_id = _run(app, csrf, session, pinned)
+    assert _run_record(app, csrf, session, job_id)["window_pin"] == {"recorded": True, "note": None}
+    assert "p-dev" in json.loads(window_pins_path(home).read_text(encoding="utf-8"))["pins"]
+    assert [lock.locked_by_job_id for lock in holdout_locks_for_strategy(home, STRATEGY)] == [job_id]
+
+
+def test_a_pin_the_store_refuses_at_record_time_leaves_no_lock(home: Path, monkeypatch) -> None:
+    pack_path, csv_path, app, csrf, session = _setup(home)
+    original = ResearchService.run_with_cost_reruns
+
+    def run_then_another_pins(self, request):
+        result = original(self, request)
+        # Another process pins the same id to another window, mid-run.
+        record_window_pin(home, "p-dev", WindowPin("kraken", "SUIUSD", "1h", T0, LAST_BAR_MS, "0" * 64))
+        return result
+
+    monkeypatch.setattr(ResearchService, "run_with_cost_reruns", run_then_another_pins)
+    error = _failed(app, csrf, session, _payload(pack_path, csv_path, pin_id="p-dev", **_bounds()))
+    assert error["code"] == "window_changed"
+    # The pin store is checked before the holdout is written: no lock either.
+    assert not holdout_locks_path(home).exists()
+
+
 # ---------------------------------------------------------------------------
 # 4. Every research path checks the lock; the service only reads it
 # ---------------------------------------------------------------------------
@@ -493,18 +706,58 @@ def test_the_lock_route_serves_the_lock_and_its_reveals_read_only(home: Path) ->
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("edit", ["count", "drop-first-reveal", "move-lock", "not-json"])
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "count",
+        "drop-first-reveal",
+        "move-lock",
+        "not-json",
+        # Edits only a reveal's own ``entry_sha256`` catches.
+        "revealed-at",
+        "job-id",
+        "scored-window",
+        "receipt",
+        # A reveal edited and rehashed: only the next reveal's ``prev_sha256`` catches it.
+        "rehashed-first-reveal",
+        # A lock with no reveals, moved: only its ``lock_sha256`` catches it.
+        "move-unrevealed-lock",
+        "duplicate-lock",
+    ],
+)
 def test_an_edited_lock_file_refuses_runs_and_is_left_as_it_is(home: Path, edit: str) -> None:
     pack_path, csv_path, app, csrf, session, _locking, _confirming = _lock_then_reveal(home)
     _run(app, csrf, session, _payload(pack_path, csv_path, confirmation=True, **_over_holdout()))
+    if edit == "move-unrevealed-lock":
+        record_holdout_lock(
+            home, replace(KEY, tf="4h"), locked_at="2026-11-30T00:00:00Z", job_id="j", run_id=None, **_bounds()
+        )
     store = _store(home)
     lock = store["locks"][0]
+    first, last = lock["reveals"]
     if edit == "count":
-        lock["reveals"][1]["count"] = 1
+        last["count"] = 1
     elif edit == "drop-first-reveal":
-        lock["reveals"] = lock["reveals"][1:]
+        lock["reveals"] = [last]
     elif edit == "move-lock":
         lock["holdout_from_ms"] = HOLDOUT_FROM_MS + HOUR_MS
+    elif edit == "revealed-at":
+        first["revealed_at"] = "2026-01-01T00:00:00Z"
+    elif edit == "job-id":
+        last["job_id"] = "another-job"
+    elif edit == "scored-window":
+        first["scored_from_ms"] = HOLDOUT_FROM_MS + HOUR_MS
+    elif edit == "receipt":
+        last["receipt_canonical_sha256"] = "0" * 64
+    elif edit == "rehashed-first-reveal":
+        first["revealed_at"] = "2026-01-01T00:00:00Z"
+        first["entry_sha256"] = _reveal_digest(first)
+    elif edit == "move-unrevealed-lock":
+        [unrevealed] = [entry for entry in store["locks"] if entry["tf"] == "4h"]
+        assert unrevealed["reveals"] == []
+        unrevealed["holdout_from_ms"] = HOLDOUT_FROM_MS + HOUR_MS
+    elif edit == "duplicate-lock":
+        store["locks"].append(json.loads(json.dumps(lock)))
     body = b"{not json" if edit == "not-json" else json.dumps(store).encode("utf-8")
     holdout_locks_path(home).write_bytes(body)
 
@@ -512,10 +765,77 @@ def test_an_edited_lock_file_refuses_runs_and_is_left_as_it_is(home: Path, edit:
         holdout_locks_for_strategy(home, STRATEGY)
     error = _failed(app, csrf, session, _payload(pack_path, csv_path))
     assert error["code"] == "holdout_locks_unreadable"
+    assert error["message"] == HOLDOUT_LOCKS_UNREADABLE_MESSAGE
     assert "research/holdout-locks.json" in error["message"]
     status, body_read = _locks_route(app, csrf, session)
-    assert status == 409 and body_read["code"] == "holdout_locks_unreadable"
+    assert status == 409
+    # Fixed text only: no path of this home, no cause.
+    assert body_read == {
+        "schema_version": "1",
+        "code": "holdout_locks_unreadable",
+        "message": HOLDOUT_LOCKS_UNREADABLE_MESSAGE,
+    }
+    assert str(home) not in json.dumps(body_read) and str(home) not in error["message"]
     assert holdout_locks_path(home).read_bytes() == body
+
+
+@pytest.mark.parametrize("damage", ["bad-utf8", "directory"])
+def test_the_unreadable_answer_names_no_path_whatever_the_cause(home: Path, damage: str) -> None:
+    _pack_path, _csv_path, app, csrf, session = _setup(home)
+    path = holdout_locks_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if damage == "bad-utf8":
+        path.write_bytes(b"\xff\xfe not text")
+    else:
+        path.mkdir()
+
+    status, body = _locks_route(app, csrf, session)
+    assert status == 409
+    assert body["code"] == "holdout_locks_unreadable" and body["message"] == HOLDOUT_LOCKS_UNREADABLE_MESSAGE
+    assert str(home) not in json.dumps(body)
+    for cause in ("UnicodeDecodeError", "IsADirectoryError", "Errno", "codec"):
+        assert cause not in body["message"]
+
+
+def test_no_refusal_carries_the_exceptions_own_text(home: Path, monkeypatch) -> None:
+    pack_path, csv_path, app, csrf, session = _setup(home)
+    # Whatever a lock exception says, a reader sees only the fixed text for its code.
+    leak = f"leaked {home}"
+    monkeypatch.setattr(holdout_locks_module.HoldoutLockRefusal, "__str__", lambda self: leak)
+    assert str(HoldoutLocksUnreadable(holdout_locks_path(home))) == leak
+    refusals: list[tuple[str, str]] = []
+
+    # A refusal the job layer meets at record time: another process locked the key mid-run.
+    original = ResearchService.run_with_cost_reruns
+    _another_locks_after_the_run(
+        monkeypatch, home, holdout_from_ms=HOLDOUT_FROM_MS + HOUR_MS, holdout_to_ms=LAST_BAR_MS
+    )
+    error = _failed(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
+    refusals.append((error["code"], error["message"]))
+    monkeypatch.setattr(ResearchService, "run_with_cost_reruns", original)
+    # The service (the CLI and the agent tools reach it directly) and a web job.
+    request = ResearchRequest(pack_path=pack_path, venue="kraken", dataset_csv=csv_path, **_over_holdout())
+    refused = ResearchService(home).run(request).refusal
+    refusals.append((refused["code"], refused["message"]))
+    error = _failed(app, csrf, session, _payload(pack_path, csv_path, **_over_holdout()))
+    refusals.append((error["code"], error["message"]))
+    # The route and a web job, for a lock file that does not check out.
+    holdout_locks_path(home).write_bytes(b"{not json")
+    status, body = _locks_route(app, csrf, session)
+    assert status == 409
+    refusals.append((body["code"], body["message"]))
+    error = _failed(app, csrf, session, _payload(pack_path, csv_path))
+    refusals.append((error["code"], error["message"]))
+
+    assert [code for code, _message in refusals] == [
+        "holdout_lock_changed",
+        "holdout_overlap",
+        "holdout_overlap",
+        "holdout_locks_unreadable",
+        "holdout_locks_unreadable",
+    ]
+    for _code, message in refusals:
+        assert "leaked" not in message and str(home) not in message, message
 
 
 def test_a_cut_last_reveal_or_a_deleted_lock_file_shows_against_the_job_records(home: Path) -> None:
@@ -544,7 +864,84 @@ def test_a_cut_last_reveal_or_a_deleted_lock_file_shows_against_the_job_records(
 
 
 # ---------------------------------------------------------------------------
-# 7. Existing receipts stay byte-identical
+# 7. Two workstation processes on one home lose no reveal
+# ---------------------------------------------------------------------------
+
+REVEALS_PER_PROCESS = 40
+# One writer process: says it is ready, waits for the word, then records its reveals.
+_REVEALER = textwrap.dedent(
+    """
+    import json
+    import sys
+    from pathlib import Path
+
+    from krellbot.research.holdout_locks import HoldoutLockKey, record_holdout_reveal
+
+    home, tag, count = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+    key = HoldoutLockKey(*sys.argv[4:8])
+    scored_from_ms, scored_to_ms = int(sys.argv[8]), int(sys.argv[9])
+    print("ready", flush=True)
+    sys.stdin.readline()
+    counts = []
+    for index in range(count):
+        reveal = record_holdout_reveal(
+            home,
+            key,
+            revealed_at="2026-11-30T00:00:00Z",
+            revealed_by="workstation",
+            job_id=f"{tag}-{index}",
+            run_id=None,
+            receipt_canonical_sha256=None,
+            scored_from_ms=scored_from_ms,
+            scored_to_ms=scored_to_ms,
+        )
+        counts.append(reveal.count)
+    print(json.dumps(counts), flush=True)
+    """
+)
+
+
+def test_two_processes_on_one_home_lose_no_reveal(home: Path) -> None:
+    record_holdout_lock(home, KEY, locked_at="2026-11-30T00:00:00Z", job_id="j", run_id=None, **_bounds())
+    args = [str(home), *("{tag}", str(REVEALS_PER_PROCESS)), KEY.strategy_id, KEY.venue, KEY.pair, KEY.tf]
+    args += [str(HOLDOUT_FROM_MS), str(HOLDOUT_TO_MS)]
+    writers = {
+        tag: subprocess.Popen(
+            [sys.executable, "-c", _REVEALER, *(arg.format(tag=tag) for arg in args)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for tag in ("a", "b")
+    }
+    try:
+        for proc in writers.values():
+            assert proc.stdout.readline().strip() == "ready", proc.stderr.read()
+        # Both start together, so their read-modify-writes interleave.
+        for proc in writers.values():
+            proc.stdin.write("go\n")
+            proc.stdin.flush()
+        outputs = {tag: proc.communicate(timeout=120) for tag, proc in writers.items()}
+    finally:
+        for proc in writers.values():
+            if proc.poll() is None:
+                proc.kill()
+    for tag, (out, err) in outputs.items():
+        assert writers[tag].returncode == 0, err
+
+    total = 2 * REVEALS_PER_PROCESS
+    returned = sorted(count for out, _err in outputs.values() for count in json.loads(out))
+    assert returned == list(range(1, total + 1))
+    [lock] = holdout_locks_for_strategy(home, STRATEGY)
+    assert [reveal.count for reveal in lock.reveals] == list(range(1, total + 1))
+    assert sorted(reveal.job_id for reveal in lock.reveals) == sorted(
+        f"{tag}-{index}" for tag in ("a", "b") for index in range(REVEALS_PER_PROCESS)
+    )
+
+
+# ---------------------------------------------------------------------------
+# 8. Existing receipts stay byte-identical
 # ---------------------------------------------------------------------------
 
 

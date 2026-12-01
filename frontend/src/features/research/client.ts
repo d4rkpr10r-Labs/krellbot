@@ -167,9 +167,30 @@ export type HoldoutLock = {
 export type HoldoutLocks = {
   strategy_id: string;
   locks: HoldoutLock[];
-  /** True when the lock file shows fewer reveals than the job records. */
+  /**
+   * True when the lock file shows fewer reveals than the confirmation jobs
+   * recorded, or no lock for a market they revealed. It only warns: no run
+   * is refused for it, and a lock never revealed has no copy to compare.
+   */
   reveals_missing: boolean;
 };
+
+/** The server cannot read the holdout lock file, so it refuses every research run. */
+export const HOLDOUT_LOCKS_UNREADABLE = "unreadable";
+
+export type HoldoutLocksRead = HoldoutLocks | typeof HOLDOUT_LOCKS_UNREADABLE | null;
+
+/** A read the server answered with an error status; `code` is its body's code, when it named one. */
+export class ResearchReadFailed extends Error {
+  readonly status: number;
+  readonly code: string | null;
+
+  constructor(status: number, code: string | null) {
+    super(`request failed: ${status}`);
+    this.status = status;
+    this.code = code;
+  }
+}
 
 export type ResearchClient = {
   submitRun(request: RunRequest): Promise<ResearchJobSummary>;
@@ -189,8 +210,12 @@ export type ResearchClient = {
   getPackMarkets?(revisionId: string): Promise<PackMarket[] | null>;
   /** A saved revision's strategy id (its pack's `id`); `null` when it cannot be read. */
   getStrategyId?(revisionId: string): Promise<string | null>;
-  /** A strategy's locked holdouts and their reveals; `null` when unavailable or malformed. */
-  getHoldoutLocks?(strategyId: string): Promise<HoldoutLocks | null>;
+  /**
+   * A strategy's locked holdouts and their reveals; `HOLDOUT_LOCKS_UNREADABLE`
+   * when the server cannot read the lock file (every run is then refused);
+   * `null` when unavailable or malformed.
+   */
+  getHoldoutLocks?(strategyId: string): Promise<HoldoutLocksRead>;
 };
 
 /** The markets named in a saved revision's body, or `null` when it names none. */
@@ -654,6 +679,20 @@ function readTimeoutError(): Error {
   return new Error(`read timed out after ${READ_DEADLINE_MS}ms`);
 }
 
+/** The `code` of an error body, or `null` when it names none or is not JSON. */
+async function readErrorCode(response: Response, deadline: Promise<never>): Promise<string | null> {
+  try {
+    const body = (await Promise.race([response.json(), deadline])) as unknown;
+    if (body !== null && typeof body === "object") {
+      const code = (body as { code?: unknown }).code;
+      return typeof code === "string" ? code : null;
+    }
+  } catch {
+    // A body that is not JSON names no code; a deadline that passed is reported by the caller.
+  }
+  return null;
+}
+
 async function getJson(url: string): Promise<unknown | null> {
   const controller = new AbortController();
   let expired = false;
@@ -681,7 +720,9 @@ async function getJson(url: string): Promise<unknown | null> {
       return null;
     }
     if (!response.ok) {
-      throw new Error(`request failed: ${response.status}`);
+      // A conflict names why in its body (the house error shape); no other error body is read.
+      const code = response.status === 409 ? await readErrorCode(response, deadline) : null;
+      throw new ResearchReadFailed(response.status, code);
     }
     return (await Promise.race([response.json(), deadline])) as unknown;
   } catch (err) {
@@ -848,10 +889,22 @@ export function createHttpClient(): ResearchClient {
       );
       return readPackStrategyId(raw);
     },
-    async getHoldoutLocks(strategyId: string): Promise<HoldoutLocks | null> {
-      const raw = await getJson(
-        `/api/v1/research/holdout-locks/${encodeURIComponent(strategyId)}`,
-      );
+    async getHoldoutLocks(strategyId: string): Promise<HoldoutLocksRead> {
+      let raw: unknown;
+      try {
+        raw = await getJson(
+          `/api/v1/research/holdout-locks/${encodeURIComponent(strategyId)}`,
+        );
+      } catch (err) {
+        if (
+          err instanceof ResearchReadFailed &&
+          err.status === 409 &&
+          err.code === "holdout_locks_unreadable"
+        ) {
+          return HOLDOUT_LOCKS_UNREADABLE;
+        }
+        throw err;
+      }
       return readHoldoutLocks(raw);
     },
   };

@@ -20,6 +20,11 @@ The rules (`check_holdout_lock`):
     window that reaches it (`ConfirmationOutsideHoldout`); one that revealed
     nothing is never counted as a reveal.
 
+A lock is keyed by the timeframe the strategy's pack declares, so a request
+that names another timeframe still meets its strategy's lock. Holdout bounds
+whose start is after their end are refused (`InvertedHoldout`, code
+``invalid_holdout``): they would lock a holdout that guards nothing.
+
 The research service only reads the store. The job layer records a lock
 (`record_holdout_lock`) and a reveal (`record_holdout_reveal`) with its own
 clock, and only for a job that succeeds, before its result is stored.
@@ -30,11 +35,25 @@ reveal's) and ``entry_sha256`` over its fields, with counts running 1, 2, 3.
 A store whose digests or counts do not check out, or that cannot be read,
 is never overwritten: every research run refuses (``holdout_locks_unreadable``)
 until it is restored. The digests carry no secret; they show an edit, they
-cannot stop someone who rewrites the whole file. Each confirmation run's own
-job record keeps its reveal count as a second copy.
+cannot stop someone who rewrites the whole file.
 
-Writers are serialised inside one process only, as for window pins. The
-module does no network IO and reads no keyring and no clock.
+A store that is missing reads as empty, so a deleted file reopens every
+holdout: runs score it again and a new job can lock other bounds. Each
+confirmation run's own job record keeps its reveal count as a second copy,
+and the lock route compares the two. That comparison only shows a gap, and
+refuses nothing. It shows a lock file with fewer reveals than a market's
+confirmation jobs recorded, and a missing lock for a market that had a
+confirmation run. It cannot see a lock that was never revealed being
+removed, because job records keep only reveals, nor an edit made to the job
+records as well.
+
+Writers take an exclusive file lock on ``research/.holdout-locks.lock`` (the
+`agent.arm_registry.registry_lock` helper) around each read-modify-write, so
+two workstation processes on one home cannot lose each other's lock or
+reveal. Refusals carry a fixed ``code`` and a fixed message
+(`refusal_message`): never a path, never a cause. The module does no
+network IO, reads no keyring and records no time of its own (the writer
+lock's deadline runs on that helper's monotonic timer).
 """
 
 from __future__ import annotations
@@ -42,14 +61,19 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from krellbot.agent.arm_registry import registry_lock
 from krellbot.paths import atomic_write
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
 
 HOLDOUT_LOCKS_SCHEMA_VERSION = "1"
 HOLDOUT_LOCKS_FILENAME = "holdout-locks.json"
+# The writers' cross-process lock file, beside the store.
+HOLDOUT_LOCKS_LOCK_FILENAME = ".holdout-locks.lock"
 # Where the store sits, in the words a message names it by.
 STORE_NAME = f"research/{HOLDOUT_LOCKS_FILENAME} in the Krellbot home"
 
@@ -57,6 +81,9 @@ CODE_HOLDOUT_LOCK_CHANGED = "holdout_lock_changed"
 CODE_HOLDOUT_LOCKS_UNREADABLE = "holdout_locks_unreadable"
 CODE_HOLDOUT_NOT_LOCKED = "holdout_not_locked"
 CODE_CONFIRMATION_OUTSIDE_HOLDOUT = "confirmation_outside_holdout"
+# The research service's codes, for the refusals this store raises too.
+CODE_HOLDOUT_OVERLAP = "holdout_overlap"
+CODE_INVALID_HOLDOUT = "invalid_holdout"
 # The job layer's code for a lock or reveal it could not write.
 CODE_HOLDOUT_LOCK_NOT_SAVED = "holdout_lock_not_saved"
 
@@ -64,10 +91,39 @@ CODE_HOLDOUT_LOCK_NOT_SAVED = "holdout_lock_not_saved"
 # (Krell and MCP clients) cannot ask for a confirmation run.
 REVEALED_BY_WORKSTATION = "workstation"
 
+HOLDOUT_ORDER_MESSAGE = "holdout_from_ms must be on or before holdout_to_ms"
+HOLDOUT_LOCKS_UNREADABLE_MESSAGE = (
+    f"Krellbot cannot read the holdout lock file, {STORE_NAME}, or it was changed outside "
+    "Krellbot. Research runs are refused until that file is restored."
+)
 HOLDOUT_LOCK_NOT_SAVED_MESSAGE = (
     f"Krellbot could not save the holdout lock to {STORE_NAME}, so it kept no result for this run. "
     "Run it again once the home folder can be written."
 )
+
+# One plain message per refusal code. ``{market}`` is the run's own key
+# (strategy, venue, pair and timeframe), never text from an exception.
+_REFUSAL_MESSAGES: dict[str, str] = {
+    CODE_HOLDOUT_LOCKS_UNREADABLE: HOLDOUT_LOCKS_UNREADABLE_MESSAGE,
+    CODE_HOLDOUT_LOCK_NOT_SAVED: HOLDOUT_LOCK_NOT_SAVED_MESSAGE,
+    CODE_INVALID_HOLDOUT: HOLDOUT_ORDER_MESSAGE,
+    CODE_HOLDOUT_LOCK_CHANGED: (
+        "The holdout for {market} is locked to other dates. Leave the holdout blank or send the locked one."
+    ),
+    CODE_HOLDOUT_OVERLAP: (
+        "This run's window overlaps the holdout locked for {market}. Move the window off the holdout, "
+        "or score it in a confirmation run from Research; Krellbot records every confirmation run."
+    ),
+    CODE_HOLDOUT_NOT_LOCKED: (
+        "A confirmation run scores a locked holdout, and {market} has none. "
+        "Run it once with holdout dates to lock them."
+    ),
+    CODE_CONFIRMATION_OUTSIDE_HOLDOUT: (
+        "This confirmation run's window does not reach the holdout locked for {market}. "
+        "Set the window over the holdout, or run it without confirmation."
+    ),
+}
+_REFUSED_MESSAGE = "Krellbot refused this run against the holdout locked for {market}."
 
 _LOCK_KEYS = frozenset(
     {
@@ -100,7 +156,8 @@ _REVEAL_KEYS = frozenset(
 )
 _HEX = frozenset("0123456789abcdef")
 
-# One writer at a time inside this process; the job worker runs one job at a time.
+# One writer at a time inside this process; `_store_lock` adds the file lock
+# that holds writers in other processes on the same home.
 _WRITE_LOCK = threading.Lock()
 
 
@@ -190,71 +247,114 @@ class HoldoutCheck:
     scored_to_ms: int
 
 
-class HoldoutLocksUnreadable(Exception):
+def refusal_message(code: str, key: HoldoutLockKey | None) -> str:
+    """The plain message for a holdout refusal ``code``, naming the run's own ``key``.
+
+    Built only from fixed text and the key the run resolved itself, never
+    from an exception, so no path, cause or file content reaches a reader.
+    """
+
+    market = key.words() if key is not None else "this strategy"
+    return _REFUSAL_MESSAGES.get(code, _REFUSED_MESSAGE).format(market=market)
+
+
+class HoldoutLockRefusal(Exception):
+    """A run or a write the lock store refuses; ``code`` names why.
+
+    Callers answer with `refusal_message(exc.code, key)` for their own key,
+    never with the exception's text.
+    """
+
+    code: str = CODE_HOLDOUT_LOCKS_UNREADABLE
+
+
+class HoldoutLocksUnreadable(HoldoutLockRefusal):
     """The lock store exists but cannot be read or does not check out; it is left as it is."""
 
+    code = CODE_HOLDOUT_LOCKS_UNREADABLE
+
     def __init__(self, path: Path) -> None:
+        # Kept for a debugger only; no message or response names it.
         self.path = path
-        super().__init__(
-            f"Krellbot cannot read the holdout lock file, {STORE_NAME}, or it was changed outside "
-            "Krellbot. Research runs are refused until that file is restored."
-        )
+        super().__init__(HOLDOUT_LOCKS_UNREADABLE_MESSAGE)
 
 
-class HoldoutLockChanged(Exception):
+class HoldoutLockChanged(HoldoutLockRefusal):
     """The run declares other holdout bounds than its key's lock."""
+
+    code = CODE_HOLDOUT_LOCK_CHANGED
 
     def __init__(self, lock: HoldoutLock) -> None:
         self.lock = lock
-        super().__init__(
-            f"The holdout for {lock.key.words()} is locked to other dates. "
-            "Leave the holdout blank or send the locked one."
-        )
+        super().__init__(refusal_message(self.code, lock.key))
 
 
-class LockedHoldoutOverlap(Exception):
+class LockedHoldoutOverlap(HoldoutLockRefusal):
     """The run's scored window overlaps a locked holdout and it is no confirmation run.
 
     Like `HoldoutOverlap` it carries no ``equity``, ``return_pct`` or ``pnl``:
     a refused score is not a return.
     """
 
+    code = CODE_HOLDOUT_OVERLAP
+
     def __init__(self, lock: HoldoutLock) -> None:
         self.lock = lock
-        super().__init__(
-            f"This run's window overlaps the holdout locked for {lock.key.words()}. "
-            "Move the window off the holdout, or run it as a confirmation run; "
-            "Krellbot records every confirmation run."
-        )
+        super().__init__(refusal_message(self.code, lock.key))
 
 
-class HoldoutNotLocked(Exception):
+class HoldoutNotLocked(HoldoutLockRefusal):
     """A confirmation run for a key with no lock: there is nothing to confirm."""
+
+    code = CODE_HOLDOUT_NOT_LOCKED
 
     def __init__(self, key: HoldoutLockKey | None) -> None:
         self.key = key
-        where = f"{key.words()} has" if key is not None else "this strategy has"
-        super().__init__(
-            f"A confirmation run scores a locked holdout, and {where} none. "
-            "Run it once with holdout dates to lock them."
-        )
+        super().__init__(refusal_message(self.code, key))
 
 
-class ConfirmationOutsideHoldout(Exception):
+class ConfirmationOutsideHoldout(HoldoutLockRefusal):
     """A confirmation run whose window does not reach the lock would reveal nothing."""
+
+    code = CODE_CONFIRMATION_OUTSIDE_HOLDOUT
 
     def __init__(self, lock: HoldoutLock) -> None:
         self.lock = lock
-        super().__init__(
-            f"This confirmation run's window does not reach the holdout locked for {lock.key.words()}. "
-            "Set the window over the holdout, or run it without confirmation."
-        )
+        super().__init__(refusal_message(self.code, lock.key))
+
+
+class InvertedHoldout(HoldoutLockRefusal):
+    """Holdout bounds whose start is after their end: a lock that would guard nothing."""
+
+    code = CODE_INVALID_HOLDOUT
+
+    def __init__(self, key: HoldoutLockKey) -> None:
+        self.key = key
+        super().__init__(HOLDOUT_ORDER_MESSAGE)
 
 
 def holdout_locks_path(home: Path) -> Path:
     """`<home>/research/holdout-locks.json`."""
 
     return Path(home) / "research" / HOLDOUT_LOCKS_FILENAME
+
+
+@contextmanager
+def _store_lock(home: Path) -> Iterator[None]:
+    """Hold the store's writer lock, in this process and across processes.
+
+    The exclusive file lock is `agent.arm_registry.registry_lock` on
+    ``research/.holdout-locks.lock``. A lock not acquired in time raises
+    `TimeoutError`, an `OSError`, so the write fails as any other failed
+    write does and nothing is written.
+    """
+
+    directory = holdout_locks_path(home).parent
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with _WRITE_LOCK, registry_lock(directory, lock_name=HOLDOUT_LOCKS_LOCK_FILENAME) as acquired:
+        if not acquired:
+            raise TimeoutError("another writer held the holdout lock store")
+        yield
 
 
 # ---- digests --------------------------------------------------------------
@@ -458,12 +558,16 @@ def record_holdout_lock(
 ) -> bool:
     """Lock ``key`` to the bounds; True when written, False when already locked to them.
 
-    Bounds that differ from the stored lock raise `HoldoutLockChanged` and
-    write nothing. An unreadable store raises `HoldoutLocksUnreadable` and is
-    never overwritten; a failed write raises `OSError`.
+    Bounds whose start is after their end raise `InvertedHoldout`, and
+    bounds that differ from the stored lock raise `HoldoutLockChanged`;
+    neither writes anything. An unreadable store raises
+    `HoldoutLocksUnreadable` and is never overwritten; a failed write, or a
+    writer lock not acquired in time, raises `OSError`.
     """
 
-    with _WRITE_LOCK:
+    if holdout_from_ms > holdout_to_ms:
+        raise InvertedHoldout(key)
+    with _store_lock(home):
         locks = read_holdout_locks(home)
         stored = locks.get(key)
         if stored is not None:
@@ -508,10 +612,12 @@ def record_holdout_reveal(
     Raises `HoldoutNotLocked` when the key has no lock,
     `ConfirmationOutsideHoldout` when the scored window does not reach it,
     `HoldoutLocksUnreadable` for an unreadable store (never overwritten) and
-    `OSError` when the write fails; nothing is written in any of those cases.
+    `OSError` when the write fails or the writer lock is not acquired in
+    time; nothing is written in any of those cases. The count is read and
+    written under the writer lock, so no two reveals share one.
     """
 
-    with _WRITE_LOCK:
+    with _store_lock(home):
         locks = read_holdout_locks(home)
         lock = locks.get(key)
         if lock is None:
@@ -554,7 +660,11 @@ __all__ = [
     "CODE_HOLDOUT_LOCK_CHANGED",
     "CODE_HOLDOUT_LOCK_NOT_SAVED",
     "CODE_HOLDOUT_NOT_LOCKED",
+    "CODE_HOLDOUT_OVERLAP",
+    "CODE_INVALID_HOLDOUT",
+    "HOLDOUT_LOCKS_UNREADABLE_MESSAGE",
     "HOLDOUT_LOCK_NOT_SAVED_MESSAGE",
+    "HOLDOUT_ORDER_MESSAGE",
     "REVEALED_BY_WORKSTATION",
     "STORE_NAME",
     "ConfirmationOutsideHoldout",
@@ -562,9 +672,11 @@ __all__ = [
     "HoldoutLock",
     "HoldoutLockChanged",
     "HoldoutLockKey",
+    "HoldoutLockRefusal",
     "HoldoutLocksUnreadable",
     "HoldoutNotLocked",
     "HoldoutReveal",
+    "InvertedHoldout",
     "LockedHoldoutOverlap",
     "check_holdout_lock",
     "holdout_locks_for_strategy",
@@ -572,4 +684,5 @@ __all__ = [
     "read_holdout_locks",
     "record_holdout_lock",
     "record_holdout_reveal",
+    "refusal_message",
 ]

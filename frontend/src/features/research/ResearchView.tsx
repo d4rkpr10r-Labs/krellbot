@@ -10,6 +10,7 @@ import {
 import {
   RESEARCH_DEFAULT_SLIPPAGE_BPS,
   RESEARCH_FEE_MODEL_LABEL,
+  HOLDOUT_LOCKS_UNREADABLE,
   holdoutRevealWords,
   type FillLeg,
   type HoldoutLock,
@@ -652,10 +653,17 @@ function formatFillLeg(leg: FillLeg, exact = false): string {
 type HoldoutLocksLoad =
   | { status: "loading" }
   | { status: "loaded"; locks: HoldoutLocks }
+  | { status: "unreadable" }
   | { status: "unavailable" };
 
 const CONFIRMATION_NOTE =
   "Scores the locked holdout. Krellbot records every confirmation run as a reveal.";
+const NO_LOCK_TO_CONFIRM = "No holdout locked yet, so there is nothing to confirm.";
+const LOCKS_UNREADABLE_CAUTION =
+  "The holdout lock file can't be read, so research runs on this strategy are refused until it is restored.";
+// What the job-record cross-check shows, and what it does not do.
+const REVEALS_MISSING_CAUTION =
+  "The lock file shows fewer reveals than this strategy's confirmation runs recorded. It may have been edited or deleted. This is a warning only: runs are not refused, and a lock with no reveals leaves no record to compare.";
 
 /** "Locked holdout · kraken SUIUSD 1h: Mar 2, 8:00 AM → Mar 2, 11:00 AM", with the exact stamps for a title. */
 function holdoutLockLine(lock: HoldoutLock): { text: string; title: string } {
@@ -713,6 +721,23 @@ export function ResearchView({
     { strategyId: string; load: HoldoutLocksLoad } | null
   >(null);
   const [locksVersion, setLocksVersion] = useState(0);
+  // The strategy's locks for the market the next run uses (every market when none is read).
+  const locksLoad =
+    strategyId !== null && locksRead !== null && locksRead.strategyId === strategyId
+      ? locksRead.load
+      : null;
+  const holdoutMarket = markets[marketIndex] ?? markets[0];
+  const marketLocks =
+    locksLoad !== null && locksLoad.status === "loaded"
+      ? locksLoad.locks.locks.filter(
+          (lock) =>
+            holdoutMarket === undefined ||
+            (lock.venue === holdoutMarket.venue && lock.pair === holdoutMarket.pair),
+        )
+      : null;
+  // With the market's locks read and none there, a confirmation run has nothing to confirm.
+  const confirmationUnavailable = marketLocks !== null && marketLocks.length === 0;
+  const confirming = confirmation && !confirmationUnavailable;
   const [jobId, setJobId] = useState<string | null>(null);
   const jobIdRef = useRef<string | null>(null);
   // issue282 D-cancel-late-503: jobIdRef tracks the poll loop's identity
@@ -844,7 +869,12 @@ export function ResearchView({
         if (current) {
           setLocksRead({
             strategyId,
-            load: locks === null ? { status: "unavailable" } : { status: "loaded", locks },
+            load:
+              locks === HOLDOUT_LOCKS_UNREADABLE
+                ? { status: "unreadable" }
+                : locks === null
+                  ? { status: "unavailable" }
+                  : { status: "loaded", locks },
           });
         }
       },
@@ -1054,6 +1084,11 @@ export function ResearchView({
         return;
       }
       holdoutToValue = holdoutToField.value;
+      // Swapped bounds would lock a holdout that guards nothing.
+      if (holdoutFromValue > holdoutToValue) {
+        setSubmitError("Holdout from must be on or before holdout to");
+        return;
+      }
     }
     setSubmitError(null);
     setJobError(null);
@@ -1091,7 +1126,7 @@ export function ResearchView({
       if (holdoutToValue !== null) {
         request.holdoutToMs = holdoutToValue;
       }
-      if (confirmation) {
+      if (confirming) {
         request.confirmation = true;
       }
       runInFlight.current = true;
@@ -1385,14 +1420,8 @@ export function ResearchView({
     holdoutFrom.trim() === "" && holdoutTo.trim() === ""
       ? NOT_SET
       : `${holdoutFrom.trim() || "…"} → ${holdoutTo.trim() || "…"}`;
-  const inUseConfirmation = confirmation ? "yes, scores the locked holdout" : "no";
+  const inUseConfirmation = confirming ? "yes, scores the locked holdout" : "no";
 
-  // The holdout lock for the market the next run uses (every market when none is read).
-  const locksLoad =
-    strategyId !== null && locksRead !== null && locksRead.strategyId === strategyId
-      ? locksRead.load
-      : null;
-  const holdoutMarket = markets[marketIndex] ?? markets[0];
   const renderHoldoutLock = (): JSX.Element => {
     if (!revisionId) {
       return (
@@ -1410,14 +1439,21 @@ export function ResearchView({
     if (reading) {
       return <p className="kbot-research__hint">Checking the holdout lock…</p>;
     }
-    if (locksLoad === null || locksLoad.status !== "loaded") {
+    if (locksLoad !== null && locksLoad.status === "unreadable") {
+      return (
+        <p
+          className="kbot-research__holdout-tamper"
+          data-testid="research-holdout-lock-unreadable"
+          role="status"
+        >
+          {LOCKS_UNREADABLE_CAUTION}
+        </p>
+      );
+    }
+    if (locksLoad === null || locksLoad.status !== "loaded" || marketLocks === null) {
       return <p className="kbot-research__hint">Holdout lock unavailable.</p>;
     }
-    const shown = locksLoad.locks.locks.filter(
-      (lock) =>
-        holdoutMarket === undefined ||
-        (lock.venue === holdoutMarket.venue && lock.pair === holdoutMarket.pair),
-    );
+    const shown = marketLocks;
     return (
       <>
         {shown.length === 0 ? (
@@ -1454,7 +1490,7 @@ export function ResearchView({
             data-testid="research-holdout-lock-tamper"
             role="status"
           >
-            {"The lock file shows fewer reveals than this strategy's jobs recorded. It may have been edited."}
+            {REVEALS_MISSING_CAUTION}
           </p>
         ) : null}
       </>
@@ -1693,14 +1729,20 @@ export function ResearchView({
             {renderHoldoutLock()}
           </div>
           <label
-            className="kbot-research__confirm"
+            className={
+              confirmationUnavailable
+                ? "kbot-research__confirm kbot-research__confirm--unavailable"
+                : "kbot-research__confirm"
+            }
             htmlFor="kbot-research-confirmation"
           >
             <input
               id="kbot-research-confirmation"
               type="checkbox"
               data-testid="research-confirmation"
-              checked={confirmation}
+              aria-describedby="kbot-research-confirmation-note"
+              checked={confirming}
+              disabled={confirmationUnavailable}
               onChange={(event: ChangeEvent<HTMLInputElement>) =>
                 setConfirmation(event.target.checked)
               }
@@ -1709,9 +1751,10 @@ export function ResearchView({
               <span className="kbot-research__confirm-title">Confirmation run</span>
               <span
                 className="kbot-research__hint"
+                id="kbot-research-confirmation-note"
                 data-testid="research-confirmation-note"
               >
-                {CONFIRMATION_NOTE}
+                {confirmationUnavailable ? NO_LOCK_TO_CONFIRM : CONFIRMATION_NOTE}
               </span>
             </span>
           </label>

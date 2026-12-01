@@ -943,6 +943,15 @@
   accent-color: var(--seafoam);
 }
 
+/* No lock for the chosen market: the note says why it can't be ticked. */
+.kbot-research__confirm--unavailable {
+  cursor: not-allowed;
+}
+
+.kbot-research__confirm--unavailable .kbot-research__confirm-title {
+  color: var(--muted);
+}
+
 .kbot-research__confirm-copy {
   display: grid;
   gap: 2px;
@@ -1018,6 +1027,12 @@
   .kbot-research__status,
   .kbot-research__receipt summary {
     min-height: 44px;
+  }
+
+  /* The confirmation run row is one touch target: >= 44px tall. */
+  .kbot-research__confirm {
+    min-height: 44px;
+    align-items: center;
   }
 
   .kbot-research__runbar {

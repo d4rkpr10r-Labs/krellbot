@@ -41,10 +41,12 @@ Strategy compatibility contracts:
     refuses with `window_changed`. The service only reads the pin store;
     the job layer records a pin only for a job that succeeds.
   * Every run of a pack with an `id` is checked against the holdout locked
-    for its `(id, venue, pair, timeframe)` (`research.holdout_locks`):
+    for its `(id, venue, pair, timeframe)` (`research.holdout_locks`), where
+    the timeframe is the one the pack declares, whatever the request names:
     other declared bounds refuse with `holdout_lock_changed`, and a scored
     window that overlaps the lock refuses with `holdout_overlap` unless the
-    request is a confirmation run (`confirmation=True`). The service only
+    request is a confirmation run (`confirmation=True`). Holdout bounds whose
+    start is after their end refuse with `invalid_holdout`. The service only
     reads the lock store; a success that declared bounds or confirmed
     carries `holdout_check`, from which the job layer records the lock or
     the reveal with its own clock.
@@ -72,18 +74,13 @@ from krellbot.pack.model import Candle
 from krellbot.research.datasets import coverage_label, manifest_for_sha256
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
 from krellbot.research.holdout_locks import (
-    CODE_CONFIRMATION_OUTSIDE_HOLDOUT,
-    CODE_HOLDOUT_LOCK_CHANGED,
-    CODE_HOLDOUT_LOCKS_UNREADABLE,
     CODE_HOLDOUT_NOT_LOCKED,
-    ConfirmationOutsideHoldout,
+    HOLDOUT_ORDER_MESSAGE,
     HoldoutCheck,
-    HoldoutLockChanged,
     HoldoutLockKey,
-    HoldoutLocksUnreadable,
-    HoldoutNotLocked,
-    LockedHoldoutOverlap,
+    HoldoutLockRefusal,
     check_holdout_lock,
+    refusal_message,
 )
 from krellbot.research.window_pins import (
     CODE_INVALID_PIN_ID,
@@ -417,16 +414,29 @@ class ResearchService:
                     detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
                     refusal=refusal,
                 )
+            if request.holdout_from_ms > request.holdout_to_ms:
+                # Swapped bounds would lock a holdout that guards nothing.
+                refusal = {"code": CODE_INVALID_HOLDOUT, "message": HOLDOUT_ORDER_MESSAGE}
+                return ResearchResult(
+                    ok=False,
+                    legacy_receipt=None,
+                    detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
+                    refusal=refusal,
+                )
             declared = (int(request.holdout_from_ms), int(request.holdout_to_ms))
 
         scored_from = candles[0].ts_ms
         scored_to = candles[-1].ts_ms
         confirmation = request.confirmation is True
+        # The lock is the strategy's: keyed by the timeframe its pack declares,
+        # so a request that names another timeframe still meets it.
+        pack_timeframe = pack.get("timeframe")
+        lock_timeframe = pack_timeframe if isinstance(pack_timeframe, str) and pack_timeframe in TF_MS else timeframe
         holdout_check, refusal = self._check_holdout_lock(
             pack,
             venue=request.venue,
             pair=pair,
-            tf=timeframe,
+            tf=lock_timeframe,
             declared=declared,
             scored_from_ms=scored_from,
             scored_to_ms=scored_to,
@@ -814,12 +824,17 @@ class ResearchService:
         Returns ``(check, refusal)``: ``check`` names what the job layer
         records for a run that declared bounds or confirmed, ``refusal`` the
         refusal of a run the lock does not allow. The lock's key is the
-        pack's ``id`` and the run's venue, pair and timeframe.
+        pack's ``id``, the run's venue and pair, and ``tf``: the timeframe
+        the pack declares. A refusal's message is fixed text for its code,
+        naming this run's own key (`refusal_message`), never the exception.
         """
         strategy_id = pack.get("id")
         if not isinstance(strategy_id, str) or not strategy_id:
             if confirmation:
-                return None, {"code": CODE_HOLDOUT_NOT_LOCKED, "message": str(HoldoutNotLocked(None))}
+                return None, {
+                    "code": CODE_HOLDOUT_NOT_LOCKED,
+                    "message": refusal_message(CODE_HOLDOUT_NOT_LOCKED, None),
+                }
             return None, None
         key = HoldoutLockKey(strategy_id=strategy_id, venue=venue, pair=pair, tf=tf)
         try:
@@ -831,16 +846,8 @@ class ResearchService:
                 scored_to_ms=scored_to_ms,
                 confirmation=confirmation,
             )
-        except HoldoutLocksUnreadable as exc:
-            return None, {"code": CODE_HOLDOUT_LOCKS_UNREADABLE, "message": str(exc)}
-        except HoldoutLockChanged as exc:
-            return None, {"code": CODE_HOLDOUT_LOCK_CHANGED, "message": str(exc)}
-        except LockedHoldoutOverlap as exc:
-            return None, {"code": CODE_HOLDOUT_OVERLAP, "message": str(exc)}
-        except HoldoutNotLocked as exc:
-            return None, {"code": CODE_HOLDOUT_NOT_LOCKED, "message": str(exc)}
-        except ConfirmationOutsideHoldout as exc:
-            return None, {"code": CODE_CONFIRMATION_OUTSIDE_HOLDOUT, "message": str(exc)}
+        except HoldoutLockRefusal as exc:
+            return None, {"code": exc.code, "message": refusal_message(exc.code, key)}
         if declared is None and not confirmation:
             return None, None
         check = HoldoutCheck(

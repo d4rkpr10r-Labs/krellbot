@@ -37,20 +37,14 @@ from typing import Any
 
 from krellbot.paths import atomic_write
 from krellbot.research.holdout_locks import (
-    CODE_CONFIRMATION_OUTSIDE_HOLDOUT,
-    CODE_HOLDOUT_LOCK_CHANGED,
     CODE_HOLDOUT_LOCK_NOT_SAVED,
-    CODE_HOLDOUT_LOCKS_UNREADABLE,
     CODE_HOLDOUT_NOT_LOCKED,
-    HOLDOUT_LOCK_NOT_SAVED_MESSAGE,
     REVEALED_BY_WORKSTATION,
-    ConfirmationOutsideHoldout,
     HoldoutCheck,
-    HoldoutLockChanged,
-    HoldoutLocksUnreadable,
-    HoldoutNotLocked,
+    HoldoutLockRefusal,
     record_holdout_lock,
     record_holdout_reveal,
+    refusal_message,
 )
 from krellbot.research.window_pins import (
     CODE_WINDOW_CHANGED,
@@ -59,6 +53,7 @@ from krellbot.research.window_pins import (
     WindowPin,
     WindowPinChanged,
     WindowPinsUnreadable,
+    check_window_pin,
     is_valid_pin_id,
     record_window_pin,
 )
@@ -439,6 +434,14 @@ def build_run_record(
             else {"recorded": False, "count": None, "revealed_at": None}
         )
     return record
+
+
+def _window_pin_refusal(exc: WindowPinChanged | WindowPinsUnreadable) -> dict:
+    """The job refusal for a window pin the store refuses (M29.2's codes and words)."""
+
+    if isinstance(exc, WindowPinChanged):
+        return {"code": CODE_WINDOW_CHANGED, "message": str(exc)}
+    return {"code": CODE_WINDOW_PINS_UNREADABLE, "message": str(exc)}
 
 
 def _record_text(record: Any, section: str, key: str) -> str | None:
@@ -1129,8 +1132,14 @@ class JobManager:
 
         Read from the stored run records of succeeded confirmation runs: a
         second copy of the lock file's reveal counts, kept in each job's own
-        file. A lock file that shows fewer reveals for a market than this,
-        or none, has lost some.
+        file, keyed by the timeframe the run scored (the lock's own unless
+        the request named another). A lock file that shows fewer reveals for
+        a market than this, or no lock, has lost some.
+
+        It only shows a loss, and refuses nothing. It keeps no copy of a
+        lock that was never revealed, so removing one, or deleting the lock
+        file of a strategy with no confirmation run, leaves no trace here;
+        nor can it see the job records being edited too.
         """
 
         out: dict[tuple[str, str, str], int] = {}
@@ -1331,14 +1340,18 @@ class JobManager:
                     self._finalize_failed(internal, code=JOB_ERROR_JOB_FAILED, message="job failed", identity=identity)
                 elif isinstance(outcome, dict) and outcome.get("ok") is True:
                     ref = outcome.get("result_ref")
-                    # The window pin, then the holdout lock or reveal, are
+                    # The holdout lock or reveal, and the window pin, are
                     # recorded only here: after the cancel check, for a run
-                    # whose result is about to be stored.
-                    record_refusal = (
-                        self._record_window_pin(internal, outcome) if isinstance(ref, str) and ref else None
-                    )
-                    if record_refusal is None and isinstance(ref, str) and ref:
-                        record_refusal = self._record_holdout(internal, outcome, identity)
+                    # whose result is about to be stored. The pin store is
+                    # checked first and written last, so a job that fails
+                    # on either store records neither pin nor holdout.
+                    record_refusal = None
+                    if isinstance(ref, str) and ref:
+                        record_refusal = self._check_window_pin(internal, outcome)
+                        if record_refusal is None:
+                            record_refusal = self._record_holdout(internal, outcome, identity)
+                        if record_refusal is None:
+                            record_refusal = self._record_window_pin(internal, outcome)
                     if record_refusal is not None:
                         self._finalize_failed(
                             internal,
@@ -1412,32 +1425,54 @@ class JobManager:
             return None
         try:
             record_window_pin(self._home, pin_id, pin)
-        except WindowPinChanged as exc:
-            return {"code": CODE_WINDOW_CHANGED, "message": str(exc)}
-        except WindowPinsUnreadable as exc:
-            return {"code": CODE_WINDOW_PINS_UNREADABLE, "message": str(exc)}
+        except (WindowPinChanged, WindowPinsUnreadable) as exc:
+            return _window_pin_refusal(exc)
         except OSError:
             internal.window_pin = {"recorded": False, "note": WINDOW_PIN_NOT_SAVED_NOTE}
             return None
         internal.window_pin = {"recorded": True, "note": None}
         return None
 
+    def _check_window_pin(self, internal: _InternalJob, outcome: dict) -> dict | None:
+        """The refusal recording this run's window pin would meet, or ``None``; read-only.
+
+        Runs before `_record_holdout`, so a pin the store would refuse fails
+        the job before any holdout lock or reveal is written. Recording the
+        pin itself comes last (`_record_window_pin`): a holdout that cannot
+        be recorded fails the job, and then no pin is written either. Only
+        another process pinning the same id between this check and that
+        write can still fail the job after its holdout was recorded; a
+        reveal then counts with no result kept, which errs on the safe side.
+        """
+
+        pin = outcome.get("window_pin")
+        pin_id = internal.request.get("pin_id")
+        if not isinstance(pin, WindowPin) or not is_valid_pin_id(pin_id):
+            return None
+        try:
+            check_window_pin(self._home, pin_id, pin)
+        except (WindowPinChanged, WindowPinsUnreadable) as exc:
+            return _window_pin_refusal(exc)
+        return None
+
     def _record_holdout(self, internal: _InternalJob, outcome: dict, identity: dict | None) -> dict | None:
         """Record the holdout lock or reveal a succeeding run names; a refusal dict, or ``None``.
 
         Runs under the manager lock, once the job is known to succeed and
-        before its result is stored. Bounds the run declared lock its key; a
-        confirmation run is appended to the lock's reveals with this job's
-        clock, run id and receipt digest. A lock or reveal that cannot be
-        recorded fails the job and stores no result, so a holdout is never
-        scored without its reveal on record, nor left unlocked unseen.
+        before its result is stored or its window pin recorded. Bounds the
+        run declared lock its key; a confirmation run is appended to the
+        lock's reveals with this job's clock, run id and receipt digest. A
+        lock or reveal that cannot be recorded fails the job and stores no
+        result and no pin, so a holdout is never scored without its reveal
+        on record, nor left unlocked unseen. A refusal's message is fixed
+        text for its code, naming the run's own key, never the exception.
         """
 
         check = outcome.get("holdout_check")
         if not isinstance(check, HoldoutCheck):
             if internal.request.get("confirmation") is True:
                 # The run never checked a lock: nothing it scored may be stored as a confirmation.
-                return {"code": CODE_HOLDOUT_NOT_LOCKED, "message": str(HoldoutNotLocked(None))}
+                return {"code": CODE_HOLDOUT_NOT_LOCKED, "message": refusal_message(CODE_HOLDOUT_NOT_LOCKED, None)}
             return None
         receipt = outcome.get("legacy_receipt")
         receipt = receipt if isinstance(receipt, dict) else None
@@ -1473,16 +1508,13 @@ class JobManager:
                     scored_to_ms=check.scored_to_ms,
                 )
                 internal.holdout_reveal = {"recorded": True, "count": reveal.count, "revealed_at": reveal.revealed_at}
-        except HoldoutLockChanged as exc:
-            return {"code": CODE_HOLDOUT_LOCK_CHANGED, "message": str(exc)}
-        except HoldoutNotLocked as exc:
-            return {"code": CODE_HOLDOUT_NOT_LOCKED, "message": str(exc)}
-        except ConfirmationOutsideHoldout as exc:
-            return {"code": CODE_CONFIRMATION_OUTSIDE_HOLDOUT, "message": str(exc)}
-        except HoldoutLocksUnreadable as exc:
-            return {"code": CODE_HOLDOUT_LOCKS_UNREADABLE, "message": str(exc)}
+        except HoldoutLockRefusal as exc:
+            return {"code": exc.code, "message": refusal_message(exc.code, check.key)}
         except OSError:
-            return {"code": CODE_HOLDOUT_LOCK_NOT_SAVED, "message": HOLDOUT_LOCK_NOT_SAVED_MESSAGE}
+            return {
+                "code": CODE_HOLDOUT_LOCK_NOT_SAVED,
+                "message": refusal_message(CODE_HOLDOUT_LOCK_NOT_SAVED, check.key),
+            }
         return None
 
     # ---- finalize helpers ------------------------------------------------

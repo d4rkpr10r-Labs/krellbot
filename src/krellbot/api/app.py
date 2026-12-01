@@ -77,6 +77,9 @@ from krellbot.application.strategy import (
 )
 from krellbot.research.holdout_locks import (
     CODE_HOLDOUT_LOCKS_UNREADABLE,
+    CODE_INVALID_HOLDOUT,
+    HOLDOUT_LOCKS_UNREADABLE_MESSAGE,
+    HOLDOUT_ORDER_MESSAGE,
     HoldoutLocksUnreadable,
     holdout_locks_for_strategy,
 )
@@ -2510,6 +2513,21 @@ def create_app(
                 status_code=400,
             )
 
+        # Swapped holdout bounds would lock a holdout that guards nothing; they
+        # are refused before a job exists, so no lock is ever written for them.
+        # Bounds that are not a pair of ints stay the run's own refusal.
+        holdout_from_ms = payload.get("holdout_from_ms")
+        holdout_to_ms = payload.get("holdout_to_ms")
+        if type(holdout_from_ms) is int and type(holdout_to_ms) is int and holdout_from_ms > holdout_to_ms:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": CODE_INVALID_HOLDOUT,
+                    "message": HOLDOUT_ORDER_MESSAGE,
+                },
+                status_code=400,
+            )
+
         # Only ``true`` asks to score a locked holdout; anything but a boolean
         # (or null, which runs as ``false``) is refused before a job exists.
         confirmation = payload.get("confirmation")
@@ -2746,7 +2764,11 @@ def create_app(
         lock names the highest such count (``job_record_reveal_count``);
         ``missing_locks`` lists markets whose jobs recorded reveals but that
         have no lock, and ``reveals_missing`` is true when the lock file shows
-        fewer reveals than the job records, so a cut or deleted reveal shows.
+        fewer reveals than the job records. That shows a cut reveal, or a
+        lost lock of a market that had a confirmation run; it refuses no run.
+        A lock that was never revealed has no copy on the jobs, so its loss
+        does not show here. The 409 message is fixed text: never a path,
+        never the exception's.
         """
 
         s = _state(request.app)
@@ -2765,9 +2787,13 @@ def create_app(
             )
         try:
             locks = await asyncio.to_thread(holdout_locks_for_strategy, s.home, strategy_id)
-        except HoldoutLocksUnreadable as exc:
+        except HoldoutLocksUnreadable:
             return JSONResponse(
-                {"schema_version": SCHEMA_VERSION, "code": CODE_HOLDOUT_LOCKS_UNREADABLE, "message": str(exc)},
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": CODE_HOLDOUT_LOCKS_UNREADABLE,
+                    "message": HOLDOUT_LOCKS_UNREADABLE_MESSAGE,
+                },
                 status_code=409,
                 headers={"Cache-Control": "no-store"},
             )
