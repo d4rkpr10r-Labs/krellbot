@@ -6,6 +6,7 @@ export type JobsKindLabel = {
 
 const KNOWN_JOBS_KINDS: Record<string, string> = {
   "research.backtest": "Research backtest",
+  "research.batch": "Research batch",
   "export.reproducibility": "Export reproducibility",
 };
 

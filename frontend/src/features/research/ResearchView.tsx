@@ -8,11 +8,17 @@ import {
   type JSX,
 } from "react";
 import {
+  RESEARCH_BATCH_MAX_MEMBERS,
+  RESEARCH_BATCH_VENUES,
   RESEARCH_DEFAULT_SLIPPAGE_BPS,
   RESEARCH_FEE_MODEL_LABEL,
+  type BatchMemberRequest,
+  type BatchRunRequest,
   type FillLeg,
   type PackMarket,
   type ResearchAnalytics,
+  type ResearchBatch,
+  type ResearchBatchMember,
   researchCoverageLine,
   researchCoverageMissingBars,
   researchCoverageMissingTitle,
@@ -47,6 +53,7 @@ import { TraceCsvExport } from "./TraceCsvExport";
 import { summarizeResearchJobError } from "./researchJobErrorLabel";
 import "./ResearchView.signal.css";
 import "./ResearchView.local-preview.signal.css";
+import "./ResearchView.batch.signal.css";
 
 export type { ResearchClient, StoredResult } from "./client";
 
@@ -1878,6 +1885,22 @@ export function ResearchView({
           </pre>
         </details>
       ) : null}
+
+      {client.submitBatch !== undefined && client.getBatch !== undefined ? (
+        <BatchPanel
+          client={client}
+          revisionId={revisionId ?? null}
+          packPath={packPath}
+          datasetPath={datasetPath}
+          fromMs={fromMs}
+          toMs={toMs}
+          feeBps={feeBps}
+          slippageBps={slippageBps}
+          holdoutFrom={holdoutFrom}
+          holdoutTo={holdoutTo}
+          market={markets[marketIndex] ?? markets[0]}
+        />
+      ) : null}
     </section>
   );
 }
@@ -3075,5 +3098,618 @@ function TraceList({
         </div>
       </div>
     </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Batch over fixed dates (F21)
+// ---------------------------------------------------------------------------
+
+const BATCH_TITLE = "Batch over fixed dates";
+const BATCH_NOTE =
+  "Run this strategy over up to 8 fixed windows, one after another. Add this " +
+  "window takes the dataset path, From and To above, with the venue, pair and " +
+  "timeframe here; fee, slippage and holdout come from the setup above. Every " +
+  "window is recorded, refused ones included.";
+const BATCH_EMPTY_COPY = "No windows yet. Set a dataset and window above, then add it.";
+const BATCH_SUBMIT_BUSY_LABEL = "Submitting batch…";
+const BATCH_LOADING_LABEL = "Loading batch…";
+const BATCH_POLL_MS = 250;
+const BATCH_DEADLINE_MS = 10 * 60 * 1000;
+const BATCH_TERMINAL_STATES: ReadonlySet<string> = new Set([
+  "succeeded",
+  "failed",
+  "cancelled",
+  "interrupted",
+]);
+/** The engine's honesty labels, in words; an unknown label is not shown. */
+const BATCH_LABEL_WORDS: Readonly<Record<string, string>> = { simulated: "Simulated" };
+const BATCH_STATE_WORDS: Readonly<Record<string, string>> = {
+  queued: "Batch queued",
+  running: "Batch running",
+  cancelling: "Batch cancelling",
+  succeeded: "Batch finished",
+  failed: "Batch failed",
+  cancelled: "Batch cancelled",
+  interrupted: "Batch stopped by a restart",
+};
+/**
+ * The four M28.10 result cells a batch row shows (`buildMetricCells`), each
+ * under its own per-row test id.
+ */
+const BATCH_METRIC_CELLS: ReadonlyArray<{ testId: string; key: string }> = [
+  { testId: "research-result-total-return-pct", key: "total-return-pct" },
+  { testId: "research-result-max-drawdown", key: "max-drawdown" },
+  { testId: "research-result-trade-count", key: "trade-count" },
+  { testId: "research-result-buy-and-hold-return-pct", key: "buy-and-hold-return-pct" },
+];
+
+/** A member's four result cells, read from its receipt by the single result's own readers. */
+function batchMetricCells(receipt: Record<string, unknown> | null): MetricCell[] {
+  const cells = buildMetricCells(receipt ?? {});
+  return BATCH_METRIC_CELLS.map(
+    ({ testId }) => cells.find((cell) => cell.testId === testId) as MetricCell,
+  );
+}
+
+function batchMemberResult(member: ResearchBatchMember): string {
+  if (member.status === "ok") {
+    return "Scored";
+  }
+  if (member.status === "not_run") {
+    return "Not run";
+  }
+  const code = member.code ?? "refused";
+  return `Refused (${code}): ${member.message ?? "This member was refused."}`;
+}
+
+function describeBatch(batch: ResearchBatch): string {
+  const count = (status: ResearchBatchMember["status"]): number =>
+    batch.members.filter((member) => member.status === status).length;
+  const state = BATCH_STATE_WORDS[batch.state] ?? `Batch ${batch.state}`;
+  return (
+    `${state}: ${count("ok")} of ${batch.members.length} scored, ` +
+    `${count("refused")} refused, ${count("not_run")} not run.`
+  );
+}
+
+function describeBatchProgress(
+  progress: { done: number; total: number; unit: string } | null,
+): string {
+  if (progress === null || progress.unit !== "member") {
+    return "Waiting for the batch…";
+  }
+  return `Running the batch: ${progress.done} of ${progress.total} windows done…`;
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** One member's row: its window, result, the four result cells, coverage and run id. */
+function BatchMemberRow({ member }: { member: ResearchBatchMember }): JSX.Element {
+  const id = `research-batch-member-${member.index}`;
+  const coverage = member.coverage === null ? "unavailable" : researchCoverageLine(member.coverage);
+  return (
+    <tr data-testid={id} className={`kbot-research__batch-row kbot-research__batch-row--${member.status}`}>
+      <th scope="row" data-testid={`${id}-window`}>
+        <span className="kbot-research__batch-member-market">
+          {`${member.index + 1}. ${member.venue} ${member.pair} ${member.timeframe}`}
+        </span>
+        <span className="kbot-research__batch-member-window">
+          <TradeTime ms={member.from_ms} /> to <TradeTime ms={member.to_ms} />
+        </span>
+      </th>
+      <td data-testid={`${id}-result`} className="kbot-research__batch-wrap">
+        {batchMemberResult(member)}
+      </td>
+      {batchMetricCells(member.receipt).map((cell, position) => (
+        <td
+          key={BATCH_METRIC_CELLS[position].key}
+          data-testid={`${id}-${BATCH_METRIC_CELLS[position].key}`}
+          title={cell.title}
+          className={cell.value === "unavailable" ? "kbot-research__per-year-value--unavailable" : undefined}
+        >
+          {cell.value}
+        </td>
+      ))}
+      <td
+        data-testid={`${id}-coverage`}
+        className="kbot-research__batch-wrap"
+        title={member.coverage === null ? undefined : researchCoverageMissingTitle(member.coverage)}
+      >
+        {coverage}
+      </td>
+      <td data-testid={`${id}-run-id`} className="kbot-research__batch-run-id">
+        {member.run_id ?? "unavailable"}
+      </td>
+    </tr>
+  );
+}
+
+/** Every member of a batch, one row each, labelled simulated (KRELL-SIGNAL-20261010). */
+function BatchTable({ batch }: { batch: ResearchBatch }): JSX.Element {
+  const labels = batch.labels
+    .map((label) => BATCH_LABEL_WORDS[label])
+    .filter((label): label is string => label !== undefined);
+  const headers = batchMetricCells(null);
+  return (
+    <div className="kbot-research__batch-result" data-testid="research-batch-result">
+      {labels.length > 0 ? (
+        <ul className="kbot-research__batch-labels" aria-label="Result labels">
+          {labels.map((label) => (
+            <li key={label} className="kbot-research__batch-label" data-testid="research-batch-label">
+              {label}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <p className="kbot-research__result-honesty" data-testid="research-batch-honesty">
+        {RESULT_HONESTY_COPY}
+      </p>
+      <p className="kbot-research__status" data-testid="research-batch-summary">
+        {describeBatch(batch)}
+      </p>
+      <div className="kbot-research__per-year-scroll kbot-research__batch-scroll">
+        <table
+          className="kbot-research__per-year-table kbot-research__batch-table"
+          data-testid="research-batch-table"
+        >
+          <thead>
+            <tr>
+              <th scope="col">Window</th>
+              <th scope="col">Result</th>
+              {headers.map((cell) => (
+                <th scope="col" key={cell.testId} title={cell.source}>
+                  {cell.label}
+                </th>
+              ))}
+              <th scope="col">Data coverage</th>
+              <th scope="col">Run id</th>
+            </tr>
+          </thead>
+          <tbody>
+            {batch.members.map((member) => (
+              <BatchMemberRow key={member.index} member={member} />
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+type BatchLoad =
+  | { status: "waiting"; progress: { done: number; total: number; unit: string } | null }
+  | { status: "loading" }
+  | { status: "loaded"; batch: ResearchBatch }
+  | { status: "unavailable" }
+  | { status: "failed"; message: string };
+
+type BatchPanelProps = {
+  client: ResearchClient;
+  revisionId: string | null;
+  packPath: string;
+  datasetPath: string;
+  fromMs: string;
+  toMs: string;
+  feeBps: string;
+  slippageBps: string;
+  holdoutFrom: string;
+  holdoutTo: string;
+  market: PackMarket | undefined;
+};
+
+/**
+ * Batch research over fixed dates (F21, KRELL-SIGNAL-20261010). Each window
+ * added here is one member of a research.batch job: the setup's dataset path
+ * and window, with this panel's venue, pair and timeframe. The batch runs the
+ * members one after another on this machine and records every one, refused
+ * ones included; the table shows each from its own receipt.
+ */
+function BatchPanel({
+  client,
+  revisionId,
+  packPath,
+  datasetPath,
+  fromMs,
+  toMs,
+  feeBps,
+  slippageBps,
+  holdoutFrom,
+  holdoutTo,
+  market,
+}: BatchPanelProps): JSX.Element {
+  const [venue, setVenue] = useState("");
+  const [pair, setPair] = useState("");
+  const [timeframe, setTimeframe] = useState("");
+  const [members, setMembers] = useState<BatchMemberRequest[]>([]);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  // The batch job the panel follows; a newer batch or unmount stops the old poll.
+  const followed = useRef<string | null>(null);
+  const [load, setLoad] = useState<BatchLoad | null>(null);
+  const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  // The strategy's own market fills the venue and pair; either can be changed.
+  const marketVenue = market?.venue;
+  const marketPair = market?.pair;
+  useEffect(() => {
+    if (marketVenue === undefined || marketPair === undefined) {
+      return;
+    }
+    setVenue(RESEARCH_BATCH_VENUES.includes(marketVenue) ? marketVenue : "");
+    setPair(marketPair);
+  }, [marketVenue, marketPair]);
+
+  useEffect(
+    () => () => {
+      followed.current = null;
+    },
+    [],
+  );
+
+  const handleAdd = (): void => {
+    if (members.length >= RESEARCH_BATCH_MAX_MEMBERS) {
+      setFormError(`A batch holds at most ${RESEARCH_BATCH_MAX_MEMBERS} windows.`);
+      return;
+    }
+    if (datasetPath.trim() === "") {
+      setFormError("Enter a dataset path above to add this window.");
+      return;
+    }
+    const from = parseRequiredIntegerField(fromMs, "From must be an integer timestamp");
+    if (!from.ok) {
+      setFormError(from.error);
+      return;
+    }
+    const to = parseRequiredIntegerField(toMs, "To must be an integer timestamp");
+    if (!to.ok) {
+      setFormError(to.error);
+      return;
+    }
+    if (from.value > to.value) {
+      setFormError("From must be less than or equal to To for the inclusive scored window");
+      return;
+    }
+    if (!RESEARCH_BATCH_VENUES.includes(venue)) {
+      setFormError(`Pick the window's venue: ${RESEARCH_BATCH_VENUES.join(" or ")}.`);
+      return;
+    }
+    if (pair.trim() === "") {
+      setFormError("Enter the window's pair, for example SUIUSD.");
+      return;
+    }
+    if (timeframe.trim() === "") {
+      setFormError("Enter the window's timeframe, for example 1h.");
+      return;
+    }
+    setFormError(null);
+    setMembers((previous) => [
+      ...previous,
+      {
+        datasetPath,
+        fromMs: from.value,
+        toMs: to.value,
+        venue,
+        pair: pair.trim(),
+        timeframe: timeframe.trim(),
+      },
+    ]);
+  };
+
+  const readBatch = async (id: string): Promise<void> => {
+    const getBatch = client.getBatch;
+    if (getBatch === undefined) {
+      return;
+    }
+    setLoad({ status: "loading" });
+    try {
+      const batch = await getBatch.call(client, id);
+      if (followed.current === id) {
+        setLoad(batch === null ? { status: "unavailable" } : { status: "loaded", batch });
+      }
+    } catch (err) {
+      if (followed.current === id) {
+        setLoad({ status: "failed", message: errorText(err) });
+      }
+    }
+  };
+
+  const follow = async (id: string): Promise<void> => {
+    const deadline = Date.now() + BATCH_DEADLINE_MS;
+    while (Date.now() < deadline) {
+      if (followed.current !== id) {
+        return;
+      }
+      let snap: Awaited<ReturnType<ResearchClient["getJob"]>> = null;
+      try {
+        snap = await client.getJob(id);
+      } catch {
+        snap = null;
+      }
+      if (followed.current !== id) {
+        return;
+      }
+      if (snap !== null && BATCH_TERMINAL_STATES.has(snap.state)) {
+        if (snap.state === "failed") {
+          setJobError(snap.error ?? { code: "job_failed", message: "job failed" });
+        }
+        // Members already done stay recorded, whatever state the batch ended in.
+        await readBatch(id);
+        return;
+      }
+      if (snap !== null) {
+        setLoad({ status: "waiting", progress: snap.progress ?? null });
+      }
+      await new Promise((resolve) => setTimeout(resolve, BATCH_POLL_MS));
+    }
+    if (followed.current === id) {
+      setLoad({ status: "failed", message: "the batch did not finish before the timeout" });
+    }
+  };
+
+  const handleRun = async (): Promise<void> => {
+    const submitBatch = client.submitBatch;
+    if (submitInFlight.current || submitBatch === undefined) {
+      return;
+    }
+    if (members.length === 0) {
+      setFormError("Add at least one window to run a batch.");
+      return;
+    }
+    const fee = parseRequiredIntegerField(feeBps, "Fee basis points must be a nonnegative integer");
+    if (!fee.ok || fee.value < 0) {
+      setFormError("Fee basis points must be a nonnegative integer");
+      return;
+    }
+    const request: BatchRunRequest = { feeBps: fee.value, members };
+    if (slippageBps.trim() !== "") {
+      const slippage = parseRequiredIntegerField(slippageBps, SLIPPAGE_ERROR);
+      if (!slippage.ok || slippage.value < 0) {
+        setFormError(SLIPPAGE_ERROR);
+        return;
+      }
+      request.slippageBps = slippage.value;
+    }
+    const holdoutFromText = holdoutFrom.trim();
+    const holdoutToText = holdoutTo.trim();
+    if ((holdoutFromText === "") !== (holdoutToText === "")) {
+      setFormError("holdout bounds must both be set");
+      return;
+    }
+    if (holdoutFromText !== "") {
+      const fromField = parseRequiredIntegerField(holdoutFromText, "Holdout from must be a finite safe integer");
+      if (!fromField.ok) {
+        setFormError(fromField.error);
+        return;
+      }
+      const toField = parseRequiredIntegerField(holdoutToText, "Holdout to must be a finite safe integer");
+      if (!toField.ok) {
+        setFormError(toField.error);
+        return;
+      }
+      request.holdoutFromMs = fromField.value;
+      request.holdoutToMs = toField.value;
+    }
+    if (revisionId) {
+      request.revisionId = revisionId;
+    } else {
+      request.packPath = packPath;
+    }
+    setFormError(null);
+    setJobError(null);
+    setCancelError(null);
+    submitInFlight.current = true;
+    setSubmitting(true);
+    try {
+      const summary = await submitBatch.call(client, request);
+      followed.current = summary.id;
+      setJobId(summary.id);
+      setLoad({ status: "waiting", progress: null });
+      void follow(summary.id);
+    } catch (err) {
+      setJobError({
+        code: "submit_failed",
+        message: `Could not submit the batch (${errorText(err)}) — check the workstation is running.`,
+      });
+    } finally {
+      submitInFlight.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async (): Promise<void> => {
+    if (jobId === null) {
+      return;
+    }
+    setCancelError(null);
+    try {
+      await client.cancelJob(jobId);
+    } catch (err) {
+      setCancelError(
+        `Cancel batch failed: ${errorText(err)} — the batch may still be running; check its state before retrying`,
+      );
+    }
+  };
+
+  const waiting = load?.status === "waiting";
+  return (
+    <section
+      className="kbot-research__panel kbot-research__batch"
+      data-testid="research-batch"
+      aria-labelledby="kbot-research-batch-title"
+    >
+      <h2 className="kbot-research__panel-title" id="kbot-research-batch-title">
+        {BATCH_TITLE}
+      </h2>
+      <p className="kbot-research__panel-note">{BATCH_NOTE}</p>
+      <div className="kbot-research__batch-market">
+        <label className="kbot-research__field" htmlFor="kbot-research-batch-venue">
+          <span className="kbot-research__field-label">Venue</span>
+          <select
+            id="kbot-research-batch-venue"
+            className="kbot-research__input"
+            value={venue}
+            onChange={(event: ChangeEvent<HTMLSelectElement>) => setVenue(event.target.value)}
+          >
+            <option value="">Choose a venue</option>
+            {RESEARCH_BATCH_VENUES.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="kbot-research__field" htmlFor="kbot-research-batch-pair">
+          <span className="kbot-research__field-label">Pair</span>
+          <input
+            id="kbot-research-batch-pair"
+            className="kbot-research__input"
+            type="text"
+            value={pair}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setPair(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className="kbot-research__field" htmlFor="kbot-research-batch-timeframe">
+          <span className="kbot-research__field-label">Timeframe</span>
+          <input
+            id="kbot-research-batch-timeframe"
+            className="kbot-research__input"
+            type="text"
+            placeholder="1h"
+            value={timeframe}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setTimeframe(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+      </div>
+      {members.length === 0 ? (
+        <p className="kbot-research__hint" data-testid="research-batch-empty">
+          {BATCH_EMPTY_COPY}
+        </p>
+      ) : (
+        <ol
+          className="kbot-research__batch-draft"
+          data-testid="research-batch-draft"
+          aria-label="Windows in this batch"
+        >
+          {members.map((member, index) => (
+            <li
+              key={`${index}-${member.fromMs}-${member.toMs}`}
+              className="kbot-research__batch-draft-item"
+              data-testid={`research-batch-draft-${index}`}
+            >
+              <span className="kbot-research__batch-draft-text">
+                {`${index + 1}. ${member.venue} ${member.pair} ${member.timeframe} · `}
+                <TradeTime ms={member.fromMs} /> to <TradeTime ms={member.toMs} />
+                <span className="kbot-research__batch-draft-dataset">{member.datasetPath}</span>
+              </span>
+              <button
+                type="button"
+                className="kbot-research__action"
+                aria-label={`Remove window ${index + 1}`}
+                onClick={() => setMembers((previous) => previous.filter((_, at) => at !== index))}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ol>
+      )}
+      <div className="kbot-research__runbar kbot-research__batch-actions">
+        <button
+          type="button"
+          className="kbot-research__action"
+          data-testid="research-batch-add"
+          onClick={handleAdd}
+        >
+          Add this window
+        </button>
+        <button
+          type="button"
+          className="kbot-research__action"
+          data-testid="research-batch-run"
+          aria-busy={submitting}
+          disabled={submitting}
+          onClick={() => {
+            void handleRun();
+          }}
+        >
+          {submitting
+            ? BATCH_SUBMIT_BUSY_LABEL
+            : `Run batch (${members.length} of ${RESEARCH_BATCH_MAX_MEMBERS} windows)`}
+        </button>
+        {jobId !== null && waiting ? (
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-batch-cancel"
+            onClick={() => {
+              void handleCancel();
+            }}
+          >
+            Cancel batch
+          </button>
+        ) : null}
+        {jobId !== null ? (
+          <p className="kbot-research__job" data-testid="research-batch-job-id">
+            <b>batch job</b> {jobId}
+          </p>
+        ) : null}
+      </div>
+      {formError !== null ? (
+        <p className="kbot-research__error" role="alert" data-testid="research-batch-error">
+          {formError}
+        </p>
+      ) : null}
+      {cancelError !== null ? (
+        <p className="kbot-research__error" role="alert" data-testid="research-batch-cancel-error">
+          {cancelError}
+        </p>
+      ) : null}
+      {jobError !== null ? (
+        <p className="kbot-research__error" role="alert" data-testid="research-batch-job-error">
+          {summarizeResearchJobError(jobError).label}: {jobError.message}
+        </p>
+      ) : null}
+      {load?.status === "waiting" || load?.status === "loading" ? (
+        <p className="kbot-research__status" data-testid="research-batch-status" aria-live="polite">
+          <span className="kbot-research__status-dot" aria-hidden="true" />
+          {load.status === "waiting" ? describeBatchProgress(load.progress) : BATCH_LOADING_LABEL}
+        </p>
+      ) : null}
+      {load?.status === "unavailable" ? (
+        <p className="kbot-research__status" data-testid="research-batch-unavailable">
+          This batch has no recorded members.
+        </p>
+      ) : null}
+      {load?.status === "failed" ? (
+        <>
+          <p className="kbot-research__error" role="alert" data-testid="research-batch-read-error">
+            Reading the batch failed ({load.message}) — use Load batch to retry
+          </p>
+          {jobId !== null ? (
+            <button
+              type="button"
+              className="kbot-research__action"
+              data-testid="research-batch-load"
+              onClick={() => {
+                void readBatch(jobId);
+              }}
+            >
+              Load batch
+            </button>
+          ) : null}
+        </>
+      ) : null}
+      {load?.status === "loaded" ? <BatchTable batch={load.batch} /> : null}
+    </section>
   );
 }
