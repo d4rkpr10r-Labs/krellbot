@@ -101,7 +101,9 @@ HISTORICAL_RUN_KEYS = {
     "window",
     "costs",
     "coverage",
+    "sample",
     "in_sample",
+    "out_of_sample",
 }
 FORWARD_PAPER_KEYS = {"kind", "basis", "label", "binding", "summary", "reason"}
 LIVE_KEYS = {"kind", "results", "reason"}
@@ -109,6 +111,13 @@ NOT_INSTALLED = "not verifiable: pack bytes not installed"
 NAME_MISMATCH = "not verifiable: the installed pack file's id does not match its file name"
 ID_AMBIGUOUS = "not verifiable: another installed pack file names this pack id with other bytes"
 NOT_CHECKED = "published, not checked"
+NO_OUT_OF_SAMPLE_REASON = (
+    "No recorded confirmation run of these pack bytes has scored a locked holdout, "
+    "so there are no out-of-sample metrics."
+)
+IN_SAMPLE_ONLY_MESSAGE = (
+    "Simulated in-sample backtests only. No recorded confirmation run of these pack bytes has scored a locked holdout."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -376,7 +385,9 @@ def test_a_research_run_of_the_installed_pack_bytes_binds_to_its_evidence(home: 
             "slippage_mult": receipt["slippage_mult"],
         },
         "coverage": reads["coverage"]["coverage"],
+        "sample": "in_sample",
         "in_sample": {"metrics": receipt["metrics"], "risk": reads["analytics"]["risk"]},
+        "out_of_sample": None,
     }
     assert entry["receipt_canonical_sha256"] == receipt_canonical_sha256(receipt)
     # Decimal strings stay exact: the risk block is the side-car's text, never a float.
@@ -386,7 +397,7 @@ def test_a_research_run_of_the_installed_pack_bytes_binds_to_its_evidence(home: 
     assert historical["refused"] == []
     assert historical["trials"] == {"runs_recorded": 1, "distinct_pack_sha256": 1}
     assert historical["out_of_sample"] == "unavailable"
-    assert "holdout" in historical["out_of_sample_reason"]
+    assert historical["out_of_sample_reason"] == NO_OUT_OF_SAMPLE_REASON
     costs = {
         "fee_model": "taker, per side",
         "fee_bps": 10,
@@ -397,12 +408,12 @@ def test_a_research_run_of_the_installed_pack_bytes_binds_to_its_evidence(home: 
         "kind": "historical",
         "run_count": 1,
         "run_ids": [run["run_id"]],
+        "out_of_sample_run_ids": [],
         "markets": [{"venue": "kraken", "pair": "SUIUSD", "tf": "1h"}],
         "fee_and_slippage": [costs],
     }
     assert record["fee_and_slippage"] == {"historical": [costs], "forward_paper": []}
-    assert record["validation"]["status"] == "in_sample_only"
-    assert "out-of-sample" in record["validation"]["message"]
+    assert record["validation"] == {"status": "in_sample_only", "message": IN_SAMPLE_ONLY_MESSAGE}
     assert record["evidence_sha256"] == _digest_without_itself(record)
     assert isinstance(record["methodology"], dict) and set(record["methodology"]) == {
         "historical",
@@ -544,6 +555,163 @@ def test_a_stored_run_whose_receipt_and_run_record_disagree_is_refused_never_sho
     assert historical["refused"] == [{"run_id": run_id, "code": code}]
     assert historical["trials"]["runs_recorded"] == 1
     assert record["validation"]["status"] == "no_results"
+
+
+# The fixture CSV's 24 hourly bars: develop on the first 12, lock the last 8 as the holdout.
+DEV_WINDOW = {"from_ms": T0_MS, "to_ms": T0_MS + 11 * HOUR_MS}
+HOLDOUT_BOUNDS = {"holdout_from_ms": T0_MS + 16 * HOUR_MS, "holdout_to_ms": T0_MS + 23 * HOUR_MS}
+OVER_HOLDOUT = {"from_ms": T0_MS + 16 * HOUR_MS, "to_ms": T0_MS + 23 * HOUR_MS}
+OUT_OF_SAMPLE_MESSAGE = (
+    "Simulated backtests, including a recorded confirmation run over a locked holdout. "
+    "Every reveal of a holdout is counted: the more often it has been revealed, the less out-of-sample it is."
+)
+
+
+def _lock_then_confirm(home: Path, *, confirm_with: Path | None = None, confirmations: int = 1):
+    """Lock the fixture pack's holdout with one run, then score it with confirmation runs (M29.6)."""
+
+    pack_path = _install_pack(home, _fixture_pack())
+    csv_path = _fixture_csv(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+    locking = _run(app, csrf, session, _request(pack_path, csv_path, **DEV_WINDOW, **HOLDOUT_BOUNDS))
+    confirming = [
+        _run(app, csrf, session, _request(confirm_with or pack_path, csv_path, confirmation=True, **OVER_HOLDOUT))
+        for _ in range(confirmations)
+    ]
+    runs = [_job_reads(app, headers, job_id)["run"]["run"] for job_id in (locking, *confirming)]
+    return app, headers, runs, (locking, *confirming)
+
+
+def test_a_recorded_confirmation_run_over_a_locked_holdout_is_out_of_sample(home: Path) -> None:
+    app, headers, [locking, first, second], _jobs = _lock_then_confirm(home, confirmations=2)
+    assert first["request"]["confirmation"] is True and first["holdout_reveal"]["recorded"] is True
+
+    record = _evidence(app, headers)
+
+    historical = record["results"]["historical"]
+    entries = {entry["run_id"]: entry for entry in historical["runs"]}
+    assert set(entries) == {locking["run_id"], first["run_id"]}
+    developed = entries[locking["run_id"]]
+    assert set(developed) == HISTORICAL_RUN_KEYS
+    assert developed["sample"] == "in_sample"
+    assert developed["out_of_sample"] is None and developed["in_sample"]["metrics"]
+    confirmed = entries[first["run_id"]]
+    assert set(confirmed) == HISTORICAL_RUN_KEYS
+    assert confirmed["sample"] == "out_of_sample"
+    assert confirmed["in_sample"] is None
+    assert confirmed["window"] == {**OVER_HOLDOUT, "holdout_from_ms": None, "holdout_to_ms": None}
+    # Two confirmations of identical inputs share one run id: the entry keeps the holdout's latest reveal count.
+    assert second["run_id"] == first["run_id"]
+    assert second["holdout_reveal"]["count"] == 2
+    # No wall-clock reveal time: the record's digest depends on runs, not on when they ran.
+    assert confirmed["out_of_sample"]["holdout_reveal"] == {"count": 2, "tf": "1h"}
+    assert set(confirmed["out_of_sample"]) == {"metrics", "risk", "holdout_reveal"}
+    assert historical["out_of_sample"] == "available"
+    assert historical["out_of_sample_reason"] is None
+    assert historical["combined"]["out_of_sample_run_ids"] == [first["run_id"]]
+    assert historical["trials"]["runs_recorded"] == 3
+    assert record["validation"] == {"status": "out_of_sample_recorded", "message": OUT_OF_SAMPLE_MESSAGE}
+    # Neither "no out-of-sample run" text is shown once one exists.
+    text = json.dumps(record)
+    assert NO_OUT_OF_SAMPLE_REASON not in text and IN_SAMPLE_ONLY_MESSAGE not in text
+    assert "No out-of-sample confirmation run exists" not in text
+    assert record["evidence_sha256"] == _digest_without_itself(record)
+
+
+def test_each_recorded_confirmation_run_carries_its_own_reveal_count(home: Path) -> None:
+    pack_path = _install_pack(home, _fixture_pack())
+    csv_path = _fixture_csv(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+    _run(app, csrf, session, _request(pack_path, csv_path, **DEV_WINDOW, **HOLDOUT_BOUNDS))
+    # Two confirmations with other costs: two run ids, the holdout revealed once, then twice.
+    reveals = []
+    for fee in (10, 12):
+        job_id = _run(app, csrf, session, _request(pack_path, csv_path, confirmation=True, fee_bps=fee, **OVER_HOLDOUT))
+        run = _job_reads(app, headers, job_id)["run"]["run"]
+        reveals.append((run["run_id"], run["holdout_reveal"]["count"]))
+    assert [count for _run_id, count in reveals] == [1, 2]
+
+    historical = _evidence(app, headers)["results"]["historical"]
+
+    counts = {
+        entry["run_id"]: entry["out_of_sample"]["holdout_reveal"]["count"]
+        for entry in historical["runs"]
+        if entry["sample"] == "out_of_sample"
+    }
+    assert counts == dict(reveals)
+    assert historical["combined"]["out_of_sample_run_ids"] == sorted(run_id for run_id, _count in reveals)
+
+
+def test_the_same_window_scored_before_its_lock_is_still_shown_in_sample_beside_the_confirmation(home: Path) -> None:
+    pack_path = _install_pack(home, _fixture_pack())
+    csv_path = _fixture_csv(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+    # Before any lock, a plain run scores what later becomes the holdout.
+    early = _job_reads(app, headers, _run(app, csrf, session, _request(pack_path, csv_path, **OVER_HOLDOUT)))
+    _run(app, csrf, session, _request(pack_path, csv_path, **DEV_WINDOW, **HOLDOUT_BOUNDS))
+    confirm = _run(app, csrf, session, _request(pack_path, csv_path, confirmation=True, **OVER_HOLDOUT))
+    confirmed = _job_reads(app, headers, confirm)["run"]["run"]
+    assert confirmed["run_id"] == early["run"]["run"]["run_id"]
+
+    runs = _evidence(app, headers)["results"]["historical"]["runs"]
+
+    same = [entry for entry in runs if entry["run_id"] == confirmed["run_id"]]
+    assert sorted(entry["sample"] for entry in same) == ["in_sample", "out_of_sample"]
+
+
+def test_a_confirmation_run_of_other_pack_bytes_is_refused_and_the_record_stays_in_sample(home: Path) -> None:
+    variant = _write(home / "inputs" / "variant.json", json.dumps(_variant_pack()))
+    app, headers, [locking, confirmation], _jobs = _lock_then_confirm(home, confirm_with=variant)
+    assert confirmation["holdout_reveal"]["recorded"] is True
+    assert confirmation["inputs"]["pack_sha256"] == _identity(_variant_pack())
+
+    record = _evidence(app, headers)
+
+    historical = record["results"]["historical"]
+    assert [entry["run_id"] for entry in historical["runs"]] == [locking["run_id"]]
+    assert historical["refused"] == [{"run_id": confirmation["run_id"], "code": "pack_sha256_mismatch"}]
+    # True as worded: no confirmation run of *these* bytes has scored the holdout.
+    assert historical["out_of_sample"] == "unavailable"
+    assert historical["out_of_sample_reason"] == NO_OUT_OF_SAMPLE_REASON
+    assert record["validation"] == {"status": "in_sample_only", "message": IN_SAMPLE_ONLY_MESSAGE}
+
+
+def _reveal_not_recorded(payload: dict) -> None:
+    payload["run"]["holdout_reveal"] = {"recorded": False, "count": None, "revealed_at": None, "tf": None}
+
+
+def _reveal_missing(payload: dict) -> None:
+    del payload["run"]["holdout_reveal"]
+
+
+def _reveal_count_not_an_int(payload: dict) -> None:
+    payload["run"]["holdout_reveal"]["count"] = True
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [_reveal_not_recorded, _reveal_missing, _reveal_count_not_an_int],
+    ids=["reveal-not-recorded", "reveal-missing", "reveal-count-not-an-int"],
+)
+def test_a_confirmation_run_whose_reveal_is_not_on_record_is_refused_never_in_sample(home: Path, edit) -> None:
+    _app, _headers, [locking, confirmation], jobs = _lock_then_confirm(home)
+    _edit_stored_job(home, jobs[1], edit)
+    app, headers = _restarted(home)
+
+    record = _evidence(app, headers)
+
+    historical = record["results"]["historical"]
+    assert [entry["run_id"] for entry in historical["runs"]] == [locking["run_id"]]
+    assert [entry["sample"] for entry in historical["runs"]] == ["in_sample"]
+    assert historical["refused"] == [{"run_id": confirmation["run_id"], "code": "holdout_reveal_unrecorded"}]
+    assert historical["out_of_sample"] == "unavailable"
+    assert record["validation"]["status"] == "in_sample_only"
 
 
 def test_evidence_binds_the_pack_file_the_packs_row_reads(home: Path) -> None:

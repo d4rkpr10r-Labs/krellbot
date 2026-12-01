@@ -7,11 +7,14 @@ stored; building it writes nothing:
   * ``historical``: the research runs whose stored receipt names the receipt
     identity of the installed pack bytes (``pack_sha256``, the input the
     M29.1 run record hashes). Each run carries its run id, its coverage
-    manifest (M29.2), its simulated in-sample receipt metrics and risk
-    metrics (M29.3) and the fees and slippage it assumed. A succeeded run
-    under the same pack id that names other bytes is refused and listed as
-    refused, never shown as a result. Every recorded run of the pack id,
-    failed and cancelled ones included, counts as a trial.
+    manifest (M29.2), its simulated receipt metrics and risk metrics (M29.3)
+    and the fees and slippage it assumed. Those metrics are out-of-sample
+    only for a confirmation run whose run record shows its reveal of a
+    locked holdout recorded (M29.6), with the reveal count; every other run
+    is in-sample. A succeeded run under the same pack id that names other
+    bytes is refused and listed as refused, never shown as a result, and so
+    is a confirmation run whose reveal is not on record. Every recorded run
+    of the pack id, failed and cancelled ones included, counts as a trial.
   * ``forward_paper``: paper fills joined to the pack only through its paper
     journal ticks' ``entry_coid`` (a buy) and ``stop_fill_ids`` (a sell)
     (the KQ-01 / KQ-08 attribution), never through a fill event's own
@@ -35,8 +38,9 @@ id with other bytes, the record reads not verifiable with a plain reason
 and binds nothing.
 
 Historical numbers are simulated backtest figures and paper numbers are
-simulated fills, never market performance. Out-of-sample metrics stay
-``unavailable``: no run here has scored a locked holdout.
+simulated fills, never market performance. Out-of-sample metrics read
+``unavailable`` until a recorded confirmation run of these bytes has scored
+a locked holdout.
 """
 
 from __future__ import annotations
@@ -71,12 +75,16 @@ VERIFICATION_NAME_MISMATCH = "not verifiable: the installed pack file's id does 
 VERIFICATION_ID_AMBIGUOUS = "not verifiable: another installed pack file names this pack id with other bytes"
 PUBLISHED_EVIDENCE_NOT_CHECKED = "published, not checked"
 UNAVAILABLE = "unavailable"
+AVAILABLE = "available"
+SAMPLE_IN = "in_sample"
+SAMPLE_OUT = "out_of_sample"
 
 CODE_PACK_SHA256_MISMATCH = "pack_sha256_mismatch"
 CODE_KINDS_MIXED = "kinds_mixed"
 CODE_UNKNOWN_KIND = "unknown_kind"
 CODE_RUN_UNVERIFIED = "run_unverified"
 CODE_EVIDENCE_DIGEST_MISMATCH = "evidence_digest_mismatch"
+CODE_HOLDOUT_REVEAL_UNRECORDED = "holdout_reveal_unrecorded"
 
 # Fixed refusal messages, chosen by code: never a digest, path or payload.
 REFUSAL_MESSAGES: dict[str, str] = {
@@ -85,6 +93,7 @@ REFUSAL_MESSAGES: dict[str, str] = {
     CODE_UNKNOWN_KIND: "An evidence kind is historical, forward_paper or live.",
     CODE_RUN_UNVERIFIED: "This run's record does not name its stored receipt.",
     CODE_EVIDENCE_DIGEST_MISMATCH: "This evidence no longer matches its own digest.",
+    CODE_HOLDOUT_REVEAL_UNRECORDED: "This confirmation run's reveal of the locked holdout is not on record.",
 }
 
 CODE_INVALID_PACK_ID = "invalid_pack_id"
@@ -95,8 +104,8 @@ PACK_NOT_FOUND_MESSAGE = "pack not found"
 HISTORICAL_LABEL = "Simulated backtests of these pack bytes. Not market performance."
 FORWARD_PAPER_LABEL = "Simulated paper fills on this machine. Not live trading and not market performance."
 OUT_OF_SAMPLE_REASON = (
-    "No run has scored a locked holdout, so there are no out-of-sample metrics. "
-    "They need a recorded holdout confirmation run."
+    "No recorded confirmation run of these pack bytes has scored a locked holdout, "
+    "so there are no out-of-sample metrics."
 )
 FORWARD_PAPER_BINDING_NOTE = (
     "Paper journal ticks name the pack id, not the pack bytes, "
@@ -110,7 +119,9 @@ LIVE_NOT_RECORDED_REASON = "Live results are not recorded in evidence record v1.
 METHODOLOGY: dict[str, str] = {
     KIND_HISTORICAL: (
         "Each run replays these pack bytes over a recorded dataset window with the fees and slippage it names. "
-        "A run counts only when its stored receipt names these bytes. Its metrics are simulated and in-sample."
+        "A run counts only when its stored receipt names these bytes. Its metrics are simulated. They are "
+        "out-of-sample only for a confirmation run whose reveal of a locked holdout is recorded, shown with "
+        "how many times that holdout has been revealed; every other run is in-sample."
     ),
     KIND_FORWARD_PAPER: (
         "Paper fills join this pack only through its paper journal ticks: a buy under an entry_coid "
@@ -130,7 +141,13 @@ KNOWN_FAILURE_MODES: tuple[str, ...] = (
 )
 
 VALIDATION_NO_RESULTS = "No research run of these pack bytes is recorded, so nothing is validated."
-VALIDATION_IN_SAMPLE_ONLY = "Simulated in-sample backtests only. No out-of-sample confirmation run exists."
+VALIDATION_IN_SAMPLE_ONLY = (
+    "Simulated in-sample backtests only. No recorded confirmation run of these pack bytes has scored a locked holdout."
+)
+VALIDATION_OUT_OF_SAMPLE = (
+    "Simulated backtests, including a recorded confirmation run over a locked holdout. "
+    "Every reveal of a holdout is counted: the more often it has been revealed, the less out-of-sample it is."
+)
 
 # A single path segment: the library's pack id shape (``pack_library._SAFE_PACK_ID``).
 _PACK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
@@ -211,6 +228,9 @@ def combine(kind: str, results: Sequence[dict]) -> dict:
             "kind": kind,
             "run_count": len(results),
             "run_ids": sorted({result["run_id"] for result in results}),
+            "out_of_sample_run_ids": sorted(
+                {result["run_id"] for result in results if result.get("sample") == SAMPLE_OUT}
+            ),
             "markets": _distinct(result["market"] for result in results),
             "fee_and_slippage": _distinct(result["costs"] for result in results),
         }
@@ -261,6 +281,27 @@ def bind(record: dict, *, local_pack_sha256: str) -> dict:
 # ---- historical ------------------------------------------------------------
 
 
+def _holdout_reveal(run: dict) -> dict | None:
+    """A confirmation run's recorded reveal ``{count, tf}``; ``None`` for any other run.
+
+    Raises ``EvidenceRefused`` for a confirmation run (``request.confirmation``
+    is ``True``) whose ``holdout_reveal`` is not recorded: it scored a locked
+    holdout, so it is never in-sample, and with no reveal on record it is
+    not out-of-sample evidence either. The reveal's wall-clock time stays
+    out, so the record's digest depends on runs, not on when they ran (the
+    lock and its reveal times are served by the holdout-locks route).
+    """
+
+    request = run.get("request") if isinstance(run.get("request"), dict) else {}
+    if request.get("confirmation") is not True:
+        return None
+    reveal = run.get("holdout_reveal")
+    count = reveal.get("count") if isinstance(reveal, dict) else None
+    if not isinstance(reveal, dict) or reveal.get("recorded") is not True or type(count) is not int or count < 1:
+        raise EvidenceRefused(CODE_HOLDOUT_REVEAL_UNRECORDED)
+    return {"count": count, "tf": _text(reveal.get("tf"))}
+
+
 def _historical_run(row: dict, *, local: str) -> dict:
     """One succeeded research run of the local bytes, or ``EvidenceRefused``."""
 
@@ -278,6 +319,7 @@ def _historical_run(row: dict, *, local: str) -> dict:
     metrics = receipt.get("metrics")
     if run_id is None or digest is None or actual != digest or not isinstance(metrics, dict):
         raise EvidenceRefused(CODE_RUN_UNVERIFIED)
+    reveal = _holdout_reveal(run)
 
     coverage = row.get("coverage")
     if not isinstance(coverage, dict) or coverage.get("data_manifest_sha256") != inputs.get("data_manifest_sha256"):
@@ -308,8 +350,15 @@ def _historical_run(row: dict, *, local: str) -> dict:
             "slippage_mult": inputs.get("slippage_mult"),
         },
         "coverage": coverage,
-        "in_sample": {"metrics": metrics, "risk": risk},
+        "sample": SAMPLE_IN if reveal is None else SAMPLE_OUT,
+        "in_sample": {"metrics": metrics, "risk": risk} if reveal is None else None,
+        "out_of_sample": None if reveal is None else {"metrics": metrics, "risk": risk, "holdout_reveal": reveal},
     }
+
+
+def _reveal_count(entry: dict) -> int:
+    out_of_sample = entry.get("out_of_sample")
+    return out_of_sample["holdout_reveal"]["count"] if isinstance(out_of_sample, dict) else 0
 
 
 def _historical(runs: Iterable[dict], *, local: str, strategy_id: str) -> dict:
@@ -322,7 +371,7 @@ def _historical(runs: Iterable[dict], *, local: str, strategy_id: str) -> dict:
     has a different name.)
     """
 
-    entries: dict[tuple[str, str], dict] = {}
+    entries: dict[tuple[str, str, str], dict] = {}
     refused: set[tuple[str, str]] = set()
     trials = 0
     distinct_packs: set[str] = set()
@@ -346,16 +395,22 @@ def _historical(runs: Iterable[dict], *, local: str, strategy_id: str) -> dict:
         except EvidenceRefused as exc:
             refused.add((_text(run.get("run_id")) or "", exc.code))
             continue
-        entries[(entry["run_id"], entry["receipt_canonical_sha256"])] = entry
+        # Identical inputs give one run id. The same inputs scored in-sample (before a
+        # lock) and as a recorded confirmation are both shown; repeated confirmations
+        # keep the highest reveal count, the holdout's latest.
+        key = (entry["run_id"], entry["receipt_canonical_sha256"], entry["sample"])
+        if key not in entries or _reveal_count(entry) > _reveal_count(entries[key]):
+            entries[key] = entry
     ordered = [entries[key] for key in sorted(entries)]
+    out_of_sample = any(entry["sample"] == SAMPLE_OUT for entry in ordered)
     return {
         "kind": KIND_HISTORICAL,
         "basis": "simulated",
         "label": HISTORICAL_LABEL,
         "runs": ordered,
         "combined": combine(KIND_HISTORICAL, ordered),
-        "out_of_sample": UNAVAILABLE,
-        "out_of_sample_reason": OUT_OF_SAMPLE_REASON,
+        "out_of_sample": AVAILABLE if out_of_sample else UNAVAILABLE,
+        "out_of_sample_reason": None if out_of_sample else OUT_OF_SAMPLE_REASON,
         "refused": [{"run_id": run_id or None, "code": code} for run_id, code in sorted(refused)],
         "trials": {"runs_recorded": trials, "distinct_pack_sha256": len(distinct_packs)},
     }
@@ -581,7 +636,9 @@ def build_pack_evidence(home: Path, pack_id: str, *, read_runs: RunReader) -> di
             KIND_HISTORICAL: historical["combined"]["fee_and_slippage"],
             KIND_FORWARD_PAPER: _distinct(row["costs"] for row in paper_runs),
         }
-        if historical["runs"]:
+        if historical["out_of_sample"] == AVAILABLE:
+            validation = {"status": "out_of_sample_recorded", "message": VALIDATION_OUT_OF_SAMPLE}
+        elif historical["runs"]:
             validation = {"status": "in_sample_only", "message": VALIDATION_IN_SAMPLE_ONLY}
         else:
             validation = {"status": "no_results", "message": VALIDATION_NO_RESULTS}
@@ -607,6 +664,7 @@ def build_pack_evidence(home: Path, pack_id: str, *, read_runs: RunReader) -> di
 
 __all__ = [
     "CODE_EVIDENCE_DIGEST_MISMATCH",
+    "CODE_HOLDOUT_REVEAL_UNRECORDED",
     "CODE_INVALID_PACK_ID",
     "CODE_KINDS_MIXED",
     "CODE_PACK_NOT_FOUND",
