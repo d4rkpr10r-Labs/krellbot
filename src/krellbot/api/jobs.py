@@ -91,6 +91,8 @@ from krellbot.application.research_sweep import (
     sweep_request_refusal,
     sweep_size_refusal,
     sweep_view,
+    trial_scored_holdout_message,
+    unknown_scored_bars_message,
 )
 from krellbot.paths import atomic_write
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
@@ -770,6 +772,27 @@ def _coerce_starting_cash(value: Any) -> tuple[Decimal, dict | None]:
         "code": CODE_INVALID_STARTING_CASH,
         "message": "starting_cash must be a number or numeric string",
     }
+
+
+def _sweep_coverage(coverage: Any, sweep_digest: str) -> dict | None:
+    """A trial's coverage when it read the sweep's own bytes; ``None`` for any other bytes."""
+
+    if isinstance(coverage, dict) and coverage.get("data_manifest_sha256") == sweep_digest:
+        return coverage
+    return None
+
+
+def _trace_window(detail: Any) -> tuple[int, int] | None:
+    """The first and last bar a run's decision trace names; ``None`` when it names none."""
+
+    trace = detail.get("trace") if isinstance(detail, dict) else None
+    if not isinstance(trace, list) or not trace:
+        return None
+    first = trace[0].get("bar_ts") if isinstance(trace[0], dict) else None
+    last = trace[-1].get("bar_ts") if isinstance(trace[-1], dict) else None
+    if type(first) is not int or type(last) is not int:
+        return None
+    return first, last
 
 
 def _stopped_outcome(identity: dict, resolved: dict | None) -> dict:
@@ -2654,6 +2677,8 @@ class JobManager:
         saved = {"last": self._persist_sweep(job_id, ledger, results) if control is not None else True}
         # What the run in flight had resolved at its last phase boundary.
         reached: dict = {}
+        # The first and last bar each trial scored, ``None`` where unknown (``_run_sweep_trial``).
+        scored: dict[str, tuple[int, int] | None] = {}
 
         def checkpoint(_phase: str, resolved: dict) -> None:
             reached["resolved"] = resolved
@@ -2694,7 +2719,7 @@ class JobManager:
             ledger=ledger,
             results=results,
             run_trial=lambda trial: self._run_sweep_trial(
-                trial, base_request, base_identity, base_payload, sweep_digest, service, control, reached
+                trial, base_request, base_identity, base_payload, sweep_digest, service, control, reached, scored
             ),
             not_reached=not_reached,
             stop_requested=control.cancel_requested if control is not None else None,
@@ -2720,9 +2745,10 @@ class JobManager:
             )
         else:
             trial = next(trial for trial in trials if trial.trial_id == best["trial_id"])
-            scored = (coverage["first_bar_ms"], coverage["last_bar_ms"]) if isinstance(coverage, dict) else None
+            # Every trial's scored bars, whatever bytes it read; unknown for one makes them all unknown.
+            windows = None if any(window is None for window in scored.values()) else dict(scored)
             results["holdout"] = self._score_sweep_holdout(
-                trial, best, base_request, base_identity, base_payload, sweep_digest, service, control, reached, scored
+                trial, best, base_request, base_identity, base_payload, sweep_digest, service, control, reached, windows
             )
         record(sweep)
         if results["holdout"]["code"] == CODE_TRIAL_CANCELLED:
@@ -2742,6 +2768,7 @@ class JobManager:
         service: Any,
         control: JobControl | None,
         reached: dict,
+        scored: dict[str, tuple[int, int] | None],
     ) -> TrialOutcome:
         """Run one sweep trial through ``ResearchService`` and keep it, or not, as a batch member is kept.
 
@@ -2755,6 +2782,15 @@ class JobManager:
         then keeps nothing, and a holdout lock the request declared is
         recorded as a single run records it. Its run record names its own
         inputs; codes are fixed and no service or exception text is kept.
+
+        ``scored`` gains the first and last bar this trial's backtest scored,
+        whatever bytes it read and whatever state it ends in, or ``None``
+        when they cannot be known: a run that raised, a cost rerun that read
+        other bytes (its result is not kept) or that was refused (it builds
+        no coverage). A trial refused before its window resolved scored no
+        bar and adds nothing. Only a trial that read the sweep's own bytes
+        hands back its coverage, so the sweep's coverage never describes
+        bytes no trial was tied to.
         """
 
         identity = self._trial_identity(base_identity, trial)
@@ -2778,28 +2814,40 @@ class JobManager:
                 )
         except JobCancelled:
             stopped = _stopped_outcome(identity, reached.get("resolved"))
+            stopped_coverage = stopped.get("coverage")
+            if isinstance(stopped_coverage, dict):
+                scored[trial.trial_id] = (stopped_coverage["first_bar_ms"], stopped_coverage["last_bar_ms"])
             return TrialOutcome(
                 state=TRIAL_CANCELLED,
                 code=CODE_TRIAL_CANCELLED,
                 run=record(JOB_STATE_CANCELLED),
-                coverage=stopped.get("coverage"),
+                coverage=_sweep_coverage(stopped_coverage, sweep_digest),
             )
         except Exception:  # noqa: BLE001 — recorded with a closed code, never its text
+            scored[trial.trial_id] = None
             return TrialOutcome(state=TRIAL_FAILED, code=CODE_TRIAL_FAILED, run=record(JOB_STATE_FAILED))
         if result is None:
-            # The cost rerun read other bytes than the sweep's.
+            # The cost rerun read other bytes than the sweep's; which bars it scored is not kept.
+            scored[trial.trial_id] = None
             return TrialOutcome(state=TRIAL_FAILED, code=CODE_DATASET_CHANGED, run=record(JOB_STATE_FAILED))
         coverage = result.coverage if isinstance(result.coverage, dict) else None
         if coverage is not None:
             identity["data_manifest_sha256"] = coverage["data_manifest_sha256"]
+            scored[trial.trial_id] = (coverage["first_bar_ms"], coverage["last_bar_ms"])
+        elif result.ok:
+            scored[trial.trial_id] = _trace_window(result.detail)
+        elif trial.cost_scenario != 0:
+            # A refused cost rerun builds no coverage: what it read is unknown.
+            scored[trial.trial_id] = None
+        kept_coverage = _sweep_coverage(coverage, sweep_digest)
         if not result.ok:
             refusal = result.refusal if isinstance(result.refusal, dict) else {}
             code = refusal.get("code") if isinstance(refusal.get("code"), str) else CODE_TRIAL_FAILED
-            return TrialOutcome(state=TRIAL_FAILED, code=code, run=record(JOB_STATE_FAILED), coverage=coverage)
+            return TrialOutcome(state=TRIAL_FAILED, code=code, run=record(JOB_STATE_FAILED), coverage=kept_coverage)
         receipt = result.legacy_receipt if isinstance(result.legacy_receipt, dict) else {}
         if receipt.get("data_manifest_sha256") != sweep_digest:
             return TrialOutcome(
-                state=TRIAL_FAILED, code=CODE_DATASET_CHANGED, run=record(JOB_STATE_FAILED), coverage=coverage
+                state=TRIAL_FAILED, code=CODE_DATASET_CHANGED, run=record(JOB_STATE_FAILED), coverage=kept_coverage
             )
         outcome = {"ok": True, "legacy_receipt": receipt, "holdout_check": result.holdout_check}
         code, _reveal = self._keep_scored_run(base_payload, outcome, identity, control)
@@ -2809,16 +2857,16 @@ class JobManager:
                 state=TRIAL_CANCELLED,
                 code=CODE_TRIAL_CANCELLED,
                 run=record(JOB_STATE_CANCELLED, receipt),
-                coverage=coverage,
+                coverage=kept_coverage,
             )
         if code is not None:
-            return TrialOutcome(state=TRIAL_FAILED, code=code, run=record(JOB_STATE_FAILED), coverage=coverage)
+            return TrialOutcome(state=TRIAL_FAILED, code=code, run=record(JOB_STATE_FAILED), coverage=kept_coverage)
         metrics = receipt.get("metrics")
         return TrialOutcome(
             state=TRIAL_SUCCEEDED,
             run=record(JOB_STATE_SUCCEEDED, receipt, receipt_canonical_sha256(receipt)),
             metrics=copy.deepcopy(metrics) if isinstance(metrics, dict) else None,
-            coverage=coverage,
+            coverage=kept_coverage,
         )
 
     def _score_sweep_holdout(
@@ -2832,7 +2880,7 @@ class JobManager:
         service: Any,
         control: JobControl | None,
         reached: dict,
-        scored_window: tuple[int, int] | None,
+        scored_windows: dict[str, tuple[int, int]] | None,
     ) -> dict:
         """Score the strategy's locked holdout once, for the sweep's best trial; the ``holdout`` entry.
 
@@ -2847,13 +2895,15 @@ class JobManager:
         of its reveal keeps no score (``refused``, with the code); a cancel
         keeps none either (``not_scored``, ``cancelled``).
 
-        ``scored_window`` is the first and last bar every trial scored (the
-        sweep's coverage). A lock another Krellbot on this home set while the
-        sweep ran can cover bars the best trial already scored: that best is
-        not in-sample for the lock, and scoring the holdout would confirm
-        nothing. Then, or when the scored window is unknown, the holdout is
-        refused (``best_trial_scored_holdout``) with plain words, before any
-        run: no reveal is recorded and nothing is labelled a confirmation.
+        ``scored_windows`` maps each trial that scored bars to its first and
+        last bar, whatever bytes it read (``None`` when any trial's bars are
+        unknown). A lock another Krellbot on this home set while the sweep
+        ran can cover bars a trial already scored: the selection is not
+        in-sample for that lock, and scoring the holdout would confirm
+        nothing. Then, or when any trial's bars are unknown, the holdout is
+        refused (``best_trial_scored_holdout``) with plain words saying
+        which, before any run: no reveal is recorded and nothing is labelled
+        a confirmation.
         """
 
         from krellbot.application.research import holdout_lock_key
@@ -2880,19 +2930,22 @@ class JobManager:
             return holdout_entry(
                 HOLDOUT_NO_LOCK, code=CODE_HOLDOUT_NOT_LOCKED, message=no_lock_message(key.words()), trial_id=trial_id
             )
-        # An unknown scored window cannot be shown to miss the lock.
-        scored_the_holdout = scored_window is None
-        if scored_window is not None:
+        # Bars that cannot be known cannot be shown to miss the lock.
+        overlapping: list[str] = []
+        for scored_id, (first_ms, last_ms) in (scored_windows or {}).items():
             try:
-                assert_disjoint(scored_window[0], scored_window[1], lock.holdout_from_ms, lock.holdout_to_ms)
+                assert_disjoint(first_ms, last_ms, lock.holdout_from_ms, lock.holdout_to_ms)
             except HoldoutOverlap:
-                scored_the_holdout = True
-        if scored_the_holdout:
+                overlapping.append(scored_id)
+        if scored_windows is None or overlapping:
+            if scored_windows is None:
+                message = unknown_scored_bars_message(key.words())
+            elif trial_id in overlapping:
+                message = best_scored_holdout_message(key.words())
+            else:
+                message = trial_scored_holdout_message(key.words())
             return holdout_entry(
-                HOLDOUT_REFUSED,
-                code=CODE_BEST_TRIAL_SCORED_HOLDOUT,
-                message=best_scored_holdout_message(key.words()),
-                trial_id=trial_id,
+                HOLDOUT_REFUSED, code=CODE_BEST_TRIAL_SCORED_HOLDOUT, message=message, trial_id=trial_id
             )
         if control is not None and control.cancel_requested():
             return holdout_entry(

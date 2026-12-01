@@ -4525,7 +4525,7 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
         {`Picked by ${metricLabel} (${direction}) under scenario ${sweep.selection.cost_scenario + 1}, on the setup's window only. A tie goes to the earliest trial.`}
       </p>
       {holdout !== null ? (
-        <p className="kbot-research__sweep-holdout" data-testid="research-sweep-holdout">
+        <div className="kbot-research__sweep-holdout" data-testid="research-sweep-holdout">
           {holdout.status === "scored" && holdoutMetric !== null ? (
             <>
               {`Holdout scored once, for ${holdout.trial_id ?? "the best trial"}: ${metricLabel} `}
@@ -4546,7 +4546,7 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
               <SweepCodeDetails code={holdout.code} testId="research-sweep-holdout-details" />
             </>
           )}
-        </p>
+        </div>
       ) : null}
       {sweep.neighbours.length > 0 ? (
         <div className="kbot-research__sweep-group" role="group" aria-labelledby="kbot-research-sweep-neighbours-title">

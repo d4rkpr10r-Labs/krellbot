@@ -1251,6 +1251,156 @@ def test_a_lock_another_krellbot_sets_mid_sweep_over_scored_bars_refuses_the_hol
     assert _label(app, csrf, session, job_id)[1]["label"] == "development"
 
 
+def test_every_trial_s_scored_bars_meet_a_mid_sweep_lock_even_one_that_read_other_bytes(
+    home: Path, monkeypatch
+) -> None:
+    csv_path, pack_path, stamps = _inputs(home, [{"path": "risk.stop.pct", "type": "number", "values": [5, 50]}])
+    sweep_bytes = csv_path.read_bytes()
+    # The same dataset without its last two bars (22 and 23).
+    shorter = b"".join(sweep_bytes.splitlines(keepends=True)[:-2])
+    original = ResearchService.run
+    calls = {"trials": 0, "confirmations": 0}
+
+    def run(self, request, **kwargs):
+        if request.confirmation:
+            calls["confirmations"] += 1
+            return original(self, request, **kwargs)
+        calls["trials"] += 1
+        if calls["trials"] == 1:
+            # The dataset is edited before the first trial reads it, and restored once it has.
+            csv_path.write_bytes(shorter)
+            try:
+                return original(self, request, **kwargs)
+            finally:
+                csv_path.write_bytes(sweep_bytes)
+        result = original(self, request, **kwargs)
+        # Once the second trial has scored bars 22 and 23, another process locks them.
+        subprocess.run(
+            [sys.executable, "-c", _LOCK_ELSEWHERE, str(home), str(stamps[22]), str(stamps[23])],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+        return result
+
+    monkeypatch.setattr(ResearchService, "run", run)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    payload = _sweep(pack_path, csv_path, stamps, to_ms=stamps[23], cost_scenarios=SCENARIOS[:1])
+    job_id = _run(app, csrf, session, payload)
+    sweep = _sweep_body(app, csrf, session, job_id)["sweep"]
+    first, second = sweep["trials"]
+    # The first trial read other bytes and keeps no result; the second scored bars 3 to 23 and is best.
+    assert (first["state"], first["code"]) == ("failed", "dataset_changed")
+    assert first["run"]["inputs"]["data_manifest_sha256"] == hashlib.sha256(shorter).hexdigest()
+    assert second["state"] == "succeeded" and sweep["best"]["trial_id"] == "t02"
+    # The sweep's coverage describes its own bytes, never the bytes no kept trial was tied to.
+    assert sweep["coverage"]["data_manifest_sha256"] == hashlib.sha256(sweep_bytes).hexdigest()
+    assert sweep["coverage"]["last_bar_ms"] == stamps[23]
+    # The best trial scored the bars locked mid-sweep: no holdout run, no reveal, no confirmation.
+    holdout = sweep["holdout"]
+    assert (holdout["status"], holdout["code"], holdout["trial_id"]) == ("refused", "best_trial_scored_holdout", "t02")
+    assert holdout["message"].startswith(
+        "The holdout locked for sma-cross on kraken SUIUSD 1h covers bars the best trial already scored"
+    )
+    assert (holdout["run"], holdout["metrics"], holdout["reveal"], holdout["label"]) == (None, None, None, None)
+    assert calls["confirmations"] == 0
+    (lock,) = holdout_locks_for_strategy(home, STRATEGY)
+    assert lock.locked_by_job_id == "another-krellbot" and lock.reveal_count == 0
+    assert _label(app, csrf, session, job_id)[1]["label"] == "development"
+
+
+def test_a_lock_over_bars_only_a_trial_that_read_other_bytes_scored_still_refuses_the_holdout(
+    home: Path, monkeypatch
+) -> None:
+    csv_path, pack_path, stamps = _inputs(home, [{"path": "risk.stop.pct", "type": "number", "values": [5, 50]}])
+    sweep_bytes = csv_path.read_bytes()
+    beyond = stamps[23] + 3_600_000
+    # One more bar after the sweep's own last one, with no gap: a dataset that reaches further.
+    longer = sweep_bytes + f"{beyond},6.30,6.35,6.25,6.32,300\n".encode()
+    original = ResearchService.run
+    calls = {"trials": 0}
+
+    def run(self, request, **kwargs):
+        if request.confirmation:
+            return original(self, request, **kwargs)
+        calls["trials"] += 1
+        if calls["trials"] == 1:
+            csv_path.write_bytes(longer)
+            try:
+                return original(self, request, **kwargs)
+            finally:
+                csv_path.write_bytes(sweep_bytes)
+        result = original(self, request, **kwargs)
+        # Only the first trial, on the other bytes, scored the bar one hour past the sweep's last one.
+        subprocess.run(
+            [sys.executable, "-c", _LOCK_ELSEWHERE, str(home), str(beyond), str(beyond)],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+        return result
+
+    monkeypatch.setattr(ResearchService, "run", run)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    payload = _sweep(pack_path, csv_path, stamps, to_ms=beyond, cost_scenarios=SCENARIOS[:1])
+    job_id = _run(app, csrf, session, payload)
+    sweep = _sweep_body(app, csrf, session, job_id)["sweep"]
+    assert [t["state"] for t in sweep["trials"]] == ["failed", "succeeded"]
+    holdout = sweep["holdout"]
+    assert (holdout["status"], holdout["code"], holdout["run"], holdout["reveal"]) == (
+        "refused",
+        "best_trial_scored_holdout",
+        None,
+        None,
+    )
+    assert holdout["message"] == (
+        "The holdout locked for sma-cross on kraken SUIUSD 1h covers bars a trial of this sweep already scored: it "
+        "was locked while the sweep ran. The holdout was not scored and no reveal was recorded, and the selection is "
+        "not in-sample for that lock."
+    )
+    (lock,) = holdout_locks_for_strategy(home, STRATEGY)
+    assert lock.reveal_count == 0
+
+
+def test_a_trial_whose_scored_bars_cannot_be_known_keeps_the_holdout_unscored(home: Path, monkeypatch) -> None:
+    csv_path, pack_path, stamps = _inputs(home, [{"path": "risk.stop.pct", "type": "number", "values": [5, 50]}])
+    original = ResearchService.run
+
+    def run(self, request, **kwargs):
+        if not request.confirmation and (request.pack or {}).get("risk", {}).get("stop", {}).get("pct") == 50:
+            raise RuntimeError("the second trial raised")
+        return original(self, request, **kwargs)
+
+    monkeypatch.setattr(ResearchService, "run", run)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    payload = _sweep(pack_path, csv_path, stamps, cost_scenarios=SCENARIOS[:1], **_holdout(stamps))
+    job_id = _run(app, csrf, session, payload)
+    sweep = _sweep_body(app, csrf, session, job_id)["sweep"]
+    assert [(t["state"], t["code"]) for t in sweep["trials"]] == [("succeeded", None), ("failed", "job_failed")]
+    # Which bars the raising trial scored is unknown, so nothing shows the holdout was untouched.
+    assert sweep["holdout"] == {
+        "status": "refused",
+        "code": "best_trial_scored_holdout",
+        "message": (
+            "Krellbot cannot tell which bars every trial of this sweep scored (a trial failed, or the dataset "
+            "changed while the sweep ran), so it cannot show they missed the holdout locked for sma-cross on "
+            "kraken SUIUSD 1h. The holdout was not scored and no reveal was recorded."
+        ),
+        "trial_id": "t01",
+        "window": None,
+        "run_id": None,
+        "run": None,
+        "metrics": None,
+        "reveal": None,
+        "label": None,
+    }
+    (lock,) = holdout_locks_for_strategy(home, STRATEGY)
+    assert lock.reveal_count == 0
+
+
 def test_a_best_trial_whose_scored_window_is_unknown_never_has_its_holdout_scored(home: Path) -> None:
     _csv, pack_path, stamps = _inputs(home)
     record_holdout_lock(

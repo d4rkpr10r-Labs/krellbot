@@ -457,6 +457,30 @@ describe("Research sweep: every trial, the best and its neighbours", () => {
     expect(screen.getByTestId("research-sweep-summary").textContent).toBe("Sweep cancelled: 8 of 8 trials on record.");
   });
 
+  it("keeps every Details disclosure out of a paragraph, so the HTML stays valid", async () => {
+    const refused = wireSweep("succeeded", {
+      holdout: {
+        status: "refused",
+        code: "best_trial_scored_holdout",
+        message: "The holdout locked for sma-cross on kraken SUIUSD 1h covers bars the best trial already scored.",
+        trial_id: "t03",
+        window: null,
+        run_id: null,
+        run: null,
+        metrics: null,
+        reveal: null,
+        label: null,
+      },
+    });
+    await runSweep(makeClient({ getSweep: vi.fn().mockResolvedValue(sweepOf(refused)) }));
+    const holdout = screen.getByTestId("research-sweep-holdout");
+    expect(holdout.tagName).toBe("DIV");
+    expect(within(holdout).getByTestId("research-sweep-holdout-details").tagName).toBe("DETAILS");
+    // <details> is flow content: it may not sit inside a <p> anywhere in the sweep.
+    expect(panel().querySelectorAll("p details")).toHaveLength(0);
+    expect(panel().querySelectorAll("details").length).toBeGreaterThan(1);
+  });
+
   it("says why a cancelled sweep still holds a scored holdout", async () => {
     const note =
       "The cancel arrived after the holdout was scored and its reveal recorded, so it stopped nothing: every trial and the holdout result are on record.";

@@ -84,7 +84,8 @@ recorded as a reveal through M29.6's store and labelled a confirmation
 (``research.run_label``). A strategy with no lock gets no holdout run and no
 reveal, and the sweep says so (``HOLDOUT_NO_LOCK``). A lock another Krellbot
 on the same home set while the sweep ran can cover bars the trials already
-scored: then the holdout is refused before any run
+scored (any trial's bars, whatever bytes it read), or the bars a trial
+scored cannot be known: then the holdout is refused before any run
 (``best_trial_scored_holdout``), with no reveal and no confirmation label.
 A cancel that lands after the reveal was recorded stops nothing (no
 checkpoint is left): the job reads cancelled, and the sweep says the cancel
@@ -817,6 +818,22 @@ def best_scored_holdout_message(market: str) -> str:
     )
 
 
+def trial_scored_holdout_message(market: str) -> str:
+    return (
+        f"The holdout locked for {market} covers bars a trial of this sweep already scored: it was locked while "
+        "the sweep ran. The holdout was not scored and no reveal was recorded, and the selection is not in-sample "
+        "for that lock."
+    )
+
+
+def unknown_scored_bars_message(market: str) -> str:
+    return (
+        "Krellbot cannot tell which bars every trial of this sweep scored (a trial failed, or the dataset changed "
+        f"while the sweep ran), so it cannot show they missed the holdout locked for {market}. The holdout was not "
+        "scored and no reveal was recorded."
+    )
+
+
 # Why a cancelled sweep holds a scored holdout: the cancel came after the reveal was recorded.
 CANCELLED_AFTER_HOLDOUT_NOTE = (
     "The cancel arrived after the holdout was scored and its reveal recorded, so it stopped nothing: "
@@ -931,4 +948,6 @@ __all__ = [
     "sweep_size_refusal",
     "sweep_view",
     "trial_message",
+    "trial_scored_holdout_message",
+    "unknown_scored_bars_message",
 ]

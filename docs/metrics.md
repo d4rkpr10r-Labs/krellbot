@@ -349,10 +349,11 @@ performance (`src/krellbot/application/research_sweep.py`).
   for the best trial's variant at its costs, over the lock's own bounds,
   and recorded as a reveal (see the label above). A strategy with no lock
   gets no holdout run and no reveal, and the sweep says so. A lock another
-  Krellbot on the same home set while the sweep ran can cover bars the
-  trials already scored; then the holdout is refused before any run
-  (`best_trial_scored_holdout`), with no reveal and no confirmation label,
-  because the best trial is not in-sample for that lock. A cancel that
+  Krellbot on the same home set while the sweep ran can cover bars a trial
+  already scored (any trial's bars, whatever bytes it read); then, or when
+  the bars a trial scored cannot be known, the holdout is refused before
+  any run (`best_trial_scored_holdout`), with no reveal and no confirmation
+  label, because the selection is not shown to be in-sample for that lock. A cancel that
   lands after the reveal was recorded stops nothing; the job reads
   cancelled and the sweep says so in a note. The sweep job's own label
   (`GET /api/v1/jobs/{job_id}/label`) is its holdout run's, or
