@@ -10,20 +10,23 @@ A research run has two sets of metrics:
   drawdown, per-year returns, trade count, exposure and buy-and-hold. They
   live in the 13-key receipt (`receipt.metrics`) and are described in
   [backtest.md](backtest.md#receipt). This page does not change them.
-- **Analytics.** The trade list and the risk metrics below. They are never
-  part of `receipt.metrics`, `ResearchResult.detail` or the stored
-  `{legacy_receipt, trace}` result. A research job stores them in a side-car,
+- **Analytics.** The trade list, the risk metrics and the uncertainty of the
+  per-round-trip return below. They are never part of `receipt.metrics`,
+  `ResearchResult.detail` or the stored `{legacy_receipt, trace}` result. A
+  research job stores them in a side-car,
   `<home>/research-analytics/<job_id>.json`, which names the job's run id
   and the `receipt_canonical_sha256` of the receipt it describes. The
-  workstation serves it at `GET /api/v1/jobs/{job_id}/analytics`, and
-  Research shows it under **Trades and risk** (Advanced) in the result.
+  workstation serves it at `GET /api/v1/jobs/{job_id}/analytics`. Research
+  shows the trade list and risk metrics under **Trades and risk** (Advanced)
+  in the result, and the uncertainty beside the round-trip sample line.
 
 Code: `src/krellbot/backtest/trades.py` (trade list),
-`src/krellbot/backtest/metrics.py` (risk metrics, outside
+`src/krellbot/backtest/metrics.py` (risk metrics and uncertainty, outside
 `compute_metrics`), `src/krellbot/application/research.py`
 (`research_analytics`, the side-car block). Reference values worked out by
-hand: `tests/test_backtest_trade_excursions.py` and
-`tests/test_backtest_risk_metrics_reference.py`.
+hand: `tests/test_backtest_trade_excursions.py`,
+`tests/test_backtest_risk_metrics_reference.py` and
+`tests/test_research_trade_uncertainty_reference.py`.
 
 ## Fee totals and fee impact
 
@@ -154,13 +157,72 @@ both fees. A win is a round trip with a net profit above 0, a loss one below
 All are `null` when there are no round trips, and when the trade list itself
 is `null`.
 
+### Uncertainty of the per-round-trip return
+
+`uncertainty` describes how much the round trips' returns vary, and how
+precisely their mean is pinned down by this one sample. It reads the trade
+list above and nothing else: the return of a round trip is its `return_pct`,
+the return on what the entry spent, after both fees, in percent.
+
+With the `n` closed round trips' returns `r`:
+
+| Field | Definition |
+| --- | --- |
+| `round_trips` | `n`, the closed round trips. |
+| `mean_return_pct` | `mean = sum(r) / n`. `null` with no round trip. |
+| `stdev_return_pct` | The sample standard deviation `s = sqrt(sum((r - mean)^2) / (n - 1))`. `null` with fewer than two round trips. |
+| `stderr_return_pct` | The standard error of the mean, `se = s / sqrt(n)`. `null` with fewer than two round trips. |
+| `interval` | From 30 round trips on: the 95% interval for the mean, `mean - 1.96 * se` to `mean + 1.96 * se` (`low_return_pct`, `high_return_pct`, with `confidence_pct` 95, `z` "1.96" and `method` "normal_approximation"). `null` below 30. |
+| `interval_note` | Below 30 round trips, exactly `too few round trips for an interval (N)`, with `N` the round trips; `null` when there is an interval. |
+
+`stdev_kind` is `sample` and `min_round_trips_for_interval` is 30, so the
+block says which rule it followed.
+
+- **Sample, not population, standard deviation.** The round trips are a
+  sample of the trades the strategy could make, not every trade it ever
+  will. Dividing by `n - 1` (Bessel's correction) estimates the spread of
+  that process without the downward bias dividing by `n` has; with few
+  trips the difference matters. Volatility above uses the same rule.
+- **z = 1.96.** The two-sided 95% quantile of the standard normal
+  distribution (1.959964…), to two places.
+- **Why 30.** The interval leans on the normal approximation to the
+  sampling distribution of the mean (the central limit theorem). Below 30
+  round trips that approximation is not trusted, so no interval is given,
+  rather than one that looks more certain than it is.
+- **Open position and missed entries.** A position still open at the last
+  bar has no realized return and is not a round trip; a missed entry
+  bought nothing. Neither is counted, here or in the trade statistics.
+- **Equal returns.** When every round trip returned the same, `s` and `se`
+  are 0 and the interval has zero width. That says the sample did not vary,
+  not that the mean is certain.
+- **What the interval is not.** It is about the mean return per round trip
+  in this backtest's own sample. It assumes the round trips are independent
+  draws from one distribution, which compounding position sizes, changing
+  markets and overlapping signals can break, and it does nothing about a
+  strategy chosen because it looked good on this data. It is not a forecast
+  and not a range for future or live results.
+
+The whole block is `null` when the trade list is `null`. A side-car written
+before this block existed has no `uncertainty` key; it still loads, and
+Research shows the uncertainty as unavailable.
+
+Research shows the block in one line beside the round-trip sample line,
+labelled simulated, for example: "Simulated return per round trip, 64 round
+trips: mean 0.50%, standard deviation 2.00%, standard error 0.25%; 95%
+interval for the mean 0.01% to 0.99% (normal approximation)". The sample
+line itself still says no statistical confidence is computed for the
+receipt's figures, which stays true: the interval is for this mean only.
+
 ## Number format and determinism
 
 Prices, money, returns and ratios are exact Decimal text on the wire (plain
 digits, never exponent notation); counts, bars and timestamps are integers.
 Every figure is computed with Decimal under a fixed 28-digit context
 (half-even rounding), so the same run gives the same digits on every
-machine. The screen rounds through `frontend/src/components/format/`: two
+machine. Square roots (volatility, Sharpe, Sortino, the standard deviation
+and standard error) are Decimal's own `sqrt` in that context: correctly
+rounded to 28 significant digits, half to even, whatever context the
+caller runs in. The screen rounds through `frontend/src/components/format/`: two
 places for percents and ratios, the quote's cents for money, up to 8 places
 for prices. Wherever it shows a value rounded, the exact one is in that
 value's title.
@@ -178,7 +240,9 @@ value's title.
   stop is assumed to fill at the stop or the open, whichever is lower.
 - **Short samples are noisy.** Volatility, Sharpe and Sortino from a short
   window, or from few trades, can swing widely with one bar or one trade.
-  No statistical confidence is computed here.
+  No statistical confidence is computed for them. The only interval here is
+  the one above, for the mean per-round-trip return, from 30 round trips
+  on.
 - **Size-dependent money figures.** Net profit and expectancy are in the
   quote currency and depend on the starting cash and on compounding: each
   entry spends up to `max_account_pct` of the equity at the time.
@@ -191,3 +255,45 @@ value's title.
   and a repeated bar timestamp counts as a bar of its own.
 - **Past is not future.** A backtest describes one path through past data.
   It does not predict live or paper results.
+
+## Development or confirmation label
+
+Every research run record (M29.1) has a label, which Research shows in the
+result's provenance strip (**Development or confirmation**) and in each
+batch member's row. It is not a metric. It is derived on every read from the
+run record and, for a failed job, the error code its job file stores beside
+the record (`src/krellbot/research/run_label.py`); it is served at
+`GET /api/v1/jobs/{job_id}/label`, with each member's label for a batch. It
+is never written into the record, so the record's bytes, its key set and its
+`run_id` (which hashes the 13 run inputs only) are unchanged, and a record
+written before labels existed reads the same label a new one does.
+
+- `confirmation — holdout revealed N times` (`1 time` for N = 1): the run
+  is on record as a reveal of the locked holdout
+  (`holdout_reveal.recorded` is `true`, with an integer `count` of at least
+  1), whatever its request echoes, so a recorded reveal is never hidden. N
+  is that count: how many times the holdout had been revealed when this run
+  revealed it, this reveal included. A reveal on record counts whatever
+  state the job ended in.
+- A run that asked for confirmation (`request.confirmation` is `true`) and
+  has no reveal on record is not labelled a confirmation:
+  - `confirmation refused — no reveal recorded` when the job failed with a
+    refusal code (for example `holdout_not_locked` or
+    `confirmation_outside_holdout`);
+  - `confirmation failed — no reveal recorded` when it failed otherwise:
+    the runner raised (`job_failed`), returned no result
+    (`missing_result_ref`), the reveal could not be saved
+    (`holdout_lock_not_saved`), or no error code is known;
+  - `confirmation cancelled — no reveal recorded` when it was cancelled;
+  - `confirmation not recorded — no reveal recorded` in any other state.
+- Every other run is `development`. Batch members always are: a batch
+  refuses `confirmation`.
+
+A job a restart interrupted keeps no request (requests are never
+persisted), so its record names no confirmation and it reads `development`.
+That label says only what the record kept. If Krellbot stopped after a
+confirmation run's reveal reached the holdout lock store and before the
+job's file was saved, the lock store still holds that reveal under the
+job's id, and the next confirmation counts it. The holdout-locks route,
+`GET /api/v1/research/holdout-locks/{strategy_id}`, is the source for
+reveals.

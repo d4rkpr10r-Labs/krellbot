@@ -12,6 +12,7 @@ v1 API exposes at:
   * ``GET  /api/v1/jobs/{id}/analytics`` (side-car, see ``analytics_for``)
   * ``GET  /api/v1/jobs/{id}/coverage`` (coverage manifest, see ``coverage_for``)
   * ``GET  /api/v1/jobs/{id}/batch`` (a research.batch's members, see ``batch_for``)
+  * ``GET  /api/v1/jobs/{id}/label`` (development or confirmation, see ``label_for``)
   * ``GET  /api/v1/events``
 
 Jobs expose bounded execution and typed observable status.
@@ -62,6 +63,7 @@ from krellbot.research.holdout_locks import (
     record_holdout_reveal,
     refusal_message,
 )
+from krellbot.research.run_label import batch_member_labels, run_label
 from krellbot.research.window_pins import (
     CODE_WINDOW_CHANGED,
     CODE_WINDOW_PINS_UNREADABLE,
@@ -111,6 +113,8 @@ JOB_ERROR_UNSUPPORTED_KIND = "unsupported_kind"
 JOB_ERROR_NOT_A_BATCH = "not_a_batch"
 JOB_ERROR_BATCH_UNAVAILABLE = "batch_unavailable"
 JOB_ERROR_BATCH_NOT_SAVED = "batch_not_saved"
+JOB_ERROR_LABEL_UNAVAILABLE = "label_unavailable"
+LABEL_UNAVAILABLE_MESSAGE = "This job has no run record to label yet."
 UNSUPPORTED_KIND_MESSAGE = "Krellbot cannot run jobs of this kind. Submit research.backtest or research.batch."
 NOT_A_BATCH_MESSAGE = "This job is not a batch."
 BATCH_UNAVAILABLE_MESSAGE = "This batch has no recorded members."
@@ -1433,6 +1437,33 @@ class JobManager:
         if document is None:
             return None
         return {"state": state, "batch": document}
+
+    def label_for(self, job_id: str) -> dict | None:
+        """Return ``{"label", "members"}`` for a finished job's run record, or ``None``.
+
+        ``label`` is ``research.run_label.run_label`` of the job's stored run
+        record, with the job's stored error code (which tells a refused
+        confirmation from a failed one): ``development``, or ``confirmation —
+        holdout revealed N times`` for a run M29.6 recorded as a reveal. It
+        is derived on every read and never written, so a record stored
+        before labels existed reads its label the same way and no record's
+        bytes or ``run_id`` change. ``members`` is each member's label for a
+        research.batch job (``None`` for a member that never ran, and for an
+        unreadable batch file), and ``None`` for every other kind. ``None``
+        covers an unknown job, a job that has not ended and one stored
+        before run records were kept.
+        """
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if internal is None or not isinstance(internal.run, dict):
+                return None
+            error = internal.job.error
+            label = run_label(internal.run, error_code=error.get("code") if isinstance(error, dict) else None)
+            stored_id = internal.id
+            is_batch = internal.kind == JOB_KIND_RESEARCH_BATCH
+        members = batch_member_labels(self._read_batch(stored_id)) if is_batch else None
+        return {"label": label, "members": members}
 
     def cancel(self, job_id: str) -> JobV1 | None:
         """Cancel ``job_id`` if known and not already terminal. Idempotent.

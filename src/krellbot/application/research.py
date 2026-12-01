@@ -78,7 +78,16 @@ from pathlib import Path
 
 from krellbot.backtest import engine as backtest_engine
 from krellbot.backtest.engine import Backtester, BarRecord
-from krellbot.backtest.metrics import longest_drawdown, return_risk, trade_stats
+from krellbot.backtest.metrics import (
+    INTERVAL_CONFIDENCE_PCT,
+    INTERVAL_MIN_ROUND_TRIPS,
+    INTERVAL_Z,
+    ReturnUncertainty,
+    longest_drawdown,
+    return_risk,
+    round_trip_return_uncertainty,
+    trade_stats,
+)
 from krellbot.backtest.receipt import build_receipt
 from krellbot.backtest.trades import legs_by_bar_ts, record_legs, round_trips, trade_list_to_json
 from krellbot.data import TF_MS, GapError, check_gaps
@@ -1265,11 +1274,15 @@ def research_analytics(
     records and the same per-record fill legs as the costs block; win rate,
     profit factor and expectancy come from that list, and volatility,
     Sharpe, Sortino and the longest drawdown from the per-bar equity
-    (``krellbot.backtest.metrics``). When the legs do not reconcile the
-    trade fields are ``None``, never a guess. Money, prices and ratios are
-    plain Decimal text; counts, bars and timestamps are ints. Definitions
-    are in docs/metrics.md. These are backtest figures, not market
-    performance; fee totals and fee impact are the costs block's.
+    (``krellbot.backtest.metrics``). ``uncertainty`` is the mean, standard
+    deviation and standard error of the round trips' ``return_pct``, with a
+    95% interval for the mean from 30 round trips on
+    (``round_trip_return_uncertainty``). When the legs do not reconcile the
+    trade fields and ``uncertainty`` are ``None``, never a guess. Money,
+    prices and ratios are plain Decimal text; counts, bars and timestamps
+    are ints. Definitions are in docs/metrics.md. These are backtest
+    figures, not market performance; fee totals and fee impact are the
+    costs block's.
     """
 
     trade_list = round_trips(
@@ -1284,6 +1297,7 @@ def research_analytics(
     returns = return_risk(curve, bar_ms)
     spell = longest_drawdown(curve)
     stats = trade_stats(trade_list.trips) if trade_list is not None else None
+    uncertainty = round_trip_return_uncertainty(trade_list.trips) if trade_list is not None else None
     trades = (
         trade_list_to_json(trade_list)
         if trade_list is not None
@@ -1314,6 +1328,40 @@ def research_analytics(
             "profit_factor": None if stats is None else _decimal_text(stats.profit_factor),
             "expectancy": None if stats is None else _decimal_text(stats.expectancy),
         },
+        "uncertainty": _uncertainty_json(uncertainty),
+    }
+
+
+# What the uncertainty block measures: each closed round trip's ``return_pct``.
+UNCERTAINTY_MEASURE = "round_trip_return_pct"
+# The standard deviation divides by n - 1 (docs/metrics.md says why).
+UNCERTAINTY_STDEV_KIND = "sample"
+UNCERTAINTY_INTERVAL_METHOD = "normal_approximation"
+
+
+def _uncertainty_json(uncertainty: ReturnUncertainty | None) -> dict | None:
+    """The side-car's ``uncertainty`` block: exact Decimal text, ``None`` where undefined."""
+    if uncertainty is None:
+        return None
+    interval = None
+    if uncertainty.interval_low_pct is not None and uncertainty.interval_high_pct is not None:
+        interval = {
+            "confidence_pct": INTERVAL_CONFIDENCE_PCT,
+            "z": _decimal_text(INTERVAL_Z),
+            "method": UNCERTAINTY_INTERVAL_METHOD,
+            "low_return_pct": _decimal_text(uncertainty.interval_low_pct),
+            "high_return_pct": _decimal_text(uncertainty.interval_high_pct),
+        }
+    return {
+        "measure": UNCERTAINTY_MEASURE,
+        "round_trips": uncertainty.round_trips,
+        "mean_return_pct": _decimal_text(uncertainty.mean_return_pct),
+        "stdev_return_pct": _decimal_text(uncertainty.stdev_return_pct),
+        "stdev_kind": UNCERTAINTY_STDEV_KIND,
+        "stderr_return_pct": _decimal_text(uncertainty.stderr_return_pct),
+        "min_round_trips_for_interval": INTERVAL_MIN_ROUND_TRIPS,
+        "interval": interval,
+        "interval_note": uncertainty.interval_note,
     }
 
 

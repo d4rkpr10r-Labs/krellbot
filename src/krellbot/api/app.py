@@ -36,6 +36,7 @@ from krellbot.api.jobs import (
     JOB_ERROR_COSTS_UNAVAILABLE,
     JOB_ERROR_COVERAGE_UNAVAILABLE,
     JOB_ERROR_FILLS_UNAVAILABLE,
+    JOB_ERROR_LABEL_UNAVAILABLE,
     JOB_ERROR_NOT_A_BATCH,
     JOB_ERROR_NOT_FOUND,
     JOB_ERROR_RESULT_UNAVAILABLE,
@@ -43,6 +44,7 @@ from krellbot.api.jobs import (
     JOB_ERROR_UNSUPPORTED_KIND,
     JOB_KIND_RESEARCH_BACKTEST,
     JOB_KIND_RESEARCH_BATCH,
+    LABEL_UNAVAILABLE_MESSAGE,
     NOT_A_BATCH_MESSAGE,
     SUPPORTED_JOB_KINDS,
     UNSUPPORTED_KIND_MESSAGE,
@@ -2843,6 +2845,47 @@ def create_app(
             )
         return JSONResponse(
             {"schema_version": SCHEMA_VERSION, "job_id": snap.id, "state": batch["state"], "batch": batch["batch"]},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/jobs/{job_id}/label")
+    async def get_job_label(request: Request, job_id: str) -> Response:
+        """Serve whether a finished research job is development or a recorded confirmation.
+
+        Same session gate as the run route (``_gate_get``); read-only. The
+        label is derived from the job's stored run record on every read
+        (``research.run_label``) and never written: the run record, its
+        ``run_id`` and the stored result are untouched. A research.batch job
+        also lists each member's label. An unknown job is 404 ``not_found``;
+        one that has not ended, or was stored before run records were kept,
+        is 404 ``label_unavailable``.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        snap = s.jobs.get(job_id)
+        if snap is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
+                status_code=404,
+            )
+        labelled = s.jobs.label_for(snap.id)
+        if labelled is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_LABEL_UNAVAILABLE, "message": LABEL_UNAVAILABLE_MESSAGE},
+                status_code=404,
+            )
+        return JSONResponse(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "job_id": snap.id,
+                "label": labelled["label"],
+                "members": labelled["members"],
+            },
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
