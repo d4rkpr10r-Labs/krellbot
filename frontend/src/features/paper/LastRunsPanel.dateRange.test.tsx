@@ -41,6 +41,8 @@ import { createHttpClient } from "./client";
 import type { PaperClient, PaperHistory, PaperRunsClient } from "./client";
 
 const EMDASH = "—";
+// A closed run with no recorded stop time shows its last check, and says so (M39.37).
+const STOP_TIME_UNKNOWN = "Stop time unknown. Last check: ";
 const HEALTHY_MS = 1_730_000_000_000;
 const HEALTHY_ISO = "Oct 27, 2024, 3:33 AM";
 const OVER_RANGE = 10_000_000_000_000_000;
@@ -188,7 +190,7 @@ describe("LastRunsPanel — out-of-Date-range timestamp containment", () => {
     // fabricated epoch or today's date.
     expect(startedCell("paper-last-runs-row-kraken-BADFST")).toBe(EMDASH);
     expect(endedCell("paper-last-runs-row-kraken-BADFST")).toBe(
-      "Oct 27, 2024, 3:33 AM",
+      `${STOP_TIME_UNKNOWN}Oct 27, 2024, 3:33 AM`,
     );
     expect(startedCell("paper-last-runs-row-kraken-BADLST")).toBe(
       "Oct 27, 2024, 3:33 AM",
@@ -208,7 +210,7 @@ describe("LastRunsPanel — out-of-Date-range timestamp containment", () => {
     // to the faulting rows.
     expect(startedCell("paper-last-runs-row-kraken-NGBDY")).toBe(HEALTHY_ISO);
     expect(endedCell("paper-last-runs-row-kraken-NGBDY")).toBe(
-      "Oct 27, 2024, 3:33 AM",
+      `${STOP_TIME_UNKNOWN}Oct 27, 2024, 3:33 AM`,
     );
     expect(stampTitles("paper-last-runs-row-kraken-NGBDY")).toEqual([
       "2024-10-27T03:33:20.000Z",
@@ -218,9 +220,9 @@ describe("LastRunsPanel — out-of-Date-range timestamp containment", () => {
 
     // Date valid boundaries stay valid: a real date, not em dashes.
     expect(startedCell("paper-last-runs-row-kraken-MAXEDG")).toBe(MAX_DATE_ISO);
-    expect(endedCell("paper-last-runs-row-kraken-MAXEDG")).toBe(MAX_DATE_ISO);
+    expect(endedCell("paper-last-runs-row-kraken-MAXEDG")).toBe(`${STOP_TIME_UNKNOWN}${MAX_DATE_ISO}`);
     expect(startedCell("paper-last-runs-row-kraken-MINEDG")).toBe(MIN_DATE_ISO);
-    expect(endedCell("paper-last-runs-row-kraken-MINEDG")).toBe(MIN_DATE_ISO);
+    expect(endedCell("paper-last-runs-row-kraken-MINEDG")).toBe(`${STOP_TIME_UNKNOWN}${MIN_DATE_ISO}`);
     expect(stampTitles("paper-last-runs-row-kraken-MAXEDG")).toEqual([
       "+275760-09-13T00:00:00.000Z",
       "+275760-09-13T00:00:00.000Z",
@@ -318,7 +320,7 @@ describe("LastRunsPanel — out-of-Date-range timestamp containment", () => {
     });
 
     expect(startedCell("paper-last-runs-row-kraken-NANFST")).toBe(EMDASH);
-    expect(endedCell("paper-last-runs-row-kraken-NANFST")).toBe(HEALTHY_ISO);
+    expect(endedCell("paper-last-runs-row-kraken-NANFST")).toBe(`${STOP_TIME_UNKNOWN}${HEALTHY_ISO}`);
     expect(startedCell("paper-last-runs-row-kraken-INFLST")).toBe(HEALTHY_ISO);
     expect(endedCell("paper-last-runs-row-kraken-INFLST")).toBe(EMDASH);
     expect(startedCell("paper-last-runs-row-kraken-NEGINF")).toBe(EMDASH);

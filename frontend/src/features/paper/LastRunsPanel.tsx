@@ -58,13 +58,32 @@ function RunTime({ ts_ms, breakable = false }: { ts_ms: number; breakable?: bool
 
 /** What the Ended column says for a run that is still running. */
 const STILL_RUNNING = "Still running";
+/** Visible text, outside the time's own title, before the last check of a stopped run whose stop time isn't known. */
+const STOP_TIME_UNKNOWN = "Stop time unknown. Last check:";
 
 /**
  * When the run ended. A run still running has no end: the served
- * `last_ts_ms` is only its latest journalled check.
+ * `last_ts_ms` is only its latest journalled check. A stopped run ends at its
+ * stop, as its stop's receipt recorded it (`ended_ts_ms`, M39.37). When a
+ * stopped run's stop time isn't known (it was stopped before stop times were
+ * recorded, or a check landed after its stop), the cell shows its last check
+ * and says, in visible text, that the stop time is unknown.
  */
 function EndedTime({ run }: { run: PaperRun }): JSX.Element {
-  return run.status === "active" ? <>{STILL_RUNNING}</> : <RunTime ts_ms={run.last_ts_ms} />;
+  if (run.status === "active") {
+    return <>{STILL_RUNNING}</>;
+  }
+  if (run.ended_ts_ms !== undefined) {
+    return <RunTime ts_ms={run.ended_ts_ms} />;
+  }
+  if (plainTime(run.last_ts_ms).iso === null) {
+    return <RunTime ts_ms={run.last_ts_ms} />;
+  }
+  return (
+    <>
+      <span className="kbot-paper-runs__ended-unknown">{STOP_TIME_UNKNOWN}</span> <RunTime ts_ms={run.last_ts_ms} />
+    </>
+  );
 }
 
 /** Run-count chip copy: the real total read from the wire. */

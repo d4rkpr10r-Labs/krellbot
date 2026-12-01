@@ -93,10 +93,13 @@ describe("Paper runs times in plain local words", () => {
     );
     await waitFor(() => expect(screen.getByTestId("paper-last-runs-table")).toBeTruthy());
     const sol = cells("paper-last-runs-row-kraken-SOLUSD");
-    expect(sol.ended.textContent).toBe("Nov 29, 9:00 PM");
+    expect(sol.ended.textContent).toBe("Stop time unknown. Last check: Nov 29, 9:00 PM");
     expect(sol.ended.querySelector("time")?.getAttribute("title")).toBe("2026-11-30T02:00:00.000Z");
     const eth = cells("paper-last-runs-row-kraken-ETHUSD");
-    expect([eth.started.textContent, eth.ended.textContent]).toEqual(["Mar 2, 2025, 12:00 AM", "Mar 2, 2025, 12:00 AM"]);
+    expect([eth.started.textContent, eth.ended.textContent]).toEqual([
+      "Mar 2, 2025, 12:00 AM",
+      "Stop time unknown. Last check: Mar 2, 2025, 12:00 AM",
+    ]);
   });
 
   it("shows each fill's time as a local time that a phone may break only between the date and the clock", async () => {
