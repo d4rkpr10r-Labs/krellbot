@@ -4,13 +4,24 @@ All math is Decimal where it touches money, float only for the year-fraction
 inside the CAGR exponent (which has no monetary meaning). The buy-and-hold
 metrics are computed by reusing the same building blocks on a synthetic
 equity curve, so the per-year / CAGR / drawdown semantics match.
+
+The risk metrics at the end of this module (volatility, Sharpe, Sortino,
+longest drawdown duration, and win rate, profit factor and expectancy from
+the trade list) stay outside ``compute_metrics``: they never enter
+``receipt.metrics``. Definitions are in ``docs/metrics.md``.
 """
 
 from __future__ import annotations
 
 import datetime as _dt
+from collections.abc import Sequence
 from dataclasses import dataclass
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_EVEN, Context, Decimal, localcontext
+from itertools import pairwise
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .trades import RoundTrip
 
 ZERO = Decimal(0)
 ONE = Decimal(1)
@@ -168,3 +179,162 @@ def _per_year(curve: list[CurvePoint]) -> dict[str, float]:
             ret = 0.0
         out[str(current_year)] = ret
     return out
+
+
+# ---------------------------------------------------------------------------
+# Risk metrics, outside compute_metrics and the receipt (docs/metrics.md)
+# ---------------------------------------------------------------------------
+
+# Every figure below is Decimal under one fixed 28-digit context, so the
+# same curve gives the same digits whatever context the caller runs in.
+RISK_CONTEXT = Context(prec=28, rounding=ROUND_HALF_EVEN)
+# Crypto trades around the clock: 365.25 days * 86,400,000 ms, as for CAGR.
+MS_PER_YEAR = Decimal(31_557_600_000)
+
+
+@dataclass(frozen=True)
+class ReturnRisk:
+    """Per-bar return metrics; ``None`` where a figure is undefined, never 0."""
+
+    return_count: int
+    bars_per_year: Decimal | None
+    volatility_pct: Decimal | None
+    sharpe: Decimal | None
+    sortino: Decimal | None
+
+
+@dataclass(frozen=True)
+class DrawdownSpell:
+    """The longest stretch under a running equity peak, in bars.
+
+    ``start_ts_ms`` is the last bar at the peak; ``end_ts_ms`` is the first
+    bar back at or above it (``recovered``), or the last bar when the curve
+    ends still under it. ``bars`` is their distance; 0 with every other field
+    ``None`` when the curve never falls below its peak.
+    """
+
+    bars: int
+    start_ts_ms: int | None
+    end_ts_ms: int | None
+    recovered: bool | None
+
+
+@dataclass(frozen=True)
+class TradeStats:
+    """Statistics of the closed round trips; ``None`` where they would divide by zero."""
+
+    trade_count: int
+    wins: int
+    losses: int
+    win_rate_pct: Decimal | None
+    profit_factor: Decimal | None
+    expectancy: Decimal | None
+
+
+def bars_per_year(bar_ms: int | None) -> Decimal | None:
+    """Bars in a 365.25-day year of ``bar_ms`` bars; ``None`` for an unknown length."""
+    if bar_ms is None or bar_ms <= 0:
+        return None
+    with localcontext(RISK_CONTEXT):
+        return MS_PER_YEAR / Decimal(int(bar_ms))
+
+
+def per_bar_returns(curve: list[CurvePoint]) -> list[Decimal] | None:
+    """``equity_t / equity_(t-1) - 1`` for every bar after the first.
+
+    ``None`` when an earlier equity is not positive: that return divides by
+    zero and is never guessed.
+    """
+    out: list[Decimal] = []
+    with localcontext(RISK_CONTEXT):
+        for (_prev_ts, prev), (_ts, eq) in pairwise(curve):
+            if prev <= ZERO:
+                return None
+            out.append(eq / prev - ONE)
+    return out
+
+
+def return_risk(curve: list[CurvePoint], bar_ms: int | None) -> ReturnRisk:
+    """Annualized volatility, Sharpe and Sortino of the per-bar returns.
+
+    Risk-free rate 0. With ``n`` returns of mean ``m``: volatility is the
+    sample standard deviation ``s`` (``n - 1`` denominator) times
+    ``sqrt(bars per year)``, in percent; Sharpe is ``m / s * sqrt(bars per
+    year)``; Sortino is ``m / d * sqrt(bars per year)`` with the downside
+    deviation ``d = sqrt(sum(min(r, 0)^2) / n)``. Fewer than two returns, an
+    unknown bar length or a non-positive equity leave all three ``None``; a
+    zero ``s`` or ``d`` leaves its ratio ``None``.
+    """
+    count = max(len(curve) - 1, 0)
+    per_year = bars_per_year(bar_ms)
+    returns = per_bar_returns(curve)
+    if returns is None or len(returns) < 2 or per_year is None:
+        return ReturnRisk(count, per_year, None, None, None)
+    with localcontext(RISK_CONTEXT):
+        n = Decimal(len(returns))
+        mean = sum(returns, ZERO) / n
+        stdev = (sum(((r - mean) ** 2 for r in returns), ZERO) / (n - ONE)).sqrt()
+        downside = (sum((min(r, ZERO) ** 2 for r in returns), ZERO) / n).sqrt()
+        annual = per_year.sqrt()
+        volatility = stdev * annual * HUNDRED
+        sharpe = mean / stdev * annual if stdev > ZERO else None
+        sortino = mean / downside * annual if downside > ZERO else None
+    return ReturnRisk(count, per_year, volatility, sharpe, sortino)
+
+
+def longest_drawdown(curve: list[CurvePoint]) -> DrawdownSpell:
+    """The longest drawdown duration: from the last bar at a peak to the bar back at it.
+
+    A bar equal to the running peak is back at it, and becomes the new peak
+    bar. A drawdown still open at the end runs to the last bar. Of two equal
+    spells the earlier is kept.
+    """
+    best = DrawdownSpell(bars=0, start_ts_ms=None, end_ts_ms=None, recovered=None)
+    if not curve:
+        return best
+    peak_eq = curve[0][1]
+    peak_i = 0
+    under = False
+    for i, (ts, eq) in enumerate(curve):
+        if eq >= peak_eq:
+            if under and i - peak_i > best.bars:
+                best = DrawdownSpell(bars=i - peak_i, start_ts_ms=curve[peak_i][0], end_ts_ms=ts, recovered=True)
+            under = False
+            peak_eq = eq
+            peak_i = i
+        else:
+            under = True
+    last = len(curve) - 1
+    if under and last - peak_i > best.bars:
+        best = DrawdownSpell(
+            bars=last - peak_i, start_ts_ms=curve[peak_i][0], end_ts_ms=curve[last][0], recovered=False
+        )
+    return best
+
+
+def trade_stats(trips: Sequence[RoundTrip]) -> TradeStats:
+    """Win rate, profit factor and expectancy from the trade list's net profits.
+
+    Net profit is after both fees. A win is a net profit above 0, a loss
+    below 0; a breakeven trip is neither. Win rate is ``wins / trips * 100``;
+    profit factor is gross profit over gross loss (``None`` with no loss);
+    expectancy is the mean net profit per trip, in the quote currency. With
+    no round trips all three are ``None``.
+    """
+    with localcontext(RISK_CONTEXT):
+        nets = [trip.net_pnl for trip in trips]
+        wins = [net for net in nets if net > ZERO]
+        losses = [net for net in nets if net < ZERO]
+        if not nets:
+            return TradeStats(0, 0, 0, None, None, None)
+        count = Decimal(len(nets))
+        gross_profit = sum(wins, ZERO)
+        gross_loss = -sum(losses, ZERO)
+        return TradeStats(
+            trade_count=len(nets),
+            wins=len(wins),
+            losses=len(losses),
+            win_rate_pct=Decimal(len(wins)) / count * HUNDRED,
+            profit_factor=gross_profit / gross_loss if gross_loss > ZERO else None,
+            expectancy=sum(nets, ZERO) / count,
+        )

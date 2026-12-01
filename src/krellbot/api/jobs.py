@@ -9,11 +9,14 @@ v1 API exposes at:
   * ``GET  /api/v1/jobs/{id}/fills``
   * ``GET  /api/v1/jobs/{id}/costs`` (side-car, see ``costs_for``)
   * ``GET  /api/v1/jobs/{id}/run`` (run record, see ``run_for``)
+  * ``GET  /api/v1/jobs/{id}/analytics`` (side-car, see ``analytics_for``)
   * ``GET  /api/v1/jobs/{id}/coverage`` (coverage manifest, see ``coverage_for``)
   * ``GET  /api/v1/events``
 
 Jobs expose bounded execution and typed observable status.
-Job and Event dataclasses are versioned and stable. The buffer is bounded
+Job and Event dataclasses are versioned and stable. Cancel is cooperative:
+the default runner checks the job's cancel flag between phases and reports
+the job's ``progress`` (see ``JobControl``). The buffer is bounded
 because events are a notification channel, not the ledger — authoritative
 state lives on disk and a client that misses a window may receive a
 ``resync_required`` marker and re-query the snapshot endpoints.
@@ -86,6 +89,7 @@ JOB_ERROR_RESULT_UNAVAILABLE = "result_unavailable"
 JOB_ERROR_FILLS_UNAVAILABLE = "fills_unavailable"
 JOB_ERROR_COSTS_UNAVAILABLE = "costs_unavailable"
 JOB_ERROR_RUN_UNAVAILABLE = "run_unavailable"
+JOB_ERROR_ANALYTICS_UNAVAILABLE = "analytics_unavailable"
 JOB_ERROR_COVERAGE_UNAVAILABLE = "coverage_unavailable"
 
 # A pinned run whose window could not be written to the pin file keeps its
@@ -99,6 +103,7 @@ WINDOW_PIN_NOT_SAVED_NOTE = (
 # parses every ``*.json`` file there as a job record.
 FILLS_DIRNAME = "research-fills"
 COSTS_DIRNAME = "research-costs"
+ANALYTICS_DIRNAME = "research-analytics"
 # Job ids are ``secrets.token_urlsafe`` text; a side-car path is only ever
 # built from such an id, so a restored record cannot point outside its dir.
 _SIDE_CAR_JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -117,6 +122,13 @@ EVENT_BUFFER_LIMIT = 256
 EVENT_KIND_JOB_CHANGED = "job.changed"
 EVENT_KIND_RESYNC_REQUIRED = "resync_required"
 
+# A research.backtest job counts its progress in phases: the research
+# service's ``RUN_PHASES``, then storing the result, which only the worker
+# does. Multi-run kinds count their members, trials or folds instead.
+BACKTEST_PROGRESS_UNIT = "phase"
+# Why a default run stopped early; the job then reads ``cancelled``.
+CANCELLED_BEFORE_DONE_MESSAGE = "cancelled before the run finished"
+
 
 @dataclass
 class JobV1:
@@ -129,6 +141,8 @@ class JobV1:
     created_at: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
+    # ``{"done", "total", "unit"}`` once the job's own runner reports it
+    # (see ``JobControl``); ``None`` for a runner that reports nothing.
     progress: dict | None = None
     result_ref: str | None = None
     error: dict | None = None
@@ -664,6 +678,34 @@ def _coerce_starting_cash(value: Any) -> tuple[Decimal, dict | None]:
     }
 
 
+def _stopped_outcome(identity: dict, resolved: dict | None) -> dict:
+    """The outcome of a default run a cancel stopped early.
+
+    ``resolved`` is what the research run had resolved at the last phase
+    boundary it reached (``None`` when it never started). Its run inputs go
+    into ``identity``, so the run record names the run that stopped, and its
+    coverage is kept as a failed run's would be. No receipt, result or
+    window pin comes from a stopped run.
+    """
+
+    from krellbot.application.research import RESOLVED_RUN_INPUT_KEYS
+
+    outcome: dict = {"ok": False, "code": JOB_STATE_CANCELLED, "message": CANCELLED_BEFORE_DONE_MESSAGE}
+    if not isinstance(resolved, dict):
+        return outcome
+    run_inputs = resolved.get("run_inputs")
+    if isinstance(run_inputs, dict):
+        for key in RESOLVED_RUN_INPUT_KEYS:
+            if run_inputs.get(key) is not None:
+                identity[key] = run_inputs[key]
+    coverage = resolved.get("coverage")
+    if isinstance(coverage, dict):
+        # As for a completed run: the record names the bytes the run read.
+        identity["data_manifest_sha256"] = coverage["data_manifest_sha256"]
+        outcome["coverage"] = coverage
+    return outcome
+
+
 # ---------------------------------------------------------------------------
 # Event buffer
 # ---------------------------------------------------------------------------
@@ -755,6 +797,43 @@ class QueueFull(Exception):
         super().__init__(self.message)
 
 
+class JobCancelled(Exception):
+    """Raised by ``JobControl.stop_if_cancelled`` to stop a runner at a checkpoint."""
+
+
+class JobControl:
+    """A job's cancel flag and progress reporter, for the job's own runner.
+
+    The manager hands one to the default runner; a ``runner(request)`` a
+    caller injects is still called with the request alone. The runner checks
+    ``cancel_requested`` (or calls ``stop_if_cancelled``) between phases, and
+    a multi-run kind between its members, trials or folds; it never cuts a
+    single ``Backtester.run()`` short. Stopping early is always safe: a
+    cancelled job stores no result, whatever the runner returns.
+
+    ``report(done, total, unit)`` sets the job's JobV1 ``progress`` to
+    ``{"done", "total", "unit"}`` and says whether it did. It refuses (and
+    changes nothing) when the job is not running or a cancel was requested,
+    when ``done`` would not move forward, when ``total`` or ``unit`` differ
+    from the first report, and when ``done`` would reach ``total``: only the
+    worker finishes progress, in the same step that stores the result.
+    """
+
+    def __init__(self, manager: JobManager, job_id: str) -> None:
+        self._manager = manager
+        self._job_id = job_id
+
+    def cancel_requested(self) -> bool:
+        return self._manager._cancel_requested(self._job_id)
+
+    def stop_if_cancelled(self) -> None:
+        if self.cancel_requested():
+            raise JobCancelled(self._job_id)
+
+    def report(self, done: int, total: int, unit: str) -> bool:
+        return self._manager._report_progress(self._job_id, done, total, unit)
+
+
 @dataclass
 class _InternalJob:
     """Mutable internal record for one in-flight or terminal job."""
@@ -801,9 +880,10 @@ class _InternalJob:
 class JobManager:
     """Owns the bounded queue and the worker thread for one FastAPI app.
 
-    The default runner delegates to ``ResearchService(home=home).run(request)``;
-    tests inject their own runner so queue, cancel, and concurrency proofs
-    do not need a network or a real backtest.
+    The default runner delegates to ``ResearchService(home=home).run(request)``
+    and gets the job's ``JobControl``; tests inject their own one-argument
+    runner so queue, cancel, and concurrency proofs do not need a network or
+    a real backtest.
     """
 
     def __init__(
@@ -886,6 +966,34 @@ class JobManager:
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             atomic_write(path, json.dumps(costs).encode("utf-8"))
+        except (OSError, TypeError, ValueError):
+            return
+
+    def _analytics_path(self, job_id: str) -> Path | None:
+        if _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:
+            return None
+        return self._home / ANALYTICS_DIRNAME / f"{job_id}.json"
+
+    def _persist_analytics(self, internal: _InternalJob, analytics: dict) -> None:
+        """Write the trade list and risk metrics side-car for a succeeded job.
+
+        It names the job, its run id (the M29.1 run record, already attached)
+        and the receipt it describes. Evidence beside the stored result, never
+        part of it: a failed write leaves the result untouched and the route
+        reports the analytics unavailable.
+        """
+        path = self._analytics_path(internal.id)
+        if path is None:
+            return
+        run = internal.run if isinstance(internal.run, dict) else {}
+        payload = {
+            **analytics,
+            "job_id": internal.id,
+            "run_id": run.get("run_id"),
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write(path, json.dumps(payload).encode("utf-8"))
         except (OSError, TypeError, ValueError):
             return
 
@@ -1100,6 +1208,31 @@ class JobManager:
             return None
         return costs if isinstance(costs, dict) else None
 
+    def analytics_for(self, job_id: str) -> dict | None:
+        """Return the trade list and risk metrics side-car for ``job_id``, or ``None``.
+
+        Only a known, succeeded job with a stored result has analytics, and
+        the side-car must name that job. The path is built from the known
+        job's own id. Jobs that ran before analytics were recorded, injected
+        runners that return none, and unreadable side-cars all read as
+        ``None``; nothing is recomputed here.
+        """
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if internal is None or internal.job.state != JOB_STATE_SUCCEEDED or internal.result is None:
+                return None
+            path = self._analytics_path(internal.id)
+        if path is None:
+            return None
+        try:
+            analytics = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(analytics, dict) or analytics.get("job_id") != job_id:
+            return None
+        return analytics
+
     def run_for(self, job_id: str) -> dict | None:
         """Return ``{"run", "variants_tried"}`` for ``job_id``, or ``None``.
 
@@ -1189,7 +1322,8 @@ class JobManager:
         Cancelling a queued job removes it from the queue and finalizes
         the state as ``cancelled``. Cancelling a running job flips the
         state to ``cancelling`` and sets the cancel flag; the worker
-        finalizes the state as ``cancelled`` when the runner returns.
+        finalizes the state as ``cancelled`` when the runner returns (the
+        default runner returns at its next checkpoint, see ``JobControl``).
         A cancel issued after the job has reached a terminal state is a
         no-op and returns the existing snapshot.
         """
@@ -1236,6 +1370,50 @@ class JobManager:
 
             # Already cancelling — idempotent, return the current snapshot.
             return internal.snapshot()
+
+    # ---- job control (see ``JobControl``) --------------------------------
+
+    def _cancel_requested(self, job_id: str) -> bool:
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            return internal is not None and internal.is_cancel_requested()
+
+    def _report_progress(self, job_id: str, done: Any, total: Any, unit: Any) -> bool:
+        """Move a running job's progress forward; ``False`` when refused (see ``JobControl``).
+
+        Progress is written into the job file, so a restart shows how far an
+        interrupted job got. It emits no event: ``job.changed`` announces
+        state changes, and progress is read from the job snapshot.
+        """
+
+        if type(done) is not int or type(total) is not int or not isinstance(unit, str) or not unit:
+            return False
+        if not 0 <= done < total:
+            return False
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if internal is None or internal.job.state != JOB_STATE_RUNNING or internal.is_cancel_requested():
+                return False
+            current = internal.job.progress
+            if isinstance(current, dict) and (
+                current.get("unit") != unit or current.get("total") != total or done <= current.get("done", -1)
+            ):
+                return False
+            internal.job.progress = {"done": done, "total": total, "unit": unit}
+            try:
+                self._persist_job(internal)
+            except OSError:
+                # The snapshot holds the progress; the job file catches up at the next write.
+                pass
+            return True
+
+    @staticmethod
+    def _complete_progress(internal: _InternalJob) -> None:
+        """Finish a reported progress: called only where the result is stored."""
+
+        progress = internal.job.progress
+        if isinstance(progress, dict) and type(progress.get("total")) is int:
+            internal.job.progress = {**progress, "done": progress["total"]}
 
     # ---- worker ----------------------------------------------------------
 
@@ -1325,9 +1503,10 @@ class JobManager:
 
         try:
             if self._runner is not None:
+                # An injected runner keeps its one-argument call.
                 outcome = self._runner(request_payload)
             else:
-                outcome = self._default_runner(request_payload, resolved)
+                outcome = self._default_runner(request_payload, resolved, control=JobControl(self, job_id))
         except Exception:  # noqa: BLE001 — coerced to a closed JobV1 error code
             runner_error = RuntimeError("runner raised")
         finally:
@@ -1386,7 +1565,16 @@ class JobManager:
                         costs = outcome.get("costs")
                         if isinstance(costs, dict):
                             self._persist_costs(internal, costs)
+                        # Progress reads finished only in the write that stores the result.
+                        self._complete_progress(internal)
                         self._finalize_state(internal, JOB_STATE_SUCCEEDED, outcome=outcome, identity=identity)
+                        # The analytics side-car names the run id, which the
+                        # run record only has once the job has finalized. The
+                        # lock is still held, so no route reads the job as
+                        # succeeded before the side-car exists.
+                        analytics = outcome.get("analytics")
+                        if isinstance(analytics, dict):
+                            self._persist_analytics(internal, analytics)
                     else:
                         self._finalize_failed(
                             internal,
@@ -1621,7 +1809,9 @@ class JobManager:
 
     # ---- default runner --------------------------------------------------
 
-    def _default_runner(self, request_payload: dict, resolved: dict | None = None) -> dict:
+    def _default_runner(
+        self, request_payload: dict, resolved: dict | None = None, *, control: JobControl | None = None
+    ) -> dict:
         """Default runner for the production path.
 
         Translates the API request dict into a :class:`ResearchRequest`
@@ -1633,17 +1823,37 @@ class JobManager:
         run that refuses or raises still leaves what it resolved for its
         run record; every returned outcome also carries a copy as
         ``run_identity``. A key is present only once resolved.
+
+        With ``control`` (the worker passes the job's), the run checks the
+        cancel flag before it starts, once its inputs are resolved, and at
+        every research phase boundary (``RUN_PHASES``), and it reports one
+        step of progress per phase. A run stopped by a cancel returns
+        ``{"ok": False, "code": "cancelled"}`` with what it resolved; the
+        worker stores no result for it. Without ``control`` the run is the
+        same and never stops early.
         """
 
         identity = resolved if resolved is not None else {}
-        outcome = self._run_default(request_payload, identity)
+        outcome = self._run_default(request_payload, identity, control)
         outcome["run_identity"] = dict(identity)
         return outcome
 
-    def _run_default(self, request_payload: dict, identity: dict) -> dict:
+    def _run_default(self, request_payload: dict, identity: dict, control: JobControl | None = None) -> dict:
         from krellbot import __version__ as engine_version
-        from krellbot.application.research import ResearchRequest, ResearchService, fills_to_json, window_pin_for
+        from krellbot.application.research import (
+            RUN_PHASES,
+            ResearchRequest,
+            ResearchService,
+            fills_to_json,
+            window_pin_for,
+        )
 
+        # Every research phase, then storing the result (the worker's).
+        progress_total = len(RUN_PHASES) + 1
+        if control is not None:
+            if control.cancel_requested():
+                return _stopped_outcome(identity, None)
+            control.report(0, progress_total, BACKTEST_PROGRESS_UNIT)
         identity["engine_version"] = engine_version
         pack_path = request_payload.get("pack_path", "")
         revision_id = request_payload.get("revision_id")
@@ -1728,10 +1938,29 @@ class JobManager:
         # Only the literal ``True`` scores a locked holdout (the API refuses a non-boolean).
         kwargs["confirmation"] = request_payload.get("confirmation") is True
         request = ResearchRequest(**kwargs)
-        service = ResearchService(home=self._home)
+        checkpoint = None
+        # What the research run had resolved when it last reached a phase boundary.
+        reached: dict = {}
+        if control is not None:
+            # The job's own inputs are resolved; the research run has not started.
+            if control.cancel_requested():
+                return _stopped_outcome(identity, None)
+
+            def checkpoint(phase: str, resolved: dict) -> None:
+                reached["resolved"] = resolved
+                control.stop_if_cancelled()
+                if phase in RUN_PHASES:
+                    control.report(RUN_PHASES.index(phase) + 1, progress_total, BACKTEST_PROGRESS_UNIT)
+
+        # The job stores the trade list and risk metrics, so only this
+        # service builds them (for the nominal run, not the cost reruns).
+        service = ResearchService(home=self._home, analytics=True, checkpoint=checkpoint)
         # The nominal run is the stored result; the zero-cost and stressed
         # reruns only complete the costs side-car.
-        result = service.run_with_cost_reruns(request)
+        try:
+            result = service.run_with_cost_reruns(request)
+        except JobCancelled:
+            return _stopped_outcome(identity, reached.get("resolved"))
         # The coverage of the scored window, when the run resolved it; kept
         # beside the run record whatever state the job ends in.
         coverage = getattr(result, "coverage", None)
@@ -1786,4 +2015,8 @@ class JobManager:
         if isinstance(holdout_check, HoldoutCheck):
             # Recorded by the worker only once the job is known to succeed.
             outcome["holdout_check"] = holdout_check
+        analytics = getattr(result, "analytics", None)
+        if isinstance(analytics, dict):
+            # Side-car only, like costs: ``_extract_result`` never stores it.
+            outcome["analytics"] = {**analytics, "receipt_canonical_sha256": receipt_digest}
         return outcome

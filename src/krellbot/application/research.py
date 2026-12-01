@@ -28,11 +28,16 @@ Strategy compatibility contracts:
     the entry leg that `BarRecord.fill` drops when a fresh long is stopped
     on its own entry candle, and every leg is checked against the ledger.
   * A success also carries `costs`: the fee model, the fee and slippage in
-    force, the Decimal total of every fee in `fills` and the run's exact
+    force, the Decimal total of every fill leg's fee and the run's exact
     return. It lives beside `legacy_receipt` and `detail`, never inside
     them. `run` constructs the backtester once; `run_with_cost_reruns` adds
     the return of a zero-cost rerun and of a rerun at twice the fee and
     slippage.
+  * On a service built with ``analytics=True`` (the research job runner),
+    a success also carries `analytics` (see `research_analytics`): the trade
+    list and the risk metrics, from the same records and fill legs as
+    `costs`. Its cost reruns, the CLI and the agent tools build none. Like
+    `costs` it is never part of `legacy_receipt` or `detail`.
   * Once the scored window resolves, the result carries `coverage` (see
     `coverage_manifest`), refusals after that point included. It too lives
     beside `legacy_receipt` and `detail`, never inside them.
@@ -50,6 +55,13 @@ Strategy compatibility contracts:
     reads the lock store; a success that declared bounds or confirmed
     carries `holdout_check`, from which the job layer records the lock or
     the reveal with its own clock.
+  * An optional `checkpoint` (the research job runner's) is called at each
+    phase boundary in `RUN_PHASES`, with the phase just finished and what
+    the nominal run resolved (see `ResearchService`). It may raise to stop
+    the run there, and the exception then leaves `run` and
+    `run_with_cost_reruns` with no result. No phase is cut short, a
+    `Backtester.run()` included, and the checkpoint changes nothing the run
+    computes.
 """
 
 from __future__ import annotations
@@ -64,8 +76,11 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal, DecimalException
 from pathlib import Path
 
+from krellbot.backtest import engine as backtest_engine
 from krellbot.backtest.engine import Backtester, BarRecord
+from krellbot.backtest.metrics import longest_drawdown, return_risk, trade_stats
 from krellbot.backtest.receipt import build_receipt
+from krellbot.backtest.trades import legs_by_bar_ts, record_legs, round_trips, trade_list_to_json
 from krellbot.data import TF_MS, GapError, check_gaps
 from krellbot.data.cache import dataset_version_path, parse_csv_with_counts, sha256_bytes
 from krellbot.domain.trace import shared_decision_trace
@@ -140,10 +155,25 @@ _HASH_BLOCK_ROWS = 4096
 _ZERO = Decimal(0)
 _ONE = Decimal(1)
 _HUNDRED = Decimal(100)
-_TEN_THOUSAND = Decimal(10000)
 
 
 FetchFn = Callable[[str, str, str], list[Candle]]
+
+# The phase boundaries a `checkpoint` sees, in order. The first three belong
+# to the nominal run: its inputs and window resolved, its backtest run, its
+# receipt, trace, fills, costs and analytics built. The last two follow each
+# cost rerun.
+PHASE_DATA = "data"
+PHASE_BACKTEST = "backtest"
+PHASE_RECEIPT = "receipt"
+PHASE_GROSS_RERUN = "gross_rerun"
+PHASE_STRESSED_RERUN = "stressed_rerun"
+RUN_PHASES: tuple[str, ...] = (PHASE_DATA, PHASE_BACKTEST, PHASE_RECEIPT, PHASE_GROSS_RERUN, PHASE_STRESSED_RERUN)
+# The run inputs the nominal run resolves before its backtest.
+RESOLVED_RUN_INPUT_KEYS: tuple[str, ...] = ("pair", "tf", "fee_bps", "slippage_bps", "slippage_mult")
+
+# ``checkpoint(phase, resolved)``: see `ResearchService`.
+Checkpoint = Callable[[str, dict], None]
 
 
 @dataclass(frozen=True)
@@ -185,8 +215,9 @@ class ResearchResult:
     `schema_version: "1"`.
 
     `fills` maps each `bar_ts` that filled to its simulated legs, in the
-    order they executed (see `bar_fills`). It is None on a refusal, or when
-    the legs could not be reconciled with the ledger; never a guess.
+    order they executed (``krellbot.backtest.trades.record_legs``, keyed by
+    ``legs_by_bar_ts``). It is None on a refusal, or when the legs could not
+    be reconciled with the ledger; never a guess.
     """
 
     ok: bool
@@ -198,6 +229,11 @@ class ResearchResult:
     # `run_with_cost_reruns`. ``None`` on a refusal. Never part of
     # `legacy_receipt` or `detail`.
     costs: dict | None = None
+    # The trade list and risk metrics (see `research_analytics`). ``None``
+    # unless asked for, on a refusal, when they leave the numeric range, or
+    # for a stand-in backtester without targets. Never part of
+    # `legacy_receipt` or `detail`.
+    analytics: dict | None = None
     # The scored window's coverage manifest (see `coverage_manifest`), set
     # once the window resolved, refusals included; ``None`` before that.
     # Never part of `legacy_receipt` or `detail`.
@@ -215,11 +251,35 @@ class ResearchService:
     and no internal HTTP call. The only environment reading is the
     supplied `home`; the only external I/O is the optional `fetch`
     callable and the explicit `dataset_csv`.
+
+    `analytics` says whether `run` builds the trade list and risk metrics
+    (``ResearchResult.analytics``). Only the research job runner, which
+    stores them, turns it on; the CLI and the agent tools leave it off and
+    never pay for them.
+
+    `checkpoint`, when given, is called as ``checkpoint(phase, resolved)``
+    at each boundary in `RUN_PHASES` the run reaches. ``resolved`` is what
+    the nominal run had resolved before its backtest: ``run_inputs`` (the
+    `RESOLVED_RUN_INPUT_KEYS`, defaults applied) and ``coverage``. A run
+    refused before its backtest reaches no boundary. The checkpoint may
+    raise to stop the run at that boundary; nothing is caught, so the
+    exception leaves `run` or `run_with_cost_reruns` and no result is
+    returned. The research job runner checks its cancel flag and reports
+    progress here; the CLI and the agent tools pass none.
     """
 
-    def __init__(self, home: Path, *, fetch: FetchFn | None = None) -> None:
+    def __init__(
+        self,
+        home: Path,
+        *,
+        fetch: FetchFn | None = None,
+        analytics: bool = False,
+        checkpoint: Checkpoint | None = None,
+    ) -> None:
         self._home = Path(home)
         self._fetch = fetch
+        self._analytics = bool(analytics)
+        self._checkpoint = checkpoint
 
     @property
     def home(self) -> Path:
@@ -227,7 +287,7 @@ class ResearchService:
 
     # ---- public ----------------------------------------------------------
 
-    def run(self, request: ResearchRequest) -> ResearchResult:
+    def run(self, request: ResearchRequest, *, with_analytics: bool | None = None) -> ResearchResult:
         """Run a research request and return a typed result.
 
         The return is always a `ResearchResult`; refusals come back with
@@ -235,19 +295,36 @@ class ResearchService:
         Successes come back with `ok=True`, the locked `legacy_receipt`,
         and `detail["trace"]` populated. A result reached after the scored
         window resolved, refusal or success, also carries `coverage`.
+
+        `analytics` (the trade list and risk metrics) is built only when
+        ``with_analytics`` asks for it; ``None`` follows the service's
+        ``analytics`` setting. The cost reruns build none. Everything else,
+        the receipt included, is the same either way.
         """
+        if with_analytics is None:
+            with_analytics = self._analytics
         resolved: dict = {}
-        result = self._run(request, resolved)
+        result = self._run(request, resolved, with_analytics=with_analytics, checkpoint=self._checkpoint)
         coverage = resolved.get("coverage")
         return result if coverage is None else replace(result, coverage=coverage)
 
-    def _run(self, request: ResearchRequest, resolved: dict, *, with_coverage: bool = True) -> ResearchResult:
+    def _run(
+        self,
+        request: ResearchRequest,
+        resolved: dict,
+        *,
+        with_coverage: bool = True,
+        with_analytics: bool = False,
+        checkpoint: Checkpoint | None = None,
+    ) -> ResearchResult:
         """`run`'s body; records the window's coverage in `resolved` once known.
 
         A cost rerun passes ``with_coverage=False``: it scores the nominal
         run's window again, so it neither rebuilds the coverage manifest nor
         checks the window pin (`run_with_cost_reruns` ties it to the nominal
-        run's bytes instead).
+        run's bytes instead). It leaves ``with_analytics`` off: a rerun needs
+        only its return. It passes no ``checkpoint`` either:
+        `run_with_cost_reruns` reaches one boundary after each rerun.
         """
         refusal = self._validate_request(request)
         if refusal is not None:
@@ -479,6 +556,15 @@ class ResearchService:
                 detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
                 refusal=refusal,
             )
+        # Every input is resolved and every pre-backtest check has passed.
+        resolved["run_inputs"] = {
+            "pair": pair,
+            "tf": timeframe,
+            "fee_bps": fee_bps,
+            "slippage_bps": slippage_bps,
+            "slippage_mult": slippage_mult,
+        }
+        _reach(checkpoint, PHASE_DATA, resolved)
         decision_bar = len(candles) - 1
         evaluated: dict = {}
         runners: list[Backtester] = []
@@ -522,6 +608,7 @@ class ResearchService:
                 detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
                 refusal=refusal,
             )
+        _reach(checkpoint, PHASE_BACKTEST, resolved)
         bt = runners[0]
         receipt_pack = evaluated["pack"]
         try:
@@ -575,17 +662,20 @@ class ResearchService:
             # never live market performance.
             "data_source": "pinned_csv" if request.dataset_csv is not None else "fetch",
         }
-        fills = bar_fills(
+        # One leg derivation for the costs block and the trade list, read per
+        # record; the fills side-car keys the same legs by bar_ts.
+        legs = record_legs(
             records,
             starting_cash=Decimal(request.starting_cash),
             fee_bps=fee_bps,
             slippage_bps=slippage_bps,
             slippage_mult=slippage_mult,
         )
+        fills = None if legs is None else legs_by_bar_ts(records, legs)
         costs: dict | None
         try:
             costs = cost_assumptions(
-                fills,
+                legs,
                 records,
                 starting_cash=Decimal(request.starting_cash),
                 fee_bps=fee_bps,
@@ -595,6 +685,23 @@ class ResearchService:
         except (DecimalException, OverflowError):
             # The receipt already stands; costs are then reported unavailable.
             costs = None
+        analytics: dict | None = None
+        if with_analytics and _runs_targets(bt):
+            try:
+                analytics = research_analytics(
+                    records,
+                    stop_prices=[target.stop_price for target in bt.targets],
+                    bar_ms=TF_MS.get(timeframe),
+                    timeframe=timeframe,
+                    starting_cash=Decimal(request.starting_cash),
+                    fee_bps=fee_bps,
+                    slippage_bps=slippage_bps,
+                    slippage_mult=slippage_mult,
+                )
+            except ArithmeticError:
+                # As for costs: the receipt stands and the analytics read unavailable.
+                analytics = None
+        _reach(checkpoint, PHASE_RECEIPT, resolved)
         return ResearchResult(
             ok=True,
             legacy_receipt=receipt,
@@ -603,6 +710,7 @@ class ResearchService:
             fills=fills,
             costs=costs,
             holdout_check=holdout_check,
+            analytics=analytics,
         )
 
     def run_with_cost_reruns(self, request: ResearchRequest) -> ResearchResult:
@@ -623,6 +731,8 @@ class ResearchService:
         other data.
         """
 
+        # Only the nominal run builds the trade list and risk metrics (when
+        # this service builds them at all); the reruns need only their return.
         result = self.run(request)
         if not result.ok or result.costs is None:
             return result
@@ -633,13 +743,16 @@ class ResearchService:
         receipt = result.legacy_receipt if isinstance(result.legacy_receipt, dict) else {}
         data_sha = receipt.get("data_manifest_sha256")
         data_sha = data_sha if isinstance(data_sha, str) else None
+        nominal = _nominal_resolved(result)
         gross = self.cost_rerun_return_pct(request, fee_bps=0, slippage_bps=0, data_manifest_sha256=data_sha)
+        _reach(self._checkpoint, PHASE_GROSS_RERUN, nominal)
         stressed = self.cost_rerun_return_pct(
             request,
             fee_bps=stressed_fee_bps,
             slippage_bps=stressed_slippage_bps,
             data_manifest_sha256=data_sha,
         )
+        _reach(self._checkpoint, PHASE_STRESSED_RERUN, nominal)
         costs = {
             **result.costs,
             "gross_return_pct": _decimal_text(gross),
@@ -668,11 +781,12 @@ class ResearchService:
         ``data_manifest_sha256`` is given, when the rerun read other dataset
         bytes than that digest names. The rerun builds no coverage manifest
         and checks no window pin: it scores the window its caller already
-        resolved.
+        resolved. It builds no trade list or risk metrics either: only the
+        nominal run's are reported.
         """
 
         rerun_request = replace(request, fee_bps=int(fee_bps), slippage_bps=int(slippage_bps), pin_id=None)
-        rerun = self._run(rerun_request, {}, with_coverage=False)
+        rerun = self._run(rerun_request, {}, with_coverage=False, with_analytics=False)
         if not rerun.ok or rerun.costs is None:
             return None
         if data_manifest_sha256 is not None and (
@@ -883,6 +997,32 @@ class ResearchService:
         return shared_decision_trace(pack, candles)
 
 
+# ---- checkpoints ---------------------------------------------------------
+
+
+def _reach(checkpoint: Checkpoint | None, phase: str, resolved: dict) -> None:
+    """Call ``checkpoint`` at ``phase`` with what the nominal run resolved; no-op without one."""
+    if checkpoint is None:
+        return
+    run_inputs = resolved.get("run_inputs")
+    checkpoint(
+        phase,
+        {
+            "run_inputs": dict(run_inputs) if isinstance(run_inputs, dict) else {},
+            "coverage": resolved.get("coverage"),
+        },
+    )
+
+
+def _nominal_resolved(result: ResearchResult) -> dict:
+    """What a completed nominal run resolved, as its receipt and coverage state it."""
+    receipt = result.legacy_receipt if isinstance(result.legacy_receipt, dict) else {}
+    return {
+        "run_inputs": {key: receipt.get(key) for key in RESOLVED_RUN_INPUT_KEYS},
+        "coverage": result.coverage,
+    }
+
+
 # ---- venues --------------------------------------------------------------
 
 
@@ -1045,7 +1185,7 @@ def window_pin_for(coverage: dict) -> WindowPin:
 
 
 def cost_assumptions(
-    fills: dict[int, list[dict]] | None,
+    record_fill_legs: list[list[dict]] | None,
     records: list[BarRecord],
     *,
     starting_cash: Decimal,
@@ -1055,18 +1195,21 @@ def cost_assumptions(
 ) -> dict:
     """Build the nominal costs block for one completed backtest.
 
-    ``fills`` is `bar_fills` output for ``records``: every leg, including the
-    entry leg an entry-candle stop drops from `BarRecord.fill`, reconciled
-    with the ledger. The block names the fee model, the fee and slippage in
-    force, the Decimal total of every leg's fee and the run's exact return.
-    When the legs could not be reconciled (``fills`` is None) the fee total
-    and fill count are ``None``, never a guess. Money and returns are plain
-    Decimal text (no exponent); counts and basis points are ints.
+    ``record_fill_legs`` is ``krellbot.backtest.trades.record_legs`` output
+    for ``records``: each record's legs, including the entry leg an
+    entry-candle stop drops from `BarRecord.fill`, reconciled with the
+    ledger. They are read per record, the way the trade list reads them, so
+    the two agree even when a dataset repeats a bar timestamp. The block
+    names the fee model, the fee and slippage in force, the Decimal total of
+    every leg's fee and the run's exact return. When the legs could not be
+    reconciled (``record_fill_legs`` is None) the fee total and fill count
+    are ``None``, never a guess. Money and returns are plain Decimal text
+    (no exponent); counts and basis points are ints.
     `ResearchService.run_with_cost_reruns` adds the zero-cost and stressed
     reruns. These are backtest figures, not live trading costs.
     """
 
-    legs = None if fills is None else [leg for bar_legs in fills.values() for leg in bar_legs]
+    legs = None if record_fill_legs is None else [leg for bar in record_fill_legs for leg in bar]
     total_fees = None if legs is None else sum((leg["fee"] for leg in legs), _ZERO)
     net = _return_pct(records[-1].equity, starting_cash) if records else None
     return {
@@ -1085,6 +1228,93 @@ def cost_assumptions(
 
 def _return_pct(final_equity: Decimal, starting_cash: Decimal) -> Decimal:
     return (final_equity / starting_cash - _ONE) * _HUNDRED
+
+
+# ---- analytics -----------------------------------------------------------
+
+ANALYTICS_SCHEMA_VERSION = "1"
+
+
+def _runs_targets(runner: object) -> bool:
+    """Whether ``runner`` can name the per-bar targets it ran.
+
+    The engine's ``Backtester`` always can (``Backtester.targets``), so for
+    it this is always True: a missing or inconsistent ``targets`` then
+    raises in ``round_trips`` instead of reading as unavailable. Only a
+    stand-in that is not the engine's class and has no ``targets`` at all
+    (the holdout tests' recording spies implement just ``run`` and
+    ``trade_count``) gets no analytics, and its run stands.
+    """
+    return isinstance(runner, backtest_engine.Backtester) or hasattr(runner, "targets")
+
+
+def research_analytics(
+    records: list[BarRecord],
+    *,
+    stop_prices: list[Decimal | None],
+    bar_ms: int | None,
+    timeframe: str,
+    starting_cash: Decimal,
+    fee_bps: int,
+    slippage_bps: int,
+    slippage_mult: float,
+) -> dict:
+    """Build the trade list and risk metrics block for one completed backtest.
+
+    The trade list (``krellbot.backtest.trades.round_trips``) comes from the
+    records and the same per-record fill legs as the costs block; win rate,
+    profit factor and expectancy come from that list, and volatility,
+    Sharpe, Sortino and the longest drawdown from the per-bar equity
+    (``krellbot.backtest.metrics``). When the legs do not reconcile the
+    trade fields are ``None``, never a guess. Money, prices and ratios are
+    plain Decimal text; counts, bars and timestamps are ints. Definitions
+    are in docs/metrics.md. These are backtest figures, not market
+    performance; fee totals and fee impact are the costs block's.
+    """
+
+    trade_list = round_trips(
+        records,
+        stop_prices=stop_prices,
+        starting_cash=starting_cash,
+        fee_bps=fee_bps,
+        slippage_bps=slippage_bps,
+        slippage_mult=slippage_mult,
+    )
+    curve = [(r.ts_ms, r.equity) for r in records]
+    returns = return_risk(curve, bar_ms)
+    spell = longest_drawdown(curve)
+    stats = trade_stats(trade_list.trips) if trade_list is not None else None
+    trades = (
+        trade_list_to_json(trade_list)
+        if trade_list is not None
+        else {"trades": None, "open_trade": None, "missed_entries": None}
+    )
+    return {
+        "schema_version": ANALYTICS_SCHEMA_VERSION,
+        "basis": "backtest",
+        "tf": timeframe,
+        "bar_count": len(records),
+        **trades,
+        "risk": {
+            "return_count": returns.return_count,
+            "bars_per_year": _decimal_text(returns.bars_per_year),
+            "volatility_pct": _decimal_text(returns.volatility_pct),
+            "sharpe": _decimal_text(returns.sharpe),
+            "sortino": _decimal_text(returns.sortino),
+            "longest_drawdown": {
+                "bars": spell.bars,
+                "start_ts_ms": spell.start_ts_ms,
+                "end_ts_ms": spell.end_ts_ms,
+                "recovered": spell.recovered,
+            },
+            "trade_count": None if stats is None else stats.trade_count,
+            "wins": None if stats is None else stats.wins,
+            "losses": None if stats is None else stats.losses,
+            "win_rate_pct": None if stats is None else _decimal_text(stats.win_rate_pct),
+            "profit_factor": None if stats is None else _decimal_text(stats.profit_factor),
+            "expectancy": None if stats is None else _decimal_text(stats.expectancy),
+        },
+    }
 
 
 def _decimal_text(value: Decimal | None) -> str | None:
@@ -1107,75 +1337,8 @@ def _candles_to_canonical_bytes(candles: list[Candle]) -> bytes:
     return ("\n".join(parts) + "\n").encode("utf-8")
 
 
-def bar_fills(
-    records: list[BarRecord],
-    *,
-    starting_cash: Decimal,
-    fee_bps: int,
-    slippage_bps: int,
-    slippage_mult: float,
-) -> dict[int, list[dict]] | None:
-    """Return the backtest's simulated fills keyed by the `bar_ts` they filled on.
-
-    Each leg is `{side, price, qty, fee, is_stop}` with exact Decimal values,
-    in execution order. A zero-quantity buy bought nothing and is left out.
-
-    `BarRecord.fill` keeps one slot per bar. When a fresh long is stopped on
-    its own entry candle, that slot holds only the stop, so the entry leg is
-    rebuilt here exactly as `Backtester._execute_pending` priced it: the
-    bar's open plus slippage, the stop's quantity, and the fee on that cost.
-    Every bar's legs must reproduce the ledger's `cash_after` and
-    `qty_after` exactly; if any bar does not, this returns None rather than
-    report fills that disagree with the result.
-    """
-    fee = Decimal(int(fee_bps))
-    slip = (Decimal(int(slippage_bps)) / _TEN_THOUSAND) * Decimal(str(slippage_mult))
-    out: dict[int, list[dict]] = {}
-    cash = Decimal(starting_cash)
-    qty = Decimal(0)
-    for record in records:
-        legs: list[dict] = []
-        slot = record.fill
-        if slot is not None:
-            if slot["side"] == "sell" and slot["is_stop"] and qty == 0:
-                # Entry-candle stop: the buy filled at this bar's open first.
-                price = record.open * (Decimal(1) + slip)
-                legs.append(
-                    {
-                        "side": "buy",
-                        "price": price,
-                        "qty": slot["qty"],
-                        "fee": slot["qty"] * price * fee / _TEN_THOUSAND,
-                        "is_stop": False,
-                    }
-                )
-            if slot["qty"] > 0:
-                legs.append(
-                    {
-                        "side": slot["side"],
-                        "price": slot["price"],
-                        "qty": slot["qty"],
-                        "fee": slot["fee"],
-                        "is_stop": bool(slot["is_stop"]),
-                    }
-                )
-        for leg in legs:
-            amount = leg["qty"] * leg["price"]
-            if leg["side"] == "buy":
-                cash -= amount + leg["fee"]
-                qty += leg["qty"]
-            else:
-                cash += amount - leg["fee"]
-                qty -= leg["qty"]
-        if cash != record.cash_after or qty != record.qty_after:
-            return None
-        if legs:
-            out[record.ts_ms] = legs
-    return out
-
-
 def fills_to_json(fills: dict[int, list[dict]]) -> dict[str, list[dict]]:
-    """Render `bar_fills` output for JSON: string `bar_ts` keys, plain decimal strings."""
+    """Render `ResearchResult.fills` for JSON: string `bar_ts` keys, plain decimal strings."""
     return {
         str(bar_ts): [
             {

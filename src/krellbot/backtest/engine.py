@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 
 from krellbot.pack.evaluate import run_series
-from krellbot.pack.model import Candle
+from krellbot.pack.model import Candle, Target
 
 from .ledger import Ledger
 
@@ -89,6 +89,16 @@ class Backtester:
         self.slippage_bps = int(slippage_bps)
         self.slippage_mult = Decimal(str(slippage_mult))
         self.slip = (Decimal(self.slippage_bps) / TEN_THOUSAND) * self.slippage_mult
+        self._targets: tuple[Target, ...] = ()
+
+    @property
+    def targets(self) -> tuple[Target, ...]:
+        """Every bar's Target from the last ``run()``, read-only; empty before it.
+
+        The trade list reads a trade's planned stop here (the entry signal's
+        ``stop_price``). Exposing them changes nothing ``run()`` records.
+        """
+        return self._targets
 
     def run(self) -> list[BarRecord]:
         """Execute the bar-by-bar loop. Returns one record per bar."""
@@ -106,6 +116,7 @@ class Backtester:
         # Precompute every bar's Target once: bit-identical to per-prefix
         # evaluation because every pack indicator is causal (see run_series).
         targets = run_series(self.pack, self.candles)
+        self._targets = tuple(targets)
 
         for t, candle in enumerate(self.candles):
             fill_record = None

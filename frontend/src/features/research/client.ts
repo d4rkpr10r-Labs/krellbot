@@ -107,6 +107,90 @@ export type ResearchRunIdentity = {
   variants_tried: number | null;
 };
 
+/**
+ * One backtest round trip from `GET /api/v1/jobs/{id}/analytics`. Prices,
+ * money and percents stay exact Decimal text; `null` means the trip has no
+ * such value (a signal exit has no stop fill), never a guessed zero.
+ */
+export type ResearchTrade = {
+  entry_ts_ms: number;
+  exit_ts_ms: number;
+  /** Bar closes the position was held through; 0 for a stop on the entry candle. */
+  bars_held: number;
+  qty: string;
+  entry_price: string;
+  exit_price: string;
+  entry_fee: string;
+  exit_fee: string;
+  fees: string;
+  exit_kind: "stop" | "signal";
+  /** The stop the entry signal planned (the trace's `target.stop_price`). */
+  planned_stop: string | null;
+  /** The realized stop fill, `min(stop, open)` less slippage; null for a signal exit. */
+  stop_fill: string | null;
+  net_pnl: string;
+  return_pct: string;
+  mae_price: string;
+  mae_pct: string;
+  mfe_price: string;
+  mfe_pct: string;
+};
+
+/** The position still held at the last bar: not a round trip. */
+export type ResearchOpenTrade = {
+  entry_ts_ms: number;
+  bars_held: number;
+  qty: string;
+  entry_price: string;
+  entry_fee: string;
+  planned_stop: string | null;
+  mae_price: string;
+  mae_pct: string;
+  mfe_price: string;
+  mfe_pct: string;
+};
+
+/** An entry whose buy rounded down to zero quantity. */
+export type ResearchMissedEntry = {
+  ts_ms: number;
+  price: string;
+};
+
+/** Risk metrics of one backtest; `null` where a figure is undefined. */
+export type ResearchRisk = {
+  return_count: number;
+  bars_per_year: string | null;
+  volatility_pct: string | null;
+  sharpe: string | null;
+  sortino: string | null;
+  longest_drawdown: {
+    bars: number;
+    start_ts_ms: number | null;
+    end_ts_ms: number | null;
+    recovered: boolean | null;
+  };
+  trade_count: number | null;
+  wins: number | null;
+  losses: number | null;
+  win_rate_pct: string | null;
+  profit_factor: string | null;
+  expectancy: string | null;
+};
+
+/**
+ * The trade list and risk metrics side-car. `trades`, `open_trade` and
+ * `missed_entries` are `null` when the run's fills did not reconcile with
+ * its ledger. Backtest figures, never market performance.
+ */
+export type ResearchAnalytics = {
+  basis: string;
+  tf: string;
+  trades: ResearchTrade[] | null;
+  open_trade: ResearchOpenTrade | null;
+  missed_entries: ResearchMissedEntry[] | null;
+  risk: ResearchRisk;
+};
+
 /** At most this many missing bar stamps travel with a coverage manifest. */
 const COVERAGE_MISSING_SAMPLE = 20;
 
@@ -204,6 +288,8 @@ export type ResearchClient = {
   getCosts?(jobId: string): Promise<ResearchCosts | null>;
   /** `null` when the job has no run record (404) or the body is malformed. */
   getRun?(jobId: string): Promise<ResearchRunIdentity | null>;
+  /** `null` when the job has no analytics side-car (404) or it is malformed. */
+  getAnalytics?(jobId: string): Promise<ResearchAnalytics | null>;
   /** `null` when the job has no coverage manifest (404) or the body is malformed. */
   getCoverage?(jobId: string): Promise<ResearchCoverage | null>;
   /** The markets of a saved revision's pack; `null` when they cannot be read. */
@@ -606,6 +692,216 @@ export function readResearchCosts(raw: unknown): ResearchCosts | null {
   };
 }
 
+function readObject(raw: unknown): Record<string, unknown> | null {
+  return raw !== null && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : null;
+}
+
+/** A whole number (a timestamp, a count, a bar count); `undefined` otherwise. */
+function readWhole(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) ? value : undefined;
+}
+
+/** A whole number or `null`; anything else is malformed (`undefined`). */
+function readNullableWhole(value: unknown): number | null | undefined {
+  return value === null ? null : readWhole(value);
+}
+
+/** Every named field as Decimal text, or `null` when any one is not. */
+function readDecimalFields<K extends string>(
+  obj: Record<string, unknown>,
+  keys: readonly K[],
+): Record<K, string> | null {
+  const out = {} as Record<K, string>;
+  for (const key of keys) {
+    const text = readDecimalText(obj[key]);
+    if (typeof text !== "string") {
+      return null;
+    }
+    out[key] = text;
+  }
+  return out;
+}
+
+/** Every named field as Decimal text or `null`, or `null` when any one is malformed. */
+function readNullableDecimalFields<K extends string>(
+  obj: Record<string, unknown>,
+  keys: readonly K[],
+): Record<K, string | null> | null {
+  const out = {} as Record<K, string | null>;
+  for (const key of keys) {
+    const text = readDecimalText(obj[key]);
+    if (text === undefined) {
+      return null;
+    }
+    out[key] = text;
+  }
+  return out;
+}
+
+const EXCURSION_FIELDS = ["mae_price", "mae_pct", "mfe_price", "mfe_pct"] as const;
+const TRADE_DECIMAL_FIELDS = [
+  "qty",
+  "entry_price",
+  "exit_price",
+  "entry_fee",
+  "exit_fee",
+  "fees",
+  "net_pnl",
+  "return_pct",
+  ...EXCURSION_FIELDS,
+] as const;
+const OPEN_TRADE_DECIMAL_FIELDS = ["qty", "entry_price", "entry_fee", ...EXCURSION_FIELDS] as const;
+const RISK_DECIMAL_FIELDS = [
+  "bars_per_year",
+  "volatility_pct",
+  "sharpe",
+  "sortino",
+  "win_rate_pct",
+  "profit_factor",
+  "expectancy",
+] as const;
+
+function readTrade(raw: unknown): ResearchTrade | null {
+  const obj = readObject(raw);
+  if (obj === null) {
+    return null;
+  }
+  const decimals = readDecimalFields(obj, TRADE_DECIMAL_FIELDS);
+  const stops = readNullableDecimalFields(obj, ["planned_stop", "stop_fill"] as const);
+  const entry = readWhole(obj.entry_ts_ms);
+  const exit = readWhole(obj.exit_ts_ms);
+  const bars = readWhole(obj.bars_held);
+  const kind = obj.exit_kind;
+  if (
+    decimals === null ||
+    stops === null ||
+    entry === undefined ||
+    exit === undefined ||
+    bars === undefined ||
+    bars < 0 ||
+    (kind !== "stop" && kind !== "signal")
+  ) {
+    return null;
+  }
+  return { entry_ts_ms: entry, exit_ts_ms: exit, bars_held: bars, exit_kind: kind, ...decimals, ...stops };
+}
+
+/** The open position, `null` when there is none, `undefined` when malformed. */
+function readOpenTrade(raw: unknown): ResearchOpenTrade | null | undefined {
+  if (raw === null) {
+    return null;
+  }
+  const obj = readObject(raw);
+  if (obj === null) {
+    return undefined;
+  }
+  const decimals = readDecimalFields(obj, OPEN_TRADE_DECIMAL_FIELDS);
+  const stop = readNullableDecimalFields(obj, ["planned_stop"] as const);
+  const entry = readWhole(obj.entry_ts_ms);
+  const bars = readWhole(obj.bars_held);
+  if (decimals === null || stop === null || entry === undefined || bars === undefined || bars < 0) {
+    return undefined;
+  }
+  return { entry_ts_ms: entry, bars_held: bars, ...decimals, ...stop };
+}
+
+function readMissedEntry(raw: unknown): ResearchMissedEntry | null {
+  const obj = readObject(raw);
+  const ts = obj === null ? undefined : readWhole(obj.ts_ms);
+  const price = obj === null ? undefined : readDecimalText(obj.price);
+  return ts === undefined || typeof price !== "string" ? null : { ts_ms: ts, price };
+}
+
+/** A list read item by item, `null` when the side-car sent null, `undefined` when malformed. */
+function readList<T>(raw: unknown, readItem: (item: unknown) => T | null): T[] | null | undefined {
+  if (raw === null) {
+    return null;
+  }
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const out: T[] = [];
+  for (const item of raw) {
+    const parsed = readItem(item);
+    if (parsed === null) {
+      return undefined;
+    }
+    out.push(parsed);
+  }
+  return out;
+}
+
+function readRisk(raw: unknown): ResearchRisk | null {
+  const obj = readObject(raw);
+  if (obj === null) {
+    return null;
+  }
+  const decimals = readNullableDecimalFields(obj, RISK_DECIMAL_FIELDS);
+  const spell = readObject(obj.longest_drawdown);
+  const returnCount = readWhole(obj.return_count);
+  const tradeCount = readNullableWhole(obj.trade_count);
+  const wins = readNullableWhole(obj.wins);
+  const losses = readNullableWhole(obj.losses);
+  if (
+    decimals === null ||
+    spell === null ||
+    returnCount === undefined ||
+    tradeCount === undefined ||
+    wins === undefined ||
+    losses === undefined
+  ) {
+    return null;
+  }
+  const bars = readWhole(spell.bars);
+  const start = readNullableWhole(spell.start_ts_ms);
+  const end = readNullableWhole(spell.end_ts_ms);
+  const recovered = spell.recovered;
+  if (
+    bars === undefined ||
+    start === undefined ||
+    end === undefined ||
+    (recovered !== null && typeof recovered !== "boolean")
+  ) {
+    return null;
+  }
+  return {
+    return_count: returnCount,
+    ...decimals,
+    longest_drawdown: { bars, start_ts_ms: start, end_ts_ms: end, recovered },
+    trade_count: tradeCount,
+    wins,
+    losses,
+  };
+}
+
+/**
+ * Validate an analytics side-car body. A missing or wrong-typed field makes
+ * the whole block unavailable rather than showing an invented number.
+ */
+export function readResearchAnalytics(raw: unknown): ResearchAnalytics | null {
+  const obj = readObject(raw);
+  if (obj === null || typeof obj.basis !== "string" || typeof obj.tf !== "string") {
+    return null;
+  }
+  const risk = readRisk(obj.risk);
+  const trades = readList(obj.trades, readTrade);
+  const openTrade = readOpenTrade(obj.open_trade);
+  const missed = readList(obj.missed_entries, readMissedEntry);
+  if (risk === null || trades === undefined || openTrade === undefined || missed === undefined) {
+    return null;
+  }
+  return {
+    basis: obj.basis,
+    tf: obj.tf,
+    trades,
+    open_trade: openTrade,
+    missed_entries: missed,
+    risk,
+  };
+}
+
 function readFillLeg(raw: unknown): FillLeg | null {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     return null;
@@ -848,6 +1144,12 @@ export function createHttpClient(): ResearchClient {
         `/api/v1/jobs/${encodeURIComponent(jobId)}/run`,
       );
       return readResearchRunIdentity(raw);
+    },
+    async getAnalytics(jobId: string): Promise<ResearchAnalytics | null> {
+      const raw = await getJson(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/analytics`,
+      );
+      return readResearchAnalytics(raw);
     },
     async getCoverage(jobId: string): Promise<ResearchCoverage | null> {
       const raw = await getJson(
