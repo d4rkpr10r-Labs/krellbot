@@ -319,7 +319,10 @@ def test_cancel_during_a_cost_rerun_stops_before_the_next_rerun(home: Path, monk
     # The stressed rerun never started.
     assert (gate.started, gate.finished) == (2, 2)
     assert _progress(app, csrf, session, job["id"]) == _phase(3)
+    # The record names the job's own run, at its nominal costs, never the
+    # zero-cost rerun that was in flight.
     record = _run_record(app, csrf, session, job["id"])
+    assert record["inputs"]["fee_bps"] == 10 and record["inputs"]["slippage_bps"] == 20
     assert record["run_id"] == compute_run_id(**record["inputs"])
     _assert_restart_loads(home, job["id"], progress=_phase(3))
 
