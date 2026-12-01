@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import time
 from decimal import Decimal
 from pathlib import Path
 
@@ -69,7 +70,10 @@ ETH_HELD = "0.10696"
 # A bar 9 in place of J10's: it trades down to 3240.00, through a stop raised to 3250.00
 # but above the 3219.70 the pack's rule trails the stop to on bar 8.
 DIP_BAR = "1772438400000,3404.78,3410.00,3240.00,3300.00,410"
-CLOCK = 1_795_000_000
+# The service's clock for receipts. The engine ticks in these tests journal at the
+# real time, and the journal keeps one file per month, so a receipt must share
+# that clock (as it does in the product) to land after the ticks it follows.
+CLOCK = int(time.time())
 
 NO_STOP = "No resting stop to raise: this run holds nothing."
 NOT_CHECKED_FIRST = (
