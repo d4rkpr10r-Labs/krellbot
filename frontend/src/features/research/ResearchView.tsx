@@ -12,6 +12,7 @@ import {
   RESEARCH_FEE_MODEL_LABEL,
   type FillLeg,
   type PackMarket,
+  type ResearchAnalytics,
   researchCoverageLine,
   researchCoverageMissingBars,
   researchCoverageMissingTitle,
@@ -19,8 +20,11 @@ import {
   type ResearchCosts,
   type ResearchCoverage,
   type ResearchRunIdentity,
+  type ResearchTrade,
   type StoredResult,
 } from "./client";
+import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { plainTime } from "../../components/format/timeFormat";
 import {
   EquityCurveChart,
   readEquityCurve,
@@ -106,6 +110,13 @@ type CostsLoad =
 type RunIdentityLoad =
   | { status: "loading" }
   | { status: "loaded"; identity: ResearchRunIdentity }
+  | { status: "unavailable" }
+  | { status: "failed"; message: string };
+
+/** The trade list and risk metrics read for the result on screen (GET /api/v1/jobs/{id}/analytics). */
+type AnalyticsLoad =
+  | { status: "loading" }
+  | { status: "loaded"; analytics: ResearchAnalytics }
   | { status: "unavailable" }
   | { status: "failed"; message: string };
 
@@ -737,6 +748,16 @@ export function ResearchView({
     setRunResult(storedResult);
     setRunLoad(null);
   }
+  // Trades and risk metrics, like the cost figures: read on request for the
+  // result on screen, and dropped with it.
+  const [analyticsLoad, setAnalyticsLoad] = useState<
+    { token: object; load: AnalyticsLoad } | null
+  >(null);
+  const [analyticsResult, setAnalyticsResult] = useState<StoredResult | null>(null);
+  if (analyticsResult !== storedResult) {
+    setAnalyticsResult(storedResult);
+    setAnalyticsLoad(null);
+  }
   // The scored window's coverage, read on request like the run record and
   // dropped with the result it describes.
   const [coverageLoad, setCoverageLoad] = useState<
@@ -1195,6 +1216,28 @@ export function ResearchView({
       };
     }
     setRunLoad((prev) => (prev !== null && prev.token === token ? { token, load } : prev));
+  };
+
+  const handleLoadAnalytics = async (): Promise<void> => {
+    // Same job identity as the cost figures: jobIdRef names this result's job.
+    const id = jobIdRef.current;
+    const getAnalytics = client.getAnalytics;
+    if (storedResult === null || id === null || getAnalytics === undefined) {
+      return;
+    }
+    const token = {};
+    setAnalyticsLoad({ token, load: { status: "loading" } });
+    let load: AnalyticsLoad;
+    try {
+      const analytics = await getAnalytics.call(client, id);
+      load = analytics === null ? { status: "unavailable" } : { status: "loaded", analytics };
+    } catch (err) {
+      load = {
+        status: "failed",
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+    setAnalyticsLoad((prev) => (prev !== null && prev.token === token ? { token, load } : prev));
   };
 
   const handleLoadCoverage = async (): Promise<void> => {
@@ -1758,6 +1801,11 @@ export function ResearchView({
           onLoadCosts={() => {
             void handleLoadCosts();
           }}
+          analytics={analyticsLoad?.load ?? null}
+          canLoadAnalytics={client.getAnalytics !== undefined}
+          onLoadAnalytics={() => {
+            void handleLoadAnalytics();
+          }}
         />
       ) : null}
 
@@ -1852,6 +1900,9 @@ type ResultPanelProps = {
   costs: CostsLoad | null;
   canLoadCosts: boolean;
   onLoadCosts: () => void;
+  analytics: AnalyticsLoad | null;
+  canLoadAnalytics: boolean;
+  onLoadAnalytics: () => void;
 };
 
 function ResultPanel({
@@ -1872,6 +1923,9 @@ function ResultPanel({
   costs,
   canLoadCosts,
   onLoadCosts,
+  analytics,
+  canLoadAnalytics,
+  onLoadAnalytics,
 }: ResultPanelProps): JSX.Element {
   const fillBars = useMemo(
     () =>
@@ -2144,6 +2198,11 @@ function ResultPanel({
         load={costs}
         canLoad={canLoadCosts}
         onLoad={onLoadCosts}
+      />
+      <AnalyticsPanel
+        load={analytics}
+        canLoad={canLoadAnalytics}
+        onLoad={onLoadAnalytics}
       />
       <EquityCurveChart series={equitySeries} />
       <PriceWithTradesChart series={priceSeries} markers={tradeMarkers} />
@@ -2524,6 +2583,308 @@ function CostsPanel({
           {load?.status === "loading" ? COSTS_LOADING_LABEL : "Show cost figures"}
         </button>
       ) : null}
+    </section>
+  );
+}
+
+const ANALYTICS_TITLE = "Trades and risk";
+const ANALYTICS_SUMMARY =
+  "Backtest round trips, volatility, Sharpe and Sortino — simulated, not live market performance";
+const ANALYTICS_BASIS =
+  "Backtest: simulated fills on historical bars, not live market performance.";
+const ANALYTICS_LOAD_LABEL = "Show trades and risk";
+const ANALYTICS_LOADING_LABEL = "Loading trades and risk…";
+
+/** A ratio (Sharpe, Sortino, profit factor) with two places, half to even on its digits. */
+function formatRatio(value: string | null): string {
+  return value === null ? "unavailable" : (roundHalfEven(value, 2) ?? "unavailable");
+}
+
+/** The exact wire text for a `title`, when the screen shows it rounded. */
+function exactWhenRounded(exact: string | null, shown: string): string | undefined {
+  return exact === null || shown === "unavailable" || shown === exact ? undefined : exact;
+}
+
+function barsText(bars: number): string {
+  return `${bars} bar${bars === 1 ? "" : "s"}`;
+}
+
+function describeLongestDrawdown(spell: ResearchAnalytics["risk"]["longest_drawdown"]): string {
+  if (spell.bars === 0) {
+    return "None";
+  }
+  return spell.recovered === false
+    ? `${barsText(spell.bars)}, still under water at the end`
+    : barsText(spell.bars);
+}
+
+function drawdownSpan(spell: ResearchAnalytics["risk"]["longest_drawdown"]): string | undefined {
+  const start = plainTime(spell.start_ts_ms).iso;
+  const end = plainTime(spell.end_ts_ms).iso;
+  return start === null || end === null ? undefined : `${start} to ${end}`;
+}
+
+function buildRiskCells(risk: ResearchAnalytics["risk"]): MetricCell[] {
+  const volatility = formatDecimalPercent(risk.volatility_pct);
+  const sharpe = formatRatio(risk.sharpe);
+  const sortino = formatRatio(risk.sortino);
+  const winRate = formatDecimalPercent(risk.win_rate_pct);
+  const profitFactor = formatRatio(risk.profit_factor);
+  const expectancy = formatDecimalAmount(risk.expectancy);
+  const perYear =
+    risk.bars_per_year === null ? "" : `, ${risk.bars_per_year} bars a year`;
+  return [
+    {
+      label: "Volatility, annualized (%)",
+      testId: "research-analytics-volatility",
+      value: volatility,
+      title: exactWhenRounded(risk.volatility_pct, volatility),
+      source: `risk.volatility_pct · sample standard deviation of per-bar returns${perYear}`,
+    },
+    {
+      label: "Sharpe ratio",
+      testId: "research-analytics-sharpe",
+      value: sharpe,
+      title: exactWhenRounded(risk.sharpe, sharpe),
+      source: "risk.sharpe · mean over sample standard deviation of per-bar returns, risk-free rate 0",
+    },
+    {
+      label: "Sortino ratio",
+      testId: "research-analytics-sortino",
+      value: sortino,
+      title: exactWhenRounded(risk.sortino, sortino),
+      source: "risk.sortino · mean over downside deviation across all bars, risk-free rate 0",
+    },
+    {
+      label: "Longest drawdown",
+      testId: "research-analytics-longest-drawdown",
+      value: describeLongestDrawdown(risk.longest_drawdown),
+      title: drawdownSpan(risk.longest_drawdown),
+      source: "risk.longest_drawdown · bars from the last bar at a peak until equity is back at it, or to the end",
+    },
+    {
+      label: "Round trips",
+      testId: "research-analytics-round-trips",
+      value: risk.trade_count === null ? "unavailable" : String(risk.trade_count),
+      source: "risk.trade_count · closed round trips; an open position is not one",
+    },
+    {
+      label: "Win rate (%)",
+      testId: "research-analytics-win-rate",
+      value: winRate,
+      title: exactWhenRounded(risk.win_rate_pct, winRate),
+      source: "risk.win_rate_pct · share of round trips with a net profit after fees",
+    },
+    {
+      label: "Profit factor",
+      testId: "research-analytics-profit-factor",
+      value: profitFactor,
+      title: exactWhenRounded(risk.profit_factor, profitFactor),
+      source: "risk.profit_factor · gross profit / gross loss of round trips, after fees",
+    },
+    {
+      label: "Expectancy",
+      testId: "research-analytics-expectancy",
+      value: expectancy,
+      title: exactWhenRounded(risk.expectancy, expectancy),
+      source: "risk.expectancy · mean net profit per round trip after fees, quote currency",
+    },
+  ];
+}
+
+/** An engine time as plain local words, with the exact UTC stamp kept (M40.9). */
+function TradeTime({ ms }: { ms: number }): JSX.Element {
+  const shown = plainTime(ms);
+  if (shown.iso === null) {
+    return <>{shown.text}</>;
+  }
+  return (
+    <time dateTime={shown.iso} title={shown.iso}>
+      {shown.text}
+    </time>
+  );
+}
+
+function priceText(value: string | null, missing = "unavailable"): string {
+  return value === null ? missing : (formatPrice(value) ?? "unavailable");
+}
+
+/** A price in running text, with the exact wire value in its title when rounded. */
+function ExactPrice({ exact, testId }: { exact: string | null; testId: string }): JSX.Element {
+  const shown = priceText(exact);
+  return (
+    <span data-testid={testId} title={exactWhenRounded(exact, shown)}>
+      {shown}
+    </span>
+  );
+}
+
+function TradeRow({ trade, index }: { trade: ResearchTrade; index: number }): JSX.Element {
+  const id = `research-analytics-trade-${index}`;
+  const fees = formatDecimalAmount(trade.fees);
+  const net = formatDecimalAmount(trade.net_pnl);
+  const cell = (
+    key: string,
+    value: string,
+    exact: string | null = null,
+  ): JSX.Element => (
+    <td data-testid={`${id}-${key}`} title={exactWhenRounded(exact, value)}>
+      {value}
+    </td>
+  );
+  return (
+    <tr data-testid={id}>
+      <td data-testid={`${id}-entry`}>
+        <TradeTime ms={trade.entry_ts_ms} />
+      </td>
+      <td data-testid={`${id}-exit`}>
+        <TradeTime ms={trade.exit_ts_ms} />
+      </td>
+      {cell("bars", String(trade.bars_held))}
+      {cell("entry-price", priceText(trade.entry_price), trade.entry_price)}
+      {cell("exit-price", priceText(trade.exit_price), trade.exit_price)}
+      {cell("exit-kind", trade.exit_kind === "stop" ? "Stop" : "Signal")}
+      {cell("planned-stop", priceText(trade.planned_stop), trade.planned_stop)}
+      {cell("stop-fill", priceText(trade.stop_fill, "not stopped"), trade.stop_fill)}
+      {cell("fees", fees, trade.fees)}
+      {cell("net", net, trade.net_pnl)}
+      {cell("return", formatDecimalPercent(trade.return_pct), trade.return_pct)}
+      {cell("mae", formatDecimalPercent(trade.mae_pct), trade.mae_pct)}
+      {cell("mfe", formatDecimalPercent(trade.mfe_pct), trade.mfe_pct)}
+    </tr>
+  );
+}
+
+function AnalyticsBody({ analytics }: { analytics: ResearchAnalytics }): JSX.Element {
+  const { trades, open_trade: open, missed_entries: missed } = analytics;
+  return (
+    <>
+      <dl className="kbot-research__metrics">
+        {buildRiskCells(analytics.risk).map(renderMetricCell)}
+      </dl>
+      {trades === null ? (
+        <p
+          className="kbot-research__status"
+          data-testid="research-analytics-trades-unavailable"
+        >
+          Round trips unavailable: this run's fills did not reconcile with its ledger.
+        </p>
+      ) : trades.length === 0 ? (
+        <p className="kbot-research__status" data-testid="research-analytics-no-trades">
+          No round trips in this window.
+        </p>
+      ) : (
+        <div
+          className="kbot-research__per-year-scroll kbot-research__trade-scroll"
+          data-testid="research-analytics-trades"
+        >
+          <table className="kbot-research__per-year-table kbot-research__trade-table">
+            <thead>
+              <tr>
+                <th scope="col">Entry</th>
+                <th scope="col">Exit</th>
+                <th scope="col">Bars held</th>
+                <th scope="col">Entry price</th>
+                <th scope="col">Exit price</th>
+                <th scope="col">Exit by</th>
+                <th scope="col">Planned stop</th>
+                <th scope="col">Stop fill</th>
+                <th scope="col">Fees</th>
+                <th scope="col">Net after fees</th>
+                <th scope="col">Return on entry</th>
+                <th scope="col">Lowest vs entry (MAE)</th>
+                <th scope="col">Highest vs entry (MFE)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {trades.map((trade, index) => (
+                <TradeRow key={`${trade.entry_ts_ms}-${index}`} trade={trade} index={index} />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {open !== null ? (
+        <p className="kbot-research__panel-note" data-testid="research-analytics-open-trade">
+          Still open at the last bar: entered <TradeTime ms={open.entry_ts_ms} /> at{" "}
+          <ExactPrice testId="research-analytics-open-entry-price" exact={open.entry_price} />, held{" "}
+          {barsText(open.bars_held)}, planned stop{" "}
+          <ExactPrice testId="research-analytics-open-planned-stop" exact={open.planned_stop} />. Not
+          counted as a round trip.
+        </p>
+      ) : null}
+      {missed !== null ? (
+        <p className="kbot-research__panel-note" data-testid="research-analytics-missed">
+          {missed.length === 0
+            ? "Missed entries: none"
+            : `Missed entries: ${missed.length} (the budget bought less than the smallest quantity)`}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+type AnalyticsPanelProps = {
+  load: AnalyticsLoad | null;
+  canLoad: boolean;
+  onLoad: () => void;
+};
+
+/**
+ * The backtest trade list and risk metrics (KRELL-SIGNAL-20261010), collapsed
+ * under an Advanced badge and labelled backtest. Read on request from the
+ * job's analytics side-car; definitions are in docs/metrics.md.
+ */
+function AnalyticsPanel({ load, canLoad, onLoad }: AnalyticsPanelProps): JSX.Element {
+  const showButton =
+    canLoad &&
+    (load === null || load.status === "loading" || load.status === "failed");
+  const unavailable = !canLoad || load?.status === "unavailable";
+  return (
+    <section className="kbot-research__panel" data-testid="research-analytics">
+      <DisclosureSection
+        bare
+        title={ANALYTICS_TITLE}
+        summary={ANALYTICS_SUMMARY}
+        badge="Advanced"
+        badgeTone="advanced"
+        forceOpen={load?.status === "failed"}
+        data-testid="research-analytics-disclosure"
+      >
+        <p className="kbot-research__panel-note" data-testid="research-analytics-basis">
+          {ANALYTICS_BASIS}
+        </p>
+        {load?.status === "loaded" ? <AnalyticsBody analytics={load.analytics} /> : null}
+        {load?.status === "failed" ? (
+          <p
+            className="kbot-research__error"
+            role="alert"
+            data-testid="research-analytics-error"
+          >
+            Reading trades and risk failed ({load.message}) — use {ANALYTICS_LOAD_LABEL} to retry
+          </p>
+        ) : null}
+        {unavailable ? (
+          <p
+            className="kbot-research__status"
+            data-testid="research-analytics-unavailable"
+          >
+            Trades and risk unavailable for this job.
+          </p>
+        ) : null}
+        {showButton ? (
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-analytics-load"
+            aria-busy={load?.status === "loading"}
+            disabled={load?.status === "loading"}
+            onClick={onLoad}
+          >
+            {load?.status === "loading" ? ANALYTICS_LOADING_LABEL : ANALYTICS_LOAD_LABEL}
+          </button>
+        ) : null}
+      </DisclosureSection>
     </section>
   );
 }
