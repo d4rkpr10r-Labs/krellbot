@@ -113,6 +113,11 @@ def _journal(home: Path) -> list[dict]:
     return [json.loads(line) for line in lines]
 
 
+def _journal_files(home: Path) -> dict[str, str]:
+    """Each month file's text. A receipt lands in its own clock's month, which needn't be the ticks'."""
+    return {path.name: path.read_text(encoding="utf-8") for path in (home / "journal").glob("*.jsonl")}
+
+
 def _receipts(home: Path) -> list[dict]:
     return [r for r in _journal(home) if r.get("kind") == "paper_command"]
 
@@ -334,13 +339,17 @@ def test_a_refused_raise_is_plain_and_changes_no_byte(
     _held_eth(home)
     before = _tree(home)
     journal_before = _journal(home)
+    files_before = _journal_files(home)
 
     closes = {"last_close": lambda venue, pair: Decimal(last_close)} if last_close is not None else {}
     result = _raise(home, stop, **closes)
 
     _assert_refused_without_a_byte_change(home, result, code, message, to=to)
     assert _tree(home) == before
-    assert _journal(home)[: len(journal_before)] == journal_before
+    # Every journal line already written stays byte for byte; the refusal only appends its receipt.
+    # The receipt's fixed clock and the ticks' wall clock can name different month files.
+    files_after = _journal_files(home)
+    assert all(files_after[name].startswith(text) for name, text in files_before.items())
     assert len(_journal(home)) == len(journal_before) + 1
     assert _stops(home) == [(ETH_COID, "3125.27")]
 
