@@ -137,6 +137,19 @@ def test_every_other_key_stays_closed() -> None:
     assert "parameters" not in schema["required"]
 
 
+def test_the_schema_and_the_grid_module_agree_on_the_limits() -> None:
+    schema = _schema()
+    listed = schema["properties"]["parameters"]
+    entry = schema["$defs"]["parameter"]
+
+    assert listed["items"] == {"$ref": "#/$defs/parameter"}
+    assert (listed["minItems"], listed["maxItems"]) == (1, pack_parameters.MAX_PARAMETERS) == (1, 8)
+    values = entry["properties"]["values"]
+    assert (values["minItems"], values["maxItems"]) == (1, pack_parameters.MAX_VALUES) == (1, 8)
+    assert tuple(entry["properties"]["type"]["enum"]) == pack_parameters.PARAMETER_TYPES
+    assert entry["required"] == ["path", "type", "values"]
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -839,3 +852,13 @@ def test_a_pack_update_keeps_parameters(home: Path) -> None:
 
     assert updated == {**_pack(), "version": "1.1.0"}
     assert lint.check(updated) == []
+
+
+def test_the_documented_example_lints_and_declares_six_variants() -> None:
+    text = (REPO / "docs" / "pack-format.md").read_text(encoding="utf-8")
+    blocks = [block.split("```", 1)[0] for block in text.split("```json\n")[1:]]
+    example = json.loads(next(block for block in blocks if '"parameters"' in block))
+
+    assert lint.check(example) == []
+    assert len(pack_parameters.variants(example)) == 6
+    assert example["indicators"]["sma20"]["len"] == 20 and example["risk"]["stop"]["pct"] == 5

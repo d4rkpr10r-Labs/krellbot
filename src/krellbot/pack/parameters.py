@@ -42,7 +42,8 @@ MAX_PARAMETERS = 8
 # at 64, so any declared grid fits one sweep at a single cost scenario.
 MAX_VARIANTS = 64
 
-_MISSING = object()
+# What :func:`resolve` returns for a path the pack does not have.
+MISSING = object()
 
 
 def resolve(pack: dict, path: str) -> Any:
@@ -53,9 +54,6 @@ def resolve(pack: dict, path: str) -> Any:
             return MISSING
         node = node[key]
     return node
-
-
-MISSING = _MISSING
 
 
 def is_number(value: Any) -> bool:
