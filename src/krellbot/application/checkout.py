@@ -29,6 +29,7 @@ from typing import Any, Protocol
 
 from krellbot import journal as kb_journal
 from krellbot import paths as kb_paths
+from krellbot.application import entitlements as kb_entitlements
 from krellbot.application.activation import clear_claim_cache, write_claim_cache
 from krellbot.application.pack_library import (
     InstallRefused,
@@ -36,7 +37,6 @@ from krellbot.application.pack_library import (
     _safe_pack_id_segment,
 )
 
-_ENTITLEMENTS_FILENAME = "sku-entitlements.json"
 _CATALOG_FILENAME = "catalog.json"
 _DEFAULT_ORIGIN = "https://krellbot.dev"
 
@@ -121,7 +121,7 @@ class RefundOutcome:
 
 def entitlements_path(home: Path) -> Path:
     """Return the on-disk path for local SKU entitlements."""
-    return Path(home) / "catalog" / _ENTITLEMENTS_FILENAME
+    return kb_entitlements.sku_entitlements_path(home)
 
 
 def catalog_json_path(home: Path) -> Path:
@@ -130,33 +130,16 @@ def catalog_json_path(home: Path) -> Path:
 
 
 def read_entitlements(home: Path) -> list[str]:
-    """Return entitled SKU ids in stable sorted order, or [] when absent."""
-    path = entitlements_path(home)
-    if not path.is_file():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return []
-    if not isinstance(data, dict):
-        return []
-    skus = data.get("skus")
-    if not isinstance(skus, list):
-        return []
-    out: list[str] = []
-    for item in skus:
-        if isinstance(item, str) and item and item not in out:
-            out.append(item)
-    return sorted(out)
+    """Return entitled SKU ids in stable sorted order, or [] when absent.
+
+    Reads through the one entitlement service (``application.entitlements``).
+    """
+    return kb_entitlements.read_sku_entitlements(home)
 
 
 def has_entitlement(home: Path, sku: str) -> bool:
     """True when ``sku`` is present in the local entitlements store."""
-    try:
-        safe = _safe_pack_id_segment(sku)
-    except InstallRefused:
-        return False
-    return safe in set(read_entitlements(home))
+    return kb_entitlements.has_sku_entitlement(home, sku)
 
 
 def _write_entitlements(home: Path, skus: list[str]) -> Path:

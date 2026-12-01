@@ -508,9 +508,10 @@ def install_from_catalogue(home: Path, pack_id: str) -> dict[str, Any]:
     if tier == "paid":
         # Live checkout (M21.1) or activation redeem may have recorded a
         # local SKU entitlement. Without it, refuse — never invent access.
-        from krellbot.application.checkout import has_entitlement
+        # Read through the one entitlement service.
+        from krellbot.application import entitlements as kb_entitlements
 
-        if not has_entitlement(home, pack_id):
+        if not kb_entitlements.has_sku_entitlement(home, pack_id):
             raise InstallRefused(
                 "activation_required",
                 f"paid pack {pack_id!r} requires activation redeem before install",
