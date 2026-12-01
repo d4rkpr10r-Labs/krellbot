@@ -413,8 +413,7 @@ function restoreViewportTop(element: HTMLElement, top: number): void {
     if (Math.abs(delta) < 1) {
       return;
     }
-    const overflowY = window.getComputedStyle(node).overflowY;
-    if ((overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight) {
+    if (isScroller(node)) {
       node.scrollTop += delta;
     }
     node = node.parentElement;
@@ -425,7 +424,33 @@ function restoreViewportTop(element: HTMLElement, top: number): void {
   }
 }
 
-/** Keep an evidence toggle where it was clicked once the disclosure has opened or closed. */
+/** An element that scrolls its own content vertically right now. */
+function isScroller(node: HTMLElement): boolean {
+  const overflowY = window.getComputedStyle(node).overflowY;
+  return (overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight;
+}
+
+/** True when a scrolling ancestor's visible box cuts `element` off, even in part. */
+function clippedByScroller(element: HTMLElement): boolean {
+  const rect = element.getBoundingClientRect();
+  for (let node = element.parentElement; node !== null; node = node.parentElement) {
+    if (!isScroller(node)) {
+      continue;
+    }
+    const visibleTop = node.getBoundingClientRect().top + node.clientTop;
+    if (rect.top < visibleTop || rect.bottom > visibleTop + node.clientHeight) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Keep an evidence toggle where it was clicked once the disclosure has opened
+ * or closed. Closing the last open row caps the list again, and the clicked
+ * point can then lie outside the list's visible box: only then is the toggle
+ * scrolled into view, the least distance.
+ */
 function keepToggleInPlace(toggle: HTMLElement): void {
   const top = toggle.getBoundingClientRect().top;
   const afterLayout =
@@ -433,7 +458,14 @@ function keepToggleInPlace(toggle: HTMLElement): void {
       ? (callback: () => void) => window.requestAnimationFrame(callback)
       : (callback: () => void) => window.setTimeout(callback, 0);
   afterLayout(() => {
+    // The row went away between the click and this frame: nothing to keep in place.
+    if (!toggle.isConnected) {
+      return;
+    }
     restoreViewportTop(toggle, top);
+    if (clippedByScroller(toggle) && typeof toggle.scrollIntoView === "function") {
+      toggle.scrollIntoView({ block: "nearest" });
+    }
   });
 }
 

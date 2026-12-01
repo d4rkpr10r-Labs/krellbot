@@ -915,6 +915,132 @@ describe("PackLibrary: evidence on a Packs row", () => {
   });
 });
 
+/** A layout box at `top` (viewport px), for elements jsdom cannot lay out. */
+function rectAt(top: number, height = 44): DOMRect {
+  return {
+    top,
+    bottom: top + height,
+    left: 0,
+    right: 300,
+    width: 300,
+    height,
+    x: 0,
+    y: top,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+/** Give jsdom's list a 360px visible box at `top` over `content` px of rows, scrolled by its own scrollTop. */
+function makeListScroll(list: HTMLElement, top: number, content: number): { scrollTop: () => number } {
+  let scrollTop = 0;
+  list.style.overflowY = "auto";
+  Object.defineProperty(list, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop,
+    set: (value: number) => {
+      scrollTop = value;
+    },
+  });
+  Object.defineProperty(list, "scrollHeight", { configurable: true, value: content });
+  Object.defineProperty(list, "clientHeight", { configurable: true, value: 360 });
+  vi.spyOn(list, "getBoundingClientRect").mockReturnValue(rectAt(top, 360));
+  return { scrollTop: () => scrollTop };
+}
+
+/** Let one animation frame (or its timer fallback) pass. */
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, 100);
+  });
+}
+
+describe("PackLibrary: a row's evidence toggle stays where it was clicked", () => {
+  it("scrolls the capped list, not the page, when the list itself scrolls", async () => {
+    render(<PackLibrary client={libraryClient(vi.fn(fetchPackEvidence))} />);
+    await screen.findByTestId("pack-library-list");
+    const toggle = screen.getByTestId("pack-evidence-disclosure-alpha-pack-toggle");
+    fireEvent.click(toggle); // open; jsdom lays nothing out, so nothing moves
+    await nextFrame();
+
+    const list = makeListScroll(screen.getByTestId("pack-library-list"), 300, 5000);
+    let closed = false;
+    // Clicked at 400px. With the cap back, the toggle sits 2600px lower until the list scrolls.
+    vi.spyOn(toggle, "getBoundingClientRect").mockImplementation(() =>
+      rectAt(closed ? 3000 - list.scrollTop() : 400),
+    );
+    const scrollBy = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    const scrollIntoView = vi.fn();
+    toggle.scrollIntoView = scrollIntoView;
+
+    fireEvent.click(toggle); // close
+    closed = true;
+    await waitFor(() => {
+      expect(list.scrollTop()).toBe(2600);
+    });
+    expect(scrollBy).not.toHaveBeenCalled();
+    // Inside the list's visible box (300px to 660px), so it is not scrolled into view as well.
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it("scrolls the toggle into view, the least distance, only when the re-capped list would hide it", async () => {
+    render(<PackLibrary client={libraryClient(vi.fn(fetchPackEvidence))} />);
+    await screen.findByTestId("pack-library-list");
+    const toggle = screen.getByTestId("pack-evidence-disclosure-alpha-pack-toggle");
+    fireEvent.click(toggle);
+    await nextFrame();
+
+    const list = makeListScroll(screen.getByTestId("pack-library-list"), 300, 5000);
+    let closed = false;
+    // Clicked at 700px: below the re-capped list's visible box (300px to 660px).
+    vi.spyOn(toggle, "getBoundingClientRect").mockImplementation(() =>
+      rectAt(closed ? 3000 - list.scrollTop() : 700),
+    );
+    vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    const scrollIntoView = vi.fn();
+    toggle.scrollIntoView = scrollIntoView;
+
+    fireEvent.click(toggle);
+    closed = true;
+    await waitFor(() => {
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    });
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the row in place only for its own toggle, never for other clicks in the evidence", async () => {
+    stubFetch(boundRecord());
+    render(<PackLibrary client={libraryClient(vi.fn(fetchPackEvidence))} />);
+    await screen.findByTestId("pack-library-list");
+    const toggle = screen.getByTestId("pack-evidence-disclosure-alpha-pack-toggle");
+    fireEvent.click(toggle);
+    await nextFrame();
+
+    const rect = vi.spyOn(toggle, "getBoundingClientRect").mockReturnValueOnce(rectAt(500)).mockReturnValue(rectAt(900));
+    const scrollBy = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    fireEvent.click(screen.getByRole("button", { name: "Show evidence" }));
+    await screen.findByTestId("pack-evidence-historical");
+    await nextFrame();
+
+    expect(rect).not.toHaveBeenCalled();
+    expect(scrollBy).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when the row is gone before the next frame", async () => {
+    const { unmount } = render(<PackLibrary client={libraryClient(vi.fn(fetchPackEvidence))} />);
+    await screen.findByTestId("pack-library-list");
+    const toggle = screen.getByTestId("pack-evidence-disclosure-alpha-pack-toggle");
+    // A detached element measures as all zeros.
+    vi.spyOn(toggle, "getBoundingClientRect").mockReturnValueOnce(rectAt(500)).mockReturnValue(rectAt(0));
+    const scrollBy = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+
+    fireEvent.click(toggle);
+    unmount();
+    await nextFrame();
+
+    expect(scrollBy).not.toHaveBeenCalled();
+  });
+});
+
 /** A promise the test settles by hand. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -957,7 +1083,7 @@ describe("PackEvidencePanel: keyboard focus", () => {
     expect(document.activeElement).toBe(screen.getByTestId(testId));
   });
 
-  it("moves focus to the error when the read fails, and from Try again onward", async () => {
+  it("moves focus to Try again when the read fails, while the error is announced as an alert", async () => {
     const failing = deferred<PackEvidenceRecord>();
     const retried = deferred<PackEvidenceRecord>();
     const loadEvidence = vi.fn().mockReturnValueOnce(failing.promise).mockReturnValueOnce(retried.promise);
@@ -968,16 +1094,54 @@ describe("PackEvidencePanel: keyboard focus", () => {
     await act(async () => {
       failing.reject(new PackLibraryHttpError(500, "pack evidence failed: 500"));
     });
-    expect(document.activeElement).toBe(screen.getByTestId("pack-evidence-error"));
-
     const retry = screen.getByRole("button", { name: "Try again" });
-    retry.focus();
+    expect(document.activeElement).toBe(retry);
+    // The alert announces the error once; focus never lands on a live region.
+    expect(screen.getByTestId("pack-evidence-error").getAttribute("role")).toBe("alert");
+
     fireEvent.click(retry);
     expect(document.activeElement).toBe(screen.getByTestId("pack-evidence-loading"));
     await act(async () => {
       retried.resolve(readPackEvidence(boundRecord()));
     });
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Validation" }));
+  });
+
+  it("moves focus without scrolling the page, so a person who scrolled away stays put", async () => {
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    const failing = deferred<PackEvidenceRecord>();
+    const retried = deferred<PackEvidenceRecord>();
+    const loadEvidence = vi.fn().mockReturnValueOnce(failing.promise).mockReturnValueOnce(retried.promise);
+    render(<PackEvidencePanel packId={PACK_ID} loadEvidence={loadEvidence} />);
+    // Focus left the panel for the page (a click on blank page): the panel may take it, never with a scroll.
+    fireEvent.click(screen.getByRole("button", { name: "Show evidence" }));
+    await act(async () => {
+      failing.reject(new PackLibraryHttpError(500, "pack evidence failed: 500"));
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await act(async () => {
+      retried.resolve(readPackEvidence(boundRecord()));
+    });
+
+    // Loading line, Try again, loading line, the Validation heading: every move without a scroll.
+    expect(focus.mock.calls).toHaveLength(4);
+    for (const args of focus.mock.calls) {
+      expect(args[0]).toEqual({ preventScroll: true });
+    }
+  });
+
+  it("never lands focus on a live region, so nothing is announced twice", async () => {
+    const pending = deferred<PackEvidenceRecord>();
+    render(<PackEvidencePanel packId={PACK_ID} loadEvidence={() => pending.promise} />);
+    const button = screen.getByRole("button", { name: "Show evidence" });
+    button.focus();
+    fireEvent.click(button);
+
+    const loading = screen.getByTestId("pack-evidence-loading");
+    expect(document.activeElement).toBe(loading);
+    expect(loading.getAttribute("role")).toBeNull();
+    expect(loading.getAttribute("aria-live")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("never pulls focus back once the person has moved on", async () => {
@@ -1081,10 +1245,10 @@ describe("PackEvidencePanel: what each record holds", () => {
     expect(live.textContent).not.toMatch(/\d/);
   });
 
-  it.each([401, 403])("a %i asks for the local session to be recovered, not only a retry", async (status) => {
+  it.each([401, 403])("a %i asks to check the local session, in the app's own words", async (status) => {
     const { panel } = await showEvidence({ detail: "forbidden" }, status);
     expect(within(panel).getByTestId("pack-evidence-error").textContent).toBe(
-      "The local session isn't valid. Recover the local session in Settings, then try again.",
+      "Unable to read this pack's evidence. Check the local session and try again.",
     );
     expect(panel.textContent).not.toMatch(/\b40[13]\b|forbidden/);
   });
@@ -1104,6 +1268,28 @@ describe("PackEvidencePanel: refused records and late answers", () => {
       "Evidence is unavailable right now. Try again.",
     );
     expect(within(panel).queryByTestId("pack-evidence-historical")).toBeNull();
+  });
+
+  it.each([
+    ["a null receipt digest", null],
+    ["no receipt digest", undefined],
+  ])("refuses a record listing a run with %s, as the engine never lists one", async (_name, receipt) => {
+    const run = inSampleRun();
+    if (receipt === undefined) {
+      delete run.receipt_canonical_sha256;
+    } else {
+      run.receipt_canonical_sha256 = receipt;
+    }
+    const record = boundRecord();
+    (record.results as Wire).historical = historical({ runs: [run] });
+    stubFetch(record);
+    await expect(fetchPackEvidence(PACK_ID)).rejects.toBeInstanceOf(PackEvidenceUnreadableError);
+
+    const { panel } = await showEvidence(record);
+    expect(within(panel).getByTestId("pack-evidence-error").textContent).toBe(
+      "Evidence is unavailable right now. Try again.",
+    );
+    expect(within(panel).queryAllByTestId("pack-evidence-run")).toHaveLength(0);
   });
 
   it("refuses a bound record that carries no results, never reading it as empty", async () => {

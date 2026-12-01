@@ -90,8 +90,9 @@ function failureMessage(err: unknown): string {
       return "Krellbot can't read evidence for this pack id.";
     }
     if (err.status === 401 || err.status === 403) {
-      // Retrying alone never helps here; the app's recovery action does (Home, Settings).
-      return "The local session isn't valid. Recover the local session in Settings, then try again.";
+      // The session gate refused the read (the route only sends 403). The words other
+      // session-gated reads use (KeysOnboardingPanel): a recover control is not always shown.
+      return "Unable to read this pack's evidence. Check the local session and try again.";
     }
     if (err.status === 404) {
       return "This pack isn't on this machine any more. Refresh the pack library.";
@@ -671,8 +672,12 @@ export function PackEvidencePanel({
   }, [refreshToken]);
 
   // The button that started a read unmounts, so keep keyboard focus in the panel:
-  // on the loading line, then the record's first heading or line, or the error.
+  // on the loading line, then the record's first heading or line, or Try again.
   // Only when focus is still here (or was dropped to the page), never stolen back.
+  // Focus never lands on a live region, so nothing is announced twice: the loading
+  // line is not one (focus announces it), and the error stays an alert while focus
+  // goes to Try again. preventScroll: the target replaces the control that started
+  // the read, and a person who scrolled away during the read is never pulled back.
   useLayoutEffect(() => {
     const target = focusElement.current;
     if (load.status === "idle" || target === null) {
@@ -682,7 +687,7 @@ export function PackEvidencePanel({
     const root = rootRef.current;
     const dropped = active === null || active === document.body || !active.isConnected;
     if (dropped || (root !== null && root.contains(active))) {
-      target.focus();
+      target.focus({ preventScroll: true });
     }
   }, [load]);
 
@@ -725,7 +730,6 @@ export function PackEvidencePanel({
       {load.status === "loading" ? (
         <p
           className="kbot-pack-evidence__line"
-          role="status"
           data-testid="pack-evidence-loading"
           ref={focusTarget}
           tabIndex={-1}
@@ -735,19 +739,14 @@ export function PackEvidencePanel({
       ) : null}
       {load.status === "failed" ? (
         <>
-          <p
-            className="kbot-pack-evidence__error"
-            role="alert"
-            data-testid="pack-evidence-error"
-            ref={focusTarget}
-            tabIndex={-1}
-          >
+          <p className="kbot-pack-evidence__error" role="alert" data-testid="pack-evidence-error">
             {load.message}
           </p>
           <button
             type="button"
             className="kbot-pack-evidence__action"
             data-testid="pack-evidence-retry"
+            ref={focusTarget}
             onClick={read}
           >
             Try again
