@@ -315,6 +315,12 @@
   overscroll-behavior: contain;
 }
 
+/* An open evidence disclosure (M29.12) grows the list so the page scrolls,
+   instead of nesting a second scroller inside the row list. */
+.kbot-pack-library__list:has(.kbot-pack-library__evidence[data-open="1"]) {
+  max-height: none;
+}
+
 .kbot-pack-library__row {
   display: grid;
   gap: 10px;

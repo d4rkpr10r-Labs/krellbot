@@ -7,13 +7,16 @@ import {
   useState,
   type JSX,
 } from "react";
+import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import type {
+  PackEvidenceRecord,
   PackLibraryClient,
   PackRow,
   RefundResult,
 } from "./client";
 import { PackLibraryHttpError } from "./client";
 import { PackBillingForms } from "./PackBillingForms";
+import { PackEvidencePanel } from "./PackEvidencePanel";
 import "./PackLibrary.signal.css";
 
 export type {
@@ -29,6 +32,8 @@ export type PackLibraryProps = {
   /** Library client; refund form appears when billing forms are shown and ``requestRefund`` is present. */
   client: PackLibraryClient & {
     requestRefund?(sku: string): Promise<RefundResult>;
+    /** Evidence read for a row's Advanced "Evidence" disclosure; rows show none without it. */
+    getPackEvidence?(pack_id: string): Promise<PackEvidenceRecord>;
   };
   /**
    * Show inline activation redeem and refund forms inside PackLibrary.
@@ -219,6 +224,13 @@ export function PackLibrary({
     setBucketFilter(ALL_BUCKETS);
   }, []);
 
+  const loadEvidence = useMemo(() => {
+    const getPackEvidence = client.getPackEvidence;
+    return getPackEvidence === undefined
+      ? null
+      : (pack_id: string): Promise<PackEvidenceRecord> => getPackEvidence.call(client, pack_id);
+  }, [client]);
+
   return (
     <section
       className="kbot-pack-library"
@@ -354,6 +366,7 @@ export function PackLibrary({
                 onCopy={() => {
                   handleCopy(row.pack_id);
                 }}
+                loadEvidence={loadEvidence}
               />
             ))}
           </ul>
@@ -377,9 +390,17 @@ type PackRowItemProps = {
   copied: boolean;
   copyFailed: boolean;
   onCopy: () => void;
+  /** Reads the row's evidence record; `null` shows no evidence disclosure. */
+  loadEvidence: ((pack_id: string) => Promise<PackEvidenceRecord>) | null;
 };
 
-function PackRowItem({ row, copied, copyFailed, onCopy }: PackRowItemProps): JSX.Element {
+function PackRowItem({
+  row,
+  copied,
+  copyFailed,
+  onCopy,
+  loadEvidence,
+}: PackRowItemProps): JSX.Element {
   const copyErrorId = useId();
   const priorRevision =
     row.rollback_ref !== null ? row.rollback_ref.prior_revision_id : "—";
@@ -457,6 +478,20 @@ function PackRowItem({ row, copied, copyFailed, onCopy }: PackRowItemProps): JSX
           </dd>
         </div>
       </dl>
+      {loadEvidence !== null ? (
+        // Advanced: a row's evidence stays collapsed and reads nothing until asked.
+        <DisclosureSection
+          bare
+          title="Evidence"
+          summary="Simulated results recorded for these pack bytes, not market performance"
+          badge="Advanced"
+          badgeTone="advanced"
+          className="kbot-pack-library__evidence"
+          data-testid={`pack-evidence-disclosure-${row.pack_id}`}
+        >
+          <PackEvidencePanel packId={row.pack_id} loadEvidence={loadEvidence} />
+        </DisclosureSection>
+      ) : null}
     </li>
   );
 }

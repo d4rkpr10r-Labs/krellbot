@@ -1,0 +1,235 @@
+/*
+ * Pack evidence panel — a Packs row's Advanced "Evidence" disclosure (M29.12).
+ * Contract: KRELL-SIGNAL-20261010 (owner-approved Signal).
+ *
+ * Root-scoped to .kbot-pack-evidence and composed only from the shared
+ * tokens in src/styles/tokens.css. No new palette, no colour literals, and
+ * only the type sizes the Packs library already uses.
+ *
+ * Layout intent:
+ *   - The panel sits inside a pack row, which is already a surface, so it
+ *     adds no box of its own: sections and runs are grouped with spacing,
+ *     headings and hairline --line dividers; the one callout (evidence
+ *     cannot be verified) uses a coloured rule on the left.
+ *   - Narrow (~390px): facts stack term-over-value, metrics flow two to a
+ *     row, digests and long words wrap (min-width 0, overflow-wrap
+ *     anywhere) and the panel's buttons keep >=44px touch targets. Nothing
+ *     widens the page.
+ *   - State is text first ("unavailable", "No evidence published"), never
+ *     colour alone and never a placeholder number.
+ */
+
+.kbot-pack-evidence {
+  display: grid;
+  gap: var(--space-stack, 12px);
+  min-width: 0;
+  color: var(--text);
+}
+
+.kbot-pack-evidence p,
+.kbot-pack-evidence h3,
+.kbot-pack-evidence h4,
+.kbot-pack-evidence dl,
+.kbot-pack-evidence dd {
+  margin: 0;
+}
+
+.kbot-pack-evidence__basis,
+.kbot-pack-evidence__note,
+.kbot-pack-evidence__label {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.kbot-pack-evidence__line,
+.kbot-pack-evidence__empty,
+.kbot-pack-evidence__status,
+.kbot-pack-evidence__refused {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-pack-evidence__empty,
+.kbot-pack-evidence__status {
+  font-weight: 700;
+}
+
+.kbot-pack-evidence__error {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--danger-text);
+}
+
+/* A callout inside the row: a coloured rule on the left, never a box. */
+.kbot-pack-evidence__callout {
+  padding-left: 10px;
+  border-left: 2px solid var(--caution-border);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--caution-text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-pack-evidence button.kbot-pack-evidence__action {
+  justify-self: start;
+  min-height: 34px;
+}
+
+/* ============ sections: hairline dividers, no nested boxes ============ */
+
+.kbot-pack-evidence__section {
+  display: grid;
+  gap: var(--space-tight, 8px);
+  min-width: 0;
+  padding-top: var(--space-stack, 12px);
+  border-top: 1px solid var(--line);
+}
+
+.kbot-pack-evidence__heading {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.kbot-pack-evidence__group {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kbot-pack-evidence__subheading,
+.kbot-pack-evidence__run-kind {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.kbot-pack-evidence__runs {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kbot-pack-evidence__run,
+.kbot-pack-evidence__refused {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: var(--space-tight, 8px) 0;
+}
+
+.kbot-pack-evidence__refused {
+  display: block;
+}
+
+.kbot-pack-evidence__run + .kbot-pack-evidence__run,
+.kbot-pack-evidence__refused + .kbot-pack-evidence__refused {
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+
+.kbot-pack-evidence__market {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* ============ facts and simulated metrics ============ */
+
+.kbot-pack-evidence__metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+  gap: 6px 14px;
+  min-width: 0;
+}
+
+.kbot-pack-evidence__facts {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kbot-pack-evidence__fact {
+  display: grid;
+  grid-template-columns: minmax(0, 118px) minmax(0, 1fr);
+  gap: 2px 12px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.kbot-pack-evidence__metric {
+  display: grid;
+  gap: 2px;
+  align-content: start;
+  min-width: 0;
+}
+
+.kbot-pack-evidence__term {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--muted) 90%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.kbot-pack-evidence__value {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.kbot-pack-evidence__number {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.kbot-pack-evidence__digest {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.kbot-pack-evidence__limits {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* ============ focus (keyboard-visible, seafoam) ============ */
+
+.kbot-pack-evidence :focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* ============ narrow / touch layout ============ */
+
+@media (max-width: 640px) {
+  .kbot-pack-evidence button.kbot-pack-evidence__action {
+    justify-self: stretch;
+    min-height: 44px;
+  }
+
+  .kbot-pack-evidence__fact {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

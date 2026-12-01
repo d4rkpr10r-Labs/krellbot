@@ -1,4 +1,5 @@
 import { getCsrf } from "../../session";
+import { readResearchCoverage, type ResearchCoverage } from "../research/client";
 
 export type PackBucket =
   | "purchased"
@@ -141,6 +142,136 @@ export type PackLibraryClient = {
   redeemActivation(key: string): Promise<ActivationRedeemResult>;
 };
 
+/**
+ * A number exactly as the evidence record sends it: a JSON number (receipt
+ * metrics, basis points) or a decimal string (risk metrics). Never NaN:
+ * anything that is not a finite number or a string reads `null`.
+ */
+export type PackEvidenceNumber = number | string;
+
+export type PackEvidenceCosts = {
+  fee_model: string | null;
+  fee_bps: PackEvidenceNumber | null;
+  slippage_bps: PackEvidenceNumber | null;
+  /** Historical runs only; paper fills carry no multiplier, so theirs is `null`. */
+  slippage_mult: PackEvidenceNumber | null;
+};
+
+/** The receipt metrics the panel shows, simulated. `null` when the record lacks a finite value. */
+export type PackEvidenceMetrics = {
+  total_return_pct: number | null;
+  max_drawdown_pct: number | null;
+  trade_count: number | null;
+  exposure_pct: number | null;
+};
+
+/** Risk metrics as exact decimal strings (M29.3); the screen rounds. */
+export type PackEvidenceRisk = {
+  sharpe: string | null;
+  win_rate_pct: string | null;
+};
+
+/** Which reveal of a locked holdout an out-of-sample run was, in the record's words. */
+export type PackEvidenceHoldoutReveal = {
+  holdout_from_ms: number | null;
+  holdout_to_ms: number | null;
+  words: string | null;
+};
+
+export type PackEvidenceSampleBlock = {
+  metrics: PackEvidenceMetrics;
+  risk: PackEvidenceRisk | null;
+  /** Out-of-sample blocks only. */
+  holdout_reveal: PackEvidenceHoldoutReveal | null;
+};
+
+export type PackEvidenceSample = "in_sample" | "out_of_sample";
+
+/** One simulated research run of the installed pack bytes. */
+export type PackEvidenceHistoricalRun = {
+  run_id: string;
+  engine_version: string | null;
+  market: { venue: string | null; pair: string | null; tf: string | null };
+  /** The first and last bar the run really scored. */
+  scored_from_ms: number | null;
+  scored_to_ms: number | null;
+  costs: PackEvidenceCosts;
+  /** `null` when the record carries no coverage manifest, or one that does not read. */
+  coverage: ResearchCoverage | null;
+  sample: PackEvidenceSample;
+  in_sample: PackEvidenceSampleBlock | null;
+  out_of_sample: PackEvidenceSampleBlock | null;
+};
+
+/** A recorded run that is a trial but never a result; `code` names why. */
+export type PackEvidenceRefusal = { run_id: string | null; code: string };
+
+export type PackEvidenceHistorical = {
+  label: string | null;
+  runs: PackEvidenceHistoricalRun[];
+  out_of_sample: "available" | "unavailable";
+  out_of_sample_reason: string | null;
+  refused: PackEvidenceRefusal[];
+  trials: { runs_recorded: number | null; distinct_pack_sha256: number | null };
+};
+
+/** Paper fills joined to the pack through its journal ticks: counts only, never P&L. */
+export type PackEvidencePaperRun = {
+  venue: string | null;
+  pair: string | null;
+  tick_count: number | null;
+  /** Journal tick stamps, in whole epoch seconds. */
+  first_tick_ts: number | null;
+  last_tick_ts: number | null;
+  joined_fill_count: number | null;
+  entry_fill_count: number | null;
+  stop_fill_count: number | null;
+  costs: PackEvidenceCosts;
+};
+
+export type PackEvidenceForwardPaper = {
+  label: string | null;
+  binding_note: string | null;
+  /** `null` when the record's summary reads unavailable; `reason` then says why. */
+  runs: PackEvidencePaperRun[] | null;
+  reason: string | null;
+};
+
+export type PackEvidenceLive = { result_count: number; reason: string | null };
+
+/** The verified catalogue's claim about these pack bytes, as the record states it. */
+export type PackEvidencePublished = {
+  pack_sha256: string;
+  /** "matches", "refused", or the record's own not-verifiable reason. */
+  pack_sha256_status: string | null;
+  code: string | null;
+  evidence_sha256: string | null;
+  /** "published, not checked" whenever a digest is published: it is never recomputed here. */
+  evidence_sha256_status: string | null;
+};
+
+/**
+ * Evidence record v1 from ``GET /api/v1/packs/{pack_id}/evidence``
+ * (M29.11), typed for the Packs row. Historical results are simulated
+ * backtests, forward-paper results simulated paper fills, and live stays
+ * apart. `results` is `null` when the record cannot bind the pack bytes;
+ * `verification` then gives the reason.
+ */
+export type PackEvidenceRecord = {
+  pack_id: string;
+  pack_sha256: string | null;
+  verification: string;
+  published: PackEvidencePublished | null;
+  results: {
+    historical: PackEvidenceHistorical;
+    forward_paper: PackEvidenceForwardPaper;
+    live: PackEvidenceLive;
+  } | null;
+  methodology: { historical: string | null; forward_paper: string | null; live: string | null };
+  known_failure_modes: string[];
+  validation: { status: string; message: string | null };
+};
+
 /** Opened community pack from ``GET /api/v1/community/packs/{id}``. */
 export type CommunityPackDocument = {
   schema_version: string;
@@ -176,6 +307,12 @@ export type PacksClient = PackLibraryClient & {
   getTelemetryConsent(): Promise<TelemetryConsent>;
   /** Persist explicit opt-in / opt-out for funnel + fill telemetry. */
   setTelemetryConsent(enabled: boolean): Promise<TelemetryConsent>;
+  /**
+   * Read one pack's evidence record (read-only). Optional so a client
+   * without it simply shows no evidence on the Packs rows; the HTTP
+   * client always has it.
+   */
+  getPackEvidence?(pack_id: string): Promise<PackEvidenceRecord>;
 };
 
 async function getJson(url: string): Promise<PackRow[]> {
@@ -637,6 +774,275 @@ async function updateTelemetryConsent(enabled: boolean): Promise<TelemetryConsen
   return adaptTelemetryConsent(await response.json());
 }
 
+/** A 200 body that is not an evidence record. The screen reads it as unavailable, never as data. */
+export class PackEvidenceUnreadableError extends Error {
+  constructor() {
+    super("pack evidence unreadable");
+    this.name = "PackEvidenceUnreadableError";
+  }
+}
+
+const EVIDENCE_SAMPLES = new Set<string>(["in_sample", "out_of_sample"]);
+
+function evidenceObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** An object the record must hold; anything else makes the whole record unreadable. */
+function requireObject(value: unknown): Record<string, unknown> {
+  const out = evidenceObject(value);
+  if (out === null) {
+    throw new PackEvidenceUnreadableError();
+  }
+  return out;
+}
+
+function requireArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) {
+    throw new PackEvidenceUnreadableError();
+  }
+  return value;
+}
+
+function evidenceText(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+function evidenceFinite(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** A whole, non-negative count; anything else reads `null`, never a made-up zero. */
+function evidenceCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function evidenceNumber(value: unknown): PackEvidenceNumber | null {
+  return evidenceFinite(value) ?? evidenceText(value);
+}
+
+function adaptEvidenceCosts(raw: unknown): PackEvidenceCosts {
+  const costs = evidenceObject(raw) ?? {};
+  return {
+    fee_model: evidenceText(costs.fee_model),
+    fee_bps: evidenceNumber(costs.fee_bps),
+    slippage_bps: evidenceNumber(costs.slippage_bps),
+    slippage_mult: evidenceNumber(costs.slippage_mult),
+  };
+}
+
+function adaptEvidenceBlock(raw: unknown): PackEvidenceSampleBlock | null {
+  const block = evidenceObject(raw);
+  if (block === null) {
+    return null;
+  }
+  const metrics = evidenceObject(block.metrics) ?? {};
+  const risk = evidenceObject(block.risk);
+  const reveal = evidenceObject(block.holdout_reveal);
+  return {
+    metrics: {
+      total_return_pct: evidenceFinite(metrics.total_return_pct),
+      max_drawdown_pct: evidenceFinite(metrics.max_drawdown_pct),
+      trade_count: evidenceCount(metrics.trade_count),
+      exposure_pct: evidenceFinite(metrics.exposure_pct),
+    },
+    risk:
+      risk === null
+        ? null
+        : { sharpe: evidenceText(risk.sharpe), win_rate_pct: evidenceText(risk.win_rate_pct) },
+    holdout_reveal:
+      reveal === null
+        ? null
+        : {
+            holdout_from_ms: evidenceFinite(reveal.holdout_from_ms),
+            holdout_to_ms: evidenceFinite(reveal.holdout_to_ms),
+            words: evidenceText(reveal.words),
+          },
+  };
+}
+
+function adaptHistoricalRun(raw: unknown): PackEvidenceHistoricalRun {
+  const run = requireObject(raw);
+  const runId = evidenceText(run.run_id);
+  // Kinds never merge: a run filed under historical must say it is historical.
+  if (run.kind !== "historical" || runId === null || !EVIDENCE_SAMPLES.has(String(run.sample))) {
+    throw new PackEvidenceUnreadableError();
+  }
+  const market = evidenceObject(run.market) ?? {};
+  const window = evidenceObject(run.window) ?? {};
+  return {
+    run_id: runId,
+    engine_version: evidenceText(run.engine_version),
+    market: {
+      venue: evidenceText(market.venue),
+      pair: evidenceText(market.pair),
+      tf: evidenceText(market.tf),
+    },
+    scored_from_ms: evidenceFinite(window.scored_from_ms),
+    scored_to_ms: evidenceFinite(window.scored_to_ms),
+    costs: adaptEvidenceCosts(run.costs),
+    coverage: run.coverage === null ? null : readResearchCoverage({ coverage: run.coverage }),
+    sample: run.sample as PackEvidenceSample,
+    in_sample: adaptEvidenceBlock(run.in_sample),
+    out_of_sample: adaptEvidenceBlock(run.out_of_sample),
+  };
+}
+
+function adaptEvidenceHistorical(raw: unknown): PackEvidenceHistorical {
+  const section = requireObject(raw);
+  if (section.kind !== "historical") {
+    throw new PackEvidenceUnreadableError();
+  }
+  const trials = evidenceObject(section.trials) ?? {};
+  return {
+    label: evidenceText(section.label),
+    runs: requireArray(section.runs).map(adaptHistoricalRun),
+    out_of_sample: section.out_of_sample === "available" ? "available" : "unavailable",
+    out_of_sample_reason: evidenceText(section.out_of_sample_reason),
+    refused: requireArray(section.refused).map((entry) => {
+      const refusal = requireObject(entry);
+      const code = evidenceText(refusal.code);
+      if (code === null) {
+        throw new PackEvidenceUnreadableError();
+      }
+      return { run_id: evidenceText(refusal.run_id), code };
+    }),
+    trials: {
+      runs_recorded: evidenceCount(trials.runs_recorded),
+      distinct_pack_sha256: evidenceCount(trials.distinct_pack_sha256),
+    },
+  };
+}
+
+function adaptPaperRun(raw: unknown): PackEvidencePaperRun {
+  const run = requireObject(raw);
+  if (run.kind !== "forward_paper") {
+    throw new PackEvidenceUnreadableError();
+  }
+  return {
+    venue: evidenceText(run.venue),
+    pair: evidenceText(run.pair),
+    tick_count: evidenceCount(run.tick_count),
+    first_tick_ts: evidenceFinite(run.first_tick_ts),
+    last_tick_ts: evidenceFinite(run.last_tick_ts),
+    joined_fill_count: evidenceCount(run.joined_fill_count),
+    entry_fill_count: evidenceCount(run.entry_fill_count),
+    stop_fill_count: evidenceCount(run.stop_fill_count),
+    costs: adaptEvidenceCosts(run.costs),
+  };
+}
+
+function adaptEvidenceForwardPaper(raw: unknown): PackEvidenceForwardPaper {
+  const section = requireObject(raw);
+  if (section.kind !== "forward_paper") {
+    throw new PackEvidenceUnreadableError();
+  }
+  const summary = evidenceObject(section.summary);
+  return {
+    label: evidenceText(section.label),
+    binding_note: evidenceText(evidenceObject(section.binding)?.note),
+    runs: summary === null ? null : requireArray(summary.runs).map(adaptPaperRun),
+    reason: evidenceText(section.reason),
+  };
+}
+
+function adaptEvidenceLive(raw: unknown): PackEvidenceLive {
+  const section = requireObject(raw);
+  if (section.kind !== "live") {
+    throw new PackEvidenceUnreadableError();
+  }
+  return { result_count: requireArray(section.results).length, reason: evidenceText(section.reason) };
+}
+
+function adaptEvidencePublished(raw: unknown): PackEvidencePublished | null {
+  const published = evidenceObject(raw);
+  const claimed = published === null ? null : evidenceText(published.pack_sha256);
+  if (published === null || claimed === null) {
+    return null;
+  }
+  return {
+    pack_sha256: claimed,
+    pack_sha256_status: evidenceText(published.pack_sha256_status),
+    code: evidenceText(published.code),
+    evidence_sha256: evidenceText(published.evidence_sha256),
+    evidence_sha256_status: evidenceText(published.evidence_sha256_status),
+  };
+}
+
+/**
+ * Type an evidence record body. Values the record lacks read `null` (the
+ * screen says "unavailable"); a body whose structure is not an evidence
+ * record, or that files a result under another kind, throws
+ * `PackEvidenceUnreadableError` rather than showing part of it.
+ */
+export function readPackEvidence(raw: unknown): PackEvidenceRecord {
+  const record = requireObject(raw);
+  const packId = evidenceText(record.pack_id);
+  const verification = evidenceText(record.verification);
+  const validation = requireObject(record.validation);
+  const status = evidenceText(validation.status);
+  if (packId === null || verification === null || status === null) {
+    throw new PackEvidenceUnreadableError();
+  }
+  let results: PackEvidenceRecord["results"] = null;
+  if (record.results !== null) {
+    const sections = requireObject(record.results);
+    results = {
+      historical: adaptEvidenceHistorical(sections.historical),
+      forward_paper: adaptEvidenceForwardPaper(sections.forward_paper),
+      live: adaptEvidenceLive(sections.live),
+    };
+  } else if (verification === "bound") {
+    // A record bound to the pack bytes always carries its results.
+    throw new PackEvidenceUnreadableError();
+  }
+  const methodology = evidenceObject(record.methodology) ?? {};
+  return {
+    pack_id: packId,
+    pack_sha256: evidenceText(record.pack_sha256),
+    verification,
+    published: adaptEvidencePublished(record.published),
+    results,
+    methodology: {
+      historical: evidenceText(methodology.historical),
+      forward_paper: evidenceText(methodology.forward_paper),
+      live: evidenceText(methodology.live),
+    },
+    known_failure_modes: Array.isArray(record.known_failure_modes)
+      ? record.known_failure_modes.filter((line): line is string => evidenceText(line) !== null)
+      : [],
+    validation: { status, message: evidenceText(validation.message) },
+  };
+}
+
+/**
+ * ``GET /api/v1/packs/{pack_id}/evidence``: the pack's evidence record,
+ * read-only. A refusal (400 invalid id, 404 unknown pack, 500 unreadable)
+ * throws `PackLibraryHttpError` with its status and nothing of its body; a
+ * body that is not a record throws `PackEvidenceUnreadableError`.
+ */
+export async function fetchPackEvidence(packId: string): Promise<PackEvidenceRecord> {
+  const response = await fetch(`/api/v1/packs/${encodeURIComponent(packId)}/evidence`, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+  });
+  if (!response.ok) {
+    throw new PackLibraryHttpError(response.status, `pack evidence failed: ${response.status}`);
+  }
+  let raw: unknown;
+  try {
+    raw = await response.json();
+  } catch {
+    throw new PackEvidenceUnreadableError();
+  }
+  return readPackEvidence(raw);
+}
+
 export function createHttpClient(): PacksClient {
   return {
     listInstalled(): Promise<PackRow[]> {
@@ -671,6 +1077,9 @@ export function createHttpClient(): PacksClient {
     },
     setTelemetryConsent(enabled: boolean): Promise<TelemetryConsent> {
       return updateTelemetryConsent(enabled);
+    },
+    getPackEvidence(pack_id: string): Promise<PackEvidenceRecord> {
+      return fetchPackEvidence(pack_id);
     },
   };
 }
