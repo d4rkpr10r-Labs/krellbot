@@ -228,10 +228,10 @@ def _digest_without_itself(record: dict) -> str:
 
 
 def _stored_files(home: Path) -> dict[str, bytes]:
-    """Every research store, side-car, pack and journal file under ``home``, by relative path."""
+    """Every research store, side-car, pack and journal file under ``home``, by relative POSIX path."""
 
     return {
-        str(path.relative_to(home)): path.read_bytes()
+        path.relative_to(home).as_posix(): path.read_bytes()
         for path in sorted(home.rglob("*"))
         if path.is_file() and path.relative_to(home).parts[0].startswith(("research", "packs", "journal", "catalog"))
     }
@@ -796,11 +796,13 @@ def _record_opens(monkeypatch) -> list[str]:
     real_io_open, real_os_open = io.open, os.open
 
     def io_open(file, *args, **kwargs):
-        opened.append(os.fspath(file) if isinstance(file, (str, bytes, os.PathLike)) else repr(file))
+        # An int is an already-open descriptor: nothing new is opened by path.
+        if isinstance(file, (str, bytes, os.PathLike)):
+            opened.append(os.fsdecode(file))
         return real_io_open(file, *args, **kwargs)
 
     def os_open(path, *args, **kwargs):
-        opened.append(os.fspath(path))
+        opened.append(os.fsdecode(path))
         return real_os_open(path, *args, **kwargs)
 
     monkeypatch.setattr(io, "open", io_open)
@@ -868,13 +870,35 @@ def test_no_evidence_response_carries_a_filesystem_path(home: Path) -> None:
     headers = _read_headers(csrf, session)
     _run(app, csrf, session, _request(pack_path, _fixture_csv(home)))
 
-    bodies = [
-        _get_raw(app, f"/api/v1/packs/{pack_id}/evidence", headers)[2].decode("utf-8")
-        for pack_id in (PACK_ID, "free-dual-ma", "no-such-pack", "..")
-    ]
-    for text in bodies:
-        for fragment in (str(home), str(home.resolve()), home.name, "inputs/", ".csv", ".json", "packs/"):
-            assert fragment not in text, (fragment, text[:200])
+    def strings(value) -> list[str]:
+        """Every key and string value in a decoded JSON body (so escaping never hides a path)."""
+
+        if isinstance(value, dict):
+            return [s for key, item in value.items() for s in [key, *strings(item)]]
+        if isinstance(value, list):
+            return [s for item in value for s in strings(item)]
+        return [value] if isinstance(value, str) else []
+
+    fragments = (
+        str(home),
+        str(home.resolve()),
+        home.as_posix(),
+        home.resolve().as_posix(),
+        home.name,
+        "inputs/",
+        "inputs\\",
+        "packs/",
+        "packs\\",
+        ".csv",
+        ".json",
+        "\\",
+    )
+    for pack_id, expected in ((PACK_ID, 200), ("free-dual-ma", 200), ("no-such-pack", 404), ("..", 400)):
+        status, _flat, raw = _get_raw(app, f"/api/v1/packs/{pack_id}/evidence", headers)
+        assert status == expected, (pack_id, raw[:200])
+        for text in strings(json.loads(raw)):
+            for fragment in fragments:
+                assert fragment not in text, (pack_id, fragment, text)
 
 
 # ---------------------------------------------------------------------------
