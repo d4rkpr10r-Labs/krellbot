@@ -6,9 +6,13 @@ All notable changes to Krellbot are listed here. The format follows
 The public release is paper-only. Krellbot places no live orders, and nothing
 here shows market performance. Backtests and fixture runs are simulations.
 
-Coming next: an always-on cloud lane (Docker, DigitalOcean).
+Coming next: a calmer, clearer app that looks and feels like krellbot.dev.
 
 ## Unreleased
+
+## 0.9.9 — 2026-12-01
+
+An unsigned, paper-only preview for Windows x86-64, macOS arm64 and Linux x86-64.
 
 ### What you can do now
 
@@ -37,6 +41,28 @@ Run
 
 Look and feel
 - Flatter screens on Workspace and Settings, aligned settings fields, and short motion that matches krellbot.dev.
+- Times show in your local time, with the exact value on hover. Money reads like money. Alerts and the ledger use plain words, with the raw data under Details.
+- The first run has no dead ends, and the header fits at 1280 px.
+
+Paper commands
+- Stop, pause, resume, raise stop and loss-limit changes each leave one receipt in the journal: who, what, the market and the outcome.
+- Raising a stop moves the paper wallet's resting stop.
+
+Research
+- Every research result keeps a run record: what was run, on which data, with which settings.
+- Each result shows its data coverage, and a window can be pinned so a rerun refuses changed data.
+- A trade list and risk measures sit beside each backtest result, with the uncertainty of the average trade. A 95% interval appears only once there are at least 30 round trips.
+- Cancel a research job, and watch its progress.
+- Run one strategy over up to eight fixed date windows as one batch. Every window is listed, whether it ran or was refused.
+- Lock a holdout window per strategy. Every look at it is recorded, and each run is labelled development or confirmation.
+- All research numbers are simulations, never market performance.
+
+Always-on cloud lane
+- Run Krellbot in a container: non-root, with a `/data` volume, listening on loopback only, with no exposed port.
+- A container scheduler ticks hourly and checks the heartbeat every 15 minutes. Operations shows whether it is running.
+- Reach it through Tailscale Serve or an SSH tunnel, with Docker Compose files for both.
+- Bring it up on DigitalOcean with a cloud-init recipe: the firewall allows SSH only, security updates install themselves, and the release tag is pinned.
+- See `docs/cloud.md`. The cloud lane runs paper only, with no exchange keys.
 
 ### Fixed
 
@@ -51,4 +77,6 @@ Look and feel
 
 - M38 added the agent tool core, MCP server, provider adapters, AI connections, the Krell loop and OpenRouter and ChatGPT sign-in.
 - M39 added the connect wizard, Guided Run, flat surfaces, the scripted journeys (J9 to J11) and the fixes from deeper paper testing.
+- M40 added the container image, the container scheduler, the Compose and DigitalOcean recipes, and the cloud docs.
+- M29.1 to M29.7 added the research run record, coverage and pinned windows, the trade list and risk measures, cooperative cancel and progress, batch research, the holdout lock and the development or confirmation label.
 - Paper-engine invariants now run under random price paths in the test suite.
