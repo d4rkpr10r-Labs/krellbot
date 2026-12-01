@@ -90,7 +90,12 @@
   border-top: 1px solid var(--line);
 }
 
-.kbot-pack-evidence__heading {
+/* Sub-headings inside a pack row, quieter than the panel titles. The second
+   selector out-ranks the shell's generic `h3[class^="kbot-"]` panel-title
+   rule (0,2,1) regardless of bundle order. Sections are plain divs, never
+   `section`, so the shell's panel chrome never nests a box in the row. */
+.kbot-pack-evidence__heading,
+.kbot-shell .kbot-pack-evidence h3.kbot-pack-evidence__heading {
   font-size: 13px;
   font-weight: 700;
   color: var(--text);
@@ -148,7 +153,8 @@
 
 .kbot-pack-evidence__metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+  /* Two to a row even in a ~260px phone row; more as the row widens. */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 108px), 1fr));
   gap: 6px 14px;
   min-width: 0;
 }

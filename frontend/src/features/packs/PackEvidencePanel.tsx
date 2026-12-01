@@ -309,7 +309,7 @@ function HistoricalSection({
   const inSample = historical.runs.filter((run) => run.sample === "in_sample");
   const outOfSample = historical.runs.filter((run) => run.sample === "out_of_sample");
   return (
-    <section className="kbot-pack-evidence__section" data-testid="pack-evidence-historical">
+    <div className="kbot-pack-evidence__section" data-testid="pack-evidence-historical">
       <h3 className="kbot-pack-evidence__heading">Historical</h3>
       <p className="kbot-pack-evidence__label" data-testid="pack-evidence-kind-label">
         {historical.label ?? "Simulated backtests. Not market performance."}
@@ -355,7 +355,7 @@ function HistoricalSection({
         </div>
       ) : null}
       {methodology !== null ? <p className="kbot-pack-evidence__note">{methodology}</p> : null}
-    </section>
+    </div>
   );
 }
 
@@ -420,7 +420,7 @@ function ForwardPaperSection({
   methodology: string | null;
 }): JSX.Element {
   return (
-    <section className="kbot-pack-evidence__section" data-testid="pack-evidence-forward-paper">
+    <div className="kbot-pack-evidence__section" data-testid="pack-evidence-forward-paper">
       <h3 className="kbot-pack-evidence__heading">Forward paper</h3>
       <p className="kbot-pack-evidence__label" data-testid="pack-evidence-kind-label">
         {paper.label ?? "Simulated paper fills. Not live trading and not market performance."}
@@ -438,26 +438,26 @@ function ForwardPaperSection({
         </ul>
       )}
       {methodology !== null ? <p className="kbot-pack-evidence__note">{methodology}</p> : null}
-    </section>
+    </div>
   );
 }
 
 function LiveSection({ live }: { live: PackEvidenceLive }): JSX.Element {
   return (
-    <section className="kbot-pack-evidence__section" data-testid="pack-evidence-live">
+    <div className="kbot-pack-evidence__section" data-testid="pack-evidence-live">
       <h3 className="kbot-pack-evidence__heading">Live</h3>
       <p className="kbot-pack-evidence__line" data-testid="pack-evidence-live-reason">
         {live.result_count === 0
           ? (live.reason ?? "No live results are recorded.")
           : "Live results are kept apart and are not shown here."}
       </p>
-    </section>
+    </div>
   );
 }
 
 function PublishedClaim({ published }: { published: PackEvidencePublished }): JSX.Element {
   return (
-    <section className="kbot-pack-evidence__section" data-testid="pack-evidence-published">
+    <div className="kbot-pack-evidence__section" data-testid="pack-evidence-published">
       <h3 className="kbot-pack-evidence__heading">Catalogue claim</h3>
       <dl className="kbot-pack-evidence__facts">
         <div className="kbot-pack-evidence__fact" data-testid="pack-evidence-published-pack">
@@ -481,14 +481,14 @@ function PublishedClaim({ published }: { published: PackEvidencePublished }): JS
           </div>
         ) : null}
       </dl>
-    </section>
+    </div>
   );
 }
 
 function Validation({ record }: { record: PackEvidenceRecord }): JSX.Element {
   const headline = VALIDATION_WORDS[record.validation.status];
   return (
-    <section className="kbot-pack-evidence__section" data-testid="pack-evidence-validation">
+    <div className="kbot-pack-evidence__section" data-testid="pack-evidence-validation">
       <h3 className="kbot-pack-evidence__heading">Validation</h3>
       {headline !== undefined ? (
         <p className="kbot-pack-evidence__status" data-testid="pack-evidence-validation-status">
@@ -503,20 +503,20 @@ function Validation({ record }: { record: PackEvidenceRecord }): JSX.Element {
           Checked against the installed pack bytes <Digest value={record.pack_sha256} />
         </p>
       ) : null}
-    </section>
+    </div>
   );
 }
 
 function Limits({ lines }: { lines: string[] }): JSX.Element {
   return (
-    <section className="kbot-pack-evidence__section" data-testid="pack-evidence-limits">
+    <div className="kbot-pack-evidence__section" data-testid="pack-evidence-limits">
       <h3 className="kbot-pack-evidence__heading">Limits</h3>
       <ul className="kbot-pack-evidence__limits">
         {lines.map((line) => (
           <li key={line}>{line}</li>
         ))}
       </ul>
-    </section>
+    </div>
   );
 }
 
