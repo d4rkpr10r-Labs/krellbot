@@ -4999,6 +4999,69 @@ def create_app(
             )
         return JSONResponse(body, status_code=200)
 
+    @app.get("/api/v1/packs/{pack_id}/evidence")
+    async def pack_evidence_record(request: Request, pack_id: str) -> Response:
+        """Serve a pack's evidence record v1, bound to the pack bytes on this machine.
+
+        Same session gate as ``GET /api/v1/packs`` (``_gate_get``); read-only.
+        The record comes from ``application.pack_evidence.build_pack_evidence``
+        over the stored research runs, the paper journal and the verified
+        catalogue cache; nothing is written. Historical results are simulated
+        backtests, forward-paper results simulated paper fills, and live stays
+        empty. A pack whose bytes are not installed reads ``not verifiable:
+        pack bytes not installed``. A malformed ``pack_id`` is 400
+        ``invalid_pack_id``; one no state source knows is 404
+        ``pack_not_found``; any failure while building the record is 500
+        ``evidence_unavailable``. Messages are fixed: no exception text or
+        path.
+        """
+
+        from krellbot.application import pack_evidence as pack_evidence_app
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        safe_id = pack_evidence_app.safe_pack_id(pack_id)
+        if safe_id is None:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": pack_evidence_app.CODE_INVALID_PACK_ID,
+                    "message": pack_evidence_app.INVALID_PACK_ID_MESSAGE,
+                },
+                status_code=400,
+                headers={"Cache-Control": "no-store"},
+            )
+        try:
+            # Off the event loop: the record reads the whole paper journal, the job store and the lock file.
+            record = await asyncio.to_thread(
+                pack_evidence_app.build_pack_evidence, s.home, safe_id, read_runs=s.jobs.run_evidence
+            )
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
+            # Never the exception text (CodeQL: information exposure).
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "evidence_unavailable",
+                    "message": "Krellbot could not read this pack's evidence.",
+                },
+                status_code=500,
+                headers={"Cache-Control": "no-store"},
+            )
+        if record is None:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": pack_evidence_app.CODE_PACK_NOT_FOUND,
+                    "message": pack_evidence_app.PACK_NOT_FOUND_MESSAGE,
+                },
+                status_code=404,
+                headers={"Cache-Control": "no-store"},
+            )
+        return JSONResponse(record, status_code=200, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/v1/catalogue")
     async def catalogue_list(request: Request) -> Response:
         """Fetch and verify the signed Strategy Pack catalogue (free + paid).
