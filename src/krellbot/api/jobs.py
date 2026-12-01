@@ -29,7 +29,8 @@ import math
 import re
 import secrets
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -42,6 +43,7 @@ from krellbot.research.holdout_locks import (
     REVEALED_BY_WORKSTATION,
     HoldoutCheck,
     HoldoutLockRefusal,
+    holdout_store_lock,
     record_holdout_lock,
     record_holdout_reveal,
     refusal_message,
@@ -369,8 +371,9 @@ def build_run_record(
 
     A confirmation run (``confirmation: true``) echoes it and carries
     ``holdout_reveal``: whether it was recorded as a reveal of the locked
-    holdout, with that reveal's running count and time. Any other run's
-    record keeps its shape.
+    holdout, with that reveal's running count and time, and ``tf``, the
+    timeframe of the lock it revealed (the pack's, whatever timeframe the
+    run scored). Any other run's record keeps its shape.
     """
 
     known: dict[str, Any] = {}
@@ -431,7 +434,7 @@ def build_run_record(
         record["holdout_reveal"] = (
             dict(holdout_reveal)
             if isinstance(holdout_reveal, dict)
-            else {"recorded": False, "count": None, "revealed_at": None}
+            else {"recorded": False, "count": None, "revealed_at": None, "tf": None}
         )
     return record
 
@@ -1132,9 +1135,9 @@ class JobManager:
 
         Read from the stored run records of succeeded confirmation runs: a
         second copy of the lock file's reveal counts, kept in each job's own
-        file, keyed by the timeframe the run scored (the lock's own unless
-        the request named another). A lock file that shows fewer reveals for
-        a market than this, or no lock, has lost some.
+        file and keyed by the lock each reveal was recorded on. A lock file
+        that shows fewer reveals for a market than this, or no lock, has
+        lost some.
 
         It only shows a loss, and refuses nothing. It keeps no copy of a
         lock that was never revealed, so removing one, or deleting the lock
@@ -1154,7 +1157,9 @@ class JobManager:
                 count = reveal.get("count") if isinstance(reveal, dict) and reveal.get("recorded") is True else None
                 venue = _record_text(record, "inputs", "venue")
                 pair = _record_text(record, "inputs", "pair")
-                tf = _record_text(record, "inputs", "tf")
+                # The lock's timeframe, which a run that named another
+                # timeframe still revealed; the scored one only as a fallback.
+                tf = _record_text(record, "holdout_reveal", "tf") or _record_text(record, "inputs", "tf")
                 if type(count) is not int or venue is None or pair is None or tf is None:
                     continue
                 market = (venue, pair, tf)
@@ -1326,7 +1331,11 @@ class JobManager:
         except Exception:  # noqa: BLE001 — coerced to a closed JobV1 error code
             runner_error = RuntimeError("runner raised")
         finally:
-            with self._lock:
+            # A run that records a holdout waits for the store's writer lock
+            # here, before the manager lock, so job reads never stall behind
+            # another process on the same home.
+            store = self._holdout_store_held(outcome, runner_error, cancel_event)
+            with store as store_held, self._lock:
                 identity = resolved
                 if isinstance(outcome, dict) and isinstance(outcome.get("run_identity"), dict):
                     identity = outcome["run_identity"]
@@ -1349,7 +1358,7 @@ class JobManager:
                     if isinstance(ref, str) and ref:
                         record_refusal = self._check_window_pin(internal, outcome)
                         if record_refusal is None:
-                            record_refusal = self._record_holdout(internal, outcome, identity)
+                            record_refusal = self._record_holdout(internal, outcome, identity, store_held=store_held)
                         if record_refusal is None:
                             record_refusal = self._record_window_pin(internal, outcome)
                     if record_refusal is not None:
@@ -1433,6 +1442,36 @@ class JobManager:
         internal.window_pin = {"recorded": True, "note": None}
         return None
 
+    @contextmanager
+    def _holdout_store_held(
+        self, outcome: Any, runner_error: Exception | None, cancel_event: threading.Event
+    ) -> Iterator[bool]:
+        """Hold the holdout store's writer lock for a run about to record a holdout; yield whether it is held.
+
+        Taken before the manager lock, so waiting for another Krellbot on the
+        same home (at most `holdout_locks.STORE_LOCK_TIMEOUT_S`) never stalls
+        a job read. The writers `_record_holdout` calls then hold it again on
+        this thread without waiting. Yields True when the run writes nothing
+        to the store, and False when the lock was not acquired in time: the
+        run is then refused ``holdout_lock_not_saved`` and nothing is written.
+        """
+
+        writes = (
+            runner_error is None
+            and not cancel_event.is_set()
+            and isinstance(outcome, dict)
+            and outcome.get("ok") is True
+            and isinstance(outcome.get("holdout_check"), HoldoutCheck)
+        )
+        with ExitStack() as stack:
+            held = True
+            if writes:
+                try:
+                    stack.enter_context(holdout_store_lock(self._home))
+                except OSError:
+                    held = False
+            yield held
+
     def _check_window_pin(self, internal: _InternalJob, outcome: dict) -> dict | None:
         """The refusal recording this run's window pin would meet, or ``None``; read-only.
 
@@ -1455,7 +1494,9 @@ class JobManager:
             return _window_pin_refusal(exc)
         return None
 
-    def _record_holdout(self, internal: _InternalJob, outcome: dict, identity: dict | None) -> dict | None:
+    def _record_holdout(
+        self, internal: _InternalJob, outcome: dict, identity: dict | None, *, store_held: bool = True
+    ) -> dict | None:
         """Record the holdout lock or reveal a succeeding run names; a refusal dict, or ``None``.
 
         Runs under the manager lock, once the job is known to succeed and
@@ -1466,6 +1507,8 @@ class JobManager:
         result and no pin, so a holdout is never scored without its reveal
         on record, nor left unlocked unseen. A refusal's message is fixed
         text for its code, naming the run's own key, never the exception.
+        ``store_held`` is False when the store's writer lock was not acquired
+        in time (`_holdout_store_held`): nothing is written then.
         """
 
         check = outcome.get("holdout_check")
@@ -1474,6 +1517,11 @@ class JobManager:
                 # The run never checked a lock: nothing it scored may be stored as a confirmation.
                 return {"code": CODE_HOLDOUT_NOT_LOCKED, "message": refusal_message(CODE_HOLDOUT_NOT_LOCKED, None)}
             return None
+        if not store_held:
+            return {
+                "code": CODE_HOLDOUT_LOCK_NOT_SAVED,
+                "message": refusal_message(CODE_HOLDOUT_LOCK_NOT_SAVED, check.key),
+            }
         receipt = outcome.get("legacy_receipt")
         receipt = receipt if isinstance(receipt, dict) else None
         run_id = build_run_record(
@@ -1507,7 +1555,12 @@ class JobManager:
                     scored_from_ms=check.scored_from_ms,
                     scored_to_ms=check.scored_to_ms,
                 )
-                internal.holdout_reveal = {"recorded": True, "count": reveal.count, "revealed_at": reveal.revealed_at}
+                internal.holdout_reveal = {
+                    "recorded": True,
+                    "count": reveal.count,
+                    "revealed_at": reveal.revealed_at,
+                    "tf": check.key.tf,
+                }
         except HoldoutLockRefusal as exc:
             return {"code": exc.code, "message": refusal_message(exc.code, check.key)}
         except OSError:

@@ -177,7 +177,7 @@ describe("Research holdout fields: the locked holdout", () => {
     render(<ResearchView client={client} revisionId="rev-13" />);
     const caution = await screen.findByTestId("research-holdout-lock-unreadable");
     expect(caution.textContent).toBe(
-      "The holdout lock file can't be read, so research runs on this strategy are refused until it is restored.",
+      "The holdout lock file can't be read, so every research run is refused until it is restored.",
     );
     expect(caution.getAttribute("role")).toBe("status");
     expect(screen.queryByTestId("research-holdout-lock-bounds")).toBeNull();

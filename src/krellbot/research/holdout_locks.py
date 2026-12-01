@@ -98,8 +98,12 @@ HOLDOUT_LOCKS_UNREADABLE_MESSAGE = (
 )
 HOLDOUT_LOCK_NOT_SAVED_MESSAGE = (
     f"Krellbot could not save the holdout lock to {STORE_NAME}, so it kept no result for this run. "
-    "Run it again once the home folder can be written."
+    "Another Krellbot may be using this home folder, or the folder can't be written. "
+    "Close the other Krellbot or fix the folder, then run it again."
 )
+# How long a writer waits for another process to release the store's writer
+# lock. Normal contention lasts milliseconds; a longer hold is a stuck writer.
+STORE_LOCK_TIMEOUT_S = 2.0
 
 # One plain message per refusal code. ``{market}`` is the run's own key
 # (strategy, venue, pair and timeframe), never text from an exception.
@@ -156,9 +160,12 @@ _REVEAL_KEYS = frozenset(
 )
 _HEX = frozenset("0123456789abcdef")
 
-# One writer at a time inside this process; `_store_lock` adds the file lock
-# that holds writers in other processes on the same home.
-_WRITE_LOCK = threading.Lock()
+# One writer at a time inside this process; `holdout_store_lock` adds the file
+# lock that holds writers in other processes on the same home. Re-entrant, so
+# a thread that already holds the store (the job worker) can write under it.
+_WRITE_LOCK = threading.RLock()
+# The homes whose file lock this thread holds, with how deeply it is held.
+_HELD = threading.local()
 
 
 @dataclass(frozen=True, order=True)
@@ -340,21 +347,42 @@ def holdout_locks_path(home: Path) -> Path:
 
 
 @contextmanager
-def _store_lock(home: Path) -> Iterator[None]:
+def holdout_store_lock(home: Path) -> Iterator[None]:
     """Hold the store's writer lock, in this process and across processes.
 
     The exclusive file lock is `agent.arm_registry.registry_lock` on
-    ``research/.holdout-locks.lock``. A lock not acquired in time raises
+    ``research/.holdout-locks.lock``, waited for at most
+    `STORE_LOCK_TIMEOUT_S`. A lock not acquired in time raises
     `TimeoutError`, an `OSError`, so the write fails as any other failed
     write does and nothing is written.
+
+    The writers take it themselves. A caller may take it first, so that it
+    waits for another process before it takes a lock of its own (the job
+    worker does, before the job manager's lock); the writers it then calls
+    on the same thread and home hold it again without waiting.
     """
 
-    directory = holdout_locks_path(home).parent
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with _WRITE_LOCK, registry_lock(directory, lock_name=HOLDOUT_LOCKS_LOCK_FILENAME) as acquired:
-        if not acquired:
-            raise TimeoutError("another writer held the holdout lock store")
-        yield
+    key = str(Path(home).resolve())
+    with _WRITE_LOCK:
+        held: dict[str, int] = _HELD.__dict__.setdefault("homes", {})
+        if held.get(key):
+            held[key] += 1
+            try:
+                yield
+            finally:
+                held[key] -= 1
+            return
+        directory = holdout_locks_path(home).parent
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock = registry_lock(directory, timeout=STORE_LOCK_TIMEOUT_S, lock_name=HOLDOUT_LOCKS_LOCK_FILENAME)
+        with lock as acquired:
+            if not acquired:
+                raise TimeoutError("another writer held the holdout lock store")
+            held[key] = 1
+            try:
+                yield
+            finally:
+                held.pop(key, None)
 
 
 # ---- digests --------------------------------------------------------------
@@ -567,7 +595,7 @@ def record_holdout_lock(
 
     if holdout_from_ms > holdout_to_ms:
         raise InvertedHoldout(key)
-    with _store_lock(home):
+    with holdout_store_lock(home):
         locks = read_holdout_locks(home)
         stored = locks.get(key)
         if stored is not None:
@@ -617,7 +645,7 @@ def record_holdout_reveal(
     written under the writer lock, so no two reveals share one.
     """
 
-    with _store_lock(home):
+    with holdout_store_lock(home):
         locks = read_holdout_locks(home)
         lock = locks.get(key)
         if lock is None:
@@ -666,6 +694,7 @@ __all__ = [
     "HOLDOUT_LOCK_NOT_SAVED_MESSAGE",
     "HOLDOUT_ORDER_MESSAGE",
     "REVEALED_BY_WORKSTATION",
+    "STORE_LOCK_TIMEOUT_S",
     "STORE_NAME",
     "ConfirmationOutsideHoldout",
     "HoldoutCheck",
@@ -681,6 +710,7 @@ __all__ = [
     "check_holdout_lock",
     "holdout_locks_for_strategy",
     "holdout_locks_path",
+    "holdout_store_lock",
     "read_holdout_locks",
     "record_holdout_lock",
     "record_holdout_reveal",

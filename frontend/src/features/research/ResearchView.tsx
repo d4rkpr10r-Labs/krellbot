@@ -660,7 +660,7 @@ const CONFIRMATION_NOTE =
   "Scores the locked holdout. Krellbot records every confirmation run as a reveal.";
 const NO_LOCK_TO_CONFIRM = "No holdout locked yet, so there is nothing to confirm.";
 const LOCKS_UNREADABLE_CAUTION =
-  "The holdout lock file can't be read, so research runs on this strategy are refused until it is restored.";
+  "The holdout lock file can't be read, so every research run is refused until it is restored.";
 // What the job-record cross-check shows, and what it does not do.
 const REVEALS_MISSING_CAUTION =
   "The lock file shows fewer reveals than this strategy's confirmation runs recorded. It may have been edited or deleted. This is a warning only: runs are not refused, and a lock with no reveals leaves no record to compare.";

@@ -23,6 +23,8 @@ import re
 import subprocess
 import sys
 import textwrap
+import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -36,6 +38,7 @@ from krellbot.api.jobs import receipt_canonical_sha256
 from krellbot.application.research import ResearchRequest, ResearchService
 from krellbot.mcp import McpTools
 from krellbot.research.holdout_locks import (
+    HOLDOUT_LOCK_NOT_SAVED_MESSAGE,
     HOLDOUT_LOCKS_UNREADABLE_MESSAGE,
     HoldoutLockChanged,
     HoldoutLockKey,
@@ -441,7 +444,7 @@ def test_a_confirmation_run_scores_the_locked_holdout_and_records_a_reveal(home:
 
     # The confirmation run's own record says it revealed the holdout, and when.
     assert run["request"] == {"revision_id": None, "strategy_id": STRATEGY, "confirmation": True}
-    assert run["holdout_reveal"] == {"recorded": True, "count": 1, "revealed_at": reveal["revealed_at"]}
+    assert run["holdout_reveal"] == {"recorded": True, "count": 1, "revealed_at": reveal["revealed_at"], "tf": "1h"}
 
     # Every later confirmation run is another reveal, with a running count.
     second = _run(app, csrf, session, _payload(pack_path, csv_path, confirmation=True, **_over_holdout(), **_bounds()))
@@ -473,7 +476,7 @@ def test_a_confirmation_run_without_a_lock_or_off_the_lock_refuses_and_reveals_n
     assert missed["code"] == "confirmation_outside_holdout"
     record = _run_record(app, csrf, session, missed["id"])
     assert record["request"]["confirmation"] is True
-    assert record["holdout_reveal"] == {"recorded": False, "count": None, "revealed_at": None}
+    assert record["holdout_reveal"] == {"recorded": False, "count": None, "revealed_at": None, "tf": None}
     assert holdout_locks_path(home).read_bytes() == before
 
 
@@ -505,7 +508,16 @@ def test_a_reveal_that_cannot_be_saved_fails_the_job_and_stores_no_score(home: P
     monkeypatch.setattr(holdout_locks_module, "atomic_write", refuse_write)
     error = _failed(app, csrf, session, _payload(pack_path, csv_path, confirmation=True, **_over_holdout()))
     assert error["code"] == "holdout_lock_not_saved"
-    assert "not saved" in error["message"] or "could not save" in error["message"]
+    # Plain words for both causes: another Krellbot on this home, or a folder that can't be written.
+    assert (
+        error["message"]
+        == HOLDOUT_LOCK_NOT_SAVED_MESSAGE
+        == (
+            "Krellbot could not save the holdout lock to research/holdout-locks.json in the Krellbot home, "
+            "so it kept no result for this run. Another Krellbot may be using this home folder, or the folder "
+            "can't be written. Close the other Krellbot or fix the folder, then run it again."
+        )
+    )
     assert _job_file(home, error["id"])["result"] is None
     assert not (home / "research-fills" / f"{error['id']}.json").exists()
     assert not (home / "research-costs" / f"{error['id']}.json").exists()
@@ -863,6 +875,106 @@ def test_a_cut_last_reveal_or_a_deleted_lock_file_shows_against_the_job_records(
     assert body["reveals_missing"] is True
 
 
+def test_a_confirmation_run_that_names_another_timeframe_cross_checks_against_the_lock_it_revealed(
+    home: Path,
+) -> None:
+    pack_path, csv_path, app, csrf, session = _setup(home)
+    _run(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
+    confirming = _payload(pack_path, csv_path, confirmation=True, timeframe="4h", **_over_holdout())
+    job_id = _run(app, csrf, session, confirming)
+
+    # The run scored 4h, and revealed the strategy's 1h lock: its record says which.
+    run = _run_record(app, csrf, session, job_id)
+    assert run["inputs"]["tf"] == "4h"
+    assert (run["holdout_reveal"]["recorded"], run["holdout_reveal"]["count"], run["holdout_reveal"]["tf"]) == (
+        True,
+        1,
+        "1h",
+    )
+    [lock] = holdout_locks_for_strategy(home, STRATEGY)
+    assert (lock.key.tf, lock.reveal_count) == ("1h", 1)
+
+    # The cross-check finds the reveal on that lock: no caution, no missing lock, after a restart too.
+    restarted = _build_app(home)
+    csrf2, session2 = _bootstrap_session(restarted)
+    for reader, reader_csrf, reader_session in ((app, csrf, session), (restarted, csrf2, session2)):
+        status, body = _locks_route(reader, reader_csrf, reader_session)
+        assert status == 200
+        assert body["missing_locks"] == [] and body["reveals_missing"] is False
+        assert [(row["tf"], row["reveal_count"], row["job_record_reveal_count"]) for row in body["locks"]] == [
+            ("1h", 1, 1)
+        ]
+
+
+# The other process: holds the store's writer lock until it reads a line.
+_HOLDER = textwrap.dedent(
+    """
+    import sys
+    from pathlib import Path
+
+    from krellbot.agent.arm_registry import registry_lock
+
+    with registry_lock(Path(sys.argv[1]), lock_name=".holdout-locks.lock") as held:
+        print("held" if held else "busy", flush=True)
+        sys.stdin.readline()
+    """
+)
+
+
+def test_a_writer_lock_held_by_another_process_stalls_no_job_read_and_says_why(home: Path, monkeypatch) -> None:
+    pack_path, csv_path, app, csrf, session = _setup(home)
+    (home / "research").mkdir(mode=0o700, exist_ok=True)
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLDER, str(home / "research")],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    waiting = threading.Event()
+    real_registry_lock = holdout_locks_module.registry_lock
+
+    def noting_registry_lock(*args, **kwargs):
+        waiting.set()
+        return real_registry_lock(*args, **kwargs)
+
+    monkeypatch.setattr(holdout_locks_module, "registry_lock", noting_registry_lock)
+    try:
+        assert holder.stdout.readline().strip() == "held", holder.stderr.read()
+        status, job = _submit_job(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
+        assert status == 200, job
+        assert waiting.wait(10)
+        waited_from = time.monotonic()
+
+        # The worker waits for the other process outside the job manager's
+        # lock: job reads answer at once, and the job still reads as running.
+        status, snap = _get_job(app, csrf, session, job["id"])
+        listed, listing = _get(app, "/api/v1/jobs", _read_headers(csrf, session))
+        assert time.monotonic() - waited_from < 1.0
+        assert status == 200 and snap["state"] == "running"
+        assert listed == 200 and [row["id"] for row in listing["jobs"]] == [job["id"]]
+
+        # It waits about two seconds, then fails in plain words and writes nothing.
+        final = _wait_terminal(app, csrf, session, job["id"])
+        assert time.monotonic() - waited_from < 4.0
+        assert final["state"] == "failed" and final["error"] == {
+            "code": "holdout_lock_not_saved",
+            "message": HOLDOUT_LOCK_NOT_SAVED_MESSAGE,
+        }
+        assert "Another Krellbot may be using this home folder" in final["error"]["message"]
+        assert _job_file(home, job["id"])["result"] is None
+        assert not holdout_locks_path(home).exists()
+    finally:
+        if holder.poll() is None:
+            holder.stdin.write("\n")
+            holder.stdin.flush()
+        holder.communicate(timeout=30)
+
+    # With the other process gone, the same run records its lock.
+    job_id = _run(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
+    assert [lock.locked_by_job_id for lock in holdout_locks_for_strategy(home, STRATEGY)] == [job_id]
+
+
 # ---------------------------------------------------------------------------
 # 7. Two workstation processes on one home lose no reveal
 # ---------------------------------------------------------------------------
@@ -918,7 +1030,10 @@ def test_two_processes_on_one_home_lose_no_reveal(home: Path) -> None:
     try:
         for proc in writers.values():
             assert proc.stdout.readline().strip() == "ready", proc.stderr.read()
-        # Both start together, so their read-modify-writes interleave.
+        # Both are told to start at once. The file lock serialises them, and
+        # they need not interleave: one may well finish all its reveals
+        # first. What is pinned is that, however they are scheduled, no
+        # reveal is lost and no two share a count.
         for proc in writers.values():
             proc.stdin.write("go\n")
             proc.stdin.flush()
