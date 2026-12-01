@@ -201,6 +201,33 @@ export type ResearchRisk = {
   expectancy: string | null;
 };
 
+/** A 95% interval for the mean per-round-trip return: normal approximation, z = 1.96. */
+export type ResearchMeanInterval = {
+  confidence_pct: number;
+  z: string;
+  method: string;
+  low_return_pct: string;
+  high_return_pct: string;
+};
+
+/**
+ * The uncertainty of the per-round-trip return (docs/metrics.md): mean,
+ * sample standard deviation and standard error of the closed round trips'
+ * `return_pct`, exact Decimal text, `null` where undefined. The interval
+ * comes only from 30 round trips on; below that `interval_note` says
+ * "too few round trips for an interval (N)". Backtest figures, never market
+ * performance.
+ */
+export type ResearchUncertainty = {
+  round_trips: number;
+  mean_return_pct: string | null;
+  stdev_return_pct: string | null;
+  stderr_return_pct: string | null;
+  min_round_trips_for_interval: number;
+  interval: ResearchMeanInterval | null;
+  interval_note: string | null;
+};
+
 /**
  * The trade list and risk metrics side-car. `trades`, `open_trade` and
  * `missed_entries` are `null` when the run's fills did not reconcile with
@@ -213,6 +240,26 @@ export type ResearchAnalytics = {
   open_trade: ResearchOpenTrade | null;
   missed_entries: ResearchMissedEntry[] | null;
   risk: ResearchRisk;
+  /**
+   * `null` when the side-car has none (one written before it existed, or a
+   * run whose fills did not reconcile) or it is malformed: unavailable,
+   * never a guessed figure.
+   */
+  uncertainty?: ResearchUncertainty | null;
+};
+
+/**
+ * `GET /api/v1/jobs/{id}/label`: whether the run is development or a
+ * recorded confirmation (M29.7), derived by the server from the run record.
+ */
+export type ResearchRunLabel = {
+  /** E.g. "development" or "confirmation — holdout revealed 2 times". */
+  label: string;
+  /**
+   * A batch's member labels, by index; `null` for a member that never ran.
+   * `null` for a job that is not a batch.
+   */
+  members: Array<string | null> | null;
 };
 
 /** At most this many missing bar stamps travel with a coverage manifest. */
@@ -314,6 +361,8 @@ export type ResearchClient = {
   getRun?(jobId: string): Promise<ResearchRunIdentity | null>;
   /** `null` when the job has no analytics side-car (404) or it is malformed. */
   getAnalytics?(jobId: string): Promise<ResearchAnalytics | null>;
+  /** `null` when the job has no run record to label yet (404) or the body is malformed. */
+  getRunLabel?(jobId: string): Promise<ResearchRunLabel | null>;
   /** `null` when the job has no coverage manifest (404) or the body is malformed. */
   getCoverage?(jobId: string): Promise<ResearchCoverage | null>;
   /** Submit a research.batch job: one strategy over fixed windows. */
@@ -1067,7 +1116,7 @@ export function readResearchAnalytics(raw: unknown): ResearchAnalytics | null {
   if (risk === null || trades === undefined || openTrade === undefined || missed === undefined) {
     return null;
   }
-  return {
+  const analytics: ResearchAnalytics = {
     basis: obj.basis,
     tf: obj.tf,
     trades,
@@ -1075,6 +1124,111 @@ export function readResearchAnalytics(raw: unknown): ResearchAnalytics | null {
     missed_entries: missed,
     risk,
   };
+  // Added after the side-car first shipped: an older side-car has no block
+  // and reads as it always did; a malformed one reads null (unavailable) on
+  // its own and leaves the rest of the side-car shown.
+  if (obj.uncertainty !== undefined) {
+    analytics.uncertainty = readUncertainty(obj.uncertainty);
+  }
+  return analytics;
+}
+
+function readMeanInterval(raw: unknown): ResearchMeanInterval | null | undefined {
+  if (raw === null) {
+    return null;
+  }
+  const obj = readObject(raw);
+  if (obj === null) {
+    return undefined;
+  }
+  const decimals = readDecimalFields(obj, ["z", "low_return_pct", "high_return_pct"] as const);
+  const confidence = readWhole(obj.confidence_pct);
+  if (decimals === null || confidence === undefined || typeof obj.method !== "string") {
+    return undefined;
+  }
+  return { confidence_pct: confidence, method: obj.method, ...decimals };
+}
+
+/**
+ * Validate the side-car's `uncertainty` block. Anything missing, wrong-typed
+ * or inconsistent (an interval and a note at once, or neither) reads `null`:
+ * unavailable, never a guessed figure.
+ */
+export function readUncertainty(raw: unknown): ResearchUncertainty | null {
+  const obj = readObject(raw);
+  if (obj === null) {
+    return null;
+  }
+  const decimals = readNullableDecimalFields(obj, [
+    "mean_return_pct",
+    "stdev_return_pct",
+    "stderr_return_pct",
+  ] as const);
+  const count = readWhole(obj.round_trips);
+  const minimum = readWhole(obj.min_round_trips_for_interval);
+  const interval = readMeanInterval(obj.interval);
+  const note = obj.interval_note;
+  if (
+    decimals === null ||
+    count === undefined ||
+    count < 0 ||
+    minimum === undefined ||
+    interval === undefined ||
+    (note !== null && typeof note !== "string") ||
+    (interval === null) === (note === null)
+  ) {
+    return null;
+  }
+  return {
+    round_trips: count,
+    ...decimals,
+    min_round_trips_for_interval: minimum,
+    interval,
+    interval_note: note,
+  };
+}
+
+/** Longest label the screen shows; a longer one is not a label the server writes. */
+const RUN_LABEL_MAX_LENGTH = 120;
+
+function readLabelText(value: unknown): string | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  return typeof value === "string" && value !== "" && value.length <= RUN_LABEL_MAX_LENGTH
+    ? value
+    : undefined;
+}
+
+/**
+ * Validate a label body. A missing or malformed label, or a member list out
+ * of order, makes the whole body unavailable rather than a guessed label.
+ */
+export function readResearchRunLabel(raw: unknown): ResearchRunLabel | null {
+  const obj = readObject(raw);
+  if (obj === null) {
+    return null;
+  }
+  const label = readLabelText(obj.label);
+  if (typeof label !== "string") {
+    return null;
+  }
+  if (obj.members === null) {
+    return { label, members: null };
+  }
+  if (!Array.isArray(obj.members)) {
+    return null;
+  }
+  const members: Array<string | null> = [];
+  for (const [position, rawMember] of obj.members.entries()) {
+    const member = readObject(rawMember);
+    const memberLabel = member === null ? undefined : readLabelText(member.label);
+    if (member === null || member.index !== position || memberLabel === undefined) {
+      return null;
+    }
+    members.push(memberLabel);
+  }
+  return { label, members };
 }
 
 function readFillLeg(raw: unknown): FillLeg | null {
@@ -1329,6 +1483,12 @@ export function createHttpClient(): ResearchClient {
         `/api/v1/jobs/${encodeURIComponent(jobId)}/analytics`,
       );
       return readResearchAnalytics(raw);
+    },
+    async getRunLabel(jobId: string): Promise<ResearchRunLabel | null> {
+      const raw = await getJson(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/label`,
+      );
+      return readResearchRunLabel(raw);
     },
     async getCoverage(jobId: string): Promise<ResearchCoverage | null> {
       const raw = await getJson(
