@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./JournalBrowsePanel.signal.css";
 import type { JournalBrowseQuery, JournalRecordRow, OperationsClient } from "./client";
 import { HELD_BY_KILL_SWITCH, HELD_BY_PAUSE, inLine, refusalHistory } from "../paper/refusalWords";
+import { paperCommandLine, paperCommandTitle } from "./paperCommandLine";
 
 const PANEL_TITLE = "Journal";
 const LOCAL_PREVIEW_BADGE = "Local preview";
@@ -170,6 +171,10 @@ function formatDetail(row: JournalRecordRow): string {
   const held = heldEntryLine(row);
   if (held !== null) {
     return held;
+  }
+  const command = paperCommandLine(row);
+  if (command !== null) {
+    return command;
   }
   if (typeof row.summary === "string" && row.summary.trim()) {
     return row.summary;
@@ -350,7 +355,9 @@ export function JournalBrowsePanel({ client }: JournalBrowsePanelProps): JSX.Ele
                   <td className="kbot-ops__journal-kind">{row.kind}</td>
                   <td className="kbot-ops__journal-venue">{row.venue}</td>
                   <td className="kbot-ops__journal-pack">{row.pack || "—"}</td>
-                  <td className="kbot-ops__journal-detail">{formatDetail(row)}</td>
+                  <td className="kbot-ops__journal-detail" title={paperCommandTitle(row)}>
+                    {formatDetail(row)}
+                  </td>
                 </tr>
               ))}
             </tbody>

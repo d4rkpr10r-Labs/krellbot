@@ -192,6 +192,8 @@ export type PaperRun = {
   pack_version?: string;
   first_ts_ms: number;
   last_ts_ms: number;
+  /** When a closed run was stopped (M39.37); absent while it runs or when no stop was recorded. */
+  ended_ts_ms?: number;
   ticks_total: number;
   last_refusal_code: string | null;
   mode: string;
@@ -670,6 +672,9 @@ function adaptHistory(raw: Record<string, unknown>): PaperHistory {
     };
     if (typeof run.pack_version === "string") {
       adapted.pack_version = run.pack_version;
+    }
+    if (typeof run.ended_ts_ms === "number" && Number.isFinite(run.ended_ts_ms)) {
+      adapted.ended_ts_ms = run.ended_ts_ms;
     }
     return adapted;
   });

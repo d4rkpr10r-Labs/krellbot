@@ -31,6 +31,7 @@ from krellbot import release_policy
 from krellbot.agent import audit as agent_audit
 from krellbot.api.jobs import (
     JOB_ERROR_COSTS_UNAVAILABLE,
+    JOB_ERROR_COVERAGE_UNAVAILABLE,
     JOB_ERROR_FILLS_UNAVAILABLE,
     JOB_ERROR_NOT_FOUND,
     JOB_ERROR_RESULT_UNAVAILABLE,
@@ -59,6 +60,7 @@ from krellbot.application.live_preflight import build_venue_preflight_transport
 from krellbot.application.live_preflight import evaluate as live_preflight_evaluate
 from krellbot.application.paper import (
     PaperChartMarketError,
+    paper_run_stop_times,
     project_forward_paper_ledger,
     project_left_in_place,
     project_owned_position,
@@ -73,6 +75,7 @@ from krellbot.application.strategy import (
     StrategyDraftService,
     StrategyIdMismatch,
 )
+from krellbot.research.window_pins import CODE_INVALID_PIN_ID, INVALID_PIN_ID_MESSAGE, is_valid_pin_id
 from krellbot.trust import trust_snapshot
 
 SCHEMA_VERSION = "1"
@@ -683,7 +686,6 @@ def _select_armed_for_request(
 # to turn the limit off. It only ever holds new entries, so paper and live arms
 # may both carry one.
 DAILY_LOSS_LIMIT_COMMAND = "risk.set_daily_loss_limit"
-_LOSS_LIMIT_PCT = re.compile(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
 _LOSS_LIMIT_MESSAGES = {
     "bad_input": "Send venue, pair and pct: a percent as text, or null to turn the limit off.",
     "invalid_loss_limit": "Enter the daily loss limit as a plain percent above 0 and at most 100, e.g. 5 or 2.5.",
@@ -702,14 +704,12 @@ def _set_daily_loss_limit(s: _AppState, inner: dict) -> Response:
     pct: Decimal | None = None
     if not isinstance(venue, str) or not venue or not isinstance(pair, str) or not pair or "pct" not in inner:
         code = "bad_input"
-    elif raw is not None and (
-        not isinstance(raw, str) or not _LOSS_LIMIT_PCT.fullmatch(raw) or not Decimal(0) < Decimal(raw) <= 100
-    ):
-        code = "invalid_loss_limit"
     else:
-        pct = None if raw is None else Decimal(raw)
-        outcome = kb_config.set_daily_loss_limit(s.home, venue=venue, pair=pair, pct=pct)
+        # The paper service checks the percent, makes the change and leaves its receipt.
+        outcome = _paper_service(s).set_daily_loss_limit(venue=venue, pair=pair, pct=raw)
         code = {"busy": "config_busy"}.get(outcome, outcome)
+        if code in ("changed", "unchanged") and raw is not None:
+            pct = Decimal(raw)
     if code in ("changed", "unchanged"):
         shown = None if pct is None else kb_daily_loss.plain(pct)
         message = (
@@ -1080,13 +1080,18 @@ def _paper_history_view(home: Path) -> dict:
     triple — the identity the tick journal actually records. Runs sort
     most-recent-first and cap at ``PAPER_HISTORY_MAX_RUNS``. ``status``
     is ``"active"`` when the config still arms that triple, else
-    ``"closed"``. No cash, quantity, stop, cap, pack path, or pack
-    digest is read into or returned by this view.
+    ``"closed"``. ``ended_ts_ms`` is when a closed run was stopped, from
+    its stop's journal receipt; ``None`` while it runs, and when no stop
+    was recorded after its last check (a run stopped before receipts
+    existed), so no end time is made up. No cash, quantity, stop, cap,
+    pack path, or pack digest is read into or returned by this view.
     """
 
     home = Path(home)
     runs: dict[tuple[str, str, str], dict] = {}
-    for record in _read_journal_records(home):
+    records = _read_journal_records(home)
+    stopped_at = paper_run_stop_times(records)
+    for record in records:
         if record.get("kind") != "tick":
             continue
         venue = record.get("venue")
@@ -1158,12 +1163,17 @@ def _paper_history_view(home: Path) -> dict:
         else:
             parts.append("no refusal")
         parts.append(run["status"])
+        ended_ts_ms = None
+        stop_ts = stopped_at.get((run["venue"], run["pack_id"], run["pair"]))
+        if run["status"] == "closed" and stop_ts is not None and stop_ts * 1000 >= run["last_ts_ms"]:
+            ended_ts_ms = stop_ts * 1000
         exposed_run: dict = {
             "venue": run["venue"],
             "pair": run["pair"],
             "pack_id": run["pack_id"],
             "first_ts_ms": run["first_ts_ms"],
             "last_ts_ms": run["last_ts_ms"],
+            "ended_ts_ms": ended_ts_ms,
             "ticks_total": run["ticks_total"],
             "last_refusal_code": refusal_code,
             "mode": run["mode"],
@@ -2479,6 +2489,19 @@ def create_app(
                 status_code=400,
             )
 
+        # A window pin id is a key in the persisted pin store; a malformed one
+        # is refused before a job exists. A null pin id runs unpinned.
+        pin_id = payload.get("pin_id")
+        if pin_id is not None and not is_valid_pin_id(pin_id):
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": CODE_INVALID_PIN_ID,
+                    "message": INVALID_PIN_ID_MESSAGE,
+                },
+                status_code=400,
+            )
+
         try:
             job = s.jobs.submit(kind=kind, correlation_id=correlation_id, request=payload)
         except QueueFull as qf:
@@ -2651,6 +2674,38 @@ def create_app(
                 "run": run["run"],
                 "variants_tried": run["variants_tried"],
             },
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/jobs/{job_id}/coverage")
+    async def get_job_coverage(request: Request, job_id: str) -> Response:
+        """Serve the coverage manifest of a finished research job's scored window.
+
+        Same session gate as the result route (``_gate_get``); read-only.
+        Coverage describes the data, not the result: a failed or cancelled
+        run that resolved its window keeps it. The stored ``{legacy_receipt,
+        trace}`` result is untouched. A job that has not ended, never
+        resolved its window, or was stored before coverage was kept is 404
+        ``coverage_unavailable``.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        snap = s.jobs.get(job_id)
+        if snap is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
+                status_code=404,
+            )
+        coverage = s.jobs.coverage_for(job_id)
+        if coverage is None:
+            return JSONResponse({"code": JOB_ERROR_COVERAGE_UNAVAILABLE}, status_code=404)
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, "job_id": job_id, "coverage": coverage},
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
