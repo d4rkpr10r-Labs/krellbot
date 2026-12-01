@@ -30,14 +30,22 @@ from krellbot import config as kb_config
 from krellbot import release_policy
 from krellbot.agent import audit as agent_audit
 from krellbot.api.jobs import (
+    BATCH_UNAVAILABLE_MESSAGE,
     JOB_ERROR_ANALYTICS_UNAVAILABLE,
+    JOB_ERROR_BATCH_UNAVAILABLE,
     JOB_ERROR_COSTS_UNAVAILABLE,
     JOB_ERROR_COVERAGE_UNAVAILABLE,
     JOB_ERROR_FILLS_UNAVAILABLE,
+    JOB_ERROR_NOT_A_BATCH,
     JOB_ERROR_NOT_FOUND,
     JOB_ERROR_RESULT_UNAVAILABLE,
     JOB_ERROR_RUN_UNAVAILABLE,
+    JOB_ERROR_UNSUPPORTED_KIND,
     JOB_KIND_RESEARCH_BACKTEST,
+    JOB_KIND_RESEARCH_BATCH,
+    NOT_A_BATCH_MESSAGE,
+    SUPPORTED_JOB_KINDS,
+    UNSUPPORTED_KIND_MESSAGE,
     JobManager,
     QueueFull,
 )
@@ -70,6 +78,7 @@ from krellbot.application.paper import (
     project_paper_run_fills,
     project_portfolio_history,
 )
+from krellbot.application.research_batch import batch_request_refusal
 from krellbot.application.strategy import (
     DraftNotRunnable,
     RevisionNotFound,
@@ -2477,6 +2486,17 @@ def create_app(
         kind = payload.get("kind", JOB_KIND_RESEARCH_BACKTEST)
         if not isinstance(kind, str):
             return JSONResponse({"detail": "invalid body"}, status_code=400)
+        # Only a kind with a handler runs; any other (``export.reproducibility``
+        # included) is refused before a job exists, in fixed words.
+        if kind not in SUPPORTED_JOB_KINDS:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": JOB_ERROR_UNSUPPORTED_KIND,
+                    "message": UNSUPPORTED_KIND_MESSAGE,
+                },
+                status_code=400,
+            )
         correlation_id = payload.get("correlation_id")
         if not isinstance(correlation_id, str):
             correlation_id = ""
@@ -2541,6 +2561,14 @@ def create_app(
                 },
                 status_code=400,
             )
+
+        # A malformed batch (no strategy, no members or more than eight, a
+        # missing field, a window that starts after it ends, a venue outside
+        # the research whitelist) is refused before a job exists.
+        if kind == JOB_KIND_RESEARCH_BATCH:
+            batch_refusal = batch_request_refusal(payload)
+            if batch_refusal is not None:
+                return JSONResponse({"schema_version": SCHEMA_VERSION, **batch_refusal}, status_code=400)
 
         try:
             job = s.jobs.submit(kind=kind, correlation_id=correlation_id, request=payload)
@@ -2777,6 +2805,44 @@ def create_app(
             return JSONResponse({"code": JOB_ERROR_COVERAGE_UNAVAILABLE}, status_code=404)
         return JSONResponse(
             {"schema_version": SCHEMA_VERSION, "job_id": job_id, "coverage": coverage},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/jobs/{job_id}/batch")
+    async def get_job_batch(request: Request, job_id: str) -> Response:
+        """Serve a research.batch job's members, read-only.
+
+        Same session gate as the result route (``_gate_get``). Every member
+        is listed, ``ok`` with its receipt, ``refused`` with its code, or
+        ``not_run``, each with its run record and coverage when its run
+        resolved them; ``state`` is the job's own state now. The batch file
+        names no path, and refusals carry fixed words chosen by code. These
+        are backtest figures, never market performance. An unknown job is
+        404 ``not_found``, a job of another kind 404 ``not_a_batch``.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        snap = s.jobs.get(job_id)
+        if snap is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
+                status_code=404,
+            )
+        if snap.kind != JOB_KIND_RESEARCH_BATCH:
+            return JSONResponse({"code": JOB_ERROR_NOT_A_BATCH, "message": NOT_A_BATCH_MESSAGE}, status_code=404)
+        batch = s.jobs.batch_for(snap.id)
+        if batch is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_BATCH_UNAVAILABLE, "message": BATCH_UNAVAILABLE_MESSAGE},
+                status_code=404,
+            )
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, "job_id": snap.id, "state": batch["state"], "batch": batch["batch"]},
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )

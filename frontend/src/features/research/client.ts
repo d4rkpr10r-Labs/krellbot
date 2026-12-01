@@ -51,7 +51,31 @@ export type ResearchJobSnapshot = {
   id: string;
   state: string;
   error?: { code: string; message: string };
+  /** How far the job got, when its runner reports it (members of a batch, phases of a backtest). */
+  progress?: { done: number; total: number; unit: string };
 };
+
+/** A job's `progress`, or `null` when absent or malformed. */
+function readJobProgress(raw: unknown): { done: number; total: number; unit: string } | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const p = raw as Record<string, unknown>;
+  const { done, total, unit } = p;
+  if (
+    typeof done !== "number" ||
+    typeof total !== "number" ||
+    !Number.isSafeInteger(done) ||
+    !Number.isSafeInteger(total) ||
+    done < 0 ||
+    done > total ||
+    typeof unit !== "string" ||
+    unit === ""
+  ) {
+    return null;
+  }
+  return { done, total, unit };
+}
 
 /** One simulated backtest fill leg. Decimal values stay exact strings. */
 export type FillLeg = {
@@ -292,6 +316,10 @@ export type ResearchClient = {
   getAnalytics?(jobId: string): Promise<ResearchAnalytics | null>;
   /** `null` when the job has no coverage manifest (404) or the body is malformed. */
   getCoverage?(jobId: string): Promise<ResearchCoverage | null>;
+  /** Submit a research.batch job: one strategy over fixed windows. */
+  submitBatch?(request: BatchRunRequest): Promise<ResearchJobSummary>;
+  /** `null` when the job is not a batch, has no batch file (404) or the body is malformed. */
+  getBatch?(jobId: string): Promise<ResearchBatch | null>;
   /** The markets of a saved revision's pack; `null` when they cannot be read. */
   getPackMarkets?(revisionId: string): Promise<PackMarket[] | null>;
   /** A saved revision's strategy id (its pack's `id`); `null` when it cannot be read. */
@@ -607,6 +635,153 @@ export function researchCoverageMissingTitle(coverage: ResearchCoverage): string
   }
   const more = coverage.missing_count - stamps.length;
   return `First missing bars (UTC): ${stamps.join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+}
+
+/** At most this many members run in one research batch. */
+export const RESEARCH_BATCH_MAX_MEMBERS = 8;
+/** The research venues a batch member may name. */
+export const RESEARCH_BATCH_VENUES: readonly string[] = ["kraken", "coinbase"];
+
+/** One fixed window of a batch, sent as a member of `POST /api/v1/research/jobs`. */
+export type BatchMemberRequest = {
+  datasetPath: string;
+  fromMs: number;
+  toMs: number;
+  venue: string;
+  pair: string;
+  timeframe: string;
+};
+
+/** A research.batch request: what every member shares, and the members. */
+export type BatchRunRequest = {
+  feeBps: number;
+  slippageBps?: number;
+  packPath?: string;
+  revisionId?: string;
+  holdoutFromMs?: number;
+  holdoutToMs?: number;
+  members: BatchMemberRequest[];
+};
+
+export type ResearchBatchMemberStatus = "ok" | "refused" | "not_run";
+
+/** One member as `GET /api/v1/jobs/{id}/batch` records it. */
+export type ResearchBatchMember = {
+  index: number;
+  /** The catalog id it named; `null` when it named a CSV path (never echoed). */
+  dataset_id: string | null;
+  venue: string;
+  pair: string;
+  timeframe: string;
+  from_ms: number;
+  to_ms: number;
+  status: ResearchBatchMemberStatus;
+  /** The refusal code of a refused member. */
+  code: string | null;
+  /** Fixed words for that code. */
+  message: string | null;
+  /** The member's receipt, exactly as stored; `null` unless it was scored. */
+  receipt: Record<string, unknown> | null;
+  /** Its run id (M29.1); `null` when the run never resolved every input. */
+  run_id: string | null;
+  /** Its window's coverage (M29.2); `null` when unresolved or malformed. */
+  coverage: ResearchCoverage | null;
+};
+
+/** A research batch: the job's state now, and every member. */
+export type ResearchBatch = {
+  state: string;
+  basis: string;
+  /** Honesty labels the engine sent, e.g. "simulated". */
+  labels: string[];
+  members: ResearchBatchMember[];
+};
+
+const BATCH_MEMBER_STATUSES: readonly string[] = ["ok", "refused", "not_run"];
+
+function readBatchMember(raw: unknown, position: number): ResearchBatchMember | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const m = raw as Record<string, unknown>;
+  const fromMs = m.from_ms;
+  const toMs = m.to_ms;
+  const status = m.status;
+  const receipt = m.receipt;
+  const run = m.run;
+  if (
+    m.index !== position ||
+    typeof m.venue !== "string" ||
+    typeof m.pair !== "string" ||
+    typeof m.timeframe !== "string" ||
+    typeof fromMs !== "number" ||
+    !Number.isSafeInteger(fromMs) ||
+    typeof toMs !== "number" ||
+    !Number.isSafeInteger(toMs) ||
+    typeof status !== "string" ||
+    !BATCH_MEMBER_STATUSES.includes(status) ||
+    (m.dataset_id !== null && typeof m.dataset_id !== "string") ||
+    (m.code !== null && typeof m.code !== "string") ||
+    (m.message !== null && typeof m.message !== "string") ||
+    (receipt !== null && (typeof receipt !== "object" || Array.isArray(receipt))) ||
+    (status === "ok") !== (receipt !== null) ||
+    (run !== null && (typeof run !== "object" || Array.isArray(run)))
+  ) {
+    return null;
+  }
+  const runId = run === null ? null : (run as Record<string, unknown>).run_id;
+  return {
+    index: position,
+    dataset_id: m.dataset_id as string | null,
+    venue: m.venue,
+    pair: m.pair,
+    timeframe: m.timeframe,
+    from_ms: fromMs,
+    to_ms: toMs,
+    status: status as ResearchBatchMemberStatus,
+    code: m.code as string | null,
+    message: m.message as string | null,
+    receipt: receipt as Record<string, unknown> | null,
+    // A run id that is not a sha256 reads unavailable, never shown as one.
+    run_id: typeof runId === "string" && SHA256_HEX.test(runId) ? runId : null,
+    coverage: m.coverage === null ? null : readResearchCoverage({ coverage: m.coverage }),
+  };
+}
+
+/**
+ * Validate a batch body. A malformed member makes the whole batch
+ * unavailable rather than a row that invents or drops a member; a malformed
+ * coverage reads unavailable on its own row.
+ */
+export function readResearchBatch(raw: unknown): ResearchBatch | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const batch = obj.batch;
+  if (typeof obj.state !== "string" || batch === null || typeof batch !== "object" || Array.isArray(batch)) {
+    return null;
+  }
+  const b = batch as Record<string, unknown>;
+  if (
+    typeof b.basis !== "string" ||
+    !Array.isArray(b.labels) ||
+    !b.labels.every((label) => typeof label === "string") ||
+    !Array.isArray(b.members) ||
+    b.members.length === 0 ||
+    b.members.length > RESEARCH_BATCH_MAX_MEMBERS
+  ) {
+    return null;
+  }
+  const members: ResearchBatchMember[] = [];
+  for (const [position, rawMember] of b.members.entries()) {
+    const member = readBatchMember(rawMember, position);
+    if (member === null) {
+      return null;
+    }
+    members.push(member);
+  }
+  return { state: obj.state, basis: b.basis, labels: b.labels as string[], members };
 }
 
 function readFiniteNumber(value: unknown): number | null {
@@ -1131,6 +1306,10 @@ export function createHttpClient(): ResearchClient {
       if (error !== undefined) {
         snap.error = error;
       }
+      const progress = readJobProgress((raw as { progress?: unknown }).progress);
+      if (progress !== null) {
+        snap.progress = progress;
+      }
       return snap;
     },
     async getCosts(jobId: string): Promise<ResearchCosts | null> {
@@ -1156,6 +1335,46 @@ export function createHttpClient(): ResearchClient {
         `/api/v1/jobs/${encodeURIComponent(jobId)}/coverage`,
       );
       return readResearchCoverage(raw);
+    },
+    async submitBatch(request: BatchRunRequest): Promise<ResearchJobSummary> {
+      const body: Record<string, unknown> = {
+        kind: "research.batch",
+        correlation_id: "research-ui",
+        fee_bps: request.feeBps,
+        members: request.members.map((member) => ({
+          dataset_csv: member.datasetPath,
+          from_ms: member.fromMs,
+          to_ms: member.toMs,
+          venue: member.venue,
+          pair: member.pair,
+          timeframe: member.timeframe,
+        })),
+      };
+      if (typeof request.slippageBps === "number") {
+        body.slippage_bps = request.slippageBps;
+      }
+      if (request.revisionId) {
+        body.revision_id = request.revisionId;
+      } else if (request.packPath) {
+        body.pack_path = request.packPath;
+      }
+      if (typeof request.holdoutFromMs === "number") {
+        body.holdout_from_ms = request.holdoutFromMs;
+      }
+      if (typeof request.holdoutToMs === "number") {
+        body.holdout_to_ms = request.holdoutToMs;
+      }
+      const raw = (await postJson("/api/v1/research/jobs", body)) as {
+        id?: string;
+        state?: string;
+      };
+      return { id: String(raw.id ?? ""), state: String(raw.state ?? "") };
+    },
+    async getBatch(jobId: string): Promise<ResearchBatch | null> {
+      const raw = await getJson(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/batch`,
+      );
+      return readResearchBatch(raw);
     },
     async getResultDownload(jobId: string): Promise<Response> {
       const response = await fetch(

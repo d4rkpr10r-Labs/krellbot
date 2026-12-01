@@ -11,6 +11,7 @@ v1 API exposes at:
   * ``GET  /api/v1/jobs/{id}/run`` (run record, see ``run_for``)
   * ``GET  /api/v1/jobs/{id}/analytics`` (side-car, see ``analytics_for``)
   * ``GET  /api/v1/jobs/{id}/coverage`` (coverage manifest, see ``coverage_for``)
+  * ``GET  /api/v1/jobs/{id}/batch`` (a research.batch's members, see ``batch_for``)
   * ``GET  /api/v1/events``
 
 Jobs expose bounded execution and typed observable status.
@@ -39,6 +40,16 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from krellbot.application.research_batch import (
+    BATCH_PROGRESS_UNIT,
+    CODE_MEMBER_CANCELLED,
+    CODE_MEMBER_FAILED,
+    MemberOutcome,
+    batch_members,
+    batch_request_refusal,
+    new_batch_document,
+    run_batch,
+)
 from krellbot.paths import atomic_write
 from krellbot.research.holdout_locks import (
     CODE_HOLDOUT_LOCK_NOT_SAVED,
@@ -68,7 +79,12 @@ SCHEMA_VERSION = "1"
 DATASET_CATALOG_FILENAME = "datasets.json"
 
 JOB_KIND_RESEARCH_BACKTEST = "research.backtest"
+JOB_KIND_RESEARCH_BATCH = "research.batch"
+# Declared, but it has no handler yet, so a submission of it is refused.
 JOB_KIND_EXPORT_REPRODUCIBILITY = "export.reproducibility"
+# The kinds the default runner has a handler for; the API refuses any other
+# kind before a job exists (``unsupported_kind``).
+SUPPORTED_JOB_KINDS = frozenset({JOB_KIND_RESEARCH_BACKTEST, JOB_KIND_RESEARCH_BATCH})
 
 JOB_STATE_QUEUED = "queued"
 JOB_STATE_RUNNING = "running"
@@ -91,6 +107,14 @@ JOB_ERROR_COSTS_UNAVAILABLE = "costs_unavailable"
 JOB_ERROR_RUN_UNAVAILABLE = "run_unavailable"
 JOB_ERROR_ANALYTICS_UNAVAILABLE = "analytics_unavailable"
 JOB_ERROR_COVERAGE_UNAVAILABLE = "coverage_unavailable"
+JOB_ERROR_UNSUPPORTED_KIND = "unsupported_kind"
+JOB_ERROR_NOT_A_BATCH = "not_a_batch"
+JOB_ERROR_BATCH_UNAVAILABLE = "batch_unavailable"
+JOB_ERROR_BATCH_NOT_SAVED = "batch_not_saved"
+UNSUPPORTED_KIND_MESSAGE = "Krellbot cannot run jobs of this kind. Submit research.backtest or research.batch."
+NOT_A_BATCH_MESSAGE = "This job is not a batch."
+BATCH_UNAVAILABLE_MESSAGE = "This batch has no recorded members."
+BATCH_NOT_SAVED_MESSAGE = "Krellbot could not save this batch's members, so the batch did not finish."
 
 # A pinned run whose window could not be written to the pin file keeps its
 # result; its run record says so in these words.
@@ -104,6 +128,8 @@ WINDOW_PIN_NOT_SAVED_NOTE = (
 FILLS_DIRNAME = "research-fills"
 COSTS_DIRNAME = "research-costs"
 ANALYTICS_DIRNAME = "research-analytics"
+# A research.batch job's members (``application/research_batch``).
+BATCHES_DIRNAME = "research-batches"
 # Job ids are ``secrets.token_urlsafe`` text; a side-car path is only ever
 # built from such an id, so a restored record cannot point outside its dir.
 _SIDE_CAR_JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -823,6 +849,12 @@ class JobControl:
         self._manager = manager
         self._job_id = job_id
 
+    @property
+    def job_id(self) -> str:
+        """The id of the job this control belongs to (the manager's own, never request text)."""
+
+        return self._job_id
+
     def cancel_requested(self) -> bool:
         return self._manager._cancel_requested(self._job_id)
 
@@ -862,6 +894,9 @@ class _InternalJob:
     # A confirmation run's recorded reveal (see ``_record_holdout``); ``None``
     # until one is recorded, and for every other run.
     holdout_reveal: dict | None = None
+    # A research.batch job's member run records, as its batch file holds
+    # them; read only to count variants tried. Empty for every other job.
+    member_runs: list = field(default_factory=list)
 
     def snapshot(self) -> JobV1:
         return copy.deepcopy(self.job)
@@ -997,6 +1032,58 @@ class JobManager:
         except (OSError, TypeError, ValueError):
             return
 
+    def _batch_path(self, job_id: str) -> Path | None:
+        if not isinstance(job_id, str) or _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:
+            return None
+        return self._home / BATCHES_DIRNAME / f"{job_id}.json"
+
+    def _persist_batch(self, job_id: str, document: dict) -> bool:
+        """Write a research.batch job's batch file; whether it was written.
+
+        The file lives outside ``research-jobs/`` and is rewritten whole, by
+        an atomic write, each time a member is recorded.
+        """
+        path = self._batch_path(job_id)
+        if path is None:
+            return False
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write(path, json.dumps(document).encode("utf-8"))
+        except (OSError, TypeError, ValueError):
+            return False
+        return True
+
+    def _read_batch(self, job_id: str) -> dict | None:
+        """A research.batch job's batch file, when it is readable and names that job."""
+        path = self._batch_path(job_id)
+        if path is None:
+            return None
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(document, dict) or document.get("job_id") != job_id:
+            return None
+        return document
+
+    @staticmethod
+    def _member_runs(document: dict | None) -> list:
+        """The run records a batch file's members carry."""
+        members = document.get("members") if isinstance(document, dict) else None
+        if not isinstance(members, list):
+            return []
+        return [member["run"] for member in members if isinstance(member, dict) and isinstance(member.get("run"), dict)]
+
+    def _start_batch(self, internal: _InternalJob) -> None:
+        """List every member of a new batch job in its batch file, each ``not_run`` until it runs.
+
+        A batch cancelled while queued keeps its members this way. A request
+        the API would refuse writes nothing.
+        """
+        members = batch_members(internal.request)
+        if members is not None:
+            self._persist_batch(internal.id, new_batch_document(internal.id, members))
+
     def _restore_jobs(self) -> None:
         records = []
         for path in (self._home / "research-jobs").glob("*.json"):
@@ -1015,6 +1102,9 @@ class JobManager:
                 run=run if isinstance(run, dict) else None,
                 coverage=coverage if isinstance(coverage, dict) else None,
             )
+            if internal.kind == JOB_KIND_RESEARCH_BATCH:
+                # The members a batch recorded before it stopped, for variants tried.
+                internal.member_runs = self._member_runs(self._read_batch(internal.id))
             if job.state not in JOB_STATES_TERMINAL:
                 job.state = JOB_STATE_INTERRUPTED
                 job.finished_at = _now_iso()
@@ -1124,6 +1214,8 @@ class JobManager:
                 )
 
             self._persist_job(internal)
+            if kind == JOB_KIND_RESEARCH_BATCH:
+                self._start_batch(internal)
             snapshot = internal.snapshot()
 
         self._wake.set()
@@ -1152,7 +1244,9 @@ class JobManager:
         The caller can distinguish those by combining this with
         :meth:`get`: a known job with ``state == "succeeded"`` and a
         ``None`` value indicates a missing receipt, which the contract
-        treats as a 500-class internal failure.
+        treats as a 500-class internal failure, except for a research.batch
+        job, which stores no single result: its members are its batch file
+        (:meth:`batch_for`).
         """
 
         with self._lock:
@@ -1240,8 +1334,9 @@ class JobManager:
         stored before run records were kept. ``variants_tried`` is read-only:
         the number of distinct ``pack_sha256`` across stored run records that
         share this record's ``strategy_id`` and ``data_manifest_sha256``,
-        failed and cancelled runs included. It is ``None`` when this record
-        names no strategy or no dataset, never a guessed zero.
+        failed and cancelled runs included, research.batch members among
+        them. It is ``None`` when this record names no strategy or no
+        dataset, never a guessed zero.
         """
 
         with self._lock:
@@ -1253,11 +1348,12 @@ class JobManager:
             manifest = _record_text(record, "inputs", "data_manifest_sha256")
             variants: int | None = None
             if strategy_id is not None and manifest is not None:
+                stored = [run for other in self._jobs.values() for run in (other.run, *other.member_runs)]
                 packs = {
-                    _record_text(other.run, "inputs", "pack_sha256")
-                    for other in self._jobs.values()
-                    if _record_text(other.run, "request", "strategy_id") == strategy_id
-                    and _record_text(other.run, "inputs", "data_manifest_sha256") == manifest
+                    _record_text(other, "inputs", "pack_sha256")
+                    for other in stored
+                    if _record_text(other, "request", "strategy_id") == strategy_id
+                    and _record_text(other, "inputs", "data_manifest_sha256") == manifest
                 }
                 packs.discard(None)
                 variants = len(packs)
@@ -1355,6 +1451,28 @@ class JobManager:
             if not isinstance(internal.coverage, dict):
                 return None
             return copy.deepcopy(internal.coverage)
+
+    def batch_for(self, job_id: str) -> dict | None:
+        """Return ``{"state", "batch"}`` for a known research.batch job, or ``None``.
+
+        ``batch`` is the job's batch file as last written: every member, each
+        ``ok``, ``refused`` or ``not_run``. ``state`` is the job's own state
+        now, so a batch a restart interrupted reads ``interrupted`` with the
+        members it recorded. The path is built from the known job's stored
+        id, never from the caller's text. ``None`` covers an unknown job, a
+        job of another kind and a batch file that cannot be read.
+        """
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if internal is None or internal.kind != JOB_KIND_RESEARCH_BATCH:
+                return None
+            stored_id = internal.id
+            state = internal.job.state
+        document = self._read_batch(stored_id)
+        if document is None:
+            return None
+        return {"state": state, "batch": document}
 
     def cancel(self, job_id: str) -> JobV1 | None:
         """Cancel ``job_id`` if known and not already terminal. Idempotent.
@@ -1600,8 +1718,9 @@ class JobManager:
                         # and do not coerce missing fields to ``0``. The
                         # contract keeps the receipt bytes identical to
                         # the runner's output. The result route reads
-                        # this object verbatim.
-                        internal.result = _extract_result(outcome)
+                        # this object verbatim. A batch stores no single
+                        # result: its runner already wrote its batch file.
+                        internal.result = None if internal.kind == JOB_KIND_RESEARCH_BATCH else _extract_result(outcome)
                         # Per-bar fills and costs go to side-cars, written
                         # before the job reads as succeeded so their routes
                         # serve them as soon as the result route does.
@@ -1878,14 +1997,175 @@ class JobManager:
         ``{"ok": False, "code": "cancelled"}`` with what it resolved; the
         worker stores no result for it. Without ``control`` the run is the
         same and never stops early.
+
+        It dispatches on the request's ``kind``: a research.backtest (also a
+        request that names no kind) runs as above, a research.batch runs its
+        members (``_run_batch``), and any other kind is refused with
+        ``unsupported_kind``; the API refuses those before a job exists.
         """
 
         identity = resolved if resolved is not None else {}
-        outcome = self._run_default(request_payload, identity, control)
+        kind = request_payload.get("kind", JOB_KIND_RESEARCH_BACKTEST)
+        if kind == JOB_KIND_RESEARCH_BATCH:
+            outcome = self._run_batch(request_payload, control)
+        elif kind == JOB_KIND_RESEARCH_BACKTEST:
+            outcome = self._run_default(request_payload, identity, control)
+        else:
+            outcome = {"ok": False, "code": JOB_ERROR_UNSUPPORTED_KIND, "message": UNSUPPORTED_KIND_MESSAGE}
         outcome["run_identity"] = dict(identity)
         return outcome
 
-    def _run_default(self, request_payload: dict, identity: dict, control: JobControl | None = None) -> dict:
+    def _run_batch(self, request_payload: dict, control: JobControl | None) -> dict:
+        """Run a research.batch job's members in order (``application/research_batch``).
+
+        Each member runs through ``ResearchService`` as a research.backtest
+        does (``_run_batch_member``). With ``control``, the cancel flag is
+        checked before every member and progress counts the members done;
+        the batch file is rewritten as each member is recorded, so a cancel
+        or a restart keeps the members already done. A batch cut short by a
+        cancel returns ``{"ok": False, "code": "cancelled"}``, and the worker
+        stores no success for it. A batch whose file could not be written
+        fails: its members would not be on record. A batch that recorded
+        every member reads ``succeeded`` even when every member was refused:
+        the job's state says the batch ran, its members say what scored.
+        """
+
+        refusal = batch_request_refusal(request_payload)
+        if refusal is not None:
+            return {"ok": False, **refusal}
+        # The batch file is written only for the manager's own job.
+        job_id = control.job_id if control is not None else ""
+        saved = {"last": control is None}
+
+        def report(done: int, total: int) -> None:
+            if control is not None:
+                control.report(done, total, BATCH_PROGRESS_UNIT)
+
+        def on_member(document: dict, index: int) -> None:
+            if control is None:
+                return
+            run = document["members"][index].get("run")
+            if isinstance(run, dict):
+                with self._lock:
+                    internal = self._jobs.get(job_id)
+                    if internal is not None:
+                        internal.member_runs.append(copy.deepcopy(run))
+            saved["last"] = self._persist_batch(job_id, document)
+
+        batch = run_batch(
+            request_payload,
+            job_id=job_id,
+            run_member=lambda member_payload: self._run_batch_member(member_payload, control),
+            stop_requested=control.cancel_requested if control is not None else None,
+            report=report,
+            on_member=on_member,
+        )
+        if batch.stopped:
+            return {"ok": False, "code": JOB_STATE_CANCELLED, "message": CANCELLED_BEFORE_DONE_MESSAGE}
+        if not saved["last"]:
+            return {"ok": False, "code": JOB_ERROR_BATCH_NOT_SAVED, "message": BATCH_NOT_SAVED_MESSAGE}
+        correlation_id = str(request_payload.get("correlation_id") or "")
+        return {"ok": True, "result_ref": f"batch:{correlation_id}:{job_id}"}
+
+    def _run_batch_member(self, member_payload: dict, control: JobControl | None = None) -> MemberOutcome:
+        """Run one batch member as a research.backtest and return its ``MemberOutcome``.
+
+        A fresh identity per member, so its run record names its own inputs
+        only. The run is the nominal one alone (``batch_member``), through
+        ``ResearchService``, so it meets the holdout lock (M29.6) as a single
+        run does, before its data checkpoint: a lock it breaks refuses it
+        with the service's code. A scored member is then kept, or not, as
+        the worker keeps a single job's result (``_keep_batch_member``). A
+        run that raises is recorded with ``job_failed`` and what it had
+        resolved.
+
+        With ``control`` the member also checks the cancel flag at each of
+        its own phase boundaries (M29.4's checkpoint, without its progress
+        reports), so a cancel stops it there as it stops a single run.
+
+        Like a single job, the record of a member refused after it scored
+        names what it resolved and no receipt digest; a cancelled one keeps
+        the inputs it resolved (its receipt's, when it scored).
+        """
+
+        identity: dict = {}
+        try:
+            # With ``control``, M29.4's checkpoint stops the member at its next
+            # phase boundary once a cancel is requested (``cancelled``).
+            outcome = self._run_default(member_payload, identity, control, batch_member=True)
+        except Exception:  # noqa: BLE001 — recorded with a closed code, never its text
+            outcome = {"ok": False, "code": CODE_MEMBER_FAILED}
+        receipt = outcome.get("legacy_receipt") if outcome.get("ok") is True else None
+        scored = isinstance(receipt, dict) and bool(receipt)
+        code = outcome.get("code")
+        coverage = outcome.get("coverage")
+        if scored:
+            state = JOB_STATE_SUCCEEDED
+        elif code == CODE_MEMBER_CANCELLED:
+            state = JOB_STATE_CANCELLED
+        else:
+            state = JOB_STATE_FAILED
+        kept_receipt = receipt if scored else None
+        if scored:
+            code = self._keep_batch_member(member_payload, outcome, identity, control)
+            if code == CODE_MEMBER_CANCELLED:
+                scored, state = False, JOB_STATE_CANCELLED
+            elif code is not None:
+                scored, state, kept_receipt = False, JOB_STATE_FAILED, None
+        return MemberOutcome(
+            ok=scored,
+            code=None if scored else (code if isinstance(code, str) and code else CODE_MEMBER_FAILED),
+            receipt=receipt if scored else None,
+            run=build_run_record(
+                state=state,
+                request=member_payload,
+                identity=identity,
+                receipt=kept_receipt,
+                receipt_digest=receipt_canonical_sha256(receipt) if scored else None,
+            ),
+            coverage=coverage if isinstance(coverage, dict) else None,
+        )
+
+    def _keep_batch_member(
+        self, member_payload: dict, outcome: dict, identity: dict, control: JobControl | None
+    ) -> str | None:
+        """Keep a scored member's result as the worker keeps a single job's; ``None``, or why not.
+
+        The same steps as ``_run_job``, on the member: the holdout store's
+        writer lock first (``_holdout_store_held``), then the manager lock,
+        under which the cancel flag is read and the member's holdout lock is
+        recorded (``_record_holdout``, with the batch job's id and the
+        member's run id). A cancel requested by then keeps nothing and writes
+        nothing to the store (``cancelled``); a lock the store refuses or
+        cannot save refuses the member with that code. Without ``control``
+        (a runner called outside the worker) nothing is recorded, as for a
+        single run.
+        """
+
+        if control is None:
+            return None
+        with self._lock:
+            batch_job = self._jobs.get(control.job_id)
+            cancel_event = batch_job.cancel_event if batch_job is not None else threading.Event()
+        # The member as a job of its own for the holdout writers: the batch's id, the member's request.
+        member_job = _InternalJob(
+            id=control.job_id,
+            kind=JOB_KIND_RESEARCH_BACKTEST,
+            correlation_id="",
+            created_at="",
+            request=member_payload,
+        )
+        store = ExitStack()
+        store_held = store.enter_context(self._holdout_store_held(outcome, None, cancel_event))
+        with store, self._lock:
+            if cancel_event.is_set():
+                return CODE_MEMBER_CANCELLED
+            refusal = self._record_holdout(member_job, outcome, identity, store_held=store_held)
+        return None if refusal is None else refusal["code"]
+
+    def _run_default(
+        self, request_payload: dict, identity: dict, control: JobControl | None = None, *, batch_member: bool = False
+    ) -> dict:
         from krellbot import __version__ as engine_version
         from krellbot.application.research import (
             RUN_PHASES,
@@ -1895,12 +2175,15 @@ class JobManager:
             window_pin_for,
         )
 
-        # Every research phase, then storing the result (the worker's).
+        # Every research phase, then storing the result (the worker's). A
+        # batch member checks the cancel flag at the same points but reports
+        # no progress of its own: the batch counts members.
         progress_total = len(RUN_PHASES) + 1
         if control is not None:
             if control.cancel_requested():
                 return _stopped_outcome(identity, None)
-            control.report(0, progress_total, BACKTEST_PROGRESS_UNIT)
+            if not batch_member:
+                control.report(0, progress_total, BACKTEST_PROGRESS_UNIT)
         identity["engine_version"] = engine_version
         pack_path = request_payload.get("pack_path", "")
         revision_id = request_payload.get("revision_id")
@@ -1996,16 +2279,17 @@ class JobManager:
             def checkpoint(phase: str, resolved: dict) -> None:
                 reached["resolved"] = resolved
                 control.stop_if_cancelled()
-                if phase in RUN_PHASES:
+                if phase in RUN_PHASES and not batch_member:
                     control.report(RUN_PHASES.index(phase) + 1, progress_total, BACKTEST_PROGRESS_UNIT)
 
         # The job stores the trade list and risk metrics, so only this
         # service builds them (for the nominal run, not the cost reruns).
-        service = ResearchService(home=self._home, analytics=True, checkpoint=checkpoint)
+        # A batch member is scored once: its row reads only its receipt.
+        service = ResearchService(home=self._home, analytics=not batch_member, checkpoint=checkpoint)
         # The nominal run is the stored result; the zero-cost and stressed
         # reruns only complete the costs side-car.
         try:
-            result = service.run_with_cost_reruns(request)
+            result = service.run(request) if batch_member else service.run_with_cost_reruns(request)
         except JobCancelled:
             return _stopped_outcome(identity, reached.get("resolved"))
         # The coverage of the scored window, when the run resolved it; kept
