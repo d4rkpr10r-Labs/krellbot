@@ -13,8 +13,12 @@ const PARAMETERS = [
   { path: "risk.stop.pct", type: "number", values: [2.5, 5] },
 ];
 
+// Seeded once: a seeded pack id carries a random suffix.
+const PLAIN = seedOwnedStrategyPack("Synthetic sweep");
+const DECLARED: Record<string, unknown> = { ...PLAIN, parameters: PARAMETERS };
+
 function declaredPack(): Record<string, unknown> {
-  return { ...seedOwnedStrategyPack("Synthetic sweep"), parameters: PARAMETERS };
+  return structuredClone(DECLARED);
 }
 
 function setup(bytes: string) {
@@ -31,8 +35,7 @@ function setup(bytes: string) {
 }
 
 it("keeps a pack with declared parameters out of the guided form", () => {
-  const plain = seedOwnedStrategyPack("Synthetic sweep");
-  expect(readOwnedStrategy(plain)).not.toBeNull();
+  expect(readOwnedStrategy(structuredClone(PLAIN))).not.toBeNull();
   expect(readOwnedStrategy(declaredPack())).toBeNull();
 
   setup(JSON.stringify(declaredPack()));
@@ -55,7 +58,7 @@ it("saves a label edit with the declared parameters intact", async () => {
 });
 
 it("saves parameters added in Technical JSON and stops offering the form", async () => {
-  const { client, raw } = setup(JSON.stringify(seedOwnedStrategyPack("Synthetic sweep")));
+  const { client, raw } = setup(JSON.stringify(PLAIN));
   expect(screen.getByTestId("owned-strategy-form")).toBeDefined();
 
   fireEvent.change(raw, { target: { value: JSON.stringify(declaredPack(), null, 2) } });
