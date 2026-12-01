@@ -45,6 +45,13 @@ Strategy compatibility contracts:
     (`research.window_pins`): a pinned window that resolves to other bytes
     refuses with `window_changed`. The service only reads the pin store;
     the job layer records a pin only for a job that succeeds.
+  * An optional `checkpoint` (the research job runner's) is called at each
+    phase boundary in `RUN_PHASES`, with the phase just finished and what
+    the nominal run resolved (see `ResearchService`). It may raise to stop
+    the run there, and the exception then leaves `run` and
+    `run_with_cost_reruns` with no result. No phase is cut short, a
+    `Backtester.run()` included, and the checkpoint changes nothing the run
+    computes.
 """
 
 from __future__ import annotations
@@ -133,6 +140,22 @@ _HUNDRED = Decimal(100)
 
 FetchFn = Callable[[str, str, str], list[Candle]]
 
+# The phase boundaries a `checkpoint` sees, in order. The first three belong
+# to the nominal run: its inputs and window resolved, its backtest run, its
+# receipt, trace, fills, costs and analytics built. The last two follow each
+# cost rerun.
+PHASE_DATA = "data"
+PHASE_BACKTEST = "backtest"
+PHASE_RECEIPT = "receipt"
+PHASE_GROSS_RERUN = "gross_rerun"
+PHASE_STRESSED_RERUN = "stressed_rerun"
+RUN_PHASES: tuple[str, ...] = (PHASE_DATA, PHASE_BACKTEST, PHASE_RECEIPT, PHASE_GROSS_RERUN, PHASE_STRESSED_RERUN)
+# The run inputs the nominal run resolves before its backtest.
+RESOLVED_RUN_INPUT_KEYS: tuple[str, ...] = ("pair", "tf", "fee_bps", "slippage_bps", "slippage_mult")
+
+# ``checkpoint(phase, resolved)``: see `ResearchService`.
+Checkpoint = Callable[[str, dict], None]
+
 
 @dataclass(frozen=True)
 class ResearchRequest:
@@ -208,12 +231,30 @@ class ResearchService:
     (``ResearchResult.analytics``). Only the research job runner, which
     stores them, turns it on; the CLI and the agent tools leave it off and
     never pay for them.
+
+    `checkpoint`, when given, is called as ``checkpoint(phase, resolved)``
+    at each boundary in `RUN_PHASES` the run reaches. ``resolved`` is what
+    the nominal run had resolved before its backtest: ``run_inputs`` (the
+    `RESOLVED_RUN_INPUT_KEYS`, defaults applied) and ``coverage``. A run
+    refused before its backtest reaches no boundary. The checkpoint may
+    raise to stop the run at that boundary; nothing is caught, so the
+    exception leaves `run` or `run_with_cost_reruns` and no result is
+    returned. The research job runner checks its cancel flag and reports
+    progress here; the CLI and the agent tools pass none.
     """
 
-    def __init__(self, home: Path, *, fetch: FetchFn | None = None, analytics: bool = False) -> None:
+    def __init__(
+        self,
+        home: Path,
+        *,
+        fetch: FetchFn | None = None,
+        analytics: bool = False,
+        checkpoint: Checkpoint | None = None,
+    ) -> None:
         self._home = Path(home)
         self._fetch = fetch
         self._analytics = bool(analytics)
+        self._checkpoint = checkpoint
 
     @property
     def home(self) -> Path:
@@ -238,7 +279,7 @@ class ResearchService:
         if with_analytics is None:
             with_analytics = self._analytics
         resolved: dict = {}
-        result = self._run(request, resolved, with_analytics=with_analytics)
+        result = self._run(request, resolved, with_analytics=with_analytics, checkpoint=self._checkpoint)
         coverage = resolved.get("coverage")
         return result if coverage is None else replace(result, coverage=coverage)
 
@@ -249,6 +290,7 @@ class ResearchService:
         *,
         with_coverage: bool = True,
         with_analytics: bool = False,
+        checkpoint: Checkpoint | None = None,
     ) -> ResearchResult:
         """`run`'s body; records the window's coverage in `resolved` once known.
 
@@ -256,7 +298,8 @@ class ResearchService:
         run's window again, so it neither rebuilds the coverage manifest nor
         checks the window pin (`run_with_cost_reruns` ties it to the nominal
         run's bytes instead). It leaves ``with_analytics`` off: a rerun needs
-        only its return.
+        only its return. It passes no ``checkpoint`` either:
+        `run_with_cost_reruns` reaches one boundary after each rerun.
         """
         refusal = self._validate_request(request)
         if refusal is not None:
@@ -455,6 +498,15 @@ class ResearchService:
                 detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
                 refusal=refusal,
             )
+        # Every input is resolved and every pre-backtest check has passed.
+        resolved["run_inputs"] = {
+            "pair": pair,
+            "tf": timeframe,
+            "fee_bps": fee_bps,
+            "slippage_bps": slippage_bps,
+            "slippage_mult": slippage_mult,
+        }
+        _reach(checkpoint, PHASE_DATA, resolved)
         decision_bar = len(candles) - 1
         evaluated: dict = {}
         runners: list[Backtester] = []
@@ -498,6 +550,7 @@ class ResearchService:
                 detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
                 refusal=refusal,
             )
+        _reach(checkpoint, PHASE_BACKTEST, resolved)
         bt = runners[0]
         receipt_pack = evaluated["pack"]
         try:
@@ -590,6 +643,7 @@ class ResearchService:
             except ArithmeticError:
                 # As for costs: the receipt stands and the analytics read unavailable.
                 analytics = None
+        _reach(checkpoint, PHASE_RECEIPT, resolved)
         return ResearchResult(
             ok=True,
             legacy_receipt=receipt,
@@ -630,13 +684,16 @@ class ResearchService:
         receipt = result.legacy_receipt if isinstance(result.legacy_receipt, dict) else {}
         data_sha = receipt.get("data_manifest_sha256")
         data_sha = data_sha if isinstance(data_sha, str) else None
+        nominal = _nominal_resolved(result)
         gross = self.cost_rerun_return_pct(request, fee_bps=0, slippage_bps=0, data_manifest_sha256=data_sha)
+        _reach(self._checkpoint, PHASE_GROSS_RERUN, nominal)
         stressed = self.cost_rerun_return_pct(
             request,
             fee_bps=stressed_fee_bps,
             slippage_bps=stressed_slippage_bps,
             data_manifest_sha256=data_sha,
         )
+        _reach(self._checkpoint, PHASE_STRESSED_RERUN, nominal)
         costs = {
             **result.costs,
             "gross_return_pct": _decimal_text(gross),
@@ -826,6 +883,32 @@ class ResearchService:
         output, not venue execution or fill certainty.
         """
         return shared_decision_trace(pack, candles)
+
+
+# ---- checkpoints ---------------------------------------------------------
+
+
+def _reach(checkpoint: Checkpoint | None, phase: str, resolved: dict) -> None:
+    """Call ``checkpoint`` at ``phase`` with what the nominal run resolved; no-op without one."""
+    if checkpoint is None:
+        return
+    run_inputs = resolved.get("run_inputs")
+    checkpoint(
+        phase,
+        {
+            "run_inputs": dict(run_inputs) if isinstance(run_inputs, dict) else {},
+            "coverage": resolved.get("coverage"),
+        },
+    )
+
+
+def _nominal_resolved(result: ResearchResult) -> dict:
+    """What a completed nominal run resolved, as its receipt and coverage state it."""
+    receipt = result.legacy_receipt if isinstance(result.legacy_receipt, dict) else {}
+    return {
+        "run_inputs": {key: receipt.get(key) for key in RESOLVED_RUN_INPUT_KEYS},
+        "coverage": result.coverage,
+    }
 
 
 # ---- venues --------------------------------------------------------------
