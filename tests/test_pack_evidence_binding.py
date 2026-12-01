@@ -869,6 +869,36 @@ def test_a_confirmation_run_whose_reveal_is_not_on_record_is_refused_never_in_sa
     assert record["validation"]["status"] == "in_sample_only"
 
 
+def _without_the_confirmation_echo(payload: dict) -> None:
+    del payload["run"]["request"]["confirmation"]
+
+
+@pytest.mark.parametrize(
+    ("window", "sample", "code"),
+    [(OVER_HOLDOUT, "out_of_sample", None), ({}, None, "confirmation_window_beyond_holdout")],
+    ids=["only-the-holdout", "beyond-the-holdout"],
+)
+def test_a_run_with_a_recorded_reveal_is_a_confirmation_run_even_without_the_echo(
+    home: Path, window: dict, sample: str | None, code: str | None
+) -> None:
+    _app, _headers, [locking, confirmation], jobs = _lock_then_confirm(home, window=window)
+    _edit_stored_job(home, jobs[1], _without_the_confirmation_echo)
+    app, headers = _restarted(home)
+    assert "confirmation" not in _job_reads(app, headers, jobs[1])["run"]["run"]["request"]
+
+    historical = _evidence(app, headers)["results"]["historical"]
+
+    # A recorded reveal is never listed in-sample: it is out-of-sample under the same checks, or refused.
+    in_sample = [entry["run_id"] for entry in historical["runs"] if entry["sample"] == "in_sample"]
+    assert in_sample == [locking["run_id"]]
+    if sample is not None:
+        [confirmed] = [entry for entry in historical["runs"] if entry["run_id"] == confirmation["run_id"]]
+        assert confirmed["sample"] == sample
+        assert confirmed["out_of_sample"]["holdout_reveal"]["reveal_number"] == 1
+    else:
+        assert historical["refused"] == [{"run_id": confirmation["run_id"], "code": code}]
+
+
 def _lock_file_missing(home: Path, _job_id: str) -> None:
     holdout_locks_path(home).unlink()
 

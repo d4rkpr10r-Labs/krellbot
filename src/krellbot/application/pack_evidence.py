@@ -322,8 +322,13 @@ def _holdout_reveal(
 ) -> dict | None:
     """A confirmation run's checked reveal; ``None`` for any other run.
 
-    A confirmation run (``request.confirmation`` is ``True``) scored a
-    locked holdout, so it is never in-sample. It is out-of-sample only when
+    A confirmation run scored a locked holdout, so it is never in-sample. A
+    run is one when its request echoes ``confirmation: true`` or its record
+    shows a reveal recorded (``holdout_reveal.recorded`` is ``True``),
+    whatever the echo says: a reveal is never hidden in-sample. One that
+    echoes the request but shows no reveal recorded, with an integer count
+    of at least 1, is refused ``holdout_reveal_unrecorded``. It is
+    out-of-sample only when
     its run record shows the reveal recorded, the strategy's holdout lock
     file (M29.6) holds that reveal (same run id, receipt digest and count),
     and every bar it scored lies inside the lock's bounds: both the window
@@ -335,11 +340,12 @@ def _holdout_reveal(
     """
 
     request = run.get("request") if isinstance(run.get("request"), dict) else {}
-    if request.get("confirmation") is not True:
-        return None
     recorded = run.get("holdout_reveal")
+    claims_reveal = isinstance(recorded, dict) and recorded.get("recorded") is True
+    if request.get("confirmation") is not True and not claims_reveal:
+        return None
     count = recorded.get("count") if isinstance(recorded, dict) else None
-    if not isinstance(recorded, dict) or recorded.get("recorded") is not True or type(count) is not int or count < 1:
+    if not claims_reveal or type(count) is not int or count < 1:
         raise EvidenceRefused(CODE_HOLDOUT_REVEAL_UNRECORDED)
     if locks is None:
         raise EvidenceRefused(CODE_HOLDOUT_LOCKS_UNREADABLE)
