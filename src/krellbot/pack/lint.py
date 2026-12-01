@@ -9,6 +9,10 @@ cannot express:
     * nesting depth (conditions can only nest 3 deep)
     * lookback budget (max lookback across indicators + 1 must be <= 600)
     * power_mean p != 0 (the schema allows any number)
+    * declared sweep `parameters` (see `parameters.py`): each path exists
+      and holds a literal of the declared type, values are of that type
+      and distinct, no path repeats, the grid has at most 64 variants, and
+      `check` passes on every variant
 
 A pack with `id` + `public_label` and no `schema_version` is legacy: `check`
 returns no errors and `is_legacy` returns True. Legacy packs list but do not run.
@@ -24,6 +28,7 @@ from typing import Any
 import jsonschema
 
 from . import indicators as ind
+from . import parameters as sweep
 from .modes import check_mode_contract
 
 _LEGACY_KEYS = ("id", "public_label")
@@ -80,6 +85,8 @@ def check(pack: Any) -> list[dict]:
         return errors
     errors.extend(_semantic_checks(pack))
     errors.extend(check_mode_contract(pack))
+    if sweep.PARAMETERS_KEY in pack:
+        errors.extend(_check_parameters(pack, pack_ok=not errors))
     return errors
 
 
@@ -266,6 +273,136 @@ def _check_power_mean_p(pack: dict) -> list[dict]:
                 }
             )
     return errors
+
+
+def _check_parameters(pack: dict, *, pack_ok: bool) -> list[dict]:
+    """Errors for the declared `parameters`, then for every variant they make.
+
+    The schema has already admitted the shape. Variants are linted only when
+    the pack itself and the declaration are clean, so a broken pack reports
+    its own errors once instead of once per variant.
+    """
+    declared = pack[sweep.PARAMETERS_KEY]
+    errors = _check_declaration(pack, declared)
+    if errors or not pack_ok:
+        return errors
+    return _check_variants(pack, declared)
+
+
+def _check_declaration(pack: dict, declared: list[dict]) -> list[dict]:
+    errors: list[dict] = []
+    seen_paths: set[str] = set()
+    for index, entry in enumerate(declared):
+        path, kind = entry["path"], entry["type"]
+        where = f"parameters.{index}"
+        if path in seen_paths:
+            errors.append({"field": f"{where}.path", "message": f"`{path}` is declared more than once"})
+        else:
+            seen_paths.add(path)
+            errors.extend(_check_literal(pack, path, kind, where))
+        errors.extend(_check_values(entry["values"], kind, where))
+    size = sweep.grid_size(declared)
+    if size > sweep.MAX_VARIANTS:
+        errors.append(
+            {
+                "field": "parameters",
+                "message": f"the declared values make {size} variants; at most {sweep.MAX_VARIANTS} are allowed",
+            }
+        )
+    return errors
+
+
+def _check_literal(pack: dict, path: str, kind: str, where: str) -> list[dict]:
+    literal = sweep.resolve(pack, path)
+    if literal is sweep.MISSING:
+        return [{"field": f"{where}.path", "message": f"`{path}` is not in this pack"}]
+    if not sweep.is_number(literal):
+        return [{"field": f"{where}.path", "message": f"`{path}` holds {_kind_name(literal)}, not a number"}]
+    if not sweep.is_of_type(literal, kind):
+        return [{"field": f"{where}.type", "message": f"`{path}` holds {json.dumps(literal)}, not {_type_name(kind)}"}]
+    return []
+
+
+def _check_values(values: list, kind: str, where: str) -> list[dict]:
+    errors: list[dict] = []
+    kept: list = []
+    for index, value in enumerate(values):
+        field = f"{where}.values.{index}"
+        if not sweep.is_of_type(value, kind):
+            errors.append({"field": field, "message": f"{json.dumps(value)} is not {_type_name(kind)}"})
+        elif any(value == earlier for earlier in kept):
+            errors.append({"field": field, "message": f"{json.dumps(value)} is listed more than once"})
+        else:
+            kept.append(value)
+    return errors
+
+
+def _check_variants(pack: dict, declared: list[dict]) -> list[dict]:
+    """Run `check` on every variant, with `parameters` removed, and name what fails.
+
+    A failure filed under a declared path names that parameter and value,
+    once however many variants it breaks. A failure filed elsewhere (the
+    lookback budget reports on `indicators`) names the first variant that
+    fails, every value in it, and how many more fail.
+    """
+    position = {entry["path"]: index for index, entry in enumerate(declared)}
+    named: dict[tuple[int, int], dict] = {}
+    unnamed: list[tuple[dict, dict]] = []
+    for assignment, variant in sweep.variants(pack):
+        failures = check({key: value for key, value in variant.items() if key != sweep.PARAMETERS_KEY})
+        if not failures:
+            continue
+        blamed = False
+        for path, value in assignment.items():
+            reason = next((failure["message"] for failure in failures if failure["field"] == path), None)
+            if reason is None:
+                continue
+            blamed = True
+            index = position[path]
+            value_index = declared[index]["values"].index(value)
+            named.setdefault(
+                (index, value_index),
+                {
+                    "field": f"parameters.{index}.values.{value_index}",
+                    "message": f"setting `{path}` to {json.dumps(value)} fails lint: {reason}",
+                },
+            )
+        if not blamed:
+            unnamed.append((assignment, failures[0]))
+    errors = [named[key] for key in sorted(named)]
+    if unnamed:
+        assignment, first = unnamed[0]
+        setting = _and([f"`{path}` to {json.dumps(value)}" for path, value in assignment.items()])
+        message = f"setting {setting} fails lint: {first['field']}: {first['message']}"
+        more = len(unnamed) - 1
+        if more:
+            message += f"; {more} more variant fails" if more == 1 else f"; {more} more variants fail"
+        errors.append({"field": "parameters", "message": message})
+    return errors
+
+
+def _type_name(kind: str) -> str:
+    return "an integer" if kind == "integer" else "a finite number"
+
+
+def _kind_name(value: Any) -> str:
+    if isinstance(value, dict):
+        return "an object"
+    if isinstance(value, list):
+        return "a list"
+    if isinstance(value, str):
+        return "a string"
+    if isinstance(value, bool):
+        return "a boolean"
+    if value is None:
+        return "null"
+    return type(value).__name__
+
+
+def _and(parts: list[str]) -> str:
+    if len(parts) <= 1:
+        return "".join(parts)
+    return f"{', '.join(parts[:-1])} and {parts[-1]}"
 
 
 def lint_pack(path) -> list[dict]:
