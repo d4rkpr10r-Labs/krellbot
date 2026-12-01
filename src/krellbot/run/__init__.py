@@ -52,9 +52,9 @@ from typing import Any
 from krellbot import catalog as kb_catalog
 from krellbot import config as kb_config
 from krellbot import journal as kb_journal
-from krellbot import license as kb_license
 from krellbot import paths as kb_paths
 from krellbot import secrets as kb_secrets
+from krellbot.application import entitlements as kb_entitlements
 from krellbot.application import live_gate
 from krellbot.data.instruments import InstrumentMetadataError
 from krellbot.domain import trace as kb_trace
@@ -606,7 +606,7 @@ def tick(
                 )
             return 1
 
-        cache = kb_license.read_cache(home)
+        license_gate = kb_entitlements.entry_gate(home, now=now)
 
         snap = venue_obj.snapshot()
         # Settle durable intents from venue evidence before any new decision,
@@ -630,7 +630,7 @@ def tick(
 
         for armed in armed_for_venue:
             pack = armed_pack_dict(home, armed)
-            blocked = armed.requires_license and not kb_license.entries_allowed(cache, now=int(now))
+            blocked = license_gate.blocks_entries(armed.requires_license)
             if blocked and not warned:
                 print("License lapsed or unreachable: entries off, exits on", flush=True)
                 warned = True

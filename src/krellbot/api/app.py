@@ -1431,9 +1431,12 @@ def _fleet_freshness_view(home: Path) -> dict:
 # against it in tests/test_entitlement_disclosure_matches_gate.py: the tick
 # gate (``license.entries_allowed`` on armed records whose
 # ``requires_license`` came from ``catalog.requires_license_for``), the
-# paid-install check (``checkout.has_entitlement``), and the export and
-# diagnostics routes, which never read the license. No price or plan is named
-# here until the owner decides one (M28.34).
+# paid-install check (the SKU entitlements), and the export and diagnostics
+# routes, which never read the license. Readers go through one service,
+# ``application.entitlements`` (M29.13): the tick gate reads the license cache
+# only, paid install and the Packs view read the SKU entitlements only, and
+# this route reads both. No price or plan is named here until the owner
+# decides one (M28.34).
 _ENTITLEMENT_RULES: tuple[tuple[str, str, str], ...] = (
     (
         "paid_catalogue_entries_need_license",
@@ -1499,58 +1502,31 @@ _ENTITLEMENT_RULES: tuple[tuple[str, str, str], ...] = (
         "records_can_disagree",
         "records",
         (
-            "The license status (new entries) and the SKU entitlements (paid installs) are separate records on "
-            "this computer and can disagree today. A refund removes the SKU entitlement but does not change the "
-            "license status."
+            "The license status decides new entries. The SKU entitlements decide paid installs. They are "
+            "separate records on this computer and can disagree. A refund removes the SKU entitlement but does "
+            "not change the license status, so a refunded pack that is already running keeps opening new "
+            "positions until the license lapses."
         ),
     ),
 )
 
-# License cache statuses reported as-is; anything else reads ``other``.
-_LICENSE_STATUSES = frozenset({"active", "past_due", "lapsed", "dead", "revoked"})
-
-
-def _license_int(value: object) -> int | None:
-    """Parse a cache timestamp the way ``license.entries_allowed`` does, or None."""
-
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-
 
 def _entitlements_body(home: Path, *, now: int) -> dict:
-    """Read-only entitlement disclosure: license cache, SKU records, gated packs."""
+    """Read-only entitlement disclosure, read through the one entitlement service."""
 
-    from krellbot import catalog as kb_catalog
-    from krellbot import license as kb_license
-    from krellbot.application import checkout as kb_checkout
+    from krellbot.application import entitlements as kb_entitlements
 
-    cache = kb_license.read_cache(home)
-    if cache is None:
-        status = "missing"
-    else:
-        raw_status = cache.get("status")
-        status = raw_status if isinstance(raw_status, str) and raw_status in _LICENSE_STATUSES else "other"
-    gated: list[str] = []
-    for root in (home / "packs", home / "packs" / "community", home / "packs" / "catalog"):
-        if not root.is_dir():
-            continue
-        for path in sorted(root.glob("*.json")):
-            if path.is_file() and kb_catalog.requires_license_for(path, home) and path.stem not in gated:
-                gated.append(path.stem)
+    snap = kb_entitlements.snapshot(home, now=int(now))
     return {
         "schema_version": SCHEMA_VERSION,
         "license": {
-            "status": status,
-            "period_end": None if cache is None else _license_int(cache.get("period_end")),
-            "grace_until": None if cache is None else _license_int(cache.get("grace_until")),
-            "paid_catalogue_entries_allowed": kb_license.entries_allowed(cache, now=int(now)),
+            "status": snap.license.status,
+            "period_end": snap.license.period_end,
+            "grace_until": snap.license.grace_until,
+            "paid_catalogue_entries_allowed": snap.license.paid_catalogue_entries_allowed,
         },
-        "license_gated_packs": sorted(gated),
-        "sku_entitlements": kb_checkout.read_entitlements(home),
+        "license_gated_packs": list(snap.license_gated_packs),
+        "sku_entitlements": list(snap.sku_entitlements),
         "records_can_disagree": True,
         "rules": [{"key": key, "group": group, "text": text} for key, group, text in _ENTITLEMENT_RULES],
     }
@@ -3356,11 +3332,12 @@ def create_app(
 
         Same session gate as ``GET /api/v1/trust`` (``_gate_get``): session
         cookie + loopback Origin + loopback Host, no CSRF for the read.
-        Read-only: reads ``license.read_cache``, ``license.entries_allowed``,
-        ``catalog.requires_license_for`` and ``checkout.read_entitlements``,
-        never refreshes or writes either record, and names no price. The
-        license cache and the SKU entitlement records are reported side by
-        side because they are separate and can disagree.
+        Read-only: reads both records through ``application.entitlements``
+        (``license.read_cache``, ``license.entries_allowed``,
+        ``catalog.requires_license_for`` and the SKU entitlements), never
+        refreshes or writes either record, and names no price. The license
+        cache and the SKU entitlement records are reported side by side
+        because they are separate and can disagree.
         """
 
         s = _state(request.app)
