@@ -1144,6 +1144,36 @@ class JobManager:
                 variants = len(packs)
         return {"run": record, "variants_tried": variants}
 
+    def run_evidence(self) -> list[dict]:
+        """Every ended job's stored evidence, as read-only copies, oldest first.
+
+        One ``{"state", "run", "coverage", "receipt", "analytics"}`` per job
+        with a run record. ``receipt`` is the stored ``legacy_receipt`` of a
+        succeeded job (``None`` otherwise) and ``analytics`` its side-car
+        (``analytics_for``). The pack evidence record
+        (``krellbot.application.pack_evidence``) reads these; nothing here
+        is recomputed or written, and no job id or path is handed out.
+        """
+
+        rows: list[tuple[str, dict]] = []
+        with self._lock:
+            for internal in self._jobs.values():
+                if not isinstance(internal.run, dict):
+                    continue
+                stored = internal.result.get("legacy_receipt") if isinstance(internal.result, dict) else None
+                succeeded = internal.job.state == JOB_STATE_SUCCEEDED and isinstance(stored, dict)
+                row = {
+                    "state": internal.job.state,
+                    "run": copy.deepcopy(internal.run),
+                    "coverage": copy.deepcopy(internal.coverage),
+                    "receipt": copy.deepcopy(stored) if succeeded else None,
+                }
+                rows.append((internal.id, row))
+        # The side-car is read outside the lock, as ``analytics_for`` takes it itself.
+        for job_id, row in rows:
+            row["analytics"] = self.analytics_for(job_id) if row["receipt"] is not None else None
+        return [row for _job_id, row in rows]
+
     def coverage_for(self, job_id: str) -> dict | None:
         """Return the coverage manifest of a finished job's scored window, or ``None``.
 

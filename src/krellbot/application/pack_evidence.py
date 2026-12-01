@@ -1,0 +1,539 @@
+"""Evidence record v1 for a pack, bound to the pack bytes on this machine (M29.11).
+
+A pack's evidence record says what Krellbot knows about one pack's bytes and
+where each part comes from. It is derived read-only from what is already
+stored; building it writes nothing:
+
+  * ``historical``: the research runs whose stored receipt names the receipt
+    identity of the installed pack bytes (``pack_sha256``, the input the
+    M29.1 run record hashes). Each run carries its run id, its coverage
+    manifest (M29.2), its simulated in-sample receipt metrics and risk
+    metrics (M29.3) and the fees and slippage it assumed. A succeeded run
+    under the same pack id that names other bytes is refused and listed as
+    refused, never shown as a result. Every recorded run of the pack id,
+    failed and cancelled ones included, counts as a trial.
+  * ``forward_paper``: paper fills joined to the pack only through its paper
+    journal ticks' ``entry_coid`` and ``stop_fill_ids`` (the KQ-01 / KQ-08
+    attribution), never through a fill event's own ``pack`` field, which is
+    empty. Counts only: no quantity, price or P&L. With no join the summary
+    reads ``unavailable``.
+  * ``live``: always empty here; while the release is paper only there is
+    nothing to record, and live state is never read.
+
+Kinds never merge: ``combine`` summarises one kind's results and refuses a
+mix, and ``bind`` refuses a record whose ``pack_sha256`` does not name the
+local bytes, that files a result under another kind, or that no longer
+matches its own ``evidence_sha256``. A pack whose bytes are not installed (a
+catalogue pack: Install writes only a ``.download_pending.json`` marker)
+reads ``not verifiable: pack bytes not installed``.
+
+Historical numbers are simulated backtest figures and paper numbers are
+simulated fills, never market performance. Out-of-sample metrics stay
+``unavailable``: no run here has scored a locked holdout.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from typing import Any
+
+from krellbot import release_policy
+from krellbot.api.jobs import canonical_receipt_bytes, receipt_canonical_sha256
+from krellbot.application import pack_library
+from krellbot.application import packs as app_packs
+from krellbot.application import paper as paper_app
+from krellbot.application.research import FEE_MODEL
+from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
+from krellbot.strategy_ir.v1 import strip_editor
+
+EVIDENCE_SCHEMA_VERSION = "1"
+
+KIND_HISTORICAL = "historical"
+KIND_FORWARD_PAPER = "forward_paper"
+KIND_LIVE = "live"
+EVIDENCE_KINDS: tuple[str, ...] = (KIND_HISTORICAL, KIND_FORWARD_PAPER, KIND_LIVE)
+
+VERIFICATION_BOUND = "bound"
+VERIFICATION_NOT_INSTALLED = "not verifiable: pack bytes not installed"
+UNAVAILABLE = "unavailable"
+
+CODE_PACK_SHA256_MISMATCH = "pack_sha256_mismatch"
+CODE_KINDS_MIXED = "kinds_mixed"
+CODE_UNKNOWN_KIND = "unknown_kind"
+CODE_RUN_UNVERIFIED = "run_unverified"
+CODE_EVIDENCE_DIGEST_MISMATCH = "evidence_digest_mismatch"
+
+# Fixed refusal messages, chosen by code: never a digest, path or payload.
+REFUSAL_MESSAGES: dict[str, str] = {
+    CODE_PACK_SHA256_MISMATCH: "This evidence names other pack bytes than the pack on this machine.",
+    CODE_KINDS_MIXED: "Historical, forward-paper and live results are never merged.",
+    CODE_UNKNOWN_KIND: "An evidence kind is historical, forward_paper or live.",
+    CODE_RUN_UNVERIFIED: "This run's record does not name its stored receipt.",
+    CODE_EVIDENCE_DIGEST_MISMATCH: "This evidence no longer matches its own digest.",
+}
+
+CODE_INVALID_PACK_ID = "invalid_pack_id"
+INVALID_PACK_ID_MESSAGE = "A pack id is letters, digits, dots, dashes and underscores."
+CODE_PACK_NOT_FOUND = "pack_not_found"
+PACK_NOT_FOUND_MESSAGE = "pack not found"
+
+HISTORICAL_LABEL = "Simulated backtests of these pack bytes. Not market performance."
+FORWARD_PAPER_LABEL = "Simulated paper fills on this machine. Not live trading and not market performance."
+OUT_OF_SAMPLE_REASON = (
+    "No run has scored a locked holdout, so there are no out-of-sample metrics. "
+    "They need a recorded holdout confirmation run."
+)
+FORWARD_PAPER_BINDING_NOTE = (
+    "Paper journal ticks name the pack id, not the pack bytes, "
+    "so these paper results are not checked against pack_sha256."
+)
+NO_PAPER_RUN_REASON = "No paper run of this pack is in the journal."
+NO_PAPER_JOIN_REASON = "No paper fill joins this pack's journal ticks."
+LIVE_PAPER_ONLY_REASON = "This release trades paper only, so there are no live results."
+LIVE_NOT_RECORDED_REASON = "Live results are not recorded in evidence record v1."
+
+METHODOLOGY: dict[str, str] = {
+    KIND_HISTORICAL: (
+        "Each run replays these pack bytes over a recorded dataset window with the fees and slippage it names. "
+        "A run counts only when its stored receipt names these bytes. Its metrics are simulated and in-sample."
+    ),
+    KIND_FORWARD_PAPER: (
+        "Paper fills join this pack only through its paper journal ticks' entry_coid and stop_fill_ids, "
+        "never through a fill's own pack field. Paper fills are simulated."
+    ),
+    KIND_LIVE: "Live results stay apart from historical and paper results. This record holds none.",
+}
+
+KNOWN_FAILURE_MODES: tuple[str, ...] = (
+    "Simulated fills assume each bar's prices could be traded. Real fills can be worse.",
+    "Missing bars shrink what a run scores. Check each run's coverage.",
+    "A result on one market and window may not hold on another.",
+    "The more variants tried on the same data, the more likely the best result is luck. See the trial count.",
+    "Paper fills use the paper venue's fees and slippage, not a live order book.",
+)
+
+VALIDATION_NO_RESULTS = "No research run of these pack bytes is recorded, so nothing is validated."
+VALIDATION_IN_SAMPLE_ONLY = "Simulated in-sample backtests only. No out-of-sample confirmation run exists."
+
+# A single path segment: the library's pack id shape (``pack_library._SAFE_PACK_ID``).
+_PACK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
+_WINDOW_KEYS: tuple[str, ...] = ("from_ms", "to_ms", "holdout_from_ms", "holdout_to_ms")
+
+
+class EvidenceRefused(ValueError):
+    """Evidence the engine will not bind or merge; ``code`` names why."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        self.message = REFUSAL_MESSAGES[code]
+        super().__init__(self.message)
+
+
+def safe_pack_id(pack_id: object) -> str | None:
+    """``pack_id`` as one safe path segment, or ``None`` for anything else."""
+
+    if type(pack_id) is not str:
+        return None
+    # CodeQL-recognized sanitizer: basename strips directory components.
+    name = os.path.basename(pack_id)
+    if name != pack_id or _PACK_ID.fullmatch(name) is None:
+        return None
+    return name
+
+
+def local_pack_sha256(pack: dict) -> str:
+    """The receipt identity of a pack: canonical JSON of the editor-stripped pack."""
+
+    return receipt_pack_sha256(strip_editor(pack))
+
+
+def evidence_sha256(record: dict) -> str:
+    """Hex sha256 of a record's canonical JSON, without its own ``evidence_sha256``."""
+
+    body = {key: value for key, value in record.items() if key != "evidence_sha256"}
+    return hashlib.sha256(canonical_receipt_bytes(body)).hexdigest()
+
+
+def _require_pack(claimed: object, local: str) -> None:
+    if not isinstance(claimed, str) or claimed != local:
+        raise EvidenceRefused(CODE_PACK_SHA256_MISMATCH)
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _distinct(items: Iterable[dict]) -> list[dict]:
+    """The distinct dicts of ``items``, in canonical-JSON order."""
+
+    seen: dict[str, dict] = {}
+    for item in items:
+        seen.setdefault(json.dumps(item, sort_keys=True, separators=(",", ":")), item)
+    return [seen[key] for key in sorted(seen)]
+
+
+def _require_kind(kind: str, results: Sequence[object]) -> None:
+    if kind not in EVIDENCE_KINDS:
+        raise EvidenceRefused(CODE_UNKNOWN_KIND)
+    for result in results:
+        if not isinstance(result, dict) or result.get("kind") != kind:
+            raise EvidenceRefused(CODE_KINDS_MIXED)
+
+
+def combine(kind: str, results: Sequence[dict]) -> dict:
+    """Summarise one kind's results; refuse an unknown kind or a mix of kinds.
+
+    Nothing is averaged or added across runs' metrics: the summary lists run
+    ids, markets and cost assumptions (historical) or adds up counts
+    (forward paper).
+    """
+
+    _require_kind(kind, results)
+    if kind == KIND_HISTORICAL:
+        return {
+            "kind": kind,
+            "run_count": len(results),
+            "run_ids": sorted({result["run_id"] for result in results}),
+            "markets": _distinct(result["market"] for result in results),
+            "fee_and_slippage": _distinct(result["costs"] for result in results),
+        }
+    if kind == KIND_FORWARD_PAPER:
+        out: dict[str, Any] = {"kind": kind, "run_count": len(results)}
+        for key in ("tick_count", "fill_count", "entry_fill_count", "stop_fill_count"):
+            out[key] = sum(int(result[key]) for result in results)
+        return out
+    return {"kind": kind, "count": len(results)}
+
+
+def bind(record: dict, *, local_pack_sha256: str) -> dict:
+    """Return ``record`` when it is evidence for the pack bytes on this machine.
+
+    Refuses (``EvidenceRefused``) a record whose ``pack_sha256``, or any
+    historical run's, is not ``local_pack_sha256``; one that files a result
+    under another kind or names an unknown kind; and one whose
+    ``evidence_sha256`` no longer matches its content.
+    """
+
+    if not isinstance(record, dict):
+        raise EvidenceRefused(CODE_PACK_SHA256_MISMATCH)
+    _require_pack(record.get("pack_sha256"), local_pack_sha256)
+    results = record.get("results")
+    if not isinstance(results, dict) or any(key not in EVIDENCE_KINDS for key in results):
+        raise EvidenceRefused(CODE_UNKNOWN_KIND)
+    sections = {}
+    for kind in EVIDENCE_KINDS:
+        section = results.get(kind)
+        if not isinstance(section, dict) or section.get("kind") != kind:
+            raise EvidenceRefused(CODE_KINDS_MIXED)
+        sections[kind] = section
+    historical = sections[KIND_HISTORICAL].get("runs")
+    summary = sections[KIND_FORWARD_PAPER].get("summary")
+    paper = summary.get("runs") if isinstance(summary, dict) else []
+    live = sections[KIND_LIVE].get("results")
+    for kind, items in ((KIND_HISTORICAL, historical), (KIND_FORWARD_PAPER, paper), (KIND_LIVE, live)):
+        if not isinstance(items, list):
+            raise EvidenceRefused(CODE_KINDS_MIXED)
+        _require_kind(kind, items)
+    for run in historical:
+        _require_pack(run.get("pack_sha256"), local_pack_sha256)
+    if record.get("evidence_sha256") != evidence_sha256(record):
+        raise EvidenceRefused(CODE_EVIDENCE_DIGEST_MISMATCH)
+    return record
+
+
+# ---- historical ------------------------------------------------------------
+
+
+def _historical_run(row: dict, *, local: str) -> dict:
+    """One succeeded research run of the local bytes, or ``EvidenceRefused``."""
+
+    run = row["run"]
+    receipt = row["receipt"]
+    inputs = run.get("inputs") if isinstance(run.get("inputs"), dict) else {}
+    _require_pack(receipt.get("pack_sha256"), local)
+    _require_pack(inputs.get("pack_sha256"), local)
+    run_id = _text(run.get("run_id"))
+    digest = _text(run.get("receipt_canonical_sha256"))
+    try:
+        actual = receipt_canonical_sha256(receipt)
+    except (TypeError, ValueError):
+        actual = None
+    metrics = receipt.get("metrics")
+    if run_id is None or digest is None or actual != digest or not isinstance(metrics, dict):
+        raise EvidenceRefused(CODE_RUN_UNVERIFIED)
+
+    coverage = row.get("coverage")
+    if not isinstance(coverage, dict) or coverage.get("data_manifest_sha256") != inputs.get("data_manifest_sha256"):
+        coverage = None
+    analytics = row.get("analytics")
+    risk = None
+    if (
+        isinstance(analytics, dict)
+        and analytics.get("run_id") == run_id
+        and analytics.get("receipt_canonical_sha256") == digest
+        and isinstance(analytics.get("risk"), dict)
+    ):
+        risk = analytics["risk"]
+    return {
+        "kind": KIND_HISTORICAL,
+        "basis": "simulated",
+        "run_id": run_id,
+        "pack_sha256": local,
+        "receipt_canonical_sha256": digest,
+        "engine_version": inputs.get("engine_version"),
+        "data_manifest_sha256": inputs.get("data_manifest_sha256"),
+        "market": {"venue": inputs.get("venue"), "pair": inputs.get("pair"), "tf": inputs.get("tf")},
+        "window": {key: inputs.get(key) for key in _WINDOW_KEYS},
+        "costs": {
+            "fee_model": FEE_MODEL,
+            "fee_bps": inputs.get("fee_bps"),
+            "slippage_bps": inputs.get("slippage_bps"),
+            "slippage_mult": inputs.get("slippage_mult"),
+        },
+        "coverage": coverage,
+        "in_sample": {"metrics": metrics, "risk": risk},
+    }
+
+
+def _historical(runs: Iterable[dict], *, local: str, strategy_id: str) -> dict:
+    """The historical section: runs of these bytes, refusals and the trial count."""
+
+    entries: dict[tuple[str, str], dict] = {}
+    refused: set[tuple[str, str]] = set()
+    trials = 0
+    variants: set[str] = set()
+    for row in runs:
+        run = row.get("run") if isinstance(row, dict) else None
+        if not isinstance(run, dict):
+            continue
+        inputs = run.get("inputs") if isinstance(run.get("inputs"), dict) else {}
+        request = run.get("request") if isinstance(run.get("request"), dict) else {}
+        run_pack = _text(inputs.get("pack_sha256"))
+        if _text(request.get("strategy_id")) != strategy_id and run_pack != local:
+            continue
+        # Every recorded run of this pack id is a trial, whatever bytes or state.
+        trials += 1
+        if run_pack is not None:
+            variants.add(run_pack)
+        if not isinstance(row.get("receipt"), dict):
+            continue  # not succeeded: a trial, never a result
+        try:
+            entry = _historical_run(row, local=local)
+        except EvidenceRefused as exc:
+            refused.add((_text(run.get("run_id")) or "", exc.code))
+            continue
+        entries[(entry["run_id"], entry["receipt_canonical_sha256"])] = entry
+    ordered = [entries[key] for key in sorted(entries)]
+    return {
+        "kind": KIND_HISTORICAL,
+        "basis": "simulated",
+        "label": HISTORICAL_LABEL,
+        "runs": ordered,
+        "combined": combine(KIND_HISTORICAL, ordered),
+        "out_of_sample": UNAVAILABLE,
+        "out_of_sample_reason": OUT_OF_SAMPLE_REASON,
+        "refused": [{"run_id": run_id or None, "code": code} for run_id, code in sorted(refused)],
+        "trials": {"runs_recorded": trials, "variants_tried": len(variants)},
+    }
+
+
+# ---- forward paper ---------------------------------------------------------
+
+
+def _forward_paper(home: Path, strategy_id: str) -> dict:
+    """The forward-paper section: fills joined through this pack's paper ticks."""
+
+    ledger = paper_app.project_forward_paper_ledger(home)
+    events = ledger.get("events") if isinstance(ledger, dict) else None
+    events = [event for event in events if isinstance(event, dict)] if isinstance(events, list) else []
+
+    runs: dict[tuple[str, str], dict] = {}
+    entry_coids: set[tuple[str, str, str]] = set()
+    stop_fill_ids: set[tuple[str, str, str]] = set()
+    for event in events:
+        if event.get("kind") != "tick" or event.get("pack") != strategy_id:
+            continue
+        detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
+        # A live tick is never paper evidence; nothing else of it is read.
+        if paper_app._tick_mode(detail) != "paper":
+            continue
+        venue, pair, ts = _text(event.get("venue")), _text(event.get("pair")), event.get("ts")
+        if venue is None or pair is None or isinstance(ts, bool) or not isinstance(ts, int):
+            continue
+        run = runs.setdefault((venue, pair), {"tick_count": 0, "first": ts, "last": ts, "entry": 0, "stop": 0})
+        run["tick_count"] += 1
+        run["first"] = min(run["first"], ts)
+        run["last"] = max(run["last"], ts)
+        coid = _text(detail.get("entry_coid"))
+        if coid is not None:
+            entry_coids.add((venue, pair, coid))
+        ids = detail.get("stop_fill_ids")
+        for fill_id in ids if isinstance(ids, list) else []:
+            if _text(fill_id) is not None:
+                stop_fill_ids.add((venue, pair, fill_id))
+
+    for event in events:
+        if event.get("kind") != "fill":
+            continue
+        # The fill's own ``pack`` field is never read: only the ticks attribute it.
+        detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
+        key = (_text(event.get("venue")), _text(event.get("pair")), _text(detail.get("coid")))
+        if key in stop_fill_ids:
+            runs[key[:2]]["stop"] += 1
+        elif key in entry_coids:
+            runs[key[:2]]["entry"] += 1
+
+    rows = []
+    for venue, pair in sorted(runs):
+        run = runs[(venue, pair)]
+        assumptions = paper_app.project_paper_assumptions(home, venue=venue)
+        rows.append(
+            {
+                "kind": KIND_FORWARD_PAPER,
+                "venue": venue,
+                "pair": pair,
+                "tick_count": run["tick_count"],
+                "first_tick_ts": run["first"],
+                "last_tick_ts": run["last"],
+                "fill_count": run["entry"] + run["stop"],
+                "entry_fill_count": run["entry"],
+                "stop_fill_count": run["stop"],
+                "costs": {key: assumptions.get(key) for key in ("fee_model", "fee_bps", "slippage_bps")},
+            }
+        )
+    if not rows:
+        summary: Any = UNAVAILABLE
+        reason: str | None = NO_PAPER_RUN_REASON
+    elif not any(row["fill_count"] for row in rows):
+        summary, reason = UNAVAILABLE, NO_PAPER_JOIN_REASON
+    else:
+        summary, reason = {"runs": rows, "combined": combine(KIND_FORWARD_PAPER, rows)}, None
+    return {
+        "kind": KIND_FORWARD_PAPER,
+        "basis": "paper",
+        "label": FORWARD_PAPER_LABEL,
+        "binding": {"by": "pack_id", "pack_bytes_verified": False, "note": FORWARD_PAPER_BINDING_NOTE},
+        "summary": summary,
+        "reason": reason,
+        "ledger_truncated": len(events) >= paper_app.FORWARD_PAPER_LEDGER_MAX_EVENTS,
+    }
+
+
+def _live() -> dict:
+    """The live section: always empty; live state is never read."""
+
+    reason = LIVE_PAPER_ONLY_REASON if release_policy.PAPER_ONLY_RELEASE else LIVE_NOT_RECORDED_REASON
+    return {"kind": KIND_LIVE, "results": [], "reason": reason}
+
+
+# ---- the record ------------------------------------------------------------
+
+
+def _published(entry: dict | None, local: str | None) -> dict | None:
+    """The verified catalogue's claim about this pack's bytes, checked when they are installed."""
+
+    claimed = _text(entry.get("pack_sha256")) if isinstance(entry, dict) else None
+    if claimed is None:
+        return None
+    status, code = VERIFICATION_NOT_INSTALLED, None
+    if local is not None:
+        try:
+            _require_pack(claimed, local)
+        except EvidenceRefused as exc:
+            status, code = "refused", exc.code
+        else:
+            status = "matches"
+    return {
+        "pack_sha256": claimed,
+        "evidence_sha256": _text(entry.get("evidence_sha256")),
+        "status": status,
+        "code": code,
+    }
+
+
+def build_pack_evidence(home: Path, pack_id: str, *, runs: Iterable[dict]) -> dict | None:
+    """Evidence record v1 for ``pack_id``, or ``None`` when no such pack is known here.
+
+    ``pack_id`` must already be ``safe_pack_id``. ``runs`` are the stored
+    research runs (``JobManager.run_evidence``). The local bytes are the pack
+    file in the library (``<home>/packs``, ``community`` or ``catalog``).
+    A pack known only from its download marker, the cached catalogue or a
+    lifecycle record has no bytes to bind and reads
+    ``VERIFICATION_NOT_INSTALLED``. Read-only.
+    """
+
+    home = Path(home)
+    catalogue_entry = pack_library._catalogue_entry(home, pack_id)
+    pack = app_packs._installed_pack(home, pack_id)
+    if pack is None and app_packs.classify(home, pack_id) is None and catalogue_entry is None:
+        return None
+
+    local = local_pack_sha256(pack) if pack is not None else None
+    if local is None:
+        results = None
+        fee_and_slippage: dict[str, list] = {KIND_HISTORICAL: [], KIND_FORWARD_PAPER: []}
+        validation = {"status": "not_verifiable", "message": VERIFICATION_NOT_INSTALLED}
+    else:
+        strategy_id = _text(pack.get("id")) or pack_id
+        historical = _historical(runs, local=local, strategy_id=strategy_id)
+        forward = _forward_paper(home, strategy_id)
+        results = {KIND_HISTORICAL: historical, KIND_FORWARD_PAPER: forward, KIND_LIVE: _live()}
+        paper_runs = forward["summary"]["runs"] if isinstance(forward["summary"], dict) else []
+        fee_and_slippage = {
+            KIND_HISTORICAL: historical["combined"]["fee_and_slippage"],
+            KIND_FORWARD_PAPER: _distinct(row["costs"] for row in paper_runs),
+        }
+        if historical["runs"]:
+            validation = {"status": "in_sample_only", "message": VALIDATION_IN_SAMPLE_ONLY}
+        else:
+            validation = {"status": "no_results", "message": VALIDATION_NO_RESULTS}
+
+    record: dict[str, Any] = {
+        "schema_version": EVIDENCE_SCHEMA_VERSION,
+        "pack_id": pack_id,
+        "pack_sha256": local,
+        "verification": VERIFICATION_BOUND if local is not None else VERIFICATION_NOT_INSTALLED,
+        "published": _published(catalogue_entry, local),
+        "results": results,
+        "methodology": dict(METHODOLOGY),
+        "known_failure_modes": list(KNOWN_FAILURE_MODES),
+        "fee_and_slippage": fee_and_slippage,
+        "validation": validation,
+    }
+    record["evidence_sha256"] = evidence_sha256(record)
+    if local is not None:
+        # The engine checks its own record the way it checks anyone's.
+        bind(record, local_pack_sha256=local)
+    return record
+
+
+__all__ = [
+    "CODE_EVIDENCE_DIGEST_MISMATCH",
+    "CODE_INVALID_PACK_ID",
+    "CODE_KINDS_MIXED",
+    "CODE_PACK_NOT_FOUND",
+    "CODE_PACK_SHA256_MISMATCH",
+    "CODE_RUN_UNVERIFIED",
+    "CODE_UNKNOWN_KIND",
+    "EVIDENCE_KINDS",
+    "EVIDENCE_SCHEMA_VERSION",
+    "INVALID_PACK_ID_MESSAGE",
+    "KIND_FORWARD_PAPER",
+    "KIND_HISTORICAL",
+    "KIND_LIVE",
+    "PACK_NOT_FOUND_MESSAGE",
+    "VERIFICATION_BOUND",
+    "VERIFICATION_NOT_INSTALLED",
+    "EvidenceRefused",
+    "bind",
+    "build_pack_evidence",
+    "combine",
+    "evidence_sha256",
+    "local_pack_sha256",
+    "safe_pack_id",
+]
