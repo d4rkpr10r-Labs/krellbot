@@ -529,6 +529,30 @@ def test_the_wall_time_limit_stops_starting_trials_and_records_the_rest_cancelle
     assert (sweep["holdout"]["status"], sweep["holdout"]["code"]) == ("not_scored", "sweep_time_limit")
 
 
+def test_run_sweep_records_a_raising_trial_in_fixed_words_and_runs_the_next() -> None:
+    trials = _synthetic_trials(3)
+    started: list[str] = []
+
+    def run_trial(trial: SweepTrial) -> TrialOutcome:
+        started.append(trial.trial_id)
+        if trial.trial_id == "t02":
+            raise RuntimeError("secret /home/someone/pack.json Traceback")
+        return TrialOutcome(state="succeeded", metrics={"total_return_pct": 1.0}, run={"run_id": None})
+
+    ledger, results = _synthetic_documents(trials)
+    sweep = run_sweep(trials, ledger=ledger, results=results, run_trial=run_trial, not_reached=lambda _t: None)
+    assert started == ["t01", "t02", "t03"] and sweep.stopped is None
+    failed = results["trials"]["t02"]
+    assert (failed["state"], failed["code"], failed["message"], failed["metrics"]) == (
+        "failed",
+        "job_failed",
+        "This run failed.",
+        None,
+    )
+    assert [r["state"] for r in ledger["records"]] == ["succeeded", "failed", "succeeded"]
+    assert "secret" not in json.dumps(results) and "Traceback" not in json.dumps(ledger)
+
+
 def test_run_sweep_checks_the_deadline_before_each_trial_never_during_one() -> None:
     trials = _synthetic_trials(4)
     started: list[str] = []
