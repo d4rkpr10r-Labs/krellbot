@@ -2555,13 +2555,14 @@ def create_app(
                 return JSONResponse({"schema_version": SCHEMA_VERSION, **batch_refusal}, status_code=400)
 
         # A malformed sweep (no strategy or two, no selection metric or one that
-        # is not a receipt metric, bad cost scenarios), or one whose pack's grid
-        # times its cost scenarios makes more than 64 trials, is refused before
-        # a job exists. The pack is read off the event loop.
+        # is not a receipt metric, bad cost scenarios), one whose pack cannot be
+        # read as a JSON object, or one whose pack's grid times its cost
+        # scenarios makes more than 64 trials, is refused before a job exists,
+        # in fixed words. The pack is read off the event loop.
         if kind == JOB_KIND_RESEARCH_SWEEP:
             sweep_refusal = sweep_request_refusal(payload)
             if sweep_refusal is None:
-                sweep_refusal = await asyncio.to_thread(s.jobs.sweep_too_large, payload)
+                sweep_refusal = await asyncio.to_thread(s.jobs.sweep_submit_refusal, payload)
             if sweep_refusal is not None:
                 return JSONResponse({"schema_version": SCHEMA_VERSION, **sweep_refusal}, status_code=400)
 
@@ -2892,7 +2893,9 @@ def create_app(
         label is derived from the job's stored run record on every read
         (``research.run_label``) and never written: the run record, its
         ``run_id`` and the stored result are untouched. A research.batch job
-        also lists each member's label. An unknown job is 404 ``not_found``;
+        also lists each member's label; a research.sweep job reads its holdout
+        run's label, or ``development`` when it made no holdout run. An
+        unknown job is 404 ``not_found``;
         one that has not ended, or was stored before run records were kept,
         is 404 ``label_unavailable``.
         """

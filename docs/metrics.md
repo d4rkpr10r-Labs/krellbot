@@ -321,9 +321,11 @@ performance (`src/krellbot/application/research_sweep.py`).
   inside the one job, so the job queue's limits are unchanged. A sweep may
   start trials for 15 minutes of wall time: the limit is checked before
   each trial, and a trial already running finishes, because a backtest is
-  never cut short. A sweep that reaches the limit records the trials it
-  did not reach as cancelled (`sweep_time_limit`), chooses no best trial
-  and scores no holdout.
+  never cut short. The holdout run follows a sweep that ran every trial,
+  so a sweep can overrun the limit by one trial plus its holdout run. A
+  sweep that reaches the limit records the trials it did not reach as
+  cancelled (`sweep_time_limit`), chooses no best trial and scores no
+  holdout.
 - **Selection.** The request names one receipt metric before the run:
   `total_return_pct`, `cagr_pct` or `return_to_dd` (higher is better), or
   `max_drawdown_pct` (lower is better; it is the drop, as a positive
@@ -346,7 +348,15 @@ performance (`src/krellbot/application/research_sweep.py`).
   only. Once every trial has run, the locked holdout is scored exactly once,
   for the best trial's variant at its costs, over the lock's own bounds,
   and recorded as a reveal (see the label above). A strategy with no lock
-  gets no holdout run and no reveal, and the sweep says so.
+  gets no holdout run and no reveal, and the sweep says so. A lock another
+  Krellbot on the same home set while the sweep ran can cover bars the
+  trials already scored; then the holdout is refused before any run
+  (`best_trial_scored_holdout`), with no reveal and no confirmation label,
+  because the best trial is not in-sample for that lock. A cancel that
+  lands after the reveal was recorded stops nothing; the job reads
+  cancelled and the sweep says so in a note. The sweep job's own label
+  (`GET /api/v1/jobs/{job_id}/label`) is its holdout run's, or
+  `development` when it made no holdout run.
 - **The ledger.** Every trial, failed and cancelled ones included, is in
   `<home>/research-sweeps/<job_id>/`: `ledger.json` holds one
   `research.experiments.record_trial` record per trial (four fields, the

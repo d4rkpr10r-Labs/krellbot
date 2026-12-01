@@ -56,6 +56,7 @@ from krellbot.application.research_batch import (
     run_batch,
 )
 from krellbot.application.research_sweep import (
+    CODE_BEST_TRIAL_SCORED_HOLDOUT,
     CODE_DATASET_CHANGED,
     CODE_NO_BEST_TRIAL,
     CODE_SWEEP_NOT_SAVED,
@@ -76,6 +77,7 @@ from krellbot.application.research_sweep import (
     SweepRun,
     SweepTrial,
     TrialOutcome,
+    best_scored_holdout_message,
     holdout_entry,
     new_ledger_document,
     new_results_document,
@@ -91,6 +93,7 @@ from krellbot.application.research_sweep import (
     sweep_view,
 )
 from krellbot.paths import atomic_write
+from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
 from krellbot.research.holdout_locks import (
     CODE_HOLDOUT_LOCK_NOT_SAVED,
     CODE_HOLDOUT_NOT_LOCKED,
@@ -167,6 +170,10 @@ UNSUPPORTED_KIND_MESSAGE = (
 NOT_A_BATCH_MESSAGE = "This job is not a batch."
 NOT_A_SWEEP_MESSAGE = "This job is not a sweep."
 SWEEP_UNAVAILABLE_MESSAGE = "This sweep has no recorded trials."
+SWEEP_PACK_UNREADABLE_MESSAGE = (
+    "The strategy's pack could not be read as a JSON object, so the sweep cannot be sized. "
+    "Check the pack path or open the saved revision again."
+)
 BATCH_UNAVAILABLE_MESSAGE = "This batch has no recorded members."
 BATCH_NOT_SAVED_MESSAGE = "Krellbot could not save this batch's members, so the batch did not finish."
 
@@ -1652,14 +1659,19 @@ class JobManager:
         if stored is None:
             return None
         ledger, results = stored
-        return {"state": state, "sweep": sweep_view(ledger, results)}
+        return {"state": state, "sweep": sweep_view(ledger, results, state=state)}
 
-    def sweep_too_large(self, request_payload: dict) -> dict | None:
-        """``sweep_too_large`` for a sweep whose pack makes more trials than the cap; else ``None``.
+    def sweep_submit_refusal(self, request_payload: dict) -> dict | None:
+        """Why a well-formed sweep request cannot be sized before a job exists, or ``None``.
 
         The API asks before a job exists. It reads the pack the runner would
-        read (``_resolve_pack_path``); a pack it cannot read is the runner's
-        to refuse, which checks the size again before its first trial.
+        read (``_resolve_pack_path``, then ``ResearchService.load_pack``). A
+        pack file that is missing, unreadable, not JSON, nested too deeply to
+        parse or not an object is refused ``invalid_pack`` in fixed words:
+        the sweep's size cannot be known from it. A grid times its cost
+        scenarios over the cap is refused ``sweep_too_large``. A revision the
+        draft store does not hold is the runner's to refuse (``not_found``),
+        and the runner checks the size again before its first trial.
         """
 
         from krellbot.application.research import ResearchService
@@ -1668,6 +1680,8 @@ class JobManager:
         if refusal is not None or not pack_path:
             return None
         pack = ResearchService(home=self._home).load_pack(Path(str(pack_path)))
+        if pack is None:
+            return {"code": "invalid_pack", "message": SWEEP_PACK_UNREADABLE_MESSAGE}
         return sweep_size_refusal(pack, request_payload)
 
     def label_for(self, job_id: str) -> dict | None:
@@ -1684,6 +1698,14 @@ class JobManager:
         unreadable batch file), and ``None`` for every other kind. ``None``
         covers an unknown job, a job that has not ended and one stored
         before run records were kept.
+
+        A research.sweep job's own record names no run, so its label is its
+        holdout run's, derived the same way from the run record in its
+        results file: ``confirmation — holdout revealed N times`` for a sweep
+        that revealed the holdout, or the refused, failed or cancelled
+        confirmation label. A sweep that made no holdout run scored only
+        development trials and reads ``development``. A sweep whose files
+        cannot be read cannot say which, so it has no label (``None``).
         """
 
         with self._lock:
@@ -1694,6 +1716,15 @@ class JobManager:
             label = run_label(internal.run, error_code=error.get("code") if isinstance(error, dict) else None)
             stored_id = internal.id
             is_batch = internal.kind == JOB_KIND_RESEARCH_BATCH
+            is_sweep = internal.kind == JOB_KIND_RESEARCH_SWEEP
+        if is_sweep:
+            stored = self._read_sweep(stored_id)
+            if stored is None:
+                return None
+            holdout = stored[1].get("holdout")
+            run = holdout.get("run") if isinstance(holdout, dict) else None
+            if isinstance(run, dict):
+                label = run_label(run, error_code=holdout.get("code"))
         members = batch_member_labels(self._read_batch(stored_id)) if is_batch else None
         return {"label": label, "members": members}
 
@@ -2689,8 +2720,9 @@ class JobManager:
             )
         else:
             trial = next(trial for trial in trials if trial.trial_id == best["trial_id"])
+            scored = (coverage["first_bar_ms"], coverage["last_bar_ms"]) if isinstance(coverage, dict) else None
             results["holdout"] = self._score_sweep_holdout(
-                trial, best, base_request, base_identity, base_payload, sweep_digest, service, control, reached
+                trial, best, base_request, base_identity, base_payload, sweep_digest, service, control, reached, scored
             )
         record(sweep)
         if results["holdout"]["code"] == CODE_TRIAL_CANCELLED:
@@ -2800,6 +2832,7 @@ class JobManager:
         service: Any,
         control: JobControl | None,
         reached: dict,
+        scored_window: tuple[int, int] | None,
     ) -> dict:
         """Score the strategy's locked holdout once, for the sweep's best trial; the ``holdout`` entry.
 
@@ -2813,6 +2846,14 @@ class JobManager:
         as a confirmation (``research.run_label``). A refusal of the run or
         of its reveal keeps no score (``refused``, with the code); a cancel
         keeps none either (``not_scored``, ``cancelled``).
+
+        ``scored_window`` is the first and last bar every trial scored (the
+        sweep's coverage). A lock another Krellbot on this home set while the
+        sweep ran can cover bars the best trial already scored: that best is
+        not in-sample for the lock, and scoring the holdout would confirm
+        nothing. Then, or when the scored window is unknown, the holdout is
+        refused (``best_trial_scored_holdout``) with plain words, before any
+        run: no reveal is recorded and nothing is labelled a confirmation.
         """
 
         from krellbot.application.research import holdout_lock_key
@@ -2838,6 +2879,20 @@ class JobManager:
         if lock is None:
             return holdout_entry(
                 HOLDOUT_NO_LOCK, code=CODE_HOLDOUT_NOT_LOCKED, message=no_lock_message(key.words()), trial_id=trial_id
+            )
+        # An unknown scored window cannot be shown to miss the lock.
+        scored_the_holdout = scored_window is None
+        if scored_window is not None:
+            try:
+                assert_disjoint(scored_window[0], scored_window[1], lock.holdout_from_ms, lock.holdout_to_ms)
+            except HoldoutOverlap:
+                scored_the_holdout = True
+        if scored_the_holdout:
+            return holdout_entry(
+                HOLDOUT_REFUSED,
+                code=CODE_BEST_TRIAL_SCORED_HOLDOUT,
+                message=best_scored_holdout_message(key.words()),
+                trial_id=trial_id,
             )
         if control is not None and control.cancel_requested():
             return holdout_entry(

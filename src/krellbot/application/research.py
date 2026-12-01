@@ -879,10 +879,13 @@ class ResearchService:
 
         A research sweep reads its pack here once, to lint its declared grid
         and build its variants, so it reads exactly the bytes a run would.
+        ``None`` covers a missing or unreadable file, bytes that are not
+        UTF-8 JSON, JSON nested too deeply to parse (``RecursionError``), and
+        JSON that is not an object.
         """
         try:
             return self._load_pack(Path(path))
-        except (OSError, UnicodeDecodeError, ValueError):
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError):
             return None
 
     def _load_pack(self, path: Path) -> dict | None:

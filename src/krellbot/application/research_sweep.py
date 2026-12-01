@@ -23,10 +23,11 @@ The caps:
     the job queue's limits are unchanged.
   * ``SWEEP_WALL_TIME_LIMIT_S`` (15 minutes) of wall time, checked before
     each trial starts. A trial that has started runs to its end, because a
-    backtest is never cut short, so a sweep can pass the limit by at most
-    one trial. A sweep that reaches the limit records every trial it did not
-    reach as cancelled (``sweep_time_limit``), chooses no best trial, scores
-    no holdout, and fails with ``sweep_time_limit``.
+    backtest is never cut short, and the holdout run follows a sweep that
+    ran every trial, so a sweep can pass the limit by at most one trial plus
+    its holdout run. A sweep that reaches the limit records every trial it
+    did not reach as cancelled (``sweep_time_limit``), chooses no best
+    trial, scores no holdout, and fails with ``sweep_time_limit``.
 
 The trials, in order: the variants in declared order (the first declared
 parameter varies slowest), and for each variant its cost scenarios in the
@@ -81,7 +82,13 @@ the job layer scores the locked holdout exactly once, for the best trial: a
 confirmation run of its variant at its costs over the lock's own bounds,
 recorded as a reveal through M29.6's store and labelled a confirmation
 (``research.run_label``). A strategy with no lock gets no holdout run and no
-reveal, and the sweep says so (``HOLDOUT_NO_LOCK``).
+reveal, and the sweep says so (``HOLDOUT_NO_LOCK``). A lock another Krellbot
+on the same home set while the sweep ran can cover bars the trials already
+scored: then the holdout is refused before any run
+(``best_trial_scored_holdout``), with no reveal and no confirmation label.
+A cancel that lands after the reveal was recorded stops nothing (no
+checkpoint is left): the job reads cancelled, and the sweep says the cancel
+came after the holdout was scored (``sweep_view``'s ``note``).
 
 Every figure is a backtest, never market performance: the files say so in
 ``basis`` and ``labels``.
@@ -140,6 +147,8 @@ CODE_TRIAL_FAILED = "job_failed"
 CODE_TRIAL_CANCELLED = "cancelled"
 CODE_NO_BEST_TRIAL = "no_best_trial"
 CODE_HOLDOUT_NOT_LOCKED = "holdout_not_locked"
+# A lock set while the sweep ran covers bars the best trial already scored.
+CODE_BEST_TRIAL_SCORED_HOLDOUT = "best_trial_scored_holdout"
 
 # The receipt's metric keys (``backtest.receipt.build_receipt``), all of them.
 RECEIPT_METRIC_KEYS: tuple[str, ...] = (
@@ -220,6 +229,7 @@ _TRIAL_MESSAGES: dict[str, str] = {
     CODE_TRIAL_FAILED: "This run failed.",
     CODE_TRIAL_CANCELLED: "The sweep was cancelled before this trial's result was kept.",
     CODE_SWEEP_TIME_LIMIT: "The sweep reached its time limit before this trial ran.",
+    CODE_BEST_TRIAL_SCORED_HOLDOUT: "The best trial already scored bars of the locked holdout.",
 }
 _TRIAL_REFUSED_MESSAGE = "This trial was refused."
 NOT_REACHED_CANCELLED_MESSAGE = "The sweep was cancelled before this trial ran."
@@ -799,6 +809,21 @@ def no_lock_message(market: str) -> str:
     )
 
 
+def best_scored_holdout_message(market: str) -> str:
+    return (
+        f"The holdout locked for {market} covers bars the best trial already scored: it was locked while this "
+        "sweep ran. The holdout was not scored and no reveal was recorded, and the best trial is not in-sample "
+        "for that lock."
+    )
+
+
+# Why a cancelled sweep holds a scored holdout: the cancel came after the reveal was recorded.
+CANCELLED_AFTER_HOLDOUT_NOTE = (
+    "The cancel arrived after the holdout was scored and its reveal recorded, so it stopped nothing: "
+    "every trial and the holdout result are on record."
+)
+
+
 def not_scored_message(code: str) -> str:
     if code == CODE_NO_BEST_TRIAL:
         return (
@@ -827,17 +852,23 @@ def _labelled(entry: dict) -> dict:
     return {**entry, "label": label}
 
 
-def sweep_view(ledger: dict, results: dict) -> dict:
+def sweep_view(ledger: dict, results: dict, *, state: str | None = None) -> dict:
     """What ``GET /api/v1/jobs/{id}/sweep`` serves from a sweep's two files.
 
     Every trial in run order, each with its label; the total trial count
     beside the best trial; the neighbour view; the best parameters under
     each cost scenario; the holdout, labelled; and the ledger's records.
-    Labels are derived here on every read and never written.
+    Labels are derived here on every read and never written. ``note`` is
+    plain words for a job ``state`` its record would otherwise contradict: a
+    sweep whose job reads cancelled though its holdout was scored, because
+    the cancel came after the reveal (``CANCELLED_AFTER_HOLDOUT_NOTE``);
+    ``None`` otherwise.
     """
 
     holdout = results.get("holdout")
     records = ledger.get("records")
+    scored = isinstance(holdout, dict) and holdout.get("status") == HOLDOUT_SCORED
+    note = CANCELLED_AFTER_HOLDOUT_NOTE if state == TRIAL_CANCELLED and scored else None
     return {
         "basis": results.get("basis"),
         "labels": results.get("labels"),
@@ -853,10 +884,13 @@ def sweep_view(ledger: dict, results: dict) -> dict:
         "coverage": results.get("coverage"),
         "trials": [_labelled(entry) for entry in ordered_trials(results)],
         "ledger": records if isinstance(records, list) else [],
+        "note": note,
     }
 
 
 __all__ = [
+    "CANCELLED_AFTER_HOLDOUT_NOTE",
+    "CODE_BEST_TRIAL_SCORED_HOLDOUT",
     "CODE_DATASET_CHANGED",
     "CODE_INVALID_SELECTION_METRIC",
     "CODE_INVALID_SWEEP",
@@ -881,6 +915,7 @@ __all__ = [
     "SweepRun",
     "SweepTrial",
     "TrialOutcome",
+    "best_scored_holdout_message",
     "best_trial",
     "cost_scenarios",
     "declared_grid_size",

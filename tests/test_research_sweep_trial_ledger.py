@@ -24,6 +24,8 @@ import copy
 import hashlib
 import json
 import re
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -32,7 +34,13 @@ import pytest
 
 import krellbot.backtest.receipt as receipt_module
 from krellbot.api import jobs as jobs_module
-from krellbot.api.jobs import JobControl, JobManager, compute_run_id, receipt_canonical_sha256
+from krellbot.api.jobs import (
+    SWEEP_PACK_UNREADABLE_MESSAGE,
+    JobControl,
+    JobManager,
+    compute_run_id,
+    receipt_canonical_sha256,
+)
 from krellbot.application import research_sweep
 from krellbot.application.research import ResearchRequest, ResearchService
 from krellbot.application.research_sweep import (
@@ -55,7 +63,12 @@ from krellbot.application.strategy import StrategyDraftService
 from krellbot.pack import lint as pack_lint
 from krellbot.pack import parameters as pack_parameters
 from krellbot.research import experiments
-from krellbot.research.holdout_locks import holdout_locks_for_strategy, holdout_locks_path
+from krellbot.research.holdout_locks import (
+    HoldoutLockKey,
+    holdout_locks_for_strategy,
+    holdout_locks_path,
+    record_holdout_lock,
+)
 from tests.test_ns06_api import TEST_PORT, asgi_call
 from tests.test_ns06_jobs import _bootstrap_session, _build_app, _cancel_job, _get_job, _submit_job
 from tests.test_research_batch_records_every_member import (
@@ -94,6 +107,7 @@ SWEEP_VIEW_KEYS = {
     "coverage",
     "trials",
     "ledger",
+    "note",
 }
 TRIAL_KEYS = {
     "trial_id",
@@ -479,7 +493,7 @@ def test_a_grid_that_grew_after_the_submit_is_refused_before_its_first_trial(hom
     app = _build_app(home)
     csrf, session = _bootstrap_session(app)
     # The submit saw a nine-variant grid; the pack then declares eight times eight.
-    monkeypatch.setattr(JobManager, "sweep_too_large", lambda _self, _payload: None)
+    monkeypatch.setattr(JobManager, "sweep_submit_refusal", lambda _self, _payload: None)
     pack = json.loads(pack_path.read_text(encoding="utf-8"))
     pack["parameters"] = [
         {"path": "risk.stop.pct", "type": "number", "values": [2, 3, 4, 5, 10, 20, 30, 50]},
@@ -1014,6 +1028,12 @@ def test_the_best_trial_is_chosen_in_sample_and_the_holdout_is_scored_once_for_i
     assert run["holdout_reveal"]["recorded"] is True and run["holdout_reveal"]["count"] == 1
     assert holdout["reveal"] == {"count": 1, "revealed_at": run["holdout_reveal"]["revealed_at"]}
     assert holdout["label"] == "confirmation — holdout revealed 1 time"
+    # The sweep job's own label is its holdout run's, never plain development.
+    assert _label(app, csrf, session, job_id) == (
+        200,
+        {"schema_version": "1", "job_id": job_id, "label": "confirmation — holdout revealed 1 time", "members": None},
+    )
+    assert sweep["note"] is None
     assert set(holdout["metrics"]) == set(RECEIPT_METRIC_KEYS)
     assert holdout["run_id"] == run["run_id"] and SHA256.fullmatch(run["run_id"])
     assert run["receipt_canonical_sha256"] is not None
@@ -1095,6 +1115,8 @@ def test_a_strategy_with_no_lock_records_no_reveal_and_says_so(home: Path, monke
         "label": None,
     }
     assert not holdout_locks_path(home).exists()
+    # No holdout run: every run of this sweep was a development trial.
+    assert _label(app, csrf, session, job_id)[1]["label"] == "development"
     assert len(windows) == 27 and not any(confirmation for _f, _l, confirmation in windows)
 
 
@@ -1147,6 +1169,248 @@ def test_the_holdout_store_is_taken_before_the_manager_lock_never_under_it(home:
     assert held_manager_lock == [False, False, False]
     (lock,) = holdout_locks_for_strategy(home, STRATEGY)
     assert lock.reveal_count == 1 and lock.reveals[0].job_id == "direct-sweep"
+
+
+# ---------------------------------------------------------------------------
+# 5b. A lock set mid-sweep, a cancel around the reveal, and the sweep's label
+# ---------------------------------------------------------------------------
+
+# Another Krellbot on the same home locks the holdout through the store.
+_LOCK_ELSEWHERE = (
+    "import sys\n"
+    "from pathlib import Path\n"
+    "from krellbot.research.holdout_locks import HoldoutLockKey, record_holdout_lock\n"
+    "record_holdout_lock(Path(sys.argv[1]), HoldoutLockKey('sma-cross', 'kraken', 'SUIUSD', '1h'),\n"
+    "    holdout_from_ms=int(sys.argv[2]), holdout_to_ms=int(sys.argv[3]),\n"
+    "    locked_at='2026-12-01T00:00:00Z', job_id='another-krellbot', run_id=None)\n"
+)
+
+
+def _label(app, csrf: str, session: str, job_id: str) -> tuple[int, dict | None]:
+    return _get(app, f"/api/v1/jobs/{job_id}/label", _read_headers(csrf, session))
+
+
+def _cancel_every_job(manager: JobManager) -> None:
+    for job in manager.list_jobs():
+        manager.cancel(job.id)
+
+
+def test_a_lock_another_krellbot_sets_mid_sweep_over_scored_bars_refuses_the_holdout(home: Path, monkeypatch) -> None:
+    csv_path, pack_path, stamps = _inputs(home, [{"path": "risk.stop.pct", "type": "number", "values": [5, 50]}])
+    original = ResearchService.run
+    calls = {"trials": 0, "confirmations": 0}
+
+    def run(self, request, **kwargs):
+        if request.confirmation:
+            calls["confirmations"] += 1
+        result = original(self, request, **kwargs)
+        if not request.confirmation:
+            calls["trials"] += 1
+            if calls["trials"] == 1:
+                # Once the first trial has scored bars 22 and 23, another process locks them.
+                subprocess.run(
+                    [sys.executable, "-c", _LOCK_ELSEWHERE, str(home), str(stamps[22]), str(stamps[23])],
+                    check=True,
+                    capture_output=True,
+                    timeout=60,
+                )
+        return result
+
+    monkeypatch.setattr(ResearchService, "run", run)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    payload = _sweep(pack_path, csv_path, stamps, to_ms=stamps[23], cost_scenarios=SCENARIOS[:1])
+    job_id = _run(app, csrf, session, payload)
+    sweep = _sweep_body(app, csrf, session, job_id)["sweep"]
+    first, second = sweep["trials"]
+    # The first trial scored before the lock existed; the second meets it.
+    assert first["state"] == "succeeded" and first["run"]["inputs"]["to_ms"] == stamps[23]
+    assert (second["state"], second["code"]) == ("failed", "holdout_overlap")
+    assert sweep["best"]["trial_id"] == "t01"
+    # The best trial already scored the locked bars: no holdout run, no reveal, no confirmation.
+    assert sweep["holdout"] == {
+        "status": "refused",
+        "code": "best_trial_scored_holdout",
+        "message": (
+            "The holdout locked for sma-cross on kraken SUIUSD 1h covers bars the best trial already scored: it "
+            "was locked while this sweep ran. The holdout was not scored and no reveal was recorded, and the best "
+            "trial is not in-sample for that lock."
+        ),
+        "trial_id": "t01",
+        "window": None,
+        "run_id": None,
+        "run": None,
+        "metrics": None,
+        "reveal": None,
+        "label": None,
+    }
+    assert calls["confirmations"] == 0
+    (lock,) = holdout_locks_for_strategy(home, STRATEGY)
+    assert lock.locked_by_job_id == "another-krellbot" and lock.reveal_count == 0
+    assert all(trial["label"] == "development" for trial in sweep["trials"])
+    assert _label(app, csrf, session, job_id)[1]["label"] == "development"
+
+
+def test_a_best_trial_whose_scored_window_is_unknown_never_has_its_holdout_scored(home: Path) -> None:
+    _csv, pack_path, stamps = _inputs(home)
+    record_holdout_lock(
+        home,
+        HoldoutLockKey(STRATEGY, "kraken", "SUIUSD", "1h"),
+        holdout_from_ms=stamps[22],
+        holdout_to_ms=stamps[23],
+        locked_at="2026-12-01T00:00:00Z",
+        job_id="lock",
+        run_id=None,
+    )
+    trial, *_rest = plan_trials(
+        json.loads(pack_path.read_text(encoding="utf-8")), {"selection_metric": "total_return_pct"}
+    )
+    best = {"run": {"inputs": {"venue": "kraken", "pair": "SUIUSD", "tf": "1h"}}}
+    # Without the bars the trials scored, nothing shows the best trial missed the lock: refuse, run nothing.
+    holdout = JobManager(home=home)._score_sweep_holdout(trial, best, None, {}, {}, "0" * 64, None, None, {}, None)
+    assert (holdout["status"], holdout["code"], holdout["run"], holdout["reveal"]) == (
+        "refused",
+        "best_trial_scored_holdout",
+        None,
+        None,
+    )
+    (lock,) = holdout_locks_for_strategy(home, STRATEGY)
+    assert lock.reveal_count == 0
+
+
+def test_a_cancel_after_the_holdout_run_scores_and_before_its_reveal_records_no_reveal(home: Path, monkeypatch) -> None:
+    csv_path, pack_path, stamps = _inputs(home, [{"path": "risk.stop.pct", "type": "number", "values": [5, 50]}])
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    manager = app.state.krellbot.jobs
+    original = ResearchService.run
+    scored: list[bool] = []
+
+    def run(self, request, **kwargs):
+        result = original(self, request, **kwargs)
+        if request.confirmation:
+            # The holdout run has scored and passed its last checkpoint; its reveal is not yet recorded.
+            scored.append(result.ok)
+            _cancel_every_job(manager)
+        return result
+
+    monkeypatch.setattr(ResearchService, "run", run)
+    payload = _sweep(pack_path, csv_path, stamps, cost_scenarios=SCENARIOS[:1], **_holdout(stamps))
+    job_id = _run(app, csrf, session, payload, expect="cancelled")
+    assert scored == [True]
+    sweep = _sweep_body(app, csrf, session, job_id)["sweep"]
+    holdout = sweep["holdout"]
+    assert (holdout["status"], holdout["code"], holdout["metrics"], holdout["reveal"]) == (
+        "not_scored",
+        "cancelled",
+        None,
+        None,
+    )
+    assert holdout["run"]["state"] == "cancelled" and holdout["run"]["receipt_canonical_sha256"] is None
+    assert holdout["label"] == "confirmation cancelled — no reveal recorded"
+    assert sweep["note"] is None
+    (lock,) = holdout_locks_for_strategy(home, STRATEGY)
+    assert lock.reveal_count == 0
+    assert _label(app, csrf, session, job_id)[1]["label"] == "confirmation cancelled — no reveal recorded"
+
+
+def test_a_cancel_that_lands_while_a_cost_rerun_trial_runs_keeps_no_result_for_it(home: Path, monkeypatch) -> None:
+    csv_path, pack_path, stamps = _inputs(home, [{"path": "risk.stop.pct", "type": "number", "values": [5, 50]}])
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    manager = app.state.krellbot.jobs
+    original = ResearchService.cost_rerun
+    fired: list[int] = []
+
+    def cost_rerun(self, request, **kwargs):
+        # A cost rerun reaches no checkpoint: only the keep step can see the cancel.
+        result = original(self, request, **kwargs)
+        if not fired:
+            fired.append(1)
+            _cancel_every_job(manager)
+        return result
+
+    monkeypatch.setattr(ResearchService, "cost_rerun", cost_rerun)
+    job_id = _run(
+        app, csrf, session, _sweep(pack_path, csv_path, stamps, cost_scenarios=SCENARIOS[:2]), expect="cancelled"
+    )
+    sweep = _sweep_body(app, csrf, session, job_id)["sweep"]
+    assert [t["state"] for t in sweep["trials"]] == ["succeeded", "cancelled", "cancelled", "cancelled"]
+    cut = sweep["trials"][1]
+    assert (cut["code"], cut["message"], cut["metrics"]) == (
+        "cancelled",
+        "The sweep was cancelled before this trial's result was kept.",
+        None,
+    )
+    assert cut["run"]["state"] == "cancelled" and cut["run"]["receipt_canonical_sha256"] is None
+
+
+def test_a_cancel_after_the_reveal_is_recorded_reads_cancelled_and_says_why_the_holdout_stands(
+    home: Path, monkeypatch
+) -> None:
+    csv_path, pack_path, stamps = _inputs(home, [{"path": "risk.stop.pct", "type": "number", "values": [5, 50]}])
+    real = JobManager._persist_sweep
+
+    def persist(self, job_id, ledger, results):
+        holdout = results.get("holdout")
+        if isinstance(holdout, dict) and holdout.get("status") == "scored":
+            # The reveal is on record; nothing is left for a cancel to stop.
+            self.cancel(job_id)
+        return real(self, job_id, ledger, results)
+
+    monkeypatch.setattr(JobManager, "_persist_sweep", persist)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    payload = _sweep(pack_path, csv_path, stamps, cost_scenarios=SCENARIOS[:1], **_holdout(stamps))
+    job_id = _run(app, csrf, session, payload, expect="cancelled")
+    body = _sweep_body(app, csrf, session, job_id)
+    sweep = body["sweep"]
+    assert body["state"] == "cancelled" and sweep["complete"] is True
+    assert sweep["holdout"]["status"] == "scored" and sweep["holdout"]["reveal"]["count"] == 1
+    assert (
+        sweep["note"]
+        == research_sweep.CANCELLED_AFTER_HOLDOUT_NOTE
+        == (
+            "The cancel arrived after the holdout was scored and its reveal recorded, so it stopped nothing: "
+            "every trial and the holdout result are on record."
+        )
+    )
+    (lock,) = holdout_locks_for_strategy(home, STRATEGY)
+    assert lock.reveal_count == 1
+    assert _label(app, csrf, session, job_id)[1]["label"] == "confirmation — holdout revealed 1 time"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("{not json", id="malformed"),
+        pytest.param("[" * 100_000 + "]" * 100_000, id="nested-too-deep"),
+        pytest.param("[1, 2]", id="not-an-object"),
+        pytest.param(b"\xff\xfe{}", id="not-utf8"),
+        pytest.param(None, id="missing"),
+    ],
+)
+def test_a_pack_that_cannot_be_read_as_json_is_refused_with_400_before_any_job_exists(home: Path, body) -> None:
+    csv_path, _pack, stamps = _inputs(home)
+    target = home / "inputs" / "unreadable.json"
+    if isinstance(body, bytes):
+        target.write_bytes(body)
+    elif body is not None:
+        target.write_text(body, encoding="utf-8")
+    app = _build_app(home, runner=lambda _req: pytest.fail("an unreadable pack must never run"))
+    csrf, session = _bootstrap_session(app)
+    status, refusal = _submit_job(app, csrf, session, _sweep(target, csv_path, stamps))
+    assert (status, refusal) == (
+        400,
+        {"schema_version": "1", "code": "invalid_pack", "message": SWEEP_PACK_UNREADABLE_MESSAGE},
+    )
+    assert SWEEP_PACK_UNREADABLE_MESSAGE == (
+        "The strategy's pack could not be read as a JSON object, so the sweep cannot be sized. "
+        "Check the pack path or open the saved revision again."
+    )
+    text = json.dumps(refusal)
+    assert str(home) not in text and "Recursion" not in text and "Error" not in text
+    _assert_no_job(app, home, csrf, session)
 
 
 # ---------------------------------------------------------------------------
@@ -1284,6 +1548,11 @@ def test_the_sweep_route_keeps_the_read_gate_and_answers_unknown_and_other_jobs_
     # Files that are gone read unavailable, never a guess.
     (home / "research-sweeps" / sweep_id / "results.json").unlink()
     assert _get(app, path, headers) == (404, SWEEP_UNAVAILABLE)
+    # Without its files a sweep cannot say whether it revealed the holdout, so it has no label.
+    assert _get(app, f"/api/v1/jobs/{sweep_id}/label", headers) == (
+        404,
+        {"code": "label_unavailable", "message": "This job has no run record to label yet."},
+    )
 
 
 def test_a_sweep_folder_is_built_only_from_a_known_well_formed_job_id(home: Path) -> None:
@@ -1315,7 +1584,12 @@ def test_no_response_or_sweep_file_names_a_path_or_exception_text(home: Path, mo
         },
     )
     missing_data = _run(app, csrf, session, _sweep(pack_path, home / "inputs" / "missing.csv", stamps), expect="failed")
-    missing_pack = _run(app, csrf, session, _sweep(home / "inputs" / "nope.json", csv_path, stamps), expect="failed")
+    # A pack that is gone by the time the sweep runs (the submit read it) fails the job in fixed words.
+    with monkeypatch.context() as gone:
+        gone.setattr(JobManager, "sweep_submit_refusal", lambda _self, _payload: None)
+        missing_pack = _run(
+            app, csrf, session, _sweep(home / "inputs" / "nope.json", csv_path, stamps), expect="failed"
+        )
     broken = home / "inputs" / "broken.json"
     broken.write_text(json.dumps({**json.loads(pack_path.read_text()), "parameters": [{"path": "risk.nope"}]}))
     invalid_pack = _run(app, csrf, session, _sweep(broken, csv_path, stamps), expect="failed")
