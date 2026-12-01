@@ -55,7 +55,13 @@ Research
 - Cancel a research job, and watch its progress.
 - Run one strategy over up to eight fixed date windows as one batch. Every window is listed, whether it ran or was refused.
 - Lock a holdout window per strategy. Every look at it is recorded, and each run is labelled development or confirmation.
+- A pack can declare sweepable parameters (`parameters`, up to 64 variants). Lint checks every variant. No sweep runs from it yet.
+- Each pack has an evidence record bound to its exact bytes: in-sample and out-of-sample results, a forward-paper summary and its validation status. Read it at `GET /api/v1/packs/{pack_id}/evidence`.
 - All research numbers are simulations, never market performance.
+
+Licenses and packs
+- One local entitlement service now reads the license and pack entitlements for the tick, installs, Packs and Settings. Nothing about when entries stop has changed.
+- Settings says plainly that a refunded pack that is already running keeps opening new positions until the license lapses.
 
 Always-on cloud lane
 - Run Krellbot in a container: non-root, with a `/data` volume, listening on loopback only, with no exposed port.
@@ -79,4 +85,5 @@ Always-on cloud lane
 - M39 added the connect wizard, Guided Run, flat surfaces, the scripted journeys (J9 to J11) and the fixes from deeper paper testing.
 - M40 added the container image, the container scheduler, the Compose and DigitalOcean recipes, and the cloud docs.
 - M29.1 to M29.7 added the research run record, coverage and pinned windows, the trade list and risk measures, cooperative cancel and progress, batch research, the holdout lock and the development or confirmation label.
+- M29.8 added declared pack parameters, M29.11 the evidence record bound to pack bytes, and M29.13 the single entitlement read facade.
 - Paper-engine invariants now run under random price paths in the test suite.
