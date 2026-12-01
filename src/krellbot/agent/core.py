@@ -768,8 +768,9 @@ def _read(ctx: ToolContext, params: dict) -> dict:
 # schema is compact and uses only the keywords every provider accepts
 # (:data:`PROVIDER_SAFE_KEYWORDS`):
 #
-# - refs are inlined; a recursive def (the condition group) gets one compact,
-#   permissive form instead (:data:`_PACK_COMPACT_DEFS`);
+# - refs are inlined; a recursive def (the condition group), and a def too
+#   long to inline within the listing's byte budget (a sweep parameter), gets
+#   one compact, permissive form instead (:data:`_PACK_COMPACT_DEFS`);
 # - ``oneOf`` becomes ``anyOf``; every ``enum`` carries its ``type``, and a
 #   single number (``const: 1``) becomes ``minimum`` = ``maximum``;
 # - a tuple (``prefixItems``) becomes an ``items`` ``anyOf`` of its element
@@ -807,11 +808,13 @@ _KEY_RULE_KEYWORDS = frozenset({"$schema", "$id", "$defs", "additionalProperties
 _PACK_DEF_NOTES: dict[str, str] = {
     "leaf": "A comparison [left, op, right]; left and right are a price field, a number or an indicator name.",
 }
-# Recursive defs, each given one compact, permissive form instead of being inlined.
+# Defs given one compact, permissive form instead of being inlined: recursive
+# ones, and ones whose inlined form would not fit the listing's byte budget.
 _PACK_COMPACT_DEFS: dict[str, str] = {
     "all_any": (
         'A group: {"all": [conditions]} or {"any": [conditions]}, exactly one key; groups nest at most two levels.'
     ),
+    "parameter": 'Sweep: {"path": "risk.stop.pct", "type": "number", "values": [2, 3]}',
 }
 _PACK_NOTE = "Shaped like the example in the tool description."
 # Said once at the root when every object in the source is closed.
