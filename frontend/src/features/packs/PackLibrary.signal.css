@@ -321,6 +321,16 @@
   max-height: none;
 }
 
+/* The row is already a surface. The shell paints every kbot- classed
+   section as a panel (0,2,1); the row's evidence disclosure is not one, so
+   it stays a bare toggle plus its body, never a box in the row. */
+.kbot-shell__main .kbot-pack-library section.kbot-pack-library__evidence {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+
 .kbot-pack-library__row {
   display: grid;
   gap: 10px;
