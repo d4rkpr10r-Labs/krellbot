@@ -101,8 +101,10 @@ HOLDOUT_LOCK_NOT_SAVED_MESSAGE = (
     "Another Krellbot may be using this home folder, or the folder can't be written. "
     "Close the other Krellbot or fix the folder, then run it again."
 )
-# How long a writer waits for another process to release the store's writer
-# lock. Normal contention lasts milliseconds; a longer hold is a stuck writer.
+# How long a writer waits for another process to release the store's file
+# lock. A writer holds it only for its own read-modify-write (the job worker
+# lets it go once its holdout is recorded), so normal contention lasts
+# milliseconds; a longer hold is a stuck writer. Read at each call.
 STORE_LOCK_TIMEOUT_S = 2.0
 
 # One plain message per refusal code. ``{market}`` is the run's own key
@@ -351,10 +353,13 @@ def holdout_store_lock(home: Path) -> Iterator[None]:
     """Hold the store's writer lock, in this process and across processes.
 
     The exclusive file lock is `agent.arm_registry.registry_lock` on
-    ``research/.holdout-locks.lock``, waited for at most
-    `STORE_LOCK_TIMEOUT_S`. A lock not acquired in time raises
-    `TimeoutError`, an `OSError`, so the write fails as any other failed
-    write does and nothing is written.
+    ``research/.holdout-locks.lock``. A writer in another process is waited
+    for at most `STORE_LOCK_TIMEOUT_S` (2 s); a lock not acquired in time
+    raises `TimeoutError`, an `OSError`, so the write fails as any other
+    failed write does and nothing is written. That limit covers other
+    processes only: another thread of this process waits on `_WRITE_LOCK`
+    first, with no limit, for as long as the holder keeps it, whatever home
+    it writes. With one job worker per process, that is the worker itself.
 
     The writers take it themselves. A caller may take it first, so that it
     waits for another process before it takes a lock of its own (the job

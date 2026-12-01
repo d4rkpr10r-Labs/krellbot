@@ -24,17 +24,20 @@ import subprocess
 import sys
 import textwrap
 import threading
-import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+import krellbot.api.app as app_module
 import krellbot.application.research as research_module
 import krellbot.backtest.receipt as receipt_module
 import krellbot.research.holdout_locks as holdout_locks_module
 from krellbot import cli
-from krellbot.api.jobs import receipt_canonical_sha256
+from krellbot.agent.arm_registry import registry_lock
+from krellbot.api.jobs import JobManager, receipt_canonical_sha256
 from krellbot.application.research import ResearchRequest, ResearchService
 from krellbot.mcp import McpTools
 from krellbot.research.holdout_locks import (
@@ -921,8 +924,18 @@ _HOLDER = textwrap.dedent(
 )
 
 
-def test_a_writer_lock_held_by_another_process_stalls_no_job_read_and_says_why(home: Path, monkeypatch) -> None:
-    pack_path, csv_path, app, csrf, session = _setup(home)
+def _let_go(holder: subprocess.Popen) -> None:
+    if holder.returncode is None:
+        if holder.poll() is None:
+            holder.stdin.write("\n")
+            holder.stdin.flush()
+        holder.communicate(timeout=30)
+
+
+@contextmanager
+def _store_held_elsewhere(home: Path) -> Iterator[subprocess.Popen]:
+    """Another process holds the store's writer lock until the block ends, or `_let_go`."""
+
     (home / "research").mkdir(mode=0o700, exist_ok=True)
     holder = subprocess.Popen(
         [sys.executable, "-c", _HOLDER, str(home / "research")],
@@ -931,48 +944,127 @@ def test_a_writer_lock_held_by_another_process_stalls_no_job_read_and_says_why(h
         stderr=subprocess.PIPE,
         text=True,
     )
+    try:
+        assert holder.stdout.readline().strip() == "held", holder.stderr.read()
+        yield holder
+    finally:
+        _let_go(holder)
+
+
+def test_a_writer_lock_held_by_another_process_stalls_no_job_read_and_says_why(home: Path, monkeypatch) -> None:
+    # Another Krellbot on this home is waited for two seconds, no longer.
+    assert holdout_locks_module.STORE_LOCK_TIMEOUT_S == 2.0
+    pack_path, csv_path, app, csrf, session = _setup(home)
+    # The job worker has held the store once already, and must have let it go.
+    _run(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
     waiting = threading.Event()
+    waits: list[float] = []
     real_registry_lock = holdout_locks_module.registry_lock
 
     def noting_registry_lock(*args, **kwargs):
+        waits.append(kwargs["timeout"])
         waiting.set()
         return real_registry_lock(*args, **kwargs)
 
     monkeypatch.setattr(holdout_locks_module, "registry_lock", noting_registry_lock)
-    try:
-        assert holder.stdout.readline().strip() == "held", holder.stderr.read()
-        status, job = _submit_job(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
+    confirming = _payload(pack_path, csv_path, confirmation=True, **_over_holdout())
+
+    # A wait no read can outrun: the worker waits outside the job manager's
+    # lock, so job reads answer while it waits, and the job reads as running.
+    monkeypatch.setattr(holdout_locks_module, "STORE_LOCK_TIMEOUT_S", 30.0)
+    with _store_held_elsewhere(home) as holder:
+        status, job = _submit_job(app, csrf, session, confirming)
         assert status == 200, job
         assert waiting.wait(10)
-        waited_from = time.monotonic()
-
-        # The worker waits for the other process outside the job manager's
-        # lock: job reads answer at once, and the job still reads as running.
         status, snap = _get_job(app, csrf, session, job["id"])
         listed, listing = _get(app, "/api/v1/jobs", _read_headers(csrf, session))
-        assert time.monotonic() - waited_from < 1.0
         assert status == 200 and snap["state"] == "running"
-        assert listed == 200 and [row["id"] for row in listing["jobs"]] == [job["id"]]
+        assert listed == 200 and job["id"] in [row["id"] for row in listing["jobs"]]
+        # Once the other process lets go, the job records its reveal.
+        _let_go(holder)
+        assert _wait_terminal(app, csrf, session, job["id"])["state"] == "succeeded"
+    [lock] = holdout_locks_for_strategy(home, STRATEGY)
+    assert [reveal.job_id for reveal in lock.reveals] == [job["id"]]
+    before = holdout_locks_path(home).read_bytes()
 
-        # It waits about two seconds, then fails in plain words and writes nothing.
-        final = _wait_terminal(app, csrf, session, job["id"])
-        assert time.monotonic() - waited_from < 4.0
-        assert final["state"] == "failed" and final["error"] == {
-            "code": "holdout_lock_not_saved",
-            "message": HOLDOUT_LOCK_NOT_SAVED_MESSAGE,
-        }
-        assert "Another Krellbot may be using this home folder" in final["error"]["message"]
-        assert _job_file(home, job["id"])["result"] is None
-        assert not holdout_locks_path(home).exists()
-    finally:
-        if holder.poll() is None:
-            holder.stdin.write("\n")
-            holder.stdin.flush()
-        holder.communicate(timeout=30)
+    # A wait that runs out fails the job in plain words, and writes nothing.
+    monkeypatch.setattr(holdout_locks_module, "STORE_LOCK_TIMEOUT_S", 0.2)
+    with _store_held_elsewhere(home):
+        error = _failed(app, csrf, session, confirming)
+    assert (error["code"], error["message"]) == ("holdout_lock_not_saved", HOLDOUT_LOCK_NOT_SAVED_MESSAGE)
+    assert "Another Krellbot may be using this home folder" in error["message"]
+    assert _job_file(home, error["id"])["result"] is None
+    assert holdout_locks_path(home).read_bytes() == before
+    # Each job waited with the store's own limit, read when it waited.
+    assert waits == [30.0, 0.2]
 
-    # With the other process gone, the same run records its lock.
-    job_id = _run(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
-    assert [lock.locked_by_job_id for lock in holdout_locks_for_strategy(home, STRATEGY)] == [job_id]
+
+def test_the_worker_lets_the_store_go_once_its_holdout_is_recorded(home: Path, monkeypatch) -> None:
+    pack_path, csv_path, app, csrf, session = _setup(home)
+    free_when_costs_saved: list[bool] = []
+    real_persist_costs = JobManager._persist_costs
+
+    def probing_persist_costs(self, internal, costs):
+        # Later in the same finalize, after the holdout write: another writer may take the store now.
+        with registry_lock(holdout_locks_path(home).parent, timeout=0, lock_name=".holdout-locks.lock") as free:
+            free_when_costs_saved.append(free)
+        return real_persist_costs(self, internal, costs)
+
+    monkeypatch.setattr(JobManager, "_persist_costs", probing_persist_costs)
+    _run(app, csrf, session, _payload(pack_path, csv_path, **_bounds()))
+    assert free_when_costs_saved == [True]
+    assert len(holdout_locks_for_strategy(home, STRATEGY)) == 1
+
+
+def test_the_lock_route_reads_the_job_records_before_the_lock_file(home: Path, monkeypatch) -> None:
+    pack_path, csv_path, app, csrf, session, _locking, _confirming = _lock_then_reveal(home)
+    jobs = app.state.krellbot.jobs
+    finalized = threading.Event()
+    real_finalize_state = JobManager._finalize_state
+
+    def noting_finalize_state(self, *args, **kwargs):
+        real_finalize_state(self, *args, **kwargs)
+        finalized.set()
+
+    monkeypatch.setattr(JobManager, "_finalize_state", noting_finalize_state)
+    reads: list[str] = []
+    between: list[str] = []
+
+    def a_confirmation_job_ends() -> None:
+        job = jobs.submit(
+            kind="research.backtest",
+            correlation_id="between-reads",
+            request=_payload(pack_path, csv_path, confirmation=True, **_over_holdout()),
+        )
+        assert finalized.wait(10)
+        between.append(job.id)
+
+    def read(name: str, value):
+        reads.append(name)
+        if len(reads) == 1:
+            # A confirmation job ends between the route's two reads.
+            a_confirmation_job_ends()
+        return value
+
+    real_lock_file = app_module.holdout_locks_for_strategy
+    real_job_records = JobManager.recorded_holdout_reveals
+    monkeypatch.setattr(
+        app_module, "holdout_locks_for_strategy", lambda home_, sid: read("lock file", real_lock_file(home_, sid))
+    )
+    monkeypatch.setattr(
+        JobManager, "recorded_holdout_reveals", lambda self, sid: read("job records", real_job_records(self, sid))
+    )
+
+    status, body = _locks_route(app, csrf, session)
+    assert status == 200 and reads == ["job records", "lock file"]
+    _wait_terminal(app, csrf, session, between[0])
+    assert _run_record(app, csrf, session, between[0])["holdout_reveal"]["count"] == 2
+    # The lock file may be ahead of the job records it was read after, never behind: no caution.
+    assert body["reveals_missing"] is False and body["missing_locks"] == []
+    assert [(row["reveal_count"], row["job_record_reveal_count"]) for row in body["locks"]] == [(2, 1)]
+    status, body = _locks_route(app, csrf, session)
+    assert [(row["reveal_count"], row["job_record_reveal_count"]) for row in body["locks"]] == [(2, 2)]
+    assert body["reveals_missing"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -987,8 +1079,12 @@ _REVEALER = textwrap.dedent(
     import sys
     from pathlib import Path
 
+    import krellbot.research.holdout_locks as holdout_locks
     from krellbot.research.holdout_locks import HoldoutLockKey, record_holdout_reveal
 
+    # This test pins that no reveal is lost, not the wait's limit: a slow
+    # runner must not time a writer out while the other does its 40.
+    holdout_locks.STORE_LOCK_TIMEOUT_S = 30.0
     home, tag, count = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
     key = HoldoutLockKey(*sys.argv[4:8])
     scored_from_ms, scored_to_ms = int(sys.argv[8]), int(sys.argv[9])

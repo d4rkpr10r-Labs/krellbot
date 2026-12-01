@@ -1512,9 +1512,11 @@ class JobManager:
         finally:
             # A run that records a holdout waits for the store's writer lock
             # here, before the manager lock, so job reads never stall behind
-            # another process on the same home.
-            store = self._holdout_store_held(outcome, runner_error, cancel_event)
-            with store as store_held, self._lock:
+            # another process on the same home. It lets the store go as soon
+            # as its holdout is recorded (below), not after the side-cars.
+            store = ExitStack()
+            store_held = store.enter_context(self._holdout_store_held(outcome, runner_error, cancel_event))
+            with store, self._lock:
                 identity = resolved
                 if isinstance(outcome, dict) and isinstance(outcome.get("run_identity"), dict):
                     identity = outcome["run_identity"]
@@ -1538,6 +1540,10 @@ class JobManager:
                         record_refusal = self._check_window_pin(internal, outcome)
                         if record_refusal is None:
                             record_refusal = self._record_holdout(internal, outcome, identity, store_held=store_held)
+                            # Nothing else here writes the store: let another
+                            # process have it now. Releasing it under the
+                            # manager lock takes no lock, so the order holds.
+                            store.close()
                         if record_refusal is None:
                             record_refusal = self._record_window_pin(internal, outcome)
                     if record_refusal is not None:
@@ -1639,7 +1645,8 @@ class JobManager:
         Taken before the manager lock, so waiting for another Krellbot on the
         same home (at most `holdout_locks.STORE_LOCK_TIMEOUT_S`) never stalls
         a job read. The writers `_record_holdout` calls then hold it again on
-        this thread without waiting. Yields True when the run writes nothing
+        this thread without waiting, and `_run_job` lets it go as soon as
+        `_record_holdout` returns. Yields True when the run writes nothing
         to the store, and False when the lock was not acquired in time: the
         run is then refused ``holdout_lock_not_saved`` and nothing is written.
         """

@@ -2817,6 +2817,11 @@ def create_app(
                 },
                 status_code=400,
             )
+        # The job records first, then the lock file: a confirmation job writes
+        # its reveal before its record, so every reveal these records count is
+        # already in the file, and a job that ends between the two reads
+        # cannot show as a lost reveal.
+        on_jobs = s.jobs.recorded_holdout_reveals(strategy_id)
         try:
             locks = await asyncio.to_thread(holdout_locks_for_strategy, s.home, strategy_id)
         except HoldoutLocksUnreadable:
@@ -2829,7 +2834,6 @@ def create_app(
                 status_code=409,
                 headers={"Cache-Control": "no-store"},
             )
-        on_jobs = s.jobs.recorded_holdout_reveals(strategy_id)
         rows = []
         for lock in locks:
             recorded = on_jobs.pop((lock.key.venue, lock.key.pair, lock.key.tf), 0)
