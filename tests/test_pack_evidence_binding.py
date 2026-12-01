@@ -1049,6 +1049,186 @@ def test_pack_file_names_that_differ_only_by_letter_case_never_bind(home: Path, 
 
 
 # ---------------------------------------------------------------------------
+# 1b. Research batch members (M29.5) are runs and trials like single jobs
+# ---------------------------------------------------------------------------
+
+
+def _batch_member(csv_path: Path, from_ms: int, to_ms: int) -> dict:
+    return {
+        "dataset_csv": str(csv_path),
+        "from_ms": from_ms,
+        "to_ms": to_ms,
+        "venue": "kraken",
+        "pair": "SUIUSD",
+        "timeframe": "1h",
+    }
+
+
+def _batch_request(pack_path: Path, members: list[dict]) -> dict:
+    return {
+        "kind": "research.batch",
+        "correlation_id": "evidence-batch",
+        "pack_path": str(pack_path),
+        "fee_bps": 10,
+        "slippage_bps": 20,
+        "members": members,
+    }
+
+
+def _batch_file(home: Path, job_id: str) -> dict:
+    return json.loads((home / "research-batches" / f"{job_id}.json").read_text(encoding="utf-8"))
+
+
+def _edit_batch_file(home: Path, job_id: str, edit) -> None:
+    """Rewrite ``research-batches/<job_id>.json`` through ``edit`` (a test's tampered home only)."""
+
+    path = home / "research-batches" / f"{job_id}.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    edit(document)
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+def test_batch_members_are_runs_and_trials_and_a_refused_member_is_listed(home: Path, monkeypatch) -> None:
+    pack_path = _install_pack(home, _fixture_pack())
+    csv_path = _fixture_csv(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+    single = _job_reads(app, headers, _run(app, csrf, session, _request(pack_path, csv_path)))["run"]["run"]
+    members = [
+        _batch_member(csv_path, T0_MS, T0_MS + 23 * HOUR_MS),
+        # After the last bar: no candle falls inside, so M29.5 refuses it (empty_dataset).
+        _batch_member(csv_path, T0_MS + 30 * HOUR_MS, T0_MS + 31 * HOUR_MS),
+        _batch_member(csv_path, T0_MS + 3 * HOUR_MS, T0_MS + 20 * HOUR_MS),
+    ]
+    batch_id = _run(app, csrf, session, _batch_request(pack_path, members))
+    stored = _batch_file(home, batch_id)["members"]
+    assert [member["status"] for member in stored] == ["ok", "refused", "ok"]
+    real_run_evidence = jobs_module.JobManager.run_evidence
+    unfiltered: list[dict] = []
+
+    def also_unfiltered(self, **kwargs):
+        unfiltered.extend(real_run_evidence(self))
+        return real_run_evidence(self, **kwargs)
+
+    monkeypatch.setattr(jobs_module.JobManager, "run_evidence", also_unfiltered)
+
+    record = _evidence(app, headers)
+
+    historical = record["results"]["historical"]
+    entries = {entry["run_id"]: entry for entry in historical["runs"]}
+    ok_members = [stored[0], stored[2]]
+    assert set(entries) == {single["run_id"], *(member["run"]["run_id"] for member in ok_members)}
+    assert {entry["sample"] for entry in entries.values()} == {"in_sample"}
+    for member in ok_members:
+        entry = entries[member["run"]["run_id"]]
+        assert entry["receipt_canonical_sha256"] == member["run"]["receipt_canonical_sha256"]
+        assert entry["in_sample"]["metrics"] == member["receipt"]["metrics"]
+        assert entry["coverage"] == member["coverage"]
+        assert entry["window"]["from_ms"] == member["run"]["inputs"]["from_ms"]
+    # Every recorded run is a trial: the single job and all three members.
+    assert historical["trials"] == {"runs_recorded": 4, "distinct_pack_sha256": 1}
+    assert historical["refused"] == [{"run_id": None, "code": "empty_dataset"}]
+    assert historical["combined"]["run_count"] == 3
+    assert record["validation"]["status"] == "in_sample_only"
+    # Unfiltered, the batch job's own record (no strategy, no bytes, no receipt) is never a row; its members are.
+    assert len(unfiltered) == 4
+    assert [row["run"]["request"]["strategy_id"] for row in unfiltered] == [PACK_ID] * 4
+    assert not [row for row in unfiltered if row["state"] == "succeeded" and row["receipt"] is None]
+
+
+def test_a_batch_member_of_other_pack_bytes_is_never_a_result(home: Path, monkeypatch) -> None:
+    _install_pack(home, _fixture_pack())
+    variant = _write(home / "inputs" / "variant.json", json.dumps(_variant_pack()))
+    other = _write(home / "inputs" / "other.json", json.dumps({**_fixture_pack(), "id": "other"}))
+    csv_path = _fixture_csv(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+    window = _batch_member(csv_path, T0_MS, T0_MS + 23 * HOUR_MS)
+    variant_batch = _run(app, csrf, session, _batch_request(variant, [window]))
+    _run(app, csrf, session, _batch_request(other, [window]))
+    [member] = _batch_file(home, variant_batch)["members"]
+    assert member["status"] == "ok" and member["run"]["inputs"]["pack_sha256"] == _identity(_variant_pack())
+    real_run_evidence = jobs_module.JobManager.run_evidence
+    handed: list[dict] = []
+
+    def keeping(self, **kwargs):
+        rows = real_run_evidence(self, **kwargs)
+        handed.extend(rows)
+        return rows
+
+    monkeypatch.setattr(jobs_module.JobManager, "run_evidence", keeping)
+
+    historical = _evidence(app, headers)["results"]["historical"]
+
+    # The job store hands over only this pack id's members, never the other pack's.
+    assert [row["run"]["request"]["strategy_id"] for row in handed] == [PACK_ID]
+
+    assert historical["runs"] == []
+    assert historical["refused"] == [{"run_id": member["run"]["run_id"], "code": "pack_sha256_mismatch"}]
+    # The variant's member is a trial of this pack id; the other pack's is not.
+    assert historical["trials"] == {"runs_recorded": 1, "distinct_pack_sha256": 1}
+
+
+def test_a_batch_member_is_a_result_only_when_its_status_is_ok(home: Path) -> None:
+    pack_path = _install_pack(home, _fixture_pack())
+    csv_path = _fixture_csv(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+    batch_id = _run(
+        app, csrf, session, _batch_request(pack_path, [_batch_member(csv_path, T0_MS, T0_MS + 23 * HOUR_MS)])
+    )
+
+    def not_run_but_keeps_its_receipt(document: dict) -> None:
+        document["members"][0]["status"] = "not_run"
+
+    _edit_batch_file(home, batch_id, not_run_but_keeps_its_receipt)
+    historical = _evidence(app, headers)["results"]["historical"]
+
+    assert historical["runs"] == []
+    assert historical["refused"] == []
+    assert historical["trials"]["runs_recorded"] == 1
+
+
+def _member_receipt_edited(document: dict) -> None:
+    document["members"][0]["receipt"]["metrics"]["trade_count"] += 1
+
+
+def _member_receipt_names_other_bytes(document: dict) -> None:
+    member = document["members"][0]
+    member["receipt"]["pack_sha256"] = _identity(_variant_pack())
+    # Re-pinned, so only the receipt's pack check can refuse it.
+    member["run"]["receipt_canonical_sha256"] = receipt_canonical_sha256(member["receipt"])
+
+
+@pytest.mark.parametrize(
+    ("edit", "code"),
+    [(_member_receipt_edited, "run_unverified"), (_member_receipt_names_other_bytes, "pack_sha256_mismatch")],
+    ids=["receipt-edited-after-its-digest", "receipt-names-other-bytes"],
+)
+def test_a_tampered_batch_member_receipt_is_refused(home: Path, edit, code: str) -> None:
+    pack_path = _install_pack(home, _fixture_pack())
+    csv_path = _fixture_csv(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+    batch_id = _run(
+        app, csrf, session, _batch_request(pack_path, [_batch_member(csv_path, T0_MS, T0_MS + 23 * HOUR_MS)])
+    )
+    run_id = _batch_file(home, batch_id)["members"][0]["run"]["run_id"]
+    assert [entry["run_id"] for entry in _evidence(app, headers)["results"]["historical"]["runs"]] == [run_id]
+
+    _edit_batch_file(home, batch_id, edit)
+    historical = _evidence(app, headers)["results"]["historical"]
+
+    assert historical["runs"] == []
+    assert historical["refused"] == [{"run_id": run_id, "code": code}]
+    assert historical["trials"]["runs_recorded"] == 1
+
+
+# ---------------------------------------------------------------------------
 # 2. Kinds never merge
 # ---------------------------------------------------------------------------
 

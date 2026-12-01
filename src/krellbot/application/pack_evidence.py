@@ -16,7 +16,9 @@ stored; building it writes nothing:
     id that names other bytes is refused and listed as refused, never shown
     as a result, and so is a confirmation run that cannot be shown to have
     scored only the holdout. Every recorded run of the pack id, failed and
-    cancelled ones included, counts as a trial.
+    cancelled ones and research.batch members (M29.5) included, counts as a
+    trial; a batch member is checked exactly as a single job's run is, and a
+    refused member is listed as refused with its code.
   * ``forward_paper``: paper fills joined to the pack only through its paper
     journal ticks' ``entry_coid`` (a buy) and ``stop_fill_ids`` (a sell)
     (the KQ-01 / KQ-08 attribution), never through a fill event's own
@@ -137,8 +139,8 @@ METHODOLOGY: dict[str, str] = {
         "bars all lie inside the locked holdout. Such a run shows which reveal of that holdout it was and how "
         "many reveals the holdout has had, by any pack bytes. A confirmation run that scored bars outside the "
         "holdout is refused, never filed in-sample; every other run is in-sample. The trial count holds the "
-        "research jobs stored on this machine; backtests run through the agent tools are not stored, so they "
-        "are not counted."
+        "research jobs and research batch members stored on this machine; backtests run through the agent "
+        "tools are not stored, so they are not counted."
     ),
     KIND_FORWARD_PAPER: (
         "Paper fills join this pack only through its paper journal ticks: a buy under an entry_coid "
@@ -441,9 +443,12 @@ def _reveal_number(entry: dict) -> int:
 def _historical(runs: Iterable[dict], *, local: str, strategy_id: str, locks: HoldoutLocks | None) -> dict:
     """The historical section: runs of these bytes, refusals and the trial count.
 
-    ``trials.runs_recorded`` counts every recorded run of this pack id, and
+    ``runs`` are single jobs' runs and research.batch members (M29.5), each
+    checked by ``_historical_run``. ``trials.runs_recorded`` counts every
+    recorded run of this pack id, batch members included, and
     ``trials.distinct_pack_sha256`` the distinct pack bytes those runs name,
-    across every dataset. (M29.1's per-run ``variants_tried`` counts only
+    across every dataset. A refused batch member is a trial, listed under
+    ``refused`` with its own code, never a result. (M29.1's per-run ``variants_tried`` counts only
     within one ``data_manifest_sha256``; this is a different count, so it
     has a different name.)
     """
@@ -465,6 +470,11 @@ def _historical(runs: Iterable[dict], *, local: str, strategy_id: str, locks: Ho
         trials += 1
         if run_pack is not None:
             distinct_packs.add(run_pack)
+        refusal = _text(row.get("refusal"))
+        if refusal is not None:
+            # A refused or cancelled batch member: a trial, listed with its code, never a result.
+            refused.add((_text(run.get("run_id")) or "", refusal))
+            continue
         if not isinstance(row.get("receipt"), dict):
             continue  # not succeeded: a trial, never a result
         try:
