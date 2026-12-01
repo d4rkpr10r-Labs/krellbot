@@ -369,6 +369,10 @@ export type ResearchClient = {
   submitBatch?(request: BatchRunRequest): Promise<ResearchJobSummary>;
   /** `null` when the job is not a batch, has no batch file (404) or the body is malformed. */
   getBatch?(jobId: string): Promise<ResearchBatch | null>;
+  /** Submit a research.sweep job: the pack's declared grid crossed with cost scenarios. */
+  submitSweep?(request: SweepRunRequest): Promise<ResearchJobSummary>;
+  /** `null` when the job is not a sweep, has no trials on record (404) or the body is malformed. */
+  getSweep?(jobId: string): Promise<ResearchSweep | null>;
   /** The markets of a saved revision's pack; `null` when they cannot be read. */
   getPackMarkets?(revisionId: string): Promise<PackMarket[] | null>;
   /** A saved revision's strategy id (its pack's `id`); `null` when it cannot be read. */
@@ -831,6 +835,422 @@ export function readResearchBatch(raw: unknown): ResearchBatch | null {
     members.push(member);
   }
   return { state: obj.state, basis: b.basis, labels: b.labels as string[], members };
+}
+
+// ---------------------------------------------------------------------------
+// Parameter and cost sweep (F24)
+// ---------------------------------------------------------------------------
+
+/** At most this many trials (declared variants times cost scenarios) run in one sweep. */
+export const RESEARCH_SWEEP_MAX_TRIALS = 64;
+/** At most this many cost scenarios cross a sweep's grid. */
+export const RESEARCH_SWEEP_MAX_COST_SCENARIOS = 9;
+/** A cost scenario's fee and slippage, each in whole basis points, at most this. */
+export const RESEARCH_SWEEP_MAX_SCENARIO_BPS = 1000;
+/** The receipt metrics a sweep can pick its best trial by, and which way is better. */
+export const RESEARCH_SWEEP_SELECTION_METRICS: ReadonlyArray<{
+  key: string;
+  label: string;
+  direction: "higher" | "lower";
+  percent: boolean;
+}> = [
+  { key: "total_return_pct", label: "Total return", direction: "higher", percent: true },
+  { key: "cagr_pct", label: "CAGR", direction: "higher", percent: true },
+  { key: "max_drawdown_pct", label: "Max drawdown", direction: "lower", percent: true },
+  { key: "return_to_dd", label: "Return to drawdown", direction: "higher", percent: false },
+];
+
+/** One `{fee_bps, slippage_bps}` pair the sweep's grid is crossed with. */
+export type SweepCostScenario = { feeBps: number; slippageBps: number };
+
+/** A research.sweep request: the setup's strategy, data, window and holdout, and the sweep's own fields. */
+export type SweepRunRequest = {
+  selectionMetric: string;
+  datasetPath: string;
+  /** Without scenarios the sweep runs at these costs (the engine's default slippage when unset). */
+  feeBps?: number;
+  slippageBps?: number;
+  costScenarios?: SweepCostScenario[];
+  packPath?: string;
+  revisionId?: string;
+  venue?: string;
+  pair?: string;
+  fromMs?: number;
+  toMs?: number;
+  holdoutFromMs?: number;
+  holdoutToMs?: number;
+};
+
+export type ResearchSweepTrialState = "succeeded" | "failed" | "cancelled" | "not_run";
+
+/** A trial as the sweep's selection views name it. */
+export type ResearchSweepRef = {
+  trial_id: string;
+  parameters: Record<string, number>;
+  cost_scenario: number;
+  state: string;
+  /** The trial's value of the selection metric; `null` when it has none. */
+  metric_value: number | null;
+  run_id: string | null;
+};
+
+export type ResearchSweepTrial = {
+  trial_id: string;
+  index: number;
+  parameters: Record<string, number>;
+  cost_scenario: number;
+  fee_bps: number | null;
+  slippage_bps: number | null;
+  state: ResearchSweepTrialState;
+  code: string | null;
+  message: string | null;
+  run_id: string | null;
+  /** Development or confirmation, as the server derived it from the trial's run record. */
+  label: string | null;
+  /** The trial's value of the selection metric, from its receipt metrics; `null` when it has none. */
+  metric_value: number | null;
+};
+
+export type ResearchSweepParameter = { path: string; type: string; values: number[] };
+export type ResearchSweepScenario = { index: number; fee_bps: number | null; slippage_bps: number | null };
+export type ResearchSweepNeighbour = {
+  path: string;
+  best_value: number;
+  lower: (ResearchSweepRef & { value: number }) | null;
+  higher: (ResearchSweepRef & { value: number }) | null;
+};
+export type ResearchSweepHoldout = {
+  status: string;
+  code: string | null;
+  message: string | null;
+  trial_id: string | null;
+  window: { from_ms: number; to_ms: number } | null;
+  run_id: string | null;
+  label: string | null;
+  /** The holdout run's value of the selection metric; `null` unless it was scored. */
+  metric_value: number | null;
+};
+
+/** A research sweep: the job's state now, every trial, and what the sweep chose. */
+export type ResearchSweep = {
+  state: string;
+  basis: string;
+  /** Honesty labels the engine sent, e.g. "simulated". */
+  labels: string[];
+  selection: { metric: string; direction: "higher" | "lower"; cost_scenario: number; rule: string };
+  parameters: ResearchSweepParameter[];
+  cost_scenarios: ResearchSweepScenario[];
+  complete: boolean;
+  trial_count: number;
+  best: ResearchSweepRef | null;
+  neighbours: ResearchSweepNeighbour[];
+  best_by_cost_scenario: Array<ResearchSweepScenario & { best: ResearchSweepRef | null }>;
+  holdout: ResearchSweepHoldout | null;
+  trials: ResearchSweepTrial[];
+  /**
+   * Plain words for a job state the record would otherwise contradict (a
+   * cancel that came after the holdout was scored); `null` otherwise.
+   */
+  note: string | null;
+};
+
+/** A sweep the API refused before any job existed, with its code and the server's fixed words. */
+export class SweepRefused extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const SWEEP_TRIAL_STATES: readonly string[] = ["succeeded", "failed", "cancelled", "not_run"];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function readSweepRunId(value: unknown): string | null {
+  // A run id that is not a sha256 reads unavailable, never shown as one.
+  return typeof value === "string" && SHA256_HEX.test(value) ? value : null;
+}
+
+function readSweepParameters(value: unknown): Record<string, number> | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const out: Record<string, number> = {};
+  for (const [path, number] of Object.entries(value)) {
+    if (typeof number !== "number" || !Number.isFinite(number)) {
+      return null;
+    }
+    out[path] = number;
+  }
+  return out;
+}
+
+function readOptionalBps(value: unknown): number | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function readSweepRef(value: unknown): ResearchSweepRef | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const parameters = readSweepParameters(value.parameters);
+  if (
+    typeof value.trial_id !== "string" ||
+    parameters === null ||
+    typeof value.cost_scenario !== "number" ||
+    !Number.isSafeInteger(value.cost_scenario) ||
+    typeof value.state !== "string" ||
+    (value.metric_value !== null && readFiniteNumber(value.metric_value) === null)
+  ) {
+    return undefined;
+  }
+  return {
+    trial_id: value.trial_id,
+    parameters,
+    cost_scenario: value.cost_scenario,
+    state: value.state,
+    metric_value: value.metric_value as number | null,
+    run_id: readSweepRunId(value.run_id),
+  };
+}
+
+function readSweepNeighbourSide(value: unknown): (ResearchSweepRef & { value: number }) | null | undefined {
+  const ref = readSweepRef(value);
+  if (ref === null || ref === undefined) {
+    return ref;
+  }
+  const stepValue = (value as Record<string, unknown>).value;
+  return typeof stepValue === "number" && Number.isFinite(stepValue) ? { ...ref, value: stepValue } : undefined;
+}
+
+function readSweepScenario(value: unknown, position: number): ResearchSweepScenario | null {
+  if (!isRecord(value) || value.index !== position) {
+    return null;
+  }
+  const fee = readOptionalBps(value.fee_bps);
+  const slippage = readOptionalBps(value.slippage_bps);
+  if (fee === undefined || slippage === undefined) {
+    return null;
+  }
+  return { index: position, fee_bps: fee, slippage_bps: slippage };
+}
+
+function readSweepTrial(value: unknown, position: number, metric: string): ResearchSweepTrial | null {
+  if (!isRecord(value) || value.index !== position) {
+    return null;
+  }
+  const parameters = readSweepParameters(value.parameters);
+  const fee = readOptionalBps(value.fee_bps);
+  const slippage = readOptionalBps(value.slippage_bps);
+  const state = value.state;
+  const metrics = value.metrics;
+  const run = value.run;
+  if (
+    typeof value.trial_id !== "string" ||
+    parameters === null ||
+    typeof value.cost_scenario !== "number" ||
+    !Number.isSafeInteger(value.cost_scenario) ||
+    fee === undefined ||
+    slippage === undefined ||
+    typeof state !== "string" ||
+    !SWEEP_TRIAL_STATES.includes(state) ||
+    (value.code !== null && typeof value.code !== "string") ||
+    (value.message !== null && typeof value.message !== "string") ||
+    (value.label !== null && typeof value.label !== "string") ||
+    (metrics !== null && !isRecord(metrics)) ||
+    (state === "succeeded") !== (metrics !== null) ||
+    (run !== null && !isRecord(run))
+  ) {
+    return null;
+  }
+  return {
+    trial_id: value.trial_id,
+    index: position,
+    parameters,
+    cost_scenario: value.cost_scenario,
+    fee_bps: fee,
+    slippage_bps: slippage,
+    state: state as ResearchSweepTrialState,
+    code: value.code as string | null,
+    message: value.message as string | null,
+    run_id: readSweepRunId(value.run_id),
+    label: value.label as string | null,
+    metric_value: metrics === null ? null : readFiniteNumber((metrics as Record<string, unknown>)[metric]),
+  };
+}
+
+function readSweepHoldout(value: unknown, metric: string): ResearchSweepHoldout | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value) || typeof value.status !== "string") {
+    return undefined;
+  }
+  const window = value.window;
+  let readWindow: { from_ms: number; to_ms: number } | null = null;
+  if (window !== null) {
+    if (
+      !isRecord(window) ||
+      typeof window.from_ms !== "number" ||
+      !Number.isSafeInteger(window.from_ms) ||
+      typeof window.to_ms !== "number" ||
+      !Number.isSafeInteger(window.to_ms)
+    ) {
+      return undefined;
+    }
+    readWindow = { from_ms: window.from_ms, to_ms: window.to_ms };
+  }
+  if (
+    (value.code !== null && typeof value.code !== "string") ||
+    (value.message !== null && typeof value.message !== "string") ||
+    (value.trial_id !== null && typeof value.trial_id !== "string") ||
+    (value.label !== null && typeof value.label !== "string") ||
+    (value.metrics !== null && !isRecord(value.metrics))
+  ) {
+    return undefined;
+  }
+  return {
+    status: value.status,
+    code: value.code as string | null,
+    message: value.message as string | null,
+    trial_id: value.trial_id as string | null,
+    window: readWindow,
+    run_id: readSweepRunId(value.run_id),
+    label: value.label as string | null,
+    metric_value: isRecord(value.metrics) ? readFiniteNumber(value.metrics[metric]) : null,
+  };
+}
+
+/**
+ * Validate a sweep body (`GET /api/v1/jobs/{id}/sweep`). A malformed trial,
+ * scenario or view makes the whole sweep unavailable rather than a table
+ * that invents or drops a trial.
+ */
+export function readResearchSweep(raw: unknown): ResearchSweep | null {
+  if (!isRecord(raw) || typeof raw.state !== "string" || !isRecord(raw.sweep)) {
+    return null;
+  }
+  const s = raw.sweep;
+  const selection = s.selection;
+  if (
+    typeof s.basis !== "string" ||
+    !Array.isArray(s.labels) ||
+    !s.labels.every((label) => typeof label === "string") ||
+    !isRecord(selection) ||
+    typeof selection.metric !== "string" ||
+    (selection.direction !== "higher" && selection.direction !== "lower") ||
+    typeof selection.cost_scenario !== "number" ||
+    typeof selection.rule !== "string" ||
+    !Array.isArray(s.parameters) ||
+    !Array.isArray(s.cost_scenarios) ||
+    s.cost_scenarios.length === 0 ||
+    s.cost_scenarios.length > RESEARCH_SWEEP_MAX_COST_SCENARIOS ||
+    typeof s.complete !== "boolean" ||
+    typeof s.trial_count !== "number" ||
+    !Array.isArray(s.trials) ||
+    s.trials.length !== s.trial_count ||
+    s.trials.length === 0 ||
+    s.trials.length > RESEARCH_SWEEP_MAX_TRIALS ||
+    !Array.isArray(s.neighbours) ||
+    !Array.isArray(s.best_by_cost_scenario)
+  ) {
+    return null;
+  }
+  const metric = selection.metric;
+  const parameters: ResearchSweepParameter[] = [];
+  for (const entry of s.parameters) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.path !== "string" ||
+      typeof entry.type !== "string" ||
+      !Array.isArray(entry.values) ||
+      !entry.values.every((v) => typeof v === "number" && Number.isFinite(v))
+    ) {
+      return null;
+    }
+    parameters.push({ path: entry.path, type: entry.type, values: entry.values as number[] });
+  }
+  const scenarios: ResearchSweepScenario[] = [];
+  for (const [position, entry] of s.cost_scenarios.entries()) {
+    const scenario = readSweepScenario(entry, position);
+    if (scenario === null) {
+      return null;
+    }
+    scenarios.push(scenario);
+  }
+  const trials: ResearchSweepTrial[] = [];
+  for (const [position, entry] of s.trials.entries()) {
+    const trial = readSweepTrial(entry, position, metric);
+    if (trial === null) {
+      return null;
+    }
+    trials.push(trial);
+  }
+  const best = readSweepRef(s.best);
+  if (best === undefined) {
+    return null;
+  }
+  const neighbours: ResearchSweepNeighbour[] = [];
+  for (const entry of s.neighbours) {
+    if (!isRecord(entry) || typeof entry.path !== "string" || typeof entry.best_value !== "number") {
+      return null;
+    }
+    const lower = readSweepNeighbourSide(entry.lower);
+    const higher = readSweepNeighbourSide(entry.higher);
+    if (lower === undefined || higher === undefined) {
+      return null;
+    }
+    neighbours.push({ path: entry.path, best_value: entry.best_value, lower, higher });
+  }
+  const bestByScenario: Array<ResearchSweepScenario & { best: ResearchSweepRef | null }> = [];
+  for (const [position, entry] of s.best_by_cost_scenario.entries()) {
+    const scenario = readSweepScenario(entry, position);
+    const scenarioBest = isRecord(entry) ? readSweepRef(entry.best) : undefined;
+    if (scenario === null || scenarioBest === undefined) {
+      return null;
+    }
+    bestByScenario.push({ ...scenario, best: scenarioBest });
+  }
+  const holdout = readSweepHoldout(s.holdout, metric);
+  if (holdout === undefined) {
+    return null;
+  }
+  // A server from before notes existed sends none: that reads as no note.
+  const note = s.note === undefined || s.note === null ? null : s.note;
+  if (note !== null && typeof note !== "string") {
+    return null;
+  }
+  return {
+    state: raw.state,
+    basis: s.basis,
+    labels: s.labels as string[],
+    selection: {
+      metric,
+      direction: selection.direction,
+      cost_scenario: selection.cost_scenario,
+      rule: selection.rule,
+    },
+    parameters,
+    cost_scenarios: scenarios,
+    complete: s.complete,
+    trial_count: s.trial_count,
+    best,
+    neighbours,
+    best_by_cost_scenario: bestByScenario,
+    holdout,
+    trials,
+    note,
+  };
 }
 
 function readFiniteNumber(value: unknown): number | null {
@@ -1535,6 +1955,80 @@ export function createHttpClient(): ResearchClient {
         `/api/v1/jobs/${encodeURIComponent(jobId)}/batch`,
       );
       return readResearchBatch(raw);
+    },
+    async submitSweep(request: SweepRunRequest): Promise<ResearchJobSummary> {
+      const body: Record<string, unknown> = {
+        kind: "research.sweep",
+        correlation_id: "research-ui",
+        dataset_csv: request.datasetPath,
+        selection_metric: request.selectionMetric,
+      };
+      if (request.costScenarios !== undefined && request.costScenarios.length > 0) {
+        body.cost_scenarios = request.costScenarios.map((scenario) => ({
+          fee_bps: scenario.feeBps,
+          slippage_bps: scenario.slippageBps,
+        }));
+      } else {
+        if (typeof request.feeBps === "number") {
+          body.fee_bps = request.feeBps;
+        }
+        if (typeof request.slippageBps === "number") {
+          body.slippage_bps = request.slippageBps;
+        }
+      }
+      if (request.revisionId) {
+        body.revision_id = request.revisionId;
+      } else if (request.packPath) {
+        body.pack_path = request.packPath;
+      }
+      if (request.venue) {
+        body.venue = request.venue;
+      }
+      if (request.pair) {
+        body.pair = request.pair;
+      }
+      for (const [key, value] of [
+        ["from_ms", request.fromMs],
+        ["to_ms", request.toMs],
+        ["holdout_from_ms", request.holdoutFromMs],
+        ["holdout_to_ms", request.holdoutToMs],
+      ] as const) {
+        if (typeof value === "number") {
+          body[key] = value;
+        }
+      }
+      const response = await fetch("/api/v1/research/jobs", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Krellbot-CSRF": getCsrf(),
+        },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) {
+        // A refused sweep (400) names why in the house error shape, in the server's fixed words.
+        if (response.status === 400) {
+          let refusal: unknown = null;
+          try {
+            refusal = await response.json();
+          } catch {
+            refusal = null;
+          }
+          if (isRecord(refusal) && typeof refusal.code === "string" && typeof refusal.message === "string") {
+            throw new SweepRefused(refusal.code, refusal.message);
+          }
+        }
+        throw new Error(`request failed: ${response.status}`);
+      }
+      const raw = (await response.json()) as { id?: string; state?: string };
+      return { id: String(raw.id ?? ""), state: String(raw.state ?? "") };
+    },
+    async getSweep(jobId: string): Promise<ResearchSweep | null> {
+      const raw = await getJson(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/sweep`,
+      );
+      return readResearchSweep(raw);
     },
     async getResultDownload(jobId: string): Promise<Response> {
       const response = await fetch(

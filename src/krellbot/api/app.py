@@ -38,15 +38,20 @@ from krellbot.api.jobs import (
     JOB_ERROR_FILLS_UNAVAILABLE,
     JOB_ERROR_LABEL_UNAVAILABLE,
     JOB_ERROR_NOT_A_BATCH,
+    JOB_ERROR_NOT_A_SWEEP,
     JOB_ERROR_NOT_FOUND,
     JOB_ERROR_RESULT_UNAVAILABLE,
     JOB_ERROR_RUN_UNAVAILABLE,
+    JOB_ERROR_SWEEP_UNAVAILABLE,
     JOB_ERROR_UNSUPPORTED_KIND,
     JOB_KIND_RESEARCH_BACKTEST,
     JOB_KIND_RESEARCH_BATCH,
+    JOB_KIND_RESEARCH_SWEEP,
     LABEL_UNAVAILABLE_MESSAGE,
     NOT_A_BATCH_MESSAGE,
+    NOT_A_SWEEP_MESSAGE,
     SUPPORTED_JOB_KINDS,
+    SWEEP_UNAVAILABLE_MESSAGE,
     UNSUPPORTED_KIND_MESSAGE,
     JobManager,
     QueueFull,
@@ -81,6 +86,7 @@ from krellbot.application.paper import (
     project_portfolio_history,
 )
 from krellbot.application.research_batch import batch_request_refusal
+from krellbot.application.research_sweep import sweep_request_refusal
 from krellbot.application.strategy import (
     DraftNotRunnable,
     RevisionNotFound,
@@ -2548,6 +2554,18 @@ def create_app(
             if batch_refusal is not None:
                 return JSONResponse({"schema_version": SCHEMA_VERSION, **batch_refusal}, status_code=400)
 
+        # A malformed sweep (no strategy or two, no selection metric or one that
+        # is not a receipt metric, bad cost scenarios), one whose pack cannot be
+        # read as a JSON object, or one whose pack's grid times its cost
+        # scenarios makes more than 64 trials, is refused before a job exists,
+        # in fixed words. The pack is read off the event loop.
+        if kind == JOB_KIND_RESEARCH_SWEEP:
+            sweep_refusal = sweep_request_refusal(payload)
+            if sweep_refusal is None:
+                sweep_refusal = await asyncio.to_thread(s.jobs.sweep_submit_refusal, payload)
+            if sweep_refusal is not None:
+                return JSONResponse({"schema_version": SCHEMA_VERSION, **sweep_refusal}, status_code=400)
+
         try:
             job = s.jobs.submit(kind=kind, correlation_id=correlation_id, request=payload)
         except QueueFull as qf:
@@ -2825,6 +2843,48 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/v1/jobs/{job_id}/sweep")
+    async def get_job_sweep(request: Request, job_id: str) -> Response:
+        """Serve a research.sweep job's trials, read-only.
+
+        Same session gate as the result route (``_gate_get``). Every trial is
+        listed in run order, ``succeeded`` with its receipt metrics,
+        ``failed`` with its code or ``cancelled``, each with its run record and
+        label; then the total trial count beside the best trial, the trials
+        one declared step away from the best on each parameter, the best
+        parameters under each cost scenario, the holdout scored once for the
+        best trial (or why not), and the trial ledger's records. ``state`` is
+        the job's own state now. Nothing here names a path, and refusals
+        carry fixed words chosen by code. These are backtest figures,
+        simulated, never market performance. An unknown job is 404
+        ``not_found``, a job of another kind 404 ``not_a_sweep``.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        snap = s.jobs.get(job_id)
+        if snap is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
+                status_code=404,
+            )
+        if snap.kind != JOB_KIND_RESEARCH_SWEEP:
+            return JSONResponse({"code": JOB_ERROR_NOT_A_SWEEP, "message": NOT_A_SWEEP_MESSAGE}, status_code=404)
+        sweep = await asyncio.to_thread(s.jobs.sweep_for, snap.id)
+        if sweep is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_SWEEP_UNAVAILABLE, "message": SWEEP_UNAVAILABLE_MESSAGE},
+                status_code=404,
+            )
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, "job_id": snap.id, "state": sweep["state"], "sweep": sweep["sweep"]},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/api/v1/jobs/{job_id}/label")
     async def get_job_label(request: Request, job_id: str) -> Response:
         """Serve whether a finished research job is development or a recorded confirmation.
@@ -2833,7 +2893,9 @@ def create_app(
         label is derived from the job's stored run record on every read
         (``research.run_label``) and never written: the run record, its
         ``run_id`` and the stored result are untouched. A research.batch job
-        also lists each member's label. An unknown job is 404 ``not_found``;
+        also lists each member's label; a research.sweep job reads its holdout
+        run's label, or ``development`` when it made no holdout run. An
+        unknown job is 404 ``not_found``;
         one that has not ended, or was stored before run records were kept,
         is 404 ``label_unavailable``.
         """

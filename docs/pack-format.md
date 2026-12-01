@@ -122,7 +122,8 @@ Save that as `~/.krellbot/packs/trend-follow.json`, then run `krellbot lint
 `parameters` lists the numbers in a pack that a sweep may vary, and the values
 it may try. It is metadata: backtests and paper ticks read only the numbers
 written in `indicators` and `risk`, so a pack runs exactly as it would without
-the list. Nothing runs a sweep from it yet; a research sweep will.
+the list. A research sweep (`research.sweep`, in Research under Advanced)
+runs every variant it declares; see `docs/metrics.md`.
 
 Each entry has three keys, all required:
 
