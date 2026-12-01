@@ -17,8 +17,11 @@ It never returns a number.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 def _sha256_hex(data: bytes) -> str:
@@ -92,8 +95,44 @@ def manifest_for(
     `missing_bars` is coerced to a tuple of ints. An empty input stays
     empty; a `0` stays `0` only when the caller passed `0`.
     """
+    return manifest_for_sha256(
+        _sha256_hex(raw),
+        source=source,
+        source_version=source_version,
+        venue=venue,
+        pair=pair,
+        tf=tf,
+        window_from_ms=window_from_ms,
+        window_to_ms=window_to_ms,
+        timestamp_semantic=timestamp_semantic,
+        missing_bars=missing_bars,
+    )
+
+
+def manifest_for_sha256(
+    content_sha256: str,
+    *,
+    source: str,
+    source_version: str,
+    venue: str,
+    pair: str,
+    tf: str,
+    window_from_ms: int,
+    window_to_ms: int,
+    timestamp_semantic: str,
+    missing_bars: Iterable[int],
+) -> DatasetManifest:
+    """`manifest_for` for a caller that hashed the raw bytes itself.
+
+    A caller that streams large raw bytes through `hashlib.sha256` passes
+    the hex digest here instead of holding every byte in one buffer; the
+    record is the one `manifest_for` would build from those bytes. The
+    digest must be 64 lowercase hex characters.
+    """
+    if not isinstance(content_sha256, str) or not _SHA256_HEX.fullmatch(content_sha256):
+        raise ValueError("content_sha256 must be 64 lowercase hex characters")
     return DatasetManifest(
-        content_sha256=_sha256_hex(raw),
+        content_sha256=content_sha256,
         source=source,
         source_version=source_version,
         venue=venue,
@@ -116,4 +155,4 @@ def coverage_label(manifest: DatasetManifest) -> str:
     return "incomplete"
 
 
-__all__ = ["DatasetManifest", "coverage_label", "manifest_for"]
+__all__ = ["DatasetManifest", "coverage_label", "manifest_for", "manifest_for_sha256"]

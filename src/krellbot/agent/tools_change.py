@@ -122,7 +122,9 @@ def _handler(tool: str, command: Command) -> Callable[[ToolContext, dict], dict]
         if isinstance(target, dict):
             return target
         venue, pair = target
-        return _result(tool, venue, pair, command(PaperService(ctx.home, clock=ctx.clock), venue, pair))
+        # The command's journal receipt names the agent it came through.
+        service = PaperService(ctx.home, clock=ctx.clock, actor=ctx.actor.label)
+        return _result(tool, venue, pair, command(service, venue, pair))
 
     return handler
 
