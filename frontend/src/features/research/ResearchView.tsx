@@ -3374,7 +3374,12 @@ const BATCH_EMPTY_COPY = "No windows yet. Set a dataset and window above, then a
 const BATCH_SUBMIT_BUSY_LABEL = "Submitting batch…";
 const BATCH_LOADING_LABEL = "Loading batch…";
 const BATCH_POLL_MS = 250;
-const BATCH_DEADLINE_MS = 10 * 60 * 1000;
+/**
+ * Reads of the batch job that may fail in a row (about ten seconds) before
+ * the panel stops following it. A job that answers is followed for as long
+ * as it runs, however long that is.
+ */
+const BATCH_UNREADABLE_LIMIT = 40;
 const BATCH_TERMINAL_STATES: ReadonlySet<string> = new Set([
   "succeeded",
   "failed",
@@ -3672,6 +3677,10 @@ function BatchPanel({
       setFormError(to.error);
       return;
     }
+    if (from.value < 0 || to.value < 0) {
+      setFormError("From and To must be 0 or later for a batch window.");
+      return;
+    }
     if (from.value > to.value) {
       setFormError("From must be less than or equal to To for the inclusive scored window");
       return;
@@ -3721,8 +3730,8 @@ function BatchPanel({
   };
 
   const follow = async (id: string): Promise<void> => {
-    const deadline = Date.now() + BATCH_DEADLINE_MS;
-    while (Date.now() < deadline) {
+    let unreadable = 0;
+    for (;;) {
       if (followed.current !== id) {
         return;
       }
@@ -3743,13 +3752,18 @@ function BatchPanel({
         await readBatch(id);
         return;
       }
-      if (snap !== null) {
+      if (snap === null) {
+        unreadable += 1;
+        if (unreadable >= BATCH_UNREADABLE_LIMIT) {
+          setLoad({ status: "failed", message: "the batch job could not be read" });
+          return;
+        }
+      } else {
+        unreadable = 0;
+        // Still running: keep following it, with Cancel batch on offer.
         setLoad({ status: "waiting", progress: snap.progress ?? null });
       }
       await new Promise((resolve) => setTimeout(resolve, BATCH_POLL_MS));
-    }
-    if (followed.current === id) {
-      setLoad({ status: "failed", message: "the batch did not finish before the timeout" });
     }
   };
 

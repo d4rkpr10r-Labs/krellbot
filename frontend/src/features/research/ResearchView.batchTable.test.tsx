@@ -425,6 +425,44 @@ describe("Research batch table: one row per member", () => {
     expect(screen.queryByRole("button", { name: "Cancel batch" })).toBeNull();
   });
 
+  it("keeps following a batch that runs past ten minutes, with Cancel on offer", async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      let reads = 0;
+      const client = makeClient({
+        getJob: vi.fn().mockImplementation(async () => {
+          reads += 1;
+          // Each read of the job lands four minutes after the one before.
+          now += 4 * 60 * 1000;
+          return reads < 5
+            ? { id: "batch-1", state: "running", progress: { done: 1, total: 3, unit: "member" } }
+            : { id: "batch-1", state: "succeeded" };
+        }),
+      });
+      const panel = await renderWithMarket(client);
+      setField(/^timeframe$/i, "1h");
+      setField(/fee basis points/i, "10");
+      addWindow("fixtures/synthetic.csv", T0, T0 + 23 * HOUR_MS);
+      fireEvent.click(within(panel).getByTestId("research-batch-run"));
+
+      // Sixteen minutes in, the batch is still followed and can still be cancelled.
+      await waitFor(() => {
+        expect(reads).toBeGreaterThanOrEqual(4);
+      });
+      expect(within(panel).getByRole("button", { name: "Cancel batch" })).toBeDefined();
+      expect(screen.getByTestId("research-batch-status").textContent).toBe(
+        "Running the batch: 1 of 3 windows done…",
+      );
+      // It is read once it ends, never given up on while it runs.
+      await screen.findByTestId("research-batch-table");
+      expect(screen.queryByTestId("research-batch-read-error")).toBeNull();
+      expect(client.getBatch).toHaveBeenCalledWith("batch-1");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("refuses a window the batch cannot run before anything is sent", async () => {
     const client = makeClient();
     const panel = await renderWithMarket(client);
@@ -437,6 +475,11 @@ describe("Research batch table: one row per member", () => {
     expect(error()).toBe("Enter a dataset path above to add this window.");
 
     setField(/dataset path/i, "fixtures/synthetic.csv");
+    setField(/^from$/i, "-1");
+    setField(/^to$/i, String(T0));
+    fireEvent.click(within(panel).getByRole("button", { name: "Add this window" }));
+    expect(error()).toBe("From and To must be 0 or later for a batch window.");
+
     setField(/^from$/i, String(T0 + HOUR_MS));
     setField(/^to$/i, String(T0));
     fireEvent.click(within(panel).getByRole("button", { name: "Add this window" }));

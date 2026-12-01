@@ -46,6 +46,8 @@ from krellbot.application.research_batch import (
     run_batch,
 )
 from krellbot.application.strategy import StrategyDraftService
+from krellbot.backtest.engine import Backtester
+from krellbot.research import holdout_locks as holdout_locks_module
 from krellbot.research.holdout_locks import holdout_locks_for_strategy, holdout_locks_path
 from tests.test_ns06_api import TEST_PORT, asgi_call
 from tests.test_ns06_jobs import _bootstrap_session, _build_app, _cancel_job, _get_job, _submit_job
@@ -58,6 +60,7 @@ from tests.test_research_coverage_manifest import (
     _determinism_cases,
     _determinism_inputs,
 )
+from tests.test_research_locked_holdout_reveal import _let_go, _store_held_elsewhere
 from tests.test_research_run_identity import RUN_RECORD_KEYS, _pack, _write_csv
 
 HOUR_MS = 3_600_000
@@ -500,6 +503,14 @@ def test_a_cancel_stops_before_the_next_member_and_keeps_the_members_done(home: 
         _member(csv_path, stamps[16], stamps[23]),
     ]
     entered, release, started = _hold_member(monkeypatch, stamps[8])
+    backtests: list[int] = []
+    real_backtest = Backtester.run
+
+    def counting_backtest(self, *args, **kwargs):
+        backtests.append(1)
+        return real_backtest(self, *args, **kwargs)
+
+    monkeypatch.setattr(Backtester, "run", counting_backtest)
     app = _build_app(home)
     csrf, session = _bootstrap_session(app)
     try:
@@ -507,6 +518,7 @@ def test_a_cancel_stops_before_the_next_member_and_keeps_the_members_done(home: 
         assert status == 200, job
         job_id = job["id"]
         assert entered.wait(10)
+        backtests_before_cancel = len(backtests)
 
         # Mid-batch: the first member is on record, the one in flight is not yet.
         body = _batch_body(app, csrf, session, job_id)
@@ -520,8 +532,10 @@ def test_a_cancel_stops_before_the_next_member_and_keeps_the_members_done(home: 
         release.set()
     final = _wait_terminal(app, csrf, session, job_id)
 
-    # The member in flight ran to its end; the next one never started.
+    # The member in flight stopped at its next phase boundary (M29.4's
+    # checkpoint), before its backtest ran; the next one never started.
     assert started == [stamps[0], stamps[8]]
+    assert backtests_before_cancel > 0 and len(backtests) == backtests_before_cancel
     assert final["state"] == "cancelled"
     assert final["result_ref"] is None and final["error"] is None
     # Progress stopped where the cancel found it.
@@ -780,6 +794,59 @@ def test_a_member_cancelled_in_flight_writes_no_holdout_lock(home: Path, monkeyp
     assert not holdout_locks_path(home).exists()
 
 
+def test_a_store_held_by_another_process_stalls_no_job_read_while_a_member_waits_for_it(
+    home: Path, monkeypatch
+) -> None:
+    """A member waits for the holdout store outside the job manager's lock, as a single job does (M29.6)."""
+
+    csv_path, _messy, pack_path, stamps = _inputs(home)
+    waiting = threading.Event()
+    real_registry_lock = holdout_locks_module.registry_lock
+
+    def noting_registry_lock(*args, **kwargs):
+        waiting.set()
+        return real_registry_lock(*args, **kwargs)
+
+    monkeypatch.setattr(holdout_locks_module, "registry_lock", noting_registry_lock)
+    members = [_member(csv_path, stamps[0], stamps[10]), _member(csv_path, stamps[0], stamps[5])]
+    payload = _batch(pack_path, members, holdout_from_ms=stamps[20], holdout_to_ms=stamps[23])
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+
+    # A wait no read should sit behind: job reads answer at once while member 1
+    # waits for another Krellbot on this home, and the batch reads as running.
+    monkeypatch.setattr(holdout_locks_module, "STORE_LOCK_TIMEOUT_S", 10.0)
+    with _store_held_elsewhere(home) as holder:
+        status, job = _submit_job(app, csrf, session, payload)
+        assert status == 200, job
+        assert waiting.wait(10)
+        asked = time.monotonic()
+        status, snap = _get_job(app, csrf, session, job["id"])
+        listed, listing = _get(app, "/api/v1/jobs", _read_headers(csrf, session))
+        answered_in = time.monotonic() - asked
+        assert status == 200 and snap["state"] == "running"
+        assert listed == 200 and job["id"] in [row["id"] for row in listing["jobs"]]
+        assert answered_in < 5.0, answered_in
+        assert _statuses(_batch_body(app, csrf, session, job["id"])["batch"]) == ["not_run", "not_run"]
+        # Once the other process lets go, member 1 records its lock and member 2 runs.
+        _let_go(holder)
+        assert _wait_terminal(app, csrf, session, job["id"])["state"] == "succeeded"
+    assert _statuses(_batch_body(app, csrf, session, job["id"])["batch"]) == ["ok", "ok"]
+    [lock] = _locks(home)
+    assert lock.locked_by_job_id == job["id"]
+    before = holdout_locks_path(home).read_bytes()
+
+    # A wait that runs out refuses each member in fixed words and writes nothing.
+    monkeypatch.setattr(holdout_locks_module, "STORE_LOCK_TIMEOUT_S", 0.2)
+    with _store_held_elsewhere(home):
+        timed_out = _run(app, csrf, session, payload)
+    batch = _batch_body(app, csrf, session, timed_out)["batch"]
+    assert [m["code"] for m in batch["members"]] == ["holdout_lock_not_saved", "holdout_lock_not_saved"]
+    # Member 2 still ran after member 1 was refused: it resolved its window.
+    assert set(batch["members"][1]["coverage"]) == COVERAGE_KEYS
+    assert holdout_locks_path(home).read_bytes() == before
+
+
 # ---------------------------------------------------------------------------
 # 4. A malformed batch is refused before any job exists
 # ---------------------------------------------------------------------------
@@ -811,6 +878,9 @@ def _malformed_cases(csv_path: Path) -> dict[str, dict]:
         "from_ms as text": {"members": [{**good, "from_ms": "0"}]},
         "to_ms as a bool": {"members": [{**good, "to_ms": True}]},
         "from_ms as a float": {"members": [{**good, "from_ms": 0.5}]},
+        "from_ms below zero": {"members": [{**good, "from_ms": -1}]},
+        "to_ms past what the screen can show": {"members": [{**good, "to_ms": 2**53}]},
+        "from_ms far past it": {"members": [{**good, "from_ms": 10**30, "to_ms": 10**30}]},
         "empty pair": {"members": [{**good, "pair": ""}]},
         "timeframe not text": {"members": [{**good, "timeframe": 1}]},
         "unknown member field": {"members": [{**good, "fee_bps": 99}]},
@@ -872,6 +942,10 @@ def test_the_refusals_name_the_member_and_the_field(home: Path) -> None:
             "Member 3 starts after it ends: from_ms is later than to_ms.",
         ),
         (_batch(pack_path, [{**good, "venue": "binance"}]), "Member 1 venue must be kraken or coinbase."),
+        (
+            _batch(pack_path, [good, _member(csv_path, 0, 2**53)]),
+            "Member 2 to_ms must be from 0 to 9007199254740991 milliseconds.",
+        ),
         (_batch(None, [good]), "A batch runs one strategy: give a pack_path or a revision_id, not both."),
         (
             _batch(pack_path, [good], confirmation=True),
@@ -899,6 +973,10 @@ def test_eight_members_and_a_single_bar_window_are_accepted(home: Path) -> None:
     # ``confirmation: false`` is no confirmation run.
     status, job = _submit_job(app, csrf, session, _batch(None, members, revision_id="rev-1", confirmation=False))
     assert status == 200 and job["kind"] == "research.batch", job
+    # The widest window the screen can show exactly is a window too.
+    widest = _batch(None, [_member(csv_path, 0, 2**53 - 1)], revision_id="rev-1")
+    status, job = _submit_job(app, csrf, session, widest)
+    assert status == 200, job
 
 
 def test_a_batch_is_one_job_and_the_queue_limits_are_unchanged(home: Path) -> None:
@@ -1010,6 +1088,11 @@ def test_no_response_or_batch_file_names_a_filesystem_path(home: Path) -> None:
     assert [m["code"] for m in batch["members"]] == [None, "invalid_dataset", None, "invalid_dataset"]
     assert batch["members"][1]["message"] == "The dataset could not be found or read."
     assert [m["dataset_id"] for m in batch["members"]] == [None, None, "fixture", "absent"]
+    # Each member's run record names its own inputs only: a member whose dataset
+    # is missing names no data, never the member's before it.
+    manifests = [m["run"]["inputs"]["data_manifest_sha256"] for m in batch["members"]]
+    assert SHA256.fullmatch(manifests[0]) and SHA256.fullmatch(manifests[2]), manifests
+    assert manifests[1] is None and manifests[3] is None, manifests
     no_pack = _batch_body(app, csrf, session, no_pack_id)["batch"]["members"][0]
     assert (no_pack["code"], no_pack["message"]) == ("missing_pack", "The strategy's pack file was not found.")
 
@@ -1114,6 +1197,15 @@ def test_run_batch_stops_before_the_next_member_once_a_stop_is_requested() -> No
         run_batch({"revision_id": "rev-1", "members": []}, job_id="job-3", run_member=run_member)
     with pytest.raises(ValueError):
         run_batch({"members": payload["members"]}, job_id="job-4", run_member=run_member)
+
+
+def test_a_batch_file_path_is_built_only_from_a_well_formed_job_id(home: Path) -> None:
+    manager = JobManager(home=home)
+    assert manager._batch_path("Ab3_-x") == home / "research-batches" / "Ab3_-x.json"
+    for bad in ("../x", "..", "a/b", "a\\b", "", "x" * 65, "job.json", None, 7):
+        assert manager._batch_path(bad) is None, bad
+    # A restored job file whose id is not one reads no batch file.
+    assert manager._read_batch("../x") is None
 
 
 def test_a_refusal_code_without_fixed_words_reads_as_a_plain_refusal() -> None:

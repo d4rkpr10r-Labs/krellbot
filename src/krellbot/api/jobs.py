@@ -1985,7 +1985,9 @@ class JobManager:
         or a restart keeps the members already done. A batch cut short by a
         cancel returns ``{"ok": False, "code": "cancelled"}``, and the worker
         stores no success for it. A batch whose file could not be written
-        fails: its members would not be on record.
+        fails: its members would not be on record. A batch that recorded
+        every member reads ``succeeded`` even when every member was refused:
+        the job's state says the batch ran, its members say what scored.
         """
 
         refusal = batch_request_refusal(request_payload)
@@ -2037,21 +2039,32 @@ class JobManager:
         run that raises is recorded with ``job_failed`` and what it had
         resolved.
 
+        With ``control`` the member also checks the cancel flag at each of
+        its own phase boundaries (M29.4's checkpoint, without its progress
+        reports), so a cancel stops it there as it stops a single run.
+
         Like a single job, the record of a member refused after it scored
         names what it resolved and no receipt digest; a cancelled one keeps
-        the inputs its receipt states.
+        the inputs it resolved (its receipt's, when it scored).
         """
 
         identity: dict = {}
         try:
-            outcome = self._run_default(member_payload, identity, batch_member=True)
+            # With ``control``, M29.4's checkpoint stops the member at its next
+            # phase boundary once a cancel is requested (``cancelled``).
+            outcome = self._run_default(member_payload, identity, control, batch_member=True)
         except Exception:  # noqa: BLE001 — recorded with a closed code, never its text
             outcome = {"ok": False, "code": CODE_MEMBER_FAILED}
         receipt = outcome.get("legacy_receipt") if outcome.get("ok") is True else None
         scored = isinstance(receipt, dict) and bool(receipt)
         code = outcome.get("code")
         coverage = outcome.get("coverage")
-        state = JOB_STATE_SUCCEEDED if scored else JOB_STATE_FAILED
+        if scored:
+            state = JOB_STATE_SUCCEEDED
+        elif code == CODE_MEMBER_CANCELLED:
+            state = JOB_STATE_CANCELLED
+        else:
+            state = JOB_STATE_FAILED
         kept_receipt = receipt if scored else None
         if scored:
             code = self._keep_batch_member(member_payload, outcome, identity, control)
@@ -2122,12 +2135,15 @@ class JobManager:
             window_pin_for,
         )
 
-        # Every research phase, then storing the result (the worker's).
+        # Every research phase, then storing the result (the worker's). A
+        # batch member checks the cancel flag at the same points but reports
+        # no progress of its own: the batch counts members.
         progress_total = len(RUN_PHASES) + 1
         if control is not None:
             if control.cancel_requested():
                 return _stopped_outcome(identity, None)
-            control.report(0, progress_total, BACKTEST_PROGRESS_UNIT)
+            if not batch_member:
+                control.report(0, progress_total, BACKTEST_PROGRESS_UNIT)
         identity["engine_version"] = engine_version
         pack_path = request_payload.get("pack_path", "")
         revision_id = request_payload.get("revision_id")
@@ -2223,7 +2239,7 @@ class JobManager:
             def checkpoint(phase: str, resolved: dict) -> None:
                 reached["resolved"] = resolved
                 control.stop_if_cancelled()
-                if phase in RUN_PHASES:
+                if phase in RUN_PHASES and not batch_member:
                     control.report(RUN_PHASES.index(phase) + 1, progress_total, BACKTEST_PROGRESS_UNIT)
 
         # The job stores the trade list and risk metrics, so only this

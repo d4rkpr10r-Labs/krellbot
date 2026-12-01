@@ -14,11 +14,13 @@ This module owns the batch's shape and its order; the job layer
   * ``batch_request_refusal`` refuses a malformed batch before any job
     exists: no strategy or two (a batch names one ``pack_path`` or one
     ``revision_id``), no members or more than eight, a missing or unknown
-    member field, a window that starts after it ends, a venue outside the
-    whitelist, a dataset, window, market or window pin named at the top
-    instead of in each member, or ``confirmation: true`` (a confirmation run
-    reveals a locked holdout once, as a single run of its own, M29.6). Its
-    words are fixed text that never echoes the request.
+    member field, a window bound outside 0 to 2**53 - 1 milliseconds (what
+    the screen can show exactly), a window that starts after it ends, a
+    venue outside the whitelist, a dataset, window, market or window pin
+    named at the top instead of in each member, or ``confirmation: true``
+    (a confirmation run reveals a locked holdout once, as a single run of
+    its own, M29.6). Its words are fixed text that never echoes the
+    request.
   * ``run_batch`` runs the members in order through the caller's
     ``run_member``. The research job runner runs each one through
     ``ResearchService`` as it runs a single research.backtest, with a fresh
@@ -62,6 +64,8 @@ MAX_BATCH_MEMBERS = 8
 BATCH_VENUES: tuple[str, ...] = ("kraken", "coinbase")
 # A batch job's progress counts the members done.
 BATCH_PROGRESS_UNIT = "member"
+# A member's window bounds, in milliseconds: what the workstation screen can show exactly.
+MAX_WINDOW_MS = 2**53 - 1
 
 CODE_INVALID_BATCH = "invalid_batch"
 # A member whose run raised: recorded with this code and never the exception's text.
@@ -173,6 +177,8 @@ def _member_refusal(number: int, member: Any) -> dict | None:
     for key in MEMBER_WINDOW_KEYS:
         if type(member[key]) is not int:
             return _refusal(f"Member {number} {key} must be a whole number of milliseconds.")
+        if not 0 <= member[key] <= MAX_WINDOW_MS:
+            return _refusal(f"Member {number} {key} must be from 0 to {MAX_WINDOW_MS} milliseconds.")
     if member["from_ms"] > member["to_ms"]:
         return _refusal(f"Member {number} starts after it ends: from_ms is later than to_ms.")
     if member["venue"] not in BATCH_VENUES:
