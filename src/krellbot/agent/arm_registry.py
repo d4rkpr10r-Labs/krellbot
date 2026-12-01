@@ -115,16 +115,20 @@ def registry_path(home: Path) -> Path:
 
 
 @contextmanager
-def registry_lock(home: Path, *, timeout: float = 5.0) -> Iterator[bool]:
+def registry_lock(home: Path, *, timeout: float = 5.0, lock_name: str = LOCK_FILENAME) -> Iterator[bool]:
     """Hold the exclusive registry lock; yields False if it was not acquired in time.
 
     The same flock-with-deadline pattern as ``config._paper_command_transaction``,
     on its own lock file. The lock file's identity stays stable across
     handoffs, and kernel locks release on process exit.
+
+    ``lock_name`` names another lock file in ``home`` for another store that
+    needs the same cross-process writer lock (the research holdout locks use
+    ``research/.holdout-locks.lock``); the default is the agent arm registry's.
     """
     home = Path(home)
     home.mkdir(parents=True, exist_ok=True)
-    fd = os.open(home / LOCK_FILENAME, os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(home / lock_name, os.O_RDWR | os.O_CREAT, 0o600)
     acquired = False
     try:
         if os.name == "nt":

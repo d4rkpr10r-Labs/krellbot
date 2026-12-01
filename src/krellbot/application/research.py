@@ -45,6 +45,23 @@ Strategy compatibility contracts:
     (`research.window_pins`): a pinned window that resolves to other bytes
     refuses with `window_changed`. The service only reads the pin store;
     the job layer records a pin only for a job that succeeds.
+  * Every run of a pack with an `id` is checked against the holdout locked
+    for its `(id, venue, pair, timeframe)` (`research.holdout_locks`), where
+    the timeframe is the one the pack declares, whatever the request names:
+    other declared bounds refuse with `holdout_lock_changed`, and a scored
+    window that overlaps the lock refuses with `holdout_overlap` unless the
+    request is a confirmation run (`confirmation=True`). Holdout bounds whose
+    start is after their end refuse with `invalid_holdout`. The service only
+    reads the lock store; a success that declared bounds or confirmed
+    carries `holdout_check`, from which the job layer records the lock or
+    the reveal with its own clock.
+  * An optional `checkpoint` (the research job runner's) is called at each
+    phase boundary in `RUN_PHASES`, with the phase just finished and what
+    the nominal run resolved (see `ResearchService`). It may raise to stop
+    the run there, and the exception then leaves `run` and
+    `run_with_cost_reruns` with no result. No phase is cut short, a
+    `Backtester.run()` included, and the checkpoint changes nothing the run
+    computes.
 """
 
 from __future__ import annotations
@@ -71,6 +88,15 @@ from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle
 from krellbot.research.datasets import coverage_label, manifest_for_sha256
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
+from krellbot.research.holdout_locks import (
+    CODE_HOLDOUT_NOT_LOCKED,
+    HOLDOUT_ORDER_MESSAGE,
+    HoldoutCheck,
+    HoldoutLockKey,
+    HoldoutLockRefusal,
+    check_holdout_lock,
+    refusal_message,
+)
 from krellbot.research.window_pins import (
     CODE_INVALID_PIN_ID,
     CODE_WINDOW_CHANGED,
@@ -133,6 +159,22 @@ _HUNDRED = Decimal(100)
 
 FetchFn = Callable[[str, str, str], list[Candle]]
 
+# The phase boundaries a `checkpoint` sees, in order. The first three belong
+# to the nominal run: its inputs and window resolved, its backtest run, its
+# receipt, trace, fills, costs and analytics built. The last two follow each
+# cost rerun.
+PHASE_DATA = "data"
+PHASE_BACKTEST = "backtest"
+PHASE_RECEIPT = "receipt"
+PHASE_GROSS_RERUN = "gross_rerun"
+PHASE_STRESSED_RERUN = "stressed_rerun"
+RUN_PHASES: tuple[str, ...] = (PHASE_DATA, PHASE_BACKTEST, PHASE_RECEIPT, PHASE_GROSS_RERUN, PHASE_STRESSED_RERUN)
+# The run inputs the nominal run resolves before its backtest.
+RESOLVED_RUN_INPUT_KEYS: tuple[str, ...] = ("pair", "tf", "fee_bps", "slippage_bps", "slippage_mult")
+
+# ``checkpoint(phase, resolved)``: see `ResearchService`.
+Checkpoint = Callable[[str, dict], None]
+
 
 @dataclass(frozen=True)
 class ResearchRequest:
@@ -159,6 +201,8 @@ class ResearchRequest:
     nodes: list | None = None
     # Names a persisted window pin (`research.window_pins`); None runs unpinned.
     pin_id: str | None = None
+    # Only ``True`` asks to score a locked holdout; the job layer records it as a reveal.
+    confirmation: bool = False
 
 
 @dataclass(frozen=True)
@@ -194,6 +238,10 @@ class ResearchResult:
     # once the window resolved, refusals included; ``None`` before that.
     # Never part of `legacy_receipt` or `detail`.
     coverage: dict | None = None
+    # On a success that declared holdout bounds or confirmed a locked holdout,
+    # what the job layer records (`research.holdout_locks.HoldoutCheck`);
+    # ``None`` otherwise. Never part of `legacy_receipt` or `detail`.
+    holdout_check: HoldoutCheck | None = None
 
 
 class ResearchService:
@@ -208,12 +256,30 @@ class ResearchService:
     (``ResearchResult.analytics``). Only the research job runner, which
     stores them, turns it on; the CLI and the agent tools leave it off and
     never pay for them.
+
+    `checkpoint`, when given, is called as ``checkpoint(phase, resolved)``
+    at each boundary in `RUN_PHASES` the run reaches. ``resolved`` is what
+    the nominal run had resolved before its backtest: ``run_inputs`` (the
+    `RESOLVED_RUN_INPUT_KEYS`, defaults applied) and ``coverage``. A run
+    refused before its backtest reaches no boundary. The checkpoint may
+    raise to stop the run at that boundary; nothing is caught, so the
+    exception leaves `run` or `run_with_cost_reruns` and no result is
+    returned. The research job runner checks its cancel flag and reports
+    progress here; the CLI and the agent tools pass none.
     """
 
-    def __init__(self, home: Path, *, fetch: FetchFn | None = None, analytics: bool = False) -> None:
+    def __init__(
+        self,
+        home: Path,
+        *,
+        fetch: FetchFn | None = None,
+        analytics: bool = False,
+        checkpoint: Checkpoint | None = None,
+    ) -> None:
         self._home = Path(home)
         self._fetch = fetch
         self._analytics = bool(analytics)
+        self._checkpoint = checkpoint
 
     @property
     def home(self) -> Path:
@@ -238,7 +304,7 @@ class ResearchService:
         if with_analytics is None:
             with_analytics = self._analytics
         resolved: dict = {}
-        result = self._run(request, resolved, with_analytics=with_analytics)
+        result = self._run(request, resolved, with_analytics=with_analytics, checkpoint=self._checkpoint)
         coverage = resolved.get("coverage")
         return result if coverage is None else replace(result, coverage=coverage)
 
@@ -249,6 +315,7 @@ class ResearchService:
         *,
         with_coverage: bool = True,
         with_analytics: bool = False,
+        checkpoint: Checkpoint | None = None,
     ) -> ResearchResult:
         """`run`'s body; records the window's coverage in `resolved` once known.
 
@@ -256,7 +323,8 @@ class ResearchService:
         run's window again, so it neither rebuilds the coverage manifest nor
         checks the window pin (`run_with_cost_reruns` ties it to the nominal
         run's bytes instead). It leaves ``with_analytics`` off: a rerun needs
-        only its return.
+        only its return. It passes no ``checkpoint`` either:
+        `run_with_cost_reruns` reaches one boundary after each rerun.
         """
         refusal = self._validate_request(request)
         if refusal is not None:
@@ -405,6 +473,7 @@ class ResearchService:
                 refusal=refusal,
             )
 
+        declared: tuple[int, int] | None = None
         if request.holdout_from_ms is not None or request.holdout_to_ms is not None:
             if (
                 request.holdout_from_ms is None
@@ -422,15 +491,47 @@ class ResearchService:
                     detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
                     refusal=refusal,
                 )
-            scored_from = candles[0].ts_ms
-            scored_to = candles[-1].ts_ms
-            try:
-                assert_disjoint(
-                    scored_from,
-                    scored_to,
-                    int(request.holdout_from_ms),
-                    int(request.holdout_to_ms),
+            if request.holdout_from_ms > request.holdout_to_ms:
+                # Swapped bounds would lock a holdout that guards nothing.
+                refusal = {"code": CODE_INVALID_HOLDOUT, "message": HOLDOUT_ORDER_MESSAGE}
+                return ResearchResult(
+                    ok=False,
+                    legacy_receipt=None,
+                    detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
+                    refusal=refusal,
                 )
+            declared = (int(request.holdout_from_ms), int(request.holdout_to_ms))
+
+        scored_from = candles[0].ts_ms
+        scored_to = candles[-1].ts_ms
+        confirmation = request.confirmation is True
+        # The lock is the strategy's: keyed by the timeframe its pack declares,
+        # so a request that names another timeframe still meets it.
+        pack_timeframe = pack.get("timeframe")
+        lock_timeframe = pack_timeframe if isinstance(pack_timeframe, str) and pack_timeframe in TF_MS else timeframe
+        holdout_check, refusal = self._check_holdout_lock(
+            pack,
+            venue=request.venue,
+            pair=pair,
+            tf=lock_timeframe,
+            declared=declared,
+            scored_from_ms=scored_from,
+            scored_to_ms=scored_to,
+            confirmation=confirmation,
+        )
+        if refusal is not None:
+            return ResearchResult(
+                ok=False,
+                legacy_receipt=None,
+                detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
+                refusal=refusal,
+            )
+
+        # A confirmation run's declared bounds are the lock it may score; the
+        # lock check above has already held its window to them.
+        if declared is not None and not confirmation:
+            try:
+                assert_disjoint(scored_from, scored_to, declared[0], declared[1])
             except HoldoutOverlap:
                 refusal = {
                     "code": CODE_HOLDOUT_OVERLAP,
@@ -455,6 +556,15 @@ class ResearchService:
                 detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
                 refusal=refusal,
             )
+        # Every input is resolved and every pre-backtest check has passed.
+        resolved["run_inputs"] = {
+            "pair": pair,
+            "tf": timeframe,
+            "fee_bps": fee_bps,
+            "slippage_bps": slippage_bps,
+            "slippage_mult": slippage_mult,
+        }
+        _reach(checkpoint, PHASE_DATA, resolved)
         decision_bar = len(candles) - 1
         evaluated: dict = {}
         runners: list[Backtester] = []
@@ -498,6 +608,7 @@ class ResearchService:
                 detail={"schema_version": SCHEMA_VERSION, "refusal": refusal},
                 refusal=refusal,
             )
+        _reach(checkpoint, PHASE_BACKTEST, resolved)
         bt = runners[0]
         receipt_pack = evaluated["pack"]
         try:
@@ -590,6 +701,7 @@ class ResearchService:
             except ArithmeticError:
                 # As for costs: the receipt stands and the analytics read unavailable.
                 analytics = None
+        _reach(checkpoint, PHASE_RECEIPT, resolved)
         return ResearchResult(
             ok=True,
             legacy_receipt=receipt,
@@ -597,6 +709,7 @@ class ResearchService:
             refusal=None,
             fills=fills,
             costs=costs,
+            holdout_check=holdout_check,
             analytics=analytics,
         )
 
@@ -630,13 +743,16 @@ class ResearchService:
         receipt = result.legacy_receipt if isinstance(result.legacy_receipt, dict) else {}
         data_sha = receipt.get("data_manifest_sha256")
         data_sha = data_sha if isinstance(data_sha, str) else None
+        nominal = _nominal_resolved(result)
         gross = self.cost_rerun_return_pct(request, fee_bps=0, slippage_bps=0, data_manifest_sha256=data_sha)
+        _reach(self._checkpoint, PHASE_GROSS_RERUN, nominal)
         stressed = self.cost_rerun_return_pct(
             request,
             fee_bps=stressed_fee_bps,
             slippage_bps=stressed_slippage_bps,
             data_manifest_sha256=data_sha,
         )
+        _reach(self._checkpoint, PHASE_STRESSED_RERUN, nominal)
         costs = {
             **result.costs,
             "gross_return_pct": _decimal_text(gross),
@@ -805,6 +921,59 @@ class ResearchService:
             return f"content-addressed cache {request.venue}/{pair}/{tf}"
         return SOURCE_KIND_USER_CSV
 
+    def _check_holdout_lock(
+        self,
+        pack: dict,
+        *,
+        venue: str,
+        pair: str,
+        tf: str,
+        declared: tuple[int, int] | None,
+        scored_from_ms: int,
+        scored_to_ms: int,
+        confirmation: bool,
+    ) -> tuple[HoldoutCheck | None, dict | None]:
+        """Check the run against its key's holdout lock; read-only.
+
+        Returns ``(check, refusal)``: ``check`` names what the job layer
+        records for a run that declared bounds or confirmed, ``refusal`` the
+        refusal of a run the lock does not allow. The lock's key is the
+        pack's ``id``, the run's venue and pair, and ``tf``: the timeframe
+        the pack declares. A refusal's message is fixed text for its code,
+        naming this run's own key (`refusal_message`), never the exception.
+        """
+        strategy_id = pack.get("id")
+        if not isinstance(strategy_id, str) or not strategy_id:
+            if confirmation:
+                return None, {
+                    "code": CODE_HOLDOUT_NOT_LOCKED,
+                    "message": refusal_message(CODE_HOLDOUT_NOT_LOCKED, None),
+                }
+            return None, None
+        key = HoldoutLockKey(strategy_id=strategy_id, venue=venue, pair=pair, tf=tf)
+        try:
+            check_holdout_lock(
+                self._home,
+                key,
+                declared=declared,
+                scored_from_ms=scored_from_ms,
+                scored_to_ms=scored_to_ms,
+                confirmation=confirmation,
+            )
+        except HoldoutLockRefusal as exc:
+            return None, {"code": exc.code, "message": refusal_message(exc.code, key)}
+        if declared is None and not confirmation:
+            return None, None
+        check = HoldoutCheck(
+            key=key,
+            declared_from_ms=None if declared is None else declared[0],
+            declared_to_ms=None if declared is None else declared[1],
+            confirmation=confirmation,
+            scored_from_ms=scored_from_ms,
+            scored_to_ms=scored_to_ms,
+        )
+        return check, None
+
     def _check_window_pin(self, pin_id: str, coverage: dict) -> dict | None:
         """Refuse when `pin_id` is pinned to another window; read-only."""
         try:
@@ -826,6 +995,32 @@ class ResearchService:
         output, not venue execution or fill certainty.
         """
         return shared_decision_trace(pack, candles)
+
+
+# ---- checkpoints ---------------------------------------------------------
+
+
+def _reach(checkpoint: Checkpoint | None, phase: str, resolved: dict) -> None:
+    """Call ``checkpoint`` at ``phase`` with what the nominal run resolved; no-op without one."""
+    if checkpoint is None:
+        return
+    run_inputs = resolved.get("run_inputs")
+    checkpoint(
+        phase,
+        {
+            "run_inputs": dict(run_inputs) if isinstance(run_inputs, dict) else {},
+            "coverage": resolved.get("coverage"),
+        },
+    )
+
+
+def _nominal_resolved(result: ResearchResult) -> dict:
+    """What a completed nominal run resolved, as its receipt and coverage state it."""
+    receipt = result.legacy_receipt if isinstance(result.legacy_receipt, dict) else {}
+    return {
+        "run_inputs": {key: receipt.get(key) for key in RESOLVED_RUN_INPUT_KEYS},
+        "coverage": result.coverage,
+    }
 
 
 # ---- venues --------------------------------------------------------------
