@@ -45,6 +45,8 @@ from krellbot.application.research_batch import (
     BATCH_PROGRESS_UNIT,
     CODE_MEMBER_CANCELLED,
     CODE_MEMBER_FAILED,
+    MEMBER_OK,
+    MEMBER_REFUSED,
     MemberOutcome,
     batch_members,
     batch_request_refusal,
@@ -1362,6 +1364,84 @@ class JobManager:
                 packs.discard(None)
                 variants = len(packs)
         return {"run": record, "variants_tried": variants}
+
+    def run_evidence(self, *, strategy_id: str | None = None, pack_sha256: str | None = None) -> list[dict]:
+        """Ended runs' stored evidence, as read-only copies, oldest job first.
+
+        One ``{"state", "run", "coverage", "receipt", "analytics", "refusal"}``
+        per run record: each single job's, and each research.batch member's
+        from the batch's file (M29.5), in member order. A batch job's own
+        record names no strategy or pack bytes, so it is never listed; its
+        members are. ``receipt`` is the stored ``legacy_receipt`` of a
+        succeeded job or the receipt of an ``ok`` member (``None``
+        otherwise), ``analytics`` a single job's side-car (``analytics_for``;
+        members have none), and ``refusal`` a refused member's code
+        (``None`` otherwise). With ``strategy_id`` or ``pack_sha256`` given,
+        only runs whose record names that ``request.strategy_id`` or that
+        ``inputs.pack_sha256`` are copied, and only their side-cars are read;
+        with neither, every run is. A batch file is found from the known
+        job's stored id, never from a caller's text. The pack evidence
+        record (``krellbot.application.pack_evidence``) reads these; nothing
+        here is recomputed or written, and no job id or path is handed out.
+        """
+
+        def wanted(record: dict) -> bool:
+            if strategy_id is None and pack_sha256 is None:
+                return True
+            return (strategy_id is not None and _record_text(record, "request", "strategy_id") == strategy_id) or (
+                pack_sha256 is not None and _record_text(record, "inputs", "pack_sha256") == pack_sha256
+            )
+
+        entries: list[tuple[str, str, dict | None]] = []
+        with self._lock:
+            for internal in self._jobs.values():
+                if internal.kind == JOB_KIND_RESEARCH_BATCH:
+                    if internal.job.state in JOB_STATES_TERMINAL:
+                        entries.append(("batch", internal.id, None))
+                    continue
+                if not isinstance(internal.run, dict) or not wanted(internal.run):
+                    continue
+                stored = internal.result.get("legacy_receipt") if isinstance(internal.result, dict) else None
+                succeeded = internal.job.state == JOB_STATE_SUCCEEDED and isinstance(stored, dict)
+                row = {
+                    "state": internal.job.state,
+                    "run": copy.deepcopy(internal.run),
+                    "coverage": copy.deepcopy(internal.coverage),
+                    "receipt": copy.deepcopy(stored) if succeeded else None,
+                    "refusal": None,
+                }
+                entries.append(("job", internal.id, row))
+        rows: list[dict] = []
+        # Side-cars and batch files are read outside the lock, as ``analytics_for`` takes it itself.
+        for source, job_id, row in entries:
+            if source == "job" and row is not None:
+                row["analytics"] = self.analytics_for(job_id) if row["receipt"] is not None else None
+                rows.append(row)
+                continue
+            document = self._read_batch(job_id)
+            members = document.get("members") if isinstance(document, dict) else None
+            for member in members if isinstance(members, list) else []:
+                run = member.get("run") if isinstance(member, dict) else None
+                if not isinstance(run, dict) or not wanted(run):
+                    continue
+                receipt = member.get("receipt")
+                ok = member.get("status") == MEMBER_OK and isinstance(receipt, dict)
+                code = member.get("code")
+                refused = member.get("status") == MEMBER_REFUSED
+                coverage = member.get("coverage")
+                rows.append(
+                    {
+                        "state": run.get("state"),
+                        "run": run,
+                        "coverage": coverage if isinstance(coverage, dict) else None,
+                        "receipt": receipt if ok else None,
+                        "analytics": None,
+                        "refusal": (code if isinstance(code, str) and code else CODE_MEMBER_FAILED)
+                        if refused
+                        else None,
+                    }
+                )
+        return rows
 
     def recorded_holdout_reveals(self, strategy_id: str) -> dict[tuple[str, str, str], int]:
         """The highest reveal count ``strategy_id``'s confirmation jobs recorded, by venue, pair and timeframe.

@@ -233,9 +233,12 @@ def _normalize_catalogue(verified: dict) -> dict:
 
     Optional per-entry fields kept when present and well-typed:
     ``label``, ``description``, ``version``, ``permissions`` (list of
-    strings). Optional top-level ``updated`` (string). Unknown fields
-    are dropped so a verified but hostile payload cannot widen the
-    wire contract. The reject message never includes payload bytes.
+    strings), and the evidence binding (M29.11): ``pack_sha256`` (the
+    pack's receipt identity) and ``evidence_sha256`` (its evidence
+    record's digest), each kept only as 64 lowercase hex characters.
+    Optional top-level ``updated`` (string). Unknown fields are dropped
+    so a verified but hostile payload cannot widen the wire contract.
+    The reject message never includes payload bytes.
     """
     if not isinstance(verified, dict):
         raise TypeError(_REJECT_MSG)
@@ -271,6 +274,10 @@ def _normalize_catalogue(verified: dict) -> dict:
             row["permissions"] = list(permissions)
         else:
             row["permissions"] = []
+        for digest_key in ("pack_sha256", "evidence_sha256"):
+            digest = entry.get(digest_key)
+            if isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                row[digest_key] = digest
         packs.append(row)
 
     out: dict = {
