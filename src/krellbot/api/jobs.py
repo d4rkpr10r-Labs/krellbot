@@ -42,6 +42,7 @@ from typing import Any
 
 from krellbot.application.research_batch import (
     BATCH_PROGRESS_UNIT,
+    CODE_MEMBER_CANCELLED,
     CODE_MEMBER_FAILED,
     MemberOutcome,
     batch_members,
@@ -2012,7 +2013,7 @@ class JobManager:
         batch = run_batch(
             request_payload,
             job_id=job_id,
-            run_member=self._run_batch_member,
+            run_member=lambda member_payload: self._run_batch_member(member_payload, control),
             stop_requested=control.cancel_requested if control is not None else None,
             report=report,
             on_member=on_member,
@@ -2024,12 +2025,21 @@ class JobManager:
         correlation_id = str(request_payload.get("correlation_id") or "")
         return {"ok": True, "result_ref": f"batch:{correlation_id}:{job_id}"}
 
-    def _run_batch_member(self, member_payload: dict) -> MemberOutcome:
+    def _run_batch_member(self, member_payload: dict, control: JobControl | None = None) -> MemberOutcome:
         """Run one batch member as a research.backtest and return its ``MemberOutcome``.
 
         A fresh identity per member, so its run record names its own inputs
-        only. The run is the nominal one alone (``batch_member``). A run that
-        raises is recorded with ``job_failed`` and what it had resolved.
+        only. The run is the nominal one alone (``batch_member``), through
+        ``ResearchService``, so it meets the holdout lock (M29.6) as a single
+        run does, before its data checkpoint: a lock it breaks refuses it
+        with the service's code. A scored member is then kept, or not, as
+        the worker keeps a single job's result (``_keep_batch_member``). A
+        run that raises is recorded with ``job_failed`` and what it had
+        resolved.
+
+        Like a single job, the record of a member refused after it scored
+        names what it resolved and no receipt digest; a cancelled one keeps
+        the inputs its receipt states.
         """
 
         identity: dict = {}
@@ -2041,19 +2051,64 @@ class JobManager:
         scored = isinstance(receipt, dict) and bool(receipt)
         code = outcome.get("code")
         coverage = outcome.get("coverage")
+        state = JOB_STATE_SUCCEEDED if scored else JOB_STATE_FAILED
+        kept_receipt = receipt if scored else None
+        if scored:
+            code = self._keep_batch_member(member_payload, outcome, identity, control)
+            if code == CODE_MEMBER_CANCELLED:
+                scored, state = False, JOB_STATE_CANCELLED
+            elif code is not None:
+                scored, state, kept_receipt = False, JOB_STATE_FAILED, None
         return MemberOutcome(
             ok=scored,
             code=None if scored else (code if isinstance(code, str) and code else CODE_MEMBER_FAILED),
             receipt=receipt if scored else None,
             run=build_run_record(
-                state=JOB_STATE_SUCCEEDED if scored else JOB_STATE_FAILED,
+                state=state,
                 request=member_payload,
                 identity=identity,
-                receipt=receipt if scored else None,
+                receipt=kept_receipt,
                 receipt_digest=receipt_canonical_sha256(receipt) if scored else None,
             ),
             coverage=coverage if isinstance(coverage, dict) else None,
         )
+
+    def _keep_batch_member(
+        self, member_payload: dict, outcome: dict, identity: dict, control: JobControl | None
+    ) -> str | None:
+        """Keep a scored member's result as the worker keeps a single job's; ``None``, or why not.
+
+        The same steps as ``_run_job``, on the member: the holdout store's
+        writer lock first (``_holdout_store_held``), then the manager lock,
+        under which the cancel flag is read and the member's holdout lock is
+        recorded (``_record_holdout``, with the batch job's id and the
+        member's run id). A cancel requested by then keeps nothing and writes
+        nothing to the store (``cancelled``); a lock the store refuses or
+        cannot save refuses the member with that code. Without ``control``
+        (a runner called outside the worker) nothing is recorded, as for a
+        single run.
+        """
+
+        if control is None:
+            return None
+        with self._lock:
+            batch_job = self._jobs.get(control.job_id)
+            cancel_event = batch_job.cancel_event if batch_job is not None else threading.Event()
+        # The member as a job of its own for the holdout writers: the batch's id, the member's request.
+        member_job = _InternalJob(
+            id=control.job_id,
+            kind=JOB_KIND_RESEARCH_BACKTEST,
+            correlation_id="",
+            created_at="",
+            request=member_payload,
+        )
+        store = ExitStack()
+        store_held = store.enter_context(self._holdout_store_held(outcome, None, cancel_event))
+        with store, self._lock:
+            if cancel_event.is_set():
+                return CODE_MEMBER_CANCELLED
+            refusal = self._record_holdout(member_job, outcome, identity, store_held=store_held)
+        return None if refusal is None else refusal["code"]
 
     def _run_default(
         self, request_payload: dict, identity: dict, control: JobControl | None = None, *, batch_member: bool = False

@@ -15,9 +15,10 @@ This module owns the batch's shape and its order; the job layer
     exists: no strategy or two (a batch names one ``pack_path`` or one
     ``revision_id``), no members or more than eight, a missing or unknown
     member field, a window that starts after it ends, a venue outside the
-    whitelist, or a dataset, window, market or window pin named at the top
-    instead of in each member. Its words are fixed text that never echoes
-    the request.
+    whitelist, a dataset, window, market or window pin named at the top
+    instead of in each member, or ``confirmation: true`` (a confirmation run
+    reveals a locked holdout once, as a single run of its own, M29.6). Its
+    words are fixed text that never echoes the request.
   * ``run_batch`` runs the members in order through the caller's
     ``run_member``. The research job runner runs each one through
     ``ResearchService`` as it runs a single research.backtest, with a fresh
@@ -25,7 +26,15 @@ This module owns the batch's shape and its order; the job layer
     checks ``stop_requested`` before every member and reports the members
     done after each one, never the last (the job layer finishes progress
     when it stores the batch). A stop leaves every member not yet reached
-    ``not_run``; members already done stay recorded.
+    ``not_run``; members already done stay recorded. A member whose run
+    ended after the cancel is recorded ``refused`` with code ``cancelled``:
+    like a single cancelled job it keeps no result and writes no holdout
+    lock, and the batch stops there.
+  * Each member meets the holdout lock as a single run does (M29.6): the
+    research service refuses a member that breaks it (``holdout_overlap``,
+    ``holdout_lock_changed``), and a member that scores with holdout bounds
+    locks its own key, written by the job layer as the worker writes a
+    single job's.
   * Every member is recorded, none dropped: ``ok`` with its receipt,
     ``refused`` with its refusal code, or ``not_run``. A member that ran
     carries its run record (M29.1) and, when its run resolved its window,
@@ -57,6 +66,8 @@ BATCH_PROGRESS_UNIT = "member"
 CODE_INVALID_BATCH = "invalid_batch"
 # A member whose run raised: recorded with this code and never the exception's text.
 CODE_MEMBER_FAILED = "job_failed"
+# A member whose run ended after the batch was cancelled: its result is not kept.
+CODE_MEMBER_CANCELLED = "cancelled"
 
 MEMBER_OK = "ok"
 MEMBER_REFUSED = "refused"
@@ -91,6 +102,10 @@ MEMBERS_COUNT_MESSAGE = f"A batch needs a members list of 1 to {MAX_BATCH_MEMBER
 STRATEGY_MESSAGE = "A batch runs one strategy: give a pack_path or a revision_id, not both."
 TOP_LEVEL_MEMBER_FIELD_MESSAGE = "A batch names its dataset, window and market in each member, not at the top."
 BATCH_PIN_MESSAGE = "A batch cannot pin a window: each member has its own window."
+CONFIRMATION_MESSAGE = (
+    "A batch cannot be a confirmation run. Score a locked holdout in a single run from Research, "
+    "which records it as a reveal."
+)
 
 # A refused member's words, by its code. Fixed text only: never the service's
 # message, which can name a file path, nor an exception's.
@@ -107,13 +122,18 @@ _MEMBER_MESSAGES: dict[str, str] = {
     "no_dataset_and_no_fetch": "This member names no dataset.",
     "empty_dataset": "No candles fall inside this window.",
     "gapped_data": "The data for this window has gaps.",
-    "invalid_holdout": "The holdout bounds must be a pair of whole numbers.",
+    "invalid_holdout": "The holdout bounds must be two whole numbers, the start on or before the end.",
     "holdout_overlap": "This window overlaps the holdout.",
+    # The holdout lock's codes (``research.holdout_locks``, M29.6), without its file's name.
+    "holdout_lock_changed": "The holdout for this market is locked to other dates. Leave it blank or send the locked one.",
+    "holdout_locks_unreadable": "Krellbot cannot read the holdout lock file, so it refuses research runs until it is restored.",
+    "holdout_lock_not_saved": "Krellbot could not save this member's holdout lock, so it kept no result for it.",
     "future_data": "The strategy read a bar after the one it decided on.",
     "invalid_nodes": "The strategy's nodes are not a list.",
     "numeric_out_of_range": "The backtest left the supported numeric range.",
     "invalid_starting_cash": "Starting cash must be a number greater than zero.",
     CODE_MEMBER_FAILED: "This member failed to run.",
+    CODE_MEMBER_CANCELLED: "The batch was cancelled before this member's result was kept.",
 }
 _MEMBER_REFUSED_MESSAGE = "This member was refused."
 
@@ -177,6 +197,8 @@ def batch_request_refusal(payload: Any) -> dict | None:
         return _refusal(TOP_LEVEL_MEMBER_FIELD_MESSAGE)
     if payload.get("pin_id") is not None:
         return _refusal(BATCH_PIN_MESSAGE)
+    if payload.get("confirmation") is True:
+        return _refusal(CONFIRMATION_MESSAGE)
     if sum(_is_text(payload.get(key)) for key in BATCH_STRATEGY_KEYS) != 1:
         return _refusal(STRATEGY_MESSAGE)
     members = payload.get("members")
@@ -301,7 +323,9 @@ def run_batch(
     returns its ``MemberOutcome``; one that raises is recorded as refused
     with ``CODE_MEMBER_FAILED``. ``stop_requested`` is checked before every
     member: once it is true no further member starts, and the members not
-    reached stay ``not_run``. ``report(done, total)`` is called before the
+    reached stay ``not_run``. A member ``run_member`` reports as
+    ``CODE_MEMBER_CANCELLED`` (its run ended after the cancel) is recorded,
+    and the batch stops there too. ``report(done, total)`` is called before the
     first member and after each member but the last; finishing progress is
     the caller's, when it stores the batch. ``on_member(document, index)``
     is called once member ``index`` is recorded, with the whole document.
@@ -326,6 +350,9 @@ def run_batch(
         document["members"][index] = _recorded_member(index, member, outcome)
         if on_member is not None:
             on_member(document, index)
+        if not outcome.ok and outcome.code == CODE_MEMBER_CANCELLED:
+            # The cancel came while this member ran: it is on record, and no further member starts.
+            return BatchRun(document=document, stopped=True)
         if report is not None and index + 1 < total:
             report(index + 1, total)
     return BatchRun(document=document, stopped=False)

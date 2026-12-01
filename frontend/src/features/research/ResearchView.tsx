@@ -3411,12 +3411,22 @@ function batchMetricCells(receipt: Record<string, unknown> | null): MetricCell[]
   );
 }
 
+/** The engine's code for a member whose run ended after the batch was cancelled. */
+const BATCH_MEMBER_CANCELLED = "cancelled";
+
+function isCancelledMember(member: ResearchBatchMember): boolean {
+  return member.status === "refused" && member.code === BATCH_MEMBER_CANCELLED;
+}
+
 function batchMemberResult(member: ResearchBatchMember): string {
   if (member.status === "ok") {
     return "Scored";
   }
   if (member.status === "not_run") {
     return "Not run";
+  }
+  if (isCancelledMember(member)) {
+    return `Cancelled: ${member.message ?? "The batch was cancelled before this member's result was kept."}`;
   }
   const code = member.code ?? "refused";
   return `Refused (${code}): ${member.message ?? "This member was refused."}`;
@@ -3425,11 +3435,14 @@ function batchMemberResult(member: ResearchBatchMember): string {
 function describeBatch(batch: ResearchBatch): string {
   const count = (status: ResearchBatchMember["status"]): number =>
     batch.members.filter((member) => member.status === status).length;
+  const cancelled = batch.members.filter(isCancelledMember).length;
   const state = BATCH_STATE_WORDS[batch.state] ?? `Batch ${batch.state}`;
-  return (
-    `${state}: ${count("ok")} of ${batch.members.length} scored, ` +
-    `${count("refused")} refused, ${count("not_run")} not run.`
-  );
+  const parts = [`${count("ok")} of ${batch.members.length} scored`, `${count("refused") - cancelled} refused`];
+  if (cancelled > 0) {
+    parts.push(`${cancelled} cancelled`);
+  }
+  parts.push(`${count("not_run")} not run`);
+  return `${state}: ${parts.join(", ")}.`;
 }
 
 function describeBatchProgress(

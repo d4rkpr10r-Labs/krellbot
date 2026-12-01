@@ -46,6 +46,7 @@ from krellbot.application.research_batch import (
     run_batch,
 )
 from krellbot.application.strategy import StrategyDraftService
+from krellbot.research.holdout_locks import holdout_locks_for_strategy, holdout_locks_path
 from tests.test_ns06_api import TEST_PORT, asgi_call
 from tests.test_ns06_jobs import _bootstrap_session, _build_app, _cancel_job, _get_job, _submit_job
 from tests.test_research_coverage_manifest import (
@@ -519,7 +520,7 @@ def test_a_cancel_stops_before_the_next_member_and_keeps_the_members_done(home: 
         release.set()
     final = _wait_terminal(app, csrf, session, job_id)
 
-    # The member in flight finished; the next one never started.
+    # The member in flight ran to its end; the next one never started.
     assert started == [stamps[0], stamps[8]]
     assert final["state"] == "cancelled"
     assert final["result_ref"] is None and final["error"] is None
@@ -530,8 +531,21 @@ def test_a_cancel_stops_before_the_next_member_and_keeps_the_members_done(home: 
 
     body = _batch_body(app, csrf, session, job_id)
     assert body["state"] == "cancelled"
-    assert _statuses(body["batch"]) == ["ok", "ok", "not_run"]
-    _assert_scored(body["batch"]["members"][1], csv_path)
+    assert _statuses(body["batch"]) == ["ok", "refused", "not_run"]
+    # The member done before the cancel stays on record.
+    _assert_scored(body["batch"]["members"][0], csv_path)
+    # The member in flight keeps no result, as a single cancelled job keeps none,
+    # but stays on record with what it resolved and its window's coverage.
+    cut = body["batch"]["members"][1]
+    assert (cut["code"], cut["message"], cut["receipt"]) == (
+        "cancelled",
+        "The batch was cancelled before this member's result was kept.",
+        None,
+    )
+    assert cut["run"]["state"] == "cancelled" and cut["run"]["receipt_canonical_sha256"] is None
+    assert SHA256.fullmatch(cut["run"]["run_id"]), cut["run"]
+    assert (cut["run"]["inputs"]["from_ms"], cut["run"]["inputs"]["to_ms"]) == (stamps[8], stamps[15])
+    assert set(cut["coverage"]) == COVERAGE_KEYS
     unrun = body["batch"]["members"][2]
     assert (unrun["code"], unrun["message"], unrun["receipt"], unrun["run"], unrun["coverage"]) == (
         None,
@@ -660,6 +674,113 @@ def test_a_restart_mid_batch_loads_the_members_done_and_reads_interrupted(home: 
 
 
 # ---------------------------------------------------------------------------
+# 3b. The holdout lock (M29.6): every member meets it, and locks it, as a single run does
+# ---------------------------------------------------------------------------
+
+SMA_CROSS_KEY = ("sma-cross", "kraken", "SUIUSD", "1h")
+
+
+def _locks(home: Path) -> list:
+    return holdout_locks_for_strategy(home, "sma-cross")
+
+
+def test_batch_members_lock_their_holdout_and_meet_the_lock_as_single_runs_do(home: Path) -> None:
+    csv_path, _messy, pack_path, stamps = _inputs(home)
+    holdout = {"holdout_from_ms": stamps[20], "holdout_to_ms": stamps[23]}
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+
+    # A member that scores with holdout bounds locks its key, as a single job does.
+    first_id = _run(app, csrf, session, _batch(pack_path, [_member(csv_path, stamps[0], stamps[10])], **holdout))
+    first = _batch_body(app, csrf, session, first_id)["batch"]["members"][0]
+    assert first["status"] == "ok"
+    [lock] = _locks(home)
+    assert (lock.key.strategy_id, lock.key.venue, lock.key.pair, lock.key.tf) == SMA_CROSS_KEY
+    assert (lock.holdout_from_ms, lock.holdout_to_ms) == (stamps[20], stamps[23])
+    assert (lock.locked_by_job_id, lock.locked_by_run_id) == (first_id, first["run"]["run_id"])
+    assert lock.reveal_count == 0
+    status, served = _get(app, "/api/v1/research/holdout-locks/sma-cross", _read_headers(csrf, session))
+    assert status == 200 and [row["locked_by_job_id"] for row in served["locks"]] == [first_id]
+
+    # A later batch that sends no holdout still meets the lock, member by member.
+    members = [_member(csv_path, stamps[0], stamps[10]), _member(csv_path, stamps[15], stamps[22])]
+    later = _batch_body(app, csrf, session, _run(app, csrf, session, _batch(pack_path, members)))["batch"]
+    assert _statuses(later) == ["ok", "refused"]
+    assert later["members"][1]["code"] == "holdout_overlap"
+    assert later["members"][1]["message"] == member_message("holdout_overlap")
+    # A single backtest of that window is refused with the same code.
+    single_id = _run(app, csrf, session, _single(pack_path, members[1]), expect="failed")
+    assert _get_job(app, csrf, session, single_id)[1]["error"]["code"] == "holdout_overlap"
+
+    # Other declared bounds refuse the member, and the stored lock is unchanged.
+    moved = _batch(
+        pack_path,
+        [_member(csv_path, stamps[0], stamps[5])],
+        holdout_from_ms=stamps[18],
+        holdout_to_ms=stamps[23],
+    )
+    changed = _batch_body(app, csrf, session, _run(app, csrf, session, moved))["batch"]["members"][0]
+    assert (changed["status"], changed["code"]) == ("refused", "holdout_lock_changed")
+    assert changed["message"] == member_message("holdout_lock_changed")
+    assert [stored.lock_sha256 for stored in _locks(home)] == [lock.lock_sha256]
+
+
+def test_a_member_whose_holdout_lock_cannot_be_saved_keeps_no_result_and_the_next_member_runs(
+    home: Path, monkeypatch
+) -> None:
+    csv_path, _messy, pack_path, stamps = _inputs(home)
+
+    def unwritable(*_args, **_kwargs):
+        raise OSError("disk full under /secret/home")
+
+    monkeypatch.setattr(jobs_module, "record_holdout_lock", unwritable)
+    members = [_member(csv_path, stamps[0], stamps[10]), _member(csv_path, stamps[0], stamps[5])]
+    payload = _batch(pack_path, members, holdout_from_ms=stamps[20], holdout_to_ms=stamps[23])
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    job_id = _run(app, csrf, session, payload)
+
+    batch = _batch_body(app, csrf, session, job_id)["batch"]
+    assert _statuses(batch) == ["refused", "refused"]
+    for member in batch["members"]:
+        assert (member["code"], member["message"]) == (
+            "holdout_lock_not_saved",
+            member_message("holdout_lock_not_saved"),
+        )
+        # As for a single job: no result kept, no receipt digest, the window's coverage kept.
+        assert member["receipt"] is None
+        assert member["run"]["state"] == "failed" and member["run"]["receipt_canonical_sha256"] is None
+        assert set(member["coverage"]) == COVERAGE_KEYS
+    assert _locks(home) == []
+    assert "secret" not in (home / "research-batches" / f"{job_id}.json").read_text(encoding="utf-8")
+
+
+def test_a_member_cancelled_in_flight_writes_no_holdout_lock(home: Path, monkeypatch) -> None:
+    csv_path, _messy, pack_path, stamps = _inputs(home)
+    entered, release, started = _hold_member(monkeypatch, stamps[0])
+    members = [_member(csv_path, stamps[0], stamps[10]), _member(csv_path, stamps[11], stamps[15])]
+    payload = _batch(pack_path, members, holdout_from_ms=stamps[20], holdout_to_ms=stamps[23])
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    try:
+        status, job = _submit_job(app, csrf, session, payload)
+        assert status == 200 and entered.wait(10), job
+        status, cancelling = _cancel_job(app, csrf, session, job["id"])
+        assert status == 200 and cancelling["state"] == "cancelling", cancelling
+    finally:
+        release.set()
+    assert _wait_terminal(app, csrf, session, job["id"])["state"] == "cancelled"
+
+    batch = _batch_body(app, csrf, session, job["id"])["batch"]
+    assert started == [stamps[0]]
+    assert _statuses(batch) == ["refused", "not_run"]
+    assert (batch["members"][0]["code"], batch["members"][0]["run"]["state"]) == ("cancelled", "cancelled")
+    # Nothing reached the holdout store: no lock, no file.
+    assert _locks(home) == []
+    assert not holdout_locks_path(home).exists()
+
+
+# ---------------------------------------------------------------------------
 # 4. A malformed batch is refused before any job exists
 # ---------------------------------------------------------------------------
 
@@ -697,6 +818,7 @@ def _malformed_cases(csv_path: Path) -> dict[str, dict]:
         "window at the top": {"members": [good], "from_ms": 0},
         "market at the top": {"members": [good], "venue": "kraken"},
         "a window pin": {"members": [good], "pin_id": "batch-pin"},
+        "a confirmation run": {"members": [good], "confirmation": True},
         "no strategy": {"members": [good], "pack_path": None},
         "an empty pack path": {"members": [good], "pack_path": ""},
         "a revision that is not text": {"members": [good], "pack_path": None, "revision_id": 7},
@@ -723,6 +845,7 @@ def test_a_malformed_batch_is_refused_with_400_before_any_job_exists(home: Path,
         research_batch.MEMBERS_COUNT_MESSAGE,
         research_batch.TOP_LEVEL_MEMBER_FIELD_MESSAGE,
         research_batch.BATCH_PIN_MESSAGE,
+        research_batch.CONFIRMATION_MESSAGE,
         research_batch.STRATEGY_MESSAGE,
     } or body["message"].startswith("Member ")
     # Fixed words: never a path or value the request sent.
@@ -750,6 +873,13 @@ def test_the_refusals_name_the_member_and_the_field(home: Path) -> None:
         ),
         (_batch(pack_path, [{**good, "venue": "binance"}]), "Member 1 venue must be kraken or coinbase."),
         (_batch(None, [good]), "A batch runs one strategy: give a pack_path or a revision_id, not both."),
+        (
+            _batch(pack_path, [good], confirmation=True),
+            (
+                "A batch cannot be a confirmation run. Score a locked holdout in a single run from Research, "
+                "which records it as a reveal."
+            ),
+        ),
     ]
     app = _build_app(home, runner=lambda _req: pytest.fail("a refused batch must never run"))
     csrf, session = _bootstrap_session(app)
@@ -766,7 +896,8 @@ def test_eight_members_and_a_single_bar_window_are_accepted(home: Path) -> None:
     members = [_member(csv_path, n * HOUR_MS, n * HOUR_MS) for n in range(MAX_BATCH_MEMBERS)]
     app = _build_app(home, runner=lambda _req: {"ok": True, "result_ref": "synthetic"})
     csrf, session = _bootstrap_session(app)
-    status, job = _submit_job(app, csrf, session, _batch(None, members, revision_id="rev-1"))
+    # ``confirmation: false`` is no confirmation run.
+    status, job = _submit_job(app, csrf, session, _batch(None, members, revision_id="rev-1", confirmation=False))
     assert status == 200 and job["kind"] == "research.batch", job
 
 
@@ -986,6 +1117,6 @@ def test_run_batch_stops_before_the_next_member_once_a_stop_is_requested() -> No
 
 
 def test_a_refusal_code_without_fixed_words_reads_as_a_plain_refusal() -> None:
-    assert member_message("holdout_lock_changed") == "This member was refused."
+    assert member_message("a_future_refusal_code") == "This member was refused."
     assert member_message(None) == "This member was refused."
     assert research_batch.BATCH_VENUES == ("kraken", "coinbase")

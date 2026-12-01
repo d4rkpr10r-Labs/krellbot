@@ -371,9 +371,16 @@ describe("Research batch table: one row per member", () => {
   });
 
   it("follows the batch's progress, cancels between members and keeps the members done", async () => {
+    // The member in flight when the cancel came keeps no result (code "cancelled").
     const cancelled = wireBatch("cancelled", [
-      wireMember(0, { status: "ok", receipt: receiptA, run: { run_id: RUN_A }, coverage: completeCoverage }),
-      wireMember(1, { status: "ok", receipt: receiptB, run: { run_id: RUN_B }, coverage: completeCoverage }),
+      wireMember(0, { status: "ok", receipt: receiptB, run: { run_id: RUN_B }, coverage: completeCoverage }),
+      wireMember(1, {
+        status: "refused",
+        code: "cancelled",
+        message: "The batch was cancelled before this member's result was kept.",
+        run: { run_id: RUN_A, state: "cancelled" },
+        coverage: completeCoverage,
+      }),
       wireMember(2, { status: "not_run" }),
     ]);
     let cancelRequested = false;
@@ -405,10 +412,15 @@ describe("Research batch table: one row per member", () => {
 
     const table = await screen.findByTestId("research-batch-table");
     expect(screen.getByTestId("research-batch-summary").textContent).toBe(
-      "Batch cancelled: 2 of 3 scored, 0 refused, 1 not run.",
+      "Batch cancelled: 1 of 3 scored, 0 refused, 1 cancelled, 1 not run.",
     );
-    expect(cell(table, 1, "total-return-pct").textContent).toBe("-1.50");
-    expect(cell(table, 1, "run-id").textContent).toBe(RUN_B);
+    expect(cell(table, 0, "total-return-pct").textContent).toBe("-1.50");
+    expect(cell(table, 0, "run-id").textContent).toBe(RUN_B);
+    expect(cell(table, 1, "result").textContent).toBe(
+      "Cancelled: The batch was cancelled before this member's result was kept.",
+    );
+    expect(cell(table, 1, "total-return-pct").textContent).toBe("unavailable");
+    expect(cell(table, 1, "run-id").textContent).toBe(RUN_A);
     expect(cell(table, 2, "result").textContent).toBe("Not run");
     expect(screen.queryByRole("button", { name: "Cancel batch" })).toBeNull();
   });
