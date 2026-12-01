@@ -27,9 +27,12 @@ every number is a backtest or paper fixture, never market performance.
 from __future__ import annotations
 
 import base64
+import builtins
 import copy
 import hashlib
+import io
 import json
+import os
 import time
 from pathlib import Path
 
@@ -784,6 +787,66 @@ def test_a_bad_pack_id_is_a_400_in_the_house_error_shape(home: Path, bad_id: str
         "code": "invalid_pack_id",
         "message": "A pack id is letters, digits, dots, dashes and underscores.",
     }
+
+
+def _record_opens(monkeypatch) -> list[str]:
+    """Every path opened through ``open``, ``io.open`` or ``os.open`` from now on."""
+
+    opened: list[str] = []
+    real_io_open, real_os_open = io.open, os.open
+
+    def io_open(file, *args, **kwargs):
+        opened.append(os.fspath(file) if isinstance(file, (str, bytes, os.PathLike)) else repr(file))
+        return real_io_open(file, *args, **kwargs)
+
+    def os_open(path, *args, **kwargs):
+        opened.append(os.fspath(path))
+        return real_os_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", io_open)
+    monkeypatch.setattr(builtins, "open", io_open)
+    monkeypatch.setattr(os, "open", os_open)
+    return opened
+
+
+@pytest.mark.parametrize("bad_id", ["..%2F..%2Fetc", "..%2Fpacks%2Fsma-cross", "." * 120, "a" + "." * 81, "...etc"])
+def test_a_traversal_or_long_dotted_pack_id_is_a_400_and_reads_no_file_outside_the_packs_directory(
+    home: Path, monkeypatch, bad_id: str
+) -> None:
+    _install_pack(home, _fixture_pack())
+    _write(home / "etc.json", json.dumps({**_fixture_pack(), "id": "etc"}))
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+    packs_dir = (home / "packs").resolve()
+    opened = _record_opens(monkeypatch)
+
+    status, body = _get(app, f"/api/v1/packs/{bad_id}/evidence", headers)
+
+    assert status == 400
+    assert body["code"] == "invalid_pack_id"
+    outside = [path for path in opened if not Path(path).resolve().is_relative_to(packs_dir)]
+    assert outside == []
+
+
+def test_a_requested_pack_id_never_becomes_a_path(home: Path, monkeypatch) -> None:
+    # A valid-shaped id that names only a file outside the library is unknown:
+    # the id is matched against the ids Krellbot lists, never joined onto a path.
+    _install_pack(home, _fixture_pack())
+    sentinel = _write(home / "etc.json", json.dumps({**_fixture_pack(), "id": "etc"}))
+    stray = _write(home / "packs" / "elsewhere" / "etc.json", json.dumps({**_fixture_pack(), "id": "etc"}))
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    opened = _record_opens(monkeypatch)
+
+    status, body = _get(app, "/api/v1/packs/etc/evidence", _read_headers(csrf, session))
+
+    assert status == 404 and body["code"] == "pack_not_found"
+    resolved = {Path(path).resolve() for path in opened}
+    assert sentinel.resolve() not in resolved
+    assert stray.resolve() not in resolved
+    # No file named after the request is even tried (``packs/etc.json``, ``etc.deployed.json``, ...).
+    assert [path for path in opened if Path(path).name.startswith("etc")] == []
 
 
 def test_an_unknown_pack_is_a_404_in_the_house_not_found_shape(home: Path) -> None:

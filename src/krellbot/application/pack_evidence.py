@@ -456,30 +456,52 @@ def _published(entry: dict | None, local: str | None) -> dict | None:
     }
 
 
+def _listed_pack(home: Path, pack_id: str) -> tuple[str | None, dict | None, dict | None]:
+    """``(id, installed pack, catalogue entry)`` for the pack ``pack_id`` names.
+
+    ``pack_id`` is only ever compared with ids Krellbot lists itself: the
+    Packs list (``packs.collect_pack_ids``), the installed pack files
+    (``packs.installed_packs``, which opens only the files its directory
+    listing finds) and the verified catalogue cache. It never becomes part
+    of a path. The id returned is the listed one; ``None`` when no list
+    names ``pack_id``.
+    """
+
+    catalogue_entry = pack_library._catalogue_entry(home, pack_id)
+    listed = next((known for known in app_packs.collect_pack_ids(home) if known == pack_id), None)
+    if listed is None and catalogue_entry is not None:
+        listed = _text(catalogue_entry.get("id"))
+    if listed is None:
+        return None, None, None
+    pack = next((data for known, data in app_packs.installed_packs(home).items() if known == listed), None)
+    return listed, pack, catalogue_entry
+
+
 def build_pack_evidence(home: Path, pack_id: str, *, runs: Iterable[dict]) -> dict | None:
     """Evidence record v1 for ``pack_id``, or ``None`` when no such pack is known here.
 
-    ``pack_id`` must already be ``safe_pack_id``. ``runs`` are the stored
-    research runs (``JobManager.run_evidence``). The local bytes are the pack
-    file in the library (``<home>/packs``, ``community`` or ``catalog``).
-    A pack known only from its download marker, the cached catalogue or a
-    lifecycle record has no bytes to bind and reads
-    ``VERIFICATION_NOT_INSTALLED``. Read-only.
+    ``pack_id`` must already be ``safe_pack_id``; it is matched against the
+    ids Krellbot lists (``_listed_pack``) and never used to build a path.
+    ``runs`` are the stored research runs (``JobManager.run_evidence``). The
+    local bytes are the installed pack file naming that id in the library
+    (``<home>/packs``, ``community`` or ``catalog``). A pack known only
+    from its download marker or the cached catalogue has no bytes to bind
+    and reads ``VERIFICATION_NOT_INSTALLED``. Read-only.
     """
 
     home = Path(home)
-    catalogue_entry = pack_library._catalogue_entry(home, pack_id)
-    pack = app_packs._installed_pack(home, pack_id)
-    if pack is None and app_packs.classify(home, pack_id) is None and catalogue_entry is None:
+    listed_id, pack, catalogue_entry = _listed_pack(home, pack_id)
+    if listed_id is None:
         return None
 
     local = local_pack_sha256(pack) if pack is not None else None
-    if local is None:
+    if pack is None or local is None:
         results = None
         fee_and_slippage: dict[str, list] = {KIND_HISTORICAL: [], KIND_FORWARD_PAPER: []}
         validation = {"status": "not_verifiable", "message": VERIFICATION_NOT_INSTALLED}
     else:
-        strategy_id = _text(pack.get("id")) or pack_id
+        # The installed file names this id (``installed_packs`` keys files by it).
+        strategy_id = listed_id
         historical = _historical(runs, local=local, strategy_id=strategy_id)
         forward = _forward_paper(home, strategy_id)
         results = {KIND_HISTORICAL: historical, KIND_FORWARD_PAPER: forward, KIND_LIVE: _live()}
@@ -495,7 +517,7 @@ def build_pack_evidence(home: Path, pack_id: str, *, runs: Iterable[dict]) -> di
 
     record: dict[str, Any] = {
         "schema_version": EVIDENCE_SCHEMA_VERSION,
-        "pack_id": pack_id,
+        "pack_id": listed_id,
         "pack_sha256": local,
         "verification": VERIFICATION_BOUND if local is not None else VERIFICATION_NOT_INSTALLED,
         "published": _published(catalogue_entry, local),

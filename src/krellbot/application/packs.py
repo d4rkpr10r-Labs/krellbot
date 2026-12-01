@@ -332,24 +332,16 @@ def _row_from_download_pending(pack_id: str, marker: dict | None = None) -> Pack
     )
 
 
-def collect_pack_ids(home: Path) -> list[str]:
-    """Return every pack id the classifier knows about, in stable order.
+def installed_packs(home: Path) -> dict[str, dict]:
+    """Every installed pack file's JSON object, keyed by its ``id``.
 
-    The dashboard relies on a deterministic ordering so React keys stay
-    stable across renders. Order is: ``deployed`` first, then
-    ``configured``, then ``installed``, then ``download_pending``,
-    then ``purchased``; within each bucket, sorted by id.
+    Lists ``<home>/packs``, then ``packs/community``, then
+    ``packs/catalog`` and reads each ``*.json`` file found there; the
+    first file naming an id wins. Paths come only from the listing, never
+    from a caller's id, so a requested id can be matched against the keys
+    without reaching a path expression.
     """
     home = Path(home)
-    catalog_packs = _catalog_packs(home)
-    purchased_ids = sorted(
-        {
-            entry["id"]
-            for entry in catalog_packs
-            if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]
-        }
-    )
-
     installed: dict[str, dict] = {}
     for root in (
         home / "packs",
@@ -369,6 +361,28 @@ def collect_pack_ids(home: Path) -> list[str]:
             # mirroring the resolution order in the dashboard arm
             # affordance.
             installed.setdefault(pack_id, data)
+    return installed
+
+
+def collect_pack_ids(home: Path) -> list[str]:
+    """Return every pack id the classifier knows about, in stable order.
+
+    The dashboard relies on a deterministic ordering so React keys stay
+    stable across renders. Order is: ``deployed`` first, then
+    ``configured``, then ``installed``, then ``download_pending``,
+    then ``purchased``; within each bucket, sorted by id.
+    """
+    home = Path(home)
+    catalog_packs = _catalog_packs(home)
+    purchased_ids = sorted(
+        {
+            entry["id"]
+            for entry in catalog_packs
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]
+        }
+    )
+
+    installed = installed_packs(home)
 
     deployed_ids = sorted(pack_id for pack_id in installed if _deployed_record(home, pack_id) is not None)
     installed_ids = sorted(installed.keys())
@@ -472,6 +486,7 @@ __all__ = [
     "PackRow",
     "classify",
     "collect_pack_ids",
+    "installed_packs",
     "installed_revision_id",
     "list_packs",
 ]
