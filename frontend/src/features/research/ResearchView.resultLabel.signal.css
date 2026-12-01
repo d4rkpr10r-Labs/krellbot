@@ -1,0 +1,47 @@
+/*
+ * Uncertainty beside the result and the run's development or confirmation
+ * label (F20) — KRELL-SIGNAL-20261010.
+ *
+ * The uncertainty line sits under the round-trip sample line as a second
+ * note, with its read control beside it; neither is a surface. The batch
+ * member's label is a status pill in its row header, under the window, so
+ * the table keeps its columns. Everything wraps, so at 390px nothing
+ * scrolls sideways; the shared action rule keeps the control >= 44px there.
+ */
+
+.kbot-research__uncertainty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.kbot-research__uncertainty-text {
+  flex: 1 1 18rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A status pill, not a surface: hairline border, no fill. */
+.kbot-research__batch-member-run-label {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 22px;
+  margin-top: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .kbot-research__uncertainty-text {
+    flex-basis: 100%;
+  }
+}

@@ -31,6 +31,7 @@ import {
   type ResearchCoverage,
   type ResearchRunIdentity,
   type ResearchTrade,
+  type ResearchUncertainty,
   type StoredResult,
 } from "./client";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
@@ -58,6 +59,7 @@ import { summarizeResearchJobError } from "./researchJobErrorLabel";
 import "./ResearchView.signal.css";
 import "./ResearchView.local-preview.signal.css";
 import "./ResearchView.batch.signal.css";
+import "./ResearchView.resultLabel.signal.css";
 
 export type { ResearchClient, StoredResult } from "./client";
 
@@ -121,6 +123,16 @@ type CostsLoad =
 type RunIdentityLoad =
   | { status: "loading" }
   | { status: "loaded"; identity: ResearchRunIdentity }
+  | { status: "unavailable" }
+  | { status: "failed"; message: string };
+
+/**
+ * Whether the result on screen is development or a recorded confirmation
+ * (GET /api/v1/jobs/{id}/label): the server's words, read with the run id.
+ */
+type RunLabelLoad =
+  | { status: "loading" }
+  | { status: "loaded"; label: string }
   | { status: "unavailable" }
   | { status: "failed"; message: string };
 
@@ -818,6 +830,16 @@ export function ResearchView({
     setRunResult(storedResult);
     setRunLoad(null);
   }
+  // The run's development or confirmation label: read with the run identity
+  // and dropped with the result it names.
+  const [labelLoad, setLabelLoad] = useState<
+    { token: object; load: RunLabelLoad } | null
+  >(null);
+  const [labelResult, setLabelResult] = useState<StoredResult | null>(null);
+  if (labelResult !== storedResult) {
+    setLabelResult(storedResult);
+    setLabelLoad(null);
+  }
   // Trades and risk metrics, like the cost figures: read on request for the
   // result on screen, and dropped with it.
   const [analyticsLoad, setAnalyticsLoad] = useState<
@@ -1358,6 +1380,28 @@ export function ResearchView({
       };
     }
     setRunLoad((prev) => (prev !== null && prev.token === token ? { token, load } : prev));
+  };
+
+  const handleLoadLabel = async (): Promise<void> => {
+    // Same job identity as the run record: jobIdRef names this result's job.
+    const id = jobIdRef.current;
+    const getRunLabel = client.getRunLabel;
+    if (storedResult === null || id === null || getRunLabel === undefined) {
+      return;
+    }
+    const token = {};
+    setLabelLoad({ token, load: { status: "loading" } });
+    let load: RunLabelLoad;
+    try {
+      const read = await getRunLabel.call(client, id);
+      load = read === null ? { status: "unavailable" } : { status: "loaded", label: read.label };
+    } catch (err) {
+      load = {
+        status: "failed",
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+    setLabelLoad((prev) => (prev !== null && prev.token === token ? { token, load } : prev));
   };
 
   const handleLoadAnalytics = async (): Promise<void> => {
@@ -2054,8 +2098,17 @@ export function ResearchView({
           runLoad={runLoad?.load ?? null}
           canLoadRun={client.getRun !== undefined}
           onLoadRun={() => {
-            void handleLoadRun();
+            // One control reads the run id and its label; a part already
+            // read is not read again.
+            if (runLoad?.load.status !== "loaded") {
+              void handleLoadRun();
+            }
+            if (labelLoad?.load.status !== "loaded") {
+              void handleLoadLabel();
+            }
           }}
+          labelLoad={labelLoad?.load ?? null}
+          canLoadLabel={client.getRunLabel !== undefined}
           coverageLoad={coverageLoad?.load ?? null}
           canLoadCoverage={client.getCoverage !== undefined}
           onLoadCoverage={() => {
@@ -2175,6 +2228,8 @@ type ResultPanelProps = {
   runLoad: RunIdentityLoad | null;
   canLoadRun: boolean;
   onLoadRun: () => void;
+  labelLoad: RunLabelLoad | null;
+  canLoadLabel: boolean;
   coverageLoad: CoverageLoad | null;
   canLoadCoverage: boolean;
   onLoadCoverage: () => void;
@@ -2198,6 +2253,8 @@ function ResultPanel({
   runLoad,
   canLoadRun,
   onLoadRun,
+  labelLoad,
+  canLoadLabel,
   coverageLoad,
   canLoadCoverage,
   onLoadCoverage,
@@ -2257,9 +2314,33 @@ function ResultPanel({
         return read(runLoad.identity) ?? "unavailable";
     }
   };
+  const labelValue = (): string => {
+    if (!canLoadLabel) {
+      return "unavailable";
+    }
+    if (labelLoad === null) {
+      return "not loaded";
+    }
+    switch (labelLoad.status) {
+      case "loading":
+        return "loading";
+      case "failed":
+        return "read failed";
+      case "unavailable":
+        return "unavailable";
+      case "loaded":
+        return labelLoad.label;
+    }
+  };
+  // Show run identity reads the run id and the label together, and stays
+  // on offer until both are read (or one is retried after a failure).
   const showRunButton =
-    canLoadRun &&
-    (runLoad === null || runLoad.status === "loading" || runLoad.status === "failed");
+    (canLoadRun &&
+      (runLoad === null || runLoad.status === "loading" || runLoad.status === "failed")) ||
+    (canLoadLabel &&
+      (labelLoad === null || labelLoad.status === "loading" || labelLoad.status === "failed"));
+  const runButtonBusy =
+    runLoad?.status === "loading" || labelLoad?.status === "loading";
   const coverageValue = (): string => {
     if (!canLoadCoverage) {
       return "unavailable";
@@ -2302,6 +2383,12 @@ function ResultPanel({
       label: "Run id",
       value: runValue((identity) => identity.run_id),
       testId: "research-result-context-run-id",
+    },
+    {
+      // development, or a confirmation run M29.6 recorded as a reveal.
+      label: "Development or confirmation",
+      value: labelValue(),
+      testId: "research-result-context-label",
     },
     {
       label: "Fee (bps)",
@@ -2389,16 +2476,26 @@ function ResultPanel({
           identity to retry
         </p>
       ) : null}
+      {labelLoad?.status === "failed" ? (
+        <p
+          className="kbot-research__error"
+          role="alert"
+          data-testid="research-result-context-label-error"
+        >
+          Reading the run label failed ({labelLoad.message}) — use Show run
+          identity to retry
+        </p>
+      ) : null}
       {showRunButton ? (
         <button
           type="button"
           className="kbot-research__action"
           data-testid="research-result-context-run-load"
-          aria-busy={runLoad?.status === "loading"}
-          disabled={runLoad?.status === "loading"}
+          aria-busy={runButtonBusy}
+          disabled={runButtonBusy}
           onClick={onLoadRun}
         >
-          {runLoad?.status === "loading" ? RUN_LOADING_LABEL : "Show run identity"}
+          {runButtonBusy ? RUN_LOADING_LABEL : "Show run identity"}
         </button>
       ) : null}
       {coverageLoad?.status === "failed" ? (
@@ -2473,6 +2570,11 @@ function ResultPanel({
       >
         {describeSample(receipt)}
       </p>
+      <UncertaintyLine
+        load={analytics}
+        canLoad={canLoadAnalytics}
+        onLoad={onLoadAnalytics}
+      />
       <PerYearPanel rows={readPerYearRows(receipt)} />
       <CostsPanel
         receipt={receipt}
@@ -3105,6 +3207,112 @@ function AnalyticsBody({ analytics }: { analytics: ResearchAnalytics }): JSX.Ele
   );
 }
 
+const UNCERTAINTY_PREFIX = "Simulated return per round trip";
+const UNCERTAINTY_LOAD_LABEL = "Show uncertainty";
+const UNCERTAINTY_LOADING_LABEL = "Loading uncertainty…";
+
+function roundTripsText(count: number): string {
+  return `${count} round trip${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * The uncertainty block in plain words, labelled simulated, each figure
+ * rounded through `components/format` (two places for a percent):
+ * "Simulated return per round trip, 64 round trips: mean 0.50%, standard
+ * deviation 2.00%, standard error 0.25%; 95% interval for the mean 0.01% to
+ * 0.99% (normal approximation)". Below 30 round trips the server's
+ * "too few round trips for an interval (N)" stands in for the interval.
+ */
+function describeUncertainty(u: ResearchUncertainty): string {
+  const head = `${UNCERTAINTY_PREFIX}, ${roundTripsText(u.round_trips)}`;
+  const interval =
+    u.interval === null
+      ? (u.interval_note ?? "no interval")
+      : `${u.interval.confidence_pct}% interval for the mean ` +
+        `${formatDecimalPercent(u.interval.low_return_pct)} to ` +
+        `${formatDecimalPercent(u.interval.high_return_pct)} (normal approximation)`;
+  if (u.mean_return_pct === null) {
+    return `${head}: no mean without a closed round trip; ${interval}`;
+  }
+  const mean = `mean ${formatDecimalPercent(u.mean_return_pct)}`;
+  const spread =
+    u.stdev_return_pct === null || u.stderr_return_pct === null
+      ? "standard deviation and standard error need 2 round trips"
+      : `standard deviation ${formatDecimalPercent(u.stdev_return_pct)}, ` +
+        `standard error ${formatDecimalPercent(u.stderr_return_pct)}`;
+  return `${head}: ${mean}, ${spread}; ${interval}`;
+}
+
+/** The exact wire values behind the rounded uncertainty line, for its title. */
+function uncertaintyTitle(u: ResearchUncertainty): string {
+  const parts: string[] = [];
+  if (u.mean_return_pct !== null) parts.push(`mean ${u.mean_return_pct}`);
+  if (u.stdev_return_pct !== null) parts.push(`sample standard deviation ${u.stdev_return_pct}`);
+  if (u.stderr_return_pct !== null) parts.push(`standard error ${u.stderr_return_pct}`);
+  if (u.interval !== null) {
+    parts.push(
+      `interval ${u.interval.low_return_pct} to ${u.interval.high_return_pct} (z = ${u.interval.z})`,
+    );
+  }
+  return parts.join("; ");
+}
+
+type UncertaintyLineProps = {
+  load: AnalyticsLoad | null;
+  canLoad: boolean;
+  onLoad: () => void;
+};
+
+/**
+ * The uncertainty of the per-round-trip return, beside the round-trip sample
+ * line (F20). It reads the job's analytics side-car on request, the same
+ * read as Trades and risk; a side-car written before the block existed, or
+ * none at all, reads unavailable.
+ */
+function UncertaintyLine({ load, canLoad, onLoad }: UncertaintyLineProps): JSX.Element {
+  let text: string;
+  let title: string | undefined;
+  if (!canLoad || load?.status === "unavailable") {
+    text = `${UNCERTAINTY_PREFIX}: uncertainty unavailable`;
+  } else if (load === null) {
+    text = `${UNCERTAINTY_PREFIX}: uncertainty not loaded`;
+  } else if (load.status === "loading") {
+    text = `${UNCERTAINTY_PREFIX}: uncertainty loading`;
+  } else if (load.status === "failed") {
+    text = `${UNCERTAINTY_PREFIX}: uncertainty read failed`;
+  } else if (load.analytics.uncertainty == null) {
+    text = `${UNCERTAINTY_PREFIX}: uncertainty unavailable`;
+  } else {
+    text = describeUncertainty(load.analytics.uncertainty);
+    title = uncertaintyTitle(load.analytics.uncertainty) || undefined;
+  }
+  const showButton =
+    canLoad && (load === null || load.status === "loading" || load.status === "failed");
+  return (
+    <div className="kbot-research__uncertainty" data-testid="research-result-uncertainty">
+      <p
+        className="kbot-research__panel-note kbot-research__uncertainty-text"
+        data-testid="research-result-uncertainty-text"
+        title={title}
+      >
+        {text}
+      </p>
+      {showButton ? (
+        <button
+          type="button"
+          className="kbot-research__action"
+          data-testid="research-result-uncertainty-load"
+          aria-busy={load?.status === "loading"}
+          disabled={load?.status === "loading"}
+          onClick={onLoad}
+        >
+          {load?.status === "loading" ? UNCERTAINTY_LOADING_LABEL : UNCERTAINTY_LOAD_LABEL}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 type AnalyticsPanelProps = {
   load: AnalyticsLoad | null;
   canLoad: boolean;
@@ -3467,13 +3675,47 @@ const BATCH_RESULT_COLUMN = "Result";
 const BATCH_COVERAGE_COLUMN = "Data coverage";
 const BATCH_RUN_ID_COLUMN = "Run id";
 
+/** The batch members' run labels (GET /api/v1/jobs/{id}/label), read once the batch is shown. */
+type MemberLabelsLoad =
+  | { status: "loading" }
+  | { status: "loaded"; labels: Array<string | null> }
+  | { status: "unavailable" }
+  | { status: "failed" };
+
+/**
+ * A member's development or confirmation label, as the server derived it
+ * from the member's own run record; `null` for a member that never ran
+ * (it has no record, so no label).
+ */
+function batchMemberLabel(labels: MemberLabelsLoad | null, index: number): string | null {
+  if (labels === null || labels.status === "unavailable") {
+    return "label unavailable";
+  }
+  switch (labels.status) {
+    case "loading":
+      return "label loading";
+    case "failed":
+      return "label read failed";
+    case "loaded":
+      return index < labels.labels.length ? labels.labels[index] : "label unavailable";
+  }
+}
+
 /**
  * One member's row: its window, result, the four result cells, coverage and
  * run id. Each cell carries its column's name in `data-label`, which the
  * phone layout shows beside the value; the explicit table roles keep the
- * row a table row when that layout stops drawing it as one.
+ * row a table row when that layout stops drawing it as one. The member's
+ * development or confirmation label sits in its row header, under the
+ * window, so the table keeps its columns.
  */
-function BatchMemberRow({ member }: { member: ResearchBatchMember }): JSX.Element {
+function BatchMemberRow({
+  member,
+  label,
+}: {
+  member: ResearchBatchMember;
+  label: string | null;
+}): JSX.Element {
   const id = `research-batch-member-${member.index}`;
   const coverage = member.coverage === null ? "unavailable" : researchCoverageLine(member.coverage);
   return (
@@ -3489,6 +3731,11 @@ function BatchMemberRow({ member }: { member: ResearchBatchMember }): JSX.Elemen
         <span className="kbot-research__batch-member-window">
           <TradeTime ms={member.from_ms} /> to <TradeTime ms={member.to_ms} />
         </span>
+        {label !== null ? (
+          <span className="kbot-research__batch-member-run-label" data-testid={`${id}-label`}>
+            {label}
+          </span>
+        ) : null}
       </th>
       <td
         role="cell"
@@ -3532,7 +3779,13 @@ function BatchMemberRow({ member }: { member: ResearchBatchMember }): JSX.Elemen
 }
 
 /** Every member of a batch, one row each, labelled simulated (KRELL-SIGNAL-20261010). */
-function BatchTable({ batch }: { batch: ResearchBatch }): JSX.Element {
+function BatchTable({
+  batch,
+  memberLabels,
+}: {
+  batch: ResearchBatch;
+  memberLabels: MemberLabelsLoad | null;
+}): JSX.Element {
   const labels = batch.labels
     .map((label) => BATCH_LABEL_WORDS[label])
     .filter((label): label is string => label !== undefined);
@@ -3576,7 +3829,11 @@ function BatchTable({ batch }: { batch: ResearchBatch }): JSX.Element {
           </thead>
           <tbody role="rowgroup">
             {batch.members.map((member) => (
-              <BatchMemberRow key={member.index} member={member} />
+              <BatchMemberRow
+                key={member.index}
+                member={member}
+                label={batchMemberLabel(memberLabels, member.index)}
+              />
             ))}
           </tbody>
         </table>
@@ -3637,6 +3894,7 @@ function BatchPanel({
   // The batch job the panel follows; a newer batch or unmount stops the old poll.
   const followed = useRef<string | null>(null);
   const [load, setLoad] = useState<BatchLoad | null>(null);
+  const [memberLabels, setMemberLabels] = useState<MemberLabelsLoad | null>(null);
   const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
 
@@ -3711,6 +3969,30 @@ function BatchPanel({
     ]);
   };
 
+  // Each member's development or confirmation label, from the server.
+  const readMemberLabels = async (id: string): Promise<void> => {
+    const getRunLabel = client.getRunLabel;
+    if (getRunLabel === undefined) {
+      setMemberLabels({ status: "unavailable" });
+      return;
+    }
+    setMemberLabels({ status: "loading" });
+    try {
+      const read = await getRunLabel.call(client, id);
+      if (followed.current === id) {
+        setMemberLabels(
+          read === null || read.members === null
+            ? { status: "unavailable" }
+            : { status: "loaded", labels: read.members },
+        );
+      }
+    } catch {
+      if (followed.current === id) {
+        setMemberLabels({ status: "failed" });
+      }
+    }
+  };
+
   const readBatch = async (id: string): Promise<void> => {
     const getBatch = client.getBatch;
     if (getBatch === undefined) {
@@ -3721,6 +4003,9 @@ function BatchPanel({
       const batch = await getBatch.call(client, id);
       if (followed.current === id) {
         setLoad(batch === null ? { status: "unavailable" } : { status: "loaded", batch });
+        if (batch !== null) {
+          void readMemberLabels(id);
+        }
       }
     } catch (err) {
       if (followed.current === id) {
@@ -3823,6 +4108,7 @@ function BatchPanel({
     setFormError(null);
     setJobError(null);
     setCancelError(null);
+    setMemberLabels(null);
     submitInFlight.current = true;
     setSubmitting(true);
     try {
@@ -4031,7 +4317,7 @@ function BatchPanel({
           ) : null}
         </>
       ) : null}
-      {load?.status === "loaded" ? <BatchTable batch={load.batch} /> : null}
+      {load?.status === "loaded" ? <BatchTable batch={load.batch} memberLabels={memberLabels} /> : null}
     </section>
   );
 }
