@@ -9,12 +9,14 @@ stored; building it writes nothing:
     M29.1 run record hashes). Each run carries its run id, its coverage
     manifest (M29.2), its simulated receipt metrics and risk metrics (M29.3)
     and the fees and slippage it assumed. Those metrics are out-of-sample
-    only for a confirmation run whose run record shows its reveal of a
-    locked holdout recorded (M29.6), with the reveal count; every other run
-    is in-sample. A succeeded run under the same pack id that names other
-    bytes is refused and listed as refused, never shown as a result, and so
-    is a confirmation run whose reveal is not on record. Every recorded run
-    of the pack id, failed and cancelled ones included, counts as a trial.
+    only for a confirmation run (M29.6) whose reveal is in the strategy's
+    holdout lock file and whose scored bars all lie inside the locked
+    holdout, shown with which reveal it was and how many the holdout has
+    had; every other run is in-sample. A succeeded run under the same pack
+    id that names other bytes is refused and listed as refused, never shown
+    as a result, and so is a confirmation run that cannot be shown to have
+    scored only the holdout. Every recorded run of the pack id, failed and
+    cancelled ones included, counts as a trial.
   * ``forward_paper``: paper fills joined to the pack only through its paper
     journal ticks' ``entry_coid`` (a buy) and ``stop_fill_ids`` (a sell)
     (the KQ-01 / KQ-08 attribution), never through a fill event's own
@@ -60,6 +62,7 @@ from krellbot.application import packs as app_packs
 from krellbot.application import paper as paper_app
 from krellbot.application.research import FEE_MODEL
 from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
+from krellbot.research.holdout_locks import HoldoutLock, HoldoutLocksUnreadable, holdout_locks_for_strategy
 from krellbot.strategy_ir.v1 import strip_editor
 
 EVIDENCE_SCHEMA_VERSION = "1"
@@ -73,6 +76,7 @@ VERIFICATION_BOUND = "bound"
 VERIFICATION_NOT_INSTALLED = "not verifiable: pack bytes not installed"
 VERIFICATION_NAME_MISMATCH = "not verifiable: the installed pack file's id does not match its file name"
 VERIFICATION_ID_AMBIGUOUS = "not verifiable: another installed pack file names this pack id with other bytes"
+VERIFICATION_NAME_CASE = "not verifiable: another installed pack file's name differs from this one only by letter case"
 PUBLISHED_EVIDENCE_NOT_CHECKED = "published, not checked"
 UNAVAILABLE = "unavailable"
 AVAILABLE = "available"
@@ -85,6 +89,9 @@ CODE_UNKNOWN_KIND = "unknown_kind"
 CODE_RUN_UNVERIFIED = "run_unverified"
 CODE_EVIDENCE_DIGEST_MISMATCH = "evidence_digest_mismatch"
 CODE_HOLDOUT_REVEAL_UNRECORDED = "holdout_reveal_unrecorded"
+CODE_HOLDOUT_REVEAL_NOT_IN_LOCK = "holdout_reveal_not_in_lock"
+CODE_HOLDOUT_LOCKS_UNREADABLE = "holdout_locks_unreadable"
+CODE_CONFIRMATION_WINDOW_BEYOND_HOLDOUT = "confirmation_window_beyond_holdout"
 
 # Fixed refusal messages, chosen by code: never a digest, path or payload.
 REFUSAL_MESSAGES: dict[str, str] = {
@@ -94,6 +101,12 @@ REFUSAL_MESSAGES: dict[str, str] = {
     CODE_RUN_UNVERIFIED: "This run's record does not name its stored receipt.",
     CODE_EVIDENCE_DIGEST_MISMATCH: "This evidence no longer matches its own digest.",
     CODE_HOLDOUT_REVEAL_UNRECORDED: "This confirmation run's reveal of the locked holdout is not on record.",
+    CODE_HOLDOUT_REVEAL_NOT_IN_LOCK: "This confirmation run's reveal is not in the holdout lock file.",
+    CODE_HOLDOUT_LOCKS_UNREADABLE: "The holdout lock file cannot be read, so this confirmation run cannot be checked.",
+    CODE_CONFIRMATION_WINDOW_BEYOND_HOLDOUT: (
+        "This confirmation run scored bars outside the locked holdout, "
+        "so its metrics are neither in-sample nor out-of-sample."
+    ),
 }
 
 CODE_INVALID_PACK_ID = "invalid_pack_id"
@@ -120,8 +133,12 @@ METHODOLOGY: dict[str, str] = {
     KIND_HISTORICAL: (
         "Each run replays these pack bytes over a recorded dataset window with the fees and slippage it names. "
         "A run counts only when its stored receipt names these bytes. Its metrics are simulated. They are "
-        "out-of-sample only for a confirmation run whose reveal of a locked holdout is recorded, shown with "
-        "how many times that holdout has been revealed; every other run is in-sample."
+        "out-of-sample only for a confirmation run whose reveal is in the holdout lock file and whose scored "
+        "bars all lie inside the locked holdout. Such a run shows which reveal of that holdout it was and how "
+        "many reveals the holdout has had, by any pack bytes. A confirmation run that scored bars outside the "
+        "holdout is refused, never filed in-sample; every other run is in-sample. The trial count holds the "
+        "research jobs stored on this machine; backtests run through the agent tools are not stored, so they "
+        "are not counted."
     ),
     KIND_FORWARD_PAPER: (
         "Paper fills join this pack only through its paper journal ticks: a buy under an entry_coid "
@@ -145,8 +162,9 @@ VALIDATION_IN_SAMPLE_ONLY = (
     "Simulated in-sample backtests only. No recorded confirmation run of these pack bytes has scored a locked holdout."
 )
 VALIDATION_OUT_OF_SAMPLE = (
-    "Simulated backtests, including a recorded confirmation run over a locked holdout. "
-    "Every reveal of a holdout is counted: the more often it has been revealed, the less out-of-sample it is."
+    "Simulated backtests, including a recorded confirmation run that scored only a locked holdout. "
+    "Every reveal of a holdout, by any pack bytes, is counted: the more often it has been revealed, "
+    "the less out-of-sample it is."
 )
 
 # A single path segment: the library's pack id shape (``pack_library._SAFE_PACK_ID``).
@@ -224,10 +242,12 @@ def combine(kind: str, results: Sequence[dict]) -> dict:
 
     _require_kind(kind, results)
     if kind == KIND_HISTORICAL:
+        run_ids = sorted({result["run_id"] for result in results})
         return {
             "kind": kind,
-            "run_count": len(results),
-            "run_ids": sorted({result["run_id"] for result in results}),
+            # Distinct runs: one run id can be listed twice, once in each sample.
+            "run_count": len(run_ids),
+            "run_ids": run_ids,
             "out_of_sample_run_ids": sorted(
                 {result["run_id"] for result in results if result.get("sample") == SAMPLE_OUT}
             ),
@@ -281,28 +301,79 @@ def bind(record: dict, *, local_pack_sha256: str) -> dict:
 # ---- historical ------------------------------------------------------------
 
 
-def _holdout_reveal(run: dict) -> dict | None:
-    """A confirmation run's recorded reveal ``{count, tf}``; ``None`` for any other run.
+HoldoutLocks = dict[tuple[str, str, str], HoldoutLock]
 
-    Raises ``EvidenceRefused`` for a confirmation run (``request.confirmation``
-    is ``True``) whose ``holdout_reveal`` is not recorded: it scored a locked
-    holdout, so it is never in-sample, and with no reveal on record it is
-    not out-of-sample evidence either. The reveal's wall-clock time stays
-    out, so the record's digest depends on runs, not on when they ran (the
-    lock and its reveal times are served by the holdout-locks route).
+
+def _bar_bounds(coverage: dict | None) -> tuple[int, int] | None:
+    """The first and last bar a run scored, from its coverage manifest (M29.2)."""
+
+    if not isinstance(coverage, dict):
+        return None
+    first, last = coverage.get("first_bar_ms"), coverage.get("last_bar_ms")
+    if type(first) is not int or type(last) is not int:
+        return None
+    return first, last
+
+
+def _holdout_reveal(
+    run: dict, *, run_id: str, digest: str, coverage: dict | None, locks: HoldoutLocks | None
+) -> dict | None:
+    """A confirmation run's checked reveal; ``None`` for any other run.
+
+    A confirmation run (``request.confirmation`` is ``True``) scored a
+    locked holdout, so it is never in-sample. It is out-of-sample only when
+    its run record shows the reveal recorded, the strategy's holdout lock
+    file (M29.6) holds that reveal (same run id, receipt digest and count),
+    and every bar it scored lies inside the lock's bounds: both the window
+    the lock file recorded and the first and last bar of its coverage.
+    Otherwise it raises ``EvidenceRefused``. ``locks`` is ``None`` when the
+    lock file cannot be read. The reveal's wall-clock time stays out, so
+    the record's digest depends on runs, not on when they ran (the lock
+    route serves the times).
     """
 
     request = run.get("request") if isinstance(run.get("request"), dict) else {}
     if request.get("confirmation") is not True:
         return None
-    reveal = run.get("holdout_reveal")
-    count = reveal.get("count") if isinstance(reveal, dict) else None
-    if not isinstance(reveal, dict) or reveal.get("recorded") is not True or type(count) is not int or count < 1:
+    recorded = run.get("holdout_reveal")
+    count = recorded.get("count") if isinstance(recorded, dict) else None
+    if not isinstance(recorded, dict) or recorded.get("recorded") is not True or type(count) is not int or count < 1:
         raise EvidenceRefused(CODE_HOLDOUT_REVEAL_UNRECORDED)
-    return {"count": count, "tf": _text(reveal.get("tf"))}
+    if locks is None:
+        raise EvidenceRefused(CODE_HOLDOUT_LOCKS_UNREADABLE)
+    inputs = run.get("inputs") if isinstance(run.get("inputs"), dict) else {}
+    tf = _text(recorded.get("tf")) or _text(inputs.get("tf"))
+    lock = locks.get((_text(inputs.get("venue")) or "", _text(inputs.get("pair")) or "", tf or ""))
+    reveal = None
+    if lock is not None:
+        reveal = next(
+            (
+                item
+                for item in lock.reveals
+                if item.count == count and item.run_id == run_id and item.receipt_canonical_sha256 == digest
+            ),
+            None,
+        )
+    if lock is None or reveal is None:
+        raise EvidenceRefused(CODE_HOLDOUT_REVEAL_NOT_IN_LOCK)
+    windows = [(reveal.scored_from_ms, reveal.scored_to_ms)]
+    bars = _bar_bounds(coverage)
+    if bars is not None:
+        windows.append(bars)
+    if any(first < lock.holdout_from_ms or last > lock.holdout_to_ms for first, last in windows):
+        raise EvidenceRefused(CODE_CONFIRMATION_WINDOW_BEYOND_HOLDOUT)
+    total = lock.reveal_count
+    return {
+        "tf": lock.key.tf,
+        "holdout_from_ms": lock.holdout_from_ms,
+        "holdout_to_ms": lock.holdout_to_ms,
+        "reveal_number": count,
+        "holdout_reveals_total": total,
+        "words": f"Reveal {count} of {total} of this locked holdout, counting reveals by any pack bytes.",
+    }
 
 
-def _historical_run(row: dict, *, local: str) -> dict:
+def _historical_run(row: dict, *, local: str, locks: HoldoutLocks | None) -> dict:
     """One succeeded research run of the local bytes, or ``EvidenceRefused``."""
 
     run = row["run"]
@@ -319,11 +390,12 @@ def _historical_run(row: dict, *, local: str) -> dict:
     metrics = receipt.get("metrics")
     if run_id is None or digest is None or actual != digest or not isinstance(metrics, dict):
         raise EvidenceRefused(CODE_RUN_UNVERIFIED)
-    reveal = _holdout_reveal(run)
 
     coverage = row.get("coverage")
     if not isinstance(coverage, dict) or coverage.get("data_manifest_sha256") != inputs.get("data_manifest_sha256"):
         coverage = None
+    reveal = _holdout_reveal(run, run_id=run_id, digest=digest, coverage=coverage, locks=locks)
+    bars = _bar_bounds(coverage)
     analytics = row.get("analytics")
     risk = None
     if (
@@ -342,7 +414,12 @@ def _historical_run(row: dict, *, local: str) -> dict:
         "engine_version": inputs.get("engine_version"),
         "data_manifest_sha256": inputs.get("data_manifest_sha256"),
         "market": {"venue": inputs.get("venue"), "pair": inputs.get("pair"), "tf": inputs.get("tf")},
-        "window": {key: inputs.get(key) for key in _WINDOW_KEYS},
+        # The requested window (null when the request left it blank) and the bars it really scored.
+        "window": {
+            **{key: inputs.get(key) for key in _WINDOW_KEYS},
+            "scored_from_ms": None if bars is None else bars[0],
+            "scored_to_ms": None if bars is None else bars[1],
+        },
         "costs": {
             "fee_model": FEE_MODEL,
             "fee_bps": inputs.get("fee_bps"),
@@ -356,12 +433,12 @@ def _historical_run(row: dict, *, local: str) -> dict:
     }
 
 
-def _reveal_count(entry: dict) -> int:
+def _reveal_number(entry: dict) -> int:
     out_of_sample = entry.get("out_of_sample")
-    return out_of_sample["holdout_reveal"]["count"] if isinstance(out_of_sample, dict) else 0
+    return out_of_sample["holdout_reveal"]["reveal_number"] if isinstance(out_of_sample, dict) else 0
 
 
-def _historical(runs: Iterable[dict], *, local: str, strategy_id: str) -> dict:
+def _historical(runs: Iterable[dict], *, local: str, strategy_id: str, locks: HoldoutLocks | None) -> dict:
     """The historical section: runs of these bytes, refusals and the trial count.
 
     ``trials.runs_recorded`` counts every recorded run of this pack id, and
@@ -391,15 +468,15 @@ def _historical(runs: Iterable[dict], *, local: str, strategy_id: str) -> dict:
         if not isinstance(row.get("receipt"), dict):
             continue  # not succeeded: a trial, never a result
         try:
-            entry = _historical_run(row, local=local)
+            entry = _historical_run(row, local=local, locks=locks)
         except EvidenceRefused as exc:
             refused.add((_text(run.get("run_id")) or "", exc.code))
             continue
         # Identical inputs give one run id. The same inputs scored in-sample (before a
         # lock) and as a recorded confirmation are both shown; repeated confirmations
-        # keep the highest reveal count, the holdout's latest.
+        # keep the highest reveal number, the holdout's latest.
         key = (entry["run_id"], entry["receipt_canonical_sha256"], entry["sample"])
-        if key not in entries or _reveal_count(entry) > _reveal_count(entries[key]):
+        if key not in entries or _reveal_number(entry) > _reveal_number(entries[key]):
             entries[key] = entry
     ordered = [entries[key] for key in sorted(entries)]
     out_of_sample = any(entry["sample"] == SAMPLE_OUT for entry in ordered)
@@ -568,7 +645,8 @@ def _listed_pack(home: Path, pack_id: str) -> tuple[str | None, str | None, str 
     The pack bytes are the file the Packs row reads (``classify``): the
     first listed ``<id>.json`` in root order. Their receipt identity is
     returned only when that file's own ``id`` is the id and no other
-    installed file names the id with other bytes; otherwise the identity is
+    installed file names the id with other bytes or has a name that differs
+    from ``<id>.json`` only by letter case; otherwise the identity is
     ``None`` and the reason says why nothing binds.
     """
 
@@ -580,6 +658,10 @@ def _listed_pack(home: Path, pack_id: str) -> tuple[str | None, str | None, str 
         return None, None, None, None
     files = app_packs.installed_pack_files(home)
     own_name = f"{listed}.json"  # compared with listed names only; never opened
+    # On a case-insensitive file system the Packs row may open a name that differs only by case.
+    folded = own_name.casefold()
+    if any(name != own_name and name.casefold() == folded for name, _data in files):
+        return listed, None, VERIFICATION_NAME_CASE, catalogue_entry
     pack = next((data for name, data in files if name == own_name), None)
     naming = [data for _name, data in files if data.get("id") == listed]
     if pack is None:
@@ -593,6 +675,16 @@ def _listed_pack(home: Path, pack_id: str) -> tuple[str | None, str | None, str 
     return listed, local, None, catalogue_entry
 
 
+def _holdout_locks(home: Path, strategy_id: str) -> HoldoutLocks | None:
+    """The strategy's holdout locks by ``(venue, pair, tf)``, read-only; ``None`` when unreadable."""
+
+    try:
+        locks = holdout_locks_for_strategy(home, strategy_id)
+    except HoldoutLocksUnreadable:
+        return None
+    return {(lock.key.venue, lock.key.pair, lock.key.tf): lock for lock in locks}
+
+
 RunReader = Callable[..., Iterable[dict]]
 
 
@@ -604,12 +696,14 @@ def build_pack_evidence(home: Path, pack_id: str, *, read_runs: RunReader) -> di
     ``read_runs(strategy_id=..., pack_sha256=...)`` returns the stored
     research runs that name the pack id or its bytes
     (``JobManager.run_evidence``); it is called only once the pack's bytes
-    are bound, so an unknown or unbound pack reads no job. The local bytes
-    are the installed pack file the Packs row reads (``<id>.json`` in
-    ``<home>/packs``, ``community`` or ``catalog``). A pack known only from
-    its download marker or the cached catalogue has no bytes to bind and
-    reads ``VERIFICATION_NOT_INSTALLED``; an installed file under another
-    name, or two files naming the id with different bytes, read their own
+    are bound, so an unknown or unbound pack reads no job. The strategy's
+    holdout lock file (M29.6) is read, read-only, to check its confirmation
+    runs. The local bytes are the installed pack file the Packs row reads
+    (``<id>.json`` in ``<home>/packs``, ``community`` or ``catalog``). A
+    pack known only from its download marker or the cached catalogue has
+    no bytes to bind and reads ``VERIFICATION_NOT_INSTALLED``; an installed
+    file under another name, two files naming the id with different bytes,
+    or file names that differ only by letter case read their own
     not-verifiable reason. Read-only.
     """
 
@@ -628,7 +722,7 @@ def build_pack_evidence(home: Path, pack_id: str, *, read_runs: RunReader) -> di
         strategy_id = listed_id
         verification = VERIFICATION_BOUND
         runs = read_runs(strategy_id=strategy_id, pack_sha256=local)
-        historical = _historical(runs, local=local, strategy_id=strategy_id)
+        historical = _historical(runs, local=local, strategy_id=strategy_id, locks=_holdout_locks(home, strategy_id))
         forward = _forward_paper(home, strategy_id)
         results = {KIND_HISTORICAL: historical, KIND_FORWARD_PAPER: forward, KIND_LIVE: _live()}
         paper_runs = forward["summary"]["runs"] if isinstance(forward["summary"], dict) else []
@@ -663,7 +757,10 @@ def build_pack_evidence(home: Path, pack_id: str, *, read_runs: RunReader) -> di
 
 
 __all__ = [
+    "CODE_CONFIRMATION_WINDOW_BEYOND_HOLDOUT",
     "CODE_EVIDENCE_DIGEST_MISMATCH",
+    "CODE_HOLDOUT_LOCKS_UNREADABLE",
+    "CODE_HOLDOUT_REVEAL_NOT_IN_LOCK",
     "CODE_HOLDOUT_REVEAL_UNRECORDED",
     "CODE_INVALID_PACK_ID",
     "CODE_KINDS_MIXED",
@@ -681,6 +778,7 @@ __all__ = [
     "PUBLISHED_EVIDENCE_NOT_CHECKED",
     "VERIFICATION_BOUND",
     "VERIFICATION_ID_AMBIGUOUS",
+    "VERIFICATION_NAME_CASE",
     "VERIFICATION_NAME_MISMATCH",
     "VERIFICATION_NOT_INSTALLED",
     "EvidenceRefused",

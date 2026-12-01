@@ -4949,7 +4949,10 @@ def create_app(
                 headers={"Cache-Control": "no-store"},
             )
         try:
-            record = pack_evidence_app.build_pack_evidence(s.home, safe_id, read_runs=s.jobs.run_evidence)
+            # Off the event loop: the record reads the whole paper journal, the job store and the lock file.
+            record = await asyncio.to_thread(
+                pack_evidence_app.build_pack_evidence, s.home, safe_id, read_runs=s.jobs.run_evidence
+            )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             # Never the exception text (CodeQL: information exposure).
             return JSONResponse(

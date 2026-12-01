@@ -26,6 +26,7 @@ every number is a backtest or paper fixture, never market performance.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import builtins
 import copy
@@ -48,6 +49,7 @@ from krellbot.application import pack_evidence, pack_library
 from krellbot.application import packs as app_packs
 from krellbot.application import paper as paper_app
 from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
+from krellbot.research.holdout_locks import holdout_locks_path
 from krellbot.strategy_ir.v1 import strip_editor
 from tests.test_ns06_api import TEST_PORT, asgi_call
 from tests.test_ns06_jobs import _bootstrap_session, _build_app, _get_job, _submit_job
@@ -110,6 +112,7 @@ LIVE_KEYS = {"kind", "results", "reason"}
 NOT_INSTALLED = "not verifiable: pack bytes not installed"
 NAME_MISMATCH = "not verifiable: the installed pack file's id does not match its file name"
 ID_AMBIGUOUS = "not verifiable: another installed pack file names this pack id with other bytes"
+NAME_CASE = "not verifiable: another installed pack file's name differs from this one only by letter case"
 NOT_CHECKED = "published, not checked"
 NO_OUT_OF_SAMPLE_REASON = (
     "No recorded confirmation run of these pack bytes has scored a locked holdout, "
@@ -377,7 +380,15 @@ def test_a_research_run_of_the_installed_pack_bytes_binds_to_its_evidence(home: 
         "engine_version": receipt["engine_version"],
         "data_manifest_sha256": receipt["data_manifest_sha256"],
         "market": {"venue": "kraken", "pair": "SUIUSD", "tf": "1h"},
-        "window": {"from_ms": None, "to_ms": None, "holdout_from_ms": None, "holdout_to_ms": None},
+        "window": {
+            "from_ms": None,
+            "to_ms": None,
+            "holdout_from_ms": None,
+            "holdout_to_ms": None,
+            # A blank request window still scores bars: the record shows which.
+            "scored_from_ms": reads["coverage"]["coverage"]["first_bar_ms"],
+            "scored_to_ms": reads["coverage"]["coverage"]["last_bar_ms"],
+        },
         "costs": {
             "fee_model": "taker, per side",
             "fee_bps": 10,
@@ -558,16 +569,21 @@ def test_a_stored_run_whose_receipt_and_run_record_disagree_is_refused_never_sho
 
 
 # The fixture CSV's 24 hourly bars: develop on the first 12, lock the last 8 as the holdout.
+FIRST_BAR_MS = T0_MS
+LAST_BAR_MS = T0_MS + 23 * HOUR_MS
 DEV_WINDOW = {"from_ms": T0_MS, "to_ms": T0_MS + 11 * HOUR_MS}
-HOLDOUT_BOUNDS = {"holdout_from_ms": T0_MS + 16 * HOUR_MS, "holdout_to_ms": T0_MS + 23 * HOUR_MS}
-OVER_HOLDOUT = {"from_ms": T0_MS + 16 * HOUR_MS, "to_ms": T0_MS + 23 * HOUR_MS}
+HOLDOUT_BOUNDS = {"holdout_from_ms": T0_MS + 16 * HOUR_MS, "holdout_to_ms": LAST_BAR_MS}
+OVER_HOLDOUT = {"from_ms": T0_MS + 16 * HOUR_MS, "to_ms": LAST_BAR_MS}
 OUT_OF_SAMPLE_MESSAGE = (
-    "Simulated backtests, including a recorded confirmation run over a locked holdout. "
-    "Every reveal of a holdout is counted: the more often it has been revealed, the less out-of-sample it is."
+    "Simulated backtests, including a recorded confirmation run that scored only a locked holdout. "
+    "Every reveal of a holdout, by any pack bytes, is counted: the more often it has been revealed, "
+    "the less out-of-sample it is."
 )
 
 
-def _lock_then_confirm(home: Path, *, confirm_with: Path | None = None, confirmations: int = 1):
+def _lock_then_confirm(
+    home: Path, *, confirm_with: Path | None = None, confirmations: int = 1, window: dict | None = None
+):
     """Lock the fixture pack's holdout with one run, then score it with confirmation runs (M29.6)."""
 
     pack_path = _install_pack(home, _fixture_pack())
@@ -576,16 +592,32 @@ def _lock_then_confirm(home: Path, *, confirm_with: Path | None = None, confirma
     csrf, session = _bootstrap_session(app)
     headers = _read_headers(csrf, session)
     locking = _run(app, csrf, session, _request(pack_path, csv_path, **DEV_WINDOW, **HOLDOUT_BOUNDS))
+    confirm_window = OVER_HOLDOUT if window is None else window
     confirming = [
-        _run(app, csrf, session, _request(confirm_with or pack_path, csv_path, confirmation=True, **OVER_HOLDOUT))
+        _run(app, csrf, session, _request(confirm_with or pack_path, csv_path, confirmation=True, **confirm_window))
         for _ in range(confirmations)
     ]
     runs = [_job_reads(app, headers, job_id)["run"]["run"] for job_id in (locking, *confirming)]
     return app, headers, runs, (locking, *confirming)
 
 
-def test_a_recorded_confirmation_run_over_a_locked_holdout_is_out_of_sample(home: Path) -> None:
-    app, headers, [locking, first, second], _jobs = _lock_then_confirm(home, confirmations=2)
+def _reveal(number: int, total: int) -> dict:
+    return {
+        "tf": "1h",
+        **HOLDOUT_BOUNDS,
+        "reveal_number": number,
+        "holdout_reveals_total": total,
+        "words": f"Reveal {number} of {total} of this locked holdout, counting reveals by any pack bytes.",
+    }
+
+
+@pytest.mark.parametrize(
+    "window",
+    [OVER_HOLDOUT, {"from_ms": T0_MS + 18 * HOUR_MS, "to_ms": T0_MS + 22 * HOUR_MS}],
+    ids=["the-whole-holdout", "inside-the-holdout"],
+)
+def test_a_confirmation_run_that_scored_only_the_locked_holdout_is_out_of_sample(home: Path, window: dict) -> None:
+    app, headers, [locking, first, second], _jobs = _lock_then_confirm(home, confirmations=2, window=window)
     assert first["request"]["confirmation"] is True and first["holdout_reveal"]["recorded"] is True
 
     record = _evidence(app, headers)
@@ -597,16 +629,29 @@ def test_a_recorded_confirmation_run_over_a_locked_holdout_is_out_of_sample(home
     assert set(developed) == HISTORICAL_RUN_KEYS
     assert developed["sample"] == "in_sample"
     assert developed["out_of_sample"] is None and developed["in_sample"]["metrics"]
+    assert developed["window"] == {
+        **DEV_WINDOW,
+        **HOLDOUT_BOUNDS,
+        "scored_from_ms": DEV_WINDOW["from_ms"],
+        "scored_to_ms": DEV_WINDOW["to_ms"],
+    }
     confirmed = entries[first["run_id"]]
     assert set(confirmed) == HISTORICAL_RUN_KEYS
     assert confirmed["sample"] == "out_of_sample"
     assert confirmed["in_sample"] is None
-    assert confirmed["window"] == {**OVER_HOLDOUT, "holdout_from_ms": None, "holdout_to_ms": None}
-    # Two confirmations of identical inputs share one run id: the entry keeps the holdout's latest reveal count.
+    assert confirmed["window"] == {
+        **window,
+        "holdout_from_ms": None,
+        "holdout_to_ms": None,
+        "scored_from_ms": window["from_ms"],
+        "scored_to_ms": window["to_ms"],
+    }
+    # Two confirmations of identical inputs share one run id: the entry keeps the holdout's latest reveal.
     assert second["run_id"] == first["run_id"]
     assert second["holdout_reveal"]["count"] == 2
-    # No wall-clock reveal time: the record's digest depends on runs, not on when they ran.
-    assert confirmed["out_of_sample"]["holdout_reveal"] == {"count": 2, "tf": "1h"}
+    # The lock's bounds, which reveal this was and the holdout's total; no wall-clock time, so the digest
+    # depends on runs, not on when they ran.
+    assert confirmed["out_of_sample"]["holdout_reveal"] == _reveal(2, 2)
     assert set(confirmed["out_of_sample"]) == {"metrics", "risk", "holdout_reveal"}
     assert historical["out_of_sample"] == "available"
     assert historical["out_of_sample_reason"] is None
@@ -620,30 +665,115 @@ def test_a_recorded_confirmation_run_over_a_locked_holdout_is_out_of_sample(home
     assert record["evidence_sha256"] == _digest_without_itself(record)
 
 
-def test_each_recorded_confirmation_run_carries_its_own_reveal_count(home: Path) -> None:
+@pytest.mark.parametrize(
+    "window",
+    [
+        {},
+        {"from_ms": FIRST_BAR_MS, "to_ms": LAST_BAR_MS},
+        {"from_ms": T0_MS + 12 * HOUR_MS, "to_ms": T0_MS + 20 * HOUR_MS},
+    ],
+    ids=["blank-window-scores-every-bar", "explicit-whole-dataset", "starts-before-the-holdout"],
+)
+def test_a_confirmation_run_that_scored_bars_outside_the_holdout_is_refused_never_out_of_sample(
+    home: Path, window: dict
+) -> None:
+    app, headers, [locking, confirmation], _jobs = _lock_then_confirm(home, window=window)
+    # M29.6 accepts it: its window touches the holdout, and the reveal is recorded.
+    assert confirmation["holdout_reveal"]["recorded"] is True
+
+    record = _evidence(app, headers)
+
+    historical = record["results"]["historical"]
+    assert [entry["run_id"] for entry in historical["runs"]] == [locking["run_id"]]
+    assert [entry["sample"] for entry in historical["runs"]] == ["in_sample"]
+    assert historical["refused"] == [{"run_id": confirmation["run_id"], "code": "confirmation_window_beyond_holdout"}]
+    assert historical["out_of_sample"] == "unavailable"
+    assert historical["out_of_sample_reason"] == NO_OUT_OF_SAMPLE_REASON
+    assert record["validation"] == {"status": "in_sample_only", "message": IN_SAMPLE_ONLY_MESSAGE}
+
+
+def _coverage_starts_before_the_holdout(payload: dict) -> None:
+    # The lock file's reveal still names the holdout window; only the job's coverage says otherwise.
+    payload["coverage"]["first_bar_ms"] = DEV_WINDOW["from_ms"]
+
+
+def _coverage_dropped(payload: dict) -> None:
+    # No coverage to read: the lock file's reveal window alone shows the run scored beyond the holdout.
+    payload["coverage"] = None
+
+
+@pytest.mark.parametrize(
+    ("window", "edit"),
+    [(OVER_HOLDOUT, _coverage_starts_before_the_holdout), ({}, _coverage_dropped)],
+    ids=["coverage-says-beyond", "lock-file-says-beyond"],
+)
+def test_either_record_of_the_scored_bars_can_refuse_a_confirmation_run(home: Path, window: dict, edit) -> None:
+    _app, _headers, [_locking, confirmation], jobs = _lock_then_confirm(home, window=window)
+    _edit_stored_job(home, jobs[1], edit)
+    app, headers = _restarted(home)
+
+    historical = _evidence(app, headers)["results"]["historical"]
+
+    assert historical["refused"] == [{"run_id": confirmation["run_id"], "code": "confirmation_window_beyond_holdout"}]
+    assert historical["out_of_sample"] == "unavailable"
+
+
+def test_a_confirmation_run_matches_its_own_reveal_in_the_lock_file_not_another_runs(home: Path) -> None:
     pack_path = _install_pack(home, _fixture_pack())
     csv_path = _fixture_csv(home)
     app = _build_app(home)
     csrf, session = _bootstrap_session(app)
     headers = _read_headers(csrf, session)
     _run(app, csrf, session, _request(pack_path, csv_path, **DEV_WINDOW, **HOLDOUT_BOUNDS))
-    # Two confirmations with other costs: two run ids, the holdout revealed once, then twice.
-    reveals = []
-    for fee in (10, 12):
-        job_id = _run(app, csrf, session, _request(pack_path, csv_path, confirmation=True, fee_bps=fee, **OVER_HOLDOUT))
-        run = _job_reads(app, headers, job_id)["run"]["run"]
-        reveals.append((run["run_id"], run["holdout_reveal"]["count"]))
-    assert [count for _run_id, count in reveals] == [1, 2]
+    first, second = (
+        _run(app, csrf, session, _request(pack_path, csv_path, confirmation=True, fee_bps=fee, **OVER_HOLDOUT))
+        for fee in (10, 12)
+    )
+    first_run, second_run = (_job_reads(app, headers, job_id)["run"]["run"] for job_id in (first, second))
+
+    # The second job now claims reveal 1, which the lock file holds for the first run's id and receipt.
+    def claims_the_first_reveal(payload: dict) -> None:
+        payload["run"]["holdout_reveal"]["count"] = 1
+
+    _edit_stored_job(home, second, claims_the_first_reveal)
+    app, headers = _restarted(home)
 
     historical = _evidence(app, headers)["results"]["historical"]
 
-    counts = {
-        entry["run_id"]: entry["out_of_sample"]["holdout_reveal"]["count"]
+    assert [entry["run_id"] for entry in historical["runs"] if entry["sample"] == "out_of_sample"] == [
+        first_run["run_id"]
+    ]
+    assert {"run_id": second_run["run_id"], "code": "holdout_reveal_not_in_lock"} in historical["refused"]
+
+
+def test_each_confirmation_run_shows_its_reveal_number_and_the_holdouts_total(home: Path) -> None:
+    pack_path = _install_pack(home, _fixture_pack())
+    variant = _write(home / "inputs" / "variant.json", json.dumps(_variant_pack()))
+    csv_path = _fixture_csv(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+    _run(app, csrf, session, _request(pack_path, csv_path, **DEV_WINDOW, **HOLDOUT_BOUNDS))
+    # Two confirmations of these bytes with other costs (reveals 1 and 2), then one of other bytes (reveal 3).
+    mine = []
+    for fee in (10, 12):
+        job_id = _run(app, csrf, session, _request(pack_path, csv_path, confirmation=True, fee_bps=fee, **OVER_HOLDOUT))
+        run = _job_reads(app, headers, job_id)["run"]["run"]
+        mine.append((run["run_id"], run["holdout_reveal"]["count"]))
+    other = _run(app, csrf, session, _request(variant, csv_path, confirmation=True, **OVER_HOLDOUT))
+    assert _job_reads(app, headers, other)["run"]["run"]["holdout_reveal"]["count"] == 3
+    assert [number for _run_id, number in mine] == [1, 2]
+
+    historical = _evidence(app, headers)["results"]["historical"]
+
+    shown = {
+        entry["run_id"]: entry["out_of_sample"]["holdout_reveal"]
         for entry in historical["runs"]
         if entry["sample"] == "out_of_sample"
     }
-    assert counts == dict(reveals)
-    assert historical["combined"]["out_of_sample_run_ids"] == sorted(run_id for run_id, _count in reveals)
+    # The other bytes' reveal is not this pack's result, but it counts toward the holdout's total.
+    assert shown == {run_id: _reveal(number, 3) for run_id, number in mine}
+    assert historical["combined"]["out_of_sample_run_ids"] == sorted(run_id for run_id, _number in mine)
 
 
 def test_the_same_window_scored_before_its_lock_is_still_shown_in_sample_beside_the_confirmation(home: Path) -> None:
@@ -654,15 +784,20 @@ def test_the_same_window_scored_before_its_lock_is_still_shown_in_sample_beside_
     headers = _read_headers(csrf, session)
     # Before any lock, a plain run scores what later becomes the holdout.
     early = _job_reads(app, headers, _run(app, csrf, session, _request(pack_path, csv_path, **OVER_HOLDOUT)))
-    _run(app, csrf, session, _request(pack_path, csv_path, **DEV_WINDOW, **HOLDOUT_BOUNDS))
+    locking = _run(app, csrf, session, _request(pack_path, csv_path, **DEV_WINDOW, **HOLDOUT_BOUNDS))
     confirm = _run(app, csrf, session, _request(pack_path, csv_path, confirmation=True, **OVER_HOLDOUT))
     confirmed = _job_reads(app, headers, confirm)["run"]["run"]
     assert confirmed["run_id"] == early["run"]["run"]["run_id"]
 
-    runs = _evidence(app, headers)["results"]["historical"]["runs"]
+    historical = _evidence(app, headers)["results"]["historical"]
 
-    same = [entry for entry in runs if entry["run_id"] == confirmed["run_id"]]
+    same = [entry for entry in historical["runs"] if entry["run_id"] == confirmed["run_id"]]
     assert sorted(entry["sample"] for entry in same) == ["in_sample", "out_of_sample"]
+    # Three entries, two distinct runs: the count is of runs, not entries.
+    assert len(historical["runs"]) == 3
+    locking_run_id = _job_reads(app, headers, locking)["run"]["run"]["run_id"]
+    assert historical["combined"]["run_ids"] == sorted({confirmed["run_id"], locking_run_id})
+    assert historical["combined"]["run_count"] == 2
 
 
 def test_a_confirmation_run_of_other_pack_bytes_is_refused_and_the_record_stays_in_sample(home: Path) -> None:
@@ -686,6 +821,14 @@ def _reveal_not_recorded(payload: dict) -> None:
     payload["run"]["holdout_reveal"] = {"recorded": False, "count": None, "revealed_at": None, "tf": None}
 
 
+def _reveal_flagged_not_recorded_with_a_count(payload: dict) -> None:
+    payload["run"]["holdout_reveal"]["recorded"] = False
+
+
+def _reveal_count_zero(payload: dict) -> None:
+    payload["run"]["holdout_reveal"]["count"] = 0
+
+
 def _reveal_missing(payload: dict) -> None:
     del payload["run"]["holdout_reveal"]
 
@@ -696,8 +839,20 @@ def _reveal_count_not_an_int(payload: dict) -> None:
 
 @pytest.mark.parametrize(
     "edit",
-    [_reveal_not_recorded, _reveal_missing, _reveal_count_not_an_int],
-    ids=["reveal-not-recorded", "reveal-missing", "reveal-count-not-an-int"],
+    [
+        _reveal_not_recorded,
+        _reveal_flagged_not_recorded_with_a_count,
+        _reveal_count_zero,
+        _reveal_missing,
+        _reveal_count_not_an_int,
+    ],
+    ids=[
+        "reveal-not-recorded",
+        "recorded-false-count-1",
+        "recorded-true-count-0",
+        "reveal-missing",
+        "count-not-an-int",
+    ],
 )
 def test_a_confirmation_run_whose_reveal_is_not_on_record_is_refused_never_in_sample(home: Path, edit) -> None:
     _app, _headers, [locking, confirmation], jobs = _lock_then_confirm(home)
@@ -710,6 +865,46 @@ def test_a_confirmation_run_whose_reveal_is_not_on_record_is_refused_never_in_sa
     assert [entry["run_id"] for entry in historical["runs"]] == [locking["run_id"]]
     assert [entry["sample"] for entry in historical["runs"]] == ["in_sample"]
     assert historical["refused"] == [{"run_id": confirmation["run_id"], "code": "holdout_reveal_unrecorded"}]
+    assert historical["out_of_sample"] == "unavailable"
+    assert record["validation"]["status"] == "in_sample_only"
+
+
+def _lock_file_missing(home: Path, _job_id: str) -> None:
+    holdout_locks_path(home).unlink()
+
+
+def _lock_file_unreadable(home: Path, _job_id: str) -> None:
+    holdout_locks_path(home).write_text("not a lock file", encoding="utf-8")
+
+
+def _job_claims_another_reveal(home: Path, job_id: str) -> None:
+    def edit(payload: dict) -> None:
+        payload["run"]["holdout_reveal"]["count"] = 5
+
+    _edit_stored_job(home, job_id, edit)
+
+
+@pytest.mark.parametrize(
+    ("tamper", "code"),
+    [
+        (_lock_file_missing, "holdout_reveal_not_in_lock"),
+        (_job_claims_another_reveal, "holdout_reveal_not_in_lock"),
+        (_lock_file_unreadable, "holdout_locks_unreadable"),
+    ],
+    ids=["lock-file-missing", "job-claims-another-reveal", "lock-file-unreadable"],
+)
+def test_a_confirmation_run_is_out_of_sample_only_when_the_lock_file_holds_its_reveal(
+    home: Path, tamper, code: str
+) -> None:
+    _app, _headers, [locking, confirmation], jobs = _lock_then_confirm(home)
+    tamper(home, jobs[1])
+    app, headers = _restarted(home)
+
+    record = _evidence(app, headers)
+
+    historical = record["results"]["historical"]
+    assert [entry["run_id"] for entry in historical["runs"]] == [locking["run_id"]]
+    assert historical["refused"] == [{"run_id": confirmation["run_id"], "code": code}]
     assert historical["out_of_sample"] == "unavailable"
     assert record["validation"]["status"] == "in_sample_only"
 
@@ -789,8 +984,15 @@ def test_another_installed_file_with_the_same_receipt_identity_still_binds(home:
         ({"foo.json": "bar"}, "bar"),
         ({"bar.json": "foo", "other.json": "bar"}, "bar"),
         ({"bar.json": "foo", "other.json": "bar"}, "foo"),
+        # The Packs row reads packs/ before community/: the first sma-cross.json names another id.
+        ({"sma-cross.json": "other", "community/sma-cross.json": "sma-cross"}, "sma-cross"),
     ],
-    ids=["only-another-file-names-the-id", "the-id-file-names-another-id", "the-id-is-named-under-another-file"],
+    ids=[
+        "only-another-file-names-the-id",
+        "the-id-file-names-another-id",
+        "the-id-is-named-under-another-file",
+        "packs-is-read-before-community",
+    ],
 )
 def test_an_installed_file_whose_id_differs_from_its_file_name_never_binds(
     home: Path, files: dict[str, str], requested: str
@@ -807,6 +1009,43 @@ def test_an_installed_file_whose_id_differs_from_its_file_name_never_binds(
     assert record["pack_sha256"] is None
     assert record["results"] is None
     assert record["validation"] == {"status": "not_verifiable", "message": NAME_MISMATCH}
+
+
+def _case_sensitive(directory: Path) -> bool:
+    directory.mkdir(parents=True, exist_ok=True)
+    probe = directory / "case-probe.tmp"
+    probe.write_text("x", encoding="utf-8")
+    try:
+        return not (directory / "CASE-PROBE.tmp").exists()
+    finally:
+        probe.unlink()
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        # Another root: the Packs row on a case-insensitive file system opens packs/Sma-Cross.json for sma-cross.
+        {"Sma-Cross.json": "x", "community/sma-cross.json": PACK_ID},
+        # The same folder, which only a case-sensitive file system can hold.
+        {"sma-cross.json": PACK_ID, "SMA-CROSS.json": PACK_ID},
+    ],
+    ids=["another-root", "the-same-folder"],
+)
+def test_pack_file_names_that_differ_only_by_letter_case_never_bind(home: Path, files: dict[str, str]) -> None:
+    same_folder = len({Path(name).parent for name in files}) == 1
+    if same_folder and not _case_sensitive(home / "packs"):
+        pytest.skip("only a case-sensitive file system holds both names in one folder")
+    for name, pack_id in files.items():
+        _write(home / "packs" / name, json.dumps({**_fixture_pack(), "id": pack_id}))
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+
+    record = _evidence(app, _read_headers(csrf, session))
+
+    assert record["verification"] == NAME_CASE
+    assert record["pack_sha256"] is None
+    assert record["results"] is None
+    assert record["validation"] == {"status": "not_verifiable", "message": NAME_CASE}
 
 
 # ---------------------------------------------------------------------------
@@ -1465,6 +1704,28 @@ def test_evidence_reads_only_the_requested_packs_runs_and_side_cars(home: Path, 
     assert _get(app, "/api/v1/packs/no-such-pack/evidence", headers)[0] == 404
     assert _evidence(app, headers, "free-dual-ma")["verification"] == NOT_INSTALLED
     assert reads == [] and side_cars == []
+
+
+def test_the_evidence_record_is_built_off_the_event_loop(home: Path, monkeypatch) -> None:
+    _install_pack(home, _fixture_pack())
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    real = pack_evidence.build_pack_evidence
+    where: list[str] = []
+
+    def spy(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            where.append("worker thread")
+        else:
+            where.append("event loop")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pack_evidence, "build_pack_evidence", spy)
+
+    assert _evidence(app, _read_headers(csrf, session))["verification"] == "bound"
+    assert where == ["worker thread"]
 
 
 # ---------------------------------------------------------------------------
