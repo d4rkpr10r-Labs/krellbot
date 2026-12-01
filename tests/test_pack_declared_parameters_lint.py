@@ -3,8 +3,8 @@
 ``parameters`` is an optional top-level list. Each entry names one number
 literal inside ``indicators`` or ``risk`` by a dotted path, declares its type
 (``integer`` or ``number``) and lists 1 to 8 values. Lint checks that the path
-exists and holds a literal of that type, that the values are of that type and
-distinct, and that no path repeats. It then builds every variant, the full
+exists and holds a literal of that type, that the values are of that type,
+distinct and strictly ascending, and that no path repeats. It then builds every variant, the full
 cross-product of the declared values (at most 64), and runs ``lint.check`` on
 each one. A failing variant refuses the pack, naming the parameter and value.
 
@@ -179,13 +179,44 @@ def test_the_schema_and_the_grid_module_agree_on_the_limits() -> None:
         "risk..pct",
         "../risk.stop.pct",
         "",
+        "entry.all",
+        "exit.any",
+        "markets.pair",
+        "mode.kind",
+        "label.x",
     ],
 )
 def test_a_path_can_only_name_a_key_inside_indicators_or_risk(path: str) -> None:
     errors = lint.check(_declare(_entry(path, "integer", [2, 3])))
 
-    assert errors, path
-    assert any(error["field"] == "parameters.0.path" for error in errors), errors
+    # The schema's path pattern refuses it, not a later lookup in the pack.
+    assert errors == [_pattern_refusal(path)]
+
+
+def _pattern_refusal(path: str) -> dict:
+    pattern = _schema()["$defs"]["parameter"]["properties"]["path"]["pattern"]
+    return {"field": "parameters.0.path", "message": f"{path!r} does not match {pattern!r}"}
+
+
+@pytest.mark.parametrize(
+    "relative, path, holds_a_number",
+    [
+        ("src/krellbot/packs/modes/mode-grid.json", "mode.levels", True),
+        ("src/krellbot/packs/modes/mode-grid.json", "mode.kind", False),
+        ("src/krellbot/packs/modes/mode-rebalance.json", "mode.threshold_pct", True),
+        ("src/krellbot/packs/modes/mode-rebalance.json", "mode.targets", False),
+        ("src/krellbot/packs/modes/mode-dca.json", "mode.kind", False),
+    ],
+)
+def test_a_shipped_mode_pack_cannot_declare_a_mode_key(relative: str, path: str, holds_a_number: bool) -> None:
+    pack = json.loads((REPO / relative).read_text(encoding="utf-8"))
+    assert lint.check(pack) == []
+    # Where the key holds a number, only the pattern stands between it and a sweep.
+    assert pack_parameters.is_number(pack_parameters.resolve(pack, path)) is holds_a_number
+
+    errors = lint.check({**pack, "parameters": [_entry(path, "number", [5, 10, 20])]})
+
+    assert errors == [_pattern_refusal(path)]
 
 
 @pytest.mark.parametrize(
@@ -286,6 +317,52 @@ def test_values_may_not_repeat(kind: str, path: str, values: list, index: int, s
     assert errors == [{"field": f"parameters.0.values.{index}", "message": f"{shown} is listed more than once"}]
 
 
+@pytest.mark.parametrize(
+    "kind, path, values, index, later, earlier",
+    [
+        ("integer", "indicators.fast.len", [40, 10, 20], 1, "10", "40"),
+        ("integer", "indicators.fast.len", [8, 16, 12], 2, "12", "16"),
+        ("integer", "indicators.fast.len", [12, 1], 1, "1", "12"),
+        ("number", "risk.stop.pct", [2.5, 2], 1, "2", "2.5"),
+        ("number", "indicators.pm.p", [2, -1, 0.5], 1, "-1", "2"),
+    ],
+)
+def test_values_must_be_strictly_ascending(
+    kind: str, path: str, values: list, index: int, later: str, earlier: str
+) -> None:
+    errors = lint.check(_declare(_entry(path, kind, values)))
+
+    # Only the first break is reported, and no variant is linted until the order holds.
+    assert errors == [
+        {
+            "field": f"parameters.0.values.{index}",
+            "message": f"values for `{path}` must go from smallest to largest: {later} comes after {earlier}",
+        }
+    ]
+
+
+def test_the_order_rule_names_the_entry_it_breaks() -> None:
+    errors = lint.check(
+        _declare(
+            _entry("indicators.fast.len", "integer", [8, 12, 16]),
+            _entry("risk.stop.pct", "number", [5, 2.5]),
+        )
+    )
+
+    assert errors == [
+        {
+            "field": "parameters.1.values.1",
+            "message": "values for `risk.stop.pct` must go from smallest to largest: 2.5 comes after 5",
+        }
+    ]
+
+
+def test_ascending_values_pass_including_negative_and_single_values() -> None:
+    assert lint.check(_declare(_entry("indicators.pm.p", "number", [-2, -0.5, 1, 2]))) == []
+    assert lint.check(_declare(_entry("risk.stop.pct", "number", [0.5, 2, 2.5, 5]))) == []
+    assert lint.check(_declare(_entry("indicators.fast.len", "integer", [12]))) == []
+
+
 def test_a_path_may_not_be_declared_twice() -> None:
     errors = lint.check(
         _declare(
@@ -383,11 +460,11 @@ def test_lint_runs_check_on_every_variant(monkeypatch) -> None:
 @pytest.mark.parametrize(
     "entry, index, reason",
     [
-        (_entry("indicators.fast.len", "integer", [12, 1]), 1, "1 is less than the minimum of 2"),
+        (_entry("indicators.fast.len", "integer", [1, 12]), 0, "1 is less than the minimum of 2"),
         (_entry("indicators.fast.len", "integer", [12, 601]), 1, "601 is greater than the maximum of 600"),
-        (_entry("risk.max_account_pct", "integer", [150, 25]), 0, "150 is greater than the maximum of 100"),
-        (_entry("risk.stop.pct", "number", [5, 0]), 1, "0 is less than or equal to the minimum of 0"),
-        (_entry("indicators.pm.p", "number", [2, 0]), 1, "power_mean p must be non-zero"),
+        (_entry("risk.max_account_pct", "integer", [25, 150]), 1, "150 is greater than the maximum of 100"),
+        (_entry("risk.stop.pct", "number", [0, 5]), 0, "0 is less than or equal to the minimum of 0"),
+        (_entry("indicators.pm.p", "number", [0, 2]), 0, "power_mean p must be non-zero"),
         (_entry("indicators.fast.len", "number", [12, 12.5]), 1, "12.5 is not of type 'integer'"),
     ],
 )
@@ -407,14 +484,14 @@ def test_a_value_that_fails_lint_refuses_the_pack_by_name(entry: dict, index: in
 
 def test_a_failing_value_is_named_once_across_the_grid() -> None:
     pack = _declare(
-        _entry("indicators.fast.len", "integer", [12, 1]),
+        _entry("indicators.fast.len", "integer", [1, 12]),
         _entry("risk.stop.pct", "number", [2.5, 5, 7.5]),
     )
     errors = lint.check(pack)
 
     assert errors == [
         {
-            "field": "parameters.0.values.1",
+            "field": "parameters.0.values.0",
             "message": "setting `indicators.fast.len` to 1 fails lint: 1 is less than the minimum of 2",
         }
     ]
@@ -434,10 +511,40 @@ def test_a_failure_lint_cannot_pin_on_one_path_names_the_whole_variant() -> None
             "message": (
                 "setting `indicators.fast.len` to 8 and `indicators.slow.len` to 600 fails lint: "
                 "indicators: lookback 601 exceeds max 600; lower an indicator `len` (or `smooth`)"
-                "; 1 more variant fails"
+                "; 1 more variant fails on a rule no single declared path explains"
             ),
         }
     ]
+
+
+def test_named_and_unnamed_failures_are_reported_and_counted_apart() -> None:
+    # (1, 600) fails on `fast.len` itself; (8, 600) and (12, 600) fail only the lookback budget.
+    pack = _declare(
+        _entry("indicators.fast.len", "integer", [1, 8, 12]),
+        _entry("indicators.slow.len", "integer", [600]),
+    )
+    errors = lint.check(pack)
+
+    assert errors == [
+        {
+            "field": "parameters.0.values.0",
+            "message": "setting `indicators.fast.len` to 1 fails lint: 1 is less than the minimum of 2",
+        },
+        {
+            "field": "parameters",
+            "message": (
+                "setting `indicators.fast.len` to 8 and `indicators.slow.len` to 600 fails lint: "
+                "indicators: lookback 601 exceeds max 600; lower an indicator `len` (or `smooth`)"
+                "; 1 more variant fails on a rule no single declared path explains"
+            ),
+        },
+    ]
+    # The named variant's own lookback failure stays hidden behind its schema error,
+    # as any pack's semantic checks wait for the schema; the count leaves it out.
+    named = {"indicators.fast.len": 1, "indicators.slow.len": 600}
+    variant = next(v for assignment, v in pack_parameters.variants(pack) if assignment == named)
+    fields = _fields(lint.check({key: value for key, value in variant.items() if key != "parameters"}))
+    assert "indicators.fast.len" in fields and "indicators" not in fields
 
 
 def test_a_broken_pack_reports_its_own_errors_without_variant_noise() -> None:
@@ -450,6 +557,73 @@ def test_a_broken_pack_reports_its_own_errors_without_variant_noise() -> None:
         "exit.[1]",
         "parameters.0.path",
     ]
+
+
+def _counting_check(monkeypatch) -> list[dict]:
+    real_check = lint.check
+    calls: list[dict] = []
+
+    def spy(pack, **kwargs):
+        calls.append({"pack": copy.deepcopy(pack), **kwargs})
+        return real_check(pack, **kwargs)
+
+    monkeypatch.setattr(lint, "check", spy)
+    return calls
+
+
+def test_a_trial_lints_without_re_linting_the_grid(monkeypatch) -> None:
+    base = _pack()
+    assert lint.check(base) == []
+    calls = _counting_check(monkeypatch)
+
+    for _assignment, trial in pack_parameters.variants(base):
+        assert lint.check(trial, expand_parameters=False) == []
+
+    # One check per trial: no trial built or linted a variant of its own.
+    assert len(calls) == 6
+    assert all(call["expand_parameters"] is False for call in calls)
+
+
+def test_expand_parameters_false_still_checks_the_pack_and_its_declaration(monkeypatch) -> None:
+    def refusal(*entries: dict, **overrides) -> list[dict]:
+        pack = _declare(*entries) if not overrides else _pack(parameters=list(entries), **overrides)
+        return lint.check(pack, expand_parameters=False)
+
+    # A value that only fails as a variant is the full check's job.
+    bad_value = _declare(_entry("indicators.fast.len", "integer", [1, 12]))
+    assert _fields(lint.check(bad_value)) == ["parameters.0.values.0"]
+    assert lint.check(bad_value, expand_parameters=False) == []
+
+    # The declaration and the pack itself are still checked.
+    assert refusal(_entry("indicators.gone.len", "integer", [2, 3])) == [
+        {"field": "parameters.0.path", "message": "`indicators.gone.len` is not in this pack"}
+    ]
+    assert _fields(refusal(_entry("indicators.fast.len", "integer", [16, 8]))) == ["parameters.0.values.1"]
+    assert _fields(refusal(_entry("indicators.fast.len", "integer", [8, 8]))) == ["parameters.0.values.1"]
+    assert _fields(
+        refusal(
+            _entry("indicators.fast.len", "integer", list(range(5, 13))),
+            _entry("indicators.slow.len", "integer", list(range(40, 48))),
+            _entry("risk.stop.pct", "number", [2.5, 5]),
+        )
+    ) == ["parameters"]
+    assert _fields(refusal(SWEEP[0], exit=["fast", "crosses_below", "nowhere"])) == ["exit.[1]"]
+    assert _fields(refusal(_entry("mode.levels", "integer", [2, 3]))) == ["parameters.0.path"]
+
+    calls = _counting_check(monkeypatch)
+    lint.check(bad_value, expand_parameters=False)
+    assert len(calls) == 1
+
+
+def test_variants_refuse_a_legacy_or_unknown_pack_plainly() -> None:
+    legacy = {"id": "old", "public_label": "Old", "parameters": "garbage"}
+    # Lint passes any legacy pack, so `variants` must refuse it itself.
+    assert lint.is_legacy(legacy) and lint.check(legacy) == []
+    with pytest.raises(ValueError, match="only a schema_version 1 pack has variants; this is a legacy or unknown pack"):
+        pack_parameters.variants(legacy)
+    for unknown in ({**_pack(), "schema_version": 2}, {**_pack(), "schema_version": True}, {"parameters": SWEEP}, []):
+        with pytest.raises(ValueError, match="only a schema_version 1 pack has variants"):
+            pack_parameters.variants(unknown)
 
 
 # ---------------------------------------------------------------------------
@@ -595,6 +769,8 @@ def test_packs_without_parameters_lint_and_hash_exactly_as_on_main(relative: str
     assert len(errors) == count
     assert hashlib.sha256(json.dumps(errors, sort_keys=True).encode("utf-8")).hexdigest() == lint_digest
     assert pack_sha256(strip_editor(pack)) == identity
+    # The trial switch changes nothing for a pack without `parameters`.
+    assert lint.check(pack, expand_parameters=False) == errors
 
 
 def test_the_fixture_set_is_every_shipped_and_fixture_pack() -> None:
@@ -633,6 +809,11 @@ def test_the_variant_at_the_pack_own_literals_is_the_pack_itself() -> None:
 
     assert matches == [pack]
     assert pack_sha256(strip_editor(matches[0])) == pack_sha256(strip_editor(pack))
+
+    # Only then: lint does not require the pack's own numbers among the values.
+    elsewhere = _declare(_entry("indicators.fast.len", "integer", [8, 16]))
+    assert lint.check(elsewhere) == []
+    assert all(variant != elsewhere for _assignment, variant in pack_parameters.variants(elsewhere))
 
 
 # ---------------------------------------------------------------------------
@@ -832,11 +1013,11 @@ def test_the_agent_draft_tool_saves_and_validates_parameters(home: Path) -> None
     stored = StrategyDraftService(home).get(result["result"]["revision_id"])
     assert stored["pack"]["parameters"] == SWEEP
 
-    refused = core.call(KRELL, "draft", {"pack": _declare(_entry("indicators.fast.len", "integer", [12, 1]))})
+    refused = core.call(KRELL, "draft", {"pack": _declare(_entry("indicators.fast.len", "integer", [1, 12]))})
     assert refused["ok"] is True and refused["result"]["runnable"] is False
     assert refused["result"]["errors"] == [
         {
-            "field": "parameters.0.values.1",
+            "field": "parameters.0.values.0",
             "message": "setting `indicators.fast.len` to 1 fails lint: 1 is less than the minimum of 2",
         }
     ]

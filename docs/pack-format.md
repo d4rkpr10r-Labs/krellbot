@@ -122,7 +122,7 @@ Save that as `~/.krellbot/packs/trend-follow.json`, then run `krellbot lint
 `parameters` lists the numbers in a pack that a sweep may vary, and the values
 it may try. It is metadata: backtests and paper ticks read only the numbers
 written in `indicators` and `risk`, so a pack runs exactly as it would without
-the list. A sweep (M29.9) is what reads it.
+the list. Nothing runs a sweep from it yet; a research sweep will.
 
 Each entry has three keys, all required:
 
@@ -135,13 +135,14 @@ Each entry has three keys, all required:
   `risk.stop.pct`, `risk.stop.mult`.
 - `type` is `integer` or `number`. An integer is written without a decimal
   point (`12`, not `12.0`). A number is any finite number, integers included.
-- `values` lists 1 to 8 values of that type.
+- `values` lists 1 to 8 values of that type, smallest first, each larger than
+  the one before (`[10, 20, 40]`, not `[20, 10, 40]`). So the values next to
+  one another in the list are one step apart.
 
 Limits: at most 8 entries. Lint builds every variant, the full cross-product
 of the values, so the counts multiply: 2 entries of 8 values make 64 variants.
-At most 64 variants are allowed, the sweep's own trial cap, so every declared
-grid fits one sweep at one cost scenario. An entry with one value pins that
-number and does not grow the grid.
+At most 64 variants are allowed, so a declared grid stays small enough to run
+in full. An entry with one value pins that number and does not grow the grid.
 
 Lint (`krellbot.pack.lint.check`, which Validate, research, paper and the
 agent's draft tool all use) refuses the pack when:
@@ -151,30 +152,46 @@ agent's draft tool all use) refuses the pack when:
 - the number at the path is not of the declared type;
 - a value is not of the declared type, or is listed twice (`5` and `5.0` are
   the same value);
+- the values do not go from smallest to largest ("values for
+  `indicators.fast.len` must go from smallest to largest: 10 comes after
+  40");
 - a path is declared twice;
 - the values make more than 64 variants;
 - any variant fails lint. Lint replaces each declared number with one of its
   values, removes `parameters`, and runs `check` on the result, for every
-  combination. A value that breaks its own field is named once: "setting
-  `indicators.fast.len` to 1 fails lint: 1 is less than the minimum of 2". A
-  failure lint files elsewhere, such as the lookback budget, names every value
-  in the first variant that fails and counts the rest.
+  combination.
 
-Values are kept in the order written; the first entry varies slowest.
+What lint reports about failing variants:
+
+- When a variant has an error filed under one of the declared paths, lint
+  names that parameter and value, once however many variants it breaks:
+  "setting `indicators.fast.len` to 1 fails lint: 1 is less than the minimum
+  of 2". It reports nothing else about that variant.
+- When a variant has no error filed under a declared path (the lookback
+  budget, for example, reports on `indicators`), lint names every value in
+  the first such variant and says how many other variants fail that way.
+  Variants already named above are not in that count.
+- One error can hide another. A variant that fails the schema is not checked
+  further, as for any pack, so fix what lint reports and lint again.
+
+Lint checks the declaration before any variant: while a path, a value or the
+order is wrong, no variant is built. The first entry varies slowest.
 
 Identity: `parameters` is part of the pack's identity. The receipt's
 `pack_sha256` is the canonical JSON of the pack minus its editor keys
 (`editor`, `layout`, `x`, `y`), and `parameters` is not an editor key. The
-draft revision id and the strategy IR's execution id hash it too, as they hash
-`label` and every other key. So changing only the declared values gives the
-pack a new `pack_sha256`, and a new run id, though the backtest does not
-change. That is deliberate: an evidence record (M29.11) bound to
-`pack_sha256` then also binds the search space that was declared when it was
-made, and a run counted under "variants tried" is never undercounted. A pack
-without `parameters` keeps the `pack_sha256` it had before the field existed.
+draft revision id, the installed revision id and the catalogue's hash of the
+installed pack bytes cover it too, as they cover `label` and every other
+non-editor key. (The strategy IR's execution id does not: it hashes only
+`id`, `entry` and `exit`.) The trade-off: an edit that changes only the
+declared values gives the pack a new `pack_sha256` and new run ids, though no
+backtest changes, so it counts as a new variant tried. In return, anything
+bound to `pack_sha256` also binds the grid that was declared. A pack without
+`parameters` keeps the `pack_sha256` it had before the field existed.
 
-The variant whose values are the numbers written in the pack is the pack
-itself, `parameters` included, so it has the pack's own `pack_sha256`.
+When the pack's own numbers are among the values, one variant is the pack
+itself, `parameters` included, with the pack's own `pack_sha256`. Lint does
+not require that.
 
 The trend-follow pack above, with a sweep over its average length and stop:
 
