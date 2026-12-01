@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type JSX,
+  type ReactNode,
+} from "react";
 import {
   formatPercent,
   formatQuantity,
@@ -25,7 +33,16 @@ export type PackEvidencePanelProps = {
   packId: string;
   /** Reads ``GET /api/v1/packs/{pack_id}/evidence``; called only when the person asks. */
   loadEvidence: (packId: string) => Promise<PackEvidenceRecord>;
+  /**
+   * Changes when the library is refreshed. The panel then drops what it
+   * showed (and any answer still on its way) and offers Show evidence again,
+   * so a record read before the refresh never stays on screen as current.
+   */
+  refreshToken?: number;
 };
+
+/** Sets the element keyboard focus moves to once a read starts, ends or fails. */
+type FocusTarget = (element: HTMLElement | null) => void;
 
 type EvidenceLoad =
   | { status: "idle" }
@@ -33,8 +50,9 @@ type EvidenceLoad =
   | { status: "loaded"; record: PackEvidenceRecord }
   | { status: "failed"; message: string };
 
+// Paper results are tied to the pack id, not the bytes, so this says "this pack".
 const BASIS =
-  "Results recorded on this machine for these pack bytes. Backtests and paper fills are simulated, never market performance.";
+  "Results recorded on this machine for this pack. Backtests and paper fills are simulated, never market performance.";
 const UNAVAILABLE = "unavailable";
 const NOT_VERIFIABLE_PREFIX = "not verifiable: ";
 const NOT_INSTALLED = "not verifiable: pack bytes not installed";
@@ -53,6 +71,9 @@ const REFUSAL_WORDS: Readonly<Record<string, string>> = {
     "The holdout lock file cannot be read, so this confirmation run cannot be checked.",
   confirmation_window_beyond_holdout:
     "This confirmation run scored bars outside the locked holdout, so its metrics are neither in-sample nor out-of-sample.",
+  // Research batch member outcomes (application/research_batch.py): a trial, never a result.
+  job_failed: "This run failed, so it has no result.",
+  cancelled: "This run was cancelled before it finished, so it has no result.",
 };
 const REFUSED_FALLBACK = "This run was refused, so it is not shown as a result.";
 
@@ -67,6 +88,10 @@ function failureMessage(err: unknown): string {
   if (err instanceof PackLibraryHttpError) {
     if (err.status === 400) {
       return "Krellbot can't read evidence for this pack id.";
+    }
+    if (err.status === 401 || err.status === 403) {
+      // Retrying alone never helps here; the app's recovery action does (Home, Settings).
+      return "The local session isn't valid. Recover the local session in Settings, then try again.";
     }
     if (err.status === 404) {
       return "This pack isn't on this machine any more. Refresh the pack library.";
@@ -282,12 +307,21 @@ function HistoricalRun({ run }: { run: PackEvidenceHistoricalRun }): JSX.Element
           </Fact>
         ) : null}
         <Fact term="Run" testId="pack-evidence-run-id">
-          <Digest value={run.run_id} />
+          <Digest value={run.run_id} /> · receipt <Digest value={run.receipt_canonical_sha256} />
           {run.engine_version !== null ? ` · engine ${run.engine_version}` : ""}
         </Fact>
       </dl>
     </li>
   );
+}
+
+/**
+ * One historical entry's identity, as the engine dedupes it: run id,
+ * receipt digest and sample. Two runs can share a run id and sample (starting
+ * cash is not a run-id input) and still be different results.
+ */
+function runKey(run: PackEvidenceHistoricalRun): string {
+  return `${run.sample}-${run.run_id}-${run.receipt_canonical_sha256}`;
 }
 
 function RefusedRun({ refusal }: { refusal: PackEvidenceRefusal }): JSX.Element {
@@ -322,7 +356,7 @@ function HistoricalSection({
         {inSample.length > 0 ? (
           <ul className="kbot-pack-evidence__runs">
             {inSample.map((run) => (
-              <HistoricalRun key={`${run.sample}-${run.run_id}`} run={run} />
+              <HistoricalRun key={runKey(run)} run={run} />
             ))}
           </ul>
         ) : (
@@ -334,7 +368,7 @@ function HistoricalSection({
         {outOfSample.length > 0 ? (
           <ul className="kbot-pack-evidence__runs">
             {outOfSample.map((run) => (
-              <HistoricalRun key={`${run.sample}-${run.run_id}`} run={run} />
+              <HistoricalRun key={runKey(run)} run={run} />
             ))}
           </ul>
         ) : (
@@ -485,11 +519,24 @@ function PublishedClaim({ published }: { published: PackEvidencePublished }): JS
   );
 }
 
-function Validation({ record }: { record: PackEvidenceRecord }): JSX.Element {
+function Validation({
+  record,
+  focusTarget,
+}: {
+  record: PackEvidenceRecord;
+  /** Set when this heading opens the loaded record, so focus lands on it. */
+  focusTarget?: FocusTarget;
+}): JSX.Element {
   const headline = VALIDATION_WORDS[record.validation.status];
   return (
     <div className="kbot-pack-evidence__section" data-testid="pack-evidence-validation">
-      <h3 className="kbot-pack-evidence__heading">Validation</h3>
+      <h3
+        className="kbot-pack-evidence__heading"
+        ref={focusTarget}
+        tabIndex={focusTarget !== undefined ? -1 : undefined}
+      >
+        Validation
+      </h3>
       {headline !== undefined ? (
         <p className="kbot-pack-evidence__status" data-testid="pack-evidence-validation-status">
           {headline}
@@ -520,11 +567,23 @@ function Limits({ lines }: { lines: string[] }): JSX.Element {
   );
 }
 
-function EvidenceRecord({ record }: { record: PackEvidenceRecord }): JSX.Element {
+function EvidenceRecord({
+  record,
+  focusTarget,
+}: {
+  record: PackEvidenceRecord;
+  /** The record's first line or heading takes focus when it loads. */
+  focusTarget: FocusTarget;
+}): JSX.Element {
   if (record.results === null) {
     return (
       <>
-        <p className="kbot-pack-evidence__callout" data-testid="pack-evidence-unverifiable">
+        <p
+          className="kbot-pack-evidence__callout"
+          data-testid="pack-evidence-unverifiable"
+          ref={focusTarget}
+          tabIndex={-1}
+        >
           {unverifiableWords(record.verification)}
         </p>
         {record.published !== null ? <PublishedClaim published={record.published} /> : null}
@@ -542,7 +601,12 @@ function EvidenceRecord({ record }: { record: PackEvidenceRecord }): JSX.Element
     const trials = historical.trials.runs_recorded;
     return (
       <>
-        <p className="kbot-pack-evidence__empty" data-testid="pack-evidence-empty">
+        <p
+          className="kbot-pack-evidence__empty"
+          data-testid="pack-evidence-empty"
+          ref={focusTarget}
+          tabIndex={-1}
+        >
           No evidence published
         </p>
         {trials !== null && trials > 0 ? (
@@ -557,7 +621,7 @@ function EvidenceRecord({ record }: { record: PackEvidenceRecord }): JSX.Element
   }
   return (
     <>
-      <Validation record={record} />
+      <Validation record={record} focusTarget={focusTarget} />
       {record.published !== null ? <PublishedClaim published={record.published} /> : null}
       <HistoricalSection historical={historical} methodology={record.methodology.historical} />
       <ForwardPaperSection paper={paper} methodology={record.methodology.forward_paper} />
@@ -575,9 +639,19 @@ function EvidenceRecord({ record }: { record: PackEvidenceRecord }): JSX.Element
  * are simulated backtests and paper numbers simulated fills; neither is
  * market performance. Contract: KRELL-SIGNAL-20261010.
  */
-export function PackEvidencePanel({ packId, loadEvidence }: PackEvidencePanelProps): JSX.Element {
+export function PackEvidencePanel({
+  packId,
+  loadEvidence,
+  refreshToken = 0,
+}: PackEvidencePanelProps): JSX.Element {
   const [load, setLoad] = useState<EvidenceLoad>({ status: "idle" });
   const requestSeq = useRef(0);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const focusElement = useRef<HTMLElement | null>(null);
+  const focusTarget = useCallback<FocusTarget>((element) => {
+    focusElement.current = element;
+  }, []);
+  const seenToken = useRef(refreshToken);
 
   useEffect(() => {
     return () => {
@@ -585,6 +659,32 @@ export function PackEvidencePanel({ packId, loadEvidence }: PackEvidencePanelPro
       requestSeq.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    if (seenToken.current === refreshToken) {
+      return;
+    }
+    seenToken.current = refreshToken;
+    // The library was refreshed: drop the record shown and any answer still on its way.
+    requestSeq.current += 1;
+    setLoad({ status: "idle" });
+  }, [refreshToken]);
+
+  // The button that started a read unmounts, so keep keyboard focus in the panel:
+  // on the loading line, then the record's first heading or line, or the error.
+  // Only when focus is still here (or was dropped to the page), never stolen back.
+  useLayoutEffect(() => {
+    const target = focusElement.current;
+    if (load.status === "idle" || target === null) {
+      return;
+    }
+    const active = document.activeElement;
+    const root = rootRef.current;
+    const dropped = active === null || active === document.body || !active.isConnected;
+    if (dropped || (root !== null && root.contains(active))) {
+      target.focus();
+    }
+  }, [load]);
 
   const read = useCallback((): void => {
     const seq = (requestSeq.current += 1);
@@ -610,7 +710,7 @@ export function PackEvidencePanel({ packId, loadEvidence }: PackEvidencePanelPro
   }, [loadEvidence, packId]);
 
   return (
-    <div className="kbot-pack-evidence" data-testid={`pack-evidence-panel-${packId}`}>
+    <div className="kbot-pack-evidence" data-testid={`pack-evidence-panel-${packId}`} ref={rootRef}>
       <p className="kbot-pack-evidence__basis">{BASIS}</p>
       {load.status === "idle" ? (
         <button
@@ -623,13 +723,25 @@ export function PackEvidencePanel({ packId, loadEvidence }: PackEvidencePanelPro
         </button>
       ) : null}
       {load.status === "loading" ? (
-        <p className="kbot-pack-evidence__line" role="status" data-testid="pack-evidence-loading">
+        <p
+          className="kbot-pack-evidence__line"
+          role="status"
+          data-testid="pack-evidence-loading"
+          ref={focusTarget}
+          tabIndex={-1}
+        >
           Loading evidence…
         </p>
       ) : null}
       {load.status === "failed" ? (
         <>
-          <p className="kbot-pack-evidence__error" role="alert" data-testid="pack-evidence-error">
+          <p
+            className="kbot-pack-evidence__error"
+            role="alert"
+            data-testid="pack-evidence-error"
+            ref={focusTarget}
+            tabIndex={-1}
+          >
             {load.message}
           </p>
           <button
@@ -642,7 +754,7 @@ export function PackEvidencePanel({ packId, loadEvidence }: PackEvidencePanelPro
           </button>
         </>
       ) : null}
-      {load.status === "loaded" ? <EvidenceRecord record={load.record} /> : null}
+      {load.status === "loaded" ? <EvidenceRecord record={load.record} focusTarget={focusTarget} /> : null}
     </div>
   );
 }

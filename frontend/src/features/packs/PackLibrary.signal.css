@@ -321,6 +321,11 @@
   max-height: none;
 }
 
+/* The evidence disclosure's wrapper only watches clicks; it adds no box. */
+.kbot-pack-library__evidence-slot {
+  min-width: 0;
+}
+
 /* The row is already a surface. The shell paints every kbot- classed
    section as a panel (0,2,1); the row's evidence disclosure is not one, so
    it stays a bare toggle plus its body, never a box in the row. */

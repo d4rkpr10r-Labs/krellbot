@@ -94,6 +94,8 @@ export function PackLibrary({
   const copySeq = useRef(0);
   const [query, setQuery] = useState("");
   const [bucketFilter, setBucketFilter] = useState<string>(ALL_BUCKETS);
+  // Bumped by Refresh so each row's evidence panel drops a record read before it.
+  const [evidenceEpoch, setEvidenceEpoch] = useState(0);
   const requestSeq = useRef(0);
   const copyTimer = useRef<number | null>(null);
 
@@ -131,6 +133,7 @@ export function PackLibrary({
     const seq = (requestSeq.current += 1);
     setRefreshing(true);
     setError(null);
+    setEvidenceEpoch((epoch) => epoch + 1);
     client
       .listInstalled()
       .then((next) => {
@@ -367,6 +370,7 @@ export function PackLibrary({
                   handleCopy(row.pack_id);
                 }}
                 loadEvidence={loadEvidence}
+                evidenceEpoch={evidenceEpoch}
               />
             ))}
           </ul>
@@ -392,7 +396,46 @@ type PackRowItemProps = {
   onCopy: () => void;
   /** Reads the row's evidence record; `null` shows no evidence disclosure. */
   loadEvidence: ((pack_id: string) => Promise<PackEvidenceRecord>) | null;
+  /** The library's refresh count; a change resets the row's evidence panel. */
+  evidenceEpoch: number;
 };
+
+/**
+ * Scroll whatever scrolls (the list, then the page) so `element` is back at
+ * viewport `top`. Opening a row's evidence lifts the list's height cap, which
+ * resets the list's own scroll; without this the clicked row jumps by that
+ * much, often off screen.
+ */
+function restoreViewportTop(element: HTMLElement, top: number): void {
+  let node: HTMLElement | null = element.parentElement;
+  while (node !== null) {
+    const delta = element.getBoundingClientRect().top - top;
+    if (Math.abs(delta) < 1) {
+      return;
+    }
+    const overflowY = window.getComputedStyle(node).overflowY;
+    if ((overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight) {
+      node.scrollTop += delta;
+    }
+    node = node.parentElement;
+  }
+  const delta = element.getBoundingClientRect().top - top;
+  if (Math.abs(delta) >= 1) {
+    window.scrollBy(0, delta);
+  }
+}
+
+/** Keep an evidence toggle where it was clicked once the disclosure has opened or closed. */
+function keepToggleInPlace(toggle: HTMLElement): void {
+  const top = toggle.getBoundingClientRect().top;
+  const afterLayout =
+    typeof window.requestAnimationFrame === "function"
+      ? (callback: () => void) => window.requestAnimationFrame(callback)
+      : (callback: () => void) => window.setTimeout(callback, 0);
+  afterLayout(() => {
+    restoreViewportTop(toggle, top);
+  });
+}
 
 function PackRowItem({
   row,
@@ -400,6 +443,7 @@ function PackRowItem({
   copyFailed,
   onCopy,
   loadEvidence,
+  evidenceEpoch,
 }: PackRowItemProps): JSX.Element {
   const copyErrorId = useId();
   const priorRevision =
@@ -480,17 +524,34 @@ function PackRowItem({
       </dl>
       {loadEvidence !== null ? (
         // Advanced: a row's evidence stays collapsed and reads nothing until asked.
-        <DisclosureSection
-          bare
-          title="Evidence"
-          summary="Simulated results recorded for these pack bytes, not market performance"
-          badge="Advanced"
-          badgeTone="advanced"
-          className="kbot-pack-library__evidence"
-          data-testid={`pack-evidence-disclosure-${row.pack_id}`}
+        // The wrapper only watches its toggle's clicks (capture) to keep the row in place.
+        <div
+          className="kbot-pack-library__evidence-slot"
+          onClickCapture={(event) => {
+            const toggle = (event.target as Element).closest(
+              `[data-testid="pack-evidence-disclosure-${row.pack_id}-toggle"]`,
+            );
+            if (toggle instanceof HTMLElement) {
+              keepToggleInPlace(toggle);
+            }
+          }}
         >
-          <PackEvidencePanel packId={row.pack_id} loadEvidence={loadEvidence} />
-        </DisclosureSection>
+          <DisclosureSection
+            bare
+            title={`Evidence for ${row.pack_id}`}
+            summary="Simulated results recorded for this pack, not market performance"
+            badge="Advanced"
+            badgeTone="advanced"
+            className="kbot-pack-library__evidence"
+            data-testid={`pack-evidence-disclosure-${row.pack_id}`}
+          >
+            <PackEvidencePanel
+              packId={row.pack_id}
+              loadEvidence={loadEvidence}
+              refreshToken={evidenceEpoch}
+            />
+          </DisclosureSection>
+        </div>
       ) : null}
     </li>
   );

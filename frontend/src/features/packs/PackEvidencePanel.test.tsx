@@ -5,10 +5,16 @@
  * wire bodies below copy the shape that route serves; every number in them
  * is a backtest or paper fixture, never market performance.
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { plainTime, plainTimeFromSeconds } from "../../components/format/timeFormat";
-import { fetchPackEvidence, PackLibraryHttpError } from "./client";
+import {
+  fetchPackEvidence,
+  PackEvidenceUnreadableError,
+  PackLibraryHttpError,
+  readPackEvidence,
+  type PackEvidenceRecord,
+} from "./client";
 import { PackEvidencePanel } from "./PackEvidencePanel";
 import { PackLibrary, type PackLibraryClient, type PackRow } from "./PackLibrary";
 
@@ -803,7 +809,7 @@ describe("PackLibrary: evidence on a Packs row", () => {
     const toggle = within(row).getByTestId("pack-evidence-disclosure-alpha-pack-toggle");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(within(toggle).getByText("Advanced").className).toContain("kbot-disclosure__badge--advanced");
-    expect(within(toggle).getByText("Evidence")).toBeDefined();
+    expect(within(toggle).getByText("Evidence for alpha-pack")).toBeDefined();
     expect(within(disclosure).getByTestId("pack-evidence-disclosure-alpha-pack-body").hidden).toBe(true);
     // Collapsed, nothing is read.
     expect(getPackEvidence).not.toHaveBeenCalled();
@@ -831,5 +837,325 @@ describe("PackLibrary: evidence on a Packs row", () => {
     render(<PackLibrary client={libraryClient()} />);
     await screen.findByTestId("pack-library-list");
     expect(screen.queryByTestId("pack-evidence-disclosure-alpha-pack")).toBeNull();
+  });
+
+  it("says results are for this pack, never for these pack bytes, since paper is tied to the pack id", async () => {
+    render(<PackLibrary client={libraryClient(vi.fn(fetchPackEvidence))} />);
+    await screen.findByTestId("pack-library-list");
+    const toggle = screen.getByTestId("pack-evidence-disclosure-alpha-pack-toggle");
+    expect(toggle.textContent).toContain("Simulated results recorded for this pack, not market performance");
+    const panel = screen.getByTestId("pack-evidence-panel-alpha-pack");
+    expect(panel.querySelector(".kbot-pack-evidence__basis")?.textContent).toBe(
+      "Results recorded on this machine for this pack. Backtests and paper fills are simulated, never market performance.",
+    );
+    expect(`${toggle.textContent} ${panel.textContent}`).not.toContain("these pack bytes");
+  });
+
+  it("names each open row's evidence region after its pack", async () => {
+    const client = libraryClient(vi.fn(fetchPackEvidence));
+    client.listInstalled = vi.fn(async () => [
+      fullRow(),
+      { bucket: "installed" as const, pack_id: "bravo-pack", version: null, permissions: [], rollback_ref: null },
+    ]);
+    render(<PackLibrary client={client} />);
+    await screen.findByTestId("pack-library-list");
+    fireEvent.click(screen.getByTestId("pack-evidence-disclosure-alpha-pack-toggle"));
+    fireEvent.click(screen.getByTestId("pack-evidence-disclosure-bravo-pack-toggle"));
+
+    expect(screen.getByRole("region", { name: "Evidence for alpha-pack" })).toBeDefined();
+    expect(screen.getByRole("region", { name: "Evidence for bravo-pack" })).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Evidence" })).toBeNull();
+    // The rows' own labels are unchanged.
+    expect(screen.getByTestId("pack-library-row-bravo-pack").getAttribute("aria-label")).toBe(
+      "Pack bravo-pack, bucket Installed, version unspecified, permissions none, prior revision —",
+    );
+  });
+
+  it("Refresh drops a row's loaded evidence and offers Show evidence again", async () => {
+    stubFetch(boundRecord());
+    const getPackEvidence = vi.fn(fetchPackEvidence);
+    const client = libraryClient(getPackEvidence);
+    render(<PackLibrary client={client} />);
+    await screen.findByTestId("pack-library-list");
+    const row = screen.getByTestId("pack-library-row-alpha-pack");
+    fireEvent.click(within(row).getByTestId("pack-evidence-disclosure-alpha-pack-toggle"));
+    fireEvent.click(within(row).getByRole("button", { name: "Show evidence" }));
+    await within(row).findByTestId("pack-evidence-historical");
+
+    fireEvent.click(screen.getByTestId("pack-library-refresh"));
+    await waitFor(() => {
+      expect(client.listInstalled).toHaveBeenCalledTimes(2);
+    });
+    // The record read before the refresh is gone; the disclosure stays open with Show evidence.
+    expect(within(row).queryByTestId("pack-evidence-historical")).toBeNull();
+    expect(within(row).queryByTestId("pack-evidence-validation")).toBeNull();
+    expect(
+      within(row).getByTestId("pack-evidence-disclosure-alpha-pack-toggle").getAttribute("aria-expanded"),
+    ).toBe("true");
+    fireEvent.click(within(row).getByRole("button", { name: "Show evidence" }));
+    await within(row).findByTestId("pack-evidence-historical");
+    expect(getPackEvidence).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a row's evidence toggle where it was clicked when opening it grows the list", async () => {
+    render(<PackLibrary client={libraryClient(vi.fn(fetchPackEvidence))} />);
+    await screen.findByTestId("pack-library-list");
+    const toggle = screen.getByTestId("pack-evidence-disclosure-alpha-pack-toggle");
+    const at = (top: number) =>
+      ({ top, bottom: top + 44, left: 0, right: 300, width: 300, height: 44, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    // Before the click the toggle sits at 500px; once the list's cap lifts it would sit 3446px lower.
+    vi.spyOn(toggle, "getBoundingClientRect").mockReturnValueOnce(at(500)).mockReturnValue(at(3946));
+    const scrollBy = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(scrollBy).toHaveBeenCalledWith(0, 3446);
+    });
+  });
+});
+
+/** A promise the test settles by hand. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("PackEvidencePanel: keyboard focus", () => {
+  it("moves focus from Show evidence to the loading line, then to the record's first heading", async () => {
+    const pending = deferred<PackEvidenceRecord>();
+    render(<PackEvidencePanel packId={PACK_ID} loadEvidence={() => pending.promise} />);
+    const button = screen.getByRole("button", { name: "Show evidence" });
+    button.focus();
+    fireEvent.click(button);
+    expect(document.activeElement).toBe(screen.getByTestId("pack-evidence-loading"));
+
+    await act(async () => {
+      pending.resolve(readPackEvidence(boundRecord()));
+    });
+    const validation = screen.getByTestId("pack-evidence-validation");
+    expect(document.activeElement).toBe(within(validation).getByRole("heading", { name: "Validation" }));
+  });
+
+  it.each([
+    ["an empty record", () => emptyRecord(), "pack-evidence-empty"],
+    ["an unverifiable record", () => unverifiableRecord(NOT_INSTALLED), "pack-evidence-unverifiable"],
+  ])("lands focus on the first line of %s", async (_name, body, testId) => {
+    const pending = deferred<PackEvidenceRecord>();
+    render(<PackEvidencePanel packId={PACK_ID} loadEvidence={() => pending.promise} />);
+    const button = screen.getByRole("button", { name: "Show evidence" });
+    button.focus();
+    fireEvent.click(button);
+    await act(async () => {
+      pending.resolve(readPackEvidence(body()));
+    });
+    expect(document.activeElement).toBe(screen.getByTestId(testId));
+  });
+
+  it("moves focus to the error when the read fails, and from Try again onward", async () => {
+    const failing = deferred<PackEvidenceRecord>();
+    const retried = deferred<PackEvidenceRecord>();
+    const loadEvidence = vi.fn().mockReturnValueOnce(failing.promise).mockReturnValueOnce(retried.promise);
+    render(<PackEvidencePanel packId={PACK_ID} loadEvidence={loadEvidence} />);
+    const button = screen.getByRole("button", { name: "Show evidence" });
+    button.focus();
+    fireEvent.click(button);
+    await act(async () => {
+      failing.reject(new PackLibraryHttpError(500, "pack evidence failed: 500"));
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("pack-evidence-error"));
+
+    const retry = screen.getByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(document.activeElement).toBe(screen.getByTestId("pack-evidence-loading"));
+    await act(async () => {
+      retried.resolve(readPackEvidence(boundRecord()));
+    });
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Validation" }));
+  });
+
+  it("never pulls focus back once the person has moved on", async () => {
+    const pending = deferred<PackEvidenceRecord>();
+    render(
+      <>
+        <PackEvidencePanel packId={PACK_ID} loadEvidence={() => pending.promise} />
+        <button type="button">Elsewhere</button>
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show evidence" }));
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    elsewhere.focus();
+    await act(async () => {
+      pending.resolve(readPackEvidence(boundRecord()));
+    });
+    expect(document.activeElement).toBe(elsewhere);
+  });
+});
+
+describe("PackEvidencePanel: what each record holds", () => {
+  it("lists two runs that share a run id and sample but not a receipt, each once, without a duplicate key", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const second = inSampleRun();
+    second.receipt_canonical_sha256 = "f".repeat(64);
+    second.in_sample = block(-60.0, 65.0, 50.0, "-30.5");
+    const record = boundRecord();
+    (record.results as Wire).historical = historical({ runs: [inSampleRun(), second] });
+    const { panel } = await showEvidence(record);
+
+    const runs = within(within(panel).getByTestId("pack-evidence-in-sample")).getAllByTestId("pack-evidence-run");
+    expect(runs.map((run) => within(run).getByTestId("pack-evidence-run-id").textContent)).toEqual([
+      "e96254efc2a7… · receipt 0d104c439ea4… · engine 0.9.7",
+      "e96254efc2a7… · receipt ffffffffffff… · engine 0.9.7",
+    ]);
+    expect(runs.map((run) => within(run).getByTestId("pack-evidence-run-return").textContent)).toEqual([
+      "-65.02%",
+      "-60.00%",
+    ]);
+    expect(errors.mock.calls.flat().map(String).join(" ")).not.toMatch(/same key/);
+  });
+
+  it("lists a record's refused, failed and cancelled runs in plain words, never as 'No evidence published'", async () => {
+    const record = emptyRecord();
+    (record.results as Wire).historical = historical({
+      runs: [],
+      refused: [
+        { run_id: "a".repeat(64), code: "cancelled" },
+        { run_id: "b".repeat(64), code: "job_failed" },
+      ],
+      trials: { runs_recorded: 2, distinct_pack_sha256: 1 },
+    });
+    const { panel } = await showEvidence(record);
+
+    expect(within(panel).queryByTestId("pack-evidence-empty")).toBeNull();
+    expect(within(panel).getAllByTestId("pack-evidence-refused-run").map((row) => row.textContent)).toEqual([
+      "aaaaaaaaaaaa… This run was cancelled before it finished, so it has no result.",
+      "bbbbbbbbbbbb… This run failed, so it has no result.",
+    ]);
+    expect(panel.textContent).not.toContain("This run was refused");
+    expect(within(panel).queryAllByTestId("pack-evidence-run")).toHaveLength(0);
+  });
+
+  it("labels and files a run by its sample field, never by which block is filled", async () => {
+    const run = inSampleRun();
+    // The record says out-of-sample while only the in-sample block is filled.
+    run.sample = "out_of_sample";
+    const record = boundRecord();
+    (record.results as Wire).historical = historical({ runs: [run] });
+    const { panel } = await showEvidence(record);
+
+    expect(within(within(panel).getByTestId("pack-evidence-in-sample")).queryAllByTestId("pack-evidence-run")).toHaveLength(0);
+    const [shown] = within(within(panel).getByTestId("pack-evidence-out-of-sample")).getAllByTestId("pack-evidence-run");
+    expect(within(shown).getByTestId("pack-evidence-run-kind").textContent).toBe(
+      "Historical · Simulated · Out-of-sample",
+    );
+    // The in-sample block's figures are never shown under an out-of-sample label.
+    expect(within(shown).getByTestId("pack-evidence-run-return").textContent).toBe("unavailable");
+  });
+
+  it("never shows money, profit or a return in the forward-paper results", async () => {
+    const { panel } = await showEvidence(boundRecord());
+    const paper = within(panel).getByTestId("pack-evidence-forward-paper");
+    expect(within(paper).getAllByTestId("pack-evidence-paper-run")).toHaveLength(1);
+    expect(paper.textContent).not.toMatch(/P&L|\b(PnL|profits?|loss(es)?|returns?|gains?|equity|USD)\b|\$|%/i);
+  });
+
+  it("keeps recorded live results apart, with no count", async () => {
+    const record = boundRecord();
+    (record.results as Wire).live = {
+      kind: "live",
+      results: [{ kind: "live" }, { kind: "live" }, { kind: "live" }],
+      reason: null,
+    };
+    const { panel } = await showEvidence(record);
+
+    const live = within(panel).getByTestId("pack-evidence-live");
+    expect(within(live).getByTestId("pack-evidence-live-reason").textContent).toBe(
+      "Live results are kept apart and are not shown here.",
+    );
+    expect(live.textContent).not.toMatch(/\d/);
+  });
+
+  it.each([401, 403])("a %i asks for the local session to be recovered, not only a retry", async (status) => {
+    const { panel } = await showEvidence({ detail: "forbidden" }, status);
+    expect(within(panel).getByTestId("pack-evidence-error").textContent).toBe(
+      "The local session isn't valid. Recover the local session in Settings, then try again.",
+    );
+    expect(panel.textContent).not.toMatch(/\b40[13]\b|forbidden/);
+  });
+});
+
+describe("PackEvidencePanel: refused records and late answers", () => {
+  it("refuses a record that files a run of another kind under historical", async () => {
+    const run = inSampleRun();
+    run.kind = "forward_paper";
+    const record = boundRecord();
+    (record.results as Wire).historical = historical({ runs: [run] });
+    stubFetch(record);
+    await expect(fetchPackEvidence(PACK_ID)).rejects.toBeInstanceOf(PackEvidenceUnreadableError);
+
+    const { panel } = await showEvidence(record);
+    expect(within(panel).getByTestId("pack-evidence-error").textContent).toBe(
+      "Evidence is unavailable right now. Try again.",
+    );
+    expect(within(panel).queryByTestId("pack-evidence-historical")).toBeNull();
+  });
+
+  it("refuses a bound record that carries no results, never reading it as empty", async () => {
+    const record = boundRecord({ results: null });
+    stubFetch(record);
+    await expect(fetchPackEvidence(PACK_ID)).rejects.toBeInstanceOf(PackEvidenceUnreadableError);
+
+    const { panel } = await showEvidence(record);
+    expect(within(panel).getByTestId("pack-evidence-error").textContent).toBe(
+      "Evidence is unavailable right now. Try again.",
+    );
+    expect(within(panel).queryByTestId("pack-evidence-empty")).toBeNull();
+    expect(within(panel).queryByTestId("pack-evidence-unverifiable")).toBeNull();
+  });
+
+  it("drops a late answer to a read that a library refresh and a newer read replaced", async () => {
+    const first = deferred<PackEvidenceRecord>();
+    const second = deferred<PackEvidenceRecord>();
+    const loadEvidence = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const { rerender } = render(
+      <PackEvidencePanel packId={PACK_ID} loadEvidence={loadEvidence} refreshToken={0} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show evidence" }));
+    rerender(<PackEvidencePanel packId={PACK_ID} loadEvidence={loadEvidence} refreshToken={1} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show evidence" }));
+
+    // The first read answers late, while the newer one is still on its way: it is dropped.
+    await act(async () => {
+      first.resolve(readPackEvidence(unverifiableRecord(NOT_INSTALLED)));
+    });
+    expect(screen.getByTestId("pack-evidence-loading")).toBeDefined();
+    expect(screen.queryByTestId("pack-evidence-unverifiable")).toBeNull();
+
+    await act(async () => {
+      second.resolve(readPackEvidence(boundRecord()));
+    });
+    expect(screen.getByTestId("pack-evidence-historical")).toBeDefined();
+    expect(screen.queryByTestId("pack-evidence-unverifiable")).toBeNull();
+    expect(loadEvidence).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops an answer that arrives after a library refresh, leaving Show evidence", async () => {
+    const pending = deferred<PackEvidenceRecord>();
+    const { rerender } = render(
+      <PackEvidencePanel packId={PACK_ID} loadEvidence={() => pending.promise} refreshToken={0} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show evidence" }));
+    rerender(<PackEvidencePanel packId={PACK_ID} loadEvidence={() => pending.promise} refreshToken={1} />);
+    await act(async () => {
+      pending.resolve(readPackEvidence(boundRecord()));
+    });
+    expect(screen.getByRole("button", { name: "Show evidence" })).toBeDefined();
+    expect(screen.queryByTestId("pack-evidence-historical")).toBeNull();
   });
 });

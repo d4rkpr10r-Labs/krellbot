@@ -190,6 +190,12 @@ export type PackEvidenceSample = "in_sample" | "out_of_sample";
 /** One simulated research run of the installed pack bytes. */
 export type PackEvidenceHistoricalRun = {
   run_id: string;
+  /**
+   * The run's stored receipt digest. Two runs can share a run id (inputs
+   * outside the run id, such as starting cash, differ) and still be
+   * different results; this tells them apart.
+   */
+  receipt_canonical_sha256: string;
   engine_version: string | null;
   market: { venue: string | null; pair: string | null; tf: string | null };
   /** The first and last bar the run really scored. */
@@ -866,14 +872,21 @@ function adaptEvidenceBlock(raw: unknown): PackEvidenceSampleBlock | null {
 function adaptHistoricalRun(raw: unknown): PackEvidenceHistoricalRun {
   const run = requireObject(raw);
   const runId = evidenceText(run.run_id);
+  const receipt = evidenceText(run.receipt_canonical_sha256);
   // Kinds never merge: a run filed under historical must say it is historical.
-  if (run.kind !== "historical" || runId === null || !EVIDENCE_SAMPLES.has(String(run.sample))) {
+  if (
+    run.kind !== "historical" ||
+    runId === null ||
+    receipt === null ||
+    !EVIDENCE_SAMPLES.has(String(run.sample))
+  ) {
     throw new PackEvidenceUnreadableError();
   }
   const market = evidenceObject(run.market) ?? {};
   const window = evidenceObject(run.window) ?? {};
   return {
     run_id: runId,
+    receipt_canonical_sha256: receipt,
     engine_version: evidenceText(run.engine_version),
     market: {
       venue: evidenceText(market.venue),
