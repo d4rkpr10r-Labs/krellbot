@@ -10,7 +10,8 @@ do not run. New packs include `schema_version: 1` and follow the DSL below.
 ## DSL packs
 
 Required keys: `schema_version`, `id`, `version`, `label`, `author`, `timeframe`,
-`indicators`, `entry`, `exit`, `risk`, `markets`. Optional: `origin`, `mode`.
+`indicators`, `entry`, `exit`, `risk`, `markets`. Optional: `origin`, `mode`,
+`parameters`. No other key is allowed, at the top level or inside any object.
 
 - `schema_version` is `1`.
 - `id` is lowercase letters, digits, and dashes; 1 to 32 characters.
@@ -29,6 +30,8 @@ Required keys: `schema_version`, `id`, `version`, `label`, `author`, `timeframe`
 - `risk.max_account_pct` is an integer 1 to 100. `risk.stop` is either
   `{type: pct, pct: number}` or `{type: atr, len: int, mult: number}`.
 - `markets` is 1 to 4 items of `{venue: kraken|coinbase|binance|gate|pionex|okx|bybit|kucoin|ourbit|toobit|xt|mexc|deepcoin|lbank|bitget|htx|btcc|cryptocom, pair: ...}`.
+- `parameters` is optional. It declares the numbers a sweep may vary; see
+  [Sweep parameters](#sweep-parameters).
 
 ### Markets venue allow-list
 
@@ -113,6 +116,118 @@ long or flat, plus a stop price.
 
 Save that as `~/.krellbot/packs/trend-follow.json`, then run `krellbot lint
 ~/.krellbot/packs/trend-follow.json`.
+
+### Sweep parameters
+
+`parameters` lists the numbers in a pack that a sweep may vary, and the values
+it may try. It is metadata: backtests and paper ticks read only the numbers
+written in `indicators` and `risk`, so a pack runs exactly as it would without
+the list. Nothing runs a sweep from it yet; a research sweep will.
+
+Each entry has three keys, all required:
+
+- `path` names one number in the pack. It has one of three shapes:
+  `indicators.<indicator name>.<key>`, `risk.<key>` or `risk.stop.<key>`. Dots
+  only separate keys, so the path is never ambiguous. There are no wildcards
+  and no list indexes, and no path reaches `entry`, `exit`, `markets`, `mode`
+  or the pack's own details (`id`, `label` and the rest). For example:
+  `indicators.fast.len`, `indicators.band.p`, `risk.max_account_pct`,
+  `risk.stop.pct`, `risk.stop.mult`.
+- `type` is `integer` or `number`. An integer is written without a decimal
+  point (`12`, not `12.0`). A number is any finite number, integers included.
+- `values` lists 1 to 8 values of that type, smallest first, each larger than
+  the one before (`[10, 20, 40]`, not `[20, 10, 40]`). So the values next to
+  one another in the list are one step apart.
+
+Limits: at most 8 entries. Lint builds every variant, the full cross-product
+of the values, so the counts multiply: 2 entries of 8 values make 64 variants.
+At most 64 variants are allowed, so a declared grid stays small enough to run
+in full. An entry with one value pins that number and does not grow the grid.
+
+Lint (`krellbot.pack.lint.check`, which Validate, research, paper and the
+agent's draft tool all use) refuses the pack when:
+
+- a path is not in the pack, or holds something other than a number (a
+  string, an object);
+- the number at the path is not of the declared type;
+- a value is not of the declared type, or is listed twice (`5` and `5.0` are
+  the same value);
+- the values do not go from smallest to largest ("values for
+  `indicators.fast.len` must go from smallest to largest: 10 comes after
+  40");
+- a path is declared twice;
+- the values make more than 64 variants;
+- any variant fails lint. Lint replaces each declared number with one of its
+  values, removes `parameters`, and runs `check` on the result, for every
+  combination.
+
+What lint reports about failing variants:
+
+- When a variant has an error filed under one of the declared paths, lint
+  names that parameter and value, once however many variants it breaks:
+  "setting `indicators.fast.len` to 1 fails lint: 1 is less than the minimum
+  of 2". It reports nothing else about that variant.
+- When a variant has no error filed under a declared path (the lookback
+  budget, for example, reports on `indicators`), lint names every value in
+  the first such variant and says how many other variants fail that way.
+  Variants already named above are not in that count.
+- One error can hide another. A variant that fails the schema is not checked
+  further, as for any pack, so fix what lint reports and lint again.
+
+Lint checks the declaration before any variant: while a path, a value or the
+order is wrong, no variant is built. The first entry varies slowest.
+
+Identity: `parameters` is part of the pack's identity. The receipt's
+`pack_sha256` is the canonical JSON of the pack minus its editor keys
+(`editor`, `layout`, `x`, `y`), and `parameters` is not an editor key. The
+draft revision id, the installed revision id and the catalogue's hash of the
+installed pack bytes cover it too, as they cover `label` and every other
+non-editor key. (The strategy IR's execution id does not: it hashes only
+`id`, `entry` and `exit`.) The trade-off: an edit that changes only the
+declared values gives the pack a new `pack_sha256` and new run ids, though no
+backtest changes, so it counts as a new variant tried. In return, anything
+bound to `pack_sha256` also binds the grid that was declared. A pack without
+`parameters` keeps the `pack_sha256` it had before the field existed.
+
+When the pack's own numbers are among the values, one variant is the pack
+itself, `parameters` included, with the pack's own `pack_sha256`. Lint does
+not require that.
+
+The trend-follow pack above, with a sweep over its average length and stop:
+
+```json
+{
+  "schema_version": 1,
+  "id": "trend-follow",
+  "version": "1.0.0",
+  "label": "Trend follow",
+  "author": "krellbot",
+  "origin": "Written on this machine.",
+  "timeframe": "1h",
+  "indicators": {
+    "sma20": {"fn": "sma", "src": "close", "len": 20}
+  },
+  "entry": ["close", ">", "sma20"],
+  "exit": ["close", "<", "sma20"],
+  "risk": {
+    "max_account_pct": 25,
+    "stop": {"type": "pct", "pct": 5}
+  },
+  "markets": [{"venue": "kraken", "pair": "SUIUSD"}],
+  "parameters": [
+    {"path": "indicators.sma20.len", "type": "integer", "values": [10, 20, 40]},
+    {"path": "risk.stop.pct", "type": "number", "values": [2.5, 5]}
+  ]
+}
+```
+
+That declares 6 variants. It backtests and paper trades with `len` 20 and a 5%
+stop, the numbers written in the pack.
+
+The Strategies editor keeps `parameters` in Technical JSON; the guided form
+does not offer a pack that has them, so it never rewrites one. A Studio save
+keeps them too. If a Studio edit removes an indicator a path names, Validate
+refuses the pack and names the path.
 
 ## In-app guided authoring
 
