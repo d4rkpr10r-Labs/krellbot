@@ -30,8 +30,12 @@ return_to_dd, per_year, trade_count, exposure_pct, buy_and_hold`. The
 ## Fill rules
 
 * Signal on the close of bar `t` fills at the open of bar `t+1`.
-* Stop, while long, exits at `min(stop, open[t+1])` and applies sell
-  slippage. The signal fill of the same bar is skipped.
+* Stop, while long, fills on the bar that triggers it (its low at or below
+  the stop), at `min(stop, open)` of that bar less sell slippage
+  (`backtest/engine.py`). It fills before any signal fill of that bar, which
+  is skipped.
+* A fresh long is protected on its entry bar: if that bar's low reaches the
+  stop, the position is stopped on the same bar it was bought.
 * A flat-price, zero-cost round trip changes equity by exactly 0.
 * `cash` stays `>= 0` on every bar; `equity == cash + qty * close`.
 
