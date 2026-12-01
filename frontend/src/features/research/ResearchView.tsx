@@ -3107,10 +3107,11 @@ function TraceList({
 
 const BATCH_TITLE = "Batch over fixed dates";
 const BATCH_NOTE =
-  "Run this strategy over up to 8 fixed windows, one after another. Add this " +
-  "window takes the dataset path, From and To above, with the venue, pair and " +
-  "timeframe here; fee, slippage and holdout come from the setup above. Every " +
+  "Run this strategy over up to 8 fixed windows, one after another. Each window " +
+  "takes the dataset path, From and To set above, and the venue, pair and " +
+  "timeframe set here. Fee, slippage and holdout come from the setup. Every " +
   "window is recorded, refused ones included.";
+const BATCH_NO_STRATEGY_ERROR = "Enter a pack path above, or open a saved revision, to run a batch.";
 const BATCH_EMPTY_COPY = "No windows yet. Set a dataset and window above, then add it.";
 const BATCH_SUBMIT_BUSY_LABEL = "Submitting batch…";
 const BATCH_LOADING_LABEL = "Loading batch…";
@@ -3186,13 +3187,26 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** One member's row: its window, result, the four result cells, coverage and run id. */
+const BATCH_RESULT_COLUMN = "Result";
+const BATCH_COVERAGE_COLUMN = "Data coverage";
+const BATCH_RUN_ID_COLUMN = "Run id";
+
+/**
+ * One member's row: its window, result, the four result cells, coverage and
+ * run id. Each cell carries its column's name in `data-label`, which the
+ * phone layout shows beside the value; the explicit table roles keep the
+ * row a table row when that layout stops drawing it as one.
+ */
 function BatchMemberRow({ member }: { member: ResearchBatchMember }): JSX.Element {
   const id = `research-batch-member-${member.index}`;
   const coverage = member.coverage === null ? "unavailable" : researchCoverageLine(member.coverage);
   return (
-    <tr data-testid={id} className={`kbot-research__batch-row kbot-research__batch-row--${member.status}`}>
-      <th scope="row" data-testid={`${id}-window`}>
+    <tr
+      role="row"
+      data-testid={id}
+      className={`kbot-research__batch-row kbot-research__batch-row--${member.status}`}
+    >
+      <th scope="row" role="rowheader" data-testid={`${id}-window`}>
         <span className="kbot-research__batch-member-market">
           {`${member.index + 1}. ${member.venue} ${member.pair} ${member.timeframe}`}
         </span>
@@ -3200,13 +3214,20 @@ function BatchMemberRow({ member }: { member: ResearchBatchMember }): JSX.Elemen
           <TradeTime ms={member.from_ms} /> to <TradeTime ms={member.to_ms} />
         </span>
       </th>
-      <td data-testid={`${id}-result`} className="kbot-research__batch-wrap">
+      <td
+        role="cell"
+        data-testid={`${id}-result`}
+        data-label={BATCH_RESULT_COLUMN}
+        className="kbot-research__batch-wrap kbot-research__batch-result-cell"
+      >
         {batchMemberResult(member)}
       </td>
       {batchMetricCells(member.receipt).map((cell, position) => (
         <td
+          role="cell"
           key={BATCH_METRIC_CELLS[position].key}
           data-testid={`${id}-${BATCH_METRIC_CELLS[position].key}`}
+          data-label={cell.label}
           title={cell.title}
           className={cell.value === "unavailable" ? "kbot-research__per-year-value--unavailable" : undefined}
         >
@@ -3214,13 +3235,20 @@ function BatchMemberRow({ member }: { member: ResearchBatchMember }): JSX.Elemen
         </td>
       ))}
       <td
+        role="cell"
         data-testid={`${id}-coverage`}
+        data-label={BATCH_COVERAGE_COLUMN}
         className="kbot-research__batch-wrap"
         title={member.coverage === null ? undefined : researchCoverageMissingTitle(member.coverage)}
       >
         {coverage}
       </td>
-      <td data-testid={`${id}-run-id`} className="kbot-research__batch-run-id">
+      <td
+        role="cell"
+        data-testid={`${id}-run-id`}
+        data-label={BATCH_RUN_ID_COLUMN}
+        className="kbot-research__batch-run-id"
+      >
         {member.run_id ?? "unavailable"}
       </td>
     </tr>
@@ -3252,23 +3280,25 @@ function BatchTable({ batch }: { batch: ResearchBatch }): JSX.Element {
       </p>
       <div className="kbot-research__per-year-scroll kbot-research__batch-scroll">
         <table
+          role="table"
           className="kbot-research__per-year-table kbot-research__batch-table"
           data-testid="research-batch-table"
+          aria-label="Batch members"
         >
-          <thead>
-            <tr>
-              <th scope="col">Window</th>
-              <th scope="col">Result</th>
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">Window</th>
+              <th scope="col" role="columnheader">{BATCH_RESULT_COLUMN}</th>
               {headers.map((cell) => (
-                <th scope="col" key={cell.testId} title={cell.source}>
+                <th scope="col" role="columnheader" key={cell.testId} title={cell.source}>
                   {cell.label}
                 </th>
               ))}
-              <th scope="col">Data coverage</th>
-              <th scope="col">Run id</th>
+              <th scope="col" role="columnheader">{BATCH_COVERAGE_COLUMN}</th>
+              <th scope="col" role="columnheader">{BATCH_RUN_ID_COLUMN}</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody role="rowgroup">
             {batch.members.map((member) => (
               <BatchMemberRow key={member.index} member={member} />
             ))}
@@ -3461,6 +3491,11 @@ function BatchPanel({
       setFormError("Add at least one window to run a batch.");
       return;
     }
+    // A batch runs one strategy: the saved revision, or else the typed pack path.
+    if (!revisionId && packPath.trim() === "") {
+      setFormError(BATCH_NO_STRATEGY_ERROR);
+      return;
+    }
     const fee = parseRequiredIntegerField(feeBps, "Fee basis points must be a nonnegative integer");
     if (!fee.ok || fee.value < 0) {
       setFormError("Fee basis points must be a nonnegative integer");
@@ -3607,8 +3642,10 @@ function BatchPanel({
               data-testid={`research-batch-draft-${index}`}
             >
               <span className="kbot-research__batch-draft-text">
-                {`${index + 1}. ${member.venue} ${member.pair} ${member.timeframe} · `}
-                <TradeTime ms={member.fromMs} /> to <TradeTime ms={member.toMs} />
+                <span>{`${index + 1}. ${member.venue} ${member.pair} ${member.timeframe}`}</span>
+                <span>
+                  <TradeTime ms={member.fromMs} /> to <TradeTime ms={member.toMs} />
+                </span>
                 <span className="kbot-research__batch-draft-dataset">{member.datasetPath}</span>
               </span>
               <button

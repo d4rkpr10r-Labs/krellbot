@@ -2523,9 +2523,9 @@ def create_app(
                 status_code=400,
             )
 
-        # A malformed batch (no members or more than eight, a missing field,
-        # a window that starts after it ends, a venue outside the research
-        # whitelist) is refused before a job exists.
+        # A malformed batch (no strategy, no members or more than eight, a
+        # missing field, a window that starts after it ends, a venue outside
+        # the research whitelist) is refused before a job exists.
         if kind == JOB_KIND_RESEARCH_BATCH:
             batch_refusal = batch_request_refusal(payload)
             if batch_refusal is not None:

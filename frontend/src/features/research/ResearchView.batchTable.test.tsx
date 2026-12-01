@@ -449,6 +449,53 @@ describe("Research batch table: one row per member", () => {
     expect(client.submitBatch).not.toHaveBeenCalled();
   });
 
+  it("runs the typed pack path when no revision is open, and sends nothing without a strategy", async () => {
+    const client = makeClient();
+    render(<ResearchView client={client} />);
+    const panel = screen.getByTestId("research-batch");
+    const error = (): string | null => within(panel).queryByTestId("research-batch-error")?.textContent ?? null;
+    fireEvent.change(within(panel).getByLabelText("Venue"), { target: { value: "coinbase" } });
+    fireEvent.change(within(panel).getByLabelText("Pair"), { target: { value: "BTCUSD" } });
+    setField(/^timeframe$/i, "4h");
+    setField(/fee basis points/i, "10");
+    addWindow("fixtures/a.csv", T0, T0 + 4 * HOUR_MS);
+
+    fireEvent.click(within(panel).getByTestId("research-batch-run"));
+    expect(error()).toBe("Enter a pack path above, or open a saved revision, to run a batch.");
+    expect(client.submitBatch).not.toHaveBeenCalled();
+
+    setField(/pack path/i, "packs/local.json");
+    fireEvent.click(within(panel).getByTestId("research-batch-run"));
+    await screen.findByTestId("research-batch-table");
+    expect(client.submitBatch).toHaveBeenCalledWith({
+      feeBps: 10,
+      packPath: "packs/local.json",
+      members: [
+        { datasetPath: "fixtures/a.csv", fromMs: T0, toMs: T0 + 4 * HOUR_MS, venue: "coinbase", pair: "BTCUSD", timeframe: "4h" },
+      ],
+    });
+  });
+
+  it("names each value's column for the phone layout and keeps the table's roles", async () => {
+    const table = await runBatchAndShowTable(makeClient());
+    // A header row and one row per member, each led by its window.
+    expect(within(table).getAllByRole("row")).toHaveLength(4);
+    expect(within(table).getAllByRole("rowheader")).toHaveLength(3);
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(8);
+    for (const index of [0, 1, 2]) {
+      const labels = Array.from(row(table, index).querySelectorAll("td"), (td) => td.getAttribute("data-label"));
+      expect(labels).toEqual([
+        "Result",
+        "Total return (%)",
+        "Max drawdown",
+        "Trade count",
+        "Buy and hold return (%)",
+        "Data coverage",
+        "Run id",
+      ]);
+    }
+  });
+
   it("appears only for a client that can run a batch", () => {
     const { submitBatch: _s, getBatch: _g, ...single } = makeClient();
     render(<ResearchView client={single} />);

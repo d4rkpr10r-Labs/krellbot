@@ -12,8 +12,9 @@ This module owns the batch's shape and its order; the job layer
 (``krellbot.api.jobs``) owns the job, its file and its route:
 
   * ``batch_request_refusal`` refuses a malformed batch before any job
-    exists: no members or more than eight, a missing or unknown member
-    field, a window that starts after it ends, a venue outside the
+    exists: no strategy or two (a batch names one ``pack_path`` or one
+    ``revision_id``), no members or more than eight, a missing or unknown
+    member field, a window that starts after it ends, a venue outside the
     whitelist, or a dataset, window, market or window pin named at the top
     instead of in each member. Its words are fixed text that never echoes
     the request.
@@ -74,6 +75,7 @@ MEMBER_KEYS: frozenset[str] = frozenset(MEMBER_DATASET_KEYS + MEMBER_WINDOW_KEYS
 BATCH_SHARED_KEYS: tuple[str, ...] = (
     "pack_path",
     "revision_id",
+    "nodes",
     "starting_cash",
     "fee_bps",
     "slippage_bps",
@@ -82,8 +84,11 @@ BATCH_SHARED_KEYS: tuple[str, ...] = (
     "holdout_from_ms",
     "holdout_to_ms",
 )
+# The batch's one strategy: exactly one of these, as non-empty text.
+BATCH_STRATEGY_KEYS: tuple[str, ...] = ("pack_path", "revision_id")
 
 MEMBERS_COUNT_MESSAGE = f"A batch needs a members list of 1 to {MAX_BATCH_MEMBERS} windows."
+STRATEGY_MESSAGE = "A batch runs one strategy: give a pack_path or a revision_id, not both."
 TOP_LEVEL_MEMBER_FIELD_MESSAGE = "A batch names its dataset, window and market in each member, not at the top."
 BATCH_PIN_MESSAGE = "A batch cannot pin a window: each member has its own window."
 
@@ -172,6 +177,8 @@ def batch_request_refusal(payload: Any) -> dict | None:
         return _refusal(TOP_LEVEL_MEMBER_FIELD_MESSAGE)
     if payload.get("pin_id") is not None:
         return _refusal(BATCH_PIN_MESSAGE)
+    if sum(_is_text(payload.get(key)) for key in BATCH_STRATEGY_KEYS) != 1:
+        return _refusal(STRATEGY_MESSAGE)
     members = payload.get("members")
     if not isinstance(members, list) or not 1 <= len(members) <= MAX_BATCH_MEMBERS:
         return _refusal(MEMBERS_COUNT_MESSAGE)

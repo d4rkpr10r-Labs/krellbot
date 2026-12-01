@@ -156,6 +156,7 @@ def test_the_supported_kinds_and_a_request_that_names_none_are_accepted(home: Pa
     if kind is not None:
         payload["kind"] = kind
     if kind == JOB_KIND_RESEARCH_BATCH:
+        payload["pack_path"] = "fixtures/never-read.json"
         payload["members"] = [A_BATCH_MEMBER]
 
     status, job = _submit_job(app, csrf, session, payload)

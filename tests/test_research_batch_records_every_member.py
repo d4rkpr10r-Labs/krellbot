@@ -54,6 +54,7 @@ from tests.test_research_coverage_manifest import (
     PINNED_RECEIPT_DIGESTS,
     RECEIPT_KEYS,
     _assert_pinned_receipts,
+    _determinism_cases,
     _determinism_inputs,
 )
 from tests.test_research_run_identity import RUN_RECORD_KEYS, _pack, _write_csv
@@ -414,36 +415,63 @@ def test_batch_members_count_toward_variants_tried(home: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+# Canonical sha256 (sorted keys, no spaces) of a single research.backtest's
+# ``ResearchResult.detail`` and of its stored job result ``{legacy_receipt,
+# trace}``, for the fixture cases of ``tests/test_research_coverage_manifest``
+# (fee 10 bps, slippage 20 bps, engine version pinned). Computed by running
+# main's code, before batches existed, and this code on the same inputs: the
+# two agreed byte for byte, as did the receipt digests pinned there.
+PINNED_DETAIL_DIGESTS = {
+    "full": "a2f43456fe533555f997694937b77cf240ee4986af2fc0177e5f9499b9dfd22f",
+    "window": "e6c4bada9c3b93ecf972ae80a0045b805ecaecb6d0edf433e1b7ed9cda96faa9",
+    "messy": "70e2bf990edf23540113565222e145da08569af84b1c418ff63340b22e6af227",
+}
+PINNED_STORED_RESULT_DIGESTS = {
+    "full": "ca3eeb8d23efb8eb3e8f14d9688190f5ca87b530ce340e7485c2faf382d0b8b6",
+    "window": "ad9f328eb95e6186f791348cc8837ba75f203ba8ee6d822e7fe531097c07dc40",
+    "messy": "f8f8989a187683d559ce3b809d29378d145dcfa6e88c6843eb56547621da5ab1",
+}
+
+
 def test_single_backtests_stay_byte_identical_and_batch_members_score_the_same_bytes(home: Path, monkeypatch) -> None:
     monkeypatch.setattr(receipt_module, "ENGINE_VERSION", PINNED_ENGINE_VERSION)
-    # The service path: the receipt and detail shapes and digests computed on main.
+    # The service path: the receipt and detail shapes and the receipt digests computed on main.
     _assert_pinned_receipts(home)
+    cases = _determinism_cases(home)
+    service = ResearchService(home)
+    for name, request in cases.items():
+        assert receipt_canonical_sha256(service.run(request).detail) == PINNED_DETAIL_DIGESTS[name], name
 
     csv_path, messy, pack_path, stamps = _inputs(home)
     app = _build_app(home)
     csrf, session = _bootstrap_session(app)
 
-    # The web research.backtest path: job, stored result and job file shapes unchanged.
-    single = {
-        "kind": "research.backtest",
-        "correlation_id": "determinism",
-        "pack_path": str(pack_path),
-        "dataset_csv": str(csv_path),
-        "venue": "kraken",
-        "fee_bps": 10,
-        "slippage_bps": 20,
-    }
-    single_id = _run(app, csrf, session, single)
-    _s, snap = _get_job(app, csrf, session, single_id)
-    assert set(snap) == JOBV1_KEYS
-    assert snap["progress"] == {"done": 6, "total": 6, "unit": "phase"}
-    status, stored = _get(app, f"/api/v1/jobs/{single_id}/result", _read_headers(csrf, session))
-    assert status == 200 and set(stored) == {"legacy_receipt", "trace"}
-    assert set(stored["legacy_receipt"]) == RECEIPT_KEYS
-    assert receipt_canonical_sha256(stored["legacy_receipt"]) == PINNED_RECEIPT_DIGESTS["full"]
-    job_file = _job_file(home, single_id)
-    assert set(job_file) == JOB_FILE_KEYS and job_file["result"] == stored
-    assert job_file["run"]["receipt_canonical_sha256"] == PINNED_RECEIPT_DIGESTS["full"]
+    # The web research.backtest path: the job, its stored result and its job file, as on main.
+    for name, request in cases.items():
+        single = {
+            "kind": "research.backtest",
+            "correlation_id": "determinism",
+            "pack_path": str(request.pack_path),
+            "dataset_csv": str(request.dataset_csv),
+            "venue": "kraken",
+            "fee_bps": 10,
+            "slippage_bps": 20,
+        }
+        if request.from_ms is not None:
+            single.update(from_ms=request.from_ms, to_ms=request.to_ms)
+        single_id = _run(app, csrf, session, single)
+        _s, snap = _get_job(app, csrf, session, single_id)
+        assert set(snap) == JOBV1_KEYS
+        assert snap["kind"] == "research.backtest" and snap["result_ref"] == f"backtest:determinism:{single_id}"
+        assert snap["progress"] == {"done": 6, "total": 6, "unit": "phase"}
+        status, stored = _get(app, f"/api/v1/jobs/{single_id}/result", _read_headers(csrf, session))
+        assert status == 200 and set(stored) == {"legacy_receipt", "trace"}
+        assert set(stored["legacy_receipt"]) == RECEIPT_KEYS
+        assert receipt_canonical_sha256(stored["legacy_receipt"]) == PINNED_RECEIPT_DIGESTS[name], name
+        assert receipt_canonical_sha256(stored) == PINNED_STORED_RESULT_DIGESTS[name], name
+        job_file = _job_file(home, single_id)
+        assert set(job_file) == JOB_FILE_KEYS and job_file["result"] == stored
+        assert job_file["run"]["receipt_canonical_sha256"] == PINNED_RECEIPT_DIGESTS[name], name
     assert not (home / "research-batches").exists()
 
     # A batch member over the same window scores the same bytes.
@@ -669,6 +697,9 @@ def _malformed_cases(csv_path: Path) -> dict[str, dict]:
         "window at the top": {"members": [good], "from_ms": 0},
         "market at the top": {"members": [good], "venue": "kraken"},
         "a window pin": {"members": [good], "pin_id": "batch-pin"},
+        "no strategy": {"members": [good], "pack_path": None},
+        "an empty pack path": {"members": [good], "pack_path": ""},
+        "a revision that is not text": {"members": [good], "pack_path": None, "revision_id": 7},
     }
 
 
@@ -688,6 +719,12 @@ def test_a_malformed_batch_is_refused_with_400_before_any_job_exists(home: Path,
     assert status == 400, body
     assert set(body) == {"schema_version", "code", "message"}
     assert body["schema_version"] == "1" and body["code"] == "invalid_batch"
+    assert body["message"] in {
+        research_batch.MEMBERS_COUNT_MESSAGE,
+        research_batch.TOP_LEVEL_MEMBER_FIELD_MESSAGE,
+        research_batch.BATCH_PIN_MESSAGE,
+        research_batch.STRATEGY_MESSAGE,
+    } or body["message"].startswith("Member ")
     # Fixed words: never a path or value the request sent.
     assert str(home) not in body["message"]
     assert "binance" not in body["message"] and "Kraken" not in body["message"]
@@ -699,18 +736,29 @@ def test_a_malformed_batch_is_refused_with_400_before_any_job_exists(home: Path,
 
 def test_the_refusals_name_the_member_and_the_field(home: Path) -> None:
     csv_path = home / "never-read.csv"
+    pack_path = home / "never-read.json"
     good = _member(csv_path, 0, HOUR_MS)
     cases = [
-        ([], "A batch needs a members list of 1 to 8 windows."),
-        ([good, {k: v for k, v in good.items() if k != "pair"}], "Member 2 is missing pair."),
-        ([good, good, _member(csv_path, 5, 4)], "Member 3 starts after it ends: from_ms is later than to_ms."),
-        ([{**good, "venue": "binance"}], "Member 1 venue must be kraken or coinbase."),
+        (_batch(pack_path, []), "A batch needs a members list of 1 to 8 windows."),
+        (
+            _batch(pack_path, [good, {k: v for k, v in good.items() if k != "pair"}]),
+            "Member 2 is missing pair.",
+        ),
+        (
+            _batch(pack_path, [good, good, _member(csv_path, 5, 4)]),
+            "Member 3 starts after it ends: from_ms is later than to_ms.",
+        ),
+        (_batch(pack_path, [{**good, "venue": "binance"}]), "Member 1 venue must be kraken or coinbase."),
+        (_batch(None, [good]), "A batch runs one strategy: give a pack_path or a revision_id, not both."),
     ]
     app = _build_app(home, runner=lambda _req: pytest.fail("a refused batch must never run"))
     csrf, session = _bootstrap_session(app)
-    for members, message in cases:
-        status, body = _submit_job(app, csrf, session, _batch(None, members))
+    for payload, message in cases:
+        status, body = _submit_job(app, csrf, session, payload)
         assert (status, body) == (400, {"schema_version": "1", "code": "invalid_batch", "message": message})
+    # Both sources at once keep the research route's own refusal.
+    status, body = _submit_job(app, csrf, session, _batch(pack_path, [good], revision_id="rev-1"))
+    assert (status, body["code"]) == (400, "ambiguous_pack_source")
 
 
 def test_eight_members_and_a_single_bar_window_are_accepted(home: Path) -> None:
@@ -718,7 +766,7 @@ def test_eight_members_and_a_single_bar_window_are_accepted(home: Path) -> None:
     members = [_member(csv_path, n * HOUR_MS, n * HOUR_MS) for n in range(MAX_BATCH_MEMBERS)]
     app = _build_app(home, runner=lambda _req: {"ok": True, "result_ref": "synthetic"})
     csrf, session = _bootstrap_session(app)
-    status, job = _submit_job(app, csrf, session, _batch(None, members))
+    status, job = _submit_job(app, csrf, session, _batch(None, members, revision_id="rev-1"))
     assert status == 200 and job["kind"] == "research.batch", job
 
 
@@ -732,6 +780,7 @@ def test_a_batch_is_one_job_and_the_queue_limits_are_unchanged(home: Path) -> No
         return {"ok": True, "result_ref": "synthetic"}
 
     csv_path = home / "never-read.csv"
+    pack_path = home / "never-read.json"
     eight = [_member(csv_path, n * HOUR_MS, (n + 1) * HOUR_MS) for n in range(MAX_BATCH_MEMBERS)]
     app = _build_app(home, runner=runner)
     csrf, session = _bootstrap_session(app)
@@ -741,9 +790,9 @@ def test_a_batch_is_one_job_and_the_queue_limits_are_unchanged(home: Path) -> No
         for n in range(MAX_QUEUED_JOBS - 1):
             assert _submit_job(app, csrf, session, {"correlation_id": f"queued-{n}"})[0] == 200
         # Eight members take the one queue slot left.
-        status, batch = _submit_job(app, csrf, session, _batch(None, eight))
+        status, batch = _submit_job(app, csrf, session, _batch(pack_path, eight))
         assert status == 200 and batch["state"] == "queued", batch
-        status, full = _submit_job(app, csrf, session, _batch(None, eight[:1]))
+        status, full = _submit_job(app, csrf, session, _batch(pack_path, eight[:1]))
         assert status == 429 and full["code"] == "queue_full", full
         _s, listing = _get(app, "/api/v1/jobs", _read_headers(csrf, session))
         assert len(listing["jobs"]) == 1 + MAX_QUEUED_JOBS
@@ -856,10 +905,12 @@ def test_run_batch_gives_each_member_a_fresh_request_and_records_a_raising_membe
     payload = {
         "kind": "research.batch",
         "pack_path": "pack.json",
+        "nodes": [{"id": "n1"}],
         "fee_bps": 10,
         "holdout_from_ms": 900,
         "holdout_to_ms": 999,
         "pin_id": None,
+        "correlation_id": "never-a-member-field",
         "members": [
             {"dataset_csv": "a.csv", "from_ms": 0, "to_ms": 10, "venue": "kraken", "pair": "SUIUSD", "timeframe": "1h"},
             {"dataset_id": "b", "from_ms": 20, "to_ms": 30, "venue": "coinbase", "pair": "BTCUSD", "timeframe": "4h"},
@@ -884,7 +935,13 @@ def test_run_batch_gives_each_member_a_fresh_request_and_records_a_raising_membe
 
     batch = run_batch(payload, job_id="job-1", run_member=run_member, report=lambda d, t: reports.append((d, t)))
 
-    shared = {"pack_path": "pack.json", "fee_bps": 10, "holdout_from_ms": 900, "holdout_to_ms": 999}
+    shared = {
+        "pack_path": "pack.json",
+        "nodes": [{"id": "n1"}],
+        "fee_bps": 10,
+        "holdout_from_ms": 900,
+        "holdout_to_ms": 999,
+    }
     assert seen == [{**shared, **member} for member in payload["members"]]
     assert len({id(request) for request in seen}) == 3
     assert reports == [(0, 3), (1, 3), (2, 3)]
@@ -897,10 +954,11 @@ def test_run_batch_gives_each_member_a_fresh_request_and_records_a_raising_membe
 
 def test_run_batch_stops_before_the_next_member_once_a_stop_is_requested() -> None:
     payload = {
+        "revision_id": "rev-1",
         "members": [
             {"dataset_id": "a", "from_ms": n, "to_ms": n, "venue": "kraken", "pair": "SUIUSD", "timeframe": "1h"}
             for n in range(4)
-        ]
+        ],
     }
     ran: list[int] = []
     recorded: list[int] = []
@@ -922,7 +980,9 @@ def test_run_batch_stops_before_the_next_member_once_a_stop_is_requested() -> No
     assert [m["status"] for m in batch.document["members"]] == ["refused", "refused", "not_run", "not_run"]
     assert batch.document["members"][0]["message"] == "The data for this window has gaps."
     with pytest.raises(ValueError):
-        run_batch({"members": []}, job_id="job-3", run_member=run_member)
+        run_batch({"revision_id": "rev-1", "members": []}, job_id="job-3", run_member=run_member)
+    with pytest.raises(ValueError):
+        run_batch({"members": payload["members"]}, job_id="job-4", run_member=run_member)
 
 
 def test_a_refusal_code_without_fixed_words_reads_as_a_plain_refusal() -> None:
