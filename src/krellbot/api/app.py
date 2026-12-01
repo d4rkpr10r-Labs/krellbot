@@ -85,12 +85,23 @@ from krellbot.application.strategy import (
     StrategyDraftService,
     StrategyIdMismatch,
 )
+from krellbot.research.holdout_locks import (
+    CODE_HOLDOUT_LOCKS_UNREADABLE,
+    CODE_INVALID_HOLDOUT,
+    HOLDOUT_LOCKS_UNREADABLE_MESSAGE,
+    HOLDOUT_ORDER_MESSAGE,
+    HoldoutLocksUnreadable,
+    holdout_locks_for_strategy,
+)
 from krellbot.research.window_pins import CODE_INVALID_PIN_ID, INVALID_PIN_ID_MESSAGE, is_valid_pin_id
 from krellbot.trust import trust_snapshot
 
 SCHEMA_VERSION = "1"
 SESSION_COOKIE = "krellbot_session"
 CSRF_HEADER = "X-Krellbot-CSRF"
+
+# A strategy id as the pack schema writes it (``pack/schema.json`` ``id``).
+_STRATEGY_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 
 
 def _now_seconds() -> int:
@@ -2523,6 +2534,34 @@ def create_app(
                 status_code=400,
             )
 
+        # Swapped holdout bounds would lock a holdout that guards nothing; they
+        # are refused before a job exists, so no lock is ever written for them.
+        # Bounds that are not a pair of ints stay the run's own refusal.
+        holdout_from_ms = payload.get("holdout_from_ms")
+        holdout_to_ms = payload.get("holdout_to_ms")
+        if type(holdout_from_ms) is int and type(holdout_to_ms) is int and holdout_from_ms > holdout_to_ms:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": CODE_INVALID_HOLDOUT,
+                    "message": HOLDOUT_ORDER_MESSAGE,
+                },
+                status_code=400,
+            )
+
+        # Only ``true`` asks to score a locked holdout; anything but a boolean
+        # (or null, which runs as ``false``) is refused before a job exists.
+        confirmation = payload.get("confirmation")
+        if confirmation is not None and type(confirmation) is not bool:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "invalid_confirmation",
+                    "message": "confirmation must be true or false",
+                },
+                status_code=400,
+            )
+
         # A malformed batch (no strategy, no members or more than eight, a
         # missing field, a window that starts after it ends, a venue outside
         # the research whitelist) is refused before a job exists.
@@ -2804,6 +2843,80 @@ def create_app(
             )
         return JSONResponse(
             {"schema_version": SCHEMA_VERSION, "job_id": snap.id, "state": batch["state"], "batch": batch["batch"]},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/research/holdout-locks/{strategy_id}")
+    async def get_holdout_locks(request: Request, strategy_id: str) -> Response:
+        """Serve a strategy's locked holdouts and every reveal of them, read-only.
+
+        Same session gate as the job read routes (``_gate_get``). One lock per
+        venue, pair and timeframe, with its reveal count and each reveal (when,
+        who, which job and run). No lock carries a score: a confirmation run's
+        backtest result is read from its own job. A strategy with no lock is
+        an empty list; a lock file that cannot be read, or was changed outside
+        Krellbot, is 409 ``holdout_locks_unreadable``.
+
+        Each confirmation job's own record keeps its reveal count too. Each
+        lock names the highest such count (``job_record_reveal_count``);
+        ``missing_locks`` lists markets whose jobs recorded reveals but that
+        have no lock, and ``reveals_missing`` is true when the lock file shows
+        fewer reveals than the job records. That shows a cut reveal, or a
+        lost lock of a market that had a confirmation run; it refuses no run.
+        A lock that was never revealed has no copy on the jobs, so its loss
+        does not show here. The 409 message is fixed text: never a path,
+        never the exception's.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        if _STRATEGY_ID.fullmatch(strategy_id) is None:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "invalid_strategy_id",
+                    "message": "strategy id must be a pack id: lowercase letters, digits and '-'",
+                },
+                status_code=400,
+            )
+        # The job records first, then the lock file: a confirmation job writes
+        # its reveal before its record, so every reveal these records count is
+        # already in the file, and a job that ends between the two reads
+        # cannot show as a lost reveal.
+        on_jobs = s.jobs.recorded_holdout_reveals(strategy_id)
+        try:
+            locks = await asyncio.to_thread(holdout_locks_for_strategy, s.home, strategy_id)
+        except HoldoutLocksUnreadable:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": CODE_HOLDOUT_LOCKS_UNREADABLE,
+                    "message": HOLDOUT_LOCKS_UNREADABLE_MESSAGE,
+                },
+                status_code=409,
+                headers={"Cache-Control": "no-store"},
+            )
+        rows = []
+        for lock in locks:
+            recorded = on_jobs.pop((lock.key.venue, lock.key.pair, lock.key.tf), 0)
+            rows.append({**lock.to_dict(), "reveal_count": lock.reveal_count, "job_record_reveal_count": recorded})
+        missing = [
+            {"venue": venue, "pair": pair, "tf": tf, "job_record_reveal_count": count}
+            for (venue, pair, tf), count in sorted(on_jobs.items())
+        ]
+        return JSONResponse(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "strategy_id": strategy_id,
+                "locks": rows,
+                "missing_locks": missing,
+                "reveals_missing": bool(missing)
+                or any(row["job_record_reveal_count"] > row["reveal_count"] for row in rows),
+            },
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
