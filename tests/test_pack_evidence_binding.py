@@ -42,8 +42,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import krellbot.backtest.receipt as receipt_module
 from krellbot import license as kb_license
 from krellbot import release_policy
+from krellbot.api import jobs as jobs_module
 from krellbot.api.jobs import canonical_receipt_bytes, receipt_canonical_sha256
 from krellbot.application import pack_evidence, pack_library
+from krellbot.application import packs as app_packs
 from krellbot.application import paper as paper_app
 from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
 from krellbot.strategy_ir.v1 import strip_editor
@@ -101,9 +103,12 @@ HISTORICAL_RUN_KEYS = {
     "coverage",
     "in_sample",
 }
-FORWARD_PAPER_KEYS = {"kind", "basis", "label", "binding", "summary", "reason", "ledger_truncated"}
+FORWARD_PAPER_KEYS = {"kind", "basis", "label", "binding", "summary", "reason"}
 LIVE_KEYS = {"kind", "results", "reason"}
 NOT_INSTALLED = "not verifiable: pack bytes not installed"
+NAME_MISMATCH = "not verifiable: the installed pack file's id does not match its file name"
+ID_AMBIGUOUS = "not verifiable: another installed pack file names this pack id with other bytes"
+NOT_CHECKED = "published, not checked"
 
 
 # ---------------------------------------------------------------------------
@@ -237,6 +242,23 @@ def _stored_files(home: Path) -> dict[str, bytes]:
     }
 
 
+def _edit_stored_job(home: Path, job_id: str, edit) -> None:
+    """Rewrite ``research-jobs/<job_id>.json`` through ``edit`` (a test's tampered home only)."""
+
+    path = home / "research-jobs" / f"{job_id}.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    edit(payload)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _restarted(home: Path):
+    """A fresh app over ``home`` (it restores the stored jobs) and its read headers."""
+
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    return app, _read_headers(csrf, session)
+
+
 # ---------------------------------------------------------------------------
 # Paper journal and wallet (synthetic)
 # ---------------------------------------------------------------------------
@@ -277,8 +299,8 @@ def _seed_paper_runs(home: Path) -> None:
       filled as ``STOP_FILL``; both fills join through its ticks.
     * ``other-pack`` bought BTCUSD under ``kb-other-1``: not this pack's.
     * ``manual-sell-9`` is a SUIUSD sell no tick names: never attributed.
-    * A ``live`` tick of ``sma-cross`` names ``manual-sell-9`` as its entry:
-      live ticks are never read as paper, so it joins nothing.
+    * A ``live`` tick of ``sma-cross`` names the buy ``kb-live-1`` as its
+      entry: live ticks are never read as paper, so it joins nothing.
     """
 
     _seed_journal(
@@ -287,7 +309,7 @@ def _seed_paper_runs(home: Path) -> None:
             _tick(ts=T0_S + 3600, pack=PACK_ID, pair="SUIUSD", entry_coid="kb-entry-1"),
             _tick(ts=T0_S + 3600, pack="other-pack", pair="BTCUSD", entry_coid="kb-other-1"),
             _tick(ts=T0_S + 3 * 3600, pack=PACK_ID, pair="SUIUSD", entry_coid="", stop_fill_ids=[STOP_FILL]),
-            _tick(ts=T0_S + 4 * 3600, pack=PACK_ID, pair="SUIUSD", mode="live", entry_coid="manual-sell-9"),
+            _tick(ts=T0_S + 4 * 3600, pack=PACK_ID, pair="SUIUSD", mode="live", entry_coid="kb-live-1"),
         ],
     )
     _seed_wallet(
@@ -298,6 +320,7 @@ def _seed_paper_runs(home: Path) -> None:
             _fill("kb-other-1", "BTCUSD", "buy", T0_MS + HOUR_MS + 6),
             _fill(STOP_FILL, "SUIUSD", "sell", T0_MS + 3 * HOUR_MS, kind="stop", order_coid="kb-entry-1"),
             _fill("manual-sell-9", "SUIUSD", "sell", T0_MS + 4 * HOUR_MS),
+            _fill("kb-live-1", "SUIUSD", "buy", T0_MS + 4 * HOUR_MS + 5),
         ],
     )
 
@@ -361,7 +384,7 @@ def test_a_research_run_of_the_installed_pack_bytes_binds_to_its_evidence(home: 
     for key in ("bars_per_year", "volatility_pct", "sharpe", "sortino", "win_rate_pct", "profit_factor", "expectancy"):
         assert risk[key] is None or isinstance(risk[key], str), key
     assert historical["refused"] == []
-    assert historical["trials"] == {"runs_recorded": 1, "variants_tried": 1}
+    assert historical["trials"] == {"runs_recorded": 1, "distinct_pack_sha256": 1}
     assert historical["out_of_sample"] == "unavailable"
     assert "holdout" in historical["out_of_sample_reason"]
     costs = {
@@ -414,7 +437,7 @@ def test_a_run_of_other_pack_bytes_under_the_same_pack_id_is_refused(home: Path)
 
     assert [entry["run_id"] for entry in historical["runs"]] == [bound_run["run_id"]]
     assert historical["refused"] == [{"run_id": variant_run["run_id"], "code": "pack_sha256_mismatch"}]
-    assert historical["trials"] == {"runs_recorded": 3, "variants_tried": 2}
+    assert historical["trials"] == {"runs_recorded": 3, "distinct_pack_sha256": 2}
 
 
 def test_changing_the_installed_pack_bytes_refuses_the_runs_of_the_old_bytes(home: Path) -> None:
@@ -477,6 +500,147 @@ def test_bind_refuses_evidence_whose_pack_sha256_does_not_match_the_local_bytes(
     assert refused.value.code == "pack_sha256_mismatch"
 
 
+def _receipt_names_other_bytes(payload: dict) -> None:
+    receipt = payload["result"]["legacy_receipt"]
+    receipt["pack_sha256"] = _identity(_variant_pack())
+    # The run record's digest is re-pinned to the edited receipt: only the receipt's pack check can refuse it.
+    payload["run"]["receipt_canonical_sha256"] = receipt_canonical_sha256(receipt)
+
+
+def _run_record_names_other_bytes(payload: dict) -> None:
+    # The receipt and its digest still name these bytes: only the run record's pack check can refuse it.
+    payload["run"]["inputs"]["pack_sha256"] = _identity(_variant_pack())
+
+
+def _receipt_edited_after_its_digest(payload: dict) -> None:
+    # Both still name these bytes; the stored digest no longer matches the receipt.
+    payload["result"]["legacy_receipt"]["metrics"]["trade_count"] += 1
+
+
+@pytest.mark.parametrize(
+    ("edit", "code"),
+    [
+        (_receipt_names_other_bytes, "pack_sha256_mismatch"),
+        (_run_record_names_other_bytes, "pack_sha256_mismatch"),
+        (_receipt_edited_after_its_digest, "run_unverified"),
+    ],
+    ids=["receipt-names-other-bytes", "run-record-names-other-bytes", "receipt-edited-after-its-digest"],
+)
+def test_a_stored_run_whose_receipt_and_run_record_disagree_is_refused_never_shown(home: Path, edit, code) -> None:
+    pack_path = _install_pack(home, _fixture_pack())
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+    job_id = _run(app, csrf, session, _request(pack_path, _fixture_csv(home)))
+    run_id = _job_reads(app, headers, job_id)["run"]["run"]["run_id"]
+    assert [entry["run_id"] for entry in _evidence(app, headers)["results"]["historical"]["runs"]] == [run_id]
+
+    _edit_stored_job(home, job_id, edit)
+    app, headers = _restarted(home)
+    record = _evidence(app, headers)
+
+    historical = record["results"]["historical"]
+    assert historical["runs"] == []
+    assert historical["refused"] == [{"run_id": run_id, "code": code}]
+    assert historical["trials"]["runs_recorded"] == 1
+    assert record["validation"]["status"] == "no_results"
+
+
+def test_evidence_binds_the_pack_file_the_packs_row_reads(home: Path) -> None:
+    # A copy that keeps the id sorts first ("-" < "."); the Packs row and Update and Deploy read sma-cross.json.
+    real = _install_pack(home, _fixture_pack())
+    copy_path = _write(home / "packs" / "sma-cross-copy.json", json.dumps(_variant_pack()))
+    csv_path = _fixture_csv(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+    real_run = _job_reads(app, headers, _run(app, csrf, session, _request(real, csv_path)))["run"]["run"]
+    copy_run = _job_reads(app, headers, _run(app, csrf, session, _request(copy_path, csv_path)))["run"]["run"]
+    assert [row["pack_id"] for row in app_packs.list_packs(home)] == [PACK_ID]
+    # With the copy present, two installed files name the id with different bytes: nothing binds.
+    assert _evidence(app, headers)["verification"] == ID_AMBIGUOUS
+
+    # Rename the copy to its own id: the evidence binds sma-cross.json, and the copy's run is refused.
+    copy_path.write_text(json.dumps({**_variant_pack(), "id": "sma-cross-copy"}), encoding="utf-8")
+    record = _evidence(app, headers)
+
+    assert record["verification"] == "bound"
+    assert record["pack_sha256"] == _identity(_fixture_pack()) == real_run["inputs"]["pack_sha256"]
+    historical = record["results"]["historical"]
+    assert [entry["run_id"] for entry in historical["runs"]] == [real_run["run_id"]]
+    assert historical["refused"] == [{"run_id": copy_run["run_id"], "code": "pack_sha256_mismatch"}]
+
+
+@pytest.mark.parametrize("copy_at", ["packs/sma-cross-copy.json", "packs/community/sma-cross.json"])
+def test_another_installed_file_naming_the_pack_id_with_other_bytes_reads_not_verifiable(
+    home: Path, copy_at: str
+) -> None:
+    real = _install_pack(home, _fixture_pack())
+    copy_path = _write(home / copy_at, json.dumps(_variant_pack()))
+    csv_path = _fixture_csv(home)
+    kb_license.write_catalogue_cache(
+        home, _catalogue({"id": PACK_ID, "tier": "free", "pack_sha256": _identity(_fixture_pack())})
+    )
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+    _run(app, csrf, session, _request(real, csv_path))
+    _run(app, csrf, session, _request(copy_path, csv_path))
+
+    record = _evidence(app, headers)
+
+    assert record["pack_id"] == PACK_ID
+    assert record["verification"] == ID_AMBIGUOUS
+    assert record["pack_sha256"] is None
+    assert record["results"] is None
+    assert record["validation"] == {"status": "not_verifiable", "message": ID_AMBIGUOUS}
+    assert record["fee_and_slippage"] == {"historical": [], "forward_paper": []}
+    # The catalogue's claim is not checked against either file.
+    assert record["published"]["pack_sha256_status"] == ID_AMBIGUOUS
+    assert record["published"]["code"] is None
+    assert record["evidence_sha256"] == _digest_without_itself(record)
+
+
+def test_another_installed_file_with_the_same_receipt_identity_still_binds(home: Path) -> None:
+    _install_pack(home, _fixture_pack())
+    # Editor keys only: other raw bytes, the same receipt identity.
+    _write(home / "packs" / "community" / "sma-cross.json", json.dumps({**_fixture_pack(), "layout": {"zoom": 2}}))
+    _write(home / "packs" / "sma-cross-editor.json", json.dumps({**_fixture_pack(), "x": 10, "y": 20}))
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+
+    record = _evidence(app, _read_headers(csrf, session))
+
+    assert record["verification"] == "bound"
+    assert record["pack_sha256"] == _identity(_fixture_pack())
+
+
+@pytest.mark.parametrize(
+    ("files", "requested"),
+    [
+        ({"foo.json": "bar"}, "bar"),
+        ({"bar.json": "foo", "other.json": "bar"}, "bar"),
+        ({"bar.json": "foo", "other.json": "bar"}, "foo"),
+    ],
+    ids=["only-another-file-names-the-id", "the-id-file-names-another-id", "the-id-is-named-under-another-file"],
+)
+def test_an_installed_file_whose_id_differs_from_its_file_name_never_binds(
+    home: Path, files: dict[str, str], requested: str
+) -> None:
+    for name, pack_id in files.items():
+        _write(home / "packs" / name, json.dumps({**_fixture_pack(), "id": pack_id}))
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+
+    record = _evidence(app, _read_headers(csrf, session), requested)
+
+    assert record["pack_id"] == requested
+    assert record["verification"] == NAME_MISMATCH
+    assert record["pack_sha256"] is None
+    assert record["results"] is None
+    assert record["validation"] == {"status": "not_verifiable", "message": NAME_MISMATCH}
+
+
 # ---------------------------------------------------------------------------
 # 2. Kinds never merge
 # ---------------------------------------------------------------------------
@@ -536,6 +700,27 @@ def test_historical_forward_paper_and_live_results_never_merge(home: Path) -> No
     assert refused.value.code == "unknown_kind"
 
 
+def test_bind_refuses_a_record_whose_section_names_another_kind(home: Path) -> None:
+    _install_pack(home, _fixture_pack())
+    _seed_paper_runs(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    record = _evidence(app, _read_headers(csrf, session))
+    local = _identity(_fixture_pack())
+
+    for kind in ("historical", "forward_paper", "live"):
+        for other in ("historical", "forward_paper", "live", "backtest"):
+            if other == kind:
+                continue
+            renamed = copy.deepcopy(record)
+            renamed["results"][kind]["kind"] = other
+            # Re-digested, so only the section's kind can refuse it.
+            renamed["evidence_sha256"] = pack_evidence.evidence_sha256(renamed)
+            with pytest.raises(pack_evidence.EvidenceRefused) as refused:
+                pack_evidence.bind(renamed, local_pack_sha256=local)
+            assert refused.value.code == "kinds_mixed", (kind, other)
+
+
 # ---------------------------------------------------------------------------
 # 3. Catalogue packs without installed bytes
 # ---------------------------------------------------------------------------
@@ -575,9 +760,10 @@ def test_a_catalogue_pack_without_installed_bytes_reads_not_verifiable(home: Pat
     assert record["results"] is None
     assert record["published"] == {
         "pack_sha256": claimed,
-        "evidence_sha256": digest,
-        "status": NOT_INSTALLED,
+        "pack_sha256_status": NOT_INSTALLED,
         "code": None,
+        "evidence_sha256": digest,
+        "evidence_sha256_status": NOT_CHECKED,
     }
     assert record["validation"] == {"status": "not_verifiable", "message": NOT_INSTALLED}
     assert record["fee_and_slippage"] == {"historical": [], "forward_paper": []}
@@ -600,9 +786,10 @@ def test_a_catalogue_claim_is_checked_against_the_installed_pack_bytes(home: Pat
     kb_license.write_catalogue_cache(home, _catalogue({"id": PACK_ID, "tier": "free", "pack_sha256": local}))
     assert _evidence(app, headers)["published"] == {
         "pack_sha256": local,
-        "evidence_sha256": None,
-        "status": "matches",
+        "pack_sha256_status": "matches",
         "code": None,
+        "evidence_sha256": None,
+        "evidence_sha256_status": None,
     }
 
     other = _identity(_variant_pack())
@@ -612,12 +799,38 @@ def test_a_catalogue_claim_is_checked_against_the_installed_pack_bytes(home: Pat
     record = _evidence(app, headers)
     assert record["published"] == {
         "pack_sha256": other,
-        "evidence_sha256": "c" * 64,
-        "status": "refused",
+        "pack_sha256_status": "refused",
         "code": "pack_sha256_mismatch",
+        "evidence_sha256": "c" * 64,
+        "evidence_sha256_status": NOT_CHECKED,
     }
     # The local record still binds the installed bytes, not the catalogue's claim.
     assert record["pack_sha256"] == local
+    assert record["verification"] == "bound"
+
+
+def test_a_published_evidence_digest_is_shown_as_published_and_never_as_checked(home: Path) -> None:
+    _install_pack(home, _fixture_pack())
+    local = _identity(_fixture_pack())
+    # Anyone can compute the identity of a public pack and pair it with any evidence digest.
+    kb_license.write_catalogue_cache(
+        home, _catalogue({"id": PACK_ID, "tier": "free", "pack_sha256": local, "evidence_sha256": "d" * 64})
+    )
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+
+    record = _evidence(app, _read_headers(csrf, session))
+
+    assert record["published"] == {
+        "pack_sha256": local,
+        "pack_sha256_status": "matches",
+        "code": None,
+        "evidence_sha256": "d" * 64,
+        "evidence_sha256_status": "published, not checked",
+    }
+    # No bare "status" that a screen could read as covering the evidence digest too.
+    assert "status" not in record["published"]
+    assert record["evidence_sha256"] != "d" * 64
     assert record["verification"] == "bound"
 
 
@@ -642,7 +855,6 @@ def test_forward_paper_summary_joins_fills_through_entry_coid_and_stop_fill_ids(
     assert forward["basis"] == "paper"
     assert "not live" in forward["label"].lower()
     assert forward["reason"] is None
-    assert forward["ledger_truncated"] is False
     assert forward["binding"]["by"] == "pack_id"
     assert forward["binding"]["pack_bytes_verified"] is False
     assert forward["summary"] == {
@@ -654,7 +866,7 @@ def test_forward_paper_summary_joins_fills_through_entry_coid_and_stop_fill_ids(
                 "tick_count": 2,
                 "first_tick_ts": T0_S + 3600,
                 "last_tick_ts": T0_S + 3 * 3600,
-                "fill_count": 2,
+                "joined_fill_count": 2,
                 "entry_fill_count": 1,
                 "stop_fill_count": 1,
                 "costs": {"fee_model": "taker, per side", "fee_bps": 40, "slippage_bps": 5},
@@ -664,7 +876,7 @@ def test_forward_paper_summary_joins_fills_through_entry_coid_and_stop_fill_ids(
             "kind": "forward_paper",
             "run_count": 1,
             "tick_count": 2,
-            "fill_count": 2,
+            "joined_fill_count": 2,
             "entry_fill_count": 1,
             "stop_fill_count": 1,
         },
@@ -679,8 +891,8 @@ def test_forward_paper_never_joins_through_a_fill_events_pack_field(home: Path, 
     _seed_paper_runs(home)
     real = paper_app.project_forward_paper_ledger
 
-    def ledger_naming_the_pack(path: Path) -> dict:
-        body = real(path)
+    def ledger_naming_the_pack(path: Path, **kwargs) -> dict:
+        body = real(path, **kwargs)
         for event in body["events"]:
             if event["kind"] == "fill":
                 event["pack"] = PACK_ID
@@ -692,8 +904,8 @@ def test_forward_paper_never_joins_through_a_fill_events_pack_field(home: Path, 
 
     summary = _evidence(app, _read_headers(csrf, session))["results"]["forward_paper"]["summary"]
 
-    # kb-other-1 and manual-sell-9 now say "sma-cross"; neither joins a tick.
-    assert summary["combined"]["fill_count"] == 2
+    # kb-other-1, manual-sell-9 and kb-live-1 now say "sma-cross"; none joins a paper tick.
+    assert summary["combined"]["joined_fill_count"] == 2
     assert [(r["venue"], r["pair"]) for r in summary["runs"]] == [("kraken", "SUIUSD")]
 
 
@@ -714,6 +926,113 @@ def test_forward_paper_summary_reads_unavailable_without_a_join(home: Path) -> N
     assert forward["summary"] == "unavailable"
     assert forward["reason"] == "No paper fill joins this pack's journal ticks."
     assert _evidence(app, headers)["fee_and_slippage"]["forward_paper"] == []
+
+
+def test_forward_paper_joins_a_fill_only_on_the_venue_and_pair_of_the_tick_that_names_it(home: Path) -> None:
+    _install_pack(home, _fixture_pack())
+    _seed_journal(
+        home,
+        [
+            _tick(ts=T0_S + 3600, pack=PACK_ID, pair="SUIUSD", entry_coid="kb-entry-1", stop_fill_ids=["stop-1"]),
+            _tick(ts=T0_S + 3600, pack=PACK_ID, pair="BTCUSD", entry_coid=""),
+            _tick(ts=T0_S + 3600, pack=PACK_ID, pair="SUIUSD", venue="coinbase", entry_coid=""),
+        ],
+    )
+    # The same coids on another pair, and on another venue: never this tick's fills.
+    _seed_wallet(
+        home,
+        "kraken",
+        [
+            _fill("kb-entry-1", "BTCUSD", "buy", T0_MS + HOUR_MS + 1),
+            _fill("stop-1", "BTCUSD", "sell", T0_MS + HOUR_MS + 2),
+            _fill("kb-entry-1", "SUIUSD", "buy", T0_MS + HOUR_MS + 3),
+        ],
+    )
+    _seed_wallet(
+        home,
+        "coinbase",
+        [
+            _fill("kb-entry-1", "SUIUSD", "buy", T0_MS + HOUR_MS + 4),
+            _fill("stop-1", "SUIUSD", "sell", T0_MS + HOUR_MS + 5),
+        ],
+    )
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+
+    summary = _evidence(app, _read_headers(csrf, session))["results"]["forward_paper"]["summary"]
+
+    counts = {
+        (run["venue"], run["pair"]): (run["joined_fill_count"], run["entry_fill_count"], run["stop_fill_count"])
+        for run in summary["runs"]
+    }
+    assert counts == {
+        ("coinbase", "SUIUSD"): (0, 0, 0),
+        ("kraken", "BTCUSD"): (0, 0, 0),
+        ("kraken", "SUIUSD"): (1, 1, 0),
+    }
+
+
+def test_forward_paper_counts_an_entry_only_as_a_buy_and_a_stop_only_as_a_sell(home: Path) -> None:
+    _install_pack(home, _fixture_pack())
+    _seed_journal(
+        home, [_tick(ts=T0_S + 3600, pack=PACK_ID, pair="SUIUSD", entry_coid="kb-entry-1", stop_fill_ids=["stop-1"])]
+    )
+    # A sell under the entry coid and a buy under the stop fill id join nothing.
+    _seed_wallet(
+        home,
+        "kraken",
+        [
+            _fill("kb-entry-1", "SUIUSD", "sell", T0_MS + HOUR_MS + 1),
+            _fill("stop-1", "SUIUSD", "buy", T0_MS + HOUR_MS + 2),
+        ],
+    )
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+
+    forward = _evidence(app, headers)["results"]["forward_paper"]
+    assert forward["summary"] == "unavailable"
+    assert forward["reason"] == "No paper fill joins this pack's journal ticks."
+
+    _seed_wallet(
+        home,
+        "kraken",
+        [
+            _fill("kb-entry-1", "SUIUSD", "buy", T0_MS + HOUR_MS + 1),
+            _fill("stop-1", "SUIUSD", "sell", T0_MS + HOUR_MS + 2),
+        ],
+    )
+    combined = _evidence(app, headers)["results"]["forward_paper"]["summary"]["combined"]
+    assert (combined["joined_fill_count"], combined["entry_fill_count"], combined["stop_fill_count"]) == (2, 1, 1)
+
+
+@pytest.mark.parametrize("surplus", [0, 1], ids=["at-the-wire-cap", "one-past-the-wire-cap"])
+def test_forward_paper_counts_every_ledger_event_at_and_past_the_wire_cap(home: Path, surplus: int) -> None:
+    cap = paper_app.FORWARD_PAPER_LEDGER_MAX_EVENTS
+    _install_pack(home, _fixture_pack())
+    # A busy pack's older ticks fill the wire ledger; this pack's tick and fill are the newest events.
+    busy = [_tick(ts=T0_S + i, pack="busy-pack", pair="BTCUSD") for i in range(cap - 2 + surplus)]
+    late = T0_S + 2 * cap
+    _seed_journal(home, [*busy, _tick(ts=late, pack=PACK_ID, pair="SUIUSD", entry_coid="kb-entry-1")])
+    _seed_wallet(home, "kraken", [_fill("kb-entry-1", "SUIUSD", "buy", late * 1000 + 5)])
+    wire = paper_app.project_forward_paper_ledger(home)["events"]
+    assert len(wire) == cap
+    # One past the cap, the wire drops the newest event: this pack's fill.
+    assert [event["kind"] for event in wire].count("fill") == (1 - surplus)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+
+    forward = _evidence(app, _read_headers(csrf, session))["results"]["forward_paper"]
+
+    assert set(forward) == FORWARD_PAPER_KEYS
+    assert forward["summary"]["combined"] == {
+        "kind": "forward_paper",
+        "run_count": 1,
+        "tick_count": 1,
+        "joined_fill_count": 1,
+        "entry_fill_count": 1,
+        "stop_fill_count": 0,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -899,6 +1218,85 @@ def test_no_evidence_response_carries_a_filesystem_path(home: Path) -> None:
         for text in strings(json.loads(raw)):
             for fragment in fragments:
                 assert fragment not in text, (pack_id, fragment, text)
+
+
+UNAVAILABLE_BODY = {
+    "schema_version": "1",
+    "code": "evidence_unavailable",
+    "message": "Krellbot could not read this pack's evidence.",
+}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError("/home/secret/journal unreadable"), KeyError("/home/secret"), RecursionError("/home/secret too deep")],
+    ids=["os-error", "key-error", "recursion-error"],
+)
+@pytest.mark.parametrize("where", ["paper-ledger", "job-store"])
+def test_any_failure_while_building_evidence_is_a_500_in_the_house_shape_without_its_text(
+    home: Path, monkeypatch, error: BaseException, where: str
+) -> None:
+    _install_pack(home, _fixture_pack())
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+
+    def fail(*_args, **_kwargs):
+        raise error
+
+    if where == "paper-ledger":
+        monkeypatch.setattr(paper_app, "project_forward_paper_ledger", fail)
+    else:
+        monkeypatch.setattr(jobs_module.JobManager, "run_evidence", fail)
+
+    status, flat, raw = _get_raw(app, f"/api/v1/packs/{PACK_ID}/evidence", _read_headers(csrf, session))
+
+    assert status == 500
+    assert json.loads(raw) == UNAVAILABLE_BODY
+    assert flat.get("cache-control") == "no-store"
+    assert b"secret" not in raw and type(error).__name__.encode() not in raw
+
+
+def test_evidence_reads_only_the_requested_packs_runs_and_side_cars(home: Path, monkeypatch) -> None:
+    other = _write(home / "packs" / "other.json", json.dumps({**_fixture_pack(), "id": "other"}))
+    pack_path = _install_pack(home, _fixture_pack())
+    csv_path = _fixture_csv(home)
+    kb_license.write_catalogue_cache(home, _catalogue({"id": "free-dual-ma", "tier": "free"}))
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _read_headers(csrf, session)
+    for fee in (10, 11):
+        _run(app, csrf, session, _request(other, csv_path, fee_bps=fee))
+    mine = _job_reads(app, headers, _run(app, csrf, session, _request(pack_path, csv_path)))["run"]["run"]
+    reads: list[dict] = []
+    side_cars: list[str] = []
+    real_run_evidence = jobs_module.JobManager.run_evidence
+    real_analytics_for = jobs_module.JobManager.analytics_for
+
+    def counting_run_evidence(self, **kwargs):
+        reads.append(kwargs)
+        return real_run_evidence(self, **kwargs)
+
+    def counting_analytics_for(self, job_id):
+        side_cars.append(job_id)
+        return real_analytics_for(self, job_id)
+
+    monkeypatch.setattr(jobs_module.JobManager, "run_evidence", counting_run_evidence)
+    monkeypatch.setattr(jobs_module.JobManager, "analytics_for", counting_analytics_for)
+
+    record = _evidence(app, headers)
+
+    local = _identity(_fixture_pack())
+    assert reads == [{"strategy_id": PACK_ID, "pack_sha256": local}]
+    assert len(side_cars) == 1
+    assert [entry["run_id"] for entry in record["results"]["historical"]["runs"]] == [mine["run_id"]]
+    assert record["results"]["historical"]["trials"] == {"runs_recorded": 1, "distinct_pack_sha256": 1}
+
+    # An unknown pack and a pack with no bytes to bind read no job at all.
+    reads.clear()
+    side_cars.clear()
+    assert _get(app, "/api/v1/packs/no-such-pack/evidence", headers)[0] == 404
+    assert _evidence(app, headers, "free-dual-ma")["verification"] == NOT_INSTALLED
+    assert reads == [] and side_cars == []
 
 
 # ---------------------------------------------------------------------------

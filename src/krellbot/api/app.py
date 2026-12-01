@@ -4812,7 +4812,9 @@ def create_app(
         empty. A pack whose bytes are not installed reads ``not verifiable:
         pack bytes not installed``. A malformed ``pack_id`` is 400
         ``invalid_pack_id``; one no state source knows is 404
-        ``pack_not_found``. Messages are fixed: no exception text or path.
+        ``pack_not_found``; any failure while building the record is 500
+        ``evidence_unavailable``. Messages are fixed: no exception text or
+        path.
         """
 
         from krellbot.application import pack_evidence as pack_evidence_app
@@ -4834,8 +4836,8 @@ def create_app(
                 headers={"Cache-Control": "no-store"},
             )
         try:
-            record = pack_evidence_app.build_pack_evidence(s.home, safe_id, runs=s.jobs.run_evidence())
-        except (OSError, TypeError, ValueError):
+            record = pack_evidence_app.build_pack_evidence(s.home, safe_id, read_runs=s.jobs.run_evidence)
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             # Never the exception text (CodeQL: information exposure).
             return JSONResponse(
                 {

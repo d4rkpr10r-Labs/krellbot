@@ -1571,7 +1571,7 @@ def _forward_ledger_safe_detail(detail: object) -> dict:
     return cleaned if isinstance(cleaned, dict) else {}
 
 
-def project_forward_paper_ledger(home: Path) -> dict:
+def project_forward_paper_ledger(home: Path, *, max_events: int | None = FORWARD_PAPER_LEDGER_MAX_EVENTS) -> dict:
     """Forward (oldest→newest) paper evidence ledger for outsider reproduction.
 
     Projects journal-backed ticks and refusals, paper-state fills, and
@@ -1581,6 +1581,10 @@ def project_forward_paper_ledger(home: Path) -> dict:
     qty/price and owned cash stay off the wire; the body is labeled ``mode:
     paper`` / ``presentation: local_evidence``. Read-only over
     ``<home>/journal`` + ``<home>/run/paper-*.json`` + paper armed config.
+
+    ``max_events`` caps the list, dropping the newest surplus, so the wire
+    stays bounded. ``None`` keeps every event, for an in-process reader
+    that only counts them (the pack evidence record, M29.11).
     """
 
     home = Path(home)
@@ -1713,8 +1717,8 @@ def project_forward_paper_ledger(home: Path) -> dict:
             str(row.get("pair") or ""),
         )
     )
-    if len(events) > FORWARD_PAPER_LEDGER_MAX_EVENTS:
-        events = events[:FORWARD_PAPER_LEDGER_MAX_EVENTS]
+    if max_events is not None and len(events) > max_events:
+        events = events[:max_events]
 
     return {
         "schema_version": SCHEMA_VERSION,

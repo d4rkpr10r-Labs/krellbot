@@ -332,17 +332,20 @@ def _row_from_download_pending(pack_id: str, marker: dict | None = None) -> Pack
     )
 
 
-def installed_packs(home: Path) -> dict[str, dict]:
-    """Every installed pack file's JSON object, keyed by its ``id``.
+def installed_pack_files(home: Path) -> list[tuple[str, dict]]:
+    """Every installed ``*.json`` file as ``(file name, JSON object)``, in lookup order.
 
     Lists ``<home>/packs``, then ``packs/community``, then
-    ``packs/catalog`` and reads each ``*.json`` file found there; the
-    first file naming an id wins. Paths come only from the listing, never
-    from a caller's id, so a requested id can be matched against the keys
-    without reaching a path expression.
+    ``packs/catalog``, each in sorted order, and reads every ``*.json``
+    file found there that holds a JSON object. That root order is the one
+    ``_installed_pack`` (the Packs row) tries ``<id>.json`` in, so the
+    first entry named ``<id>.json`` is the file the row reads. Paths come
+    only from the listing, never from a caller's id, so a requested id
+    can be matched against these names and ids without reaching a path
+    expression.
     """
     home = Path(home)
-    installed: dict[str, dict] = {}
+    files: list[tuple[str, dict]] = []
     for root in (
         home / "packs",
         home / "packs" / "community",
@@ -354,13 +357,27 @@ def installed_packs(home: Path) -> dict[str, dict]:
             data = _read_json(path)
             if data is None:
                 continue
-            pack_id = data.get("id")
-            if not isinstance(pack_id, str) or not pack_id:
-                continue
-            # First match wins (packs/ then community/ then catalog/),
-            # mirroring the resolution order in the dashboard arm
-            # affordance.
-            installed.setdefault(pack_id, data)
+            files.append((path.name, data))
+    return files
+
+
+def installed_packs(home: Path) -> dict[str, dict]:
+    """Every installed pack file's JSON object, keyed by its ``id``.
+
+    Reads the files ``installed_pack_files`` lists; the first file naming
+    an id wins. Paths come only from the listing, never from a caller's
+    id, so a requested id can be matched against the keys without
+    reaching a path expression.
+    """
+    installed: dict[str, dict] = {}
+    for _name, data in installed_pack_files(home):
+        pack_id = data.get("id")
+        if not isinstance(pack_id, str) or not pack_id:
+            continue
+        # First match wins (packs/ then community/ then catalog/),
+        # mirroring the resolution order in the dashboard arm
+        # affordance.
+        installed.setdefault(pack_id, data)
     return installed
 
 
@@ -486,6 +503,7 @@ __all__ = [
     "PackRow",
     "classify",
     "collect_pack_ids",
+    "installed_pack_files",
     "installed_packs",
     "installed_revision_id",
     "list_packs",

@@ -13,10 +13,10 @@ stored; building it writes nothing:
     refused, never shown as a result. Every recorded run of the pack id,
     failed and cancelled ones included, counts as a trial.
   * ``forward_paper``: paper fills joined to the pack only through its paper
-    journal ticks' ``entry_coid`` and ``stop_fill_ids`` (the KQ-01 / KQ-08
-    attribution), never through a fill event's own ``pack`` field, which is
-    empty. Counts only: no quantity, price or P&L. With no join the summary
-    reads ``unavailable``.
+    journal ticks' ``entry_coid`` (a buy) and ``stop_fill_ids`` (a sell)
+    (the KQ-01 / KQ-08 attribution), never through a fill event's own
+    ``pack`` field, which is empty. Counts only: no quantity, price or P&L.
+    With no join the summary reads ``unavailable``.
   * ``live``: always empty here; while the release is paper only there is
     nothing to record, and live state is never read.
 
@@ -26,6 +26,13 @@ local bytes, that files a result under another kind, or that no longer
 matches its own ``evidence_sha256``. A pack whose bytes are not installed (a
 catalogue pack: Install writes only a ``.download_pending.json`` marker)
 reads ``not verifiable: pack bytes not installed``.
+
+The pack bytes are the file the Packs row reads: the first ``<id>.json`` in
+``packs``, ``packs/community``, ``packs/catalog`` (``packs.classify``, Update
+and Deploy resolve it the same way), and its own ``id`` must be that id.
+When that file names another id, or another installed file names the same
+id with other bytes, the record reads not verifiable with a plain reason
+and binds nothing.
 
 Historical numbers are simulated backtest figures and paper numbers are
 simulated fills, never market performance. Out-of-sample metrics stay
@@ -38,7 +45,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +67,9 @@ EVIDENCE_KINDS: tuple[str, ...] = (KIND_HISTORICAL, KIND_FORWARD_PAPER, KIND_LIV
 
 VERIFICATION_BOUND = "bound"
 VERIFICATION_NOT_INSTALLED = "not verifiable: pack bytes not installed"
+VERIFICATION_NAME_MISMATCH = "not verifiable: the installed pack file's id does not match its file name"
+VERIFICATION_ID_AMBIGUOUS = "not verifiable: another installed pack file names this pack id with other bytes"
+PUBLISHED_EVIDENCE_NOT_CHECKED = "published, not checked"
 UNAVAILABLE = "unavailable"
 
 CODE_PACK_SHA256_MISMATCH = "pack_sha256_mismatch"
@@ -103,8 +113,10 @@ METHODOLOGY: dict[str, str] = {
         "A run counts only when its stored receipt names these bytes. Its metrics are simulated and in-sample."
     ),
     KIND_FORWARD_PAPER: (
-        "Paper fills join this pack only through its paper journal ticks' entry_coid and stop_fill_ids, "
-        "never through a fill's own pack field. Paper fills are simulated."
+        "Paper fills join this pack only through its paper journal ticks: a buy under an entry_coid "
+        "and a sell under a stop_fill_id, never a fill's own pack field. joined_fill_count counts only "
+        "those entry and stop fills; signal-exit sells carry no journaled id and are not counted. "
+        "Paper fills are simulated."
     ),
     KIND_LIVE: "Live results stay apart from historical and paper results. This record holds none.",
 }
@@ -204,7 +216,7 @@ def combine(kind: str, results: Sequence[dict]) -> dict:
         }
     if kind == KIND_FORWARD_PAPER:
         out: dict[str, Any] = {"kind": kind, "run_count": len(results)}
-        for key in ("tick_count", "fill_count", "entry_fill_count", "stop_fill_count"):
+        for key in ("tick_count", "joined_fill_count", "entry_fill_count", "stop_fill_count"):
             out[key] = sum(int(result[key]) for result in results)
         return out
     return {"kind": kind, "count": len(results)}
@@ -301,12 +313,19 @@ def _historical_run(row: dict, *, local: str) -> dict:
 
 
 def _historical(runs: Iterable[dict], *, local: str, strategy_id: str) -> dict:
-    """The historical section: runs of these bytes, refusals and the trial count."""
+    """The historical section: runs of these bytes, refusals and the trial count.
+
+    ``trials.runs_recorded`` counts every recorded run of this pack id, and
+    ``trials.distinct_pack_sha256`` the distinct pack bytes those runs name,
+    across every dataset. (M29.1's per-run ``variants_tried`` counts only
+    within one ``data_manifest_sha256``; this is a different count, so it
+    has a different name.)
+    """
 
     entries: dict[tuple[str, str], dict] = {}
     refused: set[tuple[str, str]] = set()
     trials = 0
-    variants: set[str] = set()
+    distinct_packs: set[str] = set()
     for row in runs:
         run = row.get("run") if isinstance(row, dict) else None
         if not isinstance(run, dict):
@@ -319,7 +338,7 @@ def _historical(runs: Iterable[dict], *, local: str, strategy_id: str) -> dict:
         # Every recorded run of this pack id is a trial, whatever bytes or state.
         trials += 1
         if run_pack is not None:
-            variants.add(run_pack)
+            distinct_packs.add(run_pack)
         if not isinstance(row.get("receipt"), dict):
             continue  # not succeeded: a trial, never a result
         try:
@@ -338,7 +357,7 @@ def _historical(runs: Iterable[dict], *, local: str, strategy_id: str) -> dict:
         "out_of_sample": UNAVAILABLE,
         "out_of_sample_reason": OUT_OF_SAMPLE_REASON,
         "refused": [{"run_id": run_id or None, "code": code} for run_id, code in sorted(refused)],
-        "trials": {"runs_recorded": trials, "variants_tried": len(variants)},
+        "trials": {"runs_recorded": trials, "distinct_pack_sha256": len(distinct_packs)},
     }
 
 
@@ -346,9 +365,14 @@ def _historical(runs: Iterable[dict], *, local: str, strategy_id: str) -> dict:
 
 
 def _forward_paper(home: Path, strategy_id: str) -> dict:
-    """The forward-paper section: fills joined through this pack's paper ticks."""
+    """The forward-paper section: fills joined through this pack's paper ticks.
 
-    ledger = paper_app.project_forward_paper_ledger(home)
+    Reads the whole ledger (``max_events=None``): the wire cap drops the
+    newest events of every pack, so a busy pack would otherwise freeze this
+    pack's counts. Only counts leave this function.
+    """
+
+    ledger = paper_app.project_forward_paper_ledger(home, max_events=None)
     events = ledger.get("events") if isinstance(ledger, dict) else None
     events = [event for event in events if isinstance(event, dict)] if isinstance(events, list) else []
 
@@ -383,9 +407,11 @@ def _forward_paper(home: Path, strategy_id: str) -> dict:
         # The fill's own ``pack`` field is never read: only the ticks attribute it.
         detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
         key = (_text(event.get("venue")), _text(event.get("pair")), _text(detail.get("coid")))
-        if key in stop_fill_ids:
+        side = detail.get("side")
+        # An entry is a buy and a protective stop a sell; any other side under those ids joins nothing.
+        if key in stop_fill_ids and side == "sell":
             runs[key[:2]]["stop"] += 1
-        elif key in entry_coids:
+        elif key in entry_coids and side == "buy":
             runs[key[:2]]["entry"] += 1
 
     rows = []
@@ -400,7 +426,7 @@ def _forward_paper(home: Path, strategy_id: str) -> dict:
                 "tick_count": run["tick_count"],
                 "first_tick_ts": run["first"],
                 "last_tick_ts": run["last"],
-                "fill_count": run["entry"] + run["stop"],
+                "joined_fill_count": run["entry"] + run["stop"],
                 "entry_fill_count": run["entry"],
                 "stop_fill_count": run["stop"],
                 "costs": {key: assumptions.get(key) for key in ("fee_model", "fee_bps", "slippage_bps")},
@@ -409,7 +435,7 @@ def _forward_paper(home: Path, strategy_id: str) -> dict:
     if not rows:
         summary: Any = UNAVAILABLE
         reason: str | None = NO_PAPER_RUN_REASON
-    elif not any(row["fill_count"] for row in rows):
+    elif not any(row["joined_fill_count"] for row in rows):
         summary, reason = UNAVAILABLE, NO_PAPER_JOIN_REASON
     else:
         summary, reason = {"runs": rows, "combined": combine(KIND_FORWARD_PAPER, rows)}, None
@@ -420,7 +446,6 @@ def _forward_paper(home: Path, strategy_id: str) -> dict:
         "binding": {"by": "pack_id", "pack_bytes_verified": False, "note": FORWARD_PAPER_BINDING_NOTE},
         "summary": summary,
         "reason": reason,
-        "ledger_truncated": len(events) >= paper_app.FORWARD_PAPER_LEDGER_MAX_EVENTS,
     }
 
 
@@ -434,13 +459,20 @@ def _live() -> dict:
 # ---- the record ------------------------------------------------------------
 
 
-def _published(entry: dict | None, local: str | None) -> dict | None:
-    """The verified catalogue's claim about this pack's bytes, checked when they are installed."""
+def _published(entry: dict | None, local: str | None, unbound_reason: str) -> dict | None:
+    """The verified catalogue's claim about this pack's bytes, checked when they are bound.
+
+    Only ``pack_sha256`` is checked: ``matches`` or ``refused`` against the
+    bound local identity, else the record's own not-verifiable reason. The
+    catalogue's ``evidence_sha256`` is echoed as published and never
+    checked: this record hashes this machine's runs, paper fills and this
+    very block, so a publisher's digest cannot be recomputed here.
+    """
 
     claimed = _text(entry.get("pack_sha256")) if isinstance(entry, dict) else None
     if claimed is None:
         return None
-    status, code = VERIFICATION_NOT_INSTALLED, None
+    status, code = unbound_reason, None
     if local is not None:
         try:
             _require_pack(claimed, local)
@@ -448,23 +480,41 @@ def _published(entry: dict | None, local: str | None) -> dict | None:
             status, code = "refused", exc.code
         else:
             status = "matches"
+    published_evidence = _text(entry.get("evidence_sha256"))
     return {
         "pack_sha256": claimed,
-        "evidence_sha256": _text(entry.get("evidence_sha256")),
-        "status": status,
+        "pack_sha256_status": status,
         "code": code,
+        "evidence_sha256": published_evidence,
+        "evidence_sha256_status": PUBLISHED_EVIDENCE_NOT_CHECKED if published_evidence is not None else None,
     }
 
 
-def _listed_pack(home: Path, pack_id: str) -> tuple[str | None, dict | None, dict | None]:
-    """``(id, installed pack, catalogue entry)`` for the pack ``pack_id`` names.
+def _identity_or_none(pack: dict) -> str | None:
+    """``local_pack_sha256(pack)``, or ``None`` when it cannot be computed."""
 
-    ``pack_id`` is only ever compared with ids Krellbot lists itself: the
-    Packs list (``packs.collect_pack_ids``), the installed pack files
-    (``packs.installed_packs``, which opens only the files its directory
-    listing finds) and the verified catalogue cache. It never becomes part
-    of a path. The id returned is the listed one; ``None`` when no list
-    names ``pack_id``.
+    try:
+        return local_pack_sha256(pack)
+    except (TypeError, ValueError):
+        return None
+
+
+def _listed_pack(home: Path, pack_id: str) -> tuple[str | None, str | None, str | None, dict | None]:
+    """``(id, local pack_sha256, not-verifiable reason, catalogue entry)`` for ``pack_id``.
+
+    ``pack_id`` is only ever compared, by string equality, with ids and
+    file names Krellbot lists itself: the Packs list
+    (``packs.collect_pack_ids``), the installed pack files
+    (``packs.installed_pack_files``, which opens only the files its
+    directory listing finds) and the verified catalogue cache. It never
+    becomes part of a path. The id returned is the listed one; ``None``
+    when no list names ``pack_id``.
+
+    The pack bytes are the file the Packs row reads (``classify``): the
+    first listed ``<id>.json`` in root order. Their receipt identity is
+    returned only when that file's own ``id`` is the id and no other
+    installed file names the id with other bytes; otherwise the identity is
+    ``None`` and the reason says why nothing binds.
     """
 
     catalogue_entry = pack_library._catalogue_entry(home, pack_id)
@@ -472,36 +522,57 @@ def _listed_pack(home: Path, pack_id: str) -> tuple[str | None, dict | None, dic
     if listed is None and catalogue_entry is not None:
         listed = _text(catalogue_entry.get("id"))
     if listed is None:
-        return None, None, None
-    pack = next((data for known, data in app_packs.installed_packs(home).items() if known == listed), None)
-    return listed, pack, catalogue_entry
+        return None, None, None, None
+    files = app_packs.installed_pack_files(home)
+    own_name = f"{listed}.json"  # compared with listed names only; never opened
+    pack = next((data for name, data in files if name == own_name), None)
+    naming = [data for _name, data in files if data.get("id") == listed]
+    if pack is None:
+        reason = VERIFICATION_NAME_MISMATCH if naming else VERIFICATION_NOT_INSTALLED
+        return listed, None, reason, catalogue_entry
+    if pack.get("id") != listed:
+        return listed, None, VERIFICATION_NAME_MISMATCH, catalogue_entry
+    local = local_pack_sha256(pack)
+    if any(_identity_or_none(other) != local for other in naming):
+        return listed, None, VERIFICATION_ID_AMBIGUOUS, catalogue_entry
+    return listed, local, None, catalogue_entry
 
 
-def build_pack_evidence(home: Path, pack_id: str, *, runs: Iterable[dict]) -> dict | None:
+RunReader = Callable[..., Iterable[dict]]
+
+
+def build_pack_evidence(home: Path, pack_id: str, *, read_runs: RunReader) -> dict | None:
     """Evidence record v1 for ``pack_id``, or ``None`` when no such pack is known here.
 
     ``pack_id`` must already be ``safe_pack_id``; it is matched against the
     ids Krellbot lists (``_listed_pack``) and never used to build a path.
-    ``runs`` are the stored research runs (``JobManager.run_evidence``). The
-    local bytes are the installed pack file naming that id in the library
-    (``<home>/packs``, ``community`` or ``catalog``). A pack known only
-    from its download marker or the cached catalogue has no bytes to bind
-    and reads ``VERIFICATION_NOT_INSTALLED``. Read-only.
+    ``read_runs(strategy_id=..., pack_sha256=...)`` returns the stored
+    research runs that name the pack id or its bytes
+    (``JobManager.run_evidence``); it is called only once the pack's bytes
+    are bound, so an unknown or unbound pack reads no job. The local bytes
+    are the installed pack file the Packs row reads (``<id>.json`` in
+    ``<home>/packs``, ``community`` or ``catalog``). A pack known only from
+    its download marker or the cached catalogue has no bytes to bind and
+    reads ``VERIFICATION_NOT_INSTALLED``; an installed file under another
+    name, or two files naming the id with different bytes, read their own
+    not-verifiable reason. Read-only.
     """
 
     home = Path(home)
-    listed_id, pack, catalogue_entry = _listed_pack(home, pack_id)
+    listed_id, local, unbound_reason, catalogue_entry = _listed_pack(home, pack_id)
     if listed_id is None:
         return None
 
-    local = local_pack_sha256(pack) if pack is not None else None
-    if pack is None or local is None:
+    if local is None:
+        verification = unbound_reason or VERIFICATION_NOT_INSTALLED
         results = None
         fee_and_slippage: dict[str, list] = {KIND_HISTORICAL: [], KIND_FORWARD_PAPER: []}
-        validation = {"status": "not_verifiable", "message": VERIFICATION_NOT_INSTALLED}
+        validation = {"status": "not_verifiable", "message": verification}
     else:
-        # The installed file names this id (``installed_packs`` keys files by it).
+        # The installed file is ``<id>.json``, names this id, and no other file names it with other bytes.
         strategy_id = listed_id
+        verification = VERIFICATION_BOUND
+        runs = read_runs(strategy_id=strategy_id, pack_sha256=local)
         historical = _historical(runs, local=local, strategy_id=strategy_id)
         forward = _forward_paper(home, strategy_id)
         results = {KIND_HISTORICAL: historical, KIND_FORWARD_PAPER: forward, KIND_LIVE: _live()}
@@ -519,8 +590,8 @@ def build_pack_evidence(home: Path, pack_id: str, *, runs: Iterable[dict]) -> di
         "schema_version": EVIDENCE_SCHEMA_VERSION,
         "pack_id": listed_id,
         "pack_sha256": local,
-        "verification": VERIFICATION_BOUND if local is not None else VERIFICATION_NOT_INSTALLED,
-        "published": _published(catalogue_entry, local),
+        "verification": verification,
+        "published": _published(catalogue_entry, local, verification),
         "results": results,
         "methodology": dict(METHODOLOGY),
         "known_failure_modes": list(KNOWN_FAILURE_MODES),
@@ -549,7 +620,10 @@ __all__ = [
     "KIND_HISTORICAL",
     "KIND_LIVE",
     "PACK_NOT_FOUND_MESSAGE",
+    "PUBLISHED_EVIDENCE_NOT_CHECKED",
     "VERIFICATION_BOUND",
+    "VERIFICATION_ID_AMBIGUOUS",
+    "VERIFICATION_NAME_MISMATCH",
     "VERIFICATION_NOT_INSTALLED",
     "EvidenceRefused",
     "bind",

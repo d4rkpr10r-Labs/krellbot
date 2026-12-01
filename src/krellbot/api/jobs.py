@@ -1221,21 +1221,31 @@ class JobManager:
                 variants = len(packs)
         return {"run": record, "variants_tried": variants}
 
-    def run_evidence(self) -> list[dict]:
-        """Every ended job's stored evidence, as read-only copies, oldest first.
+    def run_evidence(self, *, strategy_id: str | None = None, pack_sha256: str | None = None) -> list[dict]:
+        """Ended jobs' stored evidence, as read-only copies, oldest first.
 
         One ``{"state", "run", "coverage", "receipt", "analytics"}`` per job
         with a run record. ``receipt`` is the stored ``legacy_receipt`` of a
         succeeded job (``None`` otherwise) and ``analytics`` its side-car
-        (``analytics_for``). The pack evidence record
+        (``analytics_for``). With ``strategy_id`` or ``pack_sha256`` given,
+        only runs whose record names that ``request.strategy_id`` or that
+        ``inputs.pack_sha256`` are copied, and only their side-cars are
+        read; with neither, every run is. The pack evidence record
         (``krellbot.application.pack_evidence``) reads these; nothing here
         is recomputed or written, and no job id or path is handed out.
         """
 
+        def wanted(record: dict) -> bool:
+            if strategy_id is None and pack_sha256 is None:
+                return True
+            return (strategy_id is not None and _record_text(record, "request", "strategy_id") == strategy_id) or (
+                pack_sha256 is not None and _record_text(record, "inputs", "pack_sha256") == pack_sha256
+            )
+
         rows: list[tuple[str, dict]] = []
         with self._lock:
             for internal in self._jobs.values():
-                if not isinstance(internal.run, dict):
+                if not isinstance(internal.run, dict) or not wanted(internal.run):
                     continue
                 stored = internal.result.get("legacy_receipt") if isinstance(internal.result, dict) else None
                 succeeded = internal.job.state == JOB_STATE_SUCCEEDED and isinstance(stored, dict)
