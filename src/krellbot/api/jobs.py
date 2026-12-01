@@ -12,6 +12,7 @@ v1 API exposes at:
   * ``GET  /api/v1/jobs/{id}/analytics`` (side-car, see ``analytics_for``)
   * ``GET  /api/v1/jobs/{id}/coverage`` (coverage manifest, see ``coverage_for``)
   * ``GET  /api/v1/jobs/{id}/batch`` (a research.batch's members, see ``batch_for``)
+  * ``GET  /api/v1/jobs/{id}/sweep`` (a research.sweep's trials, see ``sweep_for``)
   * ``GET  /api/v1/jobs/{id}/label`` (development or confirmation, see ``label_for``)
   * ``GET  /api/v1/events``
 
@@ -34,9 +35,10 @@ import math
 import re
 import secrets
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -53,6 +55,41 @@ from krellbot.application.research_batch import (
     new_batch_document,
     run_batch,
 )
+from krellbot.application.research_sweep import (
+    CODE_DATASET_CHANGED,
+    CODE_NO_BEST_TRIAL,
+    CODE_SWEEP_NOT_SAVED,
+    CODE_SWEEP_TIME_LIMIT,
+    CODE_TRIAL_CANCELLED,
+    CODE_TRIAL_FAILED,
+    HOLDOUT_NO_LOCK,
+    HOLDOUT_NOT_SCORED,
+    HOLDOUT_REFUSED,
+    HOLDOUT_SCORED,
+    LEDGER_FILENAME,
+    RESULTS_FILENAME,
+    SWEEP_PROGRESS_UNIT,
+    SWEEP_WALL_TIME_LIMIT_S,
+    TRIAL_CANCELLED,
+    TRIAL_FAILED,
+    TRIAL_SUCCEEDED,
+    SweepRun,
+    SweepTrial,
+    TrialOutcome,
+    holdout_entry,
+    new_ledger_document,
+    new_results_document,
+    no_lock_message,
+    not_scored_message,
+    plan_trials,
+    run_records,
+    run_sweep,
+    select,
+    sweep_message,
+    sweep_request_refusal,
+    sweep_size_refusal,
+    sweep_view,
+)
 from krellbot.paths import atomic_write
 from krellbot.research.holdout_locks import (
     CODE_HOLDOUT_LOCK_NOT_SAVED,
@@ -61,6 +98,7 @@ from krellbot.research.holdout_locks import (
     HoldoutCheck,
     HoldoutLockRefusal,
     holdout_store_lock,
+    read_holdout_locks,
     record_holdout_lock,
     record_holdout_reveal,
     refusal_message,
@@ -84,11 +122,15 @@ DATASET_CATALOG_FILENAME = "datasets.json"
 
 JOB_KIND_RESEARCH_BACKTEST = "research.backtest"
 JOB_KIND_RESEARCH_BATCH = "research.batch"
+JOB_KIND_RESEARCH_SWEEP = "research.sweep"
 # Declared, but it has no handler yet, so a submission of it is refused.
 JOB_KIND_EXPORT_REPRODUCIBILITY = "export.reproducibility"
 # The kinds the default runner has a handler for; the API refuses any other
 # kind before a job exists (``unsupported_kind``).
-SUPPORTED_JOB_KINDS = frozenset({JOB_KIND_RESEARCH_BACKTEST, JOB_KIND_RESEARCH_BATCH})
+SUPPORTED_JOB_KINDS = frozenset({JOB_KIND_RESEARCH_BACKTEST, JOB_KIND_RESEARCH_BATCH, JOB_KIND_RESEARCH_SWEEP})
+# Kinds that run several research runs and store no single result: their
+# runs are in their own side-car (a batch file, a sweep's ledger).
+MULTI_RUN_JOB_KINDS = frozenset({JOB_KIND_RESEARCH_BATCH, JOB_KIND_RESEARCH_SWEEP})
 
 JOB_STATE_QUEUED = "queued"
 JOB_STATE_RUNNING = "running"
@@ -116,9 +158,15 @@ JOB_ERROR_NOT_A_BATCH = "not_a_batch"
 JOB_ERROR_BATCH_UNAVAILABLE = "batch_unavailable"
 JOB_ERROR_BATCH_NOT_SAVED = "batch_not_saved"
 JOB_ERROR_LABEL_UNAVAILABLE = "label_unavailable"
+JOB_ERROR_NOT_A_SWEEP = "not_a_sweep"
+JOB_ERROR_SWEEP_UNAVAILABLE = "sweep_unavailable"
 LABEL_UNAVAILABLE_MESSAGE = "This job has no run record to label yet."
-UNSUPPORTED_KIND_MESSAGE = "Krellbot cannot run jobs of this kind. Submit research.backtest or research.batch."
+UNSUPPORTED_KIND_MESSAGE = (
+    "Krellbot cannot run jobs of this kind. Submit research.backtest, research.batch or research.sweep."
+)
 NOT_A_BATCH_MESSAGE = "This job is not a batch."
+NOT_A_SWEEP_MESSAGE = "This job is not a sweep."
+SWEEP_UNAVAILABLE_MESSAGE = "This sweep has no recorded trials."
 BATCH_UNAVAILABLE_MESSAGE = "This batch has no recorded members."
 BATCH_NOT_SAVED_MESSAGE = "Krellbot could not save this batch's members, so the batch did not finish."
 
@@ -136,6 +184,9 @@ COSTS_DIRNAME = "research-costs"
 ANALYTICS_DIRNAME = "research-analytics"
 # A research.batch job's members (``application/research_batch``).
 BATCHES_DIRNAME = "research-batches"
+# A research.sweep job's trial ledger and results, one folder per job
+# (``application/research_sweep``).
+SWEEPS_DIRNAME = "research-sweeps"
 # Job ids are ``secrets.token_urlsafe`` text; a side-car path is only ever
 # built from such an id, so a restored record cannot point outside its dir.
 _SIDE_CAR_JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -143,6 +194,10 @@ _SIDE_CAR_JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 CODE_INVALID_DATASET = "invalid_dataset"
 CODE_NO_DATASET_AND_NO_FETCH = "no_dataset_and_no_fetch"
 CODE_INVALID_STARTING_CASH = "invalid_starting_cash"
+
+# The clock a research.sweep measures its wall-time limit
+# (``research_sweep.SWEEP_WALL_TIME_LIMIT_S``) on; read at each check.
+_sweep_clock = time.monotonic
 
 # Allowed concurrency per the brief: one running + up to four queued.
 MAX_RUNNING_JOBS = 1
@@ -901,7 +956,9 @@ class _InternalJob:
     # until one is recorded, and for every other run.
     holdout_reveal: dict | None = None
     # A research.batch job's member run records, as its batch file holds
-    # them; read only to count variants tried. Empty for every other job.
+    # them, or a research.sweep job's trial and holdout run records, as its
+    # results.json holds them; read only to count variants tried and to
+    # compare holdout reveals. Empty for every other job.
     member_runs: list = field(default_factory=list)
 
     def snapshot(self) -> JobV1:
@@ -1080,6 +1137,51 @@ class JobManager:
             return []
         return [member["run"] for member in members if isinstance(member, dict) and isinstance(member.get("run"), dict)]
 
+    def _sweep_dir(self, job_id: str) -> Path | None:
+        """``<home>/research-sweeps/<job_id>/``, built only from a well-formed job id."""
+        if not isinstance(job_id, str) or _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:
+            return None
+        return self._home / SWEEPS_DIRNAME / job_id
+
+    def _persist_sweep(self, job_id: str, ledger: dict, results: dict) -> bool:
+        """Write a research.sweep job's ledger, then its results; whether both were written.
+
+        Both live outside ``research-jobs/`` and are rewritten whole, each by
+        an atomic write, as each trial is recorded. The ledger goes first, so
+        it is never behind the results.
+        """
+        directory = self._sweep_dir(job_id)
+        if directory is None:
+            return False
+        try:
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write(directory / LEDGER_FILENAME, json.dumps(ledger).encode("utf-8"))
+            atomic_write(directory / RESULTS_FILENAME, json.dumps(results).encode("utf-8"))
+        except (OSError, TypeError, ValueError):
+            return False
+        return True
+
+    def _read_sweep(self, job_id: str) -> tuple[dict, dict] | None:
+        """A research.sweep job's ``(ledger, results)``, when both are readable and name that job."""
+        directory = self._sweep_dir(job_id)
+        if directory is None:
+            return None
+        documents: list[dict] = []
+        for name in (LEDGER_FILENAME, RESULTS_FILENAME):
+            try:
+                document = json.loads((directory / name).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            if not isinstance(document, dict) or document.get("job_id") != job_id:
+                return None
+            documents.append(document)
+        return documents[0], documents[1]
+
+    def _sweep_runs(self, job_id: str) -> list:
+        """The run records a sweep's results hold, for variants tried; none when unreadable."""
+        stored = self._read_sweep(job_id)
+        return run_records(stored[1]) if stored is not None else []
+
     def _start_batch(self, internal: _InternalJob) -> None:
         """List every member of a new batch job in its batch file, each ``not_run`` until it runs.
 
@@ -1111,6 +1213,9 @@ class JobManager:
             if internal.kind == JOB_KIND_RESEARCH_BATCH:
                 # The members a batch recorded before it stopped, for variants tried.
                 internal.member_runs = self._member_runs(self._read_batch(internal.id))
+            elif internal.kind == JOB_KIND_RESEARCH_SWEEP:
+                # The trials a sweep recorded before it stopped, for variants tried.
+                internal.member_runs = self._sweep_runs(internal.id)
             if job.state not in JOB_STATES_TERMINAL:
                 job.state = JOB_STATE_INTERRUPTED
                 job.finished_at = _now_iso()
@@ -1340,9 +1445,9 @@ class JobManager:
         stored before run records were kept. ``variants_tried`` is read-only:
         the number of distinct ``pack_sha256`` across stored run records that
         share this record's ``strategy_id`` and ``data_manifest_sha256``,
-        failed and cancelled runs included, research.batch members among
-        them. It is ``None`` when this record names no strategy or no
-        dataset, never a guessed zero.
+        failed and cancelled runs included, research.batch members and
+        research.sweep trials among them. It is ``None`` when this record
+        names no strategy or no dataset, never a guessed zero.
         """
 
         with self._lock:
@@ -1383,6 +1488,8 @@ class JobManager:
         job's stored id, never from a caller's text. The pack evidence
         record (``krellbot.application.pack_evidence``) reads these; nothing
         here is recomputed or written, and no job id or path is handed out.
+        A research.sweep job is not listed: its own record names no strategy
+        or pack bytes, and its trials are not listed here yet.
         """
 
         def wanted(record: dict) -> bool:
@@ -1398,6 +1505,8 @@ class JobManager:
                 if internal.kind == JOB_KIND_RESEARCH_BATCH:
                     if internal.job.state in JOB_STATES_TERMINAL:
                         entries.append(("batch", internal.id, None))
+                    continue
+                if internal.kind == JOB_KIND_RESEARCH_SWEEP:
                     continue
                 if not isinstance(internal.run, dict) or not wanted(internal.run):
                     continue
@@ -1448,9 +1557,9 @@ class JobManager:
 
         Read from the stored run records of succeeded confirmation runs: a
         second copy of the lock file's reveal counts, kept in each job's own
-        file and keyed by the lock each reveal was recorded on. A lock file
-        that shows fewer reveals for a market than this, or no lock, has
-        lost some.
+        file (a research.sweep's holdout run in its results file) and keyed
+        by the lock each reveal was recorded on. A lock file that shows fewer
+        reveals for a market than this, or no lock, has lost some.
 
         It only shows a loss, and refuses nothing. It keeps no copy of a
         lock that was never revealed, so removing one, or deleting the lock
@@ -1460,8 +1569,9 @@ class JobManager:
 
         out: dict[tuple[str, str, str], int] = {}
         with self._lock:
-            for internal in self._jobs.values():
-                record = internal.run
+            # A batch member never confirms (a batch refuses it); a sweep's holdout run does.
+            records = [record for internal in self._jobs.values() for record in (internal.run, *internal.member_runs)]
+            for record in records:
                 if not isinstance(record, dict) or record.get("state") != JOB_STATE_SUCCEEDED:
                     continue
                 if _record_text(record, "request", "strategy_id") != strategy_id:
@@ -1517,6 +1627,48 @@ class JobManager:
         if document is None:
             return None
         return {"state": state, "batch": document}
+
+    def sweep_for(self, job_id: str) -> dict | None:
+        """Return ``{"state", "sweep"}`` for a known research.sweep job, or ``None``.
+
+        ``sweep`` is the job's ledger and results as last written
+        (``research_sweep.sweep_view``): every trial in run order with its
+        label, the total trial count beside the best trial, the neighbour
+        view, the best per cost scenario, the holdout and the ledger's
+        records. ``state`` is the job's own state now. The folder is found
+        from the known job's stored id, never from the caller's text.
+        ``None`` covers an unknown job, a job of another kind, and a sweep
+        whose files are missing or unreadable (one cancelled before it
+        started has none).
+        """
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if internal is None or internal.kind != JOB_KIND_RESEARCH_SWEEP:
+                return None
+            stored_id = internal.id
+            state = internal.job.state
+        stored = self._read_sweep(stored_id)
+        if stored is None:
+            return None
+        ledger, results = stored
+        return {"state": state, "sweep": sweep_view(ledger, results)}
+
+    def sweep_too_large(self, request_payload: dict) -> dict | None:
+        """``sweep_too_large`` for a sweep whose pack makes more trials than the cap; else ``None``.
+
+        The API asks before a job exists. It reads the pack the runner would
+        read (``_resolve_pack_path``); a pack it cannot read is the runner's
+        to refuse, which checks the size again before its first trial.
+        """
+
+        from krellbot.application.research import ResearchService
+
+        pack_path, refusal = self._resolve_pack_path(request_payload)
+        if refusal is not None or not pack_path:
+            return None
+        pack = ResearchService(home=self._home).load_pack(Path(str(pack_path)))
+        return sweep_size_refusal(pack, request_payload)
 
     def label_for(self, job_id: str) -> dict | None:
         """Return ``{"label", "members"}`` for a finished job's run record, or ``None``.
@@ -1789,9 +1941,9 @@ class JobManager:
                         # and do not coerce missing fields to ``0``. The
                         # contract keeps the receipt bytes identical to
                         # the runner's output. The result route reads
-                        # this object verbatim. A batch stores no single
-                        # result: its runner already wrote its batch file.
-                        internal.result = None if internal.kind == JOB_KIND_RESEARCH_BATCH else _extract_result(outcome)
+                        # this object verbatim. A batch or a sweep stores no
+                        # single result: its runner already wrote its files.
+                        internal.result = None if internal.kind in MULTI_RUN_JOB_KINDS else _extract_result(outcome)
                         # Per-bar fills and costs go to side-cars, written
                         # before the job reads as succeeded so their routes
                         # serve them as soon as the result route does.
@@ -2071,14 +2223,19 @@ class JobManager:
 
         It dispatches on the request's ``kind``: a research.backtest (also a
         request that names no kind) runs as above, a research.batch runs its
-        members (``_run_batch``), and any other kind is refused with
-        ``unsupported_kind``; the API refuses those before a job exists.
+        members (``_run_batch``), a research.sweep its trials
+        (``_run_sweep``), and any other kind is refused with
+        ``unsupported_kind``; the API refuses those before a job exists. A
+        batch or a sweep leaves ``resolved`` empty: its runs have records of
+        their own.
         """
 
         identity = resolved if resolved is not None else {}
         kind = request_payload.get("kind", JOB_KIND_RESEARCH_BACKTEST)
         if kind == JOB_KIND_RESEARCH_BATCH:
             outcome = self._run_batch(request_payload, control)
+        elif kind == JOB_KIND_RESEARCH_SWEEP:
+            outcome = self._run_sweep(request_payload, control)
         elif kind == JOB_KIND_RESEARCH_BACKTEST:
             outcome = self._run_default(request_payload, identity, control)
         else:
@@ -2213,49 +2370,59 @@ class JobManager:
         single run.
         """
 
+        return self._keep_scored_run(member_payload, outcome, identity, control)[0]
+
+    def _keep_scored_run(
+        self, run_payload: dict, outcome: dict, identity: dict, control: JobControl | None
+    ) -> tuple[str | None, dict | None]:
+        """Keep one scored run of a multi-run job; ``(None or why not, the reveal it recorded)``.
+
+        A batch member (``_keep_batch_member``), a sweep trial and a sweep's
+        holdout run are each kept here, as the worker keeps a single job's
+        result: the holdout store's writer lock first (``_holdout_store_held``,
+        taken only for a run that records a holdout), then the manager lock,
+        never the store under the manager lock. Under the manager lock the
+        cancel flag is read, and the run's holdout lock or reveal is recorded
+        (``_record_holdout``) with the job's id and the run's own request
+        and run id. A cancel requested by then keeps nothing and writes
+        nothing to the store (``cancelled``); a lock or reveal the store
+        refuses or cannot save refuses the run with that code. The second
+        item is the run's recorded reveal (``{"recorded", "count",
+        "revealed_at", "tf"}``) for a confirmation run, else ``None``.
+        Without ``control`` (a runner called outside the worker) nothing is
+        recorded, as for a single run.
+        """
+
         if control is None:
-            return None
+            return None, None
         with self._lock:
-            batch_job = self._jobs.get(control.job_id)
-            cancel_event = batch_job.cancel_event if batch_job is not None else threading.Event()
-        # The member as a job of its own for the holdout writers: the batch's id, the member's request.
-        member_job = _InternalJob(
+            owner = self._jobs.get(control.job_id)
+            cancel_event = owner.cancel_event if owner is not None else threading.Event()
+        # The run as a job of its own for the holdout writers: the job's id, the run's request.
+        run_job = _InternalJob(
             id=control.job_id,
             kind=JOB_KIND_RESEARCH_BACKTEST,
             correlation_id="",
             created_at="",
-            request=member_payload,
+            request=run_payload,
         )
         store = ExitStack()
         store_held = store.enter_context(self._holdout_store_held(outcome, None, cancel_event))
         with store, self._lock:
             if cancel_event.is_set():
-                return CODE_MEMBER_CANCELLED
-            refusal = self._record_holdout(member_job, outcome, identity, store_held=store_held)
-        return None if refusal is None else refusal["code"]
+                return CODE_MEMBER_CANCELLED, None
+            refusal = self._record_holdout(run_job, outcome, identity, store_held=store_held)
+        return (None if refusal is None else refusal["code"]), run_job.holdout_reveal
 
-    def _run_default(
-        self, request_payload: dict, identity: dict, control: JobControl | None = None, *, batch_member: bool = False
-    ) -> dict:
-        from krellbot import __version__ as engine_version
-        from krellbot.application.research import (
-            RUN_PHASES,
-            ResearchRequest,
-            ResearchService,
-            fills_to_json,
-            window_pin_for,
-        )
+    def _resolve_pack_path(self, request_payload: dict) -> tuple[Any, dict | None]:
+        """The pack file a research request runs: its ``pack_path``, else its revision's file.
 
-        # Every research phase, then storing the result (the worker's). A
-        # batch member checks the cancel flag at the same points but reports
-        # no progress of its own: the batch counts members.
-        progress_total = len(RUN_PHASES) + 1
-        if control is not None:
-            if control.cancel_requested():
-                return _stopped_outcome(identity, None)
-            if not batch_member:
-                control.report(0, progress_total, BACKTEST_PROGRESS_UNIT)
-        identity["engine_version"] = engine_version
+        Returns ``(pack_path, refusal)``; ``refusal`` is the ``not_found``
+        outcome of a revision the draft store does not hold. The request's
+        ``pack_path`` wins over its ``revision_id``, as the API's refusal of
+        both together expects.
+        """
+
         pack_path = request_payload.get("pack_path", "")
         revision_id = request_payload.get("revision_id")
         if not pack_path and isinstance(revision_id, str) and revision_id:
@@ -2264,23 +2431,42 @@ class JobManager:
             try:
                 pack_path = str(StrategyDraftService(home=self._home).revision_path(revision_id))
             except RevisionNotFound:
-                return {
+                return "", {
                     "ok": False,
                     "code": JOB_ERROR_NOT_FOUND,
                     "message": "revision not found",
                 }
+        return pack_path, None
+
+    def _research_request(self, request_payload: dict, identity: dict) -> tuple[Any, dict | None]:
+        """The ``ResearchRequest`` a research request makes, and the run inputs the job layer resolves.
+
+        Returns ``(request, None)``, or ``(None, outcome)`` with the refused
+        outcome of a request that cannot run. Run inputs are written to
+        ``identity`` as they are resolved, so a refusal still leaves what was
+        resolved for the run record. A research.backtest, a batch member and
+        a research.sweep (its shared inputs) all build their request here.
+        """
+
+        from krellbot import __version__ as engine_version
+        from krellbot.application.research import ResearchRequest
+
+        identity["engine_version"] = engine_version
+        pack_path, refused = self._resolve_pack_path(request_payload)
+        if refused is not None:
+            return None, refused
         if pack_path:
             identity.update(_pack_identity(Path(str(pack_path))))
         venue, pair, refusal = _resolve_market(pack_path, request_payload.get("venue"), request_payload.get("pair"))
         if refusal is not None:
-            return {"ok": False, **refusal}
+            return None, {"ok": False, **refusal}
         if venue:
             identity["venue"] = venue
         timeframe = request_payload.get("timeframe")
         dataset_id = request_payload.get("dataset_id")
         dataset_csv, refusal = _resolve_dataset_id(self._home, dataset_id, request_payload.get("dataset_csv"))
         if refusal is not None:
-            return {"ok": False, **refusal}
+            return None, {"ok": False, **refusal}
         if dataset_csv:
             identity.update(_dataset_identity(Path(str(dataset_csv))))
         starting_cash = request_payload.get("starting_cash")
@@ -2300,7 +2486,7 @@ class JobManager:
 
         starting_cash_decimal, cash_refusal = _coerce_starting_cash(starting_cash)
         if cash_refusal is not None:
-            return {"ok": False, **cash_refusal}
+            return None, {"ok": False, **cash_refusal}
 
         kwargs: dict = {
             "pack_path": Path(str(pack_path)) if pack_path else Path("."),
@@ -2334,11 +2520,425 @@ class JobManager:
         if "nodes" in request_payload:
             kwargs["nodes"] = request_payload.get("nodes")
         # The service refuses a malformed pin id (``invalid_pin_id``) itself.
-        pin_id = request_payload.get("pin_id")
-        kwargs["pin_id"] = pin_id
+        kwargs["pin_id"] = request_payload.get("pin_id")
         # Only the literal ``True`` scores a locked holdout (the API refuses a non-boolean).
         kwargs["confirmation"] = request_payload.get("confirmation") is True
-        request = ResearchRequest(**kwargs)
+        return ResearchRequest(**kwargs), None
+
+    # ---- research.sweep ----------------------------------------------------
+
+    @staticmethod
+    def _sweep_failed(code: Any) -> dict:
+        """A sweep that cannot start its trials, with fixed words for its code (never the service's)."""
+        code = code if isinstance(code, str) and code else JOB_ERROR_JOB_FAILED
+        return {"ok": False, "code": code, "message": sweep_message(code)}
+
+    @staticmethod
+    def _trial_identity(base: dict, trial: SweepTrial) -> dict:
+        """A trial's run inputs: the sweep's shared ones, its variant's identity and its costs."""
+        identity = dict(base)
+        identity["pack_sha256"] = trial.pack_sha256
+        strategy_id = trial.pack.get("id")
+        if isinstance(strategy_id, str) and strategy_id:
+            identity["strategy_id"] = strategy_id
+        else:
+            identity.pop("strategy_id", None)
+        if trial.fee_bps is not None:
+            identity["fee_bps"] = trial.fee_bps
+        if trial.slippage_bps is not None:
+            identity["slippage_bps"] = trial.slippage_bps
+        return identity
+
+    @staticmethod
+    def _trial_request(base_request: Any, trial: SweepTrial) -> Any:
+        """The research request a trial runs: its variant in memory, linted without its grid, at its costs."""
+        request = replace(base_request, pack=trial.pack, expand_parameters=False, pin_id=None, confirmation=False)
+        if trial.fee_bps is not None:
+            request = replace(request, fee_bps=trial.fee_bps)
+        if trial.slippage_bps is not None:
+            request = replace(request, slippage_bps=trial.slippage_bps)
+        return request
+
+    def _run_sweep(self, request_payload: dict, control: JobControl | None) -> dict:
+        """Run a research.sweep job's trials in order, then score its holdout once (``application/research_sweep``).
+
+        The shared inputs (strategy, dataset, market, window, holdout bounds,
+        starting cash) are resolved once, as a research.backtest resolves
+        them (``_research_request``). The pack is linted once in full, its
+        declared grid included, and the size checked again; each trial then
+        runs one variant at one cost scenario (``_run_sweep_trial``). With
+        ``control`` the cancel flag is checked before every trial (and at
+        each phase of a variant's first trial), progress counts the trials
+        done, and the ledger and results are rewritten as each trial is
+        recorded, so a cancel or a restart keeps the trials already done.
+        Every trial's run record joins the job's ``member_runs`` for
+        variants tried.
+
+        Once every trial has run, the best trial is chosen
+        (``research_sweep.select``) and its locked holdout scored once
+        (``_score_sweep_holdout``). A sweep cut short by a cancel returns
+        ``cancelled``; one that reached its wall-time limit fails with
+        ``sweep_time_limit``; one whose files could not be written fails
+        with ``sweep_not_saved``. A sweep that recorded every trial reads
+        ``succeeded`` even when every trial was refused: its trials say what
+        scored. Messages are fixed text chosen by code.
+        """
+
+        from krellbot.application.research import ResearchService
+        from krellbot.pack import lint as pack_lint
+
+        refusal = sweep_request_refusal(request_payload)
+        if refusal is not None:
+            return {"ok": False, **refusal}
+        if control is not None and control.cancel_requested():
+            return {"ok": False, "code": JOB_STATE_CANCELLED, "message": CANCELLED_BEFORE_DONE_MESSAGE}
+        # The sweep's files are written only for the manager's own job.
+        job_id = control.job_id if control is not None else ""
+
+        base_identity: dict = {}
+        base_request, refused = self._research_request(request_payload, base_identity)
+        if refused is not None:
+            return self._sweep_failed(refused.get("code"))
+        pack = ResearchService(home=self._home).load_pack(base_request.pack_path)
+        if pack is None:
+            return self._sweep_failed("missing_pack")
+        if pack_lint.is_legacy(pack):
+            return self._sweep_failed("legacy_pack_not_runnable")
+        # The whole grid is linted here, once; each trial lints its own variant only.
+        if pack_lint.check(pack):
+            return self._sweep_failed("invalid_pack")
+        refusal = sweep_size_refusal(pack, request_payload)
+        if refusal is not None:
+            return {"ok": False, **refusal}
+        # Every trial scores the bytes read here, before the first trial.
+        sweep_digest = base_identity.get("data_manifest_sha256")
+        if not isinstance(sweep_digest, str):
+            return self._sweep_failed(
+                "invalid_dataset" if base_request.dataset_csv is not None else "no_dataset_and_no_fetch"
+            )
+
+        trials = plan_trials(pack, request_payload)
+        ledger = new_ledger_document(job_id)
+        results = new_results_document(job_id, pack, request_payload, trials)
+        saved = {"last": self._persist_sweep(job_id, ledger, results) if control is not None else True}
+        # What the run in flight had resolved at its last phase boundary.
+        reached: dict = {}
+
+        def checkpoint(_phase: str, resolved: dict) -> None:
+            reached["resolved"] = resolved
+            if control is not None:
+                control.stop_if_cancelled()
+
+        service = ResearchService(home=self._home, checkpoint=checkpoint)
+        # The run records echo the strategy source only, never a dataset path.
+        base_payload = {key: request_payload[key] for key in ("pack_path", "revision_id") if key in request_payload}
+
+        def record(sweep: SweepRun) -> None:
+            if control is None:
+                return
+            runs = run_records(sweep.results)
+            with self._lock:
+                internal = self._jobs.get(job_id)
+                if internal is not None:
+                    internal.member_runs = copy.deepcopy(runs)
+            saved["last"] = self._persist_sweep(job_id, sweep.ledger, sweep.results)
+
+        def not_reached(trial: SweepTrial) -> dict:
+            # A trial the sweep never started keeps the inputs the sweep resolved for it.
+            return build_run_record(
+                state=JOB_STATE_CANCELLED,
+                request=base_payload,
+                identity=self._trial_identity(base_identity, trial),
+                receipt=None,
+                receipt_digest=None,
+            )
+
+        def report(done: int, total: int) -> None:
+            if control is not None:
+                control.report(done, total, SWEEP_PROGRESS_UNIT)
+
+        started = _sweep_clock()
+        sweep = run_sweep(
+            trials,
+            ledger=ledger,
+            results=results,
+            run_trial=lambda trial: self._run_sweep_trial(
+                trial, base_request, base_identity, base_payload, sweep_digest, service, control, reached
+            ),
+            not_reached=not_reached,
+            stop_requested=control.cancel_requested if control is not None else None,
+            deadline_passed=lambda: _sweep_clock() - started >= SWEEP_WALL_TIME_LIMIT_S,
+            report=report,
+            on_trial=record,
+        )
+        coverage = results.get("coverage")
+        stopped: dict = {} if not isinstance(coverage, dict) else {"coverage": coverage}
+        if sweep.stopped is not None:
+            results["holdout"] = holdout_entry(
+                HOLDOUT_NOT_SCORED, code=sweep.stopped, message=not_scored_message(sweep.stopped)
+            )
+            record(sweep)
+            if sweep.stopped == CODE_SWEEP_TIME_LIMIT:
+                return {**self._sweep_failed(CODE_SWEEP_TIME_LIMIT), **stopped}
+            return {"ok": False, "code": JOB_STATE_CANCELLED, "message": CANCELLED_BEFORE_DONE_MESSAGE, **stopped}
+
+        best = select(results)
+        if best is None:
+            results["holdout"] = holdout_entry(
+                HOLDOUT_NOT_SCORED, code=CODE_NO_BEST_TRIAL, message=not_scored_message(CODE_NO_BEST_TRIAL)
+            )
+        else:
+            trial = next(trial for trial in trials if trial.trial_id == best["trial_id"])
+            results["holdout"] = self._score_sweep_holdout(
+                trial, best, base_request, base_identity, base_payload, sweep_digest, service, control, reached
+            )
+        record(sweep)
+        if results["holdout"]["code"] == CODE_TRIAL_CANCELLED:
+            return {"ok": False, "code": JOB_STATE_CANCELLED, "message": CANCELLED_BEFORE_DONE_MESSAGE, **stopped}
+        if not saved["last"]:
+            return {**self._sweep_failed(CODE_SWEEP_NOT_SAVED), **stopped}
+        correlation_id = str(request_payload.get("correlation_id") or "")
+        return {"ok": True, "result_ref": f"sweep:{correlation_id}:{job_id}", **stopped}
+
+    def _run_sweep_trial(
+        self,
+        trial: SweepTrial,
+        base_request: Any,
+        base_identity: dict,
+        base_payload: dict,
+        sweep_digest: str,
+        service: Any,
+        control: JobControl | None,
+        reached: dict,
+    ) -> TrialOutcome:
+        """Run one sweep trial through ``ResearchService`` and keep it, or not, as a batch member is kept.
+
+        A variant's trial at the first cost scenario is an ordinary run of
+        the variant (``ResearchService.run``, which meets the holdout lock
+        and stops at a phase boundary on a cancel); its trials at the other
+        scenarios are cost reruns of it (``ResearchService.cost_rerun``,
+        M28.9). Either way the trial is tied to the bytes the sweep read: a
+        trial that scored others keeps no result (``dataset_changed``). A
+        scored trial is then kept through ``_keep_scored_run``: a cancel by
+        then keeps nothing, and a holdout lock the request declared is
+        recorded as a single run records it. Its run record names its own
+        inputs; codes are fixed and no service or exception text is kept.
+        """
+
+        identity = self._trial_identity(base_identity, trial)
+        request = self._trial_request(base_request, trial)
+        reached.clear()
+
+        def record(state: str, receipt: dict | None = None, digest: str | None = None) -> dict:
+            return build_run_record(
+                state=state, request=base_payload, identity=identity, receipt=receipt, receipt_digest=digest
+            )
+
+        try:
+            if trial.cost_scenario == 0:
+                result = service.run(request)
+            else:
+                result = service.cost_rerun(
+                    request,
+                    fee_bps=trial.fee_bps,
+                    slippage_bps=trial.slippage_bps,
+                    data_manifest_sha256=sweep_digest,
+                )
+        except JobCancelled:
+            stopped = _stopped_outcome(identity, reached.get("resolved"))
+            return TrialOutcome(
+                state=TRIAL_CANCELLED,
+                code=CODE_TRIAL_CANCELLED,
+                run=record(JOB_STATE_CANCELLED),
+                coverage=stopped.get("coverage"),
+            )
+        except Exception:  # noqa: BLE001 — recorded with a closed code, never its text
+            return TrialOutcome(state=TRIAL_FAILED, code=CODE_TRIAL_FAILED, run=record(JOB_STATE_FAILED))
+        if result is None:
+            # The cost rerun read other bytes than the sweep's.
+            return TrialOutcome(state=TRIAL_FAILED, code=CODE_DATASET_CHANGED, run=record(JOB_STATE_FAILED))
+        coverage = result.coverage if isinstance(result.coverage, dict) else None
+        if coverage is not None:
+            identity["data_manifest_sha256"] = coverage["data_manifest_sha256"]
+        if not result.ok:
+            refusal = result.refusal if isinstance(result.refusal, dict) else {}
+            code = refusal.get("code") if isinstance(refusal.get("code"), str) else CODE_TRIAL_FAILED
+            return TrialOutcome(state=TRIAL_FAILED, code=code, run=record(JOB_STATE_FAILED), coverage=coverage)
+        receipt = result.legacy_receipt if isinstance(result.legacy_receipt, dict) else {}
+        if receipt.get("data_manifest_sha256") != sweep_digest:
+            return TrialOutcome(
+                state=TRIAL_FAILED, code=CODE_DATASET_CHANGED, run=record(JOB_STATE_FAILED), coverage=coverage
+            )
+        outcome = {"ok": True, "legacy_receipt": receipt, "holdout_check": result.holdout_check}
+        code, _reveal = self._keep_scored_run(base_payload, outcome, identity, control)
+        if code == CODE_MEMBER_CANCELLED:
+            # Like a cancelled job: the inputs its receipt states, no digest, no result.
+            return TrialOutcome(
+                state=TRIAL_CANCELLED,
+                code=CODE_TRIAL_CANCELLED,
+                run=record(JOB_STATE_CANCELLED, receipt),
+                coverage=coverage,
+            )
+        if code is not None:
+            return TrialOutcome(state=TRIAL_FAILED, code=code, run=record(JOB_STATE_FAILED), coverage=coverage)
+        metrics = receipt.get("metrics")
+        return TrialOutcome(
+            state=TRIAL_SUCCEEDED,
+            run=record(JOB_STATE_SUCCEEDED, receipt, receipt_canonical_sha256(receipt)),
+            metrics=copy.deepcopy(metrics) if isinstance(metrics, dict) else None,
+            coverage=coverage,
+        )
+
+    def _score_sweep_holdout(
+        self,
+        trial: SweepTrial,
+        best: dict,
+        base_request: Any,
+        base_identity: dict,
+        base_payload: dict,
+        sweep_digest: str,
+        service: Any,
+        control: JobControl | None,
+        reached: dict,
+    ) -> dict:
+        """Score the strategy's locked holdout once, for the sweep's best trial; the ``holdout`` entry.
+
+        The lock is read, read-only, for the market the best trial scored
+        (`research.holdout_locks`, keyed as the research service keys it). No
+        lock (or a pack with no id) means no holdout run and no reveal, said
+        plainly (``no_lock``). Otherwise one confirmation run of the best
+        trial's variant, at its costs, scores exactly the lock's bounds, and
+        is kept through ``_keep_scored_run``: M29.6's store path records it
+        as a reveal (store lock, then manager lock), so its run record reads
+        as a confirmation (``research.run_label``). A refusal of the run or
+        of its reveal keeps no score (``refused``, with the code); a cancel
+        keeps none either (``not_scored``, ``cancelled``).
+        """
+
+        from krellbot.application.research import holdout_lock_key
+
+        run = best.get("run") if isinstance(best.get("run"), dict) else {}
+        inputs = run.get("inputs") if isinstance(run.get("inputs"), dict) else {}
+        venue, pair, tf = inputs.get("venue"), inputs.get("pair"), inputs.get("tf")
+        key = None
+        if all(isinstance(value, str) and value for value in (venue, pair, tf)):
+            key = holdout_lock_key(trial.pack, venue=venue, pair=pair, timeframe=tf)
+        trial_id = trial.trial_id
+        if key is None:
+            return holdout_entry(
+                HOLDOUT_NO_LOCK,
+                code=CODE_HOLDOUT_NOT_LOCKED,
+                message=no_lock_message("this strategy"),
+                trial_id=trial_id,
+            )
+        try:
+            lock = read_holdout_locks(self._home).get(key)
+        except HoldoutLockRefusal as exc:
+            return holdout_entry(HOLDOUT_REFUSED, code=exc.code, trial_id=trial_id)
+        if lock is None:
+            return holdout_entry(
+                HOLDOUT_NO_LOCK, code=CODE_HOLDOUT_NOT_LOCKED, message=no_lock_message(key.words()), trial_id=trial_id
+            )
+        if control is not None and control.cancel_requested():
+            return holdout_entry(
+                HOLDOUT_NOT_SCORED,
+                code=CODE_TRIAL_CANCELLED,
+                message=not_scored_message(CODE_TRIAL_CANCELLED),
+                trial_id=trial_id,
+            )
+        window = {"from_ms": lock.holdout_from_ms, "to_ms": lock.holdout_to_ms}
+        request = replace(
+            self._trial_request(base_request, trial),
+            from_ms=lock.holdout_from_ms,
+            to_ms=lock.holdout_to_ms,
+            confirmation=True,
+        )
+        payload = {**base_payload, "confirmation": True}
+        identity = self._trial_identity(base_identity, trial)
+        identity["from_ms"], identity["to_ms"] = lock.holdout_from_ms, lock.holdout_to_ms
+        reached.clear()
+
+        def record(state: str, receipt: dict | None = None, digest: str | None = None, reveal: dict | None = None):
+            return build_run_record(
+                state=state,
+                request=payload,
+                identity=identity,
+                receipt=receipt,
+                receipt_digest=digest,
+                holdout_reveal=reveal,
+            )
+
+        def refused(code: str, run_record: dict) -> dict:
+            return holdout_entry(HOLDOUT_REFUSED, code=code, trial_id=trial_id, window=window, run=run_record)
+
+        try:
+            result = service.run(request)
+        except JobCancelled:
+            return holdout_entry(
+                HOLDOUT_NOT_SCORED,
+                code=CODE_TRIAL_CANCELLED,
+                message=not_scored_message(CODE_TRIAL_CANCELLED),
+                trial_id=trial_id,
+                window=window,
+                run=record(JOB_STATE_CANCELLED),
+            )
+        except Exception:  # noqa: BLE001 — recorded with a closed code, never its text
+            return refused(CODE_TRIAL_FAILED, record(JOB_STATE_FAILED))
+        if isinstance(result.coverage, dict):
+            identity["data_manifest_sha256"] = result.coverage["data_manifest_sha256"]
+        if not result.ok:
+            refusal = result.refusal if isinstance(result.refusal, dict) else {}
+            code = refusal.get("code") if isinstance(refusal.get("code"), str) else CODE_TRIAL_FAILED
+            return refused(code, record(JOB_STATE_FAILED))
+        receipt = result.legacy_receipt if isinstance(result.legacy_receipt, dict) else {}
+        if receipt.get("data_manifest_sha256") != sweep_digest:
+            return refused(CODE_DATASET_CHANGED, record(JOB_STATE_FAILED))
+        outcome = {"ok": True, "legacy_receipt": receipt, "holdout_check": result.holdout_check}
+        code, reveal = self._keep_scored_run(payload, outcome, identity, control)
+        if code == CODE_MEMBER_CANCELLED:
+            return holdout_entry(
+                HOLDOUT_NOT_SCORED,
+                code=CODE_TRIAL_CANCELLED,
+                message=not_scored_message(CODE_TRIAL_CANCELLED),
+                trial_id=trial_id,
+                window=window,
+                run=record(JOB_STATE_CANCELLED, receipt),
+            )
+        if code is not None:
+            return refused(code, record(JOB_STATE_FAILED))
+        metrics = receipt.get("metrics")
+        return holdout_entry(
+            HOLDOUT_SCORED,
+            trial_id=trial_id,
+            window=window,
+            run=record(JOB_STATE_SUCCEEDED, receipt, receipt_canonical_sha256(receipt), reveal),
+            metrics=copy.deepcopy(metrics) if isinstance(metrics, dict) else None,
+            reveal=None if reveal is None else {"count": reveal.get("count"), "revealed_at": reveal.get("revealed_at")},
+        )
+
+    def _run_default(
+        self, request_payload: dict, identity: dict, control: JobControl | None = None, *, batch_member: bool = False
+    ) -> dict:
+        from krellbot.application.research import (
+            RUN_PHASES,
+            ResearchService,
+            fills_to_json,
+            window_pin_for,
+        )
+
+        # Every research phase, then storing the result (the worker's). A
+        # batch member checks the cancel flag at the same points but reports
+        # no progress of its own: the batch counts members.
+        progress_total = len(RUN_PHASES) + 1
+        if control is not None:
+            if control.cancel_requested():
+                return _stopped_outcome(identity, None)
+            if not batch_member:
+                control.report(0, progress_total, BACKTEST_PROGRESS_UNIT)
+        request, refused = self._research_request(request_payload, identity)
+        if refused is not None:
+            return refused
+        pin_id = request_payload.get("pin_id")
         checkpoint = None
         # What the research run had resolved when it last reached a phase boundary.
         reached: dict = {}

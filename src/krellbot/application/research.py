@@ -32,7 +32,14 @@ Strategy compatibility contracts:
     return. It lives beside `legacy_receipt` and `detail`, never inside
     them. `run` constructs the backtester once; `run_with_cost_reruns` adds
     the return of a zero-cost rerun and of a rerun at twice the fee and
-    slippage.
+    slippage, each through `cost_rerun`, the one cost rerun (a research
+    sweep scores its other cost scenarios with it too).
+  * A request may carry its pack in memory (`ResearchRequest.pack`) instead
+    of a file: a research sweep's trial scores one variant of the pack's
+    declared grid that way, linted with ``expand_parameters=False``
+    (`ResearchRequest.expand_parameters`) because the sweep already linted
+    the whole grid once. Every other request reads `pack_path` and lints in
+    full, as before.
   * On a service built with ``analytics=True`` (the research job runner),
     a success also carries `analytics` (see `research_analytics`): the trade
     list and the risk metrics, from the same records and fill legs as
@@ -66,6 +73,7 @@ Strategy compatibility contracts:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -212,6 +220,14 @@ class ResearchRequest:
     pin_id: str | None = None
     # Only ``True`` asks to score a locked holdout; the job layer records it as a reveal.
     confirmation: bool = False
+    # A pack already in memory, scored instead of the file at `pack_path`: a
+    # research sweep's trial runs one variant of the pack's declared grid
+    # (`krellbot.pack.parameters.variants`). ``None`` reads `pack_path`.
+    pack: dict | None = None
+    # ``False`` lints the pack without building its declared variants
+    # (`lint.check(..., expand_parameters=False)`): a sweep trial is one
+    # variant of a grid the sweep already linted in full.
+    expand_parameters: bool = True
 
 
 @dataclass(frozen=True)
@@ -344,7 +360,7 @@ class ResearchService:
                 refusal=refusal,
             )
 
-        pack = self._load_pack(request.pack_path)
+        pack = self._load_pack(request.pack_path) if request.pack is None else _pack_copy(request.pack)
         if pack is None:
             refusal = {
                 "code": CODE_MISSING_PACK,
@@ -369,7 +385,12 @@ class ResearchService:
                 refusal=refusal,
             )
 
-        errors = kb_pack_lint.check(pack)
+        # A sweep trial is one variant of a grid already linted in full.
+        errors = (
+            kb_pack_lint.check(pack, expand_parameters=False)
+            if request.expand_parameters is False
+            else kb_pack_lint.check(pack)
+        )
         if errors:
             refusal = {
                 "code": CODE_INVALID_PACK,
@@ -514,15 +535,11 @@ class ResearchService:
         scored_from = candles[0].ts_ms
         scored_to = candles[-1].ts_ms
         confirmation = request.confirmation is True
-        # The lock is the strategy's: keyed by the timeframe its pack declares,
-        # so a request that names another timeframe still meets it.
-        pack_timeframe = pack.get("timeframe")
-        lock_timeframe = pack_timeframe if isinstance(pack_timeframe, str) and pack_timeframe in TF_MS else timeframe
         holdout_check, refusal = self._check_holdout_lock(
             pack,
             venue=request.venue,
             pair=pair,
-            tf=lock_timeframe,
+            tf=holdout_lock_timeframe(pack, timeframe),
             declared=declared,
             scored_from_ms=scored_from,
             scored_to_ms=scored_to,
@@ -794,17 +811,47 @@ class ResearchService:
         nominal run's are reported.
         """
 
-        rerun_request = replace(request, fee_bps=int(fee_bps), slippage_bps=int(slippage_bps), pin_id=None)
-        rerun = self._run(rerun_request, {}, with_coverage=False, with_analytics=False)
-        if not rerun.ok or rerun.costs is None:
-            return None
-        if data_manifest_sha256 is not None and (
-            not isinstance(rerun.legacy_receipt, dict)
-            or rerun.legacy_receipt.get("data_manifest_sha256") != data_manifest_sha256
-        ):
+        rerun = self.cost_rerun(
+            request, fee_bps=fee_bps, slippage_bps=slippage_bps, data_manifest_sha256=data_manifest_sha256
+        )
+        if rerun is None or not rerun.ok or rerun.costs is None:
             return None
         net = rerun.costs.get("net_return_pct")
         return Decimal(net) if isinstance(net, str) else None
+
+    def cost_rerun(
+        self,
+        request: ResearchRequest,
+        *,
+        fee_bps: int,
+        slippage_bps: int,
+        data_manifest_sha256: str | None = None,
+    ) -> ResearchResult | None:
+        """Rerun ``request`` at another fee and slippage; the rerun's whole result.
+
+        The one cost rerun (M28.9): `cost_rerun_return_pct` reads its return,
+        and a research sweep (`application.research_sweep`) scores its trials
+        under each cost scenario with it. The rerun is an ordinary run of the
+        same request, window pin dropped, over the window its caller already
+        resolved: it builds no coverage manifest and no trade list, checks no
+        window pin and reaches no checkpoint. A refusal comes back as the
+        refused result. ``None`` only when ``data_manifest_sha256`` is given
+        and the rerun scored other dataset bytes than that digest names, so
+        no figure is ever read from other data.
+        """
+
+        rerun_request = replace(request, fee_bps=int(fee_bps), slippage_bps=int(slippage_bps), pin_id=None)
+        rerun = self._run(rerun_request, {}, with_coverage=False, with_analytics=False)
+        if (
+            rerun.ok
+            and data_manifest_sha256 is not None
+            and (
+                not isinstance(rerun.legacy_receipt, dict)
+                or rerun.legacy_receipt.get("data_manifest_sha256") != data_manifest_sha256
+            )
+        ):
+            return None
+        return rerun
 
     # ---- validation ------------------------------------------------------
 
@@ -826,6 +873,17 @@ class ResearchService:
         return None
 
     # ---- helpers ---------------------------------------------------------
+
+    def load_pack(self, path: Path) -> dict | None:
+        """The pack at ``path`` as a run reads it: a JSON object, or ``None`` when there is none to read.
+
+        A research sweep reads its pack here once, to lint its declared grid
+        and build its variants, so it reads exactly the bytes a run would.
+        """
+        try:
+            return self._load_pack(Path(path))
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
 
     def _load_pack(self, path: Path) -> dict | None:
         if not path.exists():
@@ -1004,6 +1062,36 @@ class ResearchService:
         output, not venue execution or fill certainty.
         """
         return shared_decision_trace(pack, candles)
+
+
+# ---- packs and holdout locks ---------------------------------------------
+
+
+def _pack_copy(pack: object) -> dict | None:
+    """A deep copy of an in-memory request pack, so a run never changes its caller's dict."""
+    return copy.deepcopy(pack) if isinstance(pack, dict) else None
+
+
+def holdout_lock_timeframe(pack: dict, timeframe: str) -> str:
+    """The timeframe a run's holdout lock is keyed by: the pack's own, whatever the run scored.
+
+    The lock is the strategy's, so a request that names another timeframe
+    still meets it. A pack that declares no supported timeframe keys it by
+    the one the run scored.
+    """
+    pack_timeframe = pack.get("timeframe")
+    return pack_timeframe if isinstance(pack_timeframe, str) and pack_timeframe in TF_MS else timeframe
+
+
+def holdout_lock_key(pack: dict, *, venue: str, pair: str, timeframe: str) -> HoldoutLockKey | None:
+    """The holdout lock key a run of ``pack`` meets on this market, as `run` keys it.
+
+    ``None`` for a pack with no ``id``: such a pack has no lock to meet.
+    """
+    strategy_id = pack.get("id")
+    if not isinstance(strategy_id, str) or not strategy_id:
+        return None
+    return HoldoutLockKey(strategy_id=strategy_id, venue=venue, pair=pair, tf=holdout_lock_timeframe(pack, timeframe))
 
 
 # ---- checkpoints ---------------------------------------------------------

@@ -297,3 +297,62 @@ job's file was saved, the lock store still holds that reveal under the
 job's id, and the next confirmation counts it. The holdout-locks route,
 `GET /api/v1/research/holdout-locks/{strategy_id}`, is the source for
 reveals.
+
+## Parameter and cost sweep
+
+A sweep (`research.sweep`, in Research under Advanced) runs one strategy
+over a grid: every variant of the values its pack declares under
+`parameters` (see `docs/pack-format.md`), crossed with up to 9 cost
+scenarios, each a distinct `{fee_bps, slippage_bps}` pair of whole basis
+points from 0 to 1000. Without scenarios it runs at the request's own fee
+and slippage. Every figure is a simulated backtest, never market
+performance (`src/krellbot/application/research_sweep.py`).
+
+- **Trials.** One trial is one variant at one cost scenario: the variants in
+  declared order (the first parameter varies slowest), each at every
+  scenario in the order listed, with ids `t01`, `t02`, and so on. A
+  variant's trial at the first scenario is an ordinary research run; its
+  trials at the other scenarios are the costs rerun of
+  [Fee totals and fee impact](#fee-totals-and-fee-impact) at those costs.
+  Every trial scores the dataset bytes the sweep read when it started; one
+  that read other bytes keeps no result (`dataset_changed`).
+- **Caps.** At most 64 trials (the pack format's 64-variant cap), refused
+  with `sweep_too_large` before any job exists. Trials run one at a time
+  inside the one job, so the job queue's limits are unchanged. A sweep may
+  start trials for 15 minutes of wall time: the limit is checked before
+  each trial, and a trial already running finishes, because a backtest is
+  never cut short. A sweep that reaches the limit records the trials it
+  did not reach as cancelled (`sweep_time_limit`), chooses no best trial
+  and scores no holdout.
+- **Selection.** The request names one receipt metric before the run:
+  `total_return_pct`, `cagr_pct` or `return_to_dd` (higher is better), or
+  `max_drawdown_pct` (lower is better; it is the drop, as a positive
+  percentage). The receipt's other metrics are refused: `trade_count` and
+  `exposure_pct` have no better direction, and `per_year` and
+  `buy_and_hold` are not one number. The best trial has the best value
+  among the trials at the first cost scenario; choosing across scenarios
+  would only pick the cheapest costs. A trial that did not succeed, or
+  whose value is null (`cagr_pct` under a day, `return_to_dd` with no
+  drawdown), is never best. A tie goes to the earliest trial.
+- **Neighbours.** For each declared parameter, the trials one declared step
+  away from the best: the values next to the best one in the declared,
+  ascending list, every other value and the cost scenario as the best
+  trial's. The first or last value listed has no neighbour on that side.
+- **Best per cost scenario.** The trial each scenario would choose, by the
+  same rule.
+- **In-sample, then the holdout once.** Every trial meets the strategy's
+  locked holdout as any research run does, so a trial whose window touches
+  it is refused (`holdout_overlap`): the best is chosen on in-sample data
+  only. Once every trial has run, the locked holdout is scored exactly once,
+  for the best trial's variant at its costs, over the lock's own bounds,
+  and recorded as a reveal (see the label above). A strategy with no lock
+  gets no holdout run and no reveal, and the sweep says so.
+- **The ledger.** Every trial, failed and cancelled ones included, is in
+  `<home>/research-sweeps/<job_id>/`: `ledger.json` holds one
+  `research.experiments.record_trial` record per trial (four fields, the
+  job id as its experiment) and `results.json` each trial's run record and
+  receipt metrics, keyed by trial id. A cancel stops between trials; the
+  trial in flight keeps no result, and every trial not reached is recorded
+  cancelled with the inputs the sweep resolved for it, so every trial counts
+  toward the run record's variants tried. `GET /api/v1/jobs/{job_id}/sweep`
+  serves it all, with each trial's label.

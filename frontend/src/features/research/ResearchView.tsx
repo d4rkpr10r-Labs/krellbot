@@ -12,6 +12,11 @@ import {
   RESEARCH_BATCH_VENUES,
   RESEARCH_DEFAULT_SLIPPAGE_BPS,
   RESEARCH_FEE_MODEL_LABEL,
+  RESEARCH_SWEEP_MAX_COST_SCENARIOS,
+  RESEARCH_SWEEP_MAX_SCENARIO_BPS,
+  RESEARCH_SWEEP_MAX_TRIALS,
+  RESEARCH_SWEEP_SELECTION_METRICS,
+  SweepRefused,
   HOLDOUT_LOCKS_UNREADABLE,
   holdoutRevealWords,
   type BatchMemberRequest,
@@ -30,7 +35,13 @@ import {
   type ResearchCosts,
   type ResearchCoverage,
   type ResearchRunIdentity,
+  type ResearchSweep,
+  type ResearchSweepRef,
+  type ResearchSweepScenario,
+  type ResearchSweepTrial,
   type ResearchTrade,
+  type SweepCostScenario,
+  type SweepRunRequest,
   type ResearchUncertainty,
   type StoredResult,
 } from "./client";
@@ -60,6 +71,7 @@ import "./ResearchView.signal.css";
 import "./ResearchView.local-preview.signal.css";
 import "./ResearchView.batch.signal.css";
 import "./ResearchView.resultLabel.signal.css";
+import "./ResearchView.sweep.signal.css";
 
 export type { ResearchClient, StoredResult } from "./client";
 
@@ -2212,6 +2224,21 @@ export function ResearchView({
           market={markets[marketIndex] ?? markets[0]}
         />
       ) : null}
+      {client.submitSweep !== undefined && client.getSweep !== undefined ? (
+        <SweepPanel
+          client={client}
+          revisionId={revisionId ?? null}
+          packPath={packPath}
+          datasetPath={datasetPath}
+          fromMs={fromMs}
+          toMs={toMs}
+          feeBps={feeBps}
+          slippageBps={slippageBps}
+          holdoutFrom={holdoutFrom}
+          holdoutTo={holdoutTo}
+          market={markets[marketIndex] ?? markets[0]}
+        />
+      ) : null}
     </section>
   );
 }
@@ -4318,6 +4345,736 @@ function BatchPanel({
         </>
       ) : null}
       {load?.status === "loaded" ? <BatchTable batch={load.batch} memberLabels={memberLabels} /> : null}
+    </section>
+  );
+}
+// ---------------------------------------------------------------------------
+// Parameter and cost sweep (F24)
+// ---------------------------------------------------------------------------
+
+const SWEEP_TITLE = "Parameter and cost sweep";
+const SWEEP_SUMMARY = "Backtest · simulated · every trial on record";
+const SWEEP_NOTE =
+  "Runs every value the strategy's pack declares under parameters, at each cost scenario, " +
+  `one trial at a time: at most ${RESEARCH_SWEEP_MAX_TRIALS} trials and 15 minutes. The dataset, window, ` +
+  "market and holdout come from the setup. The best trial is picked on the setup's window only; " +
+  "a locked holdout is then scored once, for that trial, and recorded as a reveal.";
+const SWEEP_BASIS = "Backtest, simulated: never market performance.";
+const SWEEP_COSTS_NOTE =
+  "Without cost scenarios the sweep runs at the setup's fee and slippage. The best trial is picked " +
+  "under the first scenario; the others show which parameters win under them.";
+const SWEEP_NO_STRATEGY_ERROR = "Enter a pack path above, or open a saved revision, to run a sweep.";
+const SWEEP_NO_DATASET_ERROR = "Enter a dataset path above to run a sweep.";
+const SWEEP_SUBMIT_BUSY_LABEL = "Submitting sweep…";
+const SWEEP_LOADING_LABEL = "Loading sweep…";
+const SWEEP_POLL_MS = 250;
+/** Reads of the sweep job that may fail in a row (about ten seconds) before the panel stops following it. */
+const SWEEP_UNREADABLE_LIMIT = 40;
+const SWEEP_LABEL_WORDS: Readonly<Record<string, string>> = { simulated: "Simulated" };
+const SWEEP_STATE_WORDS: Readonly<Record<string, string>> = {
+  queued: "Sweep queued",
+  running: "Sweep running",
+  cancelling: "Sweep cancelling",
+  succeeded: "Sweep finished",
+  failed: "Sweep failed",
+  cancelled: "Sweep cancelled",
+  interrupted: "Sweep stopped by a restart",
+};
+const SWEEP_TRIAL_STATE_WORDS: Readonly<Record<string, string>> = {
+  succeeded: "Scored",
+  failed: "Failed",
+  cancelled: "Cancelled",
+  not_run: "Not run",
+};
+const SWEEP_SCENARIO_BPS_ERROR = `Scenario fee and slippage must be whole basis points from 0 to ${RESEARCH_SWEEP_MAX_SCENARIO_BPS}.`;
+
+function sweepMetric(key: string): (typeof RESEARCH_SWEEP_SELECTION_METRICS)[number] | undefined {
+  return RESEARCH_SWEEP_SELECTION_METRICS.find((metric) => metric.key === key);
+}
+
+/** A selection metric's value on screen, rounded through the shared format helpers; its exact value is the title. */
+function sweepMetricText(metricKey: string, value: number | null): { text: string; title: string | undefined } {
+  if (value === null) {
+    return { text: "unavailable", title: undefined };
+  }
+  const percent = sweepMetric(metricKey)?.percent ?? false;
+  const shown = percent ? formatPercent(value) : roundHalfEven(String(value), 2);
+  return { text: shown ?? "unavailable", title: String(value) };
+}
+
+function sweepParametersText(parameters: Record<string, number>): string {
+  const entries = Object.entries(parameters);
+  return entries.length === 0 ? "the pack as written" : entries.map(([path, value]) => `${path} ${value}`).join(", ");
+}
+
+function sweepCostsText(fee: number | null, slippage: number | null): string {
+  const feeText = fee === null ? "the default fee" : `fee ${fee} bps`;
+  const slippageText = slippage === null ? "the default slippage" : `slippage ${slippage} bps`;
+  return `${feeText}, ${slippageText}`;
+}
+
+function sweepScenarioText(scenario: ResearchSweepScenario): string {
+  return `Scenario ${scenario.index + 1} (${sweepCostsText(scenario.fee_bps, scenario.slippage_bps)})`;
+}
+
+function sweepTrialResult(trial: ResearchSweepTrial): string {
+  const state = SWEEP_TRIAL_STATE_WORDS[trial.state] ?? trial.state;
+  if (trial.state === "succeeded" || trial.state === "not_run") {
+    return state;
+  }
+  const code = trial.code ?? trial.state;
+  return `${state} (${code}): ${trial.message ?? "This trial did not score."}`;
+}
+
+function describeSweepProgress(progress: { done: number; total: number; unit: string } | null): string {
+  if (progress === null || progress.unit !== "trial") {
+    return "Waiting for the sweep…";
+  }
+  return `Running the sweep: ${progress.done} of ${progress.total} trials done…`;
+}
+
+function SweepRefText({
+  metricKey,
+  reference,
+  testId,
+}: {
+  metricKey: string;
+  reference: ResearchSweepRef;
+  testId: string;
+}): JSX.Element {
+  const metric = sweepMetricText(metricKey, reference.metric_value);
+  return (
+    <span data-testid={testId}>
+      {`${reference.trial_id} · ${sweepParametersText(reference.parameters)} · `}
+      <span title={metric.title} data-testid={`${testId}-value`}>
+        {metric.text}
+      </span>
+    </span>
+  );
+}
+
+/** The sweep's result: labels, the best beside the trial count, the holdout, the neighbours, the best per scenario and every trial. */
+function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
+  const labels = sweep.labels
+    .map((label) => SWEEP_LABEL_WORDS[label])
+    .filter((label): label is string => label !== undefined);
+  const metric = sweepMetric(sweep.selection.metric);
+  const metricLabel = metric?.label ?? sweep.selection.metric;
+  const direction = sweep.selection.direction === "lower" ? "lower is better" : "higher is better";
+  const ran = sweep.trials.filter((trial) => trial.state !== "not_run").length;
+  const state = SWEEP_STATE_WORDS[sweep.state] ?? `Sweep ${sweep.state}`;
+  const holdout = sweep.holdout;
+  const holdoutMetric = holdout === null ? null : sweepMetricText(sweep.selection.metric, holdout.metric_value);
+  return (
+    <div className="kbot-research__sweep-result" data-testid="research-sweep-result">
+      <ul className="kbot-research__batch-labels" aria-label="Result labels">
+        {labels.map((label) => (
+          <li key={label} className="kbot-research__batch-label" data-testid="research-sweep-label">
+            {label}
+          </li>
+        ))}
+        <li className="kbot-research__batch-label" data-testid="research-sweep-basis">
+          {sweep.basis === "backtest" ? "Backtest" : sweep.basis}
+        </li>
+      </ul>
+      <p className="kbot-research__result-honesty" data-testid="research-sweep-honesty">
+        {RESULT_HONESTY_COPY}
+      </p>
+      <p className="kbot-research__status" data-testid="research-sweep-summary">
+        {`${state}: ${ran} of ${sweep.trial_count} trials on record.`}
+      </p>
+      <p className="kbot-research__sweep-best" data-testid="research-sweep-best-line">
+        <span className="kbot-research__sweep-count" data-testid="research-sweep-trial-count">
+          {`${sweep.trial_count} trials`}
+        </span>
+        <span aria-hidden="true"> · </span>
+        {sweep.best !== null ? (
+          <span>
+            {"Best: "}
+            <SweepRefText metricKey={sweep.selection.metric} reference={sweep.best} testId="research-sweep-best" />
+          </span>
+        ) : (
+          <span data-testid="research-sweep-best">
+            {sweep.complete
+              ? `No trial has a ${metricLabel} to rank, so none is best.`
+              : "No best trial: the sweep did not run every trial."}
+          </span>
+        )}
+      </p>
+      <p className="kbot-research__panel-note" data-testid="research-sweep-selection">
+        {`Picked by ${metricLabel} (${direction}) under scenario ${sweep.selection.cost_scenario + 1}, on the setup's window only. A tie goes to the earliest trial.`}
+      </p>
+      {holdout !== null ? (
+        <p className="kbot-research__sweep-holdout" data-testid="research-sweep-holdout">
+          {holdout.status === "scored" && holdoutMetric !== null ? (
+            <>
+              {`Holdout scored once, for ${holdout.trial_id ?? "the best trial"}: ${metricLabel} `}
+              <span title={holdoutMetric.title} data-testid="research-sweep-holdout-value">
+                {holdoutMetric.text}
+              </span>
+              {holdout.label !== null ? (
+                <span className="kbot-research__batch-member-run-label" data-testid="research-sweep-holdout-label">
+                  {holdout.label}
+                </span>
+              ) : null}
+            </>
+          ) : (
+            (holdout.message ?? "The holdout was not scored.")
+          )}
+        </p>
+      ) : null}
+      {sweep.neighbours.length > 0 ? (
+        <section className="kbot-research__sweep-group" aria-label="Trials one step from the best">
+          <h3 className="kbot-research__sweep-heading">One declared step from the best</h3>
+          <ul className="kbot-research__sweep-list" data-testid="research-sweep-neighbours">
+            {sweep.neighbours.map((neighbour) => (
+              <li key={neighbour.path} data-testid={`research-sweep-neighbour-${neighbour.path}`}>
+                <span className="kbot-research__sweep-path">{`${neighbour.path} (best ${neighbour.best_value})`}</span>
+                {(["lower", "higher"] as const).map((side) => {
+                  const step = neighbour[side];
+                  const testId = `research-sweep-neighbour-${neighbour.path}-${side}`;
+                  return (
+                    <span key={side} className="kbot-research__sweep-step">
+                      {`${side === "lower" ? "One step lower" : "One step higher"}: `}
+                      {step === null ? (
+                        <span data-testid={testId}>none declared</span>
+                      ) : (
+                        <SweepRefText metricKey={sweep.selection.metric} reference={step} testId={testId} />
+                      )}
+                    </span>
+                  );
+                })}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {sweep.best_by_cost_scenario.length > 0 ? (
+        <section className="kbot-research__sweep-group" aria-label="Best under each cost scenario">
+          <h3 className="kbot-research__sweep-heading">Best under each cost scenario</h3>
+          <ul className="kbot-research__sweep-list" data-testid="research-sweep-cost-best">
+            {sweep.best_by_cost_scenario.map((row) => (
+              <li key={row.index} data-testid={`research-sweep-cost-best-${row.index}`}>
+                <span className="kbot-research__sweep-path">{sweepScenarioText(row)}</span>
+                {row.best === null ? (
+                  <span data-testid={`research-sweep-cost-best-${row.index}-trial`}>no trial to rank</span>
+                ) : (
+                  <SweepRefText
+                    metricKey={sweep.selection.metric}
+                    reference={row.best}
+                    testId={`research-sweep-cost-best-${row.index}-trial`}
+                  />
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      <div className="kbot-research__per-year-scroll kbot-research__batch-scroll">
+        <table
+          role="table"
+          className="kbot-research__per-year-table kbot-research__batch-table kbot-research__sweep-table"
+          data-testid="research-sweep-trials"
+          aria-label="Sweep trials"
+        >
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">Trial</th>
+              <th scope="col" role="columnheader">Parameters</th>
+              <th scope="col" role="columnheader">Costs</th>
+              <th scope="col" role="columnheader">Result</th>
+              <th scope="col" role="columnheader">{metricLabel}</th>
+              <th scope="col" role="columnheader">Run id</th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            {sweep.trials.map((trial) => {
+              const id = `research-sweep-trial-${trial.trial_id}`;
+              const value = sweepMetricText(sweep.selection.metric, trial.metric_value);
+              return (
+                <tr
+                  role="row"
+                  key={trial.trial_id}
+                  data-testid={id}
+                  className={`kbot-research__batch-row kbot-research__sweep-row--${trial.state}`}
+                >
+                  <th scope="row" role="rowheader" data-testid={`${id}-id`}>
+                    <span className="kbot-research__batch-member-market">{trial.trial_id}</span>
+                    {trial.label !== null ? (
+                      <span className="kbot-research__batch-member-run-label" data-testid={`${id}-label`}>
+                        {trial.label}
+                      </span>
+                    ) : null}
+                  </th>
+                  <td
+                    role="cell"
+                    data-testid={`${id}-parameters`}
+                    data-label="Parameters"
+                    className="kbot-research__batch-wrap"
+                  >
+                    {sweepParametersText(trial.parameters)}
+                  </td>
+                  <td role="cell" data-testid={`${id}-costs`} data-label="Costs" className="kbot-research__batch-wrap">
+                    {sweepCostsText(trial.fee_bps, trial.slippage_bps)}
+                  </td>
+                  <td
+                    role="cell"
+                    data-testid={`${id}-result`}
+                    data-label="Result"
+                    className="kbot-research__batch-wrap kbot-research__batch-result-cell"
+                  >
+                    {sweepTrialResult(trial)}
+                  </td>
+                  <td
+                    role="cell"
+                    data-testid={`${id}-metric`}
+                    data-label={metricLabel}
+                    title={value.title}
+                    className={value.text === "unavailable" ? "kbot-research__per-year-value--unavailable" : undefined}
+                  >
+                    {value.text}
+                  </td>
+                  <td
+                    role="cell"
+                    data-testid={`${id}-run-id`}
+                    data-label="Run id"
+                    className="kbot-research__batch-run-id"
+                  >
+                    {trial.run_id ?? "unavailable"}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+type SweepLoad =
+  | { status: "waiting"; progress: { done: number; total: number; unit: string } | null }
+  | { status: "loading" }
+  | { status: "loaded"; sweep: ResearchSweep }
+  | { status: "unavailable" }
+  | { status: "failed"; message: string };
+
+type SweepPanelProps = {
+  client: ResearchClient;
+  revisionId: string | null;
+  packPath: string;
+  datasetPath: string;
+  fromMs: string;
+  toMs: string;
+  feeBps: string;
+  slippageBps: string;
+  holdoutFrom: string;
+  holdoutTo: string;
+  market: PackMarket | undefined;
+};
+
+type OptionalInteger = { ok: true; value: number | undefined } | { ok: false; error: string };
+
+/** A blank field is unset; anything else must be a safe integer. */
+function parseOptionalIntegerField(raw: string, errorText: string): OptionalInteger {
+  if (raw.trim() === "") {
+    return { ok: true, value: undefined };
+  }
+  const parsed = parseRequiredIntegerField(raw, errorText);
+  return parsed.ok ? { ok: true, value: parsed.value } : parsed;
+}
+
+/**
+ * Parameter and cost sweep (F24, KRELL-SIGNAL-20261010), behind Advanced. One
+ * research.sweep job runs every variant of the pack's declared parameters at
+ * each cost scenario, one trial at a time, records every trial, picks the
+ * best by the chosen receipt metric on the setup's window only, and scores a
+ * locked holdout once for it. Every figure is a simulated backtest.
+ */
+function SweepPanel({
+  client,
+  revisionId,
+  packPath,
+  datasetPath,
+  fromMs,
+  toMs,
+  feeBps,
+  slippageBps,
+  holdoutFrom,
+  holdoutTo,
+  market,
+}: SweepPanelProps): JSX.Element {
+  const [metric, setMetric] = useState(RESEARCH_SWEEP_SELECTION_METRICS[0].key);
+  const [scenarioFee, setScenarioFee] = useState("");
+  const [scenarioSlippage, setScenarioSlippage] = useState("");
+  const [scenarios, setScenarios] = useState<SweepCostScenario[]>([]);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  // The sweep job the panel follows; a newer sweep or unmount stops the old poll.
+  const followed = useRef<string | null>(null);
+  const [load, setLoad] = useState<SweepLoad | null>(null);
+  const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  useEffect(
+    () => () => {
+      followed.current = null;
+    },
+    [],
+  );
+
+  const handleAddScenario = (): void => {
+    if (scenarios.length >= RESEARCH_SWEEP_MAX_COST_SCENARIOS) {
+      setFormError(`A sweep takes at most ${RESEARCH_SWEEP_MAX_COST_SCENARIOS} cost scenarios.`);
+      return;
+    }
+    const fee = parseRequiredIntegerField(scenarioFee, SWEEP_SCENARIO_BPS_ERROR);
+    const slippage = parseRequiredIntegerField(scenarioSlippage, SWEEP_SCENARIO_BPS_ERROR);
+    if (
+      !fee.ok ||
+      !slippage.ok ||
+      fee.value < 0 ||
+      slippage.value < 0 ||
+      fee.value > RESEARCH_SWEEP_MAX_SCENARIO_BPS ||
+      slippage.value > RESEARCH_SWEEP_MAX_SCENARIO_BPS
+    ) {
+      setFormError(SWEEP_SCENARIO_BPS_ERROR);
+      return;
+    }
+    if (scenarios.some((s) => s.feeBps === fee.value && s.slippageBps === slippage.value)) {
+      setFormError("This cost scenario is already in the list.");
+      return;
+    }
+    setFormError(null);
+    setScenarios((previous) => [...previous, { feeBps: fee.value, slippageBps: slippage.value }]);
+  };
+
+  const readSweep = async (id: string): Promise<void> => {
+    const getSweep = client.getSweep;
+    if (getSweep === undefined) {
+      return;
+    }
+    setLoad({ status: "loading" });
+    try {
+      const sweep = await getSweep.call(client, id);
+      if (followed.current === id) {
+        setLoad(sweep === null ? { status: "unavailable" } : { status: "loaded", sweep });
+      }
+    } catch (err) {
+      if (followed.current === id) {
+        setLoad({ status: "failed", message: errorText(err) });
+      }
+    }
+  };
+
+  const follow = async (id: string): Promise<void> => {
+    let unreadable = 0;
+    for (;;) {
+      if (followed.current !== id) {
+        return;
+      }
+      let snap: Awaited<ReturnType<ResearchClient["getJob"]>> = null;
+      try {
+        snap = await client.getJob(id);
+      } catch {
+        snap = null;
+      }
+      if (followed.current !== id) {
+        return;
+      }
+      if (snap !== null && BATCH_TERMINAL_STATES.has(snap.state)) {
+        if (snap.state === "failed") {
+          setJobError(snap.error ?? { code: "job_failed", message: "job failed" });
+        }
+        // Trials already done stay recorded, whatever state the sweep ended in.
+        await readSweep(id);
+        return;
+      }
+      if (snap === null) {
+        unreadable += 1;
+        if (unreadable >= SWEEP_UNREADABLE_LIMIT) {
+          setLoad({ status: "failed", message: "the sweep job could not be read" });
+          return;
+        }
+      } else {
+        unreadable = 0;
+        // Still running: keep following it, with Cancel sweep on offer.
+        setLoad({ status: "waiting", progress: snap.progress ?? null });
+      }
+      await new Promise((resolve) => setTimeout(resolve, SWEEP_POLL_MS));
+    }
+  };
+
+  const handleRun = async (): Promise<void> => {
+    const submitSweep = client.submitSweep;
+    if (submitInFlight.current || submitSweep === undefined) {
+      return;
+    }
+    if (!revisionId && packPath.trim() === "") {
+      setFormError(SWEEP_NO_STRATEGY_ERROR);
+      return;
+    }
+    if (datasetPath.trim() === "") {
+      setFormError(SWEEP_NO_DATASET_ERROR);
+      return;
+    }
+    const request: SweepRunRequest = { selectionMetric: metric, datasetPath };
+    const fields: Array<[OptionalInteger, (value: number | undefined) => void]> = [
+      [parseOptionalIntegerField(fromMs, "From must be an integer timestamp"), (v) => (request.fromMs = v)],
+      [parseOptionalIntegerField(toMs, "To must be an integer timestamp"), (v) => (request.toMs = v)],
+    ];
+    if (scenarios.length > 0) {
+      request.costScenarios = scenarios;
+    } else {
+      fields.push(
+        [
+          parseOptionalIntegerField(feeBps, "Fee basis points must be a nonnegative integer"),
+          (v) => (request.feeBps = v),
+        ],
+        [parseOptionalIntegerField(slippageBps, SLIPPAGE_ERROR), (v) => (request.slippageBps = v)],
+      );
+    }
+    const holdoutFromText = holdoutFrom.trim();
+    const holdoutToText = holdoutTo.trim();
+    if ((holdoutFromText === "") !== (holdoutToText === "")) {
+      setFormError("holdout bounds must both be set");
+      return;
+    }
+    fields.push(
+      [
+        parseOptionalIntegerField(holdoutFromText, "Holdout from must be a finite safe integer"),
+        (v) => (request.holdoutFromMs = v),
+      ],
+      [
+        parseOptionalIntegerField(holdoutToText, "Holdout to must be a finite safe integer"),
+        (v) => (request.holdoutToMs = v),
+      ],
+    );
+    for (const [field, assign] of fields) {
+      if (!field.ok) {
+        setFormError(field.error);
+        return;
+      }
+      assign(field.value);
+    }
+    if (revisionId) {
+      request.revisionId = revisionId;
+    } else {
+      request.packPath = packPath;
+    }
+    if (market !== undefined) {
+      request.venue = market.venue;
+      request.pair = market.pair;
+    }
+    setFormError(null);
+    setJobError(null);
+    setCancelError(null);
+    submitInFlight.current = true;
+    setSubmitting(true);
+    try {
+      const summary = await submitSweep.call(client, request);
+      followed.current = summary.id;
+      setJobId(summary.id);
+      setLoad({ status: "waiting", progress: null });
+      void follow(summary.id);
+    } catch (err) {
+      setJobError(
+        err instanceof SweepRefused
+          ? { code: err.code, message: err.message }
+          : {
+              code: "submit_failed",
+              message: `Could not submit the sweep (${errorText(err)}) — check the workstation is running.`,
+            },
+      );
+    } finally {
+      submitInFlight.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async (): Promise<void> => {
+    if (jobId === null) {
+      return;
+    }
+    setCancelError(null);
+    try {
+      await client.cancelJob(jobId);
+    } catch (err) {
+      setCancelError(
+        `Cancel sweep failed: ${errorText(err)} — the sweep may still be running; check its state before retrying`,
+      );
+    }
+  };
+
+  const waiting = load?.status === "waiting";
+  return (
+    <section className="kbot-research__panel kbot-research__sweep" data-testid="research-sweep">
+      <DisclosureSection
+        bare
+        title={SWEEP_TITLE}
+        summary={SWEEP_SUMMARY}
+        badge="Advanced"
+        badgeTone="advanced"
+        forceOpen={load !== null || jobError !== null || formError !== null}
+        data-testid="research-sweep-disclosure"
+      >
+        <p className="kbot-research__panel-note">{SWEEP_NOTE}</p>
+        <p className="kbot-research__panel-note" data-testid="research-sweep-basis-note">
+          {SWEEP_BASIS}
+        </p>
+        <label className="kbot-research__field" htmlFor="kbot-research-sweep-metric">
+          <span className="kbot-research__field-label">Pick the best by</span>
+          <select
+            id="kbot-research-sweep-metric"
+            className="kbot-research__input"
+            value={metric}
+            onChange={(event: ChangeEvent<HTMLSelectElement>) => setMetric(event.target.value)}
+          >
+            {RESEARCH_SWEEP_SELECTION_METRICS.map((option) => (
+              <option key={option.key} value={option.key}>
+                {`${option.label} (${option.direction} is better)`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="kbot-research__panel-note">{SWEEP_COSTS_NOTE}</p>
+        <div className="kbot-research__sweep-scenario">
+          <label className="kbot-research__field" htmlFor="kbot-research-sweep-fee">
+            <span className="kbot-research__field-label">Scenario fee (bps)</span>
+            <input
+              id="kbot-research-sweep-fee"
+              className="kbot-research__input"
+              type="text"
+              inputMode="numeric"
+              value={scenarioFee}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => setScenarioFee(event.target.value)}
+              autoComplete="off"
+            />
+          </label>
+          <label className="kbot-research__field" htmlFor="kbot-research-sweep-slippage">
+            <span className="kbot-research__field-label">Scenario slippage (bps)</span>
+            <input
+              id="kbot-research-sweep-slippage"
+              className="kbot-research__input"
+              type="text"
+              inputMode="numeric"
+              value={scenarioSlippage}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => setScenarioSlippage(event.target.value)}
+              autoComplete="off"
+            />
+          </label>
+        </div>
+        {scenarios.length > 0 ? (
+          <ol className="kbot-research__batch-draft" data-testid="research-sweep-scenarios" aria-label="Cost scenarios">
+            {scenarios.map((scenario, index) => (
+              <li
+                key={`${scenario.feeBps}-${scenario.slippageBps}`}
+                className="kbot-research__batch-draft-item"
+                data-testid={`research-sweep-scenario-${index}`}
+              >
+                <span className="kbot-research__batch-draft-text">
+                  {`Scenario ${index + 1}: ${sweepCostsText(scenario.feeBps, scenario.slippageBps)}`}
+                </span>
+                <button
+                  type="button"
+                  className="kbot-research__action"
+                  aria-label={`Remove cost scenario ${index + 1}`}
+                  onClick={() => setScenarios((previous) => previous.filter((_, at) => at !== index))}
+                >
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ol>
+        ) : null}
+        <div className="kbot-research__runbar kbot-research__batch-actions">
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-sweep-add-scenario"
+            onClick={handleAddScenario}
+          >
+            Add cost scenario
+          </button>
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-sweep-run"
+            aria-busy={submitting}
+            disabled={submitting}
+            onClick={() => {
+              void handleRun();
+            }}
+          >
+            {submitting ? SWEEP_SUBMIT_BUSY_LABEL : "Run sweep"}
+          </button>
+          {jobId !== null && waiting ? (
+            <button
+              type="button"
+              className="kbot-research__action"
+              data-testid="research-sweep-cancel"
+              onClick={() => {
+                void handleCancel();
+              }}
+            >
+              Cancel sweep
+            </button>
+          ) : null}
+          {jobId !== null ? (
+            <p className="kbot-research__job" data-testid="research-sweep-job-id">
+              <b>sweep job</b> {jobId}
+            </p>
+          ) : null}
+        </div>
+        {formError !== null ? (
+          <p className="kbot-research__error" role="alert" data-testid="research-sweep-error">
+            {formError}
+          </p>
+        ) : null}
+        {cancelError !== null ? (
+          <p className="kbot-research__error" role="alert" data-testid="research-sweep-cancel-error">
+            {cancelError}
+          </p>
+        ) : null}
+        {jobError !== null ? (
+          <p className="kbot-research__error" role="alert" data-testid="research-sweep-job-error">
+            {summarizeResearchJobError(jobError).label}: {jobError.message}
+          </p>
+        ) : null}
+        {load?.status === "waiting" || load?.status === "loading" ? (
+          <p className="kbot-research__status" data-testid="research-sweep-status" aria-live="polite">
+            <span className="kbot-research__status-dot" aria-hidden="true" />
+            {load.status === "waiting" ? describeSweepProgress(load.progress) : SWEEP_LOADING_LABEL}
+          </p>
+        ) : null}
+        {load?.status === "unavailable" ? (
+          <p className="kbot-research__status" data-testid="research-sweep-unavailable">
+            This sweep has no recorded trials.
+          </p>
+        ) : null}
+        {load?.status === "failed" ? (
+          <>
+            <p className="kbot-research__error" role="alert" data-testid="research-sweep-read-error">
+              Reading the sweep failed ({load.message}) — use Load sweep to retry
+            </p>
+            {jobId !== null ? (
+              <button
+                type="button"
+                className="kbot-research__action"
+                data-testid="research-sweep-load"
+                onClick={() => {
+                  void readSweep(jobId);
+                }}
+              >
+                Load sweep
+              </button>
+            ) : null}
+          </>
+        ) : null}
+        {load?.status === "loaded" ? <SweepResult sweep={load.sweep} /> : null}
+      </DisclosureSection>
     </section>
   );
 }
