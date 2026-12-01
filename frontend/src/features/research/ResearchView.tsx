@@ -4524,8 +4524,10 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
         </p>
       ) : null}
       {sweep.neighbours.length > 0 ? (
-        <section className="kbot-research__sweep-group" aria-label="Trials one step from the best">
-          <h3 className="kbot-research__sweep-heading">One declared step from the best</h3>
+        <div className="kbot-research__sweep-group" role="group" aria-labelledby="kbot-research-sweep-neighbours-title">
+          <p className="kbot-research__sweep-heading" id="kbot-research-sweep-neighbours-title">
+            One declared step from the best
+          </p>
           <ul className="kbot-research__sweep-list" data-testid="research-sweep-neighbours">
             {sweep.neighbours.map((neighbour) => (
               <li key={neighbour.path} data-testid={`research-sweep-neighbour-${neighbour.path}`}>
@@ -4547,11 +4549,13 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
               </li>
             ))}
           </ul>
-        </section>
+        </div>
       ) : null}
       {sweep.best_by_cost_scenario.length > 0 ? (
-        <section className="kbot-research__sweep-group" aria-label="Best under each cost scenario">
-          <h3 className="kbot-research__sweep-heading">Best under each cost scenario</h3>
+        <div className="kbot-research__sweep-group" role="group" aria-labelledby="kbot-research-sweep-cost-title">
+          <p className="kbot-research__sweep-heading" id="kbot-research-sweep-cost-title">
+            Best under each cost scenario
+          </p>
           <ul className="kbot-research__sweep-list" data-testid="research-sweep-cost-best">
             {sweep.best_by_cost_scenario.map((row) => (
               <li key={row.index} data-testid={`research-sweep-cost-best-${row.index}`}>
@@ -4568,7 +4572,7 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
               </li>
             ))}
           </ul>
-        </section>
+        </div>
       ) : null}
       <div className="kbot-research__per-year-scroll kbot-research__batch-scroll">
         <table
