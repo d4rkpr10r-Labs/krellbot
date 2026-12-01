@@ -4417,13 +4417,28 @@ function sweepScenarioText(scenario: ResearchSweepScenario): string {
   return `Scenario ${scenario.index + 1} (${sweepCostsText(scenario.fee_bps, scenario.slippage_bps)})`;
 }
 
+/** A trial's result in plain words; its code stays under Details (`SweepCodeDetails`). */
 function sweepTrialResult(trial: ResearchSweepTrial): string {
   const state = SWEEP_TRIAL_STATE_WORDS[trial.state] ?? trial.state;
   if (trial.state === "succeeded" || trial.state === "not_run") {
     return state;
   }
-  const code = trial.code ?? trial.state;
-  return `${state} (${code}): ${trial.message ?? "This trial did not score."}`;
+  return `${state}: ${trial.message ?? "This trial did not score."}`;
+}
+
+/** The engine's code for a result, one click away under Details, never in the words themselves. */
+function SweepCodeDetails({ code, testId }: { code: string | null; testId: string }): JSX.Element | null {
+  if (code === null) {
+    return null;
+  }
+  return (
+    <details className="kbot-research__sweep-code" data-testid={testId}>
+      <summary>Details</summary>
+      <span>
+        Code <code>{code}</code>
+      </span>
+    </details>
+  );
 }
 
 function describeSweepProgress(progress: { done: number; total: number; unit: string } | null): string {
@@ -4483,6 +4498,11 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
       <p className="kbot-research__status" data-testid="research-sweep-summary">
         {`${state}: ${ran} of ${sweep.trial_count} trials on record.`}
       </p>
+      {sweep.note !== null ? (
+        <p className="kbot-research__sweep-note" data-testid="research-sweep-note">
+          {sweep.note}
+        </p>
+      ) : null}
       <p className="kbot-research__sweep-best" data-testid="research-sweep-best-line">
         <span className="kbot-research__sweep-count" data-testid="research-sweep-trial-count">
           {`${sweep.trial_count} trials`}
@@ -4519,7 +4539,12 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
               ) : null}
             </>
           ) : (
-            (holdout.message ?? "The holdout was not scored.")
+            <>
+              <span data-testid="research-sweep-holdout-words">
+                {holdout.message ?? "The holdout was not scored."}
+              </span>
+              <SweepCodeDetails code={holdout.code} testId="research-sweep-holdout-details" />
+            </>
           )}
         </p>
       ) : null}
@@ -4627,7 +4652,10 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
                     data-label="Result"
                     className="kbot-research__batch-wrap kbot-research__batch-result-cell"
                   >
-                    {sweepTrialResult(trial)}
+                    <span data-testid={`${id}-result-words`}>{sweepTrialResult(trial)}</span>
+                    {trial.state === "failed" || trial.state === "cancelled" ? (
+                      <SweepCodeDetails code={trial.code} testId={`${id}-details`} />
+                    ) : null}
                   </td>
                   <td
                     role="cell"

@@ -49,6 +49,33 @@
   margin-top: 2px;
 }
 
+/* Why a cancelled job still holds a scored holdout: a caution rule, never a box. */
+.kbot-research__sweep-note {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--caution-text);
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* The engine's code, one click away under plain words. */
+.kbot-research__sweep-code {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.kbot-research__sweep-code > summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.kbot-research__sweep-code code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
 .kbot-research__sweep-group {
   display: grid;
   gap: 4px;
@@ -112,6 +139,13 @@
   .kbot-research__sweep select.kbot-research__input,
   .kbot-research__sweep .kbot-research__action,
   .kbot-research__sweep .kbot-disclosure__summary {
+    min-height: 44px;
+  }
+
+  .kbot-research__sweep-code > summary {
+    display: flex;
+    align-items: center;
+    min-width: 44px;
     min-height: 44px;
   }
 }

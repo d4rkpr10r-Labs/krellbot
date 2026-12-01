@@ -164,6 +164,7 @@ function wireSweep(state = "succeeded", overrides: Wire = {}): Wire {
       coverage: null,
       trials,
       ledger: [],
+      note: null,
       ...overrides,
     },
   };
@@ -371,12 +372,22 @@ describe("Research sweep: every trial, the best and its neighbours", () => {
     expect(cell("t01", "metric").textContent).toBe("0.95%");
     expect(cell("t01", "run-id").textContent).toBe(RUN(1));
     expect(cell("t01", "label").textContent).toBe("development");
-    expect(cell("t05", "result").textContent).toBe("Failed (job_failed): This run failed.");
+    // Plain words on screen; the engine's code stays one click away under Details.
+    expect(cell("t01", "result").textContent).toBe("Scored");
+    expect(within(row("t01")).queryByTestId("research-sweep-trial-t01-details")).toBeNull();
+    expect(cell("t05", "result-words").textContent).toBe("Failed: This run failed.");
+    const details = cell("t05", "details") as HTMLDetailsElement;
+    expect(details.tagName).toBe("DETAILS");
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")?.textContent).toBe("Details");
+    expect(details.querySelector("code")?.textContent).toBe("job_failed");
+    expect(cell("t05", "result-words").textContent).not.toContain("job_failed");
     expect(cell("t05", "metric").textContent).toBe("unavailable");
     expect(cell("t05", "run-id").textContent).toBe("unavailable");
-    expect(cell("t06", "result").textContent).toBe(
-      "Cancelled (cancelled): The sweep was cancelled before this trial's result was kept.",
+    expect(cell("t06", "result-words").textContent).toBe(
+      "Cancelled: The sweep was cancelled before this trial's result was kept.",
     );
+    expect(cell("t06", "details").querySelector("code")?.textContent).toBe("cancelled");
     expect(cell("t06", "metric").textContent).toBe("unavailable");
     // The metric column is named after the selection metric.
     expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
@@ -424,7 +435,10 @@ describe("Research sweep: every trial, the best and its neighbours", () => {
       ),
     });
     await runSweep(client);
-    expect(screen.getByTestId("research-sweep-holdout").textContent).toBe(noLock);
+    expect(screen.getByTestId("research-sweep-holdout-words").textContent).toBe(noLock);
+    const details = screen.getByTestId("research-sweep-holdout-details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.querySelector("code")?.textContent).toBe("holdout_not_locked");
     expect(screen.queryByTestId("research-sweep-holdout-label")).toBeNull();
   });
 
@@ -441,6 +455,25 @@ describe("Research sweep: every trial, the best and its neighbours", () => {
     expect(screen.getByTestId("research-sweep-trial-count").textContent).toBe("8 trials");
     expect(screen.queryByTestId("research-sweep-neighbours")).toBeNull();
     expect(screen.getByTestId("research-sweep-summary").textContent).toBe("Sweep cancelled: 8 of 8 trials on record.");
+  });
+
+  it("says why a cancelled sweep still holds a scored holdout", async () => {
+    const note =
+      "The cancel arrived after the holdout was scored and its reveal recorded, so it stopped nothing: every trial and the holdout result are on record.";
+    const client = makeClient({
+      getJob: vi.fn().mockResolvedValue({ id: "sweep-1", state: "cancelled" }),
+      getSweep: vi.fn().mockResolvedValue(sweepOf(wireSweep("cancelled", { note }))),
+    });
+    await runSweep(client);
+    expect(screen.getByTestId("research-sweep-note").textContent).toBe(note);
+    expect(screen.getByTestId("research-sweep-holdout-label").textContent).toBe(
+      "confirmation — holdout revealed 1 time",
+    );
+  });
+
+  it("shows no note for a sweep whose state and record agree", async () => {
+    await runSweep(makeClient());
+    expect(screen.queryByTestId("research-sweep-note")).toBeNull();
   });
 
   it("follows a running sweep with its trial progress and offers Cancel sweep", async () => {
@@ -501,6 +534,11 @@ describe("Research sweep client", () => {
     expect(sweep.trials[4].metric_value).toBeNull();
     expect(sweep.best?.trial_id).toBe("t03");
     expect(sweep.holdout?.metric_value).toBe(-0.26905917);
+    expect(sweep.note).toBeNull();
+    // A server from before notes existed sends none: no note, not a malformed sweep.
+    const older = JSON.parse(JSON.stringify(wireSweep())) as { sweep: Wire };
+    delete older.sweep.note;
+    expect(readResearchSweep(older)?.note).toBeNull();
 
     const body = wireSweep() as { sweep: Wire };
     const malformed: Array<(s: Wire) => void> = [
@@ -515,6 +553,7 @@ describe("Research sweep client", () => {
       (s) => ((s.neighbours as Wire[])[0].higher = { trial_id: "t07" }),
       (s) => (s.best = "t03"),
       (s) => (s.holdout = { status: "scored", window: { from_ms: "x" } }),
+      (s) => (s.note = 7),
     ];
     for (const breakIt of malformed) {
       const copy = JSON.parse(JSON.stringify(body)) as { sweep: Wire };

@@ -947,6 +947,11 @@ export type ResearchSweep = {
   best_by_cost_scenario: Array<ResearchSweepScenario & { best: ResearchSweepRef | null }>;
   holdout: ResearchSweepHoldout | null;
   trials: ResearchSweepTrial[];
+  /**
+   * Plain words for a job state the record would otherwise contradict (a
+   * cancel that came after the holdout was scored); `null` otherwise.
+   */
+  note: string | null;
 };
 
 /** A sweep the API refused before any job existed, with its code and the server's fixed words. */
@@ -1220,6 +1225,11 @@ export function readResearchSweep(raw: unknown): ResearchSweep | null {
   if (holdout === undefined) {
     return null;
   }
+  // A server from before notes existed sends none: that reads as no note.
+  const note = s.note === undefined || s.note === null ? null : s.note;
+  if (note !== null && typeof note !== "string") {
+    return null;
+  }
   return {
     state: raw.state,
     basis: s.basis,
@@ -1239,6 +1249,7 @@ export function readResearchSweep(raw: unknown): ResearchSweep | null {
     best_by_cost_scenario: bestByScenario,
     holdout,
     trials,
+    note,
   };
 }
 
