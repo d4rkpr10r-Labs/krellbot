@@ -1,0 +1,162 @@
+/*
+ * Paper P&L ledger beside the Owned position sentence (M30.1,
+ * KRELL-SIGNAL-20261010). It sits inside the Paper status panel, so it is
+ * never a second surface: no background, no box, no radius. It groups with
+ * a hairline divider and spacing; a mismatch is a callout with a coloured
+ * rule on the left. Tokens only. Amounts wrap rather than widen the page,
+ * and at phone width each label sits over its amount.
+ */
+
+.kbot-paper-pnl-ledger {
+  display: grid;
+  gap: var(--space-tight);
+  min-width: 0;
+  margin: 0;
+  padding-top: var(--space-tight);
+  border-top: 1px solid var(--line);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.kbot-paper-pnl-ledger__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-paper-pnl-ledger__label,
+.kbot-paper-pnl-ledger__muted,
+.kbot-paper-pnl-ledger__note {
+  margin: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* The heading's own qualifier: it says paper, simulated and not live in the heading itself. */
+.kbot-paper-pnl-ledger__label {
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.kbot-paper-pnl-ledger__run {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.kbot-paper-pnl-ledger__run-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.kbot-paper-pnl-ledger__rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+  gap: 2px var(--space-stack);
+  min-width: 0;
+  margin: 0;
+}
+
+.kbot-paper-pnl-ledger__row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0 var(--space-tight);
+  min-width: 0;
+}
+
+.kbot-paper-pnl-ledger__row dt {
+  color: var(--muted);
+}
+
+.kbot-paper-pnl-ledger__row dd {
+  margin: 0;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+/* 'derived': a label, not a surface. */
+.kbot-paper-pnl-ledger__tag {
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.kbot-paper-pnl-ledger__check {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* A mismatch: caution, never success, and never hidden. */
+.kbot-paper-pnl-ledger__caution {
+  margin: 0;
+  padding-left: var(--space-tight);
+  border-left: 2px solid var(--caution-border);
+  color: var(--caution-text);
+  overflow-wrap: anywhere;
+}
+
+/* How it is worked out, and the raw codes, behind a closed Details. */
+.kbot-paper-pnl-ledger__how {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.kbot-paper-pnl-ledger__how > summary {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  min-width: 44px;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.kbot-paper-pnl-ledger__how > summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.kbot-paper-pnl-ledger__how p {
+  margin: 0 0 var(--space-tight);
+  overflow-wrap: anywhere;
+}
+
+.kbot-paper-pnl-ledger__codes {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.kbot-paper-pnl-ledger__codes code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .kbot-paper-pnl-ledger__rows {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kbot-paper-pnl-ledger__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kbot-paper-pnl-ledger__row dd {
+    text-align: left;
+  }
+}
