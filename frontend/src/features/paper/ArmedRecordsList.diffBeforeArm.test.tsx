@@ -347,6 +347,10 @@ describe("arming a different revision of the strategy running on the market", ()
     expect(client.disarm).not.toHaveBeenCalled();
     expect(client.arm).not.toHaveBeenCalled();
     expect(screen.queryByTestId("paper-arm-diff")).toBeNull();
+    // Nothing was stopped: Start is the next step and has focus.
+    const submit = screen.getByTestId("paper-arm-submit") as HTMLButtonElement;
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    expect(document.activeElement).toBe(submit);
   });
 
   it("starts nothing when the stop is refused, and says why", async () => {

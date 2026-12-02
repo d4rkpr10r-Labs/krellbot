@@ -1403,9 +1403,10 @@ function ArmForm({
   const submitRef = useRef<HTMLButtonElement>(null);
   const refocusSubmitRef = useRef(false);
   useEffect(() => {
-    if (refocusSubmitRef.current && armDiff.state.kind !== "confirm") {
+    const submit = submitRef.current;
+    if (refocusSubmitRef.current && armDiff.state.kind !== "confirm" && submit !== null && !submit.disabled) {
       refocusSubmitRef.current = false;
-      submitRef.current?.focus();
+      submit.focus();
     }
   });
 
@@ -1511,6 +1512,8 @@ function ArmForm({
     try {
       const plan = await armDiff.stopRunning();
       if (plan === null) {
+        // Nothing was stopped; the diff gives way to why. Start is next.
+        refocusSubmitRef.current = true;
         return;
       }
       let result: PaperCommandResult;
