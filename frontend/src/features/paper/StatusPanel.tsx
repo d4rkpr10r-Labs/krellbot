@@ -41,6 +41,9 @@ import "./StatusPanel.signal.css";
 import { plainTime } from "../../components/format/timeFormat";
 import type { PaperSizePreview, PaperSizePreviewRequest } from "./client";
 import "./StatusPanel.sizePreview.css";
+// M31.12: how long the paper position has been held.
+import type { TimeOptions } from "../../components/format/timeFormat";
+import type { PaperPositionAge } from "./client";
 
 export type {
   PaperArmDraftSummary,
@@ -1246,6 +1249,147 @@ function SizePreviewNote({
   );
 }
 
+// ---- M31.12: how long the paper position has been held -----------------------
+//
+// From `GET /api/v1/paper/position-age` for the armed paper run, read once per
+// confirmed status like the size preview, never polling. The engine counts the
+// age in closed bars of the pack's timeframe from the run's journal, and the
+// time shown is the opening bar's own, so the line changes only with a new
+// tick, never with the clock. A run that holds nothing shows no line; an age
+// the journal can't give says "not known" and why. A paused run still holds,
+// so it still shows its age.
+
+type PositionAgeRead =
+  | { kind: "read"; key: string; age: PaperPositionAge }
+  | { kind: "unavailable"; key: string };
+
+const POSITION_AGE_UNAVAILABLE = "Position age unavailable";
+
+/** Why an age is not known, in plain words; never the engine's code. */
+const POSITION_AGE_REASONS: ReadonlyMap<string, string> = new Map([
+  ["ownership_ambiguous", "the journal can't show exactly what this strategy owns"],
+  ["history_unclear", "the journal's buys and sells don't add up to what this strategy owns"],
+  ["entry_bar_unknown", "the journal doesn't say which bar the position was bought on"],
+  ["timeframe_unknown", "this strategy's timeframe can't be read"],
+  ["bars_off_timeframe", "the journal's bar times don't line up with this strategy's timeframe"],
+]);
+
+function barsWord(count: number): string {
+  return count === 1 ? "bar" : "bars";
+}
+
+/**
+ * The position age in plain words: "Position held N bars since <the opening
+ * bar's time>", or "not known" with why. Null when there is nothing to say:
+ * the run holds nothing, or no paper run is armed.
+ */
+export function positionAgeSentence(age: PaperPositionAge, options: TimeOptions = {}): string | null {
+  if (age.state === "held" && age.age_bars !== null) {
+    const since = plainTime(age.opened_bar_ts, options);
+    return since.iso !== null
+      ? `Position held ${age.age_bars} ${barsWord(age.age_bars)} since ${since.text}`
+      : POSITION_AGE_UNAVAILABLE;
+  }
+  if (age.state === "unknown") {
+    const why = (age.reason !== null ? POSITION_AGE_REASONS.get(age.reason) : undefined) ?? "the journal can't say";
+    return `Position age not known: ${why}`;
+  }
+  return null;
+}
+
+/** The exact bars behind a held age, for a `title`: the timeframe and both bar times in UTC. */
+function positionAgeTitle(age: PaperPositionAge): string | undefined {
+  const opened = plainTime(age.opened_bar_ts).iso;
+  const latest = plainTime(age.latest_bar_ts).iso;
+  if (age.state !== "held" || age.age_bars === null || opened === null) {
+    return undefined;
+  }
+  const unit = `${age.timeframe !== null ? `${age.timeframe} ` : ""}${barsWord(age.age_bars)}`;
+  const to = latest !== null ? ` to the latest bar its journal saw, which opened ${latest}` : "";
+  return `${age.age_bars} closed ${unit} from the bar that opened ${opened}${to}. Paper, from the run's journal.`;
+}
+
+/**
+ * One position age read per confirmed armed paper status (each status read
+ * is a new object), never on a timer. A late answer for an earlier market
+ * never lands, and another run's answer is never shown under this one.
+ */
+function usePositionAge(client: PaperClient, status: PaperStatus | null): PositionAgeRead | null {
+  const paper = status?.armed === true && status.mode === "paper";
+  const venue = paper ? status.venue : undefined;
+  const pair = paper ? status.pair : undefined;
+  const packId = paper ? status.pack_id : undefined;
+  const key = venue && pair ? `${venue}\0${pair}\0${packId ?? ""}` : "";
+  const [read, setRead] = useState<PositionAgeRead | null>(null);
+  useEffect(() => {
+    const fetchAge = client.getPositionAge;
+    if (!venue || !pair || typeof fetchAge !== "function") {
+      setRead(null);
+      return;
+    }
+    let cancelled = false;
+    fetchAge
+      .call(client, { venue, pair })
+      .then((age) => {
+        if (cancelled) {
+          return;
+        }
+        const sameRun =
+          age.venue === venue && age.pair === pair && (age.pack_id === null || packId === undefined || age.pack_id === packId);
+        setRead(sameRun ? { kind: "read", key, age } : { kind: "unavailable", key });
+      })
+      .catch(() => {
+        // A failed or refused read says so; it never shows a guessed age.
+        if (!cancelled) {
+          setRead({ kind: "unavailable", key });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, key, venue, pair, packId, status]);
+  // A re-read of the same run keeps its line until the answer lands; another run's is hidden at once.
+  return read !== null && read.key === key ? read : null;
+}
+
+/** The position age line beside the Owned position sentence; nothing while it reads or when nothing is held. */
+function PositionAgeLine({ read }: { read: PositionAgeRead | null }): JSX.Element | null {
+  if (read === null) {
+    return null;
+  }
+  if (read.kind === "unavailable") {
+    return (
+      <p className="kbot-paper-status__empty" data-testid="paper-position-age" data-state="unavailable">
+        {POSITION_AGE_UNAVAILABLE}
+      </p>
+    );
+  }
+  const { age } = read;
+  const sentence = positionAgeSentence(age);
+  if (sentence === null) {
+    return null;
+  }
+  const since = plainTime(age.opened_bar_ts);
+  if (age.state === "held" && age.age_bars !== null && since.iso !== null) {
+    return (
+      <p
+        className="kbot-paper-status__pack"
+        data-testid="paper-position-age"
+        data-state="held"
+        title={positionAgeTitle(age)}
+      >
+        Position held {age.age_bars} {barsWord(age.age_bars)} since{" "}
+        <time dateTime={since.iso}>{since.text}</time>
+      </p>
+    );
+  }
+  return (
+    <p className="kbot-paper-status__empty" data-testid="paper-position-age" data-state={age.state === "held" ? "unavailable" : age.state}>
+      {sentence}
+    </p>
+  );
+}
+
 const SHORT_REVISION_MAX = 16;
 
 function formatRevisionOptionLabel(row: PaperArmDraftSummary): string {
@@ -1941,6 +2085,9 @@ export function StatusPanel({
       ? { venue: state.status.venue, pair: state.status.pair }
       : null;
   const sizePreview = useSizePreview(client, sizePreviewRequest, state.status);
+  // M31.12: how long the armed run has held its position, read once per
+  // confirmed armed status like the size preview, never polling.
+  const positionAge = usePositionAge(client, state.status);
   // An automatic re-read (a `refreshKey` bump) must never swallow the
   // operator's own Refresh: a click that lands while one is in flight runs
   // its own read as soon as that one ends. A second click during a manual
@@ -2400,6 +2547,10 @@ export function StatusPanel({
                 Owned position unavailable
               </p>
             )}
+            {/* M31.12: how long the position has been held, in closed bars,
+                beside (never inside) the Owned position sentence, from
+                `GET /api/v1/paper/position-age`. */}
+            <PositionAgeLine read={positionAge} />
             {/* The resting stop in force, beside (never inside) the Owned
                 position sentence, read from `GET /api/v1/paper/details`. */}
             <RestingStopLine
