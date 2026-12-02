@@ -623,6 +623,24 @@ def test_a_shortfall_left_unchecked_by_unreadable_order_records_still_puts_no_va
     assert (ada["value"], ada["value_reason"], ada["share"]) == (None, "owned_exceeds_wallet", None)
 
 
+def test_a_shortfall_across_runs_left_unchecked_still_puts_no_value_on_it(home: Path) -> None:
+    _usd_and_usdt(home)
+    (home / "ops.sqlite").write_bytes(b"this is not a database at all")
+    path = home / "run" / "paper-coinbase.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["balances"]["ETH"] = "0.4"  # each run's 0.2 and 0.3 fit; together they exceed the wallet
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+    rows = _rows(project_asset_exposure(home) or {"assets": []})
+
+    for quote in ("USD", "USDT"):
+        row = rows[("coinbase", "ETH", quote)]
+        # No run, and no ledger row, says owned_exceeds_wallet: the ledger can't check it without the order records.
+        assert "owned_exceeds_wallet" not in row["reasons"], quote
+        assert (row["held_by_all_runs"], row["wallet_qty"]) == ("0.5", "0.4")
+        assert (row["value"], row["value_reason"], row["share"]) == (None, "owned_exceeds_wallet", None), quote
+
+
 def test_the_rows_and_the_wallet_value_come_from_one_read_of_the_wallet(home: Path, monkeypatch) -> None:
     from krellbot.application import paper
 
