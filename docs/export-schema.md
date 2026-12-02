@@ -34,9 +34,15 @@ each wallet started with.
   one included. A field that holds a comma, a double quote, a CR or an LF is
   enclosed in double quotes, and a double quote inside it is doubled.
 - **Formula guard.** A text cell that starts with `=`, `+`, `-`, `@`, a tab
-  or a CR gets a leading `'`, so a spreadsheet reads it as text, never as a
-  formula. It is the rehearsal fills export's guard. Number cells never
-  start with any of those characters, so the guard never changes them.
+  or a CR gets a leading `'`, so a spreadsheet that reads the file as
+  comma-separated reads that cell as text, not as a formula. It is the
+  rehearsal fills export's guard. Number cells never start with any of those
+  characters, so the guard never changes them. The guard checks only a
+  cell's first character, and a field is quoted only for a comma, a double
+  quote, a CR or an LF. So a spreadsheet that splits on another separator
+  (`;` in some locales) can start a new cell inside a text field, for
+  example after the `;` in `a;=1+1`, and that new cell is not guarded.
+  Open the file as comma-separated.
 - **Numbers** are plain decimal text, exactly the digits the wallet stores
   (trailing zeros kept): never a float, never an exponent (`1E-8` is
   written `0.00000001`), never a sign (a zero is `0`, not `-0`).
@@ -69,7 +75,7 @@ each wallet started with.
 | 8 | `qty` | number | The filled quantity, in the base asset. |
 | 9 | `price` | number | The fill price, in the quote asset. |
 | 10 | `fee` | number | The fee the fill paid, in `fee_asset`. Empty when it can't be known. |
-| 11 | `fee_source` | text | Where `fee` comes from: `recorded` or `derived_taker_bps`. |
+| 11 | `fee_source` | text | Where `fee` comes from: `recorded` or `derived_taker_bps`. Empty when `fee` is empty, and `note` is then `fee_unknown`. |
 | 12 | `fee_asset` | text | The asset the fee was taken from: the value the fill recorded, exactly as recorded, when it has one; else the pair's quote asset. |
 | 13 | `fee_asset_source` | text | `recorded` when the fill recorded its fee asset, else `derived_quote`. |
 | 14 | `ts_ms` | number | When the fill happened, Unix milliseconds. |
@@ -83,8 +89,13 @@ each wallet started with.
 | 22 | `note` | text | A code that qualifies the row, or empty. |
 
 `fee`, `fee_source` and `pack_id` are the paper P&L ledger's own figures
-(`GET /api/v1/paper/pnl-ledger`): the export and the ledger never disagree
-about a fill's fee or the run it belongs to.
+(`GET /api/v1/paper/pnl-ledger`): for every wallet Krellbot writes, the
+export and the ledger agree on a fill's fee and the run it belongs to. One
+exception until M30.2 lands (the ledger reading each fill's fee asset): a
+`fee_asset` someone edited into a wallet by hand in an asset other than the
+quote (`USDC`, `usd`, or only spaces) reads as `fee_unknown` in the export,
+while the ledger still counts that fee. Krellbot itself writes no
+`fee_asset` before M30.2.
 
 **Fees.** `PaperVenue` charges every fee in the pair's quote asset: its taker
 rate on the fill's notional, rounded down to the pair's price step. Every

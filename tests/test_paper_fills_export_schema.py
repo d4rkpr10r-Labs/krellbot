@@ -29,6 +29,7 @@ Prices are fixture data. Nothing here is market performance.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import datetime
 import json
@@ -47,6 +48,8 @@ from krellbot.application.paper import (
     project_paper_fills_export,
     project_paper_pnl_ledger,
 )
+from krellbot.storage.database import OperationalStore
+from krellbot.storage.outbox import Outbox
 from tests.test_ns06_api import TEST_PORT, _bootstrap_and_get_csrf, _build_app, asgi_call
 from tests.test_paper_pnl_reconciles_with_balance import (
     T_FILL,
@@ -570,6 +573,7 @@ def test_a_recorded_fee_asset_is_used_as_recorded_and_a_fee_in_another_asset_is_
         fills[1]["fee_asset"] = "USD"  # recorded, the quote: its fee counts
         fills[2]["fee_asset"] = "USDC"  # recorded in another asset: its fee can't be counted in USD
         fills[3]["fee_asset"] = "   "  # only spaces: not the quote either
+        fills[4]["fee_asset"] = ""  # empty: read as none recorded, as the ledger reads it (M30.2)
 
     _rewrite_wallet(home, "coinbase", assets)
     stored = _wallet(home)["recent_fills"]
@@ -600,6 +604,64 @@ def test_a_recorded_fee_asset_is_used_as_recorded_and_a_fee_in_another_asset_is_
         assert took[stored[index]["id"]] == Decimal(stored[index]["fee"])
     if "fee_asset" in {field.name for field in dataclasses.fields(kb_paper._PnlFill)}:
         assert took[stored[2]["id"]] is None and took[stored[3]["id"]] is None
+
+
+def test_a_fills_quote_asset_is_its_own_pairs_never_the_wallets_seed_quote(home: Path) -> None:
+    _engine_run(home)
+
+    def tether_pair(state: dict) -> None:
+        newest = max(fill["ts_ms"] for fill in state["recent_fills"])
+        state["recent_fills"].append(
+            {
+                "id": "outside-btc-usdt",
+                "coid": "outside-btc-usdt",
+                "pair": "BTC-USDT",
+                "side": "buy",
+                "qty": "0.01000",
+                "price": "60000.00",
+                "fee": "0",
+                "ts_ms": newest + 1000,
+            }
+        )
+
+    _rewrite_wallet(home, "coinbase", tether_pair)
+
+    body = project_paper_fills_export(home)
+
+    (seed,) = _of(body, "starting_cash")
+    (row,) = [r for r in _of(body, "fill") if r["fill_id"] == "outside-btc-usdt"]
+    # The Coinbase wallet was funded in USD; this fill's pair is quoted in USDT, and so is its fee.
+    assert seed["quote_asset"] == "USD"
+    assert (row["base_asset"], row["quote_asset"], row["fee_asset"], row["fee_asset_source"]) == (
+        "BTC",
+        "USDT",
+        "USDT",
+        "derived_quote",
+    )
+
+
+def test_an_exit_on_any_venue_links_to_its_run_through_that_venues_own_order_records(home: Path) -> None:
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+    desk.close_at("2.5000")
+    desk.venue.place_exit("X1", Decimal(100), pair="SUIUSD")
+    # The tick journals the entry; the exit links only through the Kraken exit intent it committed to the Outbox.
+    _journal(home, _tick(T_FILL, entry_qty="100", entry_coid="E1"))
+    store = OperationalStore(home / "ops.sqlite")
+    intent = json.dumps({"kind": "exit", "pack_id": "hand-sui", "pair": "SUIUSD"}, sort_keys=True)
+    with contextlib.closing(store.connect()):
+        assert Outbox(store).dispatch("X1", intent, lambda _coid, _body: None, mode="paper", venue="kraken") == "sent"
+    ledger = project_paper_pnl_ledger(home, venue="kraken")
+
+    fills = _of(project_paper_fills_export(home), "fill")
+
+    assert [(r["fill_id"], r["side"], r["pack_id"], r["attribution"]) for r in fills] == [
+        ("E1", "buy", "hand-sui", "run"),
+        ("X1", "sell", "hand-sui", "run"),
+    ]
+    assert ledger is not None and ledger["wallet"]["unlinked_fills"] == 0
 
 
 def test_kraken_btc_shows_the_base_asset_paper_runs_shows(home: Path) -> None:
@@ -669,6 +731,56 @@ def test_a_secret_in_a_fill_is_refused_exactly_as_the_home_export_refuses_it(hom
     assert json.loads(home_raw)["code"] == "secret_detected"
     assert headers["cache-control"] == "no-store"
     assert secret.encode() not in raw
+
+
+TOKEN = "kb_live_" + "Q1w2E3r4T5y6U7i8O9p0A1"
+
+
+def _plant_token(home: Path, where: str) -> None:
+    """Put a license token into one exported field of an engine run: the pack, the pair, the fee asset or the stop's order id."""
+    if where == "pack_id":
+        # An outside buy that a run named by the token journaled as its entry.
+        def outside(state: dict) -> None:
+            newest = max(fill["ts_ms"] for fill in state["recent_fills"])
+            state["recent_fills"].append(
+                {
+                    "id": "outside-1",
+                    "coid": "outside-1",
+                    "pair": "ETH-USD",
+                    "side": "buy",
+                    "qty": "0.5",
+                    "price": "1900",
+                    "fee": "0",
+                    "ts_ms": newest + 1000,
+                }
+            )
+
+        _rewrite_wallet(home, "coinbase", outside)
+        newest_s = max(fill["ts_ms"] for fill in _wallet(home)["recent_fills"]) // 1000
+        _journal(home, _tick(newest_s + 1, pack=TOKEN, pair="ETH-USD", venue="coinbase", entry_coid="outside-1"))
+        return
+    field, index, value = {
+        "pair": ("pair", 0, TOKEN + "-USD"),
+        "fee_asset": ("fee_asset", 0, TOKEN),
+        "order_coid": ("order_coid", 1, TOKEN),
+    }[where]
+    _rewrite_wallet(home, "coinbase", lambda state: state["recent_fills"][index].update({field: value}))
+
+
+@pytest.mark.parametrize("where", ["pack_id", "pair", "fee_asset", "order_coid"])
+def test_a_secret_in_any_exported_cell_is_refused_not_only_in_a_fill_id(home: Path, where: str) -> None:
+    _engine_run(home)
+    _plant_token(home, where)
+    assert TOKEN in json.dumps(project_paper_fills_export(home)["rows"])
+    app = _build_app(home)
+    session, csrf = _session(app)
+
+    status, _headers, raw = _post(app, EXPORT, session=session, csrf=csrf)
+    home_status, _home_headers, home_raw = _post(app, HOME_EXPORT, session=session, csrf=csrf)
+
+    assert (status, json.loads(raw)["code"]) == (400, "secret_detected")
+    assert (home_status, json.loads(home_raw)["code"]) == (400, "secret_detected")
+    assert TOKEN.encode() not in raw
 
 
 # ---- 7: the gate is the home export's ----------------------------------------------
