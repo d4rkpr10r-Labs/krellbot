@@ -29,6 +29,7 @@ market data. No real network is opened.
 from __future__ import annotations
 
 import io
+import ipaddress
 import json
 import socket
 import threading
@@ -127,6 +128,8 @@ class FakeHosts:
         self.fail_with: BaseException | None = None
         self.hold: threading.Event | None = None
         self.held = threading.Event()
+        # Outbound connections and lookups the network guard refused (none, ever).
+        self.network_attempts: list = []
 
     def __call__(self, req, timeout, *args, **kwargs):
         url = req.full_url
@@ -174,6 +177,61 @@ class FakeHosts:
         return {r["host"] for r in self.requests}
 
 
+def _is_local(sock: socket.socket | None, address) -> bool:
+    """True for a Unix socket or a loopback IP literal: this computer, never the network."""
+
+    if sock is not None and getattr(socket, "AF_UNIX", None) is not None and sock.family == socket.AF_UNIX:
+        return True
+    host = address[0] if isinstance(address, tuple) and address else address
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    if not isinstance(host, str):
+        return False
+    try:
+        return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def _guard_network(monkeypatch) -> list:
+    """Refuse every outbound connection and name lookup; let local sockets through.
+
+    asyncio builds its event loop's self-pipe from a socket pair, and on
+    Windows Python makes that pair by connecting to a loopback listener
+    (``socket._fallback_socketpair``), so a loopback address is allowed.
+    Any other address, or any lookup of a name that is not a loopback
+    literal, records the attempt and fails the test.
+    """
+
+    attempts: list = []
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+    real_getaddrinfo = socket.getaddrinfo
+
+    def connect(self, address):
+        if _is_local(self, address):
+            return real_connect(self, address)
+        attempts.append(address)
+        pytest.fail("real socket")
+
+    def connect_ex(self, address):
+        if _is_local(self, address):
+            return real_connect_ex(self, address)
+        attempts.append(address)
+        pytest.fail("real socket")
+
+    def getaddrinfo(host, *args, **kwargs):
+        if host is None or _is_local(None, (host,)):
+            return real_getaddrinfo(host, *args, **kwargs)
+        attempts.append(host)
+        pytest.fail("real name lookup")
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    return attempts
+
+
 @pytest.fixture
 def hosts(monkeypatch) -> FakeHosts:
     fake = FakeHosts()
@@ -181,10 +239,49 @@ def hosts(monkeypatch) -> FakeHosts:
     # deeper HTTP entry point refuses, so a request that bypassed it fails.
     monkeypatch.setattr(tls, "urlopen", fake)
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: pytest.fail("real HTTP"))
-    monkeypatch.setattr(socket.socket, "connect", lambda *a, **k: pytest.fail("real socket"))
+    fake.network_attempts = _guard_network(monkeypatch)
     monkeypatch.setattr(time, "time", lambda: NOW_MS / 1000.0)
     monkeypatch.setattr(time, "time_ns", lambda: NOW_MS * 1_000_000)
     return fake
+
+
+def _loopback_pair() -> tuple[socket.socket, socket.socket]:
+    """The socket pair Windows builds for asyncio: a loopback listener and a connect to it."""
+
+    fallback = getattr(socket, "_fallback_socketpair", None)
+    if fallback is not None:
+        return fallback()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        client.connect(listener.getsockname())
+        server, _addr = listener.accept()
+        return server, client
+
+
+def test_the_network_guard_lets_local_socket_pairs_through_and_refuses_real_hosts(monkeypatch) -> None:
+    attempts = _guard_network(monkeypatch)
+    # The platform's own pair, and the loopback pair Windows' asyncio uses.
+    for pair in (socket.socketpair(), _loopback_pair()):
+        left, right = pair
+        with left, right:
+            left.sendall(b"x")
+            assert right.recv(1) == b"x"
+    assert attempts == []
+    # A real host is refused before any packet leaves: by address and by name.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        # Bounded, so a guard that let it through could not hang the run.
+        sock.settimeout(1)
+        with pytest.raises(pytest.fail.Exception, match="real socket"):
+            sock.connect(("192.0.2.1", 443))
+        with pytest.raises(pytest.fail.Exception, match="real socket"):
+            sock.connect_ex(("192.0.2.1", 443))
+    with pytest.raises(pytest.fail.Exception, match="real name lookup"):
+        socket.getaddrinfo("api.kraken.com", 443)
+    with pytest.raises(pytest.fail.Exception, match="real name lookup"):
+        socket.create_connection(("api.coinbase.com", 443), timeout=1)
+    assert attempts == [("192.0.2.1", 443), ("192.0.2.1", 443), "api.kraken.com", "api.coinbase.com"]
 
 
 @pytest.fixture
@@ -286,6 +383,7 @@ def _no_dataset_written(home: Path) -> None:
 
 
 def _no_secret_sent(fake: FakeHosts) -> None:
+    assert fake.network_attempts == []
     for request in fake.requests:
         assert SENTINEL not in request["url"]
         assert all(SENTINEL not in str(v) for v in request["headers"].values())
