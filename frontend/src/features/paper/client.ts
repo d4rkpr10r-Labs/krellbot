@@ -177,6 +177,8 @@ export type PaperClient = {
   createRehearsalClient?(): RehearsalClient;
   /** What the stopped runs on one market left in place; a client without it shows none. */
   getLeftInPlace?(select: PaperStatusSelect): Promise<PaperLeftInPlaceRun[]>;
+  /** One market's paper P&L ledger (M30.1); a client without it shows no ledger. */
+  getPnlLedger?(select: PaperStatusSelect): Promise<PaperPnlLedger>;
   /** M30.5: the next entry's size; a client without it shows no size preview. */
   getSizePreview?(request: PaperSizePreviewRequest): Promise<PaperSizePreview>;
 };
@@ -1360,6 +1362,290 @@ async function getPaperChart(select?: PaperStatusSelect): Promise<PaperChart> {
   return adaptChart(raw);
 }
 
+// ---- M30.1: paper P&L ledger (read-only) ------------------------------------
+
+/** Where a run's unrealized P&L is marked, as the ledger names it. */
+export type PaperPnlLedgerMark = {
+  source: string;
+  price: string | null;
+  ts_ms: number | null;
+  /** ``buy`` or ``sell``: the side of the fill that is the mark. */
+  side: string;
+  /** The mark is this run's own fill (an open buy marks at its own price). */
+  own_fill: boolean;
+};
+
+/** A run's own fills against what the paper wallet holds of the coin; a shortfall is never clamped. */
+export type PaperPnlLedgerWalletCheck = {
+  /** ``matches``, ``mismatch`` or ``unchecked``. */
+  status: string;
+  owned_qty: string | null;
+  wallet_qty: string | null;
+  shortfall: string | null;
+};
+
+/** Whether a run's figures are ``complete`` or ``partial`` (a sale on its pair is linked to no run). */
+export type PaperPnlLedgerFigures = {
+  status: string;
+  reasons: string[];
+};
+
+/** A run's fills against what its journal records it executed. */
+export type PaperPnlLedgerQuantityCheck = {
+  /** ``matches``, ``mismatch``, ``ambiguous`` or ``unchecked``. */
+  status: string;
+  journal_qty: string | null;
+  fills_qty: string | null;
+  difference: string | null;
+};
+
+/**
+ * One paper run (ownership identity) in ``GET /api/v1/paper/pnl-ledger``.
+ * Every amount is the server's exact Decimal string, or ``null`` when it is
+ * not one; the screen only rounds it.
+ */
+export type PaperPnlLedgerRun = {
+  pack_id: string;
+  pair: string;
+  armed: boolean;
+  base: string;
+  quote: string;
+  starting_cash: string | null;
+  /** Whether this run funded the shared paper wallet: ``null`` when that can't be told. */
+  funded_wallet: boolean | null;
+  fills: number;
+  stop_fills: number;
+  owned_qty: string | null;
+  average_cost: string | null;
+  cost_basis: string | null;
+  realized_pnl: string | null;
+  fees: string | null;
+  fees_on_buys: string | null;
+  fees_on_sells: string | null;
+  /** ``recorded``, ``derived``, ``mixed`` or ``none``. */
+  fee_source: string;
+  mark: PaperPnlLedgerMark | null;
+  unrealized_pnl: string | null;
+  net_pnl: string | null;
+  wallet_qty: string | null;
+  external_qty: string | null;
+  quantity_check: PaperPnlLedgerQuantityCheck;
+  wallet_check: PaperPnlLedgerWalletCheck;
+  figures: PaperPnlLedgerFigures;
+};
+
+/** One wallet asset: what the fills say it should hold against what it holds. */
+export type PaperPnlLedgerWalletRow = {
+  asset: string;
+  /** ``cash`` (a quote), ``coin`` (a base) or ``other``. */
+  kind: string;
+  expected: string | null;
+  actual: string | null;
+  difference: string | null;
+  /** ``matches``, ``mismatch`` or ``unchecked``. */
+  status: string;
+  reason: string | null;
+  starting_cash: string | null;
+  /** A coin row: how much more the runs' own fills say they own than the wallet holds. */
+  shortfall: string | null;
+};
+
+export type PaperPnlLedger = {
+  schema_version: string;
+  mode: string;
+  disclaimer: string;
+  venue: string;
+  pair: string | null;
+  mark_source: string;
+  /** ``matches``, ``mismatch`` or ``unchecked``. */
+  status: string;
+  runs: PaperPnlLedgerRun[];
+  wallet: {
+    exists: boolean;
+    starting_cash: string | null;
+    starting_cash_quote: string;
+    /** Why the starting cash is unknown, when it is. */
+    starting_cash_reason: string | null;
+    /** The run that funded this shared wallet, when that is known. */
+    funded_by: { pack_id: string; pair: string } | null;
+    fills: number;
+    unlinked_fills: number;
+    rows: PaperPnlLedgerWalletRow[];
+  };
+  skipped_fills: number;
+  notes: string[];
+};
+
+/** Reads one market's paper P&L ledger; a client without it shows no ledger. */
+export type PaperPnlLedgerClient = {
+  getPnlLedger(select: PaperStatusSelect): Promise<PaperPnlLedger>;
+};
+
+function ledgerText(raw: unknown): string {
+  return typeof raw === "string" ? raw : "";
+}
+
+function ledgerCount(raw: unknown): number {
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 0;
+}
+
+function ledgerRecord(raw: unknown, what: string): Record<string, unknown> {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`paper ledger ${what} malformed`);
+  }
+  return raw as Record<string, unknown>;
+}
+
+function adaptLedgerRun(raw: unknown): PaperPnlLedgerRun {
+  const row = ledgerRecord(raw, "run");
+  const check = ledgerRecord(row.quantity_check, "quantity check");
+  const held = ledgerRecord(row.wallet_check, "wallet check");
+  const figures = ledgerRecord(row.figures, "figures");
+  const mark = row.mark === null || row.mark === undefined ? null : ledgerRecord(row.mark, "mark");
+  return {
+    pack_id: ledgerText(row.pack_id),
+    pair: ledgerText(row.pair),
+    armed: row.armed === true,
+    base: ledgerText(row.base),
+    quote: ledgerText(row.quote),
+    starting_cash: detailsDecimal(row.starting_cash),
+    funded_wallet: typeof row.funded_wallet === "boolean" ? row.funded_wallet : null,
+    fills: ledgerCount(row.fills),
+    stop_fills: ledgerCount(row.stop_fills),
+    owned_qty: detailsDecimal(row.owned_qty),
+    average_cost: detailsDecimal(row.average_cost),
+    cost_basis: detailsDecimal(row.cost_basis),
+    realized_pnl: detailsDecimal(row.realized_pnl),
+    fees: detailsDecimal(row.fees),
+    fees_on_buys: detailsDecimal(row.fees_on_buys),
+    fees_on_sells: detailsDecimal(row.fees_on_sells),
+    fee_source: ledgerText(row.fee_source),
+    mark:
+      mark === null
+        ? null
+        : {
+            source: ledgerText(mark.source),
+            price: detailsDecimal(mark.price),
+            ts_ms: typeof mark.ts_ms === "number" && Number.isFinite(mark.ts_ms) ? mark.ts_ms : null,
+            side: ledgerText(mark.side),
+            own_fill: mark.own_fill === true,
+          },
+    unrealized_pnl: detailsDecimal(row.unrealized_pnl),
+    net_pnl: detailsDecimal(row.net_pnl),
+    wallet_qty: detailsDecimal(row.wallet_qty),
+    external_qty: detailsDecimal(row.external_qty),
+    quantity_check: {
+      status: ledgerText(check.status),
+      journal_qty: detailsDecimal(check.journal_qty),
+      fills_qty: detailsDecimal(check.fills_qty),
+      difference: detailsDecimal(check.difference),
+    },
+    wallet_check: {
+      status: ledgerText(held.status),
+      owned_qty: detailsDecimal(held.owned_qty),
+      wallet_qty: detailsDecimal(held.wallet_qty),
+      shortfall: detailsDecimal(held.shortfall),
+    },
+    figures: {
+      status: ledgerText(figures.status),
+      reasons: Array.isArray(figures.reasons)
+        ? figures.reasons.filter((reason): reason is string => typeof reason === "string")
+        : [],
+    },
+  };
+}
+
+function adaptLedgerWalletRow(raw: unknown): PaperPnlLedgerWalletRow {
+  const row = ledgerRecord(raw, "wallet row");
+  return {
+    asset: ledgerText(row.asset),
+    kind: ledgerText(row.kind),
+    expected: detailsDecimal(row.expected),
+    actual: detailsDecimal(row.actual),
+    difference: detailsDecimal(row.difference),
+    status: ledgerText(row.status),
+    reason: stringOrNull(row.reason),
+    starting_cash: detailsDecimal(row.starting_cash),
+    shortfall: detailsDecimal(row.shortfall),
+  };
+}
+
+function adaptFundedBy(raw: unknown): { pack_id: string; pair: string } | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const row = raw as Record<string, unknown>;
+  return typeof row.pack_id === "string" && typeof row.pair === "string"
+    ? { pack_id: row.pack_id, pair: row.pair }
+    : null;
+}
+
+/**
+ * Decode the ``GET /api/v1/paper/pnl-ledger`` body for ``select``. Amounts
+ * are quoted as served (anything not a plain decimal becomes ``null``); a
+ * body for another market, or without its runs and wallet rows, is refused.
+ */
+export function adaptPnlLedger(raw: Record<string, unknown>, select: PaperStatusSelect): PaperPnlLedger {
+  if (raw.venue !== select.venue || raw.pair !== select.pair) {
+    throw new Error("paper ledger answered for another market");
+  }
+  const wallet = ledgerRecord(raw.wallet, "wallet");
+  if (!Array.isArray(raw.runs) || !Array.isArray(wallet.rows)) {
+    throw new Error("paper ledger body missing runs or wallet rows");
+  }
+  return {
+    schema_version: typeof raw.schema_version === "string" ? raw.schema_version : "1",
+    mode: ledgerText(raw.mode),
+    disclaimer: ledgerText(raw.disclaimer),
+    venue: select.venue,
+    pair: select.pair,
+    mark_source: ledgerText(raw.mark_source),
+    status: ledgerText(raw.status),
+    runs: raw.runs.map(adaptLedgerRun),
+    wallet: {
+      exists: wallet.exists === true,
+      starting_cash: detailsDecimal(wallet.starting_cash),
+      starting_cash_quote: ledgerText(wallet.starting_cash_quote),
+      starting_cash_reason: stringOrNull(wallet.starting_cash_reason),
+      funded_by: adaptFundedBy(wallet.funded_by),
+      fills: ledgerCount(wallet.fills),
+      unlinked_fills: ledgerCount(wallet.unlinked_fills),
+      rows: wallet.rows.map(adaptLedgerWalletRow),
+    },
+    skipped_fills: ledgerCount(raw.skipped_fills),
+    notes: Array.isArray(raw.notes) ? raw.notes.filter((note): note is string => typeof note === "string") : [],
+  };
+}
+
+/**
+ * GET ``/api/v1/paper/pnl-ledger?venue=&pair=``: one market's paper runs'
+ * P&L and the paper wallet's reconciliation. Same authenticated GET
+ * envelope as the other paper reads; no retry. A refusal throws its
+ * ``detail``, never a guessed ledger.
+ */
+async function getPaperPnlLedger(select: PaperStatusSelect): Promise<PaperPnlLedger> {
+  const query = new URLSearchParams({ venue: select.venue, pair: select.pair }).toString();
+  const response = await fetch(`/api/v1/paper/pnl-ledger?${query}`, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+  });
+  if (!response.ok) {
+    let detail: unknown = null;
+    try {
+      detail = ((await response.json()) as Record<string, unknown> | null)?.detail;
+    } catch {
+      detail = null;
+    }
+    throw new Error(
+      typeof detail === "string" && detail !== "" ? detail : `paper ledger read failed: ${response.status}`,
+    );
+  }
+  return adaptPnlLedger((await response.json()) as Record<string, unknown>, select);
+}
+
 export function createHttpClient(): PaperClient &
   PaperRunsClient &
   PaperArmedClient &
@@ -1369,11 +1655,15 @@ export function createHttpClient(): PaperClient &
   FleetArmedClient &
   FleetFreshnessClient &
   ForwardPaperLedgerClient &
+  PaperPnlLedgerClient &
   PaperSizePreviewClient &
   Required<Pick<PaperClient, "raiseStop" | "getLeftInPlace">> {
   return {
     getStatus(select?: PaperStatusSelect): Promise<PaperStatus> {
       return getJson(paperStatusUrl(select));
+    },
+    getPnlLedger(select: PaperStatusSelect): Promise<PaperPnlLedger> {
+      return getPaperPnlLedger(select);
     },
     async getHealth(select?: PaperStatusSelect): Promise<PaperHealth> {
       const params = select ? `?venue=${encodeURIComponent(select.venue)}&pair=${encodeURIComponent(select.pair)}` : "";
