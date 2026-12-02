@@ -22,6 +22,7 @@ import { StatusPanel } from "../features/paper/StatusPanel";
 import { createHttpClient as createPaperHttpClient } from "../features/paper/client";
 import { LastRunsPanel } from "../features/paper/LastRunsPanel";
 import { createLastRunsHttpClient } from "../features/paper/client";
+import { createPaperFillsExportHttpClient } from "../features/paper/client";
 import { ForwardPaperLedgerPanel } from "../features/paper/ForwardPaperLedgerPanel";
 import { createForwardPaperLedgerHttpClient } from "../features/paper/client";
 import type { ForwardPaperLedgerClient } from "../features/paper/client";
@@ -823,6 +824,8 @@ export function WorkstationShell({
     () => Object.assign({}, paper, createLastRunsHttpClient()),
     [paper],
   );
+  // M30.3: the paper fills CSV export on Paper runs, its own client.
+  const paperFillsExport = useMemo(() => createPaperFillsExportHttpClient(), []);
   const paperLedger: ForwardPaperLedgerClient = useMemo(() => {
     const candidate = paper as PaperClient & Partial<ForwardPaperLedgerClient>;
     if (
@@ -1554,7 +1557,11 @@ export function WorkstationShell({
                       runRefreshKey={runRefreshKey}
                       onCommandConfirmed={handleRunRowCommand}
                     />
-                    <LastRunsPanel client={paperRuns} refreshKey={runRefreshKey} />
+                    <LastRunsPanel
+                      client={paperRuns}
+                      refreshKey={runRefreshKey}
+                      fillsExport={paperFillsExport}
+                    />
                     <DisclosureSection
                       title="Forward paper ledger"
                       summary="Chronological paper evidence (arms, ticks, fills, refusals) for outsider reproduction — not live P&L."

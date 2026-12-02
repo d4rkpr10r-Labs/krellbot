@@ -3365,6 +3365,248 @@ def project_paper_pnl_ledger(
     }
 
 
+# ---- M30.3: paper fills export with a documented schema (read-only) ------------
+#
+# Every fill in every paper wallet, one row each, plus a starting cash row per
+# wallet, for ``POST /api/v1/paper/fills/export``. The browser writes the rows
+# as the CSV file, through the same formula guard as the rehearsal fills export.
+# ``docs/export-schema.md`` documents every column; tests pin the two equal.
+#
+# Nothing is worked out twice. Each fill, its fee and where the fee comes from
+# are the M30.1 ledger's own (``_pnl_fills``, so ``pnl_fill_fee``); the run a
+# fill belongs to is the ledger's join (``_PnlRun.links``: exactly one run's
+# journal links it); the starting cash is ``_pnl_wallet_seed``. The export and
+# the ledger can't disagree about a fee, a pack or the starting cash.
+
+PAPER_FILLS_EXPORT_SCHEMA = "1"
+PAPER_FILLS_EXPORT_DISCLAIMER = "Paper fills from simulated trading, not live fills or market performance"
+# The CSV's columns, in file order (docs/export-schema.md).
+PAPER_FILLS_EXPORT_COLUMNS: tuple[str, ...] = (
+    "row_type",
+    "venue",
+    "pair",
+    "base_asset",
+    "quote_asset",
+    "side",
+    "kind",
+    "qty",
+    "price",
+    "fee",
+    "fee_source",
+    "fee_asset",
+    "fee_asset_source",
+    "ts_ms",
+    "time_utc",
+    "fill_id",
+    "order_coid",
+    "pack_id",
+    "attribution",
+    "mode",
+    "amount",
+    "note",
+)
+# Columns that hold a number: a plain, non-negative Decimal (no sign, no exponent), or empty.
+PAPER_FILLS_EXPORT_NUMERIC_COLUMNS = frozenset({"qty", "price", "fee", "ts_ms", "amount"})
+# Where a fill's fee comes from, by the ledger's own source: recorded by the wallet, or the
+# venue's taker bps on the fill's notional ("derived_unrounded": no price step was known).
+_EXPORT_FEE_SOURCES = {
+    "recorded": "recorded",
+    "derived": "derived_taker_bps",
+    "derived_unrounded": "derived_taker_bps",
+}
+
+
+def _export_number(value: Decimal | None) -> str:
+    """A number cell: the exact Decimal in plain notation, digits as stored; ``""`` when unknown.
+
+    Never a float and never an exponent (``1E-8`` is ``0.00000001``). A zero
+    carries no sign, so no number cell starts with ``-``.
+    """
+    if value is None:
+        return ""
+    return format(value.copy_abs() if value.is_zero() else value, "f")
+
+
+def _export_time_utc(ts_ms: int) -> str:
+    """``ts_ms`` as ISO 8601 UTC to the millisecond with a ``Z``; ``""`` past what a date can hold."""
+    epoch = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+    try:
+        moment = epoch + datetime.timedelta(milliseconds=ts_ms)
+    except OverflowError:
+        return ""
+    return moment.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _export_row(**cells: str) -> list[str]:
+    """One row in column order; a column not given is empty."""
+    unknown = set(cells) - set(PAPER_FILLS_EXPORT_COLUMNS)
+    if unknown:
+        raise ValueError(f"not an export column: {sorted(unknown)}")
+    return [cells.get(column, "") for column in PAPER_FILLS_EXPORT_COLUMNS]
+
+
+def _export_fee_asset(fill: _PnlFill, item: object) -> tuple[str, str]:
+    """The asset a fill's fee was taken from, and whether the wallet recorded it.
+
+    The ledger's rule (M30.2's ``pnl_fill_fee_asset``): the ``fee_asset``
+    the paper venue wrote with the fill, when it is a non-empty string, used
+    exactly as recorded; else the pair's quote (``derived_quote``), where
+    ``PaperVenue`` takes every fee. Once the ledger's own fill carries its fee
+    asset, that value is the export's, so the two can't disagree; until then
+    the same rule is applied to the record here.
+    """
+    recorded = item.get("fee_asset") if isinstance(item, dict) else None
+    source = "recorded" if isinstance(recorded, str) and recorded else "derived_quote"
+    ledgers = getattr(fill, "fee_asset", None)
+    if isinstance(ledgers, str):
+        return ledgers, source
+    return (recorded if isinstance(recorded, str) and recorded else fill.quote), source
+
+
+def _export_venue_rows(
+    home: Path, venue: str, config: kb_config.Config, records: list[dict]
+) -> tuple[list[str], list[list[str]], list[tuple[tuple[int, str, str, int], list[str]]], int]:
+    """One paper wallet's starting cash row, notice rows and keyed fill rows, and how many records it skipped."""
+    from decimal import localcontext
+
+    state = _read_paper_wallet(home, venue)
+    readable = isinstance(state.get("balances"), dict)
+    notices: list[list[str]] = []
+    keyed: list[tuple[tuple[int, str, str, int], list[str]]] = []
+    with localcontext() as ctx:
+        # The ledger's own precision, so a derived fee is the ledger's to the last digit.
+        ctx.prec = _PNL_PRECISION
+        # As the ledger: an unreadable wallet has no fills it can read.
+        fills, skipped = _pnl_fills(home, venue, state) if readable else ([], 0)
+        seed, seed_quote, funder, seed_reason, _first_did_not_fund = _pnl_wallet_seed(config, records, fills, venue)
+        if not readable:
+            notices.append(_export_row(row_type="notice", venue=venue, mode="paper", note="wallet_unreadable"))
+        if skipped:
+            notices.append(_export_row(row_type="notice", venue=venue, mode="paper", note="fill_records_skipped"))
+        exits = _pnl_exit_coids(home, venue)
+        runs = [
+            _PnlRun(home, venue=venue, pack_id=p, pair=q, armed=a, exit_coids=(exits or {}).get((p, q), set()))
+            for p, q, a in _pnl_identities(config, records, venue)
+        ]
+        named = _pnl_named_coids(records, venue)
+        raw = state.get("recent_fills") if readable else None
+        for fill in fills:
+            # The ledger's join: a fill is a run's only when exactly one run's journal links it.
+            owners = [run for run in runs if run.links(fill, named.get((run.pack_id, run.pair), set()))]
+            if len(owners) == 1:
+                pack_id, attribution = owners[0].pack_id, "run"
+            elif owners:
+                pack_id, attribution = "", "linked_to_two_runs"
+            else:
+                pack_id, attribution = "", "not_linked" if exits is not None else "order_records_unreadable"
+            item = raw[fill.index] if isinstance(raw, list) else None
+            fee_asset, fee_asset_source = _export_fee_asset(fill, item)
+            fee, fee_source = fill.fee, fill.fee_source
+            if fee_asset != fill.quote:
+                # As the ledger (M30.2): its figures are in the quote, so a fee taken in another asset is unknown.
+                fee, fee_source = None, "unknown"
+            source = _EXPORT_FEE_SOURCES.get(fee_source, "")
+            note = {"derived_unrounded": "fee_step_unknown", "unknown": "fee_unknown"}.get(fee_source, "")
+            # The simulator persists Kraken's historical pair-derived balance key (see project_owned_position).
+            base = "BTC" if venue == "kraken" and fill.pair == PAPER_WAVE_KRAKEN_BTC_USD else fill.base
+            row = _export_row(
+                row_type="fill",
+                venue=venue,
+                pair=fill.pair,
+                base_asset=base,
+                quote_asset=fill.quote,
+                side=fill.side,
+                kind="stop" if fill.stop else "market",
+                qty=_export_number(fill.qty),
+                price=_export_number(fill.price),
+                fee=_export_number(fee),
+                fee_source=source,
+                fee_asset=fee_asset,
+                fee_asset_source=fee_asset_source,
+                ts_ms=str(fill.ts_ms),
+                time_utc=_export_time_utc(fill.ts_ms),
+                fill_id=fill.fill_id,
+                order_coid=fill.order_coid,
+                pack_id=pack_id,
+                attribution=attribution,
+                mode="paper",
+                note=note,
+            )
+            keyed.append(((fill.ts_ms, fill.fill_id, venue, fill.index), row))
+    starting = _export_row(
+        row_type="starting_cash",
+        venue=venue,
+        pair=funder[1] if funder is not None else "",
+        quote_asset=seed_quote,
+        pack_id=funder[0] if funder is not None else "",
+        mode="paper",
+        amount=_export_number(seed),
+        note="" if seed is not None else (seed_reason or ""),
+    )
+    return starting, notices, keyed, skipped
+
+
+def project_paper_fills_export(home: Path) -> dict:
+    """Every paper fill in the home as export rows, in the documented column order.
+
+    Read-only, over each known venue's ``<home>/run/paper-<venue>.json``, the
+    journal, the Outbox's exit intents and the instrument snapshot. Never
+    constructs a venue, writes, or reaches the network; a live run is never
+    read.
+
+    ``rows`` holds strings in ``columns`` order (``""`` for an empty cell):
+
+    * one ``starting_cash`` row per paper wallet, in venue order: the cash
+      the wallet was funded with (M30.1's trusted-funder rule), or an empty
+      ``amount`` with the reason in ``note``, never a guess. A home with no
+      paper wallet has one, with no venue and the note ``no_paper_wallet``;
+    * a ``notice`` row for a wallet that can't be read, or whose fill records
+      were skipped as unreadable;
+    * one ``fill`` row per readable fill, ordered by ``ts_ms``, then fill id
+      (then venue and wallet position, for an exact tie).
+
+    Each fill's fee, fee source and pack are the M30.1 ledger's. Numbers are
+    exact Decimal text with no exponent and no sign; text is exactly as
+    stored, for the browser's formula guard. Only these columns are built,
+    so no other field of a fill record, and no balance, is ever in the body.
+    The whole body is built before it is returned: the wallets are read
+    whole and the rows sorted across them, and a failure never leaves part
+    of a file.
+    """
+    home = Path(home)
+    try:
+        config = kb_config.load_config(home)
+    except (OSError, ValueError):
+        config = kb_config.Config()
+    records = _read_journal_dicts(home)
+    starting: list[list[str]] = []
+    notices: list[list[str]] = []
+    keyed: list[tuple[tuple[int, str, str, int], list[str]]] = []
+    skipped = 0
+    for venue in sorted(kb_secrets.VENUES):
+        if not _names_a_market(venue) or not (home / "run" / f"paper-{venue}.json").is_file():
+            continue
+        seed_row, venue_notices, venue_rows, venue_skipped = _export_venue_rows(home, venue, config, records)
+        starting.append(seed_row)
+        notices.extend(venue_notices)
+        keyed.extend(venue_rows)
+        skipped += venue_skipped
+    if not starting:
+        starting.append(_export_row(row_type="starting_cash", mode="paper", note="no_paper_wallet"))
+    keyed.sort(key=lambda pair: pair[0])
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "export_schema": PAPER_FILLS_EXPORT_SCHEMA,
+        "mode": "paper",
+        "presentation": "simulated",
+        "disclaimer": PAPER_FILLS_EXPORT_DISCLAIMER,
+        "columns": list(PAPER_FILLS_EXPORT_COLUMNS),
+        "rows": starting + notices + [row for _key, row in keyed],
+        "fills": len(keyed),
+        "skipped_fills": skipped,
+    }
+
+
 def _revision(home: Path) -> str | None:
     path = kb_config.config_path(home)
     if not path.exists():
