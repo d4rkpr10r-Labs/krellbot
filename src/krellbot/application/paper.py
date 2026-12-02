@@ -2174,12 +2174,21 @@ def _pnl_exit_coids(home: Path, venue: str) -> dict[tuple[str, str], set[str]] |
     The tick and Close position commit every exit intent, with its pack, to
     ``<home>/ops.sqlite`` before the send; ``run/daily_loss.py``
     (``_exit_coids``) reads them the same way. The read never writes the
-    store: with no write-ahead log on disk the file is read as immutable
-    (nothing is created, locked or checkpointed); with one, it is opened
-    read-only, which reads the log's rows but never checkpoints it into the
-    store or deletes it (SQLite may update the ``-shm`` read marks). One
-    connection, closed in ``finally``; never migrated or created. No store
-    file: no exit intents.
+    store or its write-ahead log:
+
+    * With no log on disk (or an empty one) the file is first read as
+      immutable: nothing is created, locked or checkpointed. Another
+      connection that checkpoints into the store during that read can tear
+      it (SQLite: "database disk image is malformed"), so any failure is
+      retried once, read-only.
+    * Read-only (``mode=ro``) takes SQLite's read locks and reads the log's
+      rows, but never checkpoints the log into the store or deletes it. It
+      may create or update the ``-shm`` index (about 32 KB) and create an
+      empty log, which is SQLite's lock state, not data.
+
+    Each attempt opens one connection and closes it in ``finally``; the store
+    is never migrated or created. No store file: no exit intents. ``None``
+    when no attempt can read it.
     """
     import sqlite3
     from urllib.parse import quote
@@ -2189,19 +2198,25 @@ def _pnl_exit_coids(home: Path, venue: str) -> dict[tuple[str, str], set[str]] |
         return {}
     wal = path.with_name(path.name + "-wal")
     try:
-        mode = "mode=ro" if wal.is_file() and wal.stat().st_size > 0 else "immutable=1"
+        logged = wal.is_file() and wal.stat().st_size > 0
     except OSError:
-        mode = "mode=ro"
-    out: dict[tuple[str, str], set[str]] = {}
-    try:
-        conn = sqlite3.connect(f"file:{quote(path.resolve().as_posix())}?{mode}", uri=True, timeout=0.5)
+        logged = True
+    target = f"file:{quote(path.resolve().as_posix())}"
+    rows: list | None = None
+    for mode in ("mode=ro",) if logged else ("immutable=1", "mode=ro"):
         try:
-            conn.execute("PRAGMA query_only=ON")
-            rows = conn.execute("SELECT payload FROM ledger WHERE kind = 'outbox' ORDER BY id").fetchall()
-        finally:
-            conn.close()
-    except (sqlite3.Error, OSError):
+            conn = sqlite3.connect(f"{target}?{mode}", uri=True, timeout=0.5)
+            try:
+                conn.execute("PRAGMA query_only=ON")
+                rows = conn.execute("SELECT payload FROM ledger WHERE kind = 'outbox' ORDER BY id").fetchall()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError):
+            continue
+        break
+    if rows is None:
         return None
+    out: dict[tuple[str, str], set[str]] = {}
     for (payload,) in rows:
         try:
             record = json.loads(payload)
@@ -2220,15 +2235,21 @@ def _pnl_exit_coids(home: Path, venue: str) -> dict[tuple[str, str], set[str]] |
 
 def _pnl_wallet_seed(
     config: kb_config.Config, records: list[dict], fills: list[_PnlFill], venue: str
-) -> tuple[Decimal | None, str, tuple[str, str] | None, str | None]:
-    """The paper wallet's starting cash, its quote, the run that funded it, and why it is unknown.
+) -> tuple[Decimal | None, str, tuple[str, str] | None, str | None, bool]:
+    """The wallet's starting cash, its quote, the run that funded it, why it is unknown, and if ``first`` did not.
 
-    A tick funds a new wallet once, from the record first in config order
-    among those armed on the venue then (``cli``: ``armed_list[0]``), in the
-    venue's seed quote. The wallet does not keep the amount, so it is read from
+    The last item is ``True`` only when ``first`` provably did not fund the
+    wallet: a stopped arm made strictly before it was still armed at ``t0``,
+    so it was ahead of ``first`` in config then.
+
+    The paper venue funds a new wallet once, when it is first opened (by a
+    tick, or by a command that opens it, such as Close position), from the
+    record first in config order among those armed on the venue then
+    (``cli``: ``armed_list[0]``), in the venue's seed quote. The wallet does not keep the amount, so it is read from
     the venue's first armed record now (``first``), and trusted only when
-    ``first`` was that record at the funding tick. The wallet was funded at the
-    latest at ``t0``, the venue's earliest tick or fill. ``first`` funded it when:
+    ``first`` was that record when the wallet was funded. The ledger dates
+    that by ``t0``, the venue's earliest tick or fill; a command that opened
+    the venue without a tick or fill leaves no date (parked). ``first`` funded it when:
 
     * it was armed by ``t0`` (else an earlier run funded the wallet:
       ``funded_before_arm``);
@@ -2249,9 +2270,9 @@ def _pnl_wallet_seed(
     quote = _seed_quote_asset(venue)
     first = next((armed for armed in config.armed if armed.venue == venue), None)
     if first is None or first.mode != "paper":
-        return None, quote, None, "no_paper_arm"
+        return None, quote, None, "no_paper_arm", False
     if first.starting_cash is None or not first.armed_at_ts:
-        return None, quote, None, "arm_details_missing"
+        return None, quote, None, "arm_details_missing", False
     armed_at = int(first.armed_at_ts)
     ticks: list[tuple[int, object, object]] = []
     for record in records:
@@ -2261,13 +2282,15 @@ def _pnl_wallet_seed(
     stamps = [ts for ts, _pack, _pair in ticks] + [fill.ts_ms // 1000 for fill in fills]
     if not stamps:
         # No wallet has been funded yet: the next tick funds it from ``first``.
-        return Decimal(str(first.starting_cash)), quote, (first.pack_id, first.pair), None
+        return Decimal(str(first.starting_cash)), quote, (first.pack_id, first.pair), None, False
     t0 = min(stamps)
     if t0 < armed_at:
-        return None, quote, None, "funded_before_arm"
+        return None, quote, None, "funded_before_arm", True
     ended = [stop for stop in _paper_stops(records) if stop["venue"] == venue and stop["ts"] >= t0]
     if any(stop["armed_at_ts"] is None or stop["armed_at_ts"] <= armed_at for stop in ended):
-        return None, quote, None, "funder_stopped"
+        # An arm made strictly before ``first`` and still armed at ``t0`` was ahead of it: ``first`` didn't fund.
+        ahead = any(stop["armed_at_ts"] is not None and stop["armed_at_ts"] < armed_at for stop in ended)
+        return None, quote, None, "funder_stopped", ahead
     cleared = {(stop["pack_id"], stop["pair"]) for stop in ended}
     armed_since = {
         (armed.pack_id, armed.pair)
@@ -2276,8 +2299,8 @@ def _pnl_wallet_seed(
     }
     for ts, pack_id, pair in ticks:
         if ts == t0 and (pack_id, pair) not in armed_since and (pack_id, pair) not in cleared:
-            return None, quote, None, "funder_stopped"
-    return Decimal(str(first.starting_cash)), quote, (first.pack_id, first.pair), None
+            return None, quote, None, "funder_stopped", False
+    return Decimal(str(first.starting_cash)), quote, (first.pack_id, first.pair), None, False
 
 
 def _pnl_signed(fill: _PnlFill) -> int:
@@ -2293,6 +2316,7 @@ def _pnl_wallet_rows(
     wallet_exists: bool,
     seed: Decimal | None,
     seed_quote: str,
+    orders_readable: bool = True,
 ) -> list[dict]:
     """One reconciling row per wallet asset: expected from starting cash and fills, against the balance.
 
@@ -2378,7 +2402,12 @@ def _pnl_wallet_rows(
             owned = runs_total(asset, lambda b: b.qty, quote=False)
             if owned > actual:
                 # The runs' own fills claim more than the wallet holds: a sale is not linked to them.
-                status, reason, shortfall = "mismatch", "owned_exceeds_wallet", owned - actual
+                # With the order records unreadable no exit links, so it can't be checked.
+                shortfall = owned - actual
+                if orders_readable:
+                    status, reason = "mismatch", "owned_exceeds_wallet"
+                else:
+                    status, reason = "unchecked", "order_records_unreadable"
         out.update(
             {
                 "expected": _pnl_text(expected),
@@ -2399,8 +2428,22 @@ def _pnl_wallet_rows(
     )
 
 
-def _pnl_run_row(run: _PnlRun, *, venue: str, mark: _PnlFill | None, in_wallet: Decimal | None, funder: object) -> dict:
-    """One run's ledger row; see ``project_paper_pnl_ledger``."""
+def _pnl_run_row(
+    run: _PnlRun,
+    *,
+    venue: str,
+    mark: _PnlFill | None,
+    in_wallet: Decimal | None,
+    funded: bool | None,
+    orders_readable: bool,
+) -> dict:
+    """One run's ledger row; see ``project_paper_pnl_ledger``.
+
+    ``funded`` is whether the run funded the shared wallet: ``None`` when that
+    cannot be told. With the order records unreadable its exits link to no
+    run, so a difference in its quantity or holding is ``unchecked``, never a
+    mismatch.
+    """
     book = run.book
     base, quote = base_quote(run.pair)
     unrealized = book.qty * mark.price - book.basis if mark is not None else None
@@ -2421,8 +2464,18 @@ def _pnl_run_row(run: _PnlRun, *, venue: str, mark: _PnlFill | None, in_wallet: 
             "wallet_qty": _pnl_text(in_wallet),
             "shortfall": _pnl_text(short),
         }
-    # The rest of the coin in the wallet, only when the run's own share is known.
-    known = in_wallet is not None and wallet_check["status"] == "matches" and quantity["status"] != "ambiguous"
+    if not orders_readable:
+        for check in (quantity, wallet_check):
+            if check["status"] == "mismatch":
+                check["status"] = "unchecked"
+    # The rest of the coin in the wallet, only when the run's own share is known: never while its
+    # holding falls short, its journal is ambiguous or its figures may leave a sale out.
+    known = (
+        in_wallet is not None
+        and wallet_check["status"] == "matches"
+        and quantity["status"] != "ambiguous"
+        and not run.partial_reasons
+    )
     external = in_wallet - book.qty if known and in_wallet is not None else None
     return {
         "pack_id": run.pack_id,
@@ -2433,7 +2486,7 @@ def _pnl_run_row(run: _PnlRun, *, venue: str, mark: _PnlFill | None, in_wallet: 
         "base": "BTC" if venue == "kraken" and run.pair == PAPER_WAVE_KRAKEN_BTC_USD else base,
         "quote": quote,
         "starting_cash": _pnl_text(run.armed.starting_cash) if run.armed is not None else None,
-        "funded_wallet": funder == (run.pack_id, run.pair),
+        "funded_wallet": funded,
         "fills": book.buys + book.sells,
         "buys": book.buys,
         "sells": book.sells,
@@ -2575,7 +2628,7 @@ def project_paper_pnl_ledger(home: Path, *, venue: str, pair: str | None = None)
                 if fill.side == "sell" and fill.pair == run.pair and fill.index > first_fill:
                     run.partial_reasons.add("order_records_unreadable" if exits is None else "unlinked_sale")
 
-        seed, seed_quote, funder, seed_reason = _pnl_wallet_seed(config, records, fills, venue)
+        seed, seed_quote, funder, seed_reason, first_did_not_fund = _pnl_wallet_seed(config, records, fills, venue)
         if balances is not None and seed is None:
             notes.add("starting_cash_unknown")
         rows = _pnl_wallet_rows(
@@ -2586,14 +2639,31 @@ def project_paper_pnl_ledger(home: Path, *, venue: str, pair: str | None = None)
             wallet_exists=wallet_exists,
             seed=seed,
             seed_quote=seed_quote,
+            orders_readable=exits is not None,
         )
+        first_armed = next(((a.pack_id, a.pair) for a in config.armed if a.venue == venue), None)
+
+        def funded(run: _PnlRun) -> bool | None:
+            """Whether ``run`` funded the shared wallet; ``None`` when that cannot be told."""
+            key = (run.pack_id, run.pair)
+            if funder is not None:
+                return funder == key
+            if run.armed is None or seed_reason == "no_paper_arm":
+                return None  # a stopped run may have funded it
+            if key == first_armed and not first_did_not_fund:
+                return None  # it may have: an arm ahead of it can't be ruled out
+            # Provably not: armed after the wallet existed, behind the first in config, or behind an
+            # arm that was ahead of it when the wallet was funded.
+            return False
+
         shown = [
             _pnl_run_row(
                 run,
                 venue=venue,
                 mark=marks.get(run.pair),
                 in_wallet=balances.get(base_quote(run.pair)[0], Decimal(0)) if balances is not None else None,
-                funder=funder,
+                funded=funded(run),
+                orders_readable=exits is not None,
             )
             for run in runs
             if pair is None or run.pair == pair

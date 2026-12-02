@@ -200,6 +200,16 @@ def _engine_run(home: Path, *, btc_too: bool = False) -> dict:
     return json.loads((home / "run" / "paper-coinbase.json").read_text(encoding="utf-8"))
 
 
+def _set_arm_times(home: Path, offsets: dict[str, int]) -> None:
+    """Re-date the armed records: each pack at the latest arm time plus its offset in seconds."""
+    config = kb_config.load_config(home)
+    latest = max(int(armed.armed_at_ts) for armed in config.armed)
+    for armed in config.armed:
+        if armed.pack_id in offsets:
+            armed.armed_at_ts = latest + offsets[armed.pack_id]
+    kb_config.save_config(home, config)
+
+
 def _wallet_file(home: Path, venue: str) -> Path:
     return home / "run" / f"paper-{venue}.json"
 
@@ -628,7 +638,8 @@ def test_a_stopped_run_keeps_its_rows_but_its_wallets_starting_cash_is_no_longer
 
     assert body is not None
     run = _run(body, "j10-eth-breakout")
-    assert (run["armed"], run["starting_cash"], run["funded_wallet"]) == (False, None, False)
+    # It did fund the wallet, but with its arm gone nothing proves it: unknown, never "didn't".
+    assert (run["armed"], run["starting_cash"], run["funded_wallet"]) == (False, None, None)
     assert run["quantity_check"]["status"] == "matches" and run["owned_qty"] != "0"
     usd = _row(body, "USD")
     assert (usd["status"], usd["reason"], usd["expected"], usd["difference"]) == (
@@ -676,6 +687,8 @@ def test_stopping_the_run_that_funded_a_shared_wallet_leaves_its_cash_unchecked_
 ) -> None:
     # Both armed before the first tick: ETH (1000) funds the wallet, BTC's 500 is never deposited.
     _engine_run(home, btc_too=True)
+    # ETH was armed a second before BTC (the fixture arms both on the real clock, often in one second).
+    _set_arm_times(home, {"j10-eth-breakout": -1, "btc-breakout": 0})
     before = project_paper_pnl_ledger(home, venue="coinbase")
     assert before is not None and before["status"] == "matches"
     assert before["wallet"]["funded_by"] == {"pack_id": "j10-eth-breakout", "pair": "ETH-USD"}
@@ -695,7 +708,12 @@ def test_stopping_the_run_that_funded_a_shared_wallet_leaves_its_cash_unchecked_
     )
     assert (after["wallet"]["starting_cash"], after["wallet"]["funded_by"]) == (None, None)
     assert after["wallet"]["starting_cash_reason"] == "funder_stopped"
-    assert _run(after, "btc-breakout")["funded_wallet"] is False
+    # ETH was armed before BTC and stopped after the wallet existed, so BTC provably didn't fund it;
+    # whether the stopped ETH did can no longer be told.
+    assert (_run(after, "btc-breakout")["funded_wallet"], _run(after, "j10-eth-breakout")["funded_wallet"]) == (
+        False,
+        None,
+    )
     assert not [row for row in after["wallet"]["rows"] if row["status"] == "mismatch"]
     assert after["status"] == "unchecked"
 
@@ -788,7 +806,7 @@ def test_an_older_wallets_unlinked_stop_fill_never_lets_a_run_claim_coins_the_wa
     assert _row(body, "USD")["status"] == "matches"
 
 
-def test_a_sale_before_a_runs_first_fill_never_makes_its_figures_partial(home: Path) -> None:
+def test_a_sale_before_a_runs_first_fill_or_on_another_pair_never_makes_its_figures_partial(home: Path) -> None:
     _arm_sui(home)
     desk = _SuiDesk(home)
     desk.close_at("2.0000")
@@ -798,9 +816,28 @@ def test_a_sale_before_a_runs_first_fill_never_makes_its_figures_partial(home: P
     desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
     _journal(home, _tick(T_FILL, entry_qty="100", entry_coid="E1"))
 
+    def other_pair_round_trip(state: dict) -> None:
+        # And, after its first buy, an unlinked buy and sale of 1 ABC at 10 with no fee: no net effect.
+        for side in ("buy", "sell"):
+            coid = f"abc-{side}"
+            state["recent_fills"].append(
+                {
+                    "id": coid,
+                    "coid": coid,
+                    "pair": "ABCUSD",
+                    "side": side,
+                    "qty": "1",
+                    "price": "10",
+                    "fee": "0",
+                    "ts_ms": T_FILL * 1000,
+                }
+            )
+
+    _rewrite_wallet(home, "kraken", other_pair_round_trip)
+
     body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
 
-    assert body is not None and body["wallet"]["unlinked_fills"] == 2
+    assert body is not None and body["wallet"]["unlinked_fills"] == 4
     assert _run(body, "hand-sui")["figures"] == {"status": "complete", "reasons": []}
     assert body["status"] == "matches"
 
@@ -876,6 +913,147 @@ def test_a_ledger_read_never_writes_the_order_records_even_with_a_dead_writers_l
     # And the log's intent was read: the late exit is the run's own.
     assert body is not None and body["wallet"]["unlinked_fills"] == 0
     assert _run(body, "j10-eth-breakout")["sells"] == 3 and body["status"] == "matches"
+
+
+@pytest.mark.parametrize("btc_after", [0, 1])
+def test_the_run_that_funded_the_wallet_is_never_told_it_did_not(home: Path, btc_after: int) -> None:
+    # ETH (1000) funded the wallet; BTC (500) is stopped. Armed in the same second, nothing proves
+    # which was first in config; armed a second apart, ETH provably was.
+    _engine_run(home, btc_too=True)
+    _set_arm_times(home, {"j10-eth-breakout": 0, "btc-breakout": btc_after})
+    stopped = PaperService(home=home).disarm(venue="coinbase", pair="BTC-USD", correlation_id="stop-btc")
+    assert stopped.ok, stopped.message
+
+    body = project_paper_pnl_ledger(home, venue="coinbase")
+
+    assert body is not None
+    eth = _run(body, "j10-eth-breakout")
+    if btc_after:
+        assert (eth["funded_wallet"], body["wallet"]["starting_cash"]) == (True, "1000")
+        assert _row(body, "USD")["status"] == "matches"
+    else:
+        # Unknown, never "not deposited".
+        assert (eth["funded_wallet"], eth["starting_cash"]) == (None, "1000")
+        assert body["wallet"]["starting_cash_reason"] == "funder_stopped"
+        assert _row(body, "USD")["status"] == "unchecked"
+    assert eth["funded_wallet"] is not False
+
+
+def test_a_stop_receipt_without_an_arm_time_may_have_ended_the_funder(home: Path) -> None:
+    # Older stop receipts don't carry the arm time they ended, so that arm may have been first in config.
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+    receipt = {
+        "ts": T_FILL + 10,
+        "kind": "paper_command",
+        "venue": "kraken",
+        "pack": "early",
+        "bar_ts": 0,
+        "detail": {
+            "command": "disarm",
+            "mode": "paper",
+            "venue": "kraken",
+            "pair": "ADAUSD",
+            "pack_id": "early",
+            "outcome": "applied",
+            "code": "disarmed",
+        },
+    }
+    _journal(home, _tick(T_FILL, entry_qty="100", entry_coid="E1"), receipt)
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None and body["wallet"]["starting_cash_reason"] == "funder_stopped"
+    assert _run(body, "hand-sui")["funded_wallet"] is None
+    assert _row(body, "USD")["status"] == "unchecked"
+
+
+def test_an_outside_sale_while_the_run_holds_coins_reads_partial_and_its_other_coin_not_known(home: Path) -> None:
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+    # Someone else's 10 SUI, bought and sold under coids no run journaled, while the run holds 100.
+    desk.venue.place_entry_with_stop("outside-buy", Decimal(10), Decimal("1.5"), pair="SUIUSD")
+    desk.venue.place_exit("outside-sell", Decimal(10), pair="SUIUSD")
+    _journal(home, _tick(T_FILL, entry_qty="100", entry_coid="E1"))
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None
+    run = _run(body, "hand-sui")
+    # Nothing differs: the wallet's rows and the run's checks all match ...
+    assert {row["status"] for row in body["wallet"]["rows"]} == {"matches"}
+    assert (run["quantity_check"]["status"], run["wallet_check"]["status"]) == ("matches", "matches")
+    # ... but the sale may have been the run's, so its figures are partial, its share of the coin
+    # is not known, and the ledger never reads as matching.
+    assert run["figures"] == {"status": "partial", "reasons": ["unlinked_sale"]}
+    assert run["external_qty"] is None
+    assert body["status"] == "unchecked"
+
+
+def test_unreadable_order_records_never_read_as_matching_even_when_nothing_needs_them(home: Path) -> None:
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+    _journal(home, _tick(T_FILL, entry_qty="100", entry_coid="E1"))
+    (home / "ops.sqlite").write_bytes(b"this is not a database at all")
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    # No exit here needs the order records, so every row and check matches; the ledger still can't
+    # claim it checked everything.
+    assert body is not None and "order_records_unreadable" in body["notes"]
+    assert {row["status"] for row in body["wallet"]["rows"]} == {"matches"}
+    run = _run(body, "hand-sui")
+    assert (run["quantity_check"]["status"], run["wallet_check"]["status"]) == ("matches", "matches")
+    assert body["status"] == "unchecked"
+
+
+class _TornRead:
+    """An immutable read that another connection's checkpoint tore."""
+
+    def execute(self, *_args, **_kwargs):
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize("read_only_fails", [False, True])
+def test_a_torn_immutable_read_of_the_order_records_is_retried_read_only(
+    home: Path, monkeypatch, read_only_fails: bool
+) -> None:
+    _engine_run(home)
+    home = _fresh_copy(home, "torn")
+    real_connect = sqlite3.connect
+    modes: list[str] = []
+
+    def connect(target, *args, **kwargs):
+        mode = str(target).rpartition("?")[2]
+        modes.append(mode)
+        if mode == "immutable=1" or (read_only_fails and mode == "mode=ro"):
+            return _TornRead()
+        return real_connect(target, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
+    body = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    assert body is not None and modes == ["immutable=1", "mode=ro"]
+    if read_only_fails:
+        # Unreadable twice: the records are reported unreadable and nothing reads as a mismatch.
+        assert "order_records_unreadable" in body["notes"]
+        assert body["status"] == "unchecked"
+        assert not [row for row in body["wallet"]["rows"] if row["status"] == "mismatch"]
+        run = _run(body, "j10-eth-breakout")
+        assert "mismatch" not in (run["quantity_check"]["status"], run["wallet_check"]["status"])
+    else:
+        # The read-only retry read every exit intent: the ledger matches.
+        assert body["status"] == "matches" and body["wallet"]["unlinked_fills"] == 0
 
 
 def test_an_armed_run_with_no_fills_reads_empty_and_unchecked_never_zero_profit(home: Path) -> None:
@@ -963,8 +1141,15 @@ def test_unreadable_order_records_are_noted_and_leave_exits_unlinked(home: Path)
     assert body is not None and "order_records_unreadable" in body["notes"]
     # The signal exit is linked only through its Outbox intent, so it is now nobody's.
     assert body["wallet"]["unlinked_fills"] == 1
-    assert _run(body, "j10-eth-breakout")["quantity_check"]["status"] == "mismatch"
+    run = _run(body, "j10-eth-breakout")
+    assert run["figures"] == {"status": "partial", "reasons": ["order_records_unreadable"]}
+    # Its quantity and holding can't be checked without the order records: unchecked, never a mismatch.
+    assert (run["quantity_check"]["status"], run["wallet_check"]["status"]) == ("unchecked", "unchecked")
+    eth = _row(body, "ETH")
+    assert (eth["status"], eth["reason"]) == ("unchecked", "order_records_unreadable")
     assert _row(body, "USD")["status"] == "matches"
+    assert body["status"] == "unchecked"
+    assert not [row for row in body["wallet"]["rows"] if row["status"] == "mismatch"]
 
 
 def test_the_order_records_read_closes_every_connection_it_opens(home: Path, monkeypatch) -> None:
