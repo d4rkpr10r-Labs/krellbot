@@ -198,6 +198,14 @@
   color: var(--muted);
 }
 
+/* Whether the run counts against free cash, and why not, on its own line. */
+.kbot-paper-capital .kbot-paper-capital__next {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .kbot-paper-capital .kbot-paper-capital__details {
   font-size: 12px;
   color: var(--muted);

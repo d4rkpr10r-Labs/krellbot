@@ -1466,6 +1466,12 @@ export type PaperCapitalArm = {
   /** Exact Decimal strings; null when the run records no starting cash. */
   starting_cash: string | null;
   commitment: string | null;
+  /**
+   * Whether the run can buy at the next tick: "can_buy", or why not
+   * ("in_position" | "paused" | "closed" | "ownership_unknown"); any other
+   * value is kept as sent and read as not counted.
+   */
+  next_buy: string;
 };
 
 /** One venue wallet and quote asset: free cash, what its runs committed, and the shortfall. */
@@ -1479,6 +1485,8 @@ export type PaperCapitalWallet = {
   shortfall: string | null;
   /** The `position` of each run on this wallet, in declared order. */
   positions: number[];
+  /** The runs that can buy next: the only ones `committed` and `shortfall` count. */
+  counted: number[];
 };
 
 /** The arm-time check's own totals and whether the listed commitments agree with them. */
@@ -1552,6 +1560,7 @@ export function adaptPaperCapital(raw: Record<string, unknown>): PaperCapital {
       cap_pct: cap,
       starting_cash: capitalAmount(row.starting_cash),
       commitment: capitalAmount(row.commitment),
+      next_buy: capitalText(row.next_buy) ?? "",
     });
   }
   const wallets: PaperCapitalWallet[] = [];
@@ -1563,9 +1572,8 @@ export function adaptPaperCapital(raw: Record<string, unknown>): PaperCapital {
     const state = capitalText(row.state);
     const committed = capitalAmount(row.committed);
     if (venue === null || quote === null || state === null || committed === null) continue;
-    const positions = (Array.isArray(row.positions) ? row.positions : [])
-      .map(capitalCount)
-      .filter((p): p is number => p !== null);
+    const counts = (value: unknown): number[] =>
+      (Array.isArray(value) ? value : []).map(capitalCount).filter((p): p is number => p !== null);
     wallets.push({
       venue,
       quote,
@@ -1573,7 +1581,8 @@ export function adaptPaperCapital(raw: Record<string, unknown>): PaperCapital {
       free_cash: capitalAmount(row.free_cash),
       committed,
       shortfall: capitalAmount(row.shortfall),
-      positions,
+      positions: counts(row.positions),
+      counted: counts(row.counted),
     });
   }
   const skipped: PaperCapitalSkipped[] = [];
