@@ -4805,6 +4805,57 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    # ---- M30.1: paper P&L ledger per ownership identity (read-only) ----
+
+    @app.get("/api/v1/paper/pnl-ledger")
+    async def paper_pnl_ledger(request: Request) -> Response:
+        """Return paper P&L per run on one venue, reconciled to its paper wallet.
+
+        Same session gate as ``GET /api/v1/paper/status`` (``_gate_get``):
+        session cookie + loopback Origin + loopback Host, no CSRF. ``venue``
+        (a known venue id) is required; ``pair`` (a plain pair id) is
+        optional and narrows ``runs`` to that market's paper runs. A bad value
+        is a 400 with a typed ``code`` before any file is read. A selection
+        that names no paper run is a 404 (``no_paper_run``).
+
+        The body (``project_paper_pnl_ledger``) gives each run's realized P&L
+        at average cost, fees ('recorded' by the wallet or 'derived' as the
+        venue charges them), unrealized P&L marked at the last paper fill,
+        and owned against external quantity, plus a row per wallet asset that
+        reconciles to the paper wallet's balance and shows any difference.
+        Exact Decimal strings, labelled paper and simulated: never live P&L.
+        Read-only: never constructs a venue, writes, or reaches the network;
+        the read runs in a worker thread, off the event loop.
+        """
+
+        from krellbot import secrets as kb_secrets
+        from krellbot.application.paper import project_paper_pnl_ledger
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(status_code: int, code: str, detail: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "detail": detail},
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        venue = request.query_params.get("venue") or ""
+        pair = request.query_params.get("pair")
+        # The venue names a file under <home>/run, so only a known venue id passes.
+        if venue not in kb_secrets.VENUES:
+            return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
+        if pair is not None and _PAPER_FILLS_PAIR.fullmatch(pair) is None:
+            return refused(400, "invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
+        # It reads the whole journal, wallet and Outbox: off the event loop, as other heavy reads are.
+        body = await asyncio.to_thread(project_paper_pnl_ledger, s.home, venue=venue, pair=pair)
+        if body is None:
+            return refused(404, "no_paper_run", "No paper run on this venue and pair.")
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
     # ---- M30.5: next-entry size preview ---------------------------------------
 
     @app.get("/api/v1/paper/size-preview")
