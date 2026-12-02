@@ -326,19 +326,14 @@ function failedText(code: string): string {
  */
 function PaperFillsCsvExport({ exportFills }: { exportFills: () => Promise<PaperFillsExport> }): JSX.Element {
   const [state, setState] = useState<FillsExportState>({ kind: "idle" });
-  const inFlight = useRef(false);
 
+  // One export at a time: the button is disabled from the click until the file is saved or refused.
   const handleExport = async (): Promise<void> => {
-    if (inFlight.current) {
-      return;
-    }
-    inFlight.current = true;
     setState({ kind: "busy" });
     let exported: PaperFillsExport;
     try {
       exported = await exportFills();
     } catch (reason) {
-      inFlight.current = false;
       setState({ kind: "failed", code: reason instanceof PaperFillsExportError ? reason.code : "export_failed" });
       return;
     }
@@ -346,11 +341,9 @@ function PaperFillsCsvExport({ exportFills }: { exportFills: () => Promise<Paper
     try {
       saveCsvFile(toPaperFillsCsv(exported), filename);
     } catch {
-      inFlight.current = false;
       setState({ kind: "failed", code: "save_failed" });
       return;
     }
-    inFlight.current = false;
     setState({ kind: "saved", fills: exported.fills, skipped: exported.skippedFills, filename });
   };
 
