@@ -343,6 +343,39 @@ def test_the_cli_tick_fetch_still_dispatches_through_the_moved_venue_set(hosts: 
         cli._default_fetch("gate", "BTCUSD", "1h", transport)
 
 
+def test_the_store_only_writer_keeps_write_cache_bytes_and_leaves_the_stable_cache(tmp_path: Path) -> None:
+    from krellbot.data.cache import store_dataset_version, write_cache
+    from krellbot.pack.model import Candle
+
+    candles = [
+        Candle(
+            ts_ms=FORMING_MS - (3 - i) * HOUR_MS,
+            open=Decimal(_price(i)),
+            high=Decimal(_price(i)),
+            low=Decimal(_price(i)),
+            close=Decimal(_price(i)),
+            volume=Decimal("1.50000000"),
+        )
+        for i in range(3)
+    ]
+    cached_home, stored_home = tmp_path / "cached", tmp_path / "stored"
+    _csv, digest = write_cache(cached_home, "kraken", KRAKEN_PAIR, "1h", candles)
+    path, stored_digest = store_dataset_version(stored_home, "kraken", KRAKEN_PAIR, "1h", candles)
+    assert stored_digest == digest
+    cached = dataset_version_path(cached_home, "kraken", KRAKEN_PAIR, "1h", digest)
+    assert path == dataset_version_path(stored_home, "kraken", KRAKEN_PAIR, "1h", digest)
+    assert path.read_bytes() == cached.read_bytes()
+    # The manifest bytes are the ones write_cache has always written.
+    manifest = {"pair": KRAKEN_PAIR, "rows": 3, "sha256": digest, "tf": "1h", "venue": "kraken"}
+    expected = json.dumps(manifest, sort_keys=True).encode("utf-8")
+    assert cached.with_suffix(".manifest.json").read_bytes() == expected
+    assert path.with_suffix(".manifest.json").read_bytes() == expected
+    assert (cached_home / "cache").is_dir() and not (stored_home / "cache").exists()
+    # Either writer reuses the other's version of the same candles.
+    write_cache(stored_home, "kraken", KRAKEN_PAIR, "1h", candles)
+    assert path.read_bytes() == cached.read_bytes()
+
+
 def test_the_cli_gains_no_history_command() -> None:
     source = Path(cli.__file__).read_text(encoding="utf-8")
     assert "history_fetch" not in source
