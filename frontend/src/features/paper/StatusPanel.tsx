@@ -44,8 +44,11 @@ import "./StatusPanel.sizePreview.css";
 // M31.1: show the diff before arming a different revision.
 import {
   ArmDiffBeforeArmView,
-  replaceNotStartedText,
+  ArmDiffNoticeView,
+  replaceNotStartedNotice,
   useArmDiffBeforeArm,
+  type ArmCapitalReader,
+  type ArmDiffNotice,
   type ArmRevisionReader,
 } from "./ArmedRecordsList";
 
@@ -96,6 +99,12 @@ export type StatusPanelProps = {
    * strategies library read.
    */
   armRevisionReader?: ArmRevisionReader;
+  /**
+   * M31.1: the paper capital read, for the running run's holds and starting
+   * cash before a stop and start is offered. Defaults to the capital
+   * commitments read.
+   */
+  armCapitalReader?: ArmCapitalReader;
 };
 
 type EntriesSentence = "Entries active" | "Entries paused";
@@ -1051,7 +1060,7 @@ export function sizePreviewSentence(preview: PaperSizePreview, exact = false, ar
     case "not_armed":
       return `${SIZE_PREVIEW_UNAVAILABLE.slice(0, -1)}: this run is no longer armed.`;
     case "already_armed":
-      return "A paper run already trades this market, so this strategy can't start on it.";
+      return "A paper run already trades this market. Start compares this revision with it first; another strategy can't start here.";
     case "wallet_unreadable":
       return `${SIZE_PREVIEW_UNAVAILABLE.slice(0, -1)}: the paper wallet couldn't be read.`;
   }
@@ -1285,6 +1294,7 @@ function ArmForm({
   onPendingChange,
   preferredRevisionId = null,
   revisionReader,
+  capitalReader,
   onReplaceNotStarted,
 }: {
   client: PaperClient;
@@ -1300,12 +1310,14 @@ function ArmForm({
   preferredRevisionId?: string | null;
   /** M31.1: reads the picked revision's pack for the diff before a start. */
   revisionReader?: ArmRevisionReader;
+  /** M31.1: the paper capital read, for the running run's holds and starting cash. */
+  capitalReader?: ArmCapitalReader;
   /**
    * M31.1: a confirmed stop was followed by a start that was refused or
-   * whose outcome is unknown. Paper status shows the sentence and reads the
+   * whose outcome is unknown. Paper status shows the notice and reads the
    * market again; without it the form shows the sentence itself.
    */
-  onReplaceNotStarted?: (text: string) => void;
+  onReplaceNotStarted?: (notice: ArmDiffNotice) => void;
 }): JSX.Element | null {
   const canArm =
     typeof client === "object" &&
@@ -1399,7 +1411,11 @@ function ArmForm({
 
   // M31.1: compare with what already runs on the market before a start. A
   // shown diff belongs to this revision, venue and balance.
-  const armDiff = useArmDiffBeforeArm(client, revisionReader, `${revisionId}\0${venue}\0${balance}`);
+  const armDiff = useArmDiffBeforeArm(
+    client,
+    { revisions: revisionReader, capital: capitalReader },
+    `${revisionId}\0${venue}\0${balance}`,
+  );
   const submitRef = useRef<HTMLButtonElement>(null);
   const refocusSubmitRef = useRef(false);
   useEffect(() => {
@@ -1448,8 +1464,14 @@ function ArmForm({
     setUnknownOutcome(null);
     try {
       // M31.1: another revision of the strategy running on this market
-      // waits for the diff's explicit confirm (handleReplace): send nothing.
-      if ((await armDiff.checkBeforeArm({ market: armedMarket, revisionId, balance })) === "hold") {
+      // waits for the diff's explicit confirm (handleReplace), and the same
+      // rules or another strategy there are said plainly: send nothing.
+      const check = await armDiff.checkBeforeArm({ market: armedMarket, revisionId, balance });
+      if (check.kind === "hold") {
+        return;
+      }
+      if (check.kind === "refuse") {
+        setErrorMessage(check.message);
         return;
       }
       let result: PaperCommandResult;
@@ -1492,11 +1514,11 @@ function ArmForm({
   // ---- M31.1: the diff's confirm and cancel ---------------------------------
   // Confirm stops the run the diff compared (only while its bytes are still
   // the ones shown), then starts the picked revision on the same market.
-  const reportNotStarted = (text: string): void => {
+  const reportNotStarted = (notice: ArmDiffNotice): void => {
     if (onReplaceNotStarted !== undefined) {
-      onReplaceNotStarted(text);
+      onReplaceNotStarted(notice);
     } else {
-      setErrorMessage(text);
+      setErrorMessage(notice.text);
     }
   };
   const handleReplace = async (): Promise<void> => {
@@ -1526,7 +1548,7 @@ function ArmForm({
         });
       } catch (reason) {
         reportNotStarted(
-          replaceNotStartedText(plan.market, {
+          await replaceNotStartedNotice(client, plan, {
             kind: "unknown",
             detail: reason instanceof Error ? reason.message : String(reason),
           }),
@@ -1535,7 +1557,7 @@ function ArmForm({
       }
       if (!isConfirmedOk(result)) {
         reportNotStarted(
-          replaceNotStartedText(plan.market, { kind: "refused", label: refusalMessage("arm", result) }),
+          await replaceNotStartedNotice(client, plan, { kind: "refused", label: refusalMessage("arm", result) }),
         );
         return;
       }
@@ -1770,6 +1792,7 @@ export function StatusPanel({
   onArmedChange,
   refreshKey = 0,
   armRevisionReader,
+  armCapitalReader,
 }: StatusPanelProps): JSX.Element {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
   // Synchronous guard so a rapid double click cannot dispatch a duplicate
@@ -2162,12 +2185,12 @@ export function StatusPanel({
   // ---- M31.1: a confirmed stop whose new revision then didn't start ---------
   // The start form may give way when the market is read again, so the
   // sentence lives here until the next confirmed arm or market request.
-  const [replaceNotice, setReplaceNotice] = useState<string | null>(null);
+  const [replaceNotice, setReplaceNotice] = useState<ArmDiffNotice | null>(null);
   useEffect(() => {
     setReplaceNotice(null);
   }, [propKey, armsConfirmed]);
-  const handleReplaceNotStarted = (text: string): void => {
-    setReplaceNotice(text);
+  const handleReplaceNotStarted = (notice: ArmDiffNotice): void => {
+    setReplaceNotice(notice);
     onStatusMutated?.();
     // The stopped run may be the one shown: read again, as after a stop made elsewhere.
     void refreshStatus("auto");
@@ -2443,9 +2466,7 @@ export function StatusPanel({
       ) : null}
       {/* M31.1: a confirmed stop whose new revision then didn't start. */}
       {replaceNotice !== null ? (
-        <p className="kbot-arm-diff__outcome" role="alert" data-testid="paper-arm-replace-not-started">
-          {replaceNotice}
-        </p>
+        <ArmDiffNoticeView notice={replaceNotice} testId="paper-arm-replace-not-started" />
       ) : null}
       <div className="kbot-paper-status__body">
         <div
@@ -2785,6 +2806,7 @@ export function StatusPanel({
                 onPendingChange={handleArmPending}
                 preferredRevisionId={preferredRevisionId}
                 revisionReader={armRevisionReader}
+                capitalReader={armCapitalReader}
                 onReplaceNotStarted={handleReplaceNotStarted}
               />
             </DisclosureSection>
@@ -2840,6 +2862,7 @@ export function StatusPanel({
               onPendingChange={handleArmPending}
               preferredRevisionId={preferredRevisionId}
               revisionReader={armRevisionReader}
+              capitalReader={armCapitalReader}
               onReplaceNotStarted={handleReplaceNotStarted}
             />
             <DisclosureSection

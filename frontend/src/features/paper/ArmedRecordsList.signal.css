@@ -395,10 +395,11 @@
  * Rendered inside Paper status's start form, which already sits in a panel,
  * so the question uses the contract's callout (docs/design-system.md,
  * Surfaces: "a coloured rule on the left, not a box"), in the house form the
- * size preview's caution note uses: a 2px rule and 10px inset. Caution tone:
- * confirming stops a running paper run. Paths and
- * values are mono and wrap anywhere so a long JSON value never widens the
- * page at 390px.
+ * size preview's caution note uses: a 2px rule and 10px inset. It is a
+ * `div role="region"`, never a `section`: the shell paints every `kbot-`
+ * section inside `.kbot-shell__main` as a panel. Caution tone: confirming
+ * stops a running paper run. Paths and values are mono and wrap anywhere so
+ * a long JSON value never widens the page at 390px.
  */
 
 .kbot-arm-diff {
@@ -422,14 +423,22 @@
 }
 
 .kbot-arm-diff .kbot-arm-diff__summary,
-.kbot-arm-diff .kbot-arm-diff__effect {
+.kbot-arm-diff .kbot-arm-diff__effect,
+.kbot-arm-diff .kbot-arm-diff__stop-note,
+.kbot-arm-diff .kbot-arm-diff__hold {
   margin: 0;
   font-size: 12.5px;
   line-height: 1.5;
 }
 
-.kbot-arm-diff .kbot-arm-diff__summary {
+.kbot-arm-diff .kbot-arm-diff__summary,
+.kbot-arm-diff .kbot-arm-diff__stop-note {
   color: var(--muted, #abc4d8);
+}
+
+/* Why Stop and start isn't offered: caution words, no box. */
+.kbot-arm-diff .kbot-arm-diff__hold {
+  color: var(--caution-text, #e2c193);
 }
 
 .kbot-arm-diff .kbot-arm-diff__changes {
@@ -498,13 +507,16 @@
   gap: 8px;
 }
 
-.kbot-arm-diff :is(button, .kbot-arm-diff__title):focus-visible {
-  outline: 2px solid var(--seafoam, #a8d8d1);
+:is(.kbot-arm-diff, .kbot-arm-diff__note, .kbot-arm-diff__outcome) :is(button, summary, .kbot-arm-diff__title):focus-visible {
+  outline: 2px solid var(--focus-ring, #a8d8d1);
   outline-offset: 2px;
 }
 
 /* Couldn't compare: a plain note on a neutral rule. */
 .kbot-arm-diff__note {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
   margin: 0;
   padding-left: 10px;
   border-left: 2px solid var(--line, #22465d);
@@ -514,14 +526,46 @@
   overflow-wrap: anywhere;
 }
 
-/* Nothing stopped, or stopped but not started: caution, never success. */
-.kbot-arm-diff__outcome {
+/*
+ * Nothing stopped, or stopped but not started: caution, never success or
+ * danger. The shell colours every `[role="alert"]` in `.kbot-shell__main`
+ * with danger text, so the caution colour is scoped above that rule.
+ */
+.kbot-arm-diff__outcome,
+.kbot-shell__main .kbot-arm-diff__outcome[role="alert"] {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
   margin: 0;
   padding-left: 10px;
   border-left: 2px solid var(--caution-border, #736044);
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--caution-text, #e2c193);
+  overflow-wrap: anywhere;
+}
+
+:is(.kbot-arm-diff__note, .kbot-arm-diff__outcome) p {
+  margin: 0;
+}
+
+/* Raw transport text stays under a closed Details. */
+.kbot-arm-diff__details {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted, #abc4d8);
+}
+
+.kbot-arm-diff__details summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  cursor: pointer;
+}
+
+.kbot-arm-diff__details code {
+  display: block;
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
   overflow-wrap: anywhere;
 }
 
@@ -533,6 +577,10 @@
 
   .kbot-arm-diff .kbot-arm-diff__action {
     width: 100%;
+    min-height: 44px;
+  }
+
+  .kbot-arm-diff__details summary {
     min-height: 44px;
   }
 }
