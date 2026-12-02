@@ -322,6 +322,7 @@ class PaperVenue:
                 "price": buy_price,
                 "ts_ms": ts_ms,
                 "fee": fee,
+                "fee_asset": quote,
             }
         )
 
@@ -392,6 +393,7 @@ class PaperVenue:
                 "price": sell_price,
                 "ts_ms": ts_ms,
                 "fee": fee,
+                "fee_asset": quote,
             }
         )
         # Remove the resting stop + entry order for this pair+coid.
@@ -531,6 +533,7 @@ class PaperVenue:
                 **({"order_coid": order_coid} if order_coid else {}),
                 "fee": fee,
                 **({"stop_price": trigger} if trigger is not None else {}),
+                "fee_asset": quote,
             }
         )
         # Drop the resting stop for this pair.
