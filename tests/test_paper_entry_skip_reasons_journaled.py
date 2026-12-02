@@ -498,8 +498,8 @@ def _day(home: Path, monkeypatch, *, bars: int = len(DAY_CLOSES)) -> list[int]:
     SOLUSD (cap 80) buys on each entry bar and sells on each exit bar.
     AVAXUSD (cap 10, minimum notional 30) is left too little cash on every
     entry bar: ``insufficient_cash``. DOTUSD (cap 10, minimum quantity 1000)
-    sizes far under its minimum quantity: ``minimum_not_met``. Exit bars and
-    held bars journal no skip.
+    sizes far under its minimum quantity: ``minimum_not_met``. Exit bars
+    journal no skip, and neither does SOLUSD's bar while it holds.
     """
 
     _sol_like_rules(home, "kraken", "SOLUSD")
