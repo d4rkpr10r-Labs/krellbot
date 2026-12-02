@@ -35,6 +35,8 @@ import hashlib
 import json
 import shutil
 import sqlite3
+import subprocess
+import sys
 from decimal import Decimal
 from pathlib import Path
 
@@ -92,8 +94,8 @@ def _sui_pack(home: Path, pack_id: str = "hand-sui") -> Path:
     return path
 
 
-def _arm_sui(home: Path, *, cash: str = "1000", pack_id: str = "hand-sui") -> None:
-    """Arm SUIUSD on Kraken paper, stamped at T_ARM so the arm comes before the synthetic fills."""
+def _arm_sui(home: Path, *, cash: str = "1000", pack_id: str = "hand-sui", at: int = T_ARM) -> None:
+    """Arm SUIUSD on Kraken paper, stamped at ``at`` (T_ARM: before the synthetic fills)."""
     result = PaperService(home=home).arm(
         _sui_pack(home, pack_id), venue="kraken", mode="paper", paper_balance=Decimal(cash), correlation_id=pack_id
     )
@@ -101,7 +103,7 @@ def _arm_sui(home: Path, *, cash: str = "1000", pack_id: str = "hand-sui") -> No
     config = kb_config.load_config(home)
     for armed in config.armed:
         if armed.pack_id == pack_id:
-            armed.armed_at_ts = T_ARM
+            armed.armed_at_ts = at
     kb_config.save_config(home, config)
 
 
@@ -308,7 +310,13 @@ def test_two_buys_average_their_cost_and_dust_keeps_its_share_of_it(home: Path) 
     # The dust keeps the 2.1344 average: 0.00001 for 0.000021344.
     assert (run["owned_qty"], run["cost_basis"], run["average_cost"]) == ("0.00001", "0.000021344", "2.1344")
     # Marked at the newest SUIUSD fill (the outside buy at 2.2011): 0.000022011 - 0.000021344.
-    assert run["mark"] == {"source": "last_paper_fill", "price": "2.2011", "ts_ms": T_FILL * 1000}
+    assert run["mark"] == {
+        "source": "last_paper_fill",
+        "price": "2.2011",
+        "ts_ms": T_FILL * 1000,
+        "side": "buy",
+        "own_fill": False,
+    }
     assert run["unrealized_pnl"] == "0.000000667"
     assert Decimal(run["net_pnl"]) == Decimal("33.658500355") - Decimal("2.6957") + Decimal("0.000000667")
     # The outside 10 SUI are in the wallet but never this run's.
@@ -367,7 +375,17 @@ def test_an_engine_run_reconciles_to_the_paper_wallets_cash_to_the_last_digit(ho
     )
     assert _row(body, "ETH")["status"] == "matches"
     assert run["quantity_check"]["status"] == "matches" and run["funded_wallet"] is True
+    assert run["wallet_check"] == {
+        "status": "matches",
+        "owned_qty": run["owned_qty"],
+        "wallet_qty": run["wallet_qty"],
+        "shortfall": "0",
+    }
+    assert run["figures"] == {"status": "complete", "reasons": []}
+    # The newest ETH-USD fill is this run's own open buy: it marks at its own price.
+    assert (run["mark"]["side"], run["mark"]["own_fill"], run["unrealized_pnl"]) == ("buy", True, "0")
     assert body["wallet"]["funded_by"] == {"pack_id": "j10-eth-breakout", "pair": "ETH-USD"}
+    assert body["wallet"]["starting_cash_reason"] is None
     assert body["status"] == "matches" and body["notes"] == []
 
 
@@ -536,25 +554,38 @@ def test_fees_recorded_on_some_fills_and_derived_on_others_say_mixed(home: Path)
     assert body["status"] == "matches"
 
 
-def test_without_a_price_step_a_derived_fee_stays_unrounded_and_says_so(home: Path) -> None:
+def test_a_fee_derived_without_a_price_step_is_only_checked_within_what_rounding_allows(home: Path) -> None:
     _arm_sui(home)
     desk = _SuiDesk(home)
+    # 33 at 2.0010: notional 66.033; 40 bps is 0.264132, which the venue charged rounded down: 0.2641.
     desk.close_at("2.0000")
-    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
-    _journal(home, _tick(T_FILL, entry_qty="100", entry_coid="E1"))
+    desk.venue.place_entry_with_stop("E1", Decimal(33), Decimal("1.5"), pair="SUIUSD")
 
     def unknown_pair(state: dict) -> None:
-        # ABCUSD has no rules anywhere, so its fee step is unknown; 40 bps of 200.1 is 0.8004 either way.
+        # ABCUSD has no rules anywhere and the fill no recorded fee: the ledger can only derive 0.264132.
         (fill,) = state["recent_fills"]
         fill.pop("fee")
         fill["pair"] = "ABCUSD"
+        state["balances"]["ABC"] = state["balances"].pop("SUI")
 
     _rewrite_wallet(home, "kraken", unknown_pair)
 
     body = project_paper_pnl_ledger(home, venue="kraken")
 
     assert body is not None and "fee_step_unknown" in body["notes"]
-    assert _row(body, "USD")["status"] == "matches"
+    # The wallet holds 0.000032 more than the unrounded fee leaves: what rounding down explains, so unchecked.
+    usd = _row(body, "USD")
+    assert (usd["status"], usd["reason"], usd["difference"]) == ("unchecked", "fee_step_unknown", "0.000032")
+    assert body["status"] == "unchecked"
+
+    # A difference rounding cannot explain is a mismatch.
+    _rewrite_wallet(
+        home,
+        "kraken",
+        lambda state: state["balances"].update({"USD": str(Decimal(state["balances"]["USD"]) - Decimal("0.01"))}),
+    )
+    usd = _row(project_paper_pnl_ledger(home, venue="kraken"), "USD")
+    assert (usd["status"], usd["difference"]) == ("mismatch", "-0.009968")
 
 
 # ---- 7: stopped runs, empty runs, older journals, corrupt records ----------------
@@ -579,6 +610,7 @@ def test_a_stopped_run_keeps_its_rows_but_its_wallets_starting_cash_is_no_longer
         None,
     )
     assert _row(body, "ETH")["status"] == "matches"
+    assert body["wallet"]["starting_cash_reason"] == "no_paper_arm"
     assert body["status"] == "unchecked" and "starting_cash_unknown" in body["notes"]
 
 
@@ -594,6 +626,156 @@ def test_a_wallet_funded_before_the_first_armed_run_was_armed_has_no_known_start
 
     assert body is not None and body["wallet"]["starting_cash"] is None
     assert _row(body, "USD")["reason"] == "starting_cash_unknown"
+    assert body["wallet"]["starting_cash_reason"] == "funded_before_arm"
+
+
+def test_a_fill_older_than_the_first_arm_means_an_earlier_run_funded_the_wallet(home: Path) -> None:
+    # No tick at all: only a fill shows the wallet existed before this run was armed.
+    _arm_sui(home, at=T_FILL + 60)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None and body["wallet"]["starting_cash"] is None
+    assert body["wallet"]["starting_cash_reason"] == "funded_before_arm"
+    assert _row(body, "USD")["status"] == "unchecked"
+
+
+def test_stopping_the_run_that_funded_a_shared_wallet_leaves_its_cash_unchecked_never_a_false_mismatch(
+    home: Path,
+) -> None:
+    # Both armed before the first tick: ETH (1000) funds the wallet, BTC's 500 is never deposited.
+    _engine_run(home, btc_too=True)
+    before = project_paper_pnl_ledger(home, venue="coinbase")
+    assert before is not None and before["status"] == "matches"
+    assert before["wallet"]["funded_by"] == {"pack_id": "j10-eth-breakout", "pair": "ETH-USD"}
+
+    stopped = PaperService(home=home).disarm(venue="coinbase", pair="ETH-USD", correlation_id="stop")
+    assert stopped.ok, stopped.message
+    after = project_paper_pnl_ledger(home, venue="coinbase")
+
+    # BTC is now the first armed run, but its 500 never funded the wallet: unknown, not a 500 mismatch.
+    assert after is not None
+    usd = _row(after, "USD")
+    assert (usd["status"], usd["reason"], usd["expected"], usd["difference"]) == (
+        "unchecked",
+        "starting_cash_unknown",
+        None,
+        None,
+    )
+    assert (after["wallet"]["starting_cash"], after["wallet"]["funded_by"]) == (None, None)
+    assert after["wallet"]["starting_cash_reason"] == "funder_stopped"
+    assert _run(after, "btc-breakout")["funded_wallet"] is False
+    assert not [row for row in after["wallet"]["rows"] if row["status"] == "mismatch"]
+    assert after["status"] == "unchecked"
+
+    # Arming ETH again puts it after BTC in the config; the wallet's starting cash is still unknown.
+    again = PaperService(home=home).arm(
+        home / "j10-eth-breakout.json", venue="coinbase", mode="paper", paper_balance=Decimal(1000), correlation_id="re"
+    )
+    assert again.ok, again.message
+    rearmed = project_paper_pnl_ledger(home, venue="coinbase")
+    assert rearmed is not None and rearmed["wallet"]["starting_cash"] is None
+    assert _row(rearmed, "USD")["status"] == "unchecked"
+
+
+@pytest.mark.parametrize(("stopped_at", "known"), [(T_ARM + 5, True), (T_FILL + 5, False)])
+def test_a_run_stopped_before_the_wallet_existed_never_funded_it(home: Path, stopped_at: int, known: bool) -> None:
+    # "early" is armed first; it is stopped before the first fill, or after it.
+    _arm_sui(home, pack_id="early")
+    stopped = PaperService(home=home, clock=lambda: float(stopped_at)).disarm(
+        venue="kraken", pair="SUIUSD", correlation_id="stop-early"
+    )
+    assert stopped.ok, stopped.message
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+    _journal(home, _tick(T_FILL, entry_qty="100", entry_coid="E1"))
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None
+    if known:
+        # Gone before the wallet existed: hand-sui funded it.
+        assert body["wallet"]["funded_by"] == {"pack_id": "hand-sui", "pair": "SUIUSD"}
+        assert _row(body, "USD")["status"] == "matches"
+    else:
+        # Armed first and stopped after: it may have funded the wallet.
+        assert body["wallet"]["starting_cash_reason"] == "funder_stopped"
+        assert _row(body, "USD")["status"] == "unchecked"
+
+
+def test_an_older_wallets_unlinked_stop_fill_never_lets_a_run_claim_coins_the_wallet_lacks(home: Path) -> None:
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.9"), pair="SUIUSD")
+    desk.bar("1.9500", "1.8500", "1.8800")
+    desk.venue.snapshot()  # the stop fires at 1.8990
+
+    def before_kq08(state: dict) -> None:
+        # Wallets written before 2026-11-25: a stop fill names no order, and no fee or trigger.
+        for fill in state["recent_fills"]:
+            for key in ("order_coid", "fee", "stop_price"):
+                fill.pop(key, None)
+
+    _rewrite_wallet(home, "kraken", before_kq08)
+    # Ticks of that time journaled the stop-out as stop_qty "0".
+    _journal(home, _tick(T_FILL, entry_qty="100", entry_coid="E1"), _tick(T_FILL + 3600, stop_qty="0"))
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None
+    run = _run(body, "hand-sui")
+    # Its own fills say 100 SUI, the wallet holds none: a shortfall, never clamped, never "matches".
+    assert run["wallet_check"] == {"status": "mismatch", "owned_qty": "100", "wallet_qty": "0", "shortfall": "100"}
+    assert run["external_qty"] is None
+    # The stop sale links to no run, so this run's figures may leave it out.
+    assert run["figures"] == {"status": "partial", "reasons": ["unlinked_sale"]}
+    sui = _row(body, "SUI")
+    assert (sui["status"], sui["reason"], sui["shortfall"]) == ("mismatch", "owned_exceeds_wallet", "100")
+    assert body["status"] == "mismatch"
+    # The wallet's cash still adds up: the unlinked sale counts for the wallet, never for the run.
+    assert _row(body, "USD")["status"] == "matches"
+
+
+def test_a_skipped_fill_record_never_reads_as_matching(home: Path) -> None:
+    _engine_run(home)
+    _rewrite_wallet(home, "coinbase", lambda state: state["recent_fills"].append("not a fill"))
+
+    body = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    assert body is not None and body["skipped_fills"] == 1
+    assert {row["status"] for row in body["wallet"]["rows"]} == {"matches"}
+    assert body["status"] == "unchecked"
+
+
+def test_a_ledger_read_never_writes_the_order_records_even_with_a_dead_writers_log(home: Path) -> None:
+    _engine_run(home)
+    # A process that wrote to ops.sqlite and died without closing leaves its write-ahead log behind.
+    child = (
+        "import os, sqlite3, sys\n"
+        "conn = sqlite3.connect(sys.argv[1])\n"
+        "conn.execute(\"INSERT INTO ledger (kind, payload) VALUES ('note', '{}')\")\n"
+        "conn.commit()\n"
+        "os._exit(0)\n"
+    )
+    subprocess.run([sys.executable, "-c", child, str(home / "ops.sqlite")], check=True)
+    wal = home / "ops.sqlite-wal"
+    assert wal.is_file() and wal.stat().st_size > 0
+
+    def stored() -> dict[str, str]:
+        return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (home / "ops.sqlite", wal)}
+
+    before = stored()
+    body = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    # Read without checkpointing the log into the store or deleting it.
+    assert stored() == before
+    assert body is not None and body["status"] == "matches" and body["wallet"]["unlinked_fills"] == 0
 
 
 def test_an_armed_run_with_no_fills_reads_empty_and_unchecked_never_zero_profit(home: Path) -> None:
@@ -629,8 +811,11 @@ def test_an_older_journal_without_mode_leaves_the_run_ambiguous_and_its_fills_ex
     assert body is not None
     run = _run(body, "hand-sui")
     assert run["quantity_check"]["status"] == "ambiguous"
-    assert (run["owned_qty"], run["external_qty"]) == ("0", "100")
+    # Its own share is not known, so neither is the rest of the coin: never "100 SUI of someone else's".
+    assert (run["owned_qty"], run["wallet_qty"], run["external_qty"]) == ("0", "100", None)
     assert body["wallet"]["unlinked_fills"] == 1 and _row(body, "USD")["status"] == "matches"
+    # An ambiguous run never reads as checked.
+    assert body["status"] == "unchecked"
 
 
 def test_a_stop_fill_the_journal_has_not_recorded_yet_still_counts_once(home: Path) -> None:
@@ -722,9 +907,11 @@ def _get(app, path: str, *, session: str | None, origin: str = f"http://127.0.0.
 
 
 def _tree(home: Path) -> dict[str, str]:
+    """Every file under ``home`` with its digest, but SQLite's ``-shm`` read marks (lock state, not data)."""
     return {
         str(p.relative_to(home)): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "dir"
         for p in sorted(home.rglob("*"))
+        if not p.name.endswith("-shm")
     }
 
 

@@ -4775,7 +4775,8 @@ def create_app(
         and owned against external quantity, plus a row per wallet asset that
         reconciles to the paper wallet's balance and shows any difference.
         Exact Decimal strings, labelled paper and simulated: never live P&L.
-        Read-only: never constructs a venue, writes, or reaches the network.
+        Read-only: never constructs a venue, writes, or reaches the network;
+        the read runs in a worker thread, off the event loop.
         """
 
         from krellbot import secrets as kb_secrets
@@ -4800,7 +4801,8 @@ def create_app(
             return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
         if pair is not None and _PAPER_FILLS_PAIR.fullmatch(pair) is None:
             return refused(400, "invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
-        body = project_paper_pnl_ledger(s.home, venue=venue, pair=pair)
+        # It reads the whole journal, wallet and Outbox: off the event loop, as other heavy reads are.
+        body = await asyncio.to_thread(project_paper_pnl_ledger, s.home, venue=venue, pair=pair)
         if body is None:
             return refused(404, "no_paper_run", "No paper run on this venue and pair.")
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
