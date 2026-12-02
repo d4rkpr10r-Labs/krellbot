@@ -5367,6 +5367,16 @@ function WalkForwardResult({ walkForward }: { walkForward: ResearchWalkForward }
       <p className="kbot-research__panel-note" data-testid="research-walk-forward-selection">
         {`Each fold picks by ${metricLabel} (${direction}) on its in-sample bars only. A tie goes to the earliest trial. The gap is in-sample less out-of-sample.`}
       </p>
+      {plan.in_sample_bars !== plan.out_of_sample_bars ? (
+        <p className="kbot-research__panel-note" data-testid="research-walk-forward-length-note">
+          {`In-sample and out-of-sample windows differ in length (${plan.in_sample_bars} vs ${plan.out_of_sample_bars} bars), so their figures are not like for like.`}
+        </p>
+      ) : null}
+      {walkForward.note !== null ? (
+        <p className="kbot-research__sweep-note" data-testid="research-walk-forward-cancel-note">
+          {walkForward.note}
+        </p>
+      ) : null}
       {walkForward.stopped !== null ? (
         <div className="kbot-research__sweep-note" data-testid="research-walk-forward-stopped">
           <span data-testid="research-walk-forward-stopped-words">{walkForward.stopped.message}</span>

@@ -215,6 +215,7 @@ function wireWalkForward(state = "succeeded", overrides: Wire = {}, folds: Wire[
       aggregate: aggregate(),
       gap_rule: "The gap is the chosen trial's in-sample value less its out-of-sample value.",
       ledger: [],
+      note: null,
       ...overrides,
     },
   };
@@ -576,6 +577,46 @@ describe("Research walk-forward: the fold table beside the sweep", () => {
     await waitFor(() => expect(client.cancelJob).toHaveBeenCalledWith("wf-1"));
     state = "cancelled";
     await screen.findByTestId("research-walk-forward-result");
+    // Once the job has ended there is nothing left to cancel.
+    expect(within(panel()).queryByRole("button", { name: "Cancel walk-forward" })).toBeNull();
+  });
+
+  it("offers no Cancel walk-forward for a job that has already ended", async () => {
+    await runWalkForward(makeClient());
+    expect(within(panel()).queryByRole("button", { name: "Cancel walk-forward" })).toBeNull();
+    expect(within(panel()).getByRole("button", { name: "Run walk-forward" })).not.toBeNull();
+  });
+
+  it("says when the in-sample and out-of-sample windows differ in length, and not when they match", async () => {
+    await runWalkForward(makeClient());
+    expect(screen.getByTestId("research-walk-forward-length-note").textContent).toBe(
+      "In-sample and out-of-sample windows differ in length (6 vs 4 bars), so their figures are not like for like.",
+    );
+    cleanup();
+    const even = wireWalkForward() as { walk_forward: Wire };
+    (even.walk_forward.plan as Wire).in_sample_bars = 4;
+    await runWalkForward(makeClient({ getWalkForward: vi.fn().mockResolvedValue(walkForwardOf(even)) }));
+    expect(screen.queryByTestId("research-walk-forward-length-note")).toBeNull();
+  });
+
+  it("says why a cancelled walk-forward still holds every fold and the aggregate", async () => {
+    const note =
+      "The cancel arrived after every fold had run, so it stopped nothing: every fold and the aggregate are on record.";
+    const client = makeClient({
+      getJob: vi.fn().mockResolvedValue({ id: "wf-1", state: "cancelled" }),
+      getWalkForward: vi.fn().mockResolvedValue(walkForwardOf(wireWalkForward("cancelled", { note }))),
+    });
+    await runWalkForward(client);
+    expect(screen.getByTestId("research-walk-forward-cancel-note").textContent).toBe(note);
+    expect(screen.getByTestId("research-walk-forward-summary").textContent).toBe(
+      "Walk-forward cancelled: 2 of 2 folds scored out-of-sample; 6 of 6 trials on record.",
+    );
+    expect(screen.getByTestId("research-walk-forward-aggregate-gap").textContent).toBe("0.94%");
+  });
+
+  it("shows no note for a walk-forward whose state and record agree", async () => {
+    await runWalkForward(makeClient());
+    expect(screen.queryByTestId("research-walk-forward-cancel-note")).toBeNull();
   });
 
   it("can retry a read of the walk-forward that failed", async () => {
@@ -613,6 +654,11 @@ describe("Research walk-forward client", () => {
       gap_mean: "0.9445",
     });
     expect(walkForward.out_of_sample_label).toBe("walk-forward out-of-sample (simulated)");
+    expect(walkForward.note).toBeNull();
+    // A server from before notes existed sends none: no note, not a malformed walk-forward.
+    const older = JSON.parse(JSON.stringify(wireWalkForward())) as { walk_forward: Wire };
+    delete older.walk_forward.note;
+    expect(readResearchWalkForward(older)?.note).toBeNull();
 
     const body = wireWalkForward() as { walk_forward: Wire };
     const fold = (w: Wire, n: number): Wire => (w.folds as Wire[])[n];
@@ -632,6 +678,7 @@ describe("Research walk-forward client", () => {
       (w) => ((w.selection as Wire).direction = "sideways"),
       (w) => (w.stopped = { code: "x" }),
       (w) => ((w.out_of_sample as Wire).label = null),
+      (w) => (w.note = 7),
     ];
     for (const breakIt of malformed) {
       const copy = JSON.parse(JSON.stringify(body)) as { walk_forward: Wire };

@@ -1332,6 +1332,11 @@ export type ResearchWalkForward = {
   stopped: { code: string; message: string } | null;
   folds: ResearchWalkForwardFold[];
   aggregate: ResearchWalkForwardAggregate | null;
+  /**
+   * Plain words for a job state the record would otherwise contradict (a
+   * cancel that came after every fold ran); `null` otherwise.
+   */
+  note: string | null;
 };
 
 /** A walk-forward the API refused before any job existed, with its code and the server's fixed words. */
@@ -1505,6 +1510,11 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
   if (aggregate === undefined) {
     return null;
   }
+  // A server from before notes existed sends none: that reads as no note.
+  const note = w.note === undefined || w.note === null ? null : w.note;
+  if (note !== null && typeof note !== "string") {
+    return null;
+  }
   return {
     state: raw.state,
     basis: w.basis,
@@ -1525,6 +1535,7 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
     stopped: isRecord(stopped) ? { code: stopped.code as string, message: stopped.message as string } : null,
     folds,
     aggregate,
+    note,
   };
 }
 
