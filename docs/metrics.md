@@ -399,7 +399,11 @@ simulated backtest, never market performance.
   mean, and the gap's mean, which is the first less the second. All three
   are `Decimal` under the 28-digit context of the risk metrics, from each
   receipt metric's shortest decimal spelling, and are sent as exact text.
-  There is an aggregate only when every fold ran.
+  There is an aggregate only when every fold ran; a cancel that lands after
+  the last fold stops nothing, and the walk-forward says so in a note. When
+  the in-sample and out-of-sample windows hold different numbers of bars,
+  their figures are not like for like (a total return over 6 bars against
+  one over 4), and Research says so beside the gap.
 - **Caps.** At most 8 folds and at least one; each fold's grid is a sweep's
   (at most 64 trials and 9 cost scenarios); so at most 512 in-sample trials
   and 8 out-of-sample runs. One run at a time inside the one job, and 15
@@ -408,7 +412,8 @@ simulated backtest, never market performance.
   before any job exists, with the arithmetic.
 - **The locked holdout.** No fold may touch it. A request with a fold window
   over the strategy's locked holdout, or over the holdout bounds it
-  declares, is refused before any job exists (`holdout_overlap`). Before
+  declares, is refused before any job exists (`holdout_overlap`), and so are
+  declared bounds that differ from the lock (`holdout_lock_changed`). Before
   each out-of-sample run the lock is read again: a lock another Krellbot set
   while the walk-forward ran stops it when it covers a bar of a window a run
   has started on, or a bar a remaining fold would score
