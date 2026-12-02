@@ -45,18 +45,21 @@ function body(extra: Record<string, unknown> = {}): Record<string, unknown> {
         fees_on_buys: "11.57",
         fees_on_sells: "7.59",
         fee_source: "recorded",
-        mark: { source: "last_paper_fill", price: "1928.18", ts_ms: 1772485200000 },
+        mark: { source: "last_paper_fill", price: "1928.18", ts_ms: 1772485200000, side: "buy", own_fill: true },
         unrealized_pnl: "0",
         net_pnl: "-35.812328",
         wallet_qty: "0.16369",
         external_qty: "0",
         quantity_check: { status: "matches", journal_qty: "0.16369", fills_qty: "0.16369", difference: "0" },
+        wallet_check: { status: "matches", owned_qty: "0.16369", wallet_qty: "0.16369", shortfall: "0" },
+        figures: { status: "complete", reasons: [] },
       },
     ],
     wallet: {
       exists: true,
       starting_cash: "1000",
       starting_cash_quote: "USD",
+      starting_cash_reason: null,
       funded_by: { pack_id: "eth-breakout", pair: "ETH-USD" },
       fills: 5,
       unlinked_fills: 0,
@@ -106,7 +109,18 @@ describe("paper client P&L ledger read", () => {
       difference: "0",
       status: "matches",
       reason: null,
+      shortfall: null,
     });
+    expect([ledger.wallet.funded_by, ledger.wallet.starting_cash_reason]).toEqual([
+      { pack_id: "eth-breakout", pair: "ETH-USD" },
+      null,
+    ]);
+    expect([run.mark?.own_fill, run.mark?.side, run.wallet_check.status, run.figures.status]).toEqual([
+      true,
+      "buy",
+      "matches",
+      "complete",
+    ]);
   });
 
   it("refuses a ledger for another market, or one without runs and wallet rows", () => {

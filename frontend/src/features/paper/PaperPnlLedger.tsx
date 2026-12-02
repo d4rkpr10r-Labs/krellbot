@@ -20,12 +20,16 @@ import "./PaperPnlLedger.signal.css";
  *
  * Reads ``GET /api/v1/paper/pnl-ledger`` through the panel's client and
  * quotes it: realized and unrealized P&L, fees (saying 'derived' when they
- * were worked out rather than recorded), starting cash, and what this run
- * owns against the rest of that coin in the wallet. Then the wallet check:
- * whether the paper wallet holds what the fills say it should. A mismatch
- * is shown with its amount, never hidden. Everything is paper, simulated:
- * never live P&L. Amounts are rounded for the screen only; each rounded
- * amount keeps its exact value in a `title`.
+ * were worked out rather than recorded), starting cash (and whether it was
+ * ever deposited in the shared wallet), and what this run owns against the
+ * rest of that coin in the wallet. Then the checks: whether the paper wallet
+ * holds what the fills say it should, and whether this run's figures are
+ * complete. A mismatch is shown with its amount, never hidden. Everything is
+ * paper, simulated: never live P&L. Amounts are rounded for the screen only;
+ * each rounded amount keeps its exact value in a `title`.
+ *
+ * Every element that says P&L also says it is not live P&L (J10.1's
+ * honesty check), so the copy below says Realized, Unrealized and figures.
  */
 
 export type PaperPnlLedgerProps = {
@@ -50,14 +54,27 @@ type LoadState =
   | { status: "ready"; ledger: PnlLedger; readAtMs: number }
   | { status: "failed"; message: string };
 
+/** Why a wallet row can't be checked, in plain words. */
 const REASON_WORDS: Readonly<Record<string, string>> = {
-  starting_cash_unknown:
-    "its starting cash isn't recorded, because the run that funded this wallet is no longer armed",
   no_wallet: "there are no paper fills yet; the paper wallet starts at the run's first tick",
   wallet_unreadable: "the paper wallet file can't be read",
   fee_unknown: "the fee of a fill isn't known",
+  fee_step_unknown:
+    "a fee was worked out without the pair's price step, so it may be a little above what the paper venue charged",
   balance_unreadable: "its balance in the paper wallet can't be read",
 };
+
+/** Why the paper wallet's starting cash is unknown, in plain words. */
+const STARTING_CASH_WORDS: Readonly<Record<string, string>> = {
+  no_paper_arm:
+    "no paper run is armed on this venue now, and the paper wallet doesn't record the cash it was funded with",
+  arm_details_missing: "the first armed run's starting cash or arm time isn't recorded",
+  funded_before_arm:
+    "the paper wallet was funded before this venue's first armed run was armed, and the cash it was funded with isn't recorded",
+  funder_stopped:
+    "a run that may have funded the paper wallet has stopped, and the cash it was funded with isn't recorded",
+};
+const STARTING_CASH_UNKNOWN = "the cash this paper wallet was funded with isn't recorded";
 
 /** An amount of money in the quote, rounded for the screen, with its exact value in a title. */
 function Money({ value, quote }: { value: string | null; quote: string }): JSX.Element {
@@ -69,9 +86,17 @@ function Money({ value, quote }: { value: string | null; quote: string }): JSX.E
 }
 
 /** A quantity of a coin, as sent up to 8 places, with its exact value in a title. */
-function Quantity({ value, asset }: { value: string | null; asset: string }): JSX.Element {
+function Quantity({
+  value,
+  asset,
+  missing = "unavailable",
+}: {
+  value: string | null;
+  asset: string;
+  missing?: string;
+}): JSX.Element {
   if (value === null) {
-    return <span>unavailable</span>;
+    return <span>{missing}</span>;
   }
   const shown = formatQuantity(value, asset);
   return <span title={exactTitle(value, asset, shown)}>{shown ?? `${value} ${asset}`}</span>;
@@ -90,9 +115,23 @@ function feesDerived(run: PaperPnlLedgerRun): boolean {
   return run.fee_source === "derived" || run.fee_source === "mixed";
 }
 
+function StartingCash({ run }: { run: PaperPnlLedgerRun }): JSX.Element {
+  if (run.starting_cash === null) {
+    return <span>{run.armed ? "unavailable" : "not kept after the run stopped"}</span>;
+  }
+  if (run.funded_wallet) {
+    return <Money value={run.starting_cash} quote={run.quote} />;
+  }
+  // Only the run that funded the shared wallet deposited its starting cash.
+  return (
+    <span>
+      <Money value={run.starting_cash} quote={run.quote} /> set at arm, not deposited
+    </span>
+  );
+}
+
 function RunRows({ run }: { run: PaperPnlLedgerRun }): JSX.Element {
   const quote = run.quote;
-  const mark = run.mark?.price ?? null;
   return (
     <dl className="kbot-paper-pnl-ledger__rows" data-testid="paper-pnl-ledger-rows">
       <div className="kbot-paper-pnl-ledger__row" data-testid="paper-pnl-ledger-realized">
@@ -105,12 +144,6 @@ function RunRows({ run }: { run: PaperPnlLedgerRun }): JSX.Element {
         <dt>Unrealized</dt>
         <dd>
           <Money value={run.unrealized_pnl} quote={quote} />
-          {mark !== null ? (
-            <span className="kbot-paper-pnl-ledger__note">
-              {" "}
-              at the last paper fill price, {formatPrice(mark, quote) ?? `${mark} ${quote}`}
-            </span>
-          ) : null}
         </dd>
       </div>
       <div className="kbot-paper-pnl-ledger__row" data-testid="paper-pnl-ledger-fees">
@@ -129,11 +162,7 @@ function RunRows({ run }: { run: PaperPnlLedgerRun }): JSX.Element {
       <div className="kbot-paper-pnl-ledger__row" data-testid="paper-pnl-ledger-starting-cash">
         <dt>Starting cash</dt>
         <dd>
-          {run.starting_cash !== null ? (
-            <Money value={run.starting_cash} quote={quote} />
-          ) : (
-            <span>not kept after the run stopped</span>
-          )}
+          <StartingCash run={run} />
         </dd>
       </div>
       <div className="kbot-paper-pnl-ledger__row" data-testid="paper-pnl-ledger-owned">
@@ -145,41 +174,108 @@ function RunRows({ run }: { run: PaperPnlLedgerRun }): JSX.Element {
       <div className="kbot-paper-pnl-ledger__row" data-testid="paper-pnl-ledger-external">
         <dt>Other {run.base} in the wallet</dt>
         <dd>
-          <Quantity value={run.external_qty} asset={run.base} />
+          <Quantity
+            value={run.external_qty}
+            asset={run.base}
+            missing={run.wallet_qty === null ? "unavailable" : "not known"}
+          />
         </dd>
       </div>
     </dl>
   );
 }
 
-function QuantityLine({ run }: { run: PaperPnlLedgerRun }): JSX.Element | null {
-  const check = run.quantity_check;
-  if (check.status === "mismatch") {
-    return (
-      <p className="kbot-paper-pnl-ledger__caution" data-testid="paper-pnl-ledger-quantity-mismatch">
-        Mismatch: this run&apos;s fills hold {amountText(check.fills_qty, run.base, "coin")}, but its
-        journal records {amountText(check.journal_qty, run.base, "coin")}.
-      </p>
-    );
+/** Where Unrealized is valued, and when: the last paper fill on the pair, with its local time. */
+function MarkLine({ run }: { run: PaperPnlLedgerRun }): JSX.Element | null {
+  const mark = run.mark;
+  if (mark === null || mark.price === null || run.owned_qty === null || run.owned_qty === "0") {
+    return null;
   }
-  if (check.status === "ambiguous") {
-    return (
-      <p className="kbot-paper-pnl-ledger__muted" data-testid="paper-pnl-ledger-quantity-ambiguous">
-        Some older records for this strategy can&apos;t be matched to a run, so its quantity
-        isn&apos;t checked.
-      </p>
-    );
-  }
-  return null;
+  const at = plainTime(mark.ts_ms);
+  const price = formatPrice(mark.price, run.quote) ?? `${mark.price} ${run.quote}`;
+  const whose = mark.own_fill ? `, this run's own ${mark.side === "buy" ? "buy" : "sale"}` : "";
+  return (
+    <p className="kbot-paper-pnl-ledger__muted" data-testid="paper-pnl-ledger-mark">
+      Unrealized is valued at the last paper fill on {run.pair}
+      {whose}: {price}
+      {at.iso !== null ? (
+        <>
+          {" "}
+          at <time dateTime={at.iso}>{at.text}</time>
+        </>
+      ) : null}
+      .
+    </p>
+  );
 }
 
-function WalletLine({ row }: { row: PaperPnlLedgerWalletRow }): JSX.Element {
+/** The line under a run that isn't the shared wallet's funder: who funded it, and with what. */
+function SharedWalletLine({ run, ledger }: { run: PaperPnlLedgerRun; ledger: PnlLedger }): JSX.Element | null {
+  if (run.funded_wallet || !run.armed || !ledger.wallet.exists) {
+    return null;
+  }
+  const funder = ledger.wallet.funded_by;
+  const amount = ledger.wallet.starting_cash;
+  return (
+    <p className="kbot-paper-pnl-ledger__muted" data-testid="paper-pnl-ledger-shared-wallet">
+      {funder !== null && amount !== null
+        ? `This venue's paper wallet is shared: it was funded once, with ${amountText(amount, ledger.wallet.starting_cash_quote, "cash")}, by ${funder.pack_id}.`
+        : "This venue's paper wallet is shared: it was funded once, by an earlier run."}
+    </p>
+  );
+}
+
+function RunChecks({ run, ledger }: { run: PaperPnlLedgerRun; ledger: PnlLedger }): JSX.Element {
+  const check = run.quantity_check;
+  const held = run.wallet_check;
+  return (
+    <>
+      {held.status === "mismatch" ? (
+        <p className="kbot-paper-pnl-ledger__caution" data-testid="paper-pnl-ledger-wallet-shortfall">
+          Mismatch: this run&apos;s fills say it owns {amountText(held.owned_qty, run.base, "coin")}, but
+          the paper wallet holds {amountText(held.wallet_qty, run.base, "coin")}.
+        </p>
+      ) : null}
+      {check.status === "mismatch" ? (
+        <p className="kbot-paper-pnl-ledger__caution" data-testid="paper-pnl-ledger-quantity-mismatch">
+          Mismatch: this run&apos;s fills hold {amountText(check.fills_qty, run.base, "coin")}, but its
+          journal records {amountText(check.journal_qty, run.base, "coin")}.
+        </p>
+      ) : null}
+      {check.status === "ambiguous" ? (
+        <p className="kbot-paper-pnl-ledger__muted" data-testid="paper-pnl-ledger-quantity-ambiguous">
+          Some older records for this strategy can&apos;t be matched to a run, so its quantity
+          isn&apos;t checked.
+        </p>
+      ) : null}
+      {run.figures.status === "partial" ? (
+        <p className="kbot-paper-pnl-ledger__caution" data-testid="paper-pnl-ledger-partial">
+          {run.figures.reasons.includes("order_records_unreadable")
+            ? `These figures may leave out a sale: the paper order records can't be read, so a sale on ${run.pair} isn't linked to this run.`
+            : `These figures may leave out a sale: a sale on ${run.pair} in the paper wallet isn't linked to any run.`}
+        </p>
+      ) : null}
+      <SharedWalletLine run={run} ledger={ledger} />
+    </>
+  );
+}
+
+function WalletLine({ row, ledger }: { row: PaperPnlLedgerWalletRow; ledger: PnlLedger }): JSX.Element {
   const what = row.kind === "cash" ? `${row.asset} cash` : row.asset;
   if (row.status === "matches") {
     return (
       <p className="kbot-paper-pnl-ledger__check" data-testid="paper-pnl-ledger-check">
         Matches the paper wallet: it holds {amountText(row.actual, row.asset, row.kind)}, as the
         fills say.
+      </p>
+    );
+  }
+  if (row.status === "mismatch" && row.reason === "owned_exceeds_wallet") {
+    return (
+      <p className="kbot-paper-pnl-ledger__caution" data-testid="paper-pnl-ledger-mismatch">
+        Mismatch in {what}: the paper wallet holds {amountText(row.actual, row.asset, row.kind)},{" "}
+        {amountText(row.shortfall, row.asset, row.kind)} less than the runs&apos; own fills say they
+        own.
       </p>
     );
   }
@@ -196,7 +292,11 @@ function WalletLine({ row }: { row: PaperPnlLedgerWalletRow }): JSX.Element {
       </p>
     );
   }
-  const reason = row.reason !== null ? (REASON_WORDS[row.reason] ?? "it can't be read") : "it can't be read";
+  let reason = row.reason !== null ? (REASON_WORDS[row.reason] ?? "it can't be read") : "it can't be read";
+  if (row.reason === "starting_cash_unknown") {
+    const why = ledger.wallet.starting_cash_reason;
+    reason = why !== null ? (STARTING_CASH_WORDS[why] ?? STARTING_CASH_UNKNOWN) : STARTING_CASH_UNKNOWN;
+  }
   return (
     <p className="kbot-paper-pnl-ledger__muted" data-testid="paper-pnl-ledger-unchecked">
       Can&apos;t check {what} against the paper wallet: {reason}.
@@ -235,7 +335,8 @@ export function PaperPnlLedger({
 
   useEffect(() => {
     const epoch = ++epochRef.current;
-    setState({ status: "loading" });
+    // A re-read keeps the last answer (with the time it was read) until the new one lands.
+    setState((current) => (current.status === "ready" ? current : { status: "loading" }));
     client
       .getPnlLedger({ venue, pair })
       .then((ledger) => {
@@ -311,9 +412,12 @@ function LedgerBody({
               No paper fills for this run yet.
             </p>
           ) : (
-            <RunRows run={run} />
+            <>
+              <RunRows run={run} />
+              <MarkLine run={run} />
+            </>
           )}
-          <QuantityLine run={run} />
+          <RunChecks run={run} ledger={ledger} />
         </div>
       ))}
       {runs.length === 0 ? (
@@ -321,9 +425,11 @@ function LedgerBody({
           No paper fills for this run yet.
         </p>
       ) : null}
-      {ledger.wallet.exists ? (
-        shownWalletRows(ledger, runs).map((row) => <WalletLine key={`${row.kind} ${row.asset}`} row={row} />)
-      ) : null}
+      {ledger.wallet.exists
+        ? shownWalletRows(ledger, runs).map((row) => (
+            <WalletLine key={`${row.kind} ${row.asset}`} row={row} ledger={ledger} />
+          ))
+        : null}
       {ledger.skipped_fills > 0 ? (
         <p className="kbot-paper-pnl-ledger__caution" data-testid="paper-pnl-ledger-skipped">
           {ledger.skipped_fills === 1
@@ -357,10 +463,16 @@ function LedgerBody({
           <li>
             mark <code>{ledger.mark_source}</code>
           </li>
+          {ledger.wallet.starting_cash_reason !== null ? (
+            <li>
+              starting cash <code>{ledger.wallet.starting_cash_reason}</code>
+            </li>
+          ) : null}
           {runs.map((run) => (
             <li key={run.pack_id}>
               {run.pack_id}: fees <code>{run.fee_source}</code>, quantity{" "}
-              <code>{run.quantity_check.status}</code>
+              <code>{run.quantity_check.status}</code>, wallet <code>{run.wallet_check.status}</code>,
+              figures <code>{run.figures.status}</code>
             </li>
           ))}
           {ledger.wallet.rows.map((row) => (

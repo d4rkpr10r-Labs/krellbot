@@ -1367,6 +1367,25 @@ export type PaperPnlLedgerMark = {
   source: string;
   price: string | null;
   ts_ms: number | null;
+  /** ``buy`` or ``sell``: the side of the fill that is the mark. */
+  side: string;
+  /** The mark is this run's own fill (an open buy marks at its own price). */
+  own_fill: boolean;
+};
+
+/** A run's own fills against what the paper wallet holds of the coin; a shortfall is never clamped. */
+export type PaperPnlLedgerWalletCheck = {
+  /** ``matches``, ``mismatch`` or ``unchecked``. */
+  status: string;
+  owned_qty: string | null;
+  wallet_qty: string | null;
+  shortfall: string | null;
+};
+
+/** Whether a run's figures are ``complete`` or ``partial`` (a sale on its pair is linked to no run). */
+export type PaperPnlLedgerFigures = {
+  status: string;
+  reasons: string[];
 };
 
 /** A run's fills against what its journal records it executed. */
@@ -1408,6 +1427,8 @@ export type PaperPnlLedgerRun = {
   wallet_qty: string | null;
   external_qty: string | null;
   quantity_check: PaperPnlLedgerQuantityCheck;
+  wallet_check: PaperPnlLedgerWalletCheck;
+  figures: PaperPnlLedgerFigures;
 };
 
 /** One wallet asset: what the fills say it should hold against what it holds. */
@@ -1422,6 +1443,8 @@ export type PaperPnlLedgerWalletRow = {
   status: string;
   reason: string | null;
   starting_cash: string | null;
+  /** A coin row: how much more the runs' own fills say they own than the wallet holds. */
+  shortfall: string | null;
 };
 
 export type PaperPnlLedger = {
@@ -1438,6 +1461,10 @@ export type PaperPnlLedger = {
     exists: boolean;
     starting_cash: string | null;
     starting_cash_quote: string;
+    /** Why the starting cash is unknown, when it is. */
+    starting_cash_reason: string | null;
+    /** The run that funded this shared wallet, when that is known. */
+    funded_by: { pack_id: string; pair: string } | null;
     fills: number;
     unlinked_fills: number;
     rows: PaperPnlLedgerWalletRow[];
@@ -1469,6 +1496,8 @@ function ledgerRecord(raw: unknown, what: string): Record<string, unknown> {
 function adaptLedgerRun(raw: unknown): PaperPnlLedgerRun {
   const row = ledgerRecord(raw, "run");
   const check = ledgerRecord(row.quantity_check, "quantity check");
+  const held = ledgerRecord(row.wallet_check, "wallet check");
+  const figures = ledgerRecord(row.figures, "figures");
   const mark = row.mark === null || row.mark === undefined ? null : ledgerRecord(row.mark, "mark");
   return {
     pack_id: ledgerText(row.pack_id),
@@ -1495,6 +1524,8 @@ function adaptLedgerRun(raw: unknown): PaperPnlLedgerRun {
             source: ledgerText(mark.source),
             price: detailsDecimal(mark.price),
             ts_ms: typeof mark.ts_ms === "number" && Number.isFinite(mark.ts_ms) ? mark.ts_ms : null,
+            side: ledgerText(mark.side),
+            own_fill: mark.own_fill === true,
           },
     unrealized_pnl: detailsDecimal(row.unrealized_pnl),
     net_pnl: detailsDecimal(row.net_pnl),
@@ -1505,6 +1536,18 @@ function adaptLedgerRun(raw: unknown): PaperPnlLedgerRun {
       journal_qty: detailsDecimal(check.journal_qty),
       fills_qty: detailsDecimal(check.fills_qty),
       difference: detailsDecimal(check.difference),
+    },
+    wallet_check: {
+      status: ledgerText(held.status),
+      owned_qty: detailsDecimal(held.owned_qty),
+      wallet_qty: detailsDecimal(held.wallet_qty),
+      shortfall: detailsDecimal(held.shortfall),
+    },
+    figures: {
+      status: ledgerText(figures.status),
+      reasons: Array.isArray(figures.reasons)
+        ? figures.reasons.filter((reason): reason is string => typeof reason === "string")
+        : [],
     },
   };
 }
@@ -1520,7 +1563,18 @@ function adaptLedgerWalletRow(raw: unknown): PaperPnlLedgerWalletRow {
     status: ledgerText(row.status),
     reason: stringOrNull(row.reason),
     starting_cash: detailsDecimal(row.starting_cash),
+    shortfall: detailsDecimal(row.shortfall),
   };
+}
+
+function adaptFundedBy(raw: unknown): { pack_id: string; pair: string } | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const row = raw as Record<string, unknown>;
+  return typeof row.pack_id === "string" && typeof row.pair === "string"
+    ? { pack_id: row.pack_id, pair: row.pair }
+    : null;
 }
 
 /**
@@ -1549,6 +1603,8 @@ export function adaptPnlLedger(raw: Record<string, unknown>, select: PaperStatus
       exists: wallet.exists === true,
       starting_cash: detailsDecimal(wallet.starting_cash),
       starting_cash_quote: ledgerText(wallet.starting_cash_quote),
+      starting_cash_reason: stringOrNull(wallet.starting_cash_reason),
+      funded_by: adaptFundedBy(wallet.funded_by),
       fills: ledgerCount(wallet.fills),
       unlinked_fills: ledgerCount(wallet.unlinked_fills),
       rows: wallet.rows.map(adaptLedgerWalletRow),

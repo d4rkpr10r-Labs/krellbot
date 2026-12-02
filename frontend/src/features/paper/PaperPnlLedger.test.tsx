@@ -50,12 +50,14 @@ function run(extra: Partial<PaperPnlLedgerRun> = {}): PaperPnlLedgerRun {
     fees_on_buys: "11.57",
     fees_on_sells: "7.59",
     fee_source: "recorded",
-    mark: { source: "last_paper_fill", price: "1931.25", ts_ms: 1_772_485_200_000 },
+    mark: { source: "last_paper_fill", price: "1931.25", ts_ms: 1_772_485_200_000, side: "buy", own_fill: false },
     unrealized_pnl: "0.5025283",
     net_pnl: "-35.3097997",
     wallet_qty: "0.16369",
     external_qty: "0",
     quantity_check: { status: "matches", journal_qty: "0.16369", fills_qty: "0.16369", difference: "0" },
+    wallet_check: { status: "matches", owned_qty: "0.16369", wallet_qty: "0.16369", shortfall: "0" },
+    figures: { status: "complete", reasons: [] },
     ...extra,
   };
 }
@@ -70,6 +72,7 @@ function walletRow(extra: Partial<PaperPnlLedgerWalletRow> = {}): PaperPnlLedger
     status: "matches",
     reason: null,
     starting_cash: "1000",
+    shortfall: null,
     ...extra,
   };
 }
@@ -88,6 +91,8 @@ function ledger(extra: Partial<PnlLedger> = {}, rows?: PaperPnlLedgerWalletRow[]
       exists: true,
       starting_cash: "1000",
       starting_cash_quote: "USD",
+      starting_cash_reason: null,
+      funded_by: { pack_id: "eth-breakout", pair: "ETH-USD" },
       fills: 5,
       unlinked_fills: 0,
       rows: rows ?? [
@@ -125,9 +130,7 @@ describe("PaperPnlLedger rows", () => {
     const realized = within(root).getByTestId("paper-pnl-ledger-realized");
     expect(realized.textContent).toBe("Realized-16.65 USD");
     expect(within(realized).getByText("-16.65 USD").getAttribute("title")).toBe("-16.652328 USD");
-    expect(within(root).getByTestId("paper-pnl-ledger-unrealized").textContent).toBe(
-      "Unrealized0.50 USD at the last paper fill price, 1931.25 USD",
-    );
+    expect(within(root).getByTestId("paper-pnl-ledger-unrealized").textContent).toBe("Unrealized0.50 USD");
     expect(within(root).getByTestId("paper-pnl-ledger-fees").textContent).toBe("Fees19.16 USD");
     expect(within(root).getByTestId("paper-pnl-ledger-starting-cash").textContent).toBe("Starting cash1000.00 USD");
     expect(within(root).getByTestId("paper-pnl-ledger-owned").textContent).toBe("Owned by this run0.16369 ETH");
@@ -241,18 +244,42 @@ describe("PaperPnlLedger wallet check", () => {
     );
   });
 
-  it("says in plain words why a check can't run, and keeps the code under Details", async () => {
-    const root = await show(
-      ledger({ status: "unchecked", notes: ["starting_cash_unknown"] }, [
+  it("says in plain words why the starting cash is unknown, for each reason, and keeps the codes under Details", async () => {
+    const words: Record<string, string> = {
+      no_paper_arm:
+        "no paper run is armed on this venue now, and the paper wallet doesn't record the cash it was funded with",
+      arm_details_missing: "the first armed run's starting cash or arm time isn't recorded",
+      funded_before_arm:
+        "the paper wallet was funded before this venue's first armed run was armed, and the cash it was funded with isn't recorded",
+      funder_stopped:
+        "a run that may have funded the paper wallet has stopped, and the cash it was funded with isn't recorded",
+    };
+    for (const [code, said] of Object.entries(words)) {
+      const body = ledger({ status: "unchecked", notes: ["starting_cash_unknown"] }, [
         walletRow({ expected: null, difference: null, status: "unchecked", reason: "starting_cash_unknown" }),
+      ]);
+      body.wallet = { ...body.wallet, starting_cash: null, starting_cash_reason: code, funded_by: null };
+      const root = await show(body);
+      expect(within(root).getByTestId("paper-pnl-ledger-unchecked").textContent, code).toBe(
+        `Can't check USD cash against the paper wallet: ${said}.`,
+      );
+      expect(shownText(root)).not.toContain(code);
+      expect(within(root).getByTestId("paper-pnl-ledger-how").textContent).toContain(code);
+      cleanup();
+    }
+  });
+
+  it("says a cash check a fee without a price step leaves open can't be made, never a mismatch", async () => {
+    const root = await show(
+      ledger({ status: "unchecked", notes: ["fee_step_unknown"] }, [
+        walletRow({ actual: "933.7029", expected: "933.702868", difference: "0.000032", status: "unchecked", reason: "fee_step_unknown" }),
       ]),
     );
 
     expect(within(root).getByTestId("paper-pnl-ledger-unchecked").textContent).toBe(
-      "Can't check USD cash against the paper wallet: its starting cash isn't recorded, because the run that funded this wallet is no longer armed.",
+      "Can't check USD cash against the paper wallet: a fee was worked out without the pair's price step, so it may be a little above what the paper venue charged.",
     );
-    expect(shownText(root)).not.toContain("starting_cash_unknown");
-    expect(within(root).getByTestId("paper-pnl-ledger-how").textContent).toContain("starting_cash_unknown");
+    expect(within(root).queryByTestId("paper-pnl-ledger-mismatch")).toBeNull();
   });
 
   it("says when fill records couldn't be read and were left out", async () => {
@@ -330,6 +357,120 @@ describe("PaperPnlLedger empty, loading and failed states", () => {
   });
 });
 
+describe("PaperPnlLedger never shows a figure it can't stand behind", () => {
+  it("says a run's starting cash was not deposited when another run funded the shared wallet, and names that run", async () => {
+    const btc = run({ pack_id: "btc-breakout", pair: "BTC-USD", base: "BTC", starting_cash: "500", funded_wallet: false });
+    const root = await show(ledger({ runs: [btc] }));
+
+    expect(within(root).getByTestId("paper-pnl-ledger-starting-cash").textContent).toBe(
+      "Starting cash500.00 USD set at arm, not deposited",
+    );
+    expect(within(root).getByTestId("paper-pnl-ledger-shared-wallet").textContent).toBe(
+      "This venue's paper wallet is shared: it was funded once, with 1000.00 USD, by eth-breakout.",
+    );
+  });
+
+  it("says the shared wallet was funded by an earlier run when who funded it isn't known", async () => {
+    const btc = run({ pack_id: "btc-breakout", starting_cash: "500", funded_wallet: false });
+    const body = ledger({ runs: [btc] });
+    body.wallet = { ...body.wallet, starting_cash: null, starting_cash_reason: "funder_stopped", funded_by: null };
+    const root = await show(body);
+
+    expect(within(root).getByTestId("paper-pnl-ledger-shared-wallet").textContent).toBe(
+      "This venue's paper wallet is shared: it was funded once, by an earlier run.",
+    );
+    expect(shownText(root)).not.toMatch(/500\.00 USD(?! set at arm, not deposited)/);
+  });
+
+  it("shows the funder's own starting cash plainly, with no shared-wallet line", async () => {
+    const root = await show(ledger());
+
+    expect(within(root).getByTestId("paper-pnl-ledger-starting-cash").textContent).toBe("Starting cash1000.00 USD");
+    expect(within(root).queryByTestId("paper-pnl-ledger-shared-wallet")).toBeNull();
+  });
+
+  it("says where and when Unrealized is valued, and when that is the run's own buy", async () => {
+    const at = new Date(1_772_485_200_000);
+    const own = run({ mark: { source: "last_paper_fill", price: "1928.18", ts_ms: at.getTime(), side: "buy", own_fill: true } });
+    const root = await show(ledger({ runs: [own] }));
+
+    const line = within(root).getByTestId("paper-pnl-ledger-mark");
+    expect(line.textContent).toMatch(
+      /^Unrealized is valued at the last paper fill on ETH-USD, this run's own buy: 1928\.18 USD at .+\.$/,
+    );
+    expect(line.querySelector("time")?.getAttribute("dateTime")).toBe(at.toISOString());
+    cleanup();
+
+    const other = await show(ledger());
+    expect(within(other).getByTestId("paper-pnl-ledger-mark").textContent).toMatch(
+      /^Unrealized is valued at the last paper fill on ETH-USD: 1931\.25 USD at .+\.$/,
+    );
+    cleanup();
+
+    // Holding nothing: nothing to value, so no line.
+    const flat = await show(ledger({ runs: [run({ owned_qty: "0", unrealized_pnl: "0" })] }));
+    expect(within(flat).queryByTestId("paper-pnl-ledger-mark")).toBeNull();
+  });
+
+  it("shows a run owning more than the wallet holds as a mismatch, with its share of the coin not known", async () => {
+    const short = run({
+      pack_id: "sui-run",
+      pair: "SUIUSD",
+      base: "SUI",
+      owned_qty: "100",
+      wallet_qty: "0",
+      external_qty: null,
+      wallet_check: { status: "mismatch", owned_qty: "100", wallet_qty: "0", shortfall: "100" },
+      figures: { status: "partial", reasons: ["unlinked_sale"] },
+    });
+    const root = await show(
+      ledger({ status: "mismatch", runs: [short] }, [
+        walletRow({ asset: "SUI", kind: "coin", expected: "0", actual: "0", difference: "0", status: "mismatch", reason: "owned_exceeds_wallet", shortfall: "100" }),
+      ]),
+    );
+
+    expect(within(root).getByTestId("paper-pnl-ledger-wallet-shortfall").textContent).toBe(
+      "Mismatch: this run's fills say it owns 100 SUI, but the paper wallet holds 0 SUI.",
+    );
+    expect(within(root).getByTestId("paper-pnl-ledger-partial").textContent).toBe(
+      "These figures may leave out a sale: a sale on SUIUSD in the paper wallet isn't linked to any run.",
+    );
+    expect(within(root).getByTestId("paper-pnl-ledger-mismatch").textContent).toBe(
+      "Mismatch in SUI: the paper wallet holds 0 SUI, 100 SUI less than the runs' own fills say they own.",
+    );
+    expect(within(root).getByTestId("paper-pnl-ledger-external").textContent).toBe("Other SUI in the walletnot known");
+    expect(within(root).queryByTestId("paper-pnl-ledger-check")).toBeNull();
+  });
+
+  it("says when the order records can't be read, so a sale isn't linked", async () => {
+    const root = await show(
+      ledger({ runs: [run({ figures: { status: "partial", reasons: ["order_records_unreadable"] } })], notes: ["order_records_unreadable"] }),
+    );
+
+    expect(within(root).getByTestId("paper-pnl-ledger-partial").textContent).toBe(
+      "These figures may leave out a sale: the paper order records can't be read, so a sale on ETH-USD isn't linked to this run.",
+    );
+  });
+
+  it("keeps the last answer on screen while it reads again", async () => {
+    const answers: Array<(body: PnlLedger) => void> = [];
+    const client = { getPnlLedger: vi.fn(() => new Promise<PnlLedger>((resolve) => answers.push(resolve))) };
+    const { rerender } = render(<PaperPnlLedger client={client} venue="coinbase" pair="ETH-USD" refreshKey={0} />);
+    await act(async () => {
+      answers[0](ledger());
+    });
+    rerender(<PaperPnlLedger client={client} venue="coinbase" pair="ETH-USD" refreshKey={1} />);
+
+    // Re-reading: the last ledger stays, with the time it was read; no blank "reading" state.
+    expect(screen.queryByTestId("paper-pnl-ledger-loading")).toBeNull();
+    expect(screen.getByTestId("paper-pnl-ledger-realized").textContent).toBe("Realized-16.65 USD");
+    await act(async () => {
+      answers[1](ledger({ runs: [run({ realized_pnl: "3" })] }));
+    });
+    expect(screen.getByTestId("paper-pnl-ledger-realized").textContent).toBe("Realized3.00 USD");
+  });
+});
+
 /**
  * J10's honesty check, made stricter: every element whose text says P&L or equity (the smallest
  * one the journey finds, and every one around it) also says "not live P&L".
@@ -355,7 +496,26 @@ describe("PaperPnlLedger never shows P&L without saying it is not live", () => {
       pack_id: "older-run",
       quantity_check: { status: "ambiguous", journal_qty: "0", fills_qty: "0", difference: "0" },
     });
+    const shared = ledger({
+      runs: [
+        run({
+          pack_id: "short-run",
+          starting_cash: "500",
+          funded_wallet: false,
+          external_qty: null,
+          wallet_check: { status: "mismatch", owned_qty: "100", wallet_qty: "0", shortfall: "100" },
+          figures: { status: "partial", reasons: ["order_records_unreadable"] },
+          mark: { source: "last_paper_fill", price: "2", ts_ms: 1_772_485_200_000, side: "buy", own_fill: true },
+        }),
+      ],
+    }, [
+      walletRow({ status: "unchecked", reason: "fee_step_unknown" }),
+      walletRow({ asset: "ETH", kind: "coin", status: "mismatch", reason: "owned_exceeds_wallet", shortfall: "100" }),
+      walletRow({ asset: "BTC", kind: "coin", status: "unchecked", reason: "starting_cash_unknown" }),
+    ]);
+    shared.wallet = { ...shared.wallet, starting_cash_reason: "funder_stopped", funded_by: null };
     const bodies = [
+      shared,
       ledger(),
       ledger({ runs: [empty], wallet: { ...ledger().wallet, exists: false, rows: [] } }),
       ledger({ runs: [run({ fee_source: "derived" }), odd, ambiguous, empty], skipped_fills: 1, notes: ["fills_skipped"] }, [
