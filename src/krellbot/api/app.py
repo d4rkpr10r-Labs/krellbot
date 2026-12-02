@@ -4856,6 +4856,52 @@ def create_app(
             return refused(404, "no_paper_run", "No paper run on this venue and pair.")
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
+    # ---- M30.3: paper fills export (documented schema) ------------------------
+
+    @app.post("/api/v1/paper/fills/export")
+    async def paper_fills_export(request: Request) -> Response:
+        """Return every paper fill as export rows; the browser writes the CSV file.
+
+        Same state-change gate as ``POST /api/v1/home/export``
+        (``_gate_state_change``: session cookie + CSRF + loopback Origin,
+        and the loopback Host middleware). Like it, the request body is not
+        read, so no file path or filter comes from the request.
+
+        The body (``project_paper_fills_export``) carries the documented
+        ``columns`` (``docs/export-schema.md``) and ``rows`` of exact strings:
+        a starting cash row per paper wallet and one row per fill, whose fee,
+        fee source and pack are the M30.1 ledger's. Labelled paper and
+        simulated, with no tax figures. Read-only: never constructs a venue,
+        writes, or reaches the network; the read runs in a worker thread,
+        off the event loop. As the home export does, a body holding a private
+        key or a ``kb_live_`` token is refused (``secret_detected``), never
+        sent; no exception text is.
+        """
+
+        from krellbot.application.paper import project_paper_fills_export
+        from krellbot.storage.home_backup import _detect_secret
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+
+        def failed(status_code: int, code: str, message: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "ok": False, "code": code, "message": message},
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        try:
+            body = await asyncio.to_thread(project_paper_fills_export, s.home)
+        except OSError:
+            return failed(500, "export_failed", "paper fills export failed")
+        # The home export's own secret check, over every cell that would reach the file.
+        if _detect_secret("\n".join(cell for row in body["rows"] for cell in row).encode("utf-8")):
+            return failed(400, "secret_detected", "paper fills export refused")
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
     # ---- M30.5: next-entry size preview ---------------------------------------
 
     @app.get("/api/v1/paper/size-preview")
