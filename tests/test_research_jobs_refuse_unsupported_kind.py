@@ -1,7 +1,7 @@
 """Research jobs run only kinds that have a handler.
 
 ``POST /api/v1/research/jobs`` accepts ``research.backtest`` (also when the
-request names no kind), ``research.batch``, ``research.sweep`` and ``research.walk_forward``. Any other kind is refused
+request names no kind), ``research.batch``, ``research.sweep``, ``research.walk_forward`` and ``research.portfolio``. Any other kind is refused
 with 400 ``unsupported_kind`` in the house error shape, in fixed words,
 before a job exists: no job, no job file, no event, no queue slot.
 ``export.reproducibility`` stays declared and is refused until it has a
@@ -99,7 +99,13 @@ def _never_runs(_request: dict) -> dict:
 
 
 def test_only_the_kinds_with_a_handler_are_supported() -> None:
-    assert SUPPORTED_JOB_KINDS == {"research.backtest", "research.batch", "research.sweep", "research.walk_forward"}
+    assert SUPPORTED_JOB_KINDS == {
+        "research.backtest",
+        "research.batch",
+        "research.sweep",
+        "research.walk_forward",
+        "research.portfolio",
+    }
     # Declared, and still refused until it has a handler.
     assert JOB_KIND_EXPORT_REPRODUCIBILITY == "export.reproducibility"
     assert JOB_KIND_EXPORT_REPRODUCIBILITY not in SUPPORTED_JOB_KINDS

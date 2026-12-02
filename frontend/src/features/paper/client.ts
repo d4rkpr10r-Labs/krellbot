@@ -245,6 +245,135 @@ export type PaperRunsClient = {
   listLeftInPlace?(): Promise<PaperLeftInPlaceRun[]>;
 };
 
+// ---- M30.3: paper fills export (docs/export-schema.md) ----------------------
+
+/** The paper fills CSV's columns, in file order, as docs/export-schema.md documents them. */
+export const PAPER_FILLS_CSV_COLUMNS = [
+  "row_type",
+  "venue",
+  "pair",
+  "base_asset",
+  "quote_asset",
+  "side",
+  "kind",
+  "qty",
+  "price",
+  "fee",
+  "fee_source",
+  "fee_asset",
+  "fee_asset_source",
+  "ts_ms",
+  "time_utc",
+  "fill_id",
+  "order_coid",
+  "pack_id",
+  "attribution",
+  "mode",
+  "amount",
+  "note",
+] as const;
+
+/** Columns that hold a number: plain, non-negative decimal text, or empty. */
+export const PAPER_FILLS_CSV_NUMBER_COLUMNS: ReadonlySet<string> = new Set([
+  "qty",
+  "price",
+  "fee",
+  "ts_ms",
+  "amount",
+]);
+
+/** ``POST /api/v1/paper/fills/export``: the rows of exact strings the CSV is written from. */
+export type PaperFillsExport = {
+  columns: string[];
+  rows: string[][];
+  /** How many rows are fills. */
+  fills: number;
+  /** Fill records the engine couldn't read; they are not in the rows. */
+  skippedFills: number;
+};
+
+/** M30.3: the paper fills export, its own client beside the Paper runs reads. */
+export type PaperFillsExportClient = {
+  /** Every paper fill as export rows (``POST /api/v1/paper/fills/export``). */
+  exportPaperFills(): Promise<PaperFillsExport>;
+};
+
+/** Why the paper fills export failed: the engine's ``code``, or ``http_<status>``, ``network``, ``unexpected_format``. */
+export class PaperFillsExportError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "PaperFillsExportError";
+    this.code = code;
+  }
+}
+
+/** The export's rows, only in the documented shape: anything else is refused, never written. */
+export function adaptPaperFillsExport(raw: unknown): PaperFillsExport {
+  const body = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const columns = body.columns;
+  const documented =
+    Array.isArray(columns) &&
+    columns.length === PAPER_FILLS_CSV_COLUMNS.length &&
+    columns.every((column, index) => column === PAPER_FILLS_CSV_COLUMNS[index]);
+  const rows = body.rows;
+  const rowsOk =
+    Array.isArray(rows) &&
+    rows.every(
+      (row) =>
+        Array.isArray(row) &&
+        row.length === PAPER_FILLS_CSV_COLUMNS.length &&
+        row.every((cell) => typeof cell === "string"),
+    );
+  if (body.mode !== "paper" || !documented || !rowsOk) {
+    throw new PaperFillsExportError("unexpected_format", "paper fills export: not the documented format");
+  }
+  const typedRows = (rows as unknown[][]).map((row) => row.map((cell) => cell as string));
+  const skipped = body.skipped_fills;
+  return {
+    columns: [...PAPER_FILLS_CSV_COLUMNS],
+    rows: typedRows,
+    fills: typedRows.filter((row) => row[0] === "fill").length,
+    skippedFills: typeof skipped === "number" && Number.isInteger(skipped) && skipped > 0 ? skipped : 0,
+  };
+}
+
+/** ``POST /api/v1/paper/fills/export``, with the state-change gate's CSRF header, as the home export posts. */
+async function exportPaperFills(): Promise<PaperFillsExport> {
+  let response: Response;
+  try {
+    response = await fetch("/api/v1/paper/fills/export", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Krellbot-CSRF": getCsrf(),
+      },
+      body: "{}",
+    });
+  } catch {
+    throw new PaperFillsExportError("network", "paper fills export: no answer");
+  }
+  if (!response.ok) {
+    let code = "";
+    try {
+      const refusal = (await response.json()) as Record<string, unknown>;
+      code = typeof refusal.code === "string" ? refusal.code : "";
+    } catch {
+      code = "";
+    }
+    throw new PaperFillsExportError(code || `http_${response.status}`, `paper fills export failed: ${response.status}`);
+  }
+  let raw: unknown;
+  try {
+    raw = await response.json();
+  } catch {
+    throw new PaperFillsExportError("unexpected_format", "paper fills export: not JSON");
+  }
+  return adaptPaperFillsExport(raw);
+}
+
 /** One projected event from ``GET /api/v1/paper/ledger``. */
 export type ForwardPaperLedgerEvent = {
   ts: number;
@@ -1739,6 +1868,11 @@ export function createFleetHttpClient(): FleetArmedClient & FleetFreshnessClient
 
 export function createLastRunsHttpClient(): Required<PaperRunsClient> {
   return { listRuns, listLeftInPlace, listRunFills };
+}
+
+/** M30.3: the paper fills export over HTTP, as the Workstation wires it to Paper runs. */
+export function createPaperFillsExportHttpClient(): PaperFillsExportClient {
+  return { exportPaperFills };
 }
 
 export function createForwardPaperLedgerHttpClient(): ForwardPaperLedgerClient {
