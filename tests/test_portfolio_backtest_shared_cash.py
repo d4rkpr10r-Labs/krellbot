@@ -184,6 +184,24 @@ def test_an_entry_the_shared_cash_cannot_fund_is_a_typed_refusal_not_a_zero_fill
     assert result.final_equity == LEFTOVER + Decimal("100.00000001") * 112
 
 
+def test_a_refusal_names_the_budget_its_sizing_rule_wanted_from_the_cash_left() -> None:
+    # B now sizes at 25%: its budget is a quarter of the 0.000000499 A left,
+    # not a quarter of the starting capital or of the portfolio's equity.
+    result = PortfolioBacktester(
+        [
+            PortfolioPack(_pack("pack-a", 100), "AAAUSD", UNFUNDED_A),
+            PortfolioPack(_pack("pack-b", 25), "BBBUSD", UNFUNDED_B),
+        ],
+        starting_capital=UNFUNDED_CAPITAL,
+        fee_bps=10,
+    ).run()
+    (refusal,) = result.packs[1].refusals
+    assert refusal.available_cash == LEFTOVER
+    assert refusal.wanted_notional == Decimal("0.00000012475")  # 0.000000499 * 25 / 100
+    assert refusal.cost_minimum == B_LOT_COST
+    assert result.packs[1].fills == ()
+
+
 def test_declared_order_decides_which_entry_is_funded() -> None:
     ab = _unfunded("AB")
     ba = _unfunded("BA")
