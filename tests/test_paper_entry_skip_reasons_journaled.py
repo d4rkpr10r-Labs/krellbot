@@ -27,6 +27,7 @@ exchange, key or network is touched, and nothing here is market performance.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -34,13 +35,20 @@ from pathlib import Path
 import pytest
 from fakes.live_grant import write_grant
 
+from krellbot import cli as kb_cli
+from krellbot import journal as kb_journal
 from krellbot import notifications as kb_notifications
 from krellbot import run as kb_run
+from krellbot.agent.actors import KRELL
+from krellbot.agent.core import AgentToolCore
+from krellbot.agent.tools_read import register_read_tools
 from krellbot.application import alerts, live_gate
 from krellbot.application import paper as paper_app
 from krellbot.application.paper import PaperService
 from krellbot.config import ArmedPack, Config, load_config, save_config
+from krellbot.data.cache import cache_path, write_cache
 from krellbot.pack.model import Candle
+from krellbot.venues.paper import PaperVenue
 from tests.test_entry_size_preview_matches_tick_sizing import (
     HOUR_MS,
     NOW_S,
@@ -56,6 +64,7 @@ from tests.test_entry_size_preview_matches_tick_sizing import (
     _wallet,
 )
 from tests.test_live_exit_residual_stays_owned import _KrakenLive
+from tests.test_ns06_api import TEST_PORT, _build_app, _do_bootstrap, asgi_call
 
 pytestmark = pytest.mark.usefixtures("fresh_keyring")
 
@@ -63,6 +72,110 @@ pytestmark = pytest.mark.usefixtures("fresh_keyring")
 SKIP_KEYS = ("entry_skipped", "cash_for_cap", "costmin", "ordermin", "sized_qty", "sized_notional", "arm_order_index")
 # Closes of the multi-bar day below: entry, entry (held), exit, entry, exit.
 DAY_CLOSES = ("149", "151.77", "152.5", "150", "153", "152")
+# Every public method of the paper venue, recorded by ``_record_venue_calls``.
+VENUE_METHODS = (
+    "rules",
+    "snapshot",
+    "place_entry_with_stop",
+    "place_exit",
+    "cancel_stops",
+    "raise_stop",
+    "order_by_coid",
+    "check_key",
+    "place_stop",
+    "record_stop_fill",
+    "balances",
+    "owned_qty",
+    "order_outcome",
+    "resting_stop",
+)
+
+# ---- what origin/main's code writes for these same fixture ticks ----------------------
+#
+# Captured by running each scenario below on ``origin/main`` at a9ec6fd (M30.1, before
+# M30.6), with the same helpers, clock and fixture data: sha256[:16] of each journal line
+# and of the wallet and daily-loss files, main's daily-loss state for the stop bar, and
+# main's paper-venue call log. The tests compare this branch's output against them.
+
+MAIN_DAY: dict = {
+    "lines": (
+        "d36daf37862b6a35",
+        "3b9953d3facda253",
+        "eb3d81d9e7ca666a",
+        "12366b92ea388655",
+        "6153b4ef5e4986a1",
+        "a3e4c2b190154247",
+        "992aae1c2b7b29a2",
+        "ebee15eeb7961829",
+        "79b639ab21542025",
+        "d1f138b626c04cc9",
+        "bdc32272d9862e99",
+        "18fe1b3894c7531b",
+        "bedda76d673263c4",
+        "1529e1cf8cf281d3",
+        "f2d0e67671c785bb",
+    ),
+    "wallet": "cc41d8f31d42db49",
+    "daily_loss": "33a46da7517d2900",
+}
+MAIN_STOP_BAR: dict = {
+    "lines": (
+        "0a73e10f3807f13c",
+        "e86fb67f2f9094ca",
+        "bf6fd15ba72cecef",
+    ),
+    "wallet": "eeaae866b6a96df1",
+    # The stop bar's cash flow, keyed by the digest of main's record for that bar.
+    "flow_key": "de94dbc6e05bcda640646cd8dbae3f30",
+    "daily_loss": {
+        "arms": {
+            "size-preview|SOLUSD|paper": {
+                "cash_flows": {
+                    "ab99a966c8c74a12af64989ef358e737": "-999.93259520",
+                    "de94dbc6e05bcda640646cd8dbae3f30": "941.40963840",
+                },
+                "day": "2024-01-01",
+                "day_low": "941.47704320",
+                "day_open": "1000",
+                "equity": "941.47704320",
+                "equity_ts": 1704081660,
+            }
+        },
+        "schema_version": 1,
+    },
+}
+# The same for both codes: a skip makes no venue call of its own.
+MAIN_TWO_RUNS_VENUE_CALLS = (
+    "snapshot()",
+    "snapshot()",
+    "rules(AVAXUSD)",
+    "order_by_coid(322ce398aaa9cc0da5)",
+    "snapshot()",
+    "rules(SOLUSD)",
+    "order_by_coid(6eda5e5d33c5de16bd)",
+    "snapshot()",
+    "place_entry_with_stop(6eda5e5d33c5de16bd, pair=SOLUSD)",
+    "order_by_coid(6eda5e5d33c5de16bd)",
+    "rules(SOLUSD)",
+    "snapshot()",
+    "resting_stop(SOLUSD)",
+)
+MAIN_TWO_RUNS: dict = {
+    "insufficient_cash": {
+        "lines": (
+            "bf040223f674ccd2",
+            "c9cd74611d8bf772",
+        ),
+        "venue_calls": MAIN_TWO_RUNS_VENUE_CALLS,
+    },
+    "minimum_not_met": {
+        "lines": (
+            "bf040223f674ccd2",
+            "c9cd74611d8bf772",
+        ),
+        "venue_calls": MAIN_TWO_RUNS_VENUE_CALLS,
+    },
+}
 
 
 def _now_after(bars: int) -> int:
@@ -537,14 +650,38 @@ def _wallet_bytes(home: Path) -> bytes:
     return (home / "run" / "paper-kraken.json").read_bytes()
 
 
-def _run_day_in(path: Path, monkeypatch, *, skip_journal: bool) -> None:
-    """The day in its own home; ``skip_journal=False`` is the tick with the M30.6 keys switched off."""
+def _daily_loss_bytes(home: Path) -> bytes:
+    return (home / "run" / "daily-loss-kraken.json").read_bytes()
+
+
+def _digest(data: str | bytes) -> str:
+    """sha256[:16] of a journal line, or of a state file's bytes with any CRLF read as LF."""
+
+    raw = data.encode("utf-8") if isinstance(data, str) else data.replace(b"\r\n", b"\n")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _as_on_main(line: str) -> str:
+    """A journal line without the skip keys: the line ``origin/main`` writes for the same bar.
+
+    The keys come last in ``detail``, so the stripped line is the PR line's own
+    prefix up to its closing braces.
+    """
+
+    record = json.loads(line)
+    for key in SKIP_KEYS:
+        record["detail"].pop(key, None)
+    stripped = json.dumps(record, separators=(",", ":"), ensure_ascii=False)
+    assert line == stripped or line.startswith(stripped[: -len("}}")])
+    return stripped
+
+
+def _run_day_in(path: Path, monkeypatch) -> None:
+    """The day in its own home."""
 
     path.mkdir()
     with monkeypatch.context() as m:
         m.setenv("KRELLBOT_HOME", str(path))
-        if not skip_journal:
-            m.setattr(kb_run, "_entry_skipped", lambda *_args, **_kwargs: {})
         _day(path, m)
 
 
@@ -585,44 +722,30 @@ def test_the_day_journals_each_skip_on_its_own_bar_with_the_runs_arm_order(home:
     }
 
 
-def test_the_skip_keys_are_the_only_bytes_the_skip_journal_adds_to_journals_and_wallets(
-    tmp_path: Path, monkeypatch
+def test_the_day_is_mains_journal_wallet_and_daily_loss_byte_for_byte_apart_from_the_skip_keys(
+    home: Path, monkeypatch
 ) -> None:
-    """The differential: the same ticks with the skip journal on and off.
+    """The differential against ``origin/main``'s own output for the same fixture ticks.
 
-    Off is the tick before M30.6 (``_entry_skipped`` answers nothing, so no
-    key is added). Every journal line of a bar without a skip, and every wallet
-    byte, is identical. A skipped bar's line is the same line with the skip
-    keys appended to its detail, in the same key order.
+    ``MAIN_DAY`` holds digests of what main's code wrote for this day. Every
+    journal line, with the skip keys removed, is main's line byte for byte
+    (``entry_coid``, ``intent_refused`` and every other key included); the six
+    skipped bars are the only lines that differ at all. The paper wallet and the
+    daily-loss state are main's bytes: no record here has both a quantity and a skip.
     """
 
-    _run_day_in(tmp_path / "with", monkeypatch, skip_journal=True)
-    _run_day_in(tmp_path / "without", monkeypatch, skip_journal=False)
-    with_lines = _journal_lines(tmp_path / "with")
-    without_lines = _journal_lines(tmp_path / "without")
+    _day(home, monkeypatch)
+    lines = _journal_lines(home)
 
-    assert _wallet_bytes(tmp_path / "with") == _wallet_bytes(tmp_path / "without")
-    assert len(with_lines) == len(without_lines) == 15
-    skipped = 0
-    for with_line, without_line in zip(with_lines, without_lines, strict=True):
-        record = json.loads(with_line)
-        fields = _skip_fields(record["detail"])
-        if not fields:
-            assert with_line == without_line
-            continue
-        skipped += 1
-        assert "entry_skipped" not in without_line
-        for key in fields:
-            del record["detail"][key]
-        assert json.dumps(record, separators=(",", ":"), ensure_ascii=False) == without_line
-        # The keys come last, so the line before them is the old line's own prefix.
-        assert with_line.startswith(without_line[: -len("}}")])
-    assert skipped == 6
+    assert [_digest(_as_on_main(line)) for line in lines] == list(MAIN_DAY["lines"])
+    assert sum(line != _as_on_main(line) for line in lines) == 6
+    assert _digest(_wallet_bytes(home)) == MAIN_DAY["wallet"]
+    assert _digest(_daily_loss_bytes(home)) == MAIN_DAY["daily_loss"]
 
 
 def test_the_same_ticks_replayed_journal_identical_bytes(tmp_path: Path, monkeypatch) -> None:
-    _run_day_in(tmp_path / "first", monkeypatch, skip_journal=True)
-    _run_day_in(tmp_path / "second", monkeypatch, skip_journal=True)
+    _run_day_in(tmp_path / "first", monkeypatch)
+    _run_day_in(tmp_path / "second", monkeypatch)
 
     first = _journal_lines(tmp_path / "first")
     assert first == _journal_lines(tmp_path / "second")
@@ -691,3 +814,273 @@ def test_a_skip_alert_notifies_once_and_an_ack_holds_until_a_later_skip(home: Pa
     reopened = next(a for a in poll(now) if a.pair == "AVAXUSD")
     assert (reopened.acknowledged, reopened.count, reopened.first_ts) == (False, 3, times[0])
     assert sent()[2:] == [avax.id]
+
+
+# ---- B1: a stop fill and an unfunded entry on one bar ----------------------------
+
+
+def _cache_bars(home: Path, venue: str, pair: str, *bars: tuple[str, str | None]) -> Path:
+    """Save fixture bars as ``(close, low)``; a ``None`` low is the close."""
+
+    candles = []
+    for index, (close, low) in enumerate(bars):
+        c = Decimal(close)
+        candles.append(Candle(T0_MS + index * HOUR_MS, c, c, Decimal(low) if low else c, c, Decimal(100)))
+    write_cache(home, venue, pair, "1h", candles)
+    return cache_path(home, venue, pair, "1h")
+
+
+def _stop_fill_then_unfunded_entry(home: Path, monkeypatch) -> None:
+    """kraken SOLUSD, the whole 1000 USD wallet at cap 100, minimum notional 950.
+
+    Bar 1 (close 101) buys 9.856 SOL at 101.05 with a 5% stop at 95.95. Bar 2
+    trades down to 90, so the stop sells the position, and closes at 103: an
+    entry signal on a flat run, with 941.48160 USD, under the 950 minimum. That
+    bar's one record carries both ``stop_qty`` and the skip keys. The tick
+    measures daily-loss equity before it journals the bar, so that record's
+    cash flow is cached on the next tick: bar 3 (close 104), skipped again.
+    """
+
+    _sol_like_rules(home, "kraken", "SOLUSD", min_notional="950")
+    _arm(home, "kraken", "SOLUSD", balance="1000", cap="100")
+    bars = [("100", None), ("101", None), ("103", "90"), ("104", None)]
+    for closed in (2, 3, 4):
+        csv = _cache_bars(home, "kraken", "SOLUSD", *bars[:closed])
+        _real_tick(home, "kraken", csv, monkeypatch, now=_now_after(closed))
+
+
+def _flow_key(record: dict) -> str:
+    """The daily-loss cash-flow key of a journal record: ``run/daily_loss.attributed_records``'s digest."""
+
+    canonical = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+
+
+def test_a_stop_fill_with_an_unfunded_entry_rekeys_one_daily_loss_flow_and_changes_no_value(
+    home: Path, monkeypatch
+) -> None:
+    """The one byte difference outside the journal (review B1).
+
+    ``run/daily_loss`` keys each attributed record's cash flow by a digest of
+    the whole record. This bar's record has a quantity (``stop_qty``) and the
+    skip keys, so its key differs from main's. Re-keyed to main's digest, the
+    daily-loss state is main's exactly: the flow's value, equity, day open and
+    day low, so the loss gate decides the same. The journal is main's apart
+    from the appended skip keys, and the wallet is main's bytes.
+    """
+
+    _stop_fill_then_unfunded_entry(home, monkeypatch)
+    lines = _journal_lines(home)
+    assert [_digest(_as_on_main(line)) for line in lines] == list(MAIN_STOP_BAR["lines"])
+    assert _digest(_wallet_bytes(home)) == MAIN_STOP_BAR["wallet"]
+    record = _record(home, "size-preview", bar_ts=T0_MS + 2 * HOUR_MS)
+    detail = record["detail"]
+    assert (detail["stop_qty"], detail["owned_qty_after"], detail["intent_refused"]) == ("9.856", "0", None)
+    assert _skip_fields(detail) == {
+        "entry_skipped": "insufficient_cash",
+        "cash_for_cap": "941.48160",
+        "costmin": "950",
+        "arm_order_index": 0,
+    }
+
+    state = json.loads(_daily_loss_bytes(home))
+    flows = state["arms"]["size-preview|SOLUSD|paper"]["cash_flows"]
+    ours = _flow_key(record)
+    mains = _flow_key(json.loads(_as_on_main(json.dumps(record, separators=(",", ":"), ensure_ascii=False))))
+    assert mains == MAIN_STOP_BAR["flow_key"]
+    assert ours != mains and ours in flows and mains not in flows
+    flows[mains] = flows.pop(ours)
+    state["arms"]["size-preview|SOLUSD|paper"]["cash_flows"] = dict(sorted(flows.items()))
+    assert state == MAIN_STOP_BAR["daily_loss"]
+
+
+# ---- the next run's record, the venue's calls, and the venue's own arm order --------
+
+
+def _two_runs_first_skips(home: Path, code: str) -> Path:
+    """kraken: AVAXUSD (cap 10) armed first and refused at a sizing gate, then SOLUSD (cap 50), which buys."""
+
+    if code == "insufficient_cash":
+        _sol_like_rules(home, "kraken", "AVAXUSD", min_notional="1000")
+    else:
+        _rules(
+            home,
+            "kraken",
+            "AVAXUSD",
+            min_quantity="1000",
+            min_notional="1",
+            quantity_increment="0.001",
+            price_increment="0.01",
+        )
+    _sol_like_rules(home, "kraken", "SOLUSD")
+    _arm(home, "kraken", "AVAXUSD", balance="1000", cap="10", pack_id="skips-first")
+    _arm(home, "kraken", "SOLUSD", balance="1000", cap="50", pack_id="buys-second")
+    _cache(home, "kraken", "AVAXUSD", "149", "151.77")
+    return _cache(home, "kraken", "SOLUSD", "149", "151.77")
+
+
+def _record_venue_calls(monkeypatch) -> list[str]:
+    """Every call the tick makes on the paper venue, as ``method(str args)``, in order."""
+
+    calls: list[str] = []
+    for name in VENUE_METHODS:
+        real = getattr(PaperVenue, name)
+
+        def recorded(self, *args, _real=real, _name=name, **kwargs):
+            shown = [a for a in args if isinstance(a, str)]
+            shown += [f"{k}={v}" for k, v in sorted(kwargs.items()) if isinstance(v, str)]
+            calls.append(f"{_name}({', '.join(shown)})")
+            return _real(self, *args, **kwargs)
+
+        monkeypatch.setattr(PaperVenue, name, recorded)
+    return calls
+
+
+def _entry_coid(pack_id: str, pair: str) -> str:
+    return kb_run.coid_for(
+        pack_id=pack_id, pack_version="1.0.0", venue="kraken", pair=pair, bar_ts=T0_MS + HOUR_MS, intent="entry"
+    )
+
+
+@pytest.mark.parametrize("code", ["insufficient_cash", "minimum_not_met"])
+def test_a_skip_leaves_the_next_runs_record_and_every_venue_call_as_main_has_them(
+    home: Path, monkeypatch, code: str
+) -> None:
+    csv = _two_runs_first_skips(home, code)
+    calls = _record_venue_calls(monkeypatch)
+
+    _real_tick(home, "kraken", csv, monkeypatch)
+
+    skipped = _record(home, "skips-first")["detail"]
+    bought = _record(home, "buys-second")["detail"]
+    assert (skipped["entry_skipped"], skipped["arm_order_index"]) == (code, 0)
+    # The skip changes no decision key of its own record...
+    assert (skipped["entry_coid"], skipped["intent_refused"], skipped["entry_qty"]) == (
+        _entry_coid("skips-first", "AVAXUSD"),
+        None,
+        "0",
+    )
+    # ...and nothing of it reaches the next run's record, which bought as it does on main.
+    assert _skip_fields(bought) == {}
+    assert (bought["entry_coid"], bought["intent_refused"], bought["entry_qty"]) == (
+        _entry_coid("buys-second", "SOLUSD"),
+        None,
+        "3.279",
+    )
+    assert [_digest(_as_on_main(line)) for line in _journal_lines(home)] == list(MAIN_TWO_RUNS[code]["lines"])
+    # The venue sees exactly main's calls: the skip sends, cancels and reads nothing more.
+    assert calls == list(MAIN_TWO_RUNS[code]["venue_calls"])
+    assert [a.kind for a in alerts.collect(home, now=NOW_S) if a.kind in ("intent_refused", "entry_skipped")] == [
+        "entry_skipped"
+    ]
+
+
+def test_the_arm_order_index_counts_only_the_runs_on_the_ticked_exchange(home: Path, monkeypatch) -> None:
+    """Config order kraken, coinbase, kraken: the second kraken run is index 1 on kraken, third overall."""
+
+    _sol_like_rules(home, "kraken", "SOLUSD")
+    _sol_like_rules(home, "kraken", "AVAXUSD", min_notional="1000")
+    _arm(home, "kraken", "SOLUSD", balance="1000", cap="10", pack_id="kraken-first")
+    _arm(home, "coinbase", "ETH-USD", balance="1000", cap="10", pack_id="coinbase-between")
+    _arm(home, "kraken", "AVAXUSD", balance="1000", cap="10", pack_id="kraken-second")
+    _cache(home, "kraken", "AVAXUSD", "149", "151.77")
+
+    _real_tick(home, "kraken", _cache(home, "kraken", "SOLUSD", "149", "151.77"), monkeypatch)
+
+    detail = _record(home, "kraken-second")["detail"]
+    assert (detail["entry_skipped"], detail["arm_order_index"]) == ("insufficient_cash", 1)
+    # M30.4's capital panel numbers the same runs from 1 within the exchange.
+    arms = {a["pack_id"]: a for a in paper_app.project_capital_commitments(home)["arms"]}
+    assert (arms["kraken-second"]["venue_order"], arms["kraken-second"]["position"]) == (2, 3)
+    assert arms["kraken-second"]["venue_order"] == detail["arm_order_index"] + 1
+
+
+# ---- B2: the wallet's cash in a skip stays off every journal surface ----------------
+
+# The paper wallet's USD; at cap 100 a skip's ``cash_for_cap`` is exactly this.
+WALLET_CASH = "987.6543"
+
+
+def _skip_at_full_cap(home: Path, monkeypatch) -> None:
+    """kraken SOLUSD at cap 100 with 987.6543 USD in the wallet, under a 1000 minimum notional."""
+
+    _sol_like_rules(home, "kraken", "SOLUSD", min_notional="1000")
+    _arm(home, "kraken", "SOLUSD", balance="1000", cap="100")
+    wallet = {
+        "venue": "kraken",
+        "balances": {"USD": WALLET_CASH, "SOL": "0"},
+        "open_orders": [],
+        "recent_fills": [],
+        "seeded": True,
+    }
+    (home / "run" / "paper-kraken.json").write_text(json.dumps(wallet), encoding="utf-8")
+    _real_tick(home, "kraken", _cache(home, "kraken", "SOLUSD", "149", "151.77"), monkeypatch)
+
+
+def _api_get(home: Path, path: str) -> str:
+    app = _build_app(home)
+    app.state.krellbot.clock = lambda: NOW_S
+    _do_bootstrap(app, token="boot-test-token")
+    session = next(iter(app.state.krellbot.sessions))
+    headers = [
+        ("Host", f"127.0.0.1:{TEST_PORT}"),
+        ("Origin", f"http://127.0.0.1:{TEST_PORT}"),
+        ("Cookie", f"krellbot_session={session}"),
+    ]
+    status, _headers, body, _cookies = asgi_call(app, method="GET", path=path, headers=headers)
+    assert status == 200, body
+    return body.decode("utf-8")
+
+
+def _surface(home: Path, surface: str, capsys) -> str:
+    """What one journal surface shows for the home, as text."""
+
+    if surface == "forward_ledger":
+        return json.dumps(paper_app.project_forward_paper_ledger(home))
+    if surface == "ledger_route":
+        return _api_get(home, "/api/v1/paper/ledger")
+    if surface == "journal_browse":
+        return json.dumps(kb_journal.browse(home, tail=5))
+    if surface == "journal_route":
+        return _api_get(home, "/api/v1/journal?tail=5")
+    if surface == "cli_journal_json":
+        capsys.readouterr()
+        assert kb_cli.cmd_journal(["--json", "--tail", "5"], now=NOW_S) == 0
+        return capsys.readouterr().out
+    if surface == "agent_journal_recent":
+        core = AgentToolCore(home, clock=lambda: NOW_S)
+        register_read_tools(core)
+        result = core.call(KRELL, "journal_recent", {"tail": 5})
+        assert result["ok"] is True
+        return json.dumps(result)
+    raise AssertionError(surface)
+
+
+@pytest.mark.parametrize(
+    "surface",
+    ["forward_ledger", "ledger_route", "journal_browse", "journal_route", "cli_journal_json", "agent_journal_recent"],
+)
+def test_a_skips_wallet_cash_is_journaled_but_kept_off_every_journal_surface(
+    home: Path, monkeypatch, capsys, surface: str
+) -> None:
+    """``/api/v1/paper/ledger`` promises the wallet's cash stays off the wire; so do browse, ``--json`` and the agent.
+
+    They all drop the journal's export fields by name, and ``cash_for_cap`` is
+    one of them. The journal itself keeps it; the code and the minimum stay visible.
+    """
+
+    _skip_at_full_cap(home, monkeypatch)
+    (line,) = [ln for ln in _journal_lines(home) if '"entry_skipped"' in ln]
+    assert f'"cash_for_cap":"{WALLET_CASH}","costmin":"1000"' in line
+
+    shown = _surface(home, surface, capsys)
+
+    assert "insufficient_cash" in shown
+    assert "costmin" in shown
+    assert "cash_for_cap" not in shown
+    assert WALLET_CASH not in shown
+
+
+def test_the_cli_drops_the_same_journal_fields_as_every_other_surface() -> None:
+    assert kb_cli._JOURNAL_SECRET_FIELDS is kb_journal._EXPORT_SECRET_FIELDS
+    assert "cash_for_cap" in kb_journal._EXPORT_SECRET_FIELDS
