@@ -179,6 +179,8 @@ export type PaperClient = {
   getLeftInPlace?(select: PaperStatusSelect): Promise<PaperLeftInPlaceRun[]>;
   /** One market's paper P&L ledger (M30.1); a client without it shows no ledger. */
   getPnlLedger?(select: PaperStatusSelect): Promise<PaperPnlLedger>;
+  /** M30.5: the next entry's size; a client without it shows no size preview. */
+  getSizePreview?(request: PaperSizePreviewRequest): Promise<PaperSizePreview>;
 };
 
 export type PaperRunFill = {
@@ -1654,6 +1656,7 @@ export function createHttpClient(): PaperClient &
   FleetFreshnessClient &
   ForwardPaperLedgerClient &
   PaperPnlLedgerClient &
+  PaperSizePreviewClient &
   Required<Pick<PaperClient, "raiseStop" | "getLeftInPlace">> {
   return {
     getStatus(select?: PaperStatusSelect): Promise<PaperStatus> {
@@ -1725,6 +1728,8 @@ export function createHttpClient(): PaperClient &
     createRehearsalClient(): RehearsalClient {
       return createRehearsalHttpClient();
     },
+    // M30.5: next-entry size preview.
+    getSizePreview: getPaperSizePreview,
   };
 }
 
@@ -1927,4 +1932,225 @@ async function getPaperCapital(): Promise<PaperCapital> {
 
 export function createCapitalCommitmentsHttpClient(): CapitalCommitmentsClient {
   return { getCapital: getPaperCapital };
+}
+
+// ---- M30.5: next-entry size preview ------------------------------------------
+
+/**
+ * Which entry ``GET /api/v1/paper/size-preview`` sizes: the paper run armed
+ * on ``venue`` + ``pair``, or a saved strategy revision that is not armed
+ * yet, as the arm form would arm it with ``paper_balance``.
+ */
+export type PaperSizePreviewRequest =
+  | { venue: string; pair: string }
+  | { venue: string; revision_id: string; paper_balance: string };
+
+/**
+ * ``sized`` carries a size (or a skip); the others say why nothing is sized.
+ * ``holding``: the run holds a position, and the tick buys only for a run
+ * that owns nothing. ``rules_stale``: the saved order minimums are out of date.
+ */
+export type PaperSizePreviewState =
+  | "sized"
+  | "holding"
+  | "no_price"
+  | "no_rules"
+  | "rules_stale"
+  | "not_armed"
+  | "already_armed"
+  | "wallet_unreadable";
+
+/** The tick's two entry gates: the budget, then the sized quantity and notional. */
+export type PaperSizePreviewSkip = "insufficient_cash" | "minimum_not_met";
+
+/**
+ * A paper run armed earlier on the same exchange that takes this run's quote
+ * cash first if it buys on the same bar: ``buys`` (sized as the tick sizes
+ * it) or ``unpriced`` (no usable saved close or rules, so it counts at its
+ * whole budget). ``spend`` is what it takes. The engine names no other
+ * earlier run; ``skips``, ``holds`` and ``paused`` are still decoded, and
+ * the screen leaves them out.
+ */
+export type PaperSizePreviewEarlierRun = {
+  pack_id: string | null;
+  pair: string;
+  sizing: "buys" | "unpriced" | "skips" | "holds" | "paused";
+  spend: string | null;
+};
+
+/** This run's size if every earlier run on the exchange buys first on the same bar. */
+export type PaperSizePreviewAfterEarlier = {
+  free_cash: string | null;
+  budget: string | null;
+  qty: string | null;
+  notional: string | null;
+  would_skip: PaperSizePreviewSkip | null;
+};
+
+/**
+ * What the next paper tick would size, derived by the engine from free paper
+ * cash x cap, the tick's pair rules and the last saved close. Decimal values
+ * are the server's exact strings (anything else becomes null); only the
+ * screen rounds them.
+ */
+export type PaperSizePreview = {
+  schema_version: string;
+  mode: "paper";
+  venue: string;
+  pair: string;
+  pack_id: string | null;
+  base: string;
+  quote: string;
+  state: PaperSizePreviewState;
+  cap_pct: string | null;
+  free_cash: string | null;
+  budget: string | null;
+  close: string | null;
+  close_ts_ms: number | null;
+  qty: string | null;
+  notional: string | null;
+  min_quantity: string | null;
+  min_notional: string | null;
+  quantity_increment: string | null;
+  price_increment: string | null;
+  would_skip: PaperSizePreviewSkip | null;
+  /** Paper runs armed earlier on the exchange, in arm order: they size first on each bar. */
+  earlier_runs: PaperSizePreviewEarlierRun[];
+  /** Null when no run is earlier, or nothing is sized. */
+  if_earlier_runs_buy: PaperSizePreviewAfterEarlier | null;
+};
+
+export type PaperSizePreviewClient = {
+  getSizePreview(request: PaperSizePreviewRequest): Promise<PaperSizePreview>;
+};
+
+const SIZE_PREVIEW_STATES: readonly PaperSizePreviewState[] = [
+  "sized",
+  "holding",
+  "no_price",
+  "no_rules",
+  "rules_stale",
+  "not_armed",
+  "already_armed",
+  "wallet_unreadable",
+];
+const EARLIER_RUN_SIZINGS: readonly PaperSizePreviewEarlierRun["sizing"][] = [
+  "buys",
+  "unpriced",
+  "skips",
+  "holds",
+  "paused",
+];
+// More earlier runs than any exchange holds in practice; the list stays bounded.
+const MAX_EARLIER_RUNS = 64;
+const SIZE_PREVIEW_SKIPS: readonly PaperSizePreviewSkip[] = ["insufficient_cash", "minimum_not_met"];
+const SIZE_PREVIEW_DECIMAL = /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
+
+function sizePreviewDecimal(raw: unknown): string | null {
+  return typeof raw === "string" && SIZE_PREVIEW_DECIMAL.test(raw) ? raw : null;
+}
+
+function sizePreviewSkip(raw: unknown): PaperSizePreviewSkip | null {
+  return SIZE_PREVIEW_SKIPS.find((known) => known === raw) ?? null;
+}
+
+function adaptEarlierRuns(raw: unknown): PaperSizePreviewEarlierRun[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const runs: PaperSizePreviewEarlierRun[] = [];
+  for (const row of raw.slice(0, MAX_EARLIER_RUNS)) {
+    if (typeof row !== "object" || row === null) {
+      continue;
+    }
+    const item = row as Record<string, unknown>;
+    const sizing = EARLIER_RUN_SIZINGS.find((known) => known === item.sizing);
+    if (typeof item.pair !== "string" || item.pair === "" || sizing === undefined) {
+      continue;
+    }
+    runs.push({
+      pack_id: typeof item.pack_id === "string" && item.pack_id !== "" ? item.pack_id : null,
+      pair: item.pair,
+      sizing,
+      spend: sizePreviewDecimal(item.spend),
+    });
+  }
+  return runs;
+}
+
+function adaptAfterEarlier(raw: unknown): PaperSizePreviewAfterEarlier | null {
+  if (typeof raw !== "object" || raw === null) {
+    return null;
+  }
+  const item = raw as Record<string, unknown>;
+  return {
+    free_cash: sizePreviewDecimal(item.free_cash),
+    budget: sizePreviewDecimal(item.budget),
+    qty: sizePreviewDecimal(item.qty),
+    notional: sizePreviewDecimal(item.notional),
+    would_skip: sizePreviewSkip(item.would_skip),
+  };
+}
+
+/**
+ * Decode a size preview body for ``request``. A body for another market, a
+ * non-paper body or an unknown state is refused, never shown under this one.
+ */
+export function adaptSizePreview(raw: Record<string, unknown>, request: PaperSizePreviewRequest): PaperSizePreview {
+  const state = SIZE_PREVIEW_STATES.find((known) => known === raw.state);
+  if (raw.mode !== "paper" || state === undefined) {
+    throw new Error("size preview body is not a paper preview");
+  }
+  if (raw.venue !== request.venue || typeof raw.pair !== "string" || ("pair" in request && raw.pair !== request.pair)) {
+    throw new Error("size preview answered for another market");
+  }
+  const closeTs = raw.close_ts_ms;
+  return {
+    schema_version: typeof raw.schema_version === "string" ? raw.schema_version : "1",
+    mode: "paper",
+    venue: raw.venue,
+    pair: raw.pair,
+    pack_id: typeof raw.pack_id === "string" && raw.pack_id !== "" ? raw.pack_id : null,
+    base: typeof raw.base === "string" ? raw.base : "",
+    quote: typeof raw.quote === "string" ? raw.quote : "",
+    state,
+    cap_pct: sizePreviewDecimal(raw.cap_pct),
+    free_cash: sizePreviewDecimal(raw.free_cash),
+    budget: sizePreviewDecimal(raw.budget),
+    close: sizePreviewDecimal(raw.close),
+    close_ts_ms: typeof closeTs === "number" && Number.isSafeInteger(closeTs) && closeTs > 0 ? closeTs : null,
+    qty: sizePreviewDecimal(raw.qty),
+    notional: sizePreviewDecimal(raw.notional),
+    min_quantity: sizePreviewDecimal(raw.min_quantity),
+    min_notional: sizePreviewDecimal(raw.min_notional),
+    quantity_increment: sizePreviewDecimal(raw.quantity_increment),
+    price_increment: sizePreviewDecimal(raw.price_increment),
+    would_skip: sizePreviewSkip(raw.would_skip),
+    earlier_runs: adaptEarlierRuns(raw.earlier_runs),
+    if_earlier_runs_buy: adaptAfterEarlier(raw.if_earlier_runs_buy),
+  };
+}
+
+/**
+ * GET ``/api/v1/paper/size-preview``: the next entry's size for one run or
+ * one unarmed strategy. Same authenticated GET envelope as the other paper
+ * reads; no retry. The read never arms anything.
+ */
+export async function getPaperSizePreview(request: PaperSizePreviewRequest): Promise<PaperSizePreview> {
+  const params: Record<string, string> =
+    "pair" in request
+      ? { venue: request.venue, pair: request.pair }
+      : { venue: request.venue, revision_id: request.revision_id, paper_balance: request.paper_balance };
+  const response = await fetch(`/api/v1/paper/size-preview?${new URLSearchParams(params).toString()}`, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`size preview failed: ${response.status}`);
+  }
+  const raw = (await response.json()) as Record<string, unknown>;
+  return adaptSizePreview(raw, request);
 }

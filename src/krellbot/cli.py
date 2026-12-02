@@ -13,6 +13,10 @@ from typing import Any
 from krellbot import paths as kb_paths
 from krellbot import sanitize as kb_sanitize
 from krellbot import secrets as kb_secrets
+
+# The paper tick's rules provider lives in the application layer, where the
+# workstation's size preview reads it too (M30.5); this name stays importable.
+from krellbot.application.paper import build_paper_rules_provider as _build_paper_rules_provider
 from krellbot.pack import lint as kb_pack_lint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1237,48 +1241,6 @@ def _default_transport():
     from krellbot.venues.kraken import HttpTransport
 
     return HttpTransport()
-
-
-def _build_paper_rules_provider(home, venue: str):
-    """Build the rules provider for `PaperVenue` so a verified snapshot wins.
-
-    Precedence:
-      1. A fresh persisted snapshot record for `(venue, pair)` →
-         derive `PairRules` from the `InstrumentRulesV1` via
-         `pairrules_from_instrument`.
-      2. Pair is `SUIUSD` → return the labeled `default_rules('SUIUSD')`
-         fixture so the existing engine tests keep passing.
-      3. Any other pair without a snapshot → raise
-         `InstrumentMetadataError(METADATA_UNAVAILABLE)`. `run.tick`
-         catches it and skips the new entry while letting ownership
-         protection run, so a non-SUI pair never silently inherits the
-         SUIUSD minima.
-
-    Paper ticks call `_ensure_paper_instrument_rules` first so wave
-    Kraken ``XXBTZUSD`` / Coinbase ``BTC-USD`` / Binance ``BTCUSDT``
-    (and any other armed pair) are written into
-    `$KRELLBOT_HOME/run/instrument-rules.json` from public metadata
-    before this provider runs.
-    """
-    from krellbot.data.instruments import (
-        InstrumentMetadataError,
-        InstrumentRulesSnapshot,
-        pairrules_from_instrument,
-    )
-    from krellbot.venues.paper import default_rules
-
-    snap = InstrumentRulesSnapshot(home=home)
-
-    def provider(pair: str):
-        try:
-            record = snap.read_pair(venue, pair, offline=True)
-        except InstrumentMetadataError as exc:
-            if pair == "SUIUSD" and exc.code == "metadata_unavailable":
-                return default_rules(pair)
-            raise
-        return pairrules_from_instrument(record)
-
-    return provider
 
 
 def _ensure_paper_instrument_rules(home, armed_list, *, transport) -> None:
