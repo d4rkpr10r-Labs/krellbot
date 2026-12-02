@@ -1,0 +1,785 @@
+"""The paper P&L ledger reconciles to the paper wallet, per run and per wallet.
+
+``GET /api/v1/paper/pnl-ledger`` (``project_paper_pnl_ledger``) joins each
+paper fill to the run whose journal links it: a buy by ``entry_coid``, a stop
+by its ``order_coid`` or ``stop_fill_ids``, an exit by its Outbox exit intent or
+``close_coid``. Per run it reports realized P&L at average cost, fees,
+unrealized P&L at the last paper fill, starting cash, and owned against
+external quantity. Then it checks itself against the wallet.
+
+The contract pinned here:
+
+  1. Realized and unrealized P&L match hand-worked references across buys,
+     a partial sale, a stop fill, a full exit and dust.
+  2. On a fixture run with real ``PaperVenue`` fills (the engine's own tick
+     path), starting cash + realized P&L − fees − cost still held equals the
+     wallet's cash to the last digit, and each run's fills hold what its
+     journal says it executed. Two runs on one wallet reconcile per wallet.
+  3. A difference is flagged with its amount, never hidden.
+  4. A requested quantity that never filled is never credited.
+  5. A fill no run's journal links is external: no run counts it.
+  6. Fees the wallet recorded are 'recorded'; an older fill's fee is
+     'derived' exactly as the venue charges it.
+  7. A stopped run, no fills, older journals and corrupt fill records are all
+     reported, never a crash.
+  8. The route: the session gate, a 400 in the house shape, a 404 for a
+     selection with no paper run, no exception text, and nothing written.
+
+Prices are fixture data on a synthetic clock. Nothing here is market
+performance.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from krellbot import config as kb_config
+from krellbot.application.paper import PaperService, project_paper_pnl_ledger
+from krellbot.pack.model import Candle
+from krellbot.venues.paper import PaperVenue, default_rules
+from tests.test_ns06_api import TEST_PORT, _bootstrap_and_get_csrf, _build_app, asgi_call
+from tests.test_paper_run_fills_route import ETH_BREAKOUT, J10_ETH_CANDLES, _seed_rules
+
+pytestmark = pytest.mark.usefixtures("fresh_keyring")
+
+HOUR_MS = 3_600_000
+# The synthetic clock: armed at T_ARM, every fill after it.
+T_ARM = 1_772_400_000
+T_FILL = 1_772_409_600
+LEDGER_KEYS = {
+    "schema_version",
+    "mode",
+    "presentation",
+    "disclaimer",
+    "venue",
+    "pair",
+    "mark_source",
+    "fee_taker_bps",
+    "status",
+    "runs",
+    "wallet",
+    "skipped_fills",
+    "notes",
+}
+
+
+# ---- fixtures ------------------------------------------------------------------
+
+
+def _sui_pack(home: Path, pack_id: str = "hand-sui") -> Path:
+    body = {
+        "schema_version": 1,
+        "id": pack_id,
+        "version": "1.0.0",
+        "label": pack_id,
+        "author": "paper P&L ledger tests",
+        "timeframe": "1h",
+        "indicators": {"sma20": {"fn": "sma", "src": "close", "len": 20}},
+        "entry": ["close", ">", "sma20"],
+        "exit": ["close", "<", "sma20"],
+        "risk": {"max_account_pct": 50, "stop": {"type": "pct", "pct": 5}},
+        "markets": [{"venue": "kraken", "pair": "SUIUSD"}],
+    }
+    path = home / f"{pack_id}.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return path
+
+
+def _arm_sui(home: Path, *, cash: str = "1000", pack_id: str = "hand-sui") -> None:
+    """Arm SUIUSD on Kraken paper, stamped at T_ARM so the arm comes before the synthetic fills."""
+    result = PaperService(home=home).arm(
+        _sui_pack(home, pack_id), venue="kraken", mode="paper", paper_balance=Decimal(cash), correlation_id=pack_id
+    )
+    assert result.ok, (result.code, result.message)
+    config = kb_config.load_config(home)
+    for armed in config.armed:
+        if armed.pack_id == pack_id:
+            armed.armed_at_ts = T_ARM
+    kb_config.save_config(home, config)
+
+
+def _journal(home: Path, *records: dict) -> None:
+    """Append tick records as the engine writes them (one JSON object per line)."""
+    path = home / "journal" / "2026-03.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        for record in records:
+            fh.write(json.dumps(record) + "\n")
+
+
+def _tick(ts: int, *, pack: str = "hand-sui", pair: str = "SUIUSD", venue: str = "kraken", **detail: object) -> dict:
+    body = {"pair": pair, "mode": "paper", "entry_qty": "0", "exit_qty": "0", "stop_qty": "0", **detail}
+    return {"ts": ts, "kind": "tick", "venue": venue, "pack": pack, "bar_ts": ts * 1000, "detail": body}
+
+
+class _SuiDesk:
+    """Kraken SUIUSD paper fills with the venue's built-in rules: 40 bps taker, 4-place price step."""
+
+    def __init__(self, home: Path) -> None:
+        self.home = home
+        self.bars: list[Candle] = []
+        self.venue = PaperVenue(
+            "kraken",
+            rules_provider=default_rules,
+            candle_reader=lambda _venue, _pair: list(self.bars),
+            home=home,
+            starting_cash=Decimal(1000),
+            clock=lambda: float(T_FILL),
+        )
+
+    def bar(self, open_: str, low: str, close: str) -> None:
+        high = max(Decimal(open_), Decimal(close))
+        self.bars.append(
+            Candle(len(self.bars) * HOUR_MS, Decimal(open_), high, Decimal(low), Decimal(close), Decimal(1))
+        )
+
+    def close_at(self, close: str) -> None:
+        self.bar(close, close, close)
+
+    def state(self) -> dict:
+        return json.loads((self.home / "run" / "paper-kraken.json").read_text(encoding="utf-8"))
+
+    def cash(self) -> Decimal:
+        return Decimal(self.state()["balances"]["USD"])
+
+
+def _run(body: dict, pack_id: str) -> dict:
+    (run,) = [r for r in body["runs"] if r["pack_id"] == pack_id]
+    return run
+
+
+def _row(body: dict, asset: str) -> dict:
+    (row,) = [r for r in body["wallet"]["rows"] if r["asset"] == asset]
+    return row
+
+
+def _no_fetch(*_args, **_kwargs):
+    raise AssertionError("an offline tick never fetches")
+
+
+def _engine_run(home: Path, *, btc_too: bool = False) -> dict:
+    """The engine's own ticks over the J10 ETH fixture: buy, stop fill, buy, signal exit, buy (left open).
+
+    With ``btc_too`` a second pack trades BTC-USD on the same Coinbase wallet
+    over the same fixture bars. Returns the wallet.
+    """
+    from krellbot.cli import cmd_tick
+
+    _seed_rules(home, "coinbase", "ETH-USD", "ETH", "USD")
+    packs = [(ETH_BREAKOUT, "1000")]
+    if btc_too:
+        _seed_rules(home, "coinbase", "BTC-USD", "BTC", "USD")
+        packs.append(
+            ({**ETH_BREAKOUT, "id": "btc-breakout", "markets": [{"venue": "coinbase", "pair": "BTC-USD"}]}, "500")
+        )
+    for pack, cash in packs:
+        path = home / f"{pack['id']}.json"
+        path.write_text(json.dumps(pack), encoding="utf-8")
+        armed = PaperService(home=home).arm(
+            path, venue="coinbase", mode="paper", paper_balance=Decimal(cash), correlation_id=pack["id"]
+        )
+        assert armed.ok, (armed.code, armed.message)
+    header, *rows = J10_ETH_CANDLES.read_text(encoding="utf-8").strip().split("\n")
+    for bars in range(1, len(rows) + 1):
+        csv = home / "data" / f"eth-{bars:02d}.csv"
+        csv.parent.mkdir(exist_ok=True)
+        csv.write_text("\n".join([header, *rows[:bars]]) + "\n", encoding="utf-8")
+        assert (
+            cmd_tick(["--venue", "coinbase", "--offline-candles", str(csv)], fetch=_no_fetch, transport=object()) == 0
+        )
+    return json.loads((home / "run" / "paper-coinbase.json").read_text(encoding="utf-8"))
+
+
+def _wallet_file(home: Path, venue: str) -> Path:
+    return home / "run" / f"paper-{venue}.json"
+
+
+def _rewrite_wallet(home: Path, venue: str, change) -> None:
+    path = _wallet_file(home, venue)
+    state = json.loads(path.read_text(encoding="utf-8"))
+    change(state)
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+
+# ---- 1: hand-worked references -------------------------------------------------
+
+
+def test_a_buy_a_partial_sale_a_stop_fill_and_a_full_exit_match_hand_worked_pnl(home: Path) -> None:
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    # Buy 100 at 2.0000 x 1.0005 = 2.0010; fee 200.1 x 0.004 = 0.8004.
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+    # Sell 40 at 2.5000 x 0.9995 = 2.49875, down to 2.4987; proceeds 99.948, fee 0.399792 -> 0.3997.
+    # Cost of 40 at the 2.001 average is 80.04, so 19.908 is realized.
+    desk.close_at("2.5000")
+    desk.venue.place_exit("X1", Decimal(40), pair="SUIUSD")
+    # A stop for 30 rests at 2.2 and a bar opening at 2.3 touches it: 2.2 x 0.9995 = 2.1989.
+    # Proceeds 65.967, fee 0.263868 -> 0.2638; cost 60.03; realized 5.937.
+    desk.venue.place_stop("S1", Decimal(30), Decimal("2.2"), pair="SUIUSD")
+    desk.bar("2.3000", "2.1000", "2.2500")
+    desk.venue.snapshot()
+    (stop_fill,) = [f for f in desk.state()["recent_fills"] if f.get("kind") == "stop"]
+    # Sell the last 30 at 1.8000 x 0.9995 = 1.7991; proceeds 53.973, fee 0.215892 -> 0.2158; cost 60.03.
+    desk.close_at("1.8000")
+    desk.venue.place_exit("X2", Decimal(30), pair="SUIUSD")
+    _journal(
+        home,
+        _tick(T_FILL, entry_qty="100", entry_coid="E1"),
+        _tick(T_FILL + 1, reason="close", close_coid="X1", exit_qty="40"),
+        _tick(T_FILL + 2, entry_coid="S1"),
+        _tick(T_FILL + 3, stop_qty="30", stop_fill_ids=[stop_fill["id"]]),
+        _tick(T_FILL + 4, reason="close", close_coid="X2", exit_qty="30"),
+    )
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None and set(body) == LEDGER_KEYS
+    run = _run(body, "hand-sui")
+    assert Decimal(run["realized_pnl"]) == Decimal("19.908") + Decimal("5.937") + Decimal("-6.057") == Decimal("19.788")
+    assert (run["fees_on_buys"], run["fees_on_sells"], run["fees"]) == ("0.8004", "0.8793", "1.6797")
+    assert (run["owned_qty"], run["cost_basis"], run["average_cost"]) == ("0", "0", None)
+    assert (run["unrealized_pnl"], run["net_pnl"]) == ("0", "18.1083")
+    assert (run["buys"], run["sells"], run["stop_fills"]) == (1, 3, 1)
+    assert run["quantity_check"] == {"status": "matches", "journal_qty": "0", "fills_qty": "0", "difference": "0"}
+    # Flat: net P&L is exactly the cash the wallet gained.
+    assert desk.cash() - Decimal(1000) == Decimal(run["net_pnl"])
+    assert body["status"] == "matches"
+
+
+def test_two_buys_average_their_cost_and_dust_keeps_its_share_of_it(home: Path) -> None:
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")  # 100 at 2.0010
+    desk.close_at("2.4000")
+    desk.venue.place_entry_with_stop("E2", Decimal(50), Decimal("1.5"), pair="SUIUSD")  # 50 at 2.4012
+    # 150 for 320.16: average 2.1344. Sell 60 at 2.5987: cost 128.064, realized 27.858.
+    desk.close_at("2.6000")
+    desk.venue.place_exit("X1", Decimal(60), pair="SUIUSD")
+    # Stop 45 of the 90 at 2.3, bar opens 2.35: fills at 2.2988; cost 96.048, realized 7.398.
+    desk.venue.place_stop("S1", Decimal(45), Decimal("2.3"), pair="SUIUSD")
+    desk.bar("2.3500", "2.2500", "2.3000")
+    desk.venue.snapshot()
+    (stop_fill,) = [f for f in desk.state()["recent_fills"] if f.get("kind") == "stop"]
+    # Exit all but 0.00001 at 2.0989: proceeds 94.450479011; cost 96.047978656 (the average x 44.99999).
+    desk.close_at("2.1000")
+    desk.venue.place_exit("X2", Decimal("44.99999"), pair="SUIUSD")
+    # Someone else's 10 SUI, bought at 2.2011 under a coid no run journaled.
+    desk.close_at("2.2000")
+    desk.venue.place_entry_with_stop("outside-1", Decimal(10), Decimal("1.5"), pair="SUIUSD")
+    _journal(
+        home,
+        _tick(T_FILL, entry_qty="100", entry_coid="E1"),
+        _tick(T_FILL + 1, entry_qty="50", entry_coid="E2"),
+        _tick(T_FILL + 2, reason="close", close_coid="X1", exit_qty="60"),
+        _tick(T_FILL + 3, entry_coid="S1"),
+        _tick(T_FILL + 4, stop_qty="45", stop_fill_ids=[stop_fill["id"]]),
+        _tick(T_FILL + 5, reason="close", close_coid="X2", exit_qty="44.99999"),
+    )
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None
+    run = _run(body, "hand-sui")
+    assert Decimal(run["realized_pnl"]) == Decimal("27.858") + Decimal("7.398") + Decimal("-1.597499645")
+    assert run["realized_pnl"] == "33.658500355"
+    assert (run["fees_on_buys"], run["fees_on_sells"], run["fees"]) == ("1.2806", "1.4151", "2.6957")
+    # The dust keeps the 2.1344 average: 0.00001 for 0.000021344.
+    assert (run["owned_qty"], run["cost_basis"], run["average_cost"]) == ("0.00001", "0.000021344", "2.1344")
+    # Marked at the newest SUIUSD fill (the outside buy at 2.2011): 0.000022011 - 0.000021344.
+    assert run["mark"] == {"source": "last_paper_fill", "price": "2.2011", "ts_ms": T_FILL * 1000}
+    assert run["unrealized_pnl"] == "0.000000667"
+    assert Decimal(run["net_pnl"]) == Decimal("33.658500355") - Decimal("2.6957") + Decimal("0.000000667")
+    # The outside 10 SUI are in the wallet but never this run's.
+    assert (run["wallet_qty"], run["external_qty"]) == ("10.00001", "10")
+    assert run["quantity_check"]["status"] == "matches"
+    usd, sui = _row(body, "USD"), _row(body, "SUI")
+    # 1000 + 33.658500355 - 2.6957 - 0.000021344 - (22.011 + 0.088 outside) = the wallet's cash.
+    assert usd["unlinked_cash_flow"] == "-22.099"
+    assert usd["expected"] == usd["actual"] == "1008.863779011" == format(desk.cash(), "f")
+    assert (usd["difference"], usd["status"]) == ("0", "matches")
+    assert (sui["owned_by_runs"], sui["unlinked_qty"], sui["expected"], sui["actual"]) == (
+        "0.00001",
+        "10",
+        "10.00001",
+        "10.00001",
+    )
+    assert body["wallet"]["unlinked_fills"] == 1 and body["status"] == "matches"
+
+
+# ---- 2: real PaperVenue fills through the engine ---------------------------------
+
+
+def test_an_engine_run_reconciles_to_the_paper_wallets_cash_to_the_last_digit(home: Path) -> None:
+    wallet = _engine_run(home)
+    fills = wallet["recent_fills"]
+    assert [(f["side"], f.get("kind", "market")) for f in fills] == [
+        ("buy", "market"),
+        ("sell", "stop"),
+        ("buy", "market"),
+        ("sell", "market"),
+        ("buy", "market"),
+    ]
+
+    body = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    assert body is not None
+    run = _run(body, "j10-eth-breakout")
+    price = [Decimal(f["price"]) for f in fills]
+    qty = [Decimal(f["qty"]) for f in fills]
+    # Average cost by hand: each sale closes the one buy before it.
+    realized = (price[1] - price[0]) * qty[0] + (price[3] - price[2]) * qty[2]
+    fees = sum(Decimal(f["fee"]) for f in fills)
+    assert Decimal(run["realized_pnl"]) == realized == Decimal("-16.652328")
+    assert Decimal(run["fees"]) == fees and run["fee_source"] == "recorded"
+    assert Decimal(run["cost_basis"]) == qty[4] * price[4] and Decimal(run["owned_qty"]) == qty[4]
+    # The accounting identity, to the last digit of the wallet's own balance.
+    cash = Decimal(wallet["balances"]["USD"])
+    assert Decimal(1000) + Decimal(run["realized_pnl"]) - Decimal(run["fees"]) - Decimal(run["cost_basis"]) == cash
+    usd = _row(body, "USD")
+    assert (usd["starting_cash"], usd["difference"]) == ("1000", "0")
+    assert Decimal(usd["expected"]) == Decimal(usd["actual"]) == cash
+    assert (usd["realized_pnl"], usd["fees"], usd["cost_basis_held"]) == (
+        run["realized_pnl"],
+        run["fees"],
+        run["cost_basis"],
+    )
+    assert _row(body, "ETH")["status"] == "matches"
+    assert run["quantity_check"]["status"] == "matches" and run["funded_wallet"] is True
+    assert body["wallet"]["funded_by"] == {"pack_id": "j10-eth-breakout", "pair": "ETH-USD"}
+    assert body["status"] == "matches" and body["notes"] == []
+
+
+def test_two_runs_share_one_wallet_so_cash_reconciles_per_wallet_and_quantity_per_run(home: Path) -> None:
+    wallet = _engine_run(home, btc_too=True)
+
+    body = project_paper_pnl_ledger(home, venue="coinbase")
+
+    assert body is not None and body["pair"] is None
+    eth, btc = _run(body, "j10-eth-breakout"), _run(body, "btc-breakout")
+    # Each run's own fills: the run's quantity is what its journal says it executed.
+    for run, base in ((eth, "ETH"), (btc, "BTC")):
+        assert run["quantity_check"]["status"] == "matches"
+        assert Decimal(run["owned_qty"]) == Decimal(wallet["balances"][base]) and run["external_qty"] == "0"
+        assert run["fills"] == 5 and run["stop_fills"] == 1
+    # Only the first run armed on the venue funded the wallet; the second's starting cash was never deposited.
+    assert (eth["funded_wallet"], eth["starting_cash"]) == (True, "1000")
+    assert (btc["funded_wallet"], btc["starting_cash"]) == (False, "500")
+    # Shared cash: one row for the wallet, the sum of both runs.
+    usd = _row(body, "USD")
+    total = sum(Decimal(r["realized_pnl"]) - Decimal(r["fees"]) - Decimal(r["cost_basis"]) for r in (eth, btc))
+    assert Decimal(usd["starting_cash"]) + total == Decimal(usd["actual"]) == Decimal(wallet["balances"]["USD"])
+    assert usd["status"] == "matches" and body["status"] == "matches"
+    # A pair narrows the runs, never the wallet.
+    narrowed = project_paper_pnl_ledger(home, venue="coinbase", pair="BTC-USD")
+    assert narrowed is not None and [r["pack_id"] for r in narrowed["runs"]] == ["btc-breakout"]
+    assert narrowed["wallet"] == body["wallet"]
+
+
+# ---- 3: a difference is flagged with its amount ---------------------------------
+
+
+def test_a_wallet_that_holds_other_than_the_fills_say_is_flagged_with_the_difference(home: Path) -> None:
+    _engine_run(home)
+
+    def tamper(state: dict) -> None:
+        state["balances"]["USD"] = str(Decimal(state["balances"]["USD"]) + Decimal("0.01"))
+        state["balances"]["ETH"] = str(Decimal(state["balances"]["ETH"]) - Decimal("0.00002"))
+
+    _rewrite_wallet(home, "coinbase", tamper)
+
+    body = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    assert body is not None and body["status"] == "mismatch"
+    usd, eth = _row(body, "USD"), _row(body, "ETH")
+    assert (usd["status"], usd["difference"]) == ("mismatch", "0.01")
+    assert Decimal(usd["actual"]) - Decimal(usd["expected"]) == Decimal("0.01")
+    assert (eth["status"], eth["difference"]) == ("mismatch", "-0.00002")
+    # The run's own numbers still come from its fills alone.
+    assert _run(body, "j10-eth-breakout")["quantity_check"]["status"] == "matches"
+
+
+def test_a_coin_no_fill_explains_is_flagged_and_counted_as_no_runs(home: Path) -> None:
+    _engine_run(home)
+    _rewrite_wallet(home, "coinbase", lambda state: state["balances"].update({"DOGE": "7"}))
+
+    body = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    assert body is not None and body["status"] == "mismatch"
+    doge = _row(body, "DOGE")
+    assert (doge["kind"], doge["expected"], doge["actual"], doge["difference"]) == ("other", "0", "7", "7")
+
+
+# ---- 4 and 5: what a run never counts --------------------------------------------
+
+
+def test_a_requested_quantity_that_never_filled_is_never_credited(home: Path) -> None:
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+    # The journal says a second entry of 50 executed, but the wallet has no fill for it,
+    # only a resting order under that coid.
+    state = desk.state()
+    state["open_orders"].append({"coid": "E2", "pair": "SUIUSD", "side": "sell", "qty": "50", "stop_price": "1.5"})
+    _wallet_file(home, "kraken").write_text(json.dumps(state), encoding="utf-8")
+    _journal(
+        home,
+        _tick(T_FILL, entry_qty="100", entry_coid="E1"),
+        _tick(T_FILL + 1, entry_qty="50", entry_coid="E2"),
+    )
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None
+    run = _run(body, "hand-sui")
+    assert (run["owned_qty"], run["bought_qty"], run["buys"]) == ("100", "100", 1)
+    assert Decimal(run["cost_basis"]) == Decimal(100) * Decimal("2.001")
+    assert run["quantity_check"] == {
+        "status": "mismatch",
+        "journal_qty": "150",
+        "fills_qty": "100",
+        "difference": "-50",
+    }
+    assert _row(body, "SUI")["owned_by_runs"] == "100"
+    assert body["status"] == "mismatch"
+
+
+def test_fills_of_external_inventory_never_count_as_the_runs_own(home: Path) -> None:
+    _engine_run(home)
+
+    def add_outside_buy(state: dict) -> None:
+        state["recent_fills"].append(
+            {
+                "id": "manual",
+                "coid": "manual",
+                "pair": "ETH-USD",
+                "side": "buy",
+                "qty": "0.5",
+                "price": "1900",
+                "fee": "0",
+                "ts_ms": 2**41,
+            }
+        )
+        state["balances"]["ETH"] = str(Decimal(state["balances"]["ETH"]) + Decimal("0.5"))
+        state["balances"]["USD"] = str(Decimal(state["balances"]["USD"]) - Decimal(950))
+
+    before = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+    _rewrite_wallet(home, "coinbase", add_outside_buy)
+
+    body = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    assert before is not None and body is not None
+    run, was = _run(body, "j10-eth-breakout"), _run(before, "j10-eth-breakout")
+    for key in ("owned_qty", "cost_basis", "realized_pnl", "fees", "bought_qty", "fills", "quantity_check"):
+        assert run[key] == was[key], key
+    assert (run["external_qty"], body["wallet"]["unlinked_fills"]) == ("0.5", 1)
+    eth, usd = _row(body, "ETH"), _row(body, "USD")
+    assert (eth["unlinked_qty"], usd["unlinked_cash_flow"]) == ("0.5", "-950")
+    assert eth["status"] == usd["status"] == "matches"
+    # The outside fill is the newest on the pair, so it is the mark.
+    assert run["mark"]["price"] == "1900"
+    assert Decimal(run["unrealized_pnl"]) == Decimal(run["owned_qty"]) * Decimal(1900) - Decimal(run["cost_basis"])
+
+
+# ---- 6: recorded and derived fees ------------------------------------------------
+
+
+def test_an_older_fill_without_a_recorded_fee_is_derived_exactly_as_the_venue_charged_it(home: Path) -> None:
+    _engine_run(home)
+    recorded = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    def strip_fees(state: dict) -> None:
+        for fill in state["recent_fills"]:
+            fill.pop("fee")
+
+    _rewrite_wallet(home, "coinbase", strip_fees)
+
+    derived = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    assert recorded is not None and derived is not None
+    was, run = _run(recorded, "j10-eth-breakout"), _run(derived, "j10-eth-breakout")
+    assert (was["fee_source"], run["fee_source"]) == ("recorded", "derived")
+    # Taker bps rounded down to the price step: the same fee, to the cent, so the wallet still reconciles.
+    assert (run["fees_on_buys"], run["fees_on_sells"]) == (was["fees_on_buys"], was["fees_on_sells"])
+    assert derived["status"] == "matches" and derived["fee_taker_bps"] == 120
+
+
+def test_fees_recorded_on_some_fills_and_derived_on_others_say_mixed(home: Path) -> None:
+    _engine_run(home)
+    _rewrite_wallet(home, "coinbase", lambda state: state["recent_fills"][0].pop("fee"))
+
+    body = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    assert body is not None and _run(body, "j10-eth-breakout")["fee_source"] == "mixed"
+    assert body["status"] == "matches"
+
+
+def test_without_a_price_step_a_derived_fee_stays_unrounded_and_says_so(home: Path) -> None:
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+    _journal(home, _tick(T_FILL, entry_qty="100", entry_coid="E1"))
+
+    def unknown_pair(state: dict) -> None:
+        # ABCUSD has no rules anywhere, so its fee step is unknown; 40 bps of 200.1 is 0.8004 either way.
+        (fill,) = state["recent_fills"]
+        fill.pop("fee")
+        fill["pair"] = "ABCUSD"
+
+    _rewrite_wallet(home, "kraken", unknown_pair)
+
+    body = project_paper_pnl_ledger(home, venue="kraken")
+
+    assert body is not None and "fee_step_unknown" in body["notes"]
+    assert _row(body, "USD")["status"] == "matches"
+
+
+# ---- 7: stopped runs, empty runs, older journals, corrupt records ----------------
+
+
+def test_a_stopped_run_keeps_its_rows_but_its_wallets_starting_cash_is_no_longer_known(home: Path) -> None:
+    _engine_run(home)
+    stopped = PaperService(home=home).disarm(venue="coinbase", pair="ETH-USD", correlation_id="stop")
+    assert stopped.ok, stopped.message
+
+    body = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    assert body is not None
+    run = _run(body, "j10-eth-breakout")
+    assert (run["armed"], run["starting_cash"], run["funded_wallet"]) == (False, None, False)
+    assert run["quantity_check"]["status"] == "matches" and run["owned_qty"] != "0"
+    usd = _row(body, "USD")
+    assert (usd["status"], usd["reason"], usd["expected"], usd["difference"]) == (
+        "unchecked",
+        "starting_cash_unknown",
+        None,
+        None,
+    )
+    assert _row(body, "ETH")["status"] == "matches"
+    assert body["status"] == "unchecked" and "starting_cash_unknown" in body["notes"]
+
+
+def test_a_wallet_funded_before_the_first_armed_run_was_armed_has_no_known_starting_cash(home: Path) -> None:
+    _arm_sui(home)
+    # A tick on the venue older than the arm: some earlier run funded this wallet.
+    _journal(home, _tick(T_ARM - 60, pack="earlier"))
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None and body["wallet"]["starting_cash"] is None
+    assert _row(body, "USD")["reason"] == "starting_cash_unknown"
+
+
+def test_an_armed_run_with_no_fills_reads_empty_and_unchecked_never_zero_profit(home: Path) -> None:
+    _arm_sui(home)
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None
+    run = _run(body, "hand-sui")
+    assert (run["fills"], run["owned_qty"], run["realized_pnl"], run["mark"], run["fee_source"]) == (
+        0,
+        "0",
+        "0",
+        None,
+        "none",
+    )
+    assert (run["armed"], run["starting_cash"], run["wallet_qty"]) == (True, "1000", None)
+    assert body["wallet"]["exists"] is False and body["status"] == "unchecked"
+    assert {row["reason"] for row in body["wallet"]["rows"]} == {"no_wallet"}
+
+
+def test_an_older_journal_without_mode_leaves_the_run_ambiguous_and_its_fills_external(home: Path) -> None:
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+    older = _tick(T_FILL, entry_qty="100", entry_coid="E1")
+    del older["detail"]["mode"]  # written before ticks recorded their mode
+    _journal(home, older)
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None
+    run = _run(body, "hand-sui")
+    assert run["quantity_check"]["status"] == "ambiguous"
+    assert (run["owned_qty"], run["external_qty"]) == ("0", "100")
+    assert body["wallet"]["unlinked_fills"] == 1 and _row(body, "USD")["status"] == "matches"
+
+
+def test_a_stop_fill_the_journal_has_not_recorded_yet_still_counts_once(home: Path) -> None:
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+    desk.bar("1.6000", "1.4000", "1.5000")
+    desk.venue.snapshot()  # the entry's own stop fires; the next tick would record it
+    _journal(home, _tick(T_FILL, entry_qty="100", entry_coid="E1"))
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None
+    run = _run(body, "hand-sui")
+    assert (run["owned_qty"], run["stop_fills"]) == ("0", 1)
+    assert run["quantity_check"] == {"status": "matches", "journal_qty": "0", "fills_qty": "0", "difference": "0"}
+    assert body["status"] == "matches"
+
+
+def test_corrupt_fill_records_are_skipped_counted_and_their_missing_effect_is_shown(home: Path) -> None:
+    _engine_run(home)
+
+    def corrupt(state: dict) -> None:
+        state["recent_fills"].insert(0, "not a fill")
+        state["recent_fills"].append({"pair": "ETH-USD", "side": "buy", "qty": "NaN", "price": "1", "ts_ms": 1})
+        state["recent_fills"].append({"pair": "ETH-USD", "side": "teleport", "qty": "1", "price": "1", "ts_ms": 1})
+        state["recent_fills"][1]["qty"] = {"oops": True}  # the first real buy
+
+    _rewrite_wallet(home, "coinbase", corrupt)
+
+    body = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    assert body is not None and body["skipped_fills"] == 4 and "fills_skipped" in body["notes"]
+    # The real buy that was lost moved the wallet; without it the ledger cannot match, and says so.
+    assert _row(body, "USD")["status"] == "mismatch" and body["status"] == "mismatch"
+
+
+def test_unreadable_order_records_are_noted_and_leave_exits_unlinked(home: Path) -> None:
+    _engine_run(home)
+    (home / "ops.sqlite").write_bytes(b"this is not a database at all")
+    for side in ("-wal", "-shm"):
+        (home / f"ops.sqlite{side}").unlink(missing_ok=True)
+
+    body = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    assert body is not None and "order_records_unreadable" in body["notes"]
+    # The signal exit is linked only through its Outbox intent, so it is now nobody's.
+    assert body["wallet"]["unlinked_fills"] == 1
+    assert _run(body, "j10-eth-breakout")["quantity_check"]["status"] == "mismatch"
+    assert _row(body, "USD")["status"] == "matches"
+
+
+# ---- 8: the route ----------------------------------------------------------------
+
+
+def _session(app) -> str:
+    _bootstrap_and_get_csrf(app, "boot-test-token")
+    return next(iter(app.state.krellbot.sessions))
+
+
+def _get(app, path: str, *, session: str | None, origin: str = f"http://127.0.0.1:{TEST_PORT}") -> tuple[int, dict]:
+    headers = [("Host", f"127.0.0.1:{TEST_PORT}"), ("Origin", origin)]
+    if session is not None:
+        headers.append(("Cookie", f"krellbot_session={session}"))
+    status, flat, raw, _cookies = asgi_call(app, method="GET", path=path, headers=headers)
+    assert [v for k, v in flat if k.lower() == "cache-control"] == ["no-store"] or status == 403
+    return status, json.loads(raw)
+
+
+def _tree(home: Path) -> dict[str, str]:
+    return {
+        str(p.relative_to(home)): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "dir"
+        for p in sorted(home.rglob("*"))
+    }
+
+
+def test_the_route_serves_the_ledger_behind_the_session_gate(home: Path) -> None:
+    _engine_run(home)
+    app = _build_app(home)
+    session = _session(app)
+    path = "/api/v1/paper/pnl-ledger?venue=coinbase&pair=ETH-USD"
+
+    assert _get(app, path, session=None) == (403, {"detail": "session required"})
+    assert _get(app, path, session="invented") == (403, {"detail": "session required"})
+    assert _get(app, path, session=session, origin="http://evil.example") == (403, {"detail": "origin not loopback"})
+    status, body = _get(app, path, session=session)
+    assert status == 200 and body == project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+    assert (body["mode"], body["presentation"], body["disclaimer"]) == (
+        "paper",
+        "simulated",
+        "Paper ledger from simulated fills, not live P&L",
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "code"),
+    [
+        ("pair=ETH-USD", "invalid_venue"),
+        ("venue=&pair=ETH-USD", "invalid_venue"),
+        ("venue=nowhere", "invalid_venue"),
+        ("venue=..%2Fcoinbase", "invalid_venue"),
+        ("venue=Coinbase", "invalid_venue"),
+        ("venue=coinbase&pair=", "invalid_pair"),
+        ("venue=coinbase&pair=eth-usd", "invalid_pair"),
+        ("venue=coinbase&pair=ETH%2FUSD", "invalid_pair"),
+        ("venue=coinbase&pair=ETH-USD%0A", "invalid_pair"),
+    ],
+)
+def test_a_bad_venue_or_pair_gets_a_400_in_the_house_error_shape(home: Path, query: str, code: str) -> None:
+    _engine_run(home)
+    app = _build_app(home)
+
+    status, body = _get(app, f"/api/v1/paper/pnl-ledger?{query}", session=_session(app))
+
+    assert status == 400
+    assert set(body) == {"schema_version", "code", "detail"}
+    assert (body["schema_version"], body["code"]) == ("1", code)
+
+
+def test_a_selection_with_no_paper_run_is_a_404(home: Path) -> None:
+    _engine_run(home)
+    app = _build_app(home)
+    session = _session(app)
+
+    for path in ("venue=coinbase&pair=SOL-USD", "venue=kraken", "venue=kraken&pair=SUIUSD"):
+        status, body = _get(app, f"/api/v1/paper/pnl-ledger?{path}", session=session)
+        assert (status, body) == (
+            404,
+            {"schema_version": "1", "code": "no_paper_run", "detail": "No paper run on this venue and pair."},
+        )
+
+
+def test_a_corrupt_home_never_puts_exception_text_on_the_wire(home: Path) -> None:
+    _engine_run(home)
+    _wallet_file(home, "coinbase").write_text("{not json", encoding="utf-8")
+    (home / "ops.sqlite").write_bytes(b"garbage")
+    for side in ("-wal", "-shm"):
+        (home / f"ops.sqlite{side}").unlink(missing_ok=True)
+    with (home / "journal" / "torn.jsonl").open("w", encoding="utf-8") as fh:
+        fh.write('{"kind": "tick", "venue": "coinbase", "pack": 7, "detail": []}\n{"torn\n')
+    app = _build_app(home)
+
+    status, body = _get(app, "/api/v1/paper/pnl-ledger?venue=coinbase&pair=ETH-USD", session=_session(app))
+
+    assert status == 200 and body["status"] == "unchecked"
+    assert {"wallet_unreadable", "order_records_unreadable"} <= set(body["notes"])
+    text = json.dumps(body)
+    for leak in ("Traceback", "Error", "Exception", "sqlite", "JSONDecode", str(home)):
+        assert leak not in text, leak
+
+
+def test_reading_the_ledger_writes_nothing(home: Path) -> None:
+    _engine_run(home)
+    app = _build_app(home)
+    session = _session(app)
+    before = _tree(home)
+
+    for path in (
+        "venue=coinbase&pair=ETH-USD",
+        "venue=coinbase",
+        "venue=kraken&pair=SUIUSD",
+        "venue=nowhere",
+    ):
+        _get(app, f"/api/v1/paper/pnl-ledger?{path}", session=session)
+
+    assert _tree(home) == before
