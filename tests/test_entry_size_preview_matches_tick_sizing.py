@@ -472,12 +472,16 @@ LATER_S = NOW_S + 3600  # one bar later
 
 
 def _two_runs_on_kraken(home: Path, *, first_min_notional: str = "1") -> Path:
-    """kraken, one 1000 USD wallet: SOLUSD armed first, then AVAXUSD, each at cap 50."""
+    """kraken, one wallet: SOLUSD armed first with 1000 USD, then AVAXUSD with 600, each at cap 50.
+
+    The tick seeds the venue's one wallet from the first paper arm only, so
+    the wallet holds 1000 USD and the second arm's 600 is never seeded.
+    """
 
     _sol_like_rules(home, "kraken", "SOLUSD", min_notional=first_min_notional)
     _sol_like_rules(home, "kraken", "AVAXUSD")
     _arm(home, "kraken", "SOLUSD", balance="1000", cap="50", pack_id="first-run")
-    _arm(home, "kraken", "AVAXUSD", balance="1000", cap="50", pack_id="second-run")
+    _arm(home, "kraken", "AVAXUSD", balance="600", cap="50", pack_id="second-run")
     _cache(home, "kraken", "AVAXUSD", "149", "151.77")
     return _cache(home, "kraken", "SOLUSD", "149", "151.77")
 
