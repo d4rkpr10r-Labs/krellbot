@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
@@ -204,6 +206,19 @@ def _rewrite_wallet(home: Path, venue: str, change) -> None:
     state = json.loads(path.read_text(encoding="utf-8"))
     change(state)
     path.write_text(json.dumps(state), encoding="utf-8")
+
+
+def _with_garbage_order_records(home: Path) -> Path:
+    """A copy of ``home`` whose ``ops.sqlite`` is not a database, made without touching ``home``'s own files.
+
+    The in-process engine ticks in ``_engine_run`` can still hold ``ops.sqlite``
+    open, and Windows refuses to delete or replace a file another handle holds.
+    The copy has never been opened by anyone, and leaves out the WAL side files.
+    """
+    copy = home.parent / f"{home.name}-garbage-orders"
+    shutil.copytree(home, copy, ignore=shutil.ignore_patterns("ops.sqlite-wal", "ops.sqlite-shm"))
+    (copy / "ops.sqlite").write_bytes(b"this is not a database at all")
+    return copy
 
 
 # ---- 1: hand-worked references -------------------------------------------------
@@ -656,17 +671,37 @@ def test_corrupt_fill_records_are_skipped_counted_and_their_missing_effect_is_sh
 
 def test_unreadable_order_records_are_noted_and_leave_exits_unlinked(home: Path) -> None:
     _engine_run(home)
-    (home / "ops.sqlite").write_bytes(b"this is not a database at all")
-    for side in ("-wal", "-shm"):
-        (home / f"ops.sqlite{side}").unlink(missing_ok=True)
+    corrupt = _with_garbage_order_records(home)
 
-    body = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+    body = project_paper_pnl_ledger(corrupt, venue="coinbase", pair="ETH-USD")
 
     assert body is not None and "order_records_unreadable" in body["notes"]
     # The signal exit is linked only through its Outbox intent, so it is now nobody's.
     assert body["wallet"]["unlinked_fills"] == 1
     assert _run(body, "j10-eth-breakout")["quantity_check"]["status"] == "mismatch"
     assert _row(body, "USD")["status"] == "matches"
+
+
+def test_the_order_records_read_closes_every_connection_it_opens(home: Path, monkeypatch) -> None:
+    """An open SQLite handle keeps ``ops.sqlite`` from being moved or deleted on Windows: the read closes its own."""
+    _engine_run(home)
+    opened: list[sqlite3.Connection] = []
+    real_connect = sqlite3.connect
+
+    def recording_connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", recording_connect)
+
+    body = project_paper_pnl_ledger(home, venue="coinbase", pair="ETH-USD")
+
+    assert body is not None and body["status"] == "matches"
+    assert opened, "the exit intents are read from ops.sqlite"
+    for conn in opened:
+        with pytest.raises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")  # a closed connection refuses
 
 
 # ---- 8: the route ----------------------------------------------------------------
@@ -751,20 +786,18 @@ def test_a_selection_with_no_paper_run_is_a_404(home: Path) -> None:
 
 def test_a_corrupt_home_never_puts_exception_text_on_the_wire(home: Path) -> None:
     _engine_run(home)
-    _wallet_file(home, "coinbase").write_text("{not json", encoding="utf-8")
-    (home / "ops.sqlite").write_bytes(b"garbage")
-    for side in ("-wal", "-shm"):
-        (home / f"ops.sqlite{side}").unlink(missing_ok=True)
-    with (home / "journal" / "torn.jsonl").open("w", encoding="utf-8") as fh:
+    corrupt = _with_garbage_order_records(home)
+    _wallet_file(corrupt, "coinbase").write_text("{not json", encoding="utf-8")
+    with (corrupt / "journal" / "torn.jsonl").open("w", encoding="utf-8") as fh:
         fh.write('{"kind": "tick", "venue": "coinbase", "pack": 7, "detail": []}\n{"torn\n')
-    app = _build_app(home)
+    app = _build_app(corrupt)
 
     status, body = _get(app, "/api/v1/paper/pnl-ledger?venue=coinbase&pair=ETH-USD", session=_session(app))
 
     assert status == 200 and body["status"] == "unchecked"
     assert {"wallet_unreadable", "order_records_unreadable"} <= set(body["notes"])
     text = json.dumps(body)
-    for leak in ("Traceback", "Error", "Exception", "sqlite", "JSONDecode", str(home)):
+    for leak in ("Traceback", "Error", "Exception", "sqlite", "JSONDecode", str(corrupt), str(home)):
         assert leak not in text, leak
 
 
