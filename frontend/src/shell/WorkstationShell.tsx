@@ -25,6 +25,7 @@ import { createLastRunsHttpClient } from "../features/paper/client";
 import { ForwardPaperLedgerPanel } from "../features/paper/ForwardPaperLedgerPanel";
 import { createForwardPaperLedgerHttpClient } from "../features/paper/client";
 import type { ForwardPaperLedgerClient } from "../features/paper/client";
+import { CapitalCommitmentsPanel } from "../features/paper/CapitalCommitmentsPanel";
 import { ArmedRecordsList } from "../features/paper/ArmedRecordsList";
 import { FleetArmedList } from "../features/paper/FleetArmedList";
 import { createFleetHttpClient } from "../features/paper/client";
@@ -1567,6 +1568,8 @@ export function WorkstationShell({
                         refreshKey={runRefreshKey}
                       />
                     </DisclosureSection>
+                    {/* M30.4: committed versus free paper cash, behind its own Advanced section; reads only while open. */}
+                    <CapitalCommitmentsPanel refreshKey={runRefreshKey} />
                     <WorkstationAlerts
                       client={operations}
                       selectedId={
