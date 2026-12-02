@@ -5075,6 +5075,48 @@ def create_app(
             return refused(err.code, err.detail)
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
+    # ---- M31.12: how long the paper position has been held -------------------
+
+    @app.get("/api/v1/paper/position-age")
+    async def paper_position_age(request: Request) -> Response:
+        """How long the paper run armed on ``venue`` + ``pair`` has held its position.
+
+        Same gate as the other paper reads (``_gate_get``). ``venue`` is a
+        known venue id and ``pair`` a plain pair id; anything else is a 400
+        ``{"schema_version", "code", "message"}`` and nothing is read. The
+        body is ``application.paper.project_position_age``: ``state``
+        (``held``, ``flat``, ``unknown`` with a ``reason``, or ``not_armed``),
+        ``opened_bar_ts`` (the bar of the first buy after the strategy-owned
+        quantity was last zero), ``latest_bar_ts``, the pack's ``timeframe``
+        and ``age_bars``, counted in closed bars of that timeframe from the
+        journal, never from a clock. Paper evidence, not market performance.
+        A live arm is never read. Never writes a file.
+        """
+
+        from krellbot import secrets as kb_secrets
+        from krellbot.application import paper as paper_app
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(code: str, message: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "message": message},
+                status_code=400,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        venue = request.query_params.get("venue") or ""
+        pair = request.query_params.get("pair") or ""
+        if venue not in kb_secrets.VENUES:
+            return refused("invalid_venue", "venue must be a known venue id, e.g. kraken")
+        if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
+            return refused("invalid_pair", "pair must be a pair id such as SUIUSD or ETH-USD")
+        body = await asyncio.to_thread(paper_app.project_position_age, s.home, venue=venue, pair=pair)
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/v1/journal")
     async def journal_browse(request: Request) -> Response:
         """Browse journal events — CLI ``krellbot journal`` parity subset.
