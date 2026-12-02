@@ -16,7 +16,9 @@ Contracts:
     fetch client the tick uses: Kraken through the tick's own dispatch
     (`fetch_public_candles`), Coinbase through its candle fetcher with the
     window's bounds, a page of at most `COINBASE_PAGE_BARS` bars at a time.
-    The job runs only when the user starts it.
+    The job runs only when the user starts it. Every URL is checked before
+    it leaves: https, and a hostname exactly equal to the venue's host
+    (`candle_url_allowed`), never a substring match.
   * No key, keyring entry or credential is read; public endpoints only.
   * The window and the bar count are bounded (`parse_history_request`);
     anything unbounded or absurd is refused before a job exists.
@@ -41,8 +43,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from krellbot.application.research_batch import BATCH_VENUES
+from krellbot.data import coinbase_public, kraken_public
 from krellbot.data.cache import (
     cache_path,
     dataset_version_manifest_path,
@@ -99,6 +103,7 @@ CODE_TIMEFRAME_UNSUPPORTED = "history_timeframe_unsupported"
 CODE_WINDOW_INVALID = "history_window_invalid"
 CODE_WINDOW_TOO_LONG = "history_window_too_long"
 CODE_WINDOW_OUT_OF_REACH = "history_window_out_of_reach"
+CODE_HOST_NOT_ALLOWED = "history_host_not_allowed"
 CODE_HOST_UNREACHABLE = "history_host_unreachable"
 CODE_HOST_REFUSED = "history_host_refused"
 CODE_BAD_RESPONSE = "history_bad_response"
@@ -231,6 +236,46 @@ class _Stopped(Exception):
     """The job was cancelled between two requests."""
 
 
+class _HostNotAllowed(Exception):
+    """A request would have gone somewhere other than the venue's public candle host."""
+
+
+def candle_url_allowed(url: Any, venue: str) -> bool:
+    """True only for an https URL whose hostname is exactly ``venue``'s public candle host.
+
+    The URL is parsed (`urlsplit`) and its parts compared for equality: the
+    scheme must be ``https``, the hostname the host `PUBLIC_CANDLE_HOSTS`
+    names, with no port and no user name or password. A look-alike such as
+    ``api.kraken.com.evil.example``, ``evil.example/?api.kraken.com`` or
+    ``api.kraken.com@evil.example`` is refused.
+    """
+
+    host = PUBLIC_CANDLE_HOSTS.get(venue)
+    if host is None or not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and parts.hostname == host
+        and port is None
+        and parts.username is None
+        and parts.password is None
+    )
+
+
+def _planned_url(request: HistoryRequest) -> str:
+    """The URL the venue's fetcher builds for this request, from its own URL constant."""
+
+    if request.venue == "kraken":
+        interval = OHLC_TF_MINUTES[request.timeframe]
+        return f"{kraken_public.OHLC_URL}?pair={request.pair}&interval={interval}"
+    return coinbase_public.COINBASE_URL.format(product_id=request.pair)
+
+
 class _WindowPages:
     """Coinbase's transport for one window: checks the cancel flag before every request.
 
@@ -239,13 +284,16 @@ class _WindowPages:
     and nothing more is asked of the host.
     """
 
-    def __init__(self, inner: Any, cancelled: Callable[[], bool]) -> None:
+    def __init__(self, inner: Any, cancelled: Callable[[], bool], venue: str) -> None:
         self._inner = inner
         self._cancelled = cancelled
+        self._venue = venue
 
     def get(self, url: str, params: dict[str, str]) -> dict:
         if self._cancelled():
             raise _Stopped
+        if not candle_url_allowed(url, self._venue):
+            raise _HostNotAllowed
         start, end = params.get("start"), params.get("end")
         if start is not None and end is not None and int(start) > int(end):
             return {"candles": []}
@@ -267,7 +315,7 @@ def _fetch_window(
     tf_s = TF_MS[request.timeframe] // 1000
     start = request.from_ms // 1000
     end = max(start, min(request.to_ms, cutoff_ms) // 1000)
-    pages = _WindowPages(transport if transport is not None else _coinbase_transport(), cancelled)
+    pages = _WindowPages(transport if transport is not None else _coinbase_transport(), cancelled, request.venue)
     out: list[Candle] = []
     cursor = start
     while True:
@@ -293,6 +341,14 @@ def _closed_in_window(candles: list[Candle], request: HistoryRequest, cutoff_ms:
 
 def _failed(code: str, message: str) -> dict:
     return {"ok": False, "code": code, "message": message}
+
+
+def _host_not_allowed(request: HistoryRequest) -> dict:
+    return _failed(
+        CODE_HOST_NOT_ALLOWED,
+        f"Krellbot asks only {request.host} for {request.venue} candles, and this request would have gone "
+        "to another host. Nothing was fetched.",
+    )
 
 
 def _fetch_failure(exc: BaseException, host: str) -> dict:
@@ -424,6 +480,9 @@ def run_history_fetch(
     # A catalog that cannot be read refuses before the host is asked anything.
     if _read_catalog(catalog_path) is None:
         return _failed(CODE_CATALOG_UNREADABLE, CATALOG_UNREADABLE_MESSAGE)
+    # The URL must go to exactly the venue's host, checked before anything is asked.
+    if not candle_url_allowed(_planned_url(request), request.venue):
+        return _host_not_allowed(request)
     if cancelled():
         return _failed(CODE_CANCELLED, CANCELLED_MESSAGE)
     step(0)
@@ -433,6 +492,8 @@ def run_history_fetch(
         fetched = _fetch_window(request, cutoff, cancelled, transport)
     except _Stopped:
         return _failed(CODE_CANCELLED, CANCELLED_MESSAGE)
+    except _HostNotAllowed:
+        return _host_not_allowed(request)
     except Exception as exc:  # noqa: BLE001 - only a fixed, typed message leaves
         return _fetch_failure(exc, host)
     candles = _closed_in_window(fetched, request, cutoff)
@@ -479,6 +540,7 @@ __all__ = [
     "KRAKEN_REACH_BARS",
     "MAX_HISTORY_BARS",
     "HistoryRequest",
+    "candle_url_allowed",
     "dataset_id_for",
     "describe_dataset",
     "history_hosts",

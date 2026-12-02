@@ -132,11 +132,15 @@ describe("Research: fetch public candle history", () => {
     const { mock } = stubFetch({});
     render(<ResearchView client={makeClient()} />);
     const host = within(panel()).getByTestId("research-history-host");
-    expect(host.textContent).toContain("api.kraken.com");
-    expect(host.textContent).not.toContain("api.coinbase.com");
+    expect(host.textContent).toBe(
+      "Fetch asks api.kraken.com for public Kraken candles. Kraken serves only its latest 720 bars. " +
+        "No keys or account details are sent.",
+    );
     fireEvent.change(within(panel()).getByLabelText("Exchange"), { target: { value: "coinbase" } });
-    expect(host.textContent).toContain("api.coinbase.com");
-    expect(host.textContent).not.toContain("api.kraken.com");
+    expect(host.textContent).toBe(
+      "Fetch asks api.coinbase.com for public Coinbase candles. Coinbase is asked for at most 300 bars a request. " +
+        "No keys or account details are sent.",
+    );
     // The two venues the tick already fetches and research accepts; nothing else.
     const options = within(panel()).getAllByRole("option", { hidden: true }).map((o) => o.getAttribute("value"));
     expect(options.filter((v) => v === "kraken" || v === "coinbase")).toEqual(["kraken", "coinbase"]);

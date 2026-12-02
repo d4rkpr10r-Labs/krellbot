@@ -137,6 +137,7 @@ class FakeHosts:
         self.requests.append(
             {
                 "url": url,
+                "scheme": parts.scheme,
                 "host": parts.hostname,
                 "path": parts.path,
                 "query": parse_qs(parts.query),
@@ -384,6 +385,9 @@ def _no_dataset_written(home: Path) -> None:
 
 def _no_secret_sent(fake: FakeHosts) -> None:
     assert fake.network_attempts == []
+    offered = set(history_fetch.history_hosts().values())
+    for request in fake.requests:
+        assert request["scheme"] == "https" and request["host"] in offered, request["url"]
     for request in fake.requests:
         assert SENTINEL not in request["url"]
         assert all(SENTINEL not in str(v) for v in request["headers"].values())
@@ -660,7 +664,10 @@ def test_every_other_venue_is_refused_with_a_typed_400_and_never_fetched(
     assert status == 400, body
     assert set(body) == {"schema_version", "code", "message"}
     assert body["code"] == "history_venue_not_offered"
-    assert "api.kraken.com" in body["message"] and "api.coinbase.com" in body["message"]
+    assert body["message"] == (
+        "Krellbot fetches public history only from kraken (api.kraken.com) and coinbase (api.coinbase.com), "
+        "the hosts the scheduled tick already uses."
+    )
     assert hosts.requests == []
     assert app.state.krellbot.jobs.list_jobs() == []
     assert key_reads == []
@@ -701,6 +708,13 @@ DAY_MS = 24 * HOUR_MS
         ({"pair": ""}, "history_pair_invalid"),
         ({"pair": None}, "history_pair_invalid"),
         ({"pair": "BTC-USD"}, "history_pair_invalid"),
+        # Look-alike hosts smuggled into the symbol never reach a URL.
+        ({"pair": "XBTUSD.evil.example"}, "history_pair_invalid"),
+        ({"pair": "XBTUSD@evil.example"}, "history_pair_invalid"),
+        ({"pair": "XBTUSD&host=api.kraken.com.evil.example"}, "history_pair_invalid"),
+        ({"venue": "coinbase", "pair": "BTC-USD.evil.example"}, "history_pair_invalid"),
+        ({"venue": "coinbase", "pair": "BTC-USD/../../evil.example"}, "history_pair_invalid"),
+        ({"venue": "coinbase", "pair": "BTC-USD?x=api.coinbase.com"}, "history_pair_invalid"),
         ({"venue": "coinbase", "pair": "BTCUSD"}, "history_pair_invalid"),
         ({"timeframe": "1m"}, "history_timeframe_unsupported"),
         ({"timeframe": "15m"}, "history_timeframe_unsupported"),
@@ -851,7 +865,7 @@ def test_a_window_with_no_closed_bar_from_the_host_stores_nothing(home: Path, ho
     snap = _fetch(app, csrf, session, _kraken_request())
     assert snap["state"] == "failed"
     assert snap["error"]["code"] == "history_no_closed_candles"
-    assert "api.kraken.com" in snap["error"]["message"]
+    assert snap["error"]["message"] == "api.kraken.com sent no closed bars inside this window. Nothing was stored."
     _no_dataset_written(home)
     assert not (home / "datasets.json").exists()
 
@@ -894,8 +908,108 @@ def test_a_fetch_cancelled_before_it_stores_leaves_nothing(home: Path, hosts: Fa
 
 def test_the_telemetry_doc_lists_the_hosts_and_says_the_user_starts_the_fetch() -> None:
     text = (REPO / "docs" / "telemetry.md").read_text(encoding="utf-8")
-    section = text.split("## Public candle history", 1)[1]
-    for host in history_fetch.history_hosts().values():
-        assert f"`{host}`" in section
+    section = text.split("## Public candle history", 1)[1].split("\n## ", 1)[0]
+    # The table's venue and host cells, compared exactly.
+    rows = [line.strip("|").split("|") for line in section.splitlines() if line.startswith("| `")]
+    listed = {cells[0].strip().strip("`"): cells[1].strip().strip("`") for cells in rows}
+    assert listed == history_fetch.history_hosts()
     assert "only when you start it" in section
     assert "not telemetry" in section
+
+
+# ---------------------------------------------------------------------------
+# 6. Hosts are compared exactly, never as substrings
+# ---------------------------------------------------------------------------
+
+KRAKEN_PATH = "/0/public/OHLC"
+COINBASE_PATH = "/api/v3/brokerage/market/products/BTC-USD/candles"
+
+
+@pytest.mark.parametrize(
+    "url,venue,allowed",
+    [
+        (f"https://api.kraken.com{KRAKEN_PATH}?pair=XBTUSD&interval=60", "kraken", True),
+        (f"https://API.Kraken.com{KRAKEN_PATH}", "kraken", True),
+        (f"https://api.coinbase.com{COINBASE_PATH}", "coinbase", True),
+        (f"https://api.kraken.com.evil.example{KRAKEN_PATH}", "kraken", False),
+        (f"https://evil.example{KRAKEN_PATH}?api.kraken.com", "kraken", False),
+        (f"https://evil.example/api.kraken.com{KRAKEN_PATH}", "kraken", False),
+        (f"https://api.kraken.com@evil.example{KRAKEN_PATH}", "kraken", False),
+        (f"https://user:pw@api.kraken.com{KRAKEN_PATH}", "kraken", False),
+        (f"http://api.kraken.com{KRAKEN_PATH}", "kraken", False),
+        (f"https://api.kraken.com:8443{KRAKEN_PATH}", "kraken", False),
+        (f"https://api.kraken.com:notaport{KRAKEN_PATH}", "kraken", False),
+        (f"https://api.kraken.com.{KRAKEN_PATH}", "kraken", False),
+        (f"https://xapi.kraken.com{KRAKEN_PATH}", "kraken", False),
+        (f"https://api.coinbase.com{COINBASE_PATH}", "kraken", False),
+        (f"https://api.kraken.com{KRAKEN_PATH}", "coinbase", False),
+        (f"https://api.coinbase.com.evil.example{COINBASE_PATH}", "coinbase", False),
+        (f"https://evil.example{COINBASE_PATH}?host=api.coinbase.com", "coinbase", False),
+        (f"https://data-api.binance.vision{KRAKEN_PATH}", "binance", True),
+        (f"https://api.kraken.com{KRAKEN_PATH}", "gate", False),
+        (None, "kraken", False),
+    ],
+)
+def test_only_an_exact_https_candle_host_is_allowed(url, venue: str, allowed: bool) -> None:
+    assert history_fetch.candle_url_allowed(url, venue) is allowed
+
+
+LOOK_ALIKES = [
+    "https://api.{host}.com.evil.example{path}",
+    "https://evil.example{path}?api.{host}.com",
+    "https://evil.example/api.{host}.com{path}",
+    "https://api.{host}.com@evil.example{path}",
+    "http://api.{host}.com{path}",
+    "https://api.{host}.com:8443{path}",
+]
+
+
+@pytest.mark.parametrize("template", LOOK_ALIKES)
+@pytest.mark.parametrize("venue", ["kraken", "coinbase"])
+def test_a_look_alike_candle_url_is_refused_before_any_request(
+    home: Path, hosts: FakeHosts, monkeypatch, venue: str, template: str
+) -> None:
+    from krellbot.data import coinbase_public, kraken_public
+
+    if venue == "kraken":
+        monkeypatch.setattr(kraken_public, "OHLC_URL", template.format(host="kraken", path=KRAKEN_PATH))
+        payload = _kraken_request()
+    else:
+        path = "/api/v3/brokerage/market/products/{product_id}/candles"
+        monkeypatch.setattr(coinbase_public, "COINBASE_URL", template.format(host="coinbase", path=path))
+        payload = _coinbase_request()
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    snap = _fetch(app, csrf, session, payload)
+    host = history_fetch.history_hosts()[venue]
+    assert snap["state"] == "failed"
+    assert snap["error"] == {
+        "code": "history_host_not_allowed",
+        "message": f"Krellbot asks only {host} for {venue} candles, and this request would have gone "
+        "to another host. Nothing was fetched.",
+    }
+    assert hosts.requests == []
+    _no_dataset_written(home)
+    assert not (home / "datasets.json").exists()
+
+
+def test_every_coinbase_page_is_checked_for_the_exact_host_before_it_leaves() -> None:
+    sent: list[str] = []
+
+    class Inner:
+        def get(self, url, params):
+            sent.append(url)
+            return {"candles": []}
+
+    pages = history_fetch._WindowPages(Inner(), lambda: False, "coinbase")
+    for url in (
+        f"https://api.coinbase.com.evil.example{COINBASE_PATH}",
+        f"https://evil.example{COINBASE_PATH}?api.coinbase.com",
+        f"https://api.coinbase.com@evil.example{COINBASE_PATH}",
+        f"http://api.coinbase.com{COINBASE_PATH}",
+    ):
+        with pytest.raises(history_fetch._HostNotAllowed):
+            pages.get(url, {"start": "1", "end": "2"})
+    assert sent == []
+    pages.get(f"https://api.coinbase.com{COINBASE_PATH}", {"start": "1", "end": "2"})
+    assert sent == [f"https://api.coinbase.com{COINBASE_PATH}"]
