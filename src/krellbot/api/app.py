@@ -39,20 +39,25 @@ from krellbot.api.jobs import (
     JOB_ERROR_LABEL_UNAVAILABLE,
     JOB_ERROR_NOT_A_BATCH,
     JOB_ERROR_NOT_A_SWEEP,
+    JOB_ERROR_NOT_A_WALK_FORWARD,
     JOB_ERROR_NOT_FOUND,
     JOB_ERROR_RESULT_UNAVAILABLE,
     JOB_ERROR_RUN_UNAVAILABLE,
     JOB_ERROR_SWEEP_UNAVAILABLE,
     JOB_ERROR_UNSUPPORTED_KIND,
+    JOB_ERROR_WALK_FORWARD_UNAVAILABLE,
     JOB_KIND_RESEARCH_BACKTEST,
     JOB_KIND_RESEARCH_BATCH,
     JOB_KIND_RESEARCH_SWEEP,
+    JOB_KIND_RESEARCH_WALK_FORWARD,
     LABEL_UNAVAILABLE_MESSAGE,
     NOT_A_BATCH_MESSAGE,
     NOT_A_SWEEP_MESSAGE,
+    NOT_A_WALK_FORWARD_MESSAGE,
     SUPPORTED_JOB_KINDS,
     SWEEP_UNAVAILABLE_MESSAGE,
     UNSUPPORTED_KIND_MESSAGE,
+    WALK_FORWARD_UNAVAILABLE_MESSAGE,
     JobManager,
     QueueFull,
 )
@@ -87,6 +92,7 @@ from krellbot.application.paper import (
 )
 from krellbot.application.research_batch import batch_request_refusal
 from krellbot.application.research_sweep import sweep_request_refusal
+from krellbot.application.research_walk_forward import walk_forward_request_refusal
 from krellbot.application.strategy import (
     DraftNotRunnable,
     RevisionNotFound,
@@ -2566,6 +2572,19 @@ def create_app(
             if sweep_refusal is not None:
                 return JSONResponse({"schema_version": SCHEMA_VERSION, **sweep_refusal}, status_code=400)
 
+        # A malformed walk-forward (a sweep's checks, plus fold lengths that are
+        # not whole bars from 1 up), one whose pack cannot be read, one whose
+        # fold grid passes 64 trials, one whose window holds no fold or more
+        # than eight, and one with a fold window over the locked holdout or the
+        # declared bounds, is refused before a job exists, in fixed words. The
+        # pack and the dataset are read off the event loop.
+        if kind == JOB_KIND_RESEARCH_WALK_FORWARD:
+            walk_forward_refusal = walk_forward_request_refusal(payload)
+            if walk_forward_refusal is None:
+                walk_forward_refusal = await asyncio.to_thread(s.jobs.walk_forward_submit_refusal, payload)
+            if walk_forward_refusal is not None:
+                return JSONResponse({"schema_version": SCHEMA_VERSION, **walk_forward_refusal}, status_code=400)
+
         try:
             job = s.jobs.submit(kind=kind, correlation_id=correlation_id, request=payload)
         except QueueFull as qf:
@@ -2881,6 +2900,55 @@ def create_app(
             )
         return JSONResponse(
             {"schema_version": SCHEMA_VERSION, "job_id": snap.id, "state": sweep["state"], "sweep": sweep["sweep"]},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/jobs/{job_id}/walk-forward")
+    async def get_job_walk_forward(request: Request, job_id: str) -> Response:
+        """Serve a research.walk_forward job's folds, read-only.
+
+        Same session gate as the result route (``_gate_get``). Every fold is
+        listed in order with its in-sample and out-of-sample windows, the
+        variant its in-sample sweep chose, that variant's in-sample metrics,
+        its walk-forward out-of-sample run (simulated, labelled, never a
+        holdout confirmation), the gap between them and the fold's whole
+        in-sample sweep; then the aggregate over every fold and the trial
+        ledger. ``state`` is the job's own state now. Nothing here names a
+        path, refusals carry fixed words chosen by code, and the gap and
+        aggregate are exact decimal text. These are backtest figures,
+        simulated, never market performance. An unknown job is 404
+        ``not_found``, a job of another kind 404 ``not_a_walk_forward``.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        snap = s.jobs.get(job_id)
+        if snap is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
+                status_code=404,
+            )
+        if snap.kind != JOB_KIND_RESEARCH_WALK_FORWARD:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_A_WALK_FORWARD, "message": NOT_A_WALK_FORWARD_MESSAGE}, status_code=404
+            )
+        walk_forward = await asyncio.to_thread(s.jobs.walk_forward_for, snap.id)
+        if walk_forward is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_WALK_FORWARD_UNAVAILABLE, "message": WALK_FORWARD_UNAVAILABLE_MESSAGE},
+                status_code=404,
+            )
+        return JSONResponse(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "job_id": snap.id,
+                "state": walk_forward["state"],
+                "walk_forward": walk_forward["walk_forward"],
+            },
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )

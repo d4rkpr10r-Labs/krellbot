@@ -373,6 +373,10 @@ export type ResearchClient = {
   submitSweep?(request: SweepRunRequest): Promise<ResearchJobSummary>;
   /** `null` when the job is not a sweep, has no trials on record (404) or the body is malformed. */
   getSweep?(jobId: string): Promise<ResearchSweep | null>;
+  /** Submit a research.walk_forward job: rolling in-sample / out-of-sample folds over the sweep's grid. */
+  submitWalkForward?(request: WalkForwardRunRequest): Promise<ResearchJobSummary>;
+  /** `null` when the job is not a walk-forward, has no folds on record (404) or the body is malformed. */
+  getWalkForward?(jobId: string): Promise<ResearchWalkForward | null>;
   /** The markets of a saved revision's pack; `null` when they cannot be read. */
   getPackMarkets?(revisionId: string): Promise<PackMarket[] | null>;
   /** A saved revision's strategy id (its pack's `id`); `null` when it cannot be read. */
@@ -1253,6 +1257,353 @@ export function readResearchSweep(raw: unknown): ResearchSweep | null {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Walk-forward evaluation (M29.10)
+// ---------------------------------------------------------------------------
+
+/** At most this many folds run in one walk-forward. */
+export const RESEARCH_WALK_FORWARD_MAX_FOLDS = 8;
+
+/** A research.walk_forward request: a sweep's setup, at the setup's costs, and the fold lengths in bars. */
+export type WalkForwardRunRequest = Omit<SweepRunRequest, "costScenarios"> & {
+  inSampleBars: number;
+  outOfSampleBars: number;
+};
+
+/** A fold window: its first and last bar (epoch ms) and how many bars it holds. */
+export type ResearchWalkForwardWindow = { from_ms: number; to_ms: number; bars: number };
+
+export type ResearchWalkForwardFold = {
+  fold: number;
+  in_sample: ResearchWalkForwardWindow;
+  out_of_sample: ResearchWalkForwardWindow;
+  /** The variant the fold's in-sample sweep chose; `null` when it chose none. */
+  chosen: ResearchSweepRef | null;
+  /** The chosen trial's in-sample value of the selection metric; `null` when it has none. */
+  in_sample_value: number | null;
+  /** The chosen variant's walk-forward out-of-sample run: scored, refused, not scored or not run yet. */
+  out_of_sample_result: {
+    status: string;
+    code: string | null;
+    message: string | null;
+    run_id: string | null;
+    label: string | null;
+    value: number | null;
+  };
+  /** In-sample less out-of-sample for the selection metric, exact decimal text; `null` when unknown. */
+  gap: string | null;
+  /** The fold's in-sample trials and how many are on record (not `not_run`). */
+  trial_count: number;
+  trials_recorded: number;
+};
+
+/** The walk-forward's figures over every fold, for the selection metric, as exact decimal text. */
+export type ResearchWalkForwardAggregate = {
+  folds: number;
+  folds_scored: number;
+  /** How many folds had both an in-sample and an out-of-sample value for the selection metric. */
+  folds_paired: number;
+  in_sample_mean: string | null;
+  out_of_sample_mean: string | null;
+  gap_mean: string | null;
+};
+
+/** A walk-forward: the job's state now, its plan, every fold, and the aggregate once every fold ran. */
+export type ResearchWalkForward = {
+  state: string;
+  basis: string;
+  /** Honesty labels the engine sent, e.g. "simulated". */
+  labels: string[];
+  /** What a fold's out-of-sample figures are, in the engine's words. */
+  out_of_sample_label: string;
+  out_of_sample_note: string;
+  plan: {
+    in_sample_bars: number;
+    out_of_sample_bars: number;
+    step_bars: number;
+    window_bars: number;
+    fold_count: number;
+    unused_bars: number;
+  };
+  selection: { metric: string; direction: "higher" | "lower" };
+  trial_count: number;
+  complete: boolean;
+  /** Why it stopped before every fold ran, in the engine's fixed words; `null` otherwise. */
+  stopped: { code: string; message: string } | null;
+  folds: ResearchWalkForwardFold[];
+  aggregate: ResearchWalkForwardAggregate | null;
+  /**
+   * Plain words for a job state the record would otherwise contradict (a
+   * cancel that came after every fold ran); `null` otherwise.
+   */
+  note: string | null;
+};
+
+/** A walk-forward the API refused before any job existed, with its code and the server's fixed words. */
+export class WalkForwardRefused extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function readWalkForwardWindow(value: unknown): ResearchWalkForwardWindow | null {
+  if (
+    !isRecord(value) ||
+    typeof value.from_ms !== "number" ||
+    !Number.isSafeInteger(value.from_ms) ||
+    typeof value.to_ms !== "number" ||
+    !Number.isSafeInteger(value.to_ms) ||
+    value.from_ms > value.to_ms ||
+    typeof value.bars !== "number" ||
+    !Number.isSafeInteger(value.bars) ||
+    value.bars < 1
+  ) {
+    return null;
+  }
+  return { from_ms: value.from_ms, to_ms: value.to_ms, bars: value.bars };
+}
+
+function readWalkForwardFold(
+  value: unknown,
+  position: number,
+  state: string,
+  metric: string,
+): ResearchWalkForwardFold | null {
+  if (!isRecord(value) || value.fold !== position + 1) {
+    return null;
+  }
+  const inSample = readWalkForwardWindow(value.in_sample);
+  const outOfSample = readWalkForwardWindow(value.out_of_sample);
+  const chosen = readSweepRef(value.chosen);
+  const result = value.out_of_sample_result;
+  // The fold's in-sample sweep reads exactly as a sweep body does: a malformed trial makes it unavailable.
+  const sweep = readResearchSweep({ state, sweep: value.sweep });
+  const gap = value.gap;
+  if (
+    inSample === null ||
+    outOfSample === null ||
+    inSample.to_ms >= outOfSample.from_ms ||
+    chosen === undefined ||
+    sweep === null ||
+    !isRecord(result) ||
+    typeof result.status !== "string" ||
+    (result.code !== null && typeof result.code !== "string") ||
+    (result.message !== null && typeof result.message !== "string") ||
+    (result.label !== null && typeof result.label !== "string") ||
+    (result.metrics !== null && !isRecord(result.metrics)) ||
+    (result.status === "scored") !== isRecord(result.metrics) ||
+    (value.in_sample_metrics !== null && !isRecord(value.in_sample_metrics)) ||
+    (gap !== null && !isRecord(gap))
+  ) {
+    return null;
+  }
+  const gapText = isRecord(gap) ? readDecimalText(gap[metric] ?? null) : null;
+  if (gapText === undefined) {
+    return null;
+  }
+  return {
+    fold: position + 1,
+    in_sample: inSample,
+    out_of_sample: outOfSample,
+    chosen,
+    in_sample_value: isRecord(value.in_sample_metrics) ? readFiniteNumber(value.in_sample_metrics[metric]) : null,
+    out_of_sample_result: {
+      status: result.status,
+      code: result.code as string | null,
+      message: result.message as string | null,
+      run_id: readSweepRunId(result.run_id),
+      label: result.label as string | null,
+      value: isRecord(result.metrics) ? readFiniteNumber(result.metrics[metric]) : null,
+    },
+    gap: gapText,
+    trial_count: sweep.trial_count,
+    trials_recorded: sweep.trials.filter((trial) => trial.state !== "not_run").length,
+  };
+}
+
+function readWalkForwardAggregate(value: unknown, metric: string): ResearchWalkForwardAggregate | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (
+    !isRecord(value) ||
+    typeof value.folds !== "number" ||
+    typeof value.folds_scored !== "number" ||
+    !isRecord(value.metrics)
+  ) {
+    return undefined;
+  }
+  const row = value.metrics[metric];
+  if (!isRecord(row) || typeof row.folds !== "number" || !Number.isSafeInteger(row.folds)) {
+    return undefined;
+  }
+  const inMean = readDecimalText(row.in_sample_mean);
+  const outMean = readDecimalText(row.out_of_sample_mean);
+  const gapMean = readDecimalText(row.gap_mean);
+  if (inMean === undefined || outMean === undefined || gapMean === undefined) {
+    return undefined;
+  }
+  return {
+    folds: value.folds,
+    folds_scored: value.folds_scored,
+    folds_paired: row.folds,
+    in_sample_mean: inMean,
+    out_of_sample_mean: outMean,
+    gap_mean: gapMean,
+  };
+}
+
+/**
+ * Validate a walk-forward body (`GET /api/v1/jobs/{id}/walk-forward`). A
+ * malformed fold, window, number or trial makes the whole walk-forward
+ * unavailable rather than a table that invents or drops a fold.
+ */
+export function readResearchWalkForward(raw: unknown): ResearchWalkForward | null {
+  if (!isRecord(raw) || typeof raw.state !== "string" || !isRecord(raw.walk_forward)) {
+    return null;
+  }
+  const w = raw.walk_forward;
+  const outOfSample = w.out_of_sample;
+  const plan = w.plan;
+  const selection = w.selection;
+  const stopped = w.stopped;
+  const planNumbers = ["in_sample_bars", "out_of_sample_bars", "step_bars", "window_bars", "fold_count", "unused_bars"];
+  if (
+    typeof w.basis !== "string" ||
+    !Array.isArray(w.labels) ||
+    !w.labels.every((label) => typeof label === "string") ||
+    !isRecord(outOfSample) ||
+    typeof outOfSample.label !== "string" ||
+    typeof outOfSample.note !== "string" ||
+    !isRecord(plan) ||
+    !planNumbers.every((key) => typeof plan[key] === "number" && Number.isSafeInteger(plan[key])) ||
+    !isRecord(selection) ||
+    typeof selection.metric !== "string" ||
+    (selection.direction !== "higher" && selection.direction !== "lower") ||
+    typeof w.trial_count !== "number" ||
+    typeof w.complete !== "boolean" ||
+    (stopped !== null &&
+      (!isRecord(stopped) || typeof stopped.code !== "string" || typeof stopped.message !== "string")) ||
+    !Array.isArray(w.folds) ||
+    w.folds.length === 0 ||
+    w.folds.length > RESEARCH_WALK_FORWARD_MAX_FOLDS ||
+    w.folds.length !== plan.fold_count
+  ) {
+    return null;
+  }
+  const metric = selection.metric;
+  const folds: ResearchWalkForwardFold[] = [];
+  for (const [position, entry] of w.folds.entries()) {
+    const fold = readWalkForwardFold(entry, position, raw.state, metric);
+    if (fold === null) {
+      return null;
+    }
+    folds.push(fold);
+  }
+  if (folds.reduce((sum, fold) => sum + fold.trial_count, 0) !== w.trial_count) {
+    return null;
+  }
+  const aggregate = readWalkForwardAggregate(w.aggregate, metric);
+  if (aggregate === undefined) {
+    return null;
+  }
+  // A server from before notes existed sends none: that reads as no note.
+  const note = w.note === undefined || w.note === null ? null : w.note;
+  if (note !== null && typeof note !== "string") {
+    return null;
+  }
+  return {
+    state: raw.state,
+    basis: w.basis,
+    labels: w.labels as string[],
+    out_of_sample_label: outOfSample.label,
+    out_of_sample_note: outOfSample.note,
+    plan: {
+      in_sample_bars: plan.in_sample_bars as number,
+      out_of_sample_bars: plan.out_of_sample_bars as number,
+      step_bars: plan.step_bars as number,
+      window_bars: plan.window_bars as number,
+      fold_count: plan.fold_count as number,
+      unused_bars: plan.unused_bars as number,
+    },
+    selection: { metric, direction: selection.direction },
+    trial_count: w.trial_count,
+    complete: w.complete,
+    stopped: isRecord(stopped) ? { code: stopped.code as string, message: stopped.message as string } : null,
+    folds,
+    aggregate,
+    note,
+  };
+}
+
+/** The body a sweep or a walk-forward posts for the setup they share: strategy, data, market, window and holdout. */
+function gridJobBody(kind: string, request: Omit<SweepRunRequest, "costScenarios">): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    kind,
+    correlation_id: "research-ui",
+    dataset_csv: request.datasetPath,
+    selection_metric: request.selectionMetric,
+  };
+  if (request.revisionId) {
+    body.revision_id = request.revisionId;
+  } else if (request.packPath) {
+    body.pack_path = request.packPath;
+  }
+  if (request.venue) {
+    body.venue = request.venue;
+  }
+  if (request.pair) {
+    body.pair = request.pair;
+  }
+  for (const [key, value] of [
+    ["from_ms", request.fromMs],
+    ["to_ms", request.toMs],
+    ["holdout_from_ms", request.holdoutFromMs],
+    ["holdout_to_ms", request.holdoutToMs],
+  ] as const) {
+    if (typeof value === "number") {
+      body[key] = value;
+    }
+  }
+  return body;
+}
+
+/** Post a research job the API may refuse before it exists; a 400 refusal is thrown as `refused(code, message)`. */
+async function postRefusableJob(
+  body: Record<string, unknown>,
+  refused: (code: string, message: string) => Error,
+): Promise<ResearchJobSummary> {
+  const response = await fetch("/api/v1/research/jobs", {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    // A refused job (400) names why in the house error shape, in the server's fixed words.
+    if (response.status === 400) {
+      let refusal: unknown = null;
+      try {
+        refusal = await response.json();
+      } catch {
+        refusal = null;
+      }
+      if (isRecord(refusal) && typeof refusal.code === "string" && typeof refusal.message === "string") {
+        throw refused(refusal.code, refusal.message);
+      }
+    }
+    throw new Error(`request failed: ${response.status}`);
+  }
+  const raw = (await response.json()) as { id?: string; state?: string };
+  return { id: String(raw.id ?? ""), state: String(raw.state ?? "") };
+}
+
 function readFiniteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
@@ -1957,12 +2308,7 @@ export function createHttpClient(): ResearchClient {
       return readResearchBatch(raw);
     },
     async submitSweep(request: SweepRunRequest): Promise<ResearchJobSummary> {
-      const body: Record<string, unknown> = {
-        kind: "research.sweep",
-        correlation_id: "research-ui",
-        dataset_csv: request.datasetPath,
-        selection_metric: request.selectionMetric,
-      };
+      const body = gridJobBody("research.sweep", request);
       if (request.costScenarios !== undefined && request.costScenarios.length > 0) {
         body.cost_scenarios = request.costScenarios.map((scenario) => ({
           fee_bps: scenario.feeBps,
@@ -1976,59 +2322,31 @@ export function createHttpClient(): ResearchClient {
           body.slippage_bps = request.slippageBps;
         }
       }
-      if (request.revisionId) {
-        body.revision_id = request.revisionId;
-      } else if (request.packPath) {
-        body.pack_path = request.packPath;
-      }
-      if (request.venue) {
-        body.venue = request.venue;
-      }
-      if (request.pair) {
-        body.pair = request.pair;
-      }
-      for (const [key, value] of [
-        ["from_ms", request.fromMs],
-        ["to_ms", request.toMs],
-        ["holdout_from_ms", request.holdoutFromMs],
-        ["holdout_to_ms", request.holdoutToMs],
-      ] as const) {
-        if (typeof value === "number") {
-          body[key] = value;
-        }
-      }
-      const response = await fetch("/api/v1/research/jobs", {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Krellbot-CSRF": getCsrf(),
-        },
-        body: JSON.stringify(body),
-      });
-      if (!response.ok) {
-        // A refused sweep (400) names why in the house error shape, in the server's fixed words.
-        if (response.status === 400) {
-          let refusal: unknown = null;
-          try {
-            refusal = await response.json();
-          } catch {
-            refusal = null;
-          }
-          if (isRecord(refusal) && typeof refusal.code === "string" && typeof refusal.message === "string") {
-            throw new SweepRefused(refusal.code, refusal.message);
-          }
-        }
-        throw new Error(`request failed: ${response.status}`);
-      }
-      const raw = (await response.json()) as { id?: string; state?: string };
-      return { id: String(raw.id ?? ""), state: String(raw.state ?? "") };
+      return await postRefusableJob(body, (code, message) => new SweepRefused(code, message));
     },
     async getSweep(jobId: string): Promise<ResearchSweep | null> {
       const raw = await getJson(
         `/api/v1/jobs/${encodeURIComponent(jobId)}/sweep`,
       );
       return readResearchSweep(raw);
+    },
+    async submitWalkForward(request: WalkForwardRunRequest): Promise<ResearchJobSummary> {
+      const body = gridJobBody("research.walk_forward", request);
+      body.in_sample_bars = request.inSampleBars;
+      body.out_of_sample_bars = request.outOfSampleBars;
+      if (typeof request.feeBps === "number") {
+        body.fee_bps = request.feeBps;
+      }
+      if (typeof request.slippageBps === "number") {
+        body.slippage_bps = request.slippageBps;
+      }
+      return await postRefusableJob(body, (code, message) => new WalkForwardRefused(code, message));
+    },
+    async getWalkForward(jobId: string): Promise<ResearchWalkForward | null> {
+      const raw = await getJson(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/walk-forward`,
+      );
+      return readResearchWalkForward(raw);
     },
     async getResultDownload(jobId: string): Promise<Response> {
       const response = await fetch(

@@ -1,7 +1,7 @@
 """Research jobs run only kinds that have a handler.
 
 ``POST /api/v1/research/jobs`` accepts ``research.backtest`` (also when the
-request names no kind), ``research.batch`` and ``research.sweep``. Any other kind is refused
+request names no kind), ``research.batch``, ``research.sweep`` and ``research.walk_forward``. Any other kind is refused
 with 400 ``unsupported_kind`` in the house error shape, in fixed words,
 before a job exists: no job, no job file, no event, no queue slot.
 ``export.reproducibility`` stays declared and is refused until it has a
@@ -41,7 +41,7 @@ UNSUPPORTED = {
 
 REFUSED_KINDS = [
     JOB_KIND_EXPORT_REPRODUCIBILITY,
-    "research.walk_forward",
+    "research.not_a_kind",
     "Research.Backtest",
     "research.backtest ",
     "",
@@ -99,7 +99,7 @@ def _never_runs(_request: dict) -> dict:
 
 
 def test_only_the_kinds_with_a_handler_are_supported() -> None:
-    assert SUPPORTED_JOB_KINDS == {"research.backtest", "research.batch", "research.sweep"}
+    assert SUPPORTED_JOB_KINDS == {"research.backtest", "research.batch", "research.sweep", "research.walk_forward"}
     # Declared, and still refused until it has a handler.
     assert JOB_KIND_EXPORT_REPRODUCIBILITY == "export.reproducibility"
     assert JOB_KIND_EXPORT_REPRODUCIBILITY not in SUPPORTED_JOB_KINDS
@@ -202,7 +202,7 @@ def test_a_refused_kind_takes_no_queue_slot_and_the_queue_limits_hold(home: Path
         status, full = _submit_job(app, csrf, session, {"correlation_id": "one-too-many"})
         assert status == 429 and full["code"] == "queue_full", full
         # A full queue still answers a refused kind with its own 400.
-        status, body = _submit_job(app, csrf, session, {"kind": "research.walk_forward"})
+        status, body = _submit_job(app, csrf, session, {"kind": "research.not_a_kind"})
         assert (status, body) == (400, UNSUPPORTED)
         assert len(_list_jobs(app, csrf, session)) == 1 + MAX_QUEUED_JOBS
     finally:
@@ -225,7 +225,7 @@ def test_the_default_runner_refuses_a_kind_it_has_no_handler_for_without_running
     manager = JobManager(home=home)
     request = {"pack_path": str(home / "pack.json"), "dataset_csv": str(home / "candles.csv"), "venue": "kraken"}
 
-    for kind in (JOB_KIND_EXPORT_REPRODUCIBILITY, "research.walk_forward"):
+    for kind in (JOB_KIND_EXPORT_REPRODUCIBILITY, "research.not_a_kind"):
         outcome = manager._default_runner({**request, "kind": kind})
         assert outcome["ok"] is False, outcome
         assert outcome["code"] == "unsupported_kind"
