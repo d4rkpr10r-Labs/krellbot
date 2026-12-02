@@ -2999,7 +2999,9 @@ def create_app(
         pack's attempts, fills and ``insufficient_cash`` refusals, the equity
         line in brief (lowest and highest close) and the return against total
         starting capital, all exact plain decimal text. The per-bar equity
-        curve stays in the side-car and is not served. ``state`` is the job's own state now and ``label`` its
+        curve stays in the side-car and is not served; each pack's attempts,
+        fills and refusals are cut to their first ``list_cap`` entries, and
+        ``pack_counts`` and ``refusal_count`` count them all. ``state`` is the job's own state now and ``label`` its
         run label (development). Nothing here names a path, and refusals
         carry fixed words chosen by code. These are backtest figures,
         simulated, never market performance. An unknown job is 404

@@ -106,8 +106,12 @@ DOCUMENT_KEYS = {
     "series",
     "result",
     "refusal_count",
+    "pack_counts",
     "equity_summary",
 }
+# The route adds the cap it cut each list at.
+ROUTE_DOCUMENT_KEYS = DOCUMENT_KEYS | {"list_cap"}
+ROUTE_LIST_CAP = 500
 ORDER_KEYS = {
     "index",
     "revision_id",
@@ -280,7 +284,7 @@ def _body(app, csrf: str, session: str, job_id: str) -> dict:
     status, body = _get(app, f"/api/v1/jobs/{job_id}/portfolio", csrf, session)
     assert status == 200, body
     assert set(body) == ROUTE_KEYS
-    assert set(body["portfolio"]) == DOCUMENT_KEYS
+    assert set(body["portfolio"]) == ROUTE_DOCUMENT_KEYS
     return body
 
 
@@ -289,12 +293,18 @@ def _side_car(home: Path, job_id: str) -> dict:
 
 
 def _served(document: dict) -> dict:
-    """The side-car as the route serves it: the per-bar equity curve stays on disk."""
+    """The side-car as the route serves it: the per-bar curve stays on disk, each list is cut at 500."""
 
+    served = {**document, "list_cap": ROUTE_LIST_CAP}
     result = document.get("result")
     if not isinstance(result, dict):
-        return document
-    return {**document, "result": {key: value for key, value in result.items() if key != "equity_curve"}}
+        return served
+    cut = {key: value for key, value in result.items() if key != "equity_curve"}
+    cut["packs"] = [
+        {**pack, **{key: pack[key][:ROUTE_LIST_CAP] for key in ("attempts", "fills", "refusals")}}
+        for pack in result["packs"]
+    ]
+    return {**served, "result": cut}
 
 
 # Exponent spelling (``7E-8``, ``0E-17``): research's side-cars never write it, nor does a portfolio.
@@ -528,6 +538,8 @@ def _assert_refused_before_any_job(app, csrf: str, session: str, home: Path, pay
         (("kraken", "XXBT-USD"), ("kraken", "BTC-USD")),
         (("kraken", "XETH-ZUSD"), ("kraken", "ETHUSD")),
         (("kraken", "BTC-ZEUR"), ("kraken", "XBTEUR")),
+        (("kraken", "AI16ZUSD"), ("kraken", "AI16Z-USD")),
+        (("kraken", "DYDXXBT"), ("kraken", "DYDX-XBT")),
     ],
 )
 def test_one_market_spelled_two_ways_is_refused(home: Path, first, second) -> None:
@@ -672,13 +684,12 @@ def test_series_whose_bars_differ_inside_the_window_are_refused_never_trimmed(
         {"revision_id": b, "dataset_csv": str(_csv(home, "b.csv", b_bars, start=b_start))},
     ]
     app, csrf, session = _session(home)
-    status, body = _submit_job(app, csrf, session, _portfolio(packs))
-    assert status == 400, body
-    # The house shape, with the bars that differ beside it as whole numbers for the screen's local time.
-    assert set(body) == {"schema_version", "code", "message", "series"} and body["code"] == "series_misaligned"
-    assert body["series"] == series
-    assert _list_jobs(app, csrf, session) == [] and not (home / "research-portfolios").exists()
+    # The research-job refusal shape, exactly: the words name the bar numbers.
+    body = _assert_refused_before_any_job(app, csrf, session, home, _portfolio(packs), "series_misaligned")
     assert body["message"].startswith(words)
+    # The bars that differ go into a run's side-car, for the screen to show in local time.
+    outcome = app.state.krellbot.jobs._run_portfolio({**_portfolio(packs), "id": "direct"}, None)
+    assert outcome["code"] == "series_misaligned" and outcome["portfolio"]["series"] == series
     assert "never trims one pack's data" in body["message"]
     # Words carry bar numbers only, never a raw epoch time.
     assert str(T0) not in body["message"] and str(T0 + H) not in body["message"]
@@ -793,6 +804,21 @@ def test_a_pack_the_research_lint_refuses_is_refused_as_a_single_run_refuses_it(
         ("kraken", "USDTZUSD", ("USDT", "USD")),
         ("kraken", "ETHZUSD", ("ETH", "USD")),
         ("kraken", "OPUSDT", ("OP", "USDT")),
+        # A base that ends in Z or X before a fiat or crypto code is read plain: Kraken writes
+        # a legacy quote code only after its legacy-era assets (XBTZUSD, ETHZUSD, USDTZUSD).
+        ("kraken", "AI16ZUSD", ("AI16Z", "USD")),
+        ("kraken", "AI16ZEUR", ("AI16Z", "EUR")),
+        ("kraken", "DYDXXBT", ("DYDX", "BTC")),
+        ("kraken", "DYDXETH", ("DYDX", "ETH")),
+        ("kraken", "IMXXBT", ("IMX", "BTC")),
+        ("kraken", "XBTZUSD", ("BTC", "USD")),
+        ("kraken", "DOGEZUSD", ("DOGE", "USD")),
+        # A legacy prefix doubled after another base reads two ways: refused, never guessed.
+        ("kraken", "AI16ZZUSD", None),
+        ("kraken", "DYDXXXBT", None),
+        # Coinbase has no legacy codes: its letters are read as written.
+        ("coinbase", "ETH-ZUSD", ("ETH", "ZUSD")),
+        ("coinbase", "XETH-USD", ("XETH", "USD")),
         # Bare symbols that read two ways are refused, never guessed.
         ("kraken", "XRPRLUSD", None),
         ("kraken", "XBTPYUSD", None),
@@ -942,7 +968,7 @@ def test_a_cancel_during_the_run_keeps_no_result_and_progress_counts_each_step(h
     document = body["portfolio"]
     # The engine finished, but a cancelled portfolio stores no result.
     assert document["status"] == "cancelled" and document["result"] is None
-    assert document == _side_car(home, job_id)
+    assert document == _served(_side_car(home, job_id))
     assert [entry["pack_id"] for entry in document["declared_order"]] == ["pack-a", "pack-b"]
     assert _job_file(home, job_id)["result"] is None
 
@@ -1192,11 +1218,14 @@ def test_the_run_id_covers_pack_order_starting_capital_and_costs(home: Path) -> 
     again = run_id(_portfolio([packs["A"], packs["B"]]))
     swapped = run_id(_portfolio([packs["B"], packs["A"]]))
     richer = run_id(_portfolio([packs["A"], packs["B"]], starting_capital="20000"))
-    padded = run_id(_portfolio([packs["A"], packs["B"]], starting_capital=CAPITAL + "0"))
+    padded = run_id(_portfolio([packs["A"], packs["B"]], starting_capital=CAPITAL + "00"))
     dearer = run_id(_portfolio([packs["A"], packs["B"]], fee_bps=11))
 
     assert forward["run_id"] == again["run_id"]
-    assert len({forward["run_id"], swapped["run_id"], richer["run_id"], padded["run_id"], dearer["run_id"]}) == 5
+    # Trailing zeros name the same capital, so the same run, echoed in one spelling.
+    assert padded["run_id"] == forward["run_id"] and padded["run_inputs"] == forward["run_inputs"]
+    assert padded["starting_capital"] == CAPITAL == padded["result"]["starting_capital"]
+    assert len({forward["run_id"], swapped["run_id"], richer["run_id"], dearer["run_id"]}) == 4
     inputs = forward["run_inputs"]
     assert set(inputs) == {
         "kind",
@@ -1323,8 +1352,24 @@ def test_the_shape_check_reads_no_file_and_never_echoes_the_request(home: Path, 
             "mixed_quotes",
             "Pack 2 is quoted in USD and pack 1 in RLUSD.",
         ),
-        (("kraken", "XRPRLUSD"), ("kraken", "XRPUSD"), "ambiguous_pair", "Pack 1: its pair has no dash"),
-        (("coinbase", "BTCPYUSD"), ("coinbase", "ETH-USD"), "ambiguous_pair", "Pack 1: its pair has no dash"),
+        (
+            ("kraken", "XRPRLUSD"),
+            ("kraken", "XRPUSD"),
+            "ambiguous_pair",
+            (
+                "Pack 1: its pair XRPRLUSD has no dash and reads as XRPRL in USD, or XRP in RLUSD. "
+                "Write it with a dash: XRPRL-USD or XRP-RLUSD."
+            ),
+        ),
+        (
+            ("coinbase", "BTCPYUSD"),
+            ("coinbase", "ETH-USD"),
+            "ambiguous_pair",
+            (
+                "Pack 1: its pair BTCPYUSD has no dash and reads as BTCPY in USD, or BTC in PYUSD. "
+                "Write it with a dash: BTCPY-USD or BTC-PYUSD."
+            ),
+        ),
         # Controls: already refused before the fix.
         (("coinbase", "BTC-PYUSD"), ("coinbase", "ETH-USD"), "mixed_quotes", "Pack 2 is quoted in USD and pack 1"),
         (("kraken", "ETH-USDT"), ("kraken", "ETH-USD"), "mixed_quotes", "Pack 2 is quoted in USD and pack 1 in USDT."),
@@ -1392,10 +1437,12 @@ def test_bars_shifted_inside_the_window_are_refused_even_at_equal_length(home: P
     # Bar 4 one millisecond late: the same six bars, one of them at another time.
     shifted.write_text(shifted.read_text(encoding="utf-8").replace(f"{T0 + 3 * H},", f"{T0 + 3 * H + 1},"))
     app, csrf, session = _session(home)
-    status, body = _submit_job(app, csrf, session, _portfolio([packs["A"], packs["B"]]))
-    assert status == 400 and body["code"] == "series_misaligned", body
+    body = _assert_refused_before_any_job(
+        app, csrf, session, home, _portfolio([packs["A"], packs["B"]]), "series_misaligned"
+    )
     assert body["message"].startswith("Bar 4 of pack 2 inside the window opens at another time than bar 4 of pack 1.")
-    assert body["series"] == {
+    outcome = app.state.krellbot.jobs._run_portfolio({**_portfolio([packs["A"], packs["B"]]), "id": "direct"}, None)
+    assert outcome["portfolio"]["series"] == {
         "pack": 2,
         "bar": 4,
         "ts_ms": T0 + 3 * H + 1,
@@ -1403,7 +1450,6 @@ def test_bars_shifted_inside_the_window_are_refused_even_at_equal_length(home: P
         "bars": 6,
         "expected_bars": 6,
     }
-    assert _list_jobs(app, csrf, session) == []
 
 
 def test_a_misaligned_window_found_at_run_time_keeps_its_bars_in_the_side_car(home: Path) -> None:
@@ -1553,3 +1599,107 @@ def test_one_pack_alone_spells_every_figure_as_its_single_run_does(home: Path) -
     assert [(f["ts_ms"], f["side"], f["price"], f["qty"], f["fee"], f["is_stop"]) for f in alone["fills"]] == flat
     assert stored["result"]["total_return_pct"] == net
     assert _EXPONENT.search(json.dumps(stored)) is None
+
+
+# ---------------------------------------------------------------------------
+# 12. Round two: ambiguous words, capital spelling, price cells, route caps
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "words"),
+    [
+        (
+            "AI16ZUSD",
+            "AI16ZZUSD",
+            (
+                "Pack 2: its pair AI16ZZUSD has no dash and reads as AI16ZZ in USD, or AI16Z in ZUSD. "
+                "Write it with a dash: AI16ZZ-USD or AI16Z-ZUSD."
+            ),
+        ),
+        (
+            "DYDXXBT",
+            "DYDXXXBT",
+            (
+                "Pack 2: its pair DYDXXXBT has no dash and reads as DYDXX in XBT, or DYDX in XXBT. "
+                "Write it with a dash: DYDXX-XBT or DYDX-XXBT."
+            ),
+        ),
+        (
+            "ETHUSD",
+            "SHIBUSD",
+            (
+                "Pack 2: its pair SHIBUSD has no dash and reads as SHIB in USD, or SHI in BUSD. "
+                "Write it with a dash: SHIB-USD or SHI-BUSD."
+            ),
+        ),
+    ],
+)
+def test_a_symbol_that_reads_two_ways_is_named_with_its_dashed_spellings(
+    home: Path, first: str, second: str, words: str
+) -> None:
+    a = _revision(home, _pack("pack-a", first))
+    b = _revision(home, _pack("pack-b", second))
+    data = str(_csv(home, "a.csv", BARS_A))
+    app, csrf, session = _session(home)
+    body = _assert_refused_before_any_job(
+        app,
+        csrf,
+        session,
+        home,
+        _portfolio([{"revision_id": a, "dataset_csv": data}, {"revision_id": b, "dataset_csv": data}]),
+        "ambiguous_pair",
+    )
+    assert body["message"] == words
+
+
+@pytest.mark.parametrize(("capital", "canonical"), [("10000.0", "10000"), ("10000.00", "10000"), ("2500.50", "2500.5")])
+def test_trailing_zeros_name_one_capital_and_one_run(home: Path, capital: str, canonical: str) -> None:
+    packs = _two_packs(home)
+    app, csrf, session = _session(home)
+    plain = _body(app, csrf, session, _run(app, csrf, session, _portfolio([packs["A"]], starting_capital=canonical)))
+    padded = _body(app, csrf, session, _run(app, csrf, session, _portfolio([packs["A"]], starting_capital=capital)))
+    assert padded["portfolio"]["run_id"] == plain["portfolio"]["run_id"]
+    assert padded["portfolio"]["run_inputs"]["starting_capital"] == canonical
+    assert padded["portfolio"]["starting_capital"] == canonical
+    # The engine ran with the canonical text: every figure, echo included, is the same text.
+    assert padded["portfolio"]["result"] == plain["portfolio"]["result"]
+
+
+@pytest.mark.parametrize("cell", ["NaN", "Infinity", "-5", "0", "0.0"])
+def test_a_price_that_is_not_a_number_above_zero_is_refused_at_submit(home: Path, cell: str) -> None:
+    packs = _two_packs(home)
+    broken = Path(packs["B"]["dataset_csv"])
+    broken.write_text(broken.read_text(encoding="utf-8").replace(f"{T0 + 4 * H},56,", f"{T0 + 4 * H},{cell},"))
+    app, csrf, session = _session(home)
+    body = _assert_refused_before_any_job(
+        app, csrf, session, home, _portfolio([packs["A"], packs["B"]]), "invalid_dataset"
+    )
+    assert body["message"] == "Pack 2: its dataset has a price that is not a number above zero."
+
+
+def test_each_pack_is_counted_in_full_beside_its_lists(home: Path) -> None:
+    packs = _two_packs(home)
+    app, csrf, session = _session(home)
+    document = _body(app, csrf, session, _run(app, csrf, session, _portfolio([packs["A"], packs["B"]])))["portfolio"]
+    assert document["list_cap"] == ROUTE_LIST_CAP
+    # Pack A filled its one entry at bar 3; pack B's entry there was not funded.
+    assert document["pack_counts"] == [
+        {"index": 0, "attempts": 1, "entries_filled": 1, "entries_not_funded": 0, "exits": 0, "stops": 0, "fills": 1},
+        {"index": 1, "attempts": 1, "entries_filled": 0, "entries_not_funded": 1, "exits": 0, "stops": 0, "fills": 0},
+    ]
+
+
+def test_the_route_cuts_each_list_at_its_cap_and_the_side_car_keeps_them_all(home: Path) -> None:
+    from krellbot.application.research_portfolio import route_document
+
+    attempt = {"bar": 0, "ts_ms": T0, "intent": "entry", "outcome": "insufficient_cash"}
+    pack = {"index": 0, "attempts": [attempt] * 600, "fills": [{"bar": 0}] * 501, "refusals": [{"bar": 0}] * 499}
+    document = {"result": {"packs": [pack], "equity_curve": [{"bar": 0}] * 3}, "pack_counts": [{"attempts": 600}]}
+    served = route_document(document)
+    [cut] = served["result"]["packs"]
+    assert (len(cut["attempts"]), len(cut["fills"]), len(cut["refusals"])) == (500, 500, 499)
+    assert "equity_curve" not in served["result"] and served["list_cap"] == 500
+    assert served["pack_counts"] == [{"attempts": 600}]
+    # The document it was given is untouched: the side-car keeps every entry and the curve.
+    assert len(document["result"]["packs"][0]["attempts"]) == 600 and len(document["result"]["equity_curve"]) == 3

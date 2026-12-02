@@ -96,6 +96,9 @@ MAX_CAPITAL_TEXT = 40
 MAX_COST_BPS = 10_000
 # The slippage multiplier, from 0 to this.
 MAX_SLIPPAGE_MULT = 100
+# The route sends at most this many of each pack's attempts, fills and refusals;
+# the side-car keeps them all, and ``pack_counts`` counts them in full.
+ROUTE_LIST_CAP = 500
 # A portfolio job's progress counts its steps: each pack read and checked, then the backtest.
 PORTFOLIO_PROGRESS_UNIT = "step"
 
@@ -207,8 +210,9 @@ class PortfolioRequestRefused(Exception):
     ``order`` is each pack's entry as far as preparation resolved it (see
     ``order_entry``), so a refused job still lists its declared order.
     ``series`` names, for ``series_misaligned`` only, the first bar that
-    differs as whole numbers (see ``_check_aligned``): the words carry bar
-    numbers, never a raw time, and the screen shows the times in local time.
+    differs as whole numbers (see ``_check_aligned``). It goes into the
+    job's side-car, never into the 400: research-job refusals are exactly
+    ``{code, message}``, and the words already name the bar numbers.
     """
 
     def __init__(self, code: str, message: str, order: list[dict] | None = None, series: dict | None = None) -> None:
@@ -219,12 +223,9 @@ class PortfolioRequestRefused(Exception):
         self.series = dict(series) if series is not None else None
 
     def refusal(self) -> dict:
-        """``{"code", "message"}``, and ``series`` beside them for a misaligned window."""
+        """``{"code", "message"}``: the research-job refusal shape, nothing else."""
 
-        out: dict = {"code": self.code, "message": self.message}
-        if self.series is not None:
-            out["series"] = dict(self.series)
-        return out
+        return {"code": self.code, "message": self.message}
 
 
 def _refusal(code: str, message: str) -> dict:
@@ -264,6 +265,18 @@ def _pack_refusal(number: int, entry: Any) -> dict | None:
     if pair is not None and not _is_text(pair):
         return _refusal(CODE_INVALID_PORTFOLIO, f"Pack {number} pair must be a non-empty string.")
     return None
+
+
+def canonical_capital(text: str) -> str:
+    """Starting capital as one spelling per value: trailing fractional zeros dropped, never exponent form.
+
+    ``10000``, ``10000.0`` and ``10000.00`` are all ``10000``; ``2500.50`` is
+    ``2500.5``. ``normalize`` writes a whole number as ``1E+4``, so the text
+    is formatted back to plain fixed-point. The engine, the side-car and the
+    run id all use this text, so one value names one run.
+    """
+
+    return format(Decimal(text).normalize(), "f")
 
 
 def _capital_refusal(value: Any) -> dict | None:
@@ -391,55 +404,111 @@ def _asset(venue: str, code: str) -> str:
     return _kraken_aliases().get(code, code)
 
 
-def _bare_readings(venue: str, symbol: str) -> set[tuple[str, str]]:
-    """Every ``(base, quote)`` a bare symbol can be read as, assets resolved.
+def _legacy_era_bases() -> frozenset[str]:
+    """The assets Kraken writes before a legacy quote code (``XBTZUSD``, ``ETHZUSD``, ``USDTZUSD``).
 
-    A USD-family quote reads after a base of two letters or more (three for
-    the rarer stablecoins). On Kraken a legacy quote code (``ZUSD``,
-    ``XXBT``, ...) after a base of three letters or more reads as that
-    asset and replaces the plain reading of the same letters
-    (``XBTZUSD`` is BTC/USD, not XBTZ/USD); ``XTZUSD``'s ``XT`` is too
-    short, so it stays XTZ/USD.
+    The three-letter halves of ``_KRAKEN_LEGACY_CODES`` (XBT, ETH, XRP, LTC,
+    XLM, ETC, ZEC, XMR, REP, MLN, XDG, and the fiat), their names elsewhere
+    (``data.instruments._KRAKEN_BASES``: BTC, DOGE) and USDT, the one
+    stablecoin Kraken keys this way (``USDTZUSD``). Kraken writes every
+    other asset plain: ``AI16ZUSD`` is AI16Z/USD and ``DYDXXBT`` is DYDX/BTC.
     """
 
-    readings: set[tuple[str, str]] = set()
+    from krellbot.data.instruments import _KRAKEN_BASES
+
+    return frozenset({code[1:] for code in _KRAKEN_LEGACY_CODES} | set(_KRAKEN_BASES) | {"USDT"})
+
+
+def _bare_splits(venue: str, symbol: str) -> dict[tuple[str, str], tuple[str, str]]:
+    """Every reading a bare symbol has: its ``(base, quote)`` assets, each with the letters it split into.
+
+    * A USD-family quote reads after a base of two letters or more (three
+      for the rarer stablecoins, so ``XBTUSD`` is never XB/TUSD).
+    * On Kraken, a legacy quote code (``ZUSD``, ``XXBT``, ...) reads as that
+      asset only after a legacy-era base (``_legacy_era_bases``), and then
+      replaces the plain reading of the same letters: ``XBTZUSD`` is
+      BTC/USD, ``USDTZUSD`` is USDT/USD. After any other base the plain
+      reading stands (``AI16ZUSD`` is AI16Z/USD), unless that base itself
+      ends in the code's prefix letter (``AI16ZZUSD``, ``DYDXXXBT``): it then
+      reads both ways and is refused, never guessed.
+    """
+
+    splits: dict[tuple[str, str], tuple[str, str]] = {}
+
+    def add(base: str, quote: str) -> None:
+        splits[(_asset(venue, base), _asset(venue, quote))] = (base, quote)
+
     for quote in _USD_QUOTES:
         base = symbol[: -len(quote)]
         if symbol.endswith(quote) and len(base) >= (2 if quote in _COMMON_QUOTES else 3):
-            readings.add((_asset(venue, base), _asset(venue, quote)))
+            add(base, quote)
     if venue == "kraken":
+        era = _legacy_era_bases()
         for code in sorted(_KRAKEN_LEGACY_CODES):
             base = symbol[:-4]
-            if symbol.endswith(code) and len(base) >= 3:
-                readings.discard((_asset(venue, symbol[:-3]), _asset(venue, code[1:])))
-                readings.add((_asset(venue, base), _asset(venue, code)))
-    return readings
+            if not symbol.endswith(code) or len(base) < 2:
+                continue
+            plain = (base + code[0], code[1:])
+            if base in era:
+                splits.pop((_asset(venue, plain[0]), _asset(venue, plain[1])), None)
+                add(base, code)
+            elif base.endswith(code[0]):
+                add(*plain)
+                add(base, code)
+    return splits
+
+
+def _bare_readings(venue: str, symbol: str) -> set[tuple[str, str]]:
+    """Every ``(base, quote)`` a bare symbol can be read as, assets resolved (``_bare_splits``)."""
+
+    return set(_bare_splits(venue, symbol))
+
+
+def ambiguous_words(venue: str, pair: str) -> str:
+    """Plain words for a bare symbol that reads two ways, naming it and its dashed spellings.
+
+    ``SHIBUSD reads as SHIB in USD, or SHI in BUSD. Write it with a dash:
+    SHIB-USD or SHI-BUSD.`` The pair is the pack's own market text
+    (``A-Z`` and ``0-9`` only, the pack lint's pattern).
+    """
+
+    text = pair.strip().upper()
+    splits = sorted(_bare_splits(venue, text).values(), key=lambda split: (len(split[1]), split))
+    readings = ", or ".join(f"{base} in {quote}" for base, quote in splits)
+    dashed = " or ".join(f"{base}-{quote}" for base, quote in splits)
+    return f"its pair {text} has no dash and reads as {readings}. Write it with a dash: {dashed}."
 
 
 def read_market(venue: str, pair: Any) -> tuple[str, str] | str:
     """The ``(base, quote)`` assets a pair names on ``venue``, or the refusal code of a pair that names none.
 
     * A pair written with a separator (``BTC-PYUSD``, ``XXBT/ZUSD``) splits
-      there, and each side is read as an asset: Kraken's legacy codes
-      (``XXBT``, ``XETH``, ``ZUSD``, ``ZEUR``, ...) drop their prefix and
+      there, and each side is read as an asset: on Kraken its legacy codes
+      (``XXBT``, ``XETH``, ``ZUSD``, ``ZEUR``, ...) drop their prefix, and
       Kraken's aliases resolve (``XBT`` is BTC, ``XDG`` is DOGE, the table
       ``data.instruments.native_pair`` uses). The separator is never thrown
       away: ``native_pair`` writes ``BTC-PYUSD`` as ``XBTPYUSD``, which no
       longer says where the quote starts.
     * A bare symbol splits where it can only be read one way: Kraken's
-      eight-letter legacy names by their two codes (``XXBTZUSD``), then a
-      USD-family quote (``PYUSD``, ``RLUSD``, ``FDUSD``, ``TUSD``,
-      ``BUSD``, ``USDT``, ``USDC``, ``USD``) or, on Kraken, a legacy quote
-      code (``_bare_readings``). A symbol that still reads two ways
-      (``XRPRLUSD`` is XRP/RLUSD or XRPRL/USD; ``BTCTUSD`` is BTC/TUSD or
-      BTCT/USD; ``SHIBUSD`` is SHI/BUSD or SHIB/USD) is ``ambiguous_pair``:
-      write it with a dash. A symbol none of those fit
-      splits as the paper venue splits it (``application.paper.base_quote``:
-      the last three letters, ``ETHXBT``).
+      eight-letter legacy names by their two codes (``XXBTZUSD``), then the
+      readings ``_bare_splits`` finds (a USD-family quote: ``PYUSD``,
+      ``RLUSD``, ``FDUSD``, ``TUSD``, ``BUSD``, ``USDT``, ``USDC``, ``USD``;
+      on Kraken a legacy quote code after a legacy-era base). A symbol that
+      reads two ways (``XRPRLUSD`` is XRP/RLUSD or XRPRL/USD; ``SHIBUSD`` is
+      SHI/BUSD or SHIB/USD) is ``ambiguous_pair``: write it with a dash. A
+      symbol none of those fit splits as the paper venue splits it
+      (``application.paper.base_quote``: the last three letters, ``ETHXBT``).
     * Anything else is ``invalid_pair``.
 
     Two packs on one market, however each spells it, read the same; a quote
     asset is compared the same way.
+
+    Known limits, by design: a two-letter base before a rarer stablecoin
+    reads as USD (``OPPYUSD`` is OPPY/USD, not OP/PYUSD); a USD-suffixed
+    stablecoin this list does not name reads as USD (``BTCAUSD`` is
+    BTCA/USD); and a five-letter bare symbol with a quote outside the USD
+    family has no reading (``OPEUR``: write ``OP-EUR``). No listed Kraken or
+    Coinbase pair hits these.
     """
 
     from krellbot.data.instruments import _HUMAN_PAIR
@@ -555,19 +624,26 @@ _PACK_MESSAGES: dict[str, str] = {
     "pack_has_several_markets": "the strategy trades on several markets; name its pair.",
     CODE_UNKNOWN_VENUE: f"its market's venue is not a research venue; use {VENUE_WORDS}.",
     CODE_INVALID_PAIR: "its pair cannot be read as a base and a quote asset.",
-    CODE_AMBIGUOUS_PAIR: (
-        "its pair has no dash and can be read as two markets (for example XRPRLUSD is XRP in RLUSD or XRPRL "
-        "in USD). Write it with a dash, such as XRP-RLUSD."
-    ),
     "unsupported_timeframe": "its timeframe is not supported.",
     "invalid_dataset": "its dataset could not be found or read.",
+    # Words for ``invalid_dataset`` when a bar's price is not a positive number.
+    "invalid_price": "its dataset has a price that is not a number above zero.",
     "empty_dataset": "no bars of its dataset fall inside the window.",
     "gapped_data": "its dataset has gaps.",
 }
 
 
-def _pack_refused(code: str, number: int, order: list[dict]) -> PortfolioRequestRefused:
-    return PortfolioRequestRefused(code, _pack_words(number, _PACK_MESSAGES[code]), order)
+def _pack_refused(code: str, number: int, order: list[dict], words: str | None = None) -> PortfolioRequestRefused:
+    return PortfolioRequestRefused(code, _pack_words(number, _PACK_MESSAGES[words or code]), order)
+
+
+def _priced(candle: Candle) -> bool:
+    """Whether every price of a bar is a finite Decimal above zero, as the engine needs to price it."""
+
+    return all(
+        isinstance(price, Decimal) and price.is_finite() and price > 0
+        for price in (candle.open, candle.high, candle.low, candle.close)
+    )
 
 
 def _markets(pack: dict) -> list[tuple[str, str]]:
@@ -650,6 +726,9 @@ def _identify(home: Path, number: int, entry: dict, order: list[dict]) -> dict:
     if venue not in PORTFOLIO_VENUES:
         raise _pack_refused(CODE_UNKNOWN_VENUE, number, order)
     identity = read_market(venue, pair)
+    if identity == CODE_AMBIGUOUS_PAIR:
+        # The words name the pack's own symbol and its dashed spellings.
+        raise PortfolioRequestRefused(identity, _pack_words(number, ambiguous_words(venue, pair)), order)
     if isinstance(identity, str):
         raise _pack_refused(identity, number, order)
     base, quote = identity
@@ -733,6 +812,9 @@ def _read_series(
     order[slot] = {**order[slot], "data_manifest_sha256": digest}
     if not candles:
         raise _pack_refused("empty_dataset", number, order)
+    # ``NaN``, ``Infinity``, ``0`` or ``-5`` parse as Decimals; the engine cannot price them.
+    if not all(_priced(candle) for candle in candles):
+        raise _pack_refused("invalid_dataset", number, order, words="invalid_price")
     timeframe, pair = pack["timeframe"], pack["pair"]
     try:
         check_gaps(candles, timeframe, pair=pair, allow_gaps=False)
@@ -882,10 +964,11 @@ def prepare_portfolio(
     fee_bps = payload.get("fee_bps")
     slippage_bps = payload.get("slippage_bps")
     slippage_mult = payload.get("slippage_mult")
+    capital = canonical_capital(payload["starting_capital"])
     return PreparedPortfolio(
         packs=tuple(prepared),
-        starting_capital=Decimal(payload["starting_capital"]),
-        starting_capital_text=payload["starting_capital"],
+        starting_capital=Decimal(capital),
+        starting_capital_text=capital,
         fee_bps=fee_bps if fee_bps is not None else _default_fee(first.venue),
         # The single research run's defaults (``ResearchService._run``).
         slippage_bps=slippage_bps if slippage_bps is not None else 5,
@@ -926,8 +1009,9 @@ def run_id_inputs(prepared: PreparedPortfolio, *, engine_version: str) -> dict:
 
     The packs are a list, so their order is part of the id. Each names its
     receipt identity (``pack_sha256``), the sha256 of the dataset bytes it
-    read and the market it ran. ``starting_capital`` is the exact decimal
-    text the engine ran with. ``slippage_mult`` is a float, as the single
+    read and the market it ran. ``starting_capital`` is the canonical
+    decimal text the engine ran with (``canonical_capital``: ``10000.00`` is
+    ``10000``), so one value names one run. ``slippage_mult`` is a float, as the single
     run id keeps it, so ``1`` and ``1.0`` name one run.
     """
 
@@ -1061,6 +1145,26 @@ def equity_summary(result: PortfolioResult) -> dict:
     }
 
 
+def pack_counts(result: PortfolioResult) -> list[dict]:
+    """Each pack's attempts counted in full: the route sends at most ``ROUTE_LIST_CAP`` of each list."""
+
+    counts = []
+    for pack in result.packs:
+        entries = [attempt for attempt in pack.attempts if attempt.intent == "entry"]
+        counts.append(
+            {
+                "index": pack.index,
+                "attempts": len(pack.attempts),
+                "entries_filled": sum(1 for attempt in entries if attempt.outcome != INSUFFICIENT_CASH),
+                "entries_not_funded": len(pack.refusals),
+                "exits": sum(1 for attempt in pack.attempts if attempt.intent == "exit"),
+                "stops": sum(1 for attempt in pack.attempts if attempt.intent == "stop"),
+                "fills": len(pack.fills),
+            }
+        )
+    return counts
+
+
 def refusal_count(result: PortfolioResult) -> int:
     return sum(1 for pack in result.packs for refusal in pack.refusals if refusal.code == INSUFFICIENT_CASH)
 
@@ -1068,6 +1172,14 @@ def refusal_count(result: PortfolioResult) -> int:
 # ---------------------------------------------------------------------------
 # The side-car document
 # ---------------------------------------------------------------------------
+
+
+def _echo_capital(value: Any) -> Any:
+    """A request's capital as the side-car echoes it: canonical when it is well-formed, else as sent."""
+
+    if _capital_refusal(value) is None:
+        return canonical_capital(value)
+    return value
 
 
 def new_portfolio_document(job_id: str, payload: dict) -> dict:
@@ -1085,7 +1197,7 @@ def new_portfolio_document(job_id: str, payload: dict) -> dict:
         "message": None,
         "run_id": None,
         "run_inputs": None,
-        "starting_capital": payload.get("starting_capital"),
+        "starting_capital": _echo_capital(payload.get("starting_capital")),
         "from_ms": payload.get("from_ms"),
         "to_ms": payload.get("to_ms"),
         "fee_bps": payload.get("fee_bps"),
@@ -1098,6 +1210,7 @@ def new_portfolio_document(job_id: str, payload: dict) -> dict:
         "series": None,
         "result": None,
         "refusal_count": None,
+        "pack_counts": None,
         "equity_summary": None,
     }
 
@@ -1110,6 +1223,7 @@ def prepared_document(job_id: str, payload: dict, prepared: PreparedPortfolio, *
         {
             "run_id": run_id,
             "run_inputs": inputs,
+            "starting_capital": prepared.starting_capital_text,
             "fee_bps": prepared.fee_bps,
             "slippage_bps": prepared.slippage_bps,
             "slippage_mult": prepared.slippage_mult,
@@ -1132,8 +1246,43 @@ def scored_document(document: dict, result: PortfolioResult) -> dict:
         "message": None,
         "result": result_json(result),
         "refusal_count": refusal_count(result),
+        "pack_counts": pack_counts(result),
         "equity_summary": equity_summary(result),
     }
+
+
+def route_document(document: dict) -> dict:
+    """The side-car as ``GET /api/v1/jobs/{id}/portfolio`` serves it; the side-car itself is not changed.
+
+    The result's per-bar ``equity_curve`` is left out (the screen reads
+    ``equity_summary``), and each pack's ``attempts``, ``fills`` and
+    ``refusals`` are cut to their first ``ROUTE_LIST_CAP`` entries.
+    ``pack_counts`` and ``refusal_count`` still count every one, and
+    ``list_cap`` names the cut, so nothing reads as fewer than it was.
+    """
+
+    served = {**document, "list_cap": ROUTE_LIST_CAP}
+    result = document.get("result")
+    if not isinstance(result, dict):
+        return served
+    packs = result.get("packs")
+    cut = {key: value for key, value in result.items() if key != "equity_curve"}
+    if isinstance(packs, list):
+        cut["packs"] = [
+            {
+                **pack,
+                **{
+                    key: pack[key][:ROUTE_LIST_CAP]
+                    for key in ("attempts", "fills", "refusals")
+                    if isinstance(pack.get(key), list)
+                },
+            }
+            if isinstance(pack, dict)
+            else pack
+            for pack in packs
+        ]
+    served["result"] = cut
+    return served
 
 
 def finished_document(document: dict, *, status: str, code: str | None, message: str | None) -> dict:
@@ -1146,5 +1295,6 @@ def finished_document(document: dict, *, status: str, code: str | None, message:
         "message": message,
         "result": None,
         "refusal_count": None,
+        "pack_counts": None,
         "equity_summary": None,
     }

@@ -71,6 +71,7 @@ from krellbot.application.research_portfolio import (
     portfolio_request_refusal,
     prepare_portfolio,
     prepared_document,
+    route_document,
     run_id_inputs,
     run_message,
     run_prepared,
@@ -2149,16 +2150,17 @@ class JobManager:
         ``portfolio`` is the job's side-car as last written: the declared
         order (each pack's revision, what it resolved to and the bytes it
         read), the run id and its inputs, and the engine's result (every
-        pack's attempts, fills and ``insufficient_cash`` refusals, the equity
-        curve and the return against total starting capital) once it scored,
-        or the code and fixed words of why not. ``state`` is the job's own
+        pack's attempts, fills and ``insufficient_cash`` refusals, and the
+        return against total starting capital) once it scored, or the code
+        and fixed words of why not. ``state`` is the job's own
         state now, and ``label`` its run label (``label_for``): a portfolio
         is a development run. A result is served only beside ``succeeded``:
         read between the worker's write and its state change, it is withheld.
-        The result's per-bar ``equity_curve`` stays in the side-car and is
-        left out of what this returns: the screen reads ``equity_summary``,
-        and the curve is most of the body (eight packs over 100k bars: about
-        18 of 42 MB).
+        It is served as ``research_portfolio.route_document`` cuts it: the
+        per-bar ``equity_curve`` stays in the side-car (the screen reads
+        ``equity_summary``), and each pack's attempts, fills and refusals are
+        cut to their first ``ROUTE_LIST_CAP``, with ``pack_counts`` and
+        ``refusal_count`` counting them all.
         The path is built from the known job's stored id, never from the
         caller's text. ``None`` covers an unknown job, a job of another kind
         and a side-car that cannot be read.
@@ -2175,9 +2177,7 @@ class JobManager:
             return None
         if state != JOB_STATE_SUCCEEDED and document.get("status") == STATUS_SCORED:
             document = finished_document(document, status=STATUS_NOT_RUN, code=None, message=None)
-        result = document.get("result")
-        if isinstance(result, dict) and "equity_curve" in result:
-            document = {**document, "result": {key: value for key, value in result.items() if key != "equity_curve"}}
+        document = route_document(document)
         label = self.label_for(stored_id)
         return {"state": state, "label": label["label"] if isinstance(label, dict) else None, "portfolio": document}
 
