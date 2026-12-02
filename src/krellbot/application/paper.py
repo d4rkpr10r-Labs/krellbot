@@ -1845,6 +1845,286 @@ def project_portfolio_history(home: Path) -> dict:
     return body
 
 
+# ---- account-wide exposure by asset (M30.9, read-only) -------------------------
+#
+# What the armed paper runs hold, per venue and coin, valued at the last paper
+# fill price and set against that venue's paper wallet value. Nothing here is
+# worked out a second time:
+#
+# * A run's quantity and its mark come from the M30.1 ledger
+#   (``project_paper_pnl_ledger``): its ``owned_qty`` (the fills its journal
+#   links to it, checked there against ``project_ownership``) and its ``mark``
+#   (the newest paper fill on its pair). So the ledger and this view never
+#   disagree, and every check the ledger flags on a run flags its coin here.
+# * The wallet value is Portfolio history's replayed equity
+#   (``_equity_by_quote`` over the venue's one ``(venue, quote)`` account from
+#   ``_equity_accounts``): the deposit read back from the wallet, replayed
+#   through every fill in that quote, as cash plus each coin at its pair's
+#   last fill. Its last point is the value here.
+#
+# Rows are per venue, coin and quote: a coin priced in USD and in USDT gives
+# two rows, and amounts in different quotes are never added. Only armed paper
+# runs count; coins from fills no run's journal links (external inventory)
+# and coins a stopped run left in place are in the wallet value, never in a
+# row. No caps and no correlation: it only shows what is held.
+
+ASSET_EXPOSURE_LABEL = "paper, last fill mark"
+# A share is the ratio of a row's value to its wallet's value, rounded half to even to this step.
+ASSET_EXPOSURE_SHARE_STEP = Decimal("1E-18")
+# Ledger notes that leave every coin on the venue in doubt.
+_EXPOSURE_VENUE_NOTES = ("fills_skipped", "fill_linked_to_two_runs", "order_records_unreadable", "wallet_unreadable")
+
+
+def _exposure_run_reasons(run: dict, *, wallet_exists: bool) -> set[str]:
+    """Why one armed run's quantity in the ledger may not be exact; empty when every check matches."""
+    reasons = set(run["figures"]["reasons"])  # a sale no run links may be its own
+    quantity, holding = run["quantity_check"], run["wallet_check"]
+    if quantity["status"] == "ambiguous":
+        reasons.add("journal_ambiguous")
+    if not wallet_exists:
+        # Nothing has filled; only a journal that records a holding makes that doubtful.
+        if quantity["journal_qty"] not in (None, "0"):
+            reasons.add("no_wallet")
+        return reasons
+    if quantity["status"] == "mismatch":
+        reasons.add("journal_differs")
+    elif quantity["status"] == "unchecked":
+        reasons.add("quantity_unchecked")
+    if holding["status"] == "mismatch":
+        reasons.add("owned_exceeds_wallet")  # never clamped: the fills' figure stays, flagged
+    elif holding["status"] == "unchecked":
+        reasons.add("wallet_unchecked")
+    return reasons
+
+
+def _exposure_coin_reasons(row: dict | None) -> set[str]:
+    """What the ledger's wallet row for a coin says about the runs' quantity of it."""
+    if row is None:
+        return set()
+    if row["reason"] == "owned_exceeds_wallet":
+        return {"owned_exceeds_wallet"}
+    if row["status"] == "unchecked" and row["reason"] in ("order_records_unreadable", "balance_unreadable"):
+        return {"order_records_unreadable" if row["reason"] == "order_records_unreadable" else "wallet_unreadable"}
+    return set()
+
+
+def _exposure_wallet_value(
+    home: Path, account: _EquityAccount | None, *, venue: str, quote: str
+) -> tuple[Decimal | None, int | None, str | None]:
+    """A venue's paper wallet value in ``quote`` as Portfolio history replays it, its time, and why it is unknown.
+
+    ``_equity_by_quote`` over this one account: the last point of its series,
+    which is the cash plus each coin priced in ``quote`` at its pair's last
+    fill, after the newest fill. Unknown (``None``) with ``no_account`` when no
+    paper run counts in that quote there, ``deposit_unknown`` when the deposit
+    can't be read back from the wallet (it holds none of ``quote``), and
+    ``no_fills`` before any fill in ``quote``: never the deposit alone shown as
+    a replay, never 0.
+    """
+    if account is None:
+        return None, None, "no_account"
+    series, _steps = _equity_by_quote(home, {(venue, quote): account}, {})
+    points = series.get(quote)
+    if points is None:
+        return None, None, "deposit_unknown"
+    if not points:
+        return None, None, "no_fills"
+    last = points[-1]
+    return Decimal(last["value"]), int(last["ts_ms"]), None
+
+
+def asset_exposure_share(value: Decimal | None, wallet_value: Decimal | None) -> tuple[Decimal | None, str | None]:
+    """``value / wallet_value`` as a Decimal ratio, rounded half to even to ``ASSET_EXPOSURE_SHARE_STEP``.
+
+    Unknown (``None``) with a reason whenever either side is: ``value_unknown``,
+    ``wallet_value_unknown``, or ``wallet_value_not_positive`` for a wallet
+    worth 0 or less. Never a guessed or zero share.
+    """
+    from decimal import localcontext
+
+    if value is None:
+        return None, "value_unknown"
+    if wallet_value is None:
+        return None, "wallet_value_unknown"
+    if wallet_value <= 0:
+        return None, "wallet_value_not_positive"
+    with localcontext() as ctx:
+        ctx.prec = _PNL_PRECISION
+        try:
+            return (value / wallet_value).quantize(ASSET_EXPOSURE_SHARE_STEP), None
+        except InvalidOperation:
+            return None, "share_out_of_range"
+
+
+def _exposure_rows(
+    home: Path, ledger: dict, accounts: dict[tuple[str, str], _EquityAccount], *, venue: str
+) -> tuple[list[dict], list[dict]]:
+    """One venue's asset rows (per wallet coin and quote) and its wallet values, from its M30.1 ledger."""
+    from decimal import localcontext
+
+    wallet = ledger["wallet"]
+    coin_rows = {row["asset"]: row for row in wallet["rows"]}
+    venue_reasons = set(ledger["notes"]) & set(_EXPOSURE_VENUE_NOTES)
+    # The wallet's coins differ from what its fills say, so the replayed value (from the fills) may not be the
+    # wallet's; cash can't do that, since the replay reads the deposit back from the actual cash.
+    differs = any(row["kind"] != "cash" and row["difference"] not in (None, "0") for row in wallet["rows"])
+    value_reasons = (venue_reasons & {"fills_skipped"}) | ({"wallet_differs_from_fills"} if differs else set())
+
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for run in ledger["runs"]:
+        if run["armed"]:
+            groups.setdefault(base_quote(run["pair"]), []).append(run)
+
+    wallets: dict[str, dict] = {}
+    rows: list[dict] = []
+    for (coin, quote), runs in groups.items():
+        if quote not in wallets:
+            if "wallet_unreadable" in venue_reasons:
+                value, as_of, why = None, None, "wallet_unreadable"
+            else:
+                value, as_of, why = _exposure_wallet_value(home, accounts.get((venue, quote)), venue=venue, quote=quote)
+            wallets[quote] = {
+                "venue": venue,
+                "quote": quote,
+                "equity": _pnl_text(value),
+                "equity_ts_ms": as_of,
+                "equity_reason": why,
+                "reasons": sorted(value_reasons),
+            }
+        pairs = list(dict.fromkeys(run["pair"] for run in runs))
+        marks = {run["pair"]: run["mark"] for run in runs if run["mark"] is not None}
+        reasons = set(venue_reasons) | _exposure_coin_reasons(coin_rows.get(coin)) | value_reasons
+        run_rows: list[dict] = []
+        for run in runs:
+            own = _exposure_run_reasons(run, wallet_exists=wallet["exists"])
+            reasons |= own
+            run_rows.append(
+                {
+                    "pack_id": run["pack_id"],
+                    "pair": run["pair"],
+                    "owned_qty": run["owned_qty"],
+                    "journal_qty": run["quantity_check"]["journal_qty"],
+                    "wallet_qty": run["wallet_check"]["wallet_qty"],
+                    "shortfall": run["wallet_check"]["shortfall"],
+                    "reasons": sorted(own),
+                }
+            )
+        with localcontext() as ctx:
+            ctx.prec = _PNL_PRECISION
+            owned = sum((Decimal(run["owned_qty"]) for run in runs), Decimal(0))
+            # No fill on a pair, no price: its coins' value is not known, never 0.
+            value = (
+                None
+                if any(pair not in marks for pair in pairs)
+                else sum((Decimal(run["owned_qty"]) * Decimal(marks[run["pair"]]["price"]) for run in runs), Decimal(0))
+            )
+        wallet_value = Decimal(wallets[quote]["equity"]) if wallets[quote]["equity"] is not None else None
+        share, share_reason = asset_exposure_share(value, wallet_value)
+        if share_reason == "wallet_value_unknown":
+            share_reason = wallets[quote]["equity_reason"]  # why the wallet's value isn't known
+        coin_row = coin_rows.get(coin)
+        rows.append(
+            {
+                "venue": venue,
+                "asset": runs[0]["base"],
+                "wallet_asset": coin,
+                "quote": quote,
+                "pairs": pairs,
+                "owned_qty": _pnl_text(owned),
+                "marks": [
+                    {
+                        "pair": pair,
+                        "source": marks[pair]["source"],
+                        "price": marks[pair]["price"],
+                        "ts_ms": marks[pair]["ts_ms"],
+                        "side": marks[pair]["side"],
+                    }
+                    for pair in pairs
+                    if pair in marks
+                ],
+                "value": _pnl_text(value),
+                "value_reason": None if value is not None else "no_fill",
+                "share": _pnl_text(share),
+                "share_reason": share_reason,
+                "figures": "not_exact" if reasons else "exact",
+                "reasons": sorted(reasons),
+                # What the wallet holds of the coin, and what every run's fills hold of it (stopped runs and other
+                # quotes included); the rest of the wallet's coin is never counted here.
+                "wallet_qty": coin_row["actual"] if coin_row is not None else None,
+                "held_by_all_runs": coin_row.get("owned_by_runs") if coin_row is not None else None,
+                "runs": run_rows,
+            }
+        )
+    return rows, list(wallets.values())
+
+
+def project_asset_exposure(home: Path, *, venue: str | None = None) -> dict | None:
+    """Account-wide paper exposure by asset: per venue and coin, what armed runs hold, at the last paper fill.
+
+    Read-only, over the same files the M30.1 ledger and Portfolio history read
+    (the journal, ``<home>/run/paper-<venue>.json``, the Outbox's exit intents
+    and the instrument snapshot). Never constructs a venue, writes, or reaches
+    the network; a live run is never read.
+
+    ``assets`` has one row per venue, wallet coin and quote that an armed
+    paper run trades, in declared (config) order:
+
+    * ``owned_qty``: the sum of each armed run's ``owned_qty`` in the M30.1
+      ledger. Never clamped to the wallet; a run whose fills hold more than
+      the wallet does is flagged ``owned_exceeds_wallet``.
+    * ``marks``: each pair's ledger mark, the newest paper fill on it
+      (``mark_source``: ``last_paper_fill``), with its time.
+    * ``value``: ``owned_qty`` at the mark, in ``quote``; ``None`` with
+      ``value_reason: no_fill`` while a pair has no fill.
+    * ``share``: ``value`` over the venue's wallet value in the same quote,
+      a Decimal ratio rounded half to even to ``1E-18``
+      (``asset_exposure_share``); ``None`` with ``share_reason`` when either
+      side is unknown or the wallet value is not positive.
+    * ``figures``: ``exact``, or ``not_exact`` with ``reasons`` when any run's
+      ledger check is ambiguous, partial, mismatched or unchecked, or the
+      wallet's coins differ from its fills.
+
+    ``wallets`` has, per venue and quote, the wallet value Portfolio history
+    replays (``_exposure_wallet_value``) and its time, or why it is unknown.
+    With ``venue``, only that venue; ``None`` when it has no armed paper run.
+    """
+    home = Path(home)
+    try:
+        config = kb_config.load_config(home)
+    except (OSError, ValueError):
+        config = kb_config.Config()
+    venues: list[str] = []
+    for armed in config.armed:
+        # Only a known venue names a paper wallet file under <home>/run.
+        if armed.mode == "paper" and armed.venue in kb_secrets.VENUES and armed.venue not in venues:
+            venues.append(armed.venue)
+    if venue is not None:
+        if venue not in venues:
+            return None
+        venues = [venue]
+    accounts = _equity_accounts(config, _read_journal_dicts(home)) if venues else {}
+    assets: list[dict] = []
+    wallets: list[dict] = []
+    for name in venues:
+        ledger = project_paper_pnl_ledger(home, venue=name)
+        if ledger is None:
+            continue
+        rows, values = _exposure_rows(home, ledger, accounts, venue=name)
+        assets.extend(rows)
+        wallets.extend(values)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "mode": "paper",
+        "presentation": "simulated",
+        "label": ASSET_EXPOSURE_LABEL,
+        "mark_source": PNL_LEDGER_MARK_SOURCE,
+        "share_step": format(ASSET_EXPOSURE_SHARE_STEP, "f"),
+        "venue": venue,
+        "wallets": wallets,
+        "assets": assets,
+    }
+
+
 # Cap keeps the wire bounded while preserving oldest→newest order for
 # outsider reproduction (drop the newest surplus, never reverse).
 FORWARD_PAPER_LEDGER_MAX_EVENTS = 5000
