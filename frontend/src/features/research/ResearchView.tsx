@@ -16,7 +16,9 @@ import {
   RESEARCH_SWEEP_MAX_SCENARIO_BPS,
   RESEARCH_SWEEP_MAX_TRIALS,
   RESEARCH_SWEEP_SELECTION_METRICS,
+  RESEARCH_WALK_FORWARD_MAX_FOLDS,
   SweepRefused,
+  WalkForwardRefused,
   HOLDOUT_LOCKS_UNREADABLE,
   holdoutRevealWords,
   type BatchMemberRequest,
@@ -42,6 +44,10 @@ import {
   type ResearchTrade,
   type SweepCostScenario,
   type SweepRunRequest,
+  type ResearchWalkForward,
+  type ResearchWalkForwardFold,
+  type ResearchWalkForwardWindow,
+  type WalkForwardRunRequest,
   type ResearchUncertainty,
   type StoredResult,
 } from "./client";
@@ -72,6 +78,7 @@ import "./ResearchView.local-preview.signal.css";
 import "./ResearchView.batch.signal.css";
 import "./ResearchView.resultLabel.signal.css";
 import "./ResearchView.sweep.signal.css";
+import "./ResearchView.walkForward.signal.css";
 
 export type { ResearchClient, StoredResult } from "./client";
 
@@ -2226,6 +2233,21 @@ export function ResearchView({
       ) : null}
       {client.submitSweep !== undefined && client.getSweep !== undefined ? (
         <SweepPanel
+          client={client}
+          revisionId={revisionId ?? null}
+          packPath={packPath}
+          datasetPath={datasetPath}
+          fromMs={fromMs}
+          toMs={toMs}
+          feeBps={feeBps}
+          slippageBps={slippageBps}
+          holdoutFrom={holdoutFrom}
+          holdoutTo={holdoutTo}
+          market={markets[marketIndex] ?? markets[0]}
+        />
+      ) : null}
+      {client.submitWalkForward !== undefined && client.getWalkForward !== undefined ? (
+        <WalkForwardPanel
           client={client}
           revisionId={revisionId ?? null}
           packPath={packPath}
@@ -4684,6 +4706,56 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
   );
 }
 
+type JobProgress = { done: number; total: number; unit: string };
+
+/**
+ * Follow a sweep or walk-forward job until it ends: `onWaiting` with its
+ * progress while it runs, `onEnded` once it reaches a terminal state, and
+ * `onUnreadable` after `SWEEP_UNREADABLE_LIMIT` failed reads in a row. It
+ * stops as soon as `isFollowed` reads false (a newer job, or unmount).
+ */
+async function followMultiRunJob(
+  client: ResearchClient,
+  id: string,
+  handlers: {
+    isFollowed: () => boolean;
+    onWaiting: (progress: JobProgress | null) => void;
+    onEnded: (snap: NonNullable<Awaited<ReturnType<ResearchClient["getJob"]>>>) => Promise<void>;
+    onUnreadable: () => void;
+  },
+): Promise<void> {
+  let unreadable = 0;
+  for (;;) {
+    if (!handlers.isFollowed()) {
+      return;
+    }
+    let snap: Awaited<ReturnType<ResearchClient["getJob"]>> = null;
+    try {
+      snap = await client.getJob(id);
+    } catch {
+      snap = null;
+    }
+    if (!handlers.isFollowed()) {
+      return;
+    }
+    if (snap !== null && BATCH_TERMINAL_STATES.has(snap.state)) {
+      await handlers.onEnded(snap);
+      return;
+    }
+    if (snap === null) {
+      unreadable += 1;
+      if (unreadable >= SWEEP_UNREADABLE_LIMIT) {
+        handlers.onUnreadable();
+        return;
+      }
+    } else {
+      unreadable = 0;
+      handlers.onWaiting(snap.progress ?? null);
+    }
+    await new Promise((resolve) => setTimeout(resolve, SWEEP_POLL_MS));
+  }
+}
+
 type SweepLoad =
   | { status: "waiting"; progress: { done: number; total: number; unit: string } | null }
   | { status: "loading" }
@@ -4801,43 +4873,20 @@ function SweepPanel({
     }
   };
 
-  const follow = async (id: string): Promise<void> => {
-    let unreadable = 0;
-    for (;;) {
-      if (followed.current !== id) {
-        return;
-      }
-      let snap: Awaited<ReturnType<ResearchClient["getJob"]>> = null;
-      try {
-        snap = await client.getJob(id);
-      } catch {
-        snap = null;
-      }
-      if (followed.current !== id) {
-        return;
-      }
-      if (snap !== null && BATCH_TERMINAL_STATES.has(snap.state)) {
+  const follow = (id: string): Promise<void> =>
+    followMultiRunJob(client, id, {
+      isFollowed: () => followed.current === id,
+      // Still running: keep following it, with Cancel sweep on offer.
+      onWaiting: (progress) => setLoad({ status: "waiting", progress }),
+      onEnded: async (snap) => {
         if (snap.state === "failed") {
           setJobError(snap.error ?? { code: "job_failed", message: "job failed" });
         }
         // Trials already done stay recorded, whatever state the sweep ended in.
         await readSweep(id);
-        return;
-      }
-      if (snap === null) {
-        unreadable += 1;
-        if (unreadable >= SWEEP_UNREADABLE_LIMIT) {
-          setLoad({ status: "failed", message: "the sweep job could not be read" });
-          return;
-        }
-      } else {
-        unreadable = 0;
-        // Still running: keep following it, with Cancel sweep on offer.
-        setLoad({ status: "waiting", progress: snap.progress ?? null });
-      }
-      await new Promise((resolve) => setTimeout(resolve, SWEEP_POLL_MS));
-    }
-  };
+      },
+      onUnreadable: () => setLoad({ status: "failed", message: "the sweep job could not be read" }),
+    });
 
   const handleRun = async (): Promise<void> => {
     const submitSweep = client.submitSweep;
@@ -5106,6 +5155,640 @@ function SweepPanel({
           </>
         ) : null}
         {load?.status === "loaded" ? <SweepResult sweep={load.sweep} /> : null}
+      </DisclosureSection>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Walk-forward evaluation (M29.10)
+// ---------------------------------------------------------------------------
+
+const WALK_FORWARD_TITLE = "Walk-forward";
+const WALK_FORWARD_SUMMARY = "Backtest · simulated · folds roll forward";
+const WALK_FORWARD_NOTE =
+  "Splits the setup's window into folds. Each fold runs every value the pack declares on its in-sample bars, " +
+  "picks the best, then scores that pick once on the out-of-sample bars right after them. " +
+  `At most ${RESEARCH_WALK_FORWARD_MAX_FOLDS} folds, ${RESEARCH_SWEEP_MAX_TRIALS} trials a fold and 15 minutes in all. ` +
+  "The dataset, window, market, costs and holdout come from the setup. No fold may touch a locked holdout.";
+const WALK_FORWARD_BASIS = "Backtest, simulated: never market performance, and never a holdout confirmation.";
+const WALK_FORWARD_NO_STRATEGY_ERROR = "Enter a pack path above, or open a saved revision, to run a walk-forward.";
+const WALK_FORWARD_NO_DATASET_ERROR = "Enter a dataset path above to run a walk-forward.";
+const WALK_FORWARD_BARS_ERROR = "Fold lengths must be whole numbers of bars, 1 or more.";
+const WALK_FORWARD_SUBMIT_BUSY_LABEL = "Submitting walk-forward…";
+const WALK_FORWARD_LOADING_LABEL = "Loading walk-forward…";
+const WALK_FORWARD_STATE_WORDS: Readonly<Record<string, string>> = {
+  queued: "Walk-forward queued",
+  running: "Walk-forward running",
+  cancelling: "Walk-forward cancelling",
+  succeeded: "Walk-forward finished",
+  failed: "Walk-forward failed",
+  cancelled: "Walk-forward cancelled",
+  interrupted: "Walk-forward stopped by a restart",
+};
+/** A fold's out-of-sample run that did not score, in words; its message follows. */
+const WALK_FORWARD_RESULT_WORDS: Readonly<Record<string, string>> = {
+  refused: "Refused",
+  not_scored: "Not scored",
+  not_run: "Not run yet",
+};
+const NO_VALUE = "—";
+
+function sentenceCase(text: string): string {
+  return text === "" ? text : `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}
+
+/** A fold window as plain local times and its bar count; the exact UTC stamps are the title. */
+function walkForwardWindowText(window: ResearchWalkForwardWindow): { text: string; title: string } {
+  const from = plainTime(window.from_ms);
+  const to = plainTime(window.to_ms);
+  return {
+    text: `${from.text} – ${to.text} · ${window.bars} bars`,
+    title: `${from.iso ?? NO_VALUE} to ${to.iso ?? NO_VALUE}`,
+  };
+}
+
+/** Exact decimal text from the engine, rounded only for the screen; the exact text is the title. */
+function walkForwardDecimalText(metricKey: string, value: string | null): { text: string; title: string | undefined } {
+  if (value === null) {
+    return { text: "unavailable", title: undefined };
+  }
+  const percent = sweepMetric(metricKey)?.percent ?? false;
+  const shown = percent ? formatPercent(value) : roundHalfEven(value, 2);
+  return { text: shown ?? "unavailable", title: value };
+}
+
+function describeWalkForwardProgress(progress: JobProgress | null): string {
+  if (progress === null || progress.unit !== "trial") {
+    return "Waiting for the walk-forward…";
+  }
+  return `Running the walk-forward: ${progress.done} of ${progress.total} trials done…`;
+}
+
+/** One fold row of the table: its windows, its choice, both values and the gap. */
+function WalkForwardFoldRow({ fold, metricKey }: { fold: ResearchWalkForwardFold; metricKey: string }): JSX.Element {
+  const id = `research-walk-forward-fold-${fold.fold}`;
+  const inWindow = walkForwardWindowText(fold.in_sample);
+  const outWindow = walkForwardWindowText(fold.out_of_sample);
+  const inValue = sweepMetricText(metricKey, fold.in_sample_value);
+  const result = fold.out_of_sample_result;
+  const scored = result.status === "scored";
+  const outValue = sweepMetricText(metricKey, result.value);
+  const gap = walkForwardDecimalText(metricKey, fold.gap);
+  return (
+    <tr
+      role="row"
+      data-testid={id}
+      className={`kbot-research__batch-row kbot-research__walk-forward-row--${result.status}`}
+    >
+      <th scope="row" role="rowheader" data-testid={`${id}-name`}>
+        <span className="kbot-research__batch-member-market">{`Fold ${fold.fold}`}</span>
+        <span className="kbot-research__walk-forward-trials" data-testid={`${id}-trials`}>
+          {`${fold.trials_recorded} of ${fold.trial_count} trials on record`}
+        </span>
+      </th>
+      <td
+        role="cell"
+        data-testid={`${id}-in-window`}
+        data-label="In-sample"
+        title={inWindow.title}
+        className="kbot-research__batch-wrap"
+      >
+        {inWindow.text}
+      </td>
+      <td
+        role="cell"
+        data-testid={`${id}-out-window`}
+        data-label="Out-of-sample"
+        title={outWindow.title}
+        className="kbot-research__batch-wrap"
+      >
+        {outWindow.text}
+      </td>
+      <td role="cell" data-testid={`${id}-chosen`} data-label="Chosen" className="kbot-research__batch-wrap">
+        {fold.chosen === null
+          ? "None chosen"
+          : `${fold.chosen.trial_id} · ${sweepParametersText(fold.chosen.parameters)}`}
+      </td>
+      <td
+        role="cell"
+        data-testid={`${id}-in-value`}
+        data-label="In-sample value"
+        title={inValue.title}
+        className={inValue.text === "unavailable" ? "kbot-research__per-year-value--unavailable" : undefined}
+      >
+        {inValue.text}
+      </td>
+      <td
+        role="cell"
+        data-testid={`${id}-out-value`}
+        data-label="Out-of-sample value (simulated)"
+        className="kbot-research__batch-wrap kbot-research__batch-result-cell"
+      >
+        {scored ? (
+          <>
+            <span title={outValue.title} data-testid={`${id}-out-value-number`}>
+              {outValue.text}
+            </span>
+            {result.label !== null ? (
+              <span className="kbot-research__batch-member-run-label" data-testid={`${id}-label`}>
+                {result.label}
+              </span>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <span data-testid={`${id}-out-words`}>
+              {`${WALK_FORWARD_RESULT_WORDS[result.status] ?? sentenceCase(result.status)}${
+                result.message !== null ? `: ${result.message}` : "."
+              }`}
+            </span>
+            <SweepCodeDetails code={result.code} testId={`${id}-details`} />
+          </>
+        )}
+      </td>
+      <td
+        role="cell"
+        data-testid={`${id}-gap`}
+        data-label="Gap"
+        title={gap.title}
+        className={gap.text === "unavailable" ? "kbot-research__per-year-value--unavailable" : undefined}
+      >
+        {gap.text}
+      </td>
+    </tr>
+  );
+}
+
+/** The walk-forward's result: labels, the plan, the fold table and its aggregate row. */
+function WalkForwardResult({ walkForward }: { walkForward: ResearchWalkForward }): JSX.Element {
+  const labels = walkForward.labels
+    .map((label) => SWEEP_LABEL_WORDS[label])
+    .filter((label): label is string => label !== undefined);
+  const metricKey = walkForward.selection.metric;
+  const metricLabel = sweepMetric(metricKey)?.label ?? metricKey;
+  const direction = walkForward.selection.direction === "lower" ? "lower is better" : "higher is better";
+  const state = WALK_FORWARD_STATE_WORDS[walkForward.state] ?? `Walk-forward ${walkForward.state}`;
+  const scored = walkForward.folds.filter((fold) => fold.out_of_sample_result.status === "scored").length;
+  const recorded = walkForward.folds.reduce((sum, fold) => sum + fold.trials_recorded, 0);
+  const plan = walkForward.plan;
+  const aggregate = walkForward.aggregate;
+  return (
+    <div className="kbot-research__sweep-result" data-testid="research-walk-forward-result">
+      <ul className="kbot-research__batch-labels" aria-label="Result labels">
+        {labels.map((label) => (
+          <li key={label} className="kbot-research__batch-label" data-testid="research-walk-forward-label">
+            {label}
+          </li>
+        ))}
+        <li className="kbot-research__batch-label" data-testid="research-walk-forward-basis">
+          {walkForward.basis === "backtest" ? "Backtest" : walkForward.basis}
+        </li>
+        <li className="kbot-research__batch-label" data-testid="research-walk-forward-out-of-sample-label">
+          {sentenceCase(walkForward.out_of_sample_label)}
+        </li>
+      </ul>
+      <p className="kbot-research__result-honesty" data-testid="research-walk-forward-honesty">
+        {RESULT_HONESTY_COPY}
+      </p>
+      <p className="kbot-research__panel-note" data-testid="research-walk-forward-note">
+        {walkForward.out_of_sample_note}
+      </p>
+      <p className="kbot-research__status" data-testid="research-walk-forward-summary">
+        {`${state}: ${scored} of ${plan.fold_count} folds scored out-of-sample; ${recorded} of ${walkForward.trial_count} trials on record.`}
+      </p>
+      <p className="kbot-research__panel-note" data-testid="research-walk-forward-plan">
+        {`Each fold has ${plan.in_sample_bars} in-sample bars, then ${plan.out_of_sample_bars} out-of-sample bars that start right after them. Each fold starts ${plan.step_bars} bars after the one before.`}
+        {plan.unused_bars > 0
+          ? ` The last ${plan.unused_bars} bars of the window fill no whole fold, so they were not used.`
+          : ""}
+      </p>
+      <p className="kbot-research__panel-note" data-testid="research-walk-forward-selection">
+        {`Each fold picks by ${metricLabel} (${direction}) on its in-sample bars only. A tie goes to the earliest trial. The gap is in-sample less out-of-sample.`}
+      </p>
+      {walkForward.stopped !== null ? (
+        <div className="kbot-research__sweep-note" data-testid="research-walk-forward-stopped">
+          <span data-testid="research-walk-forward-stopped-words">{walkForward.stopped.message}</span>
+          <SweepCodeDetails code={walkForward.stopped.code} testId="research-walk-forward-stopped-details" />
+        </div>
+      ) : null}
+      <div className="kbot-research__per-year-scroll kbot-research__batch-scroll">
+        <table
+          role="table"
+          className="kbot-research__per-year-table kbot-research__batch-table kbot-research__sweep-table kbot-research__walk-forward-table"
+          data-testid="research-walk-forward-folds"
+          aria-label="Walk-forward folds"
+        >
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">
+                Fold
+              </th>
+              <th scope="col" role="columnheader">
+                In-sample
+              </th>
+              <th scope="col" role="columnheader">
+                Out-of-sample
+              </th>
+              <th scope="col" role="columnheader">
+                Chosen
+              </th>
+              <th scope="col" role="columnheader">{`In-sample ${metricLabel}`}</th>
+              <th scope="col" role="columnheader">{`Out-of-sample ${metricLabel} (simulated)`}</th>
+              <th scope="col" role="columnheader">
+                Gap
+              </th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            {walkForward.folds.map((fold) => (
+              <WalkForwardFoldRow key={fold.fold} fold={fold} metricKey={metricKey} />
+            ))}
+            <tr
+              role="row"
+              data-testid="research-walk-forward-aggregate"
+              className="kbot-research__batch-row kbot-research__walk-forward-aggregate"
+            >
+              <th scope="row" role="rowheader">
+                <span className="kbot-research__batch-member-market">All folds (mean)</span>
+              </th>
+              {aggregate === null ? (
+                <td
+                  role="cell"
+                  colSpan={6}
+                  data-label="All folds"
+                  data-testid="research-walk-forward-aggregate-words"
+                  className="kbot-research__batch-wrap"
+                >
+                  No aggregate: the walk-forward did not run every fold.
+                </td>
+              ) : (
+                <>
+                  <td role="cell" data-label="In-sample" data-testid="research-walk-forward-aggregate-folds">
+                    {`Mean of ${aggregate.folds_paired} of ${aggregate.folds} folds`}
+                  </td>
+                  <td role="cell" data-label="Out-of-sample" data-testid="research-walk-forward-aggregate-scored">
+                    {`${aggregate.folds_scored} of ${aggregate.folds} folds scored`}
+                  </td>
+                  <td role="cell" data-label="Chosen">
+                    {NO_VALUE}
+                  </td>
+                  {(
+                    [
+                      ["in-value", "In-sample value", aggregate.in_sample_mean],
+                      ["out-value", "Out-of-sample value (simulated)", aggregate.out_of_sample_mean],
+                      ["gap", "Gap", aggregate.gap_mean],
+                    ] as const
+                  ).map(([key, label, value]) => {
+                    const shown = walkForwardDecimalText(metricKey, value);
+                    return (
+                      <td
+                        key={key}
+                        role="cell"
+                        data-label={label}
+                        data-testid={`research-walk-forward-aggregate-${key}`}
+                        title={shown.title}
+                        className={
+                          shown.text === "unavailable" ? "kbot-research__per-year-value--unavailable" : undefined
+                        }
+                      >
+                        {shown.text}
+                      </td>
+                    );
+                  })}
+                </>
+              )}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+type WalkForwardLoad =
+  | { status: "waiting"; progress: JobProgress | null }
+  | { status: "loading" }
+  | { status: "loaded"; walkForward: ResearchWalkForward }
+  | { status: "unavailable" }
+  | { status: "failed"; message: string };
+
+/**
+ * Walk-forward evaluation (M29.10, KRELL-SIGNAL-20261010), behind Advanced,
+ * beside the sweep. One research.walk_forward job rolls in-sample /
+ * out-of-sample folds over the setup's window: each fold runs the sweep's
+ * grid on its in-sample bars, picks by the chosen receipt metric, and scores
+ * that pick once on the bars right after. Every figure is a simulated
+ * backtest; the out-of-sample figures are never a holdout confirmation.
+ */
+function WalkForwardPanel({
+  client,
+  revisionId,
+  packPath,
+  datasetPath,
+  fromMs,
+  toMs,
+  feeBps,
+  slippageBps,
+  holdoutFrom,
+  holdoutTo,
+  market,
+}: SweepPanelProps): JSX.Element {
+  const [metric, setMetric] = useState(RESEARCH_SWEEP_SELECTION_METRICS[0].key);
+  const [inSampleBars, setInSampleBars] = useState("");
+  const [outOfSampleBars, setOutOfSampleBars] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  // The walk-forward job the panel follows; a newer one or unmount stops the old poll.
+  const followed = useRef<string | null>(null);
+  const [load, setLoad] = useState<WalkForwardLoad | null>(null);
+  const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  useEffect(
+    () => () => {
+      followed.current = null;
+    },
+    [],
+  );
+
+  const readWalkForward = async (id: string): Promise<void> => {
+    const getWalkForward = client.getWalkForward;
+    if (getWalkForward === undefined) {
+      return;
+    }
+    setLoad({ status: "loading" });
+    try {
+      const walkForward = await getWalkForward.call(client, id);
+      if (followed.current === id) {
+        setLoad(walkForward === null ? { status: "unavailable" } : { status: "loaded", walkForward });
+      }
+    } catch (err) {
+      if (followed.current === id) {
+        setLoad({ status: "failed", message: errorText(err) });
+      }
+    }
+  };
+
+  const follow = (id: string): Promise<void> =>
+    followMultiRunJob(client, id, {
+      isFollowed: () => followed.current === id,
+      // Still running: keep following it, with Cancel walk-forward on offer.
+      onWaiting: (progress) => setLoad({ status: "waiting", progress }),
+      onEnded: async (snap) => {
+        if (snap.state === "failed") {
+          setJobError(snap.error ?? { code: "job_failed", message: "job failed" });
+        }
+        // The folds already run stay on record, whatever state the walk-forward ended in.
+        await readWalkForward(id);
+      },
+      onUnreadable: () => setLoad({ status: "failed", message: "the walk-forward job could not be read" }),
+    });
+
+  const handleRun = async (): Promise<void> => {
+    const submitWalkForward = client.submitWalkForward;
+    if (submitInFlight.current || submitWalkForward === undefined) {
+      return;
+    }
+    if (!revisionId && packPath.trim() === "") {
+      setFormError(WALK_FORWARD_NO_STRATEGY_ERROR);
+      return;
+    }
+    if (datasetPath.trim() === "") {
+      setFormError(WALK_FORWARD_NO_DATASET_ERROR);
+      return;
+    }
+    const inBars = parseRequiredIntegerField(inSampleBars, WALK_FORWARD_BARS_ERROR);
+    const outBars = parseRequiredIntegerField(outOfSampleBars, WALK_FORWARD_BARS_ERROR);
+    if (!inBars.ok || !outBars.ok || inBars.value < 1 || outBars.value < 1) {
+      setFormError(WALK_FORWARD_BARS_ERROR);
+      return;
+    }
+    const request: WalkForwardRunRequest = {
+      selectionMetric: metric,
+      datasetPath,
+      inSampleBars: inBars.value,
+      outOfSampleBars: outBars.value,
+    };
+    const holdoutFromText = holdoutFrom.trim();
+    const holdoutToText = holdoutTo.trim();
+    if ((holdoutFromText === "") !== (holdoutToText === "")) {
+      setFormError("holdout bounds must both be set");
+      return;
+    }
+    const fields: Array<[OptionalInteger, (value: number | undefined) => void]> = [
+      [parseOptionalIntegerField(fromMs, "From must be an integer timestamp"), (v) => (request.fromMs = v)],
+      [parseOptionalIntegerField(toMs, "To must be an integer timestamp"), (v) => (request.toMs = v)],
+      [
+        parseOptionalIntegerField(feeBps, "Fee basis points must be a nonnegative integer"),
+        (v) => (request.feeBps = v),
+      ],
+      [parseOptionalIntegerField(slippageBps, SLIPPAGE_ERROR), (v) => (request.slippageBps = v)],
+      [
+        parseOptionalIntegerField(holdoutFromText, "Holdout from must be a finite safe integer"),
+        (v) => (request.holdoutFromMs = v),
+      ],
+      [
+        parseOptionalIntegerField(holdoutToText, "Holdout to must be a finite safe integer"),
+        (v) => (request.holdoutToMs = v),
+      ],
+    ];
+    for (const [field, assign] of fields) {
+      if (!field.ok) {
+        setFormError(field.error);
+        return;
+      }
+      assign(field.value);
+    }
+    if (revisionId) {
+      request.revisionId = revisionId;
+    } else {
+      request.packPath = packPath;
+    }
+    if (market !== undefined) {
+      request.venue = market.venue;
+      request.pair = market.pair;
+    }
+    setFormError(null);
+    setJobError(null);
+    setCancelError(null);
+    submitInFlight.current = true;
+    setSubmitting(true);
+    try {
+      const summary = await submitWalkForward.call(client, request);
+      followed.current = summary.id;
+      setJobId(summary.id);
+      setLoad({ status: "waiting", progress: null });
+      void follow(summary.id);
+    } catch (err) {
+      setJobError(
+        err instanceof WalkForwardRefused
+          ? { code: err.code, message: err.message }
+          : {
+              code: "submit_failed",
+              message: `Could not submit the walk-forward (${errorText(err)}). Check the workstation is running.`,
+            },
+      );
+    } finally {
+      submitInFlight.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async (): Promise<void> => {
+    if (jobId === null) {
+      return;
+    }
+    setCancelError(null);
+    try {
+      await client.cancelJob(jobId);
+    } catch (err) {
+      setCancelError(
+        `Cancel walk-forward failed: ${errorText(err)}. It may still be running; check its state before you try again.`,
+      );
+    }
+  };
+
+  const waiting = load?.status === "waiting";
+  return (
+    <section
+      className="kbot-research__panel kbot-research__sweep kbot-research__walk-forward"
+      data-testid="research-walk-forward"
+    >
+      <DisclosureSection
+        bare
+        title={WALK_FORWARD_TITLE}
+        summary={WALK_FORWARD_SUMMARY}
+        badge="Advanced"
+        badgeTone="advanced"
+        forceOpen={load !== null || jobError !== null || formError !== null}
+        data-testid="research-walk-forward-disclosure"
+      >
+        <p className="kbot-research__panel-note">{WALK_FORWARD_NOTE}</p>
+        <p className="kbot-research__panel-note" data-testid="research-walk-forward-basis-note">
+          {WALK_FORWARD_BASIS}
+        </p>
+        <div className="kbot-research__sweep-scenario">
+          <label className="kbot-research__field" htmlFor="kbot-research-walk-forward-in">
+            <span className="kbot-research__field-label">In-sample bars</span>
+            <input
+              id="kbot-research-walk-forward-in"
+              className="kbot-research__input"
+              type="text"
+              inputMode="numeric"
+              value={inSampleBars}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => setInSampleBars(event.target.value)}
+              autoComplete="off"
+            />
+          </label>
+          <label className="kbot-research__field" htmlFor="kbot-research-walk-forward-out">
+            <span className="kbot-research__field-label">Out-of-sample bars</span>
+            <input
+              id="kbot-research-walk-forward-out"
+              className="kbot-research__input"
+              type="text"
+              inputMode="numeric"
+              value={outOfSampleBars}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => setOutOfSampleBars(event.target.value)}
+              autoComplete="off"
+            />
+          </label>
+        </div>
+        <label className="kbot-research__field" htmlFor="kbot-research-walk-forward-metric">
+          <span className="kbot-research__field-label">Each fold picks the best by</span>
+          <select
+            id="kbot-research-walk-forward-metric"
+            className="kbot-research__input"
+            value={metric}
+            onChange={(event: ChangeEvent<HTMLSelectElement>) => setMetric(event.target.value)}
+          >
+            {RESEARCH_SWEEP_SELECTION_METRICS.map((option) => (
+              <option key={option.key} value={option.key}>
+                {`${option.label} (${option.direction} is better)`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="kbot-research__runbar kbot-research__batch-actions">
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-walk-forward-run"
+            aria-busy={submitting}
+            disabled={submitting}
+            onClick={() => {
+              void handleRun();
+            }}
+          >
+            {submitting ? WALK_FORWARD_SUBMIT_BUSY_LABEL : "Run walk-forward"}
+          </button>
+          {jobId !== null && waiting ? (
+            <button
+              type="button"
+              className="kbot-research__action"
+              data-testid="research-walk-forward-cancel"
+              onClick={() => {
+                void handleCancel();
+              }}
+            >
+              Cancel walk-forward
+            </button>
+          ) : null}
+          {jobId !== null ? (
+            <p className="kbot-research__job" data-testid="research-walk-forward-job-id">
+              <b>walk-forward job</b> {jobId}
+            </p>
+          ) : null}
+        </div>
+        {formError !== null ? (
+          <p className="kbot-research__error" role="alert" data-testid="research-walk-forward-error">
+            {formError}
+          </p>
+        ) : null}
+        {cancelError !== null ? (
+          <p className="kbot-research__error" role="alert" data-testid="research-walk-forward-cancel-error">
+            {cancelError}
+          </p>
+        ) : null}
+        {jobError !== null ? (
+          <div className="kbot-research__error" role="alert" data-testid="research-walk-forward-job-error">
+            <span data-testid="research-walk-forward-job-error-words">{jobError.message}</span>
+            <SweepCodeDetails code={jobError.code} testId="research-walk-forward-job-error-details" />
+          </div>
+        ) : null}
+        {load?.status === "waiting" || load?.status === "loading" ? (
+          <p className="kbot-research__status" data-testid="research-walk-forward-status" aria-live="polite">
+            <span className="kbot-research__status-dot" aria-hidden="true" />
+            {load.status === "waiting" ? describeWalkForwardProgress(load.progress) : WALK_FORWARD_LOADING_LABEL}
+          </p>
+        ) : null}
+        {load?.status === "unavailable" ? (
+          <p className="kbot-research__status" data-testid="research-walk-forward-unavailable">
+            This walk-forward has no recorded folds.
+          </p>
+        ) : null}
+        {load?.status === "failed" ? (
+          <>
+            <p className="kbot-research__error" role="alert" data-testid="research-walk-forward-read-error">
+              Reading the walk-forward failed ({load.message}). Use Load walk-forward to try again.
+            </p>
+            {jobId !== null ? (
+              <button
+                type="button"
+                className="kbot-research__action"
+                data-testid="research-walk-forward-load"
+                onClick={() => {
+                  void readWalkForward(jobId);
+                }}
+              >
+                Load walk-forward
+              </button>
+            ) : null}
+          </>
+        ) : null}
+        {load?.status === "loaded" ? <WalkForwardResult walkForward={load.walkForward} /> : null}
       </DisclosureSection>
     </section>
   );
