@@ -117,6 +117,98 @@ long or flat, plus a stop price.
 Save that as `~/.krellbot/packs/trend-follow.json`, then run `krellbot lint
 ~/.krellbot/packs/trend-follow.json`.
 
+### Trigger semantics
+
+This is how `entry` and `exit` are read today in a backtest
+(`backtest/engine.py`) and on paper (the scheduled tick, `run.tick`). Both
+decide with the same evaluator, `pack/evaluate.py`. Rehearsal runs the same
+tick over complete synthetic sample bars, so the rules behave the same there.
+
+**Closed bars only.** The rules are checked after a bar closes, never on a
+bar that is still forming. A backtest treats every bar it is given as
+closed: a signal on the close of bar t fills at the open of bar t+1. On
+paper, the tick drops a bar that is still forming before it evaluates the
+pack, and it decides the latest closed bar once. If the tick missed a bar, it
+does not decide that bar on its own: an event that was true only on the
+missed bar is not acted on, while a state that still holds is. The
+protective stop is the one exception, because price triggers it during a
+bar. A backtest fills it on the bar whose low reaches it. The paper venue
+fills it when the low of a later closed bar, or of the bar still forming,
+reaches it. Both fill it at the lower of the stop and the bar's open, less
+slippage. The stop's price can differ, though: on paper the tick raises it on
+each later bar where the entry rule still holds and the new price is higher,
+while a backtest keeps the stop set on the entry signal bar, so one bar can
+stop paper out and leave the backtest long (see `docs/milestones/PARKING.md`).
+
+**Event versus state.** Every leaf is one or the other.
+
+- An event, `crosses_above` or `crosses_below`, is true only on the closed
+  bar where the left side moves across the right side: `crosses_above` from
+  at or below on the bar before to above on this bar, `crosses_below` from
+  at or above to below. It is false on the first bar, and false while either
+  side has no value on either bar.
+- A state, `>`, `<`, `>=` or `<=`, compares the two sides on this bar only,
+  so it is true on every closed bar while it holds.
+- `all` is true when every child is, and `any` when at least one is. So an
+  `all` with an event leg is true only on a bar where that event is true,
+  and an `any` with a state leg is true on every bar that state holds.
+
+The strategy explanation shows each rule's kind ("Event: true only on the
+bar where it crosses", "State: true while it holds"), and so does the
+selected bar of a Research trace.
+
+**Re-entry after an exit or a stop.** The evaluator reads only the pack and
+the bars, never the position or the last exit. So after an exit or a stop,
+an entry whose state legs still hold can buy again on the first bar that
+counts (below) on which the entry rule is true and the exit rule is not. An
+entry that needs an event waits for a new crossing.
+
+- Backtest, after an exit: the exit signal on bar t sells at the open of
+  bar t+1, and an entry signal on bar t+1 counts: it buys at the open of
+  bar t+2.
+- Backtest, after a stop: the bar the stop fills on decides nothing more, so
+  its own entry signal does not count. The first that counts is on the next
+  bar, and it buys at the open of the bar after that.
+- Paper, after an exit: the tick that decides bar t sells, and the entry
+  signal on bar t+1 counts.
+- Paper, after a stop: the paper venue fills the stop before the tick
+  decides, and the tick then decides the latest closed bar with nothing
+  owned, so the same tick can buy again. On paper the stop bar's own entry
+  signal counts, and a stop on the bar still forming can be followed by a
+  buy during that bar. Here the backtest and paper differ, and no test pins
+  the paper side or the difference yet (see `docs/milestones/PARKING.md`).
+
+**No cooldown today.** No pack field makes a strategy wait after an exit or
+a stop: the schema has none, and neither the backtest nor the paper tick
+counts bars since the last exit. A strategy whose entry still holds can buy
+again on the first bar the rules above allow. On paper, controls outside the
+pack can still hold that buy, the same-tick buy after a stop included: Pause
+new buys, a daily loss limit, Close position (which pauses new buys until
+you resume them), the kill switch, and a lapsed license for a pack that
+needs one.
+
+**Exit precedence.** On one closed bar the evaluator decides in this order:
+
+1. Warmup: if any indicator the rules use has no value on the bar, the bar
+   decides nothing, neither an entry nor an exit. A resting stop still
+   protects the position.
+2. Exit: if the exit rule is true, the bar is an exit, even when the entry
+   rule is true too.
+3. Entry: if the entry rule is true, the bar is an entry. If the stop price
+   cannot be computed on that bar (an ATR stop still warming up), the bar
+   decides nothing.
+4. Otherwise the bar is flat. A flat bar sells nothing: the entry rule
+   ceasing to hold never sells a position. Of the rules, only the exit rule
+   and the stop sell. On paper two other things sell: Close position, and
+   the tick itself when it re-places a missing stop and the paper venue
+   refuses it (for example, for a quantity below the pair's minimum order),
+   so the position is not left without a stop.
+
+The stop comes first of all. It fills during the bar, before that bar's rules
+are checked, and in a backtest it takes the place of an exit queued for that
+bar's open. On an exit bar the paper tick cancels the resting stop and sells
+everything the strategy owns; it does not place a new stop on that bar.
+
 ### Sweep parameters
 
 `parameters` lists the numbers in a pack that a sweep may vary, and the values
