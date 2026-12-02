@@ -1984,9 +1984,8 @@ def _exposure_value_reason(
     if reasons & set(_EXPOSURE_HOLDING_UNKNOWN):
         return "holding_unknown"
     exceeds = "owned_exceeds_wallet" in reasons
-    for run in runs:
-        held = run["wallet_check"]["wallet_qty"]
-        exceeds = exceeds or (held is not None and Decimal(run["owned_qty"]) > Decimal(held))
+    # The coin row totals every run's fills of the coin, so it also catches one run's shortfall that the ledger
+    # left unchecked (order records unreadable) and a shortfall only the runs together make.
     if coin_row is not None and coin_row["actual"] is not None and coin_row.get("owned_by_runs") is not None:
         exceeds = exceeds or Decimal(coin_row["owned_by_runs"]) > Decimal(coin_row["actual"])
     if exceeds:

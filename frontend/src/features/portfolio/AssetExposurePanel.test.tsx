@@ -653,7 +653,8 @@ describe("Exposure by asset reads the wire carefully", () => {
     expect(sharePercent("0.000000000000000001")).toBe("under 0.01%");
     // Half to even on the digits, never a float: 0.00125 is 0.125%, which rounds to 0.12%.
     expect(sharePercent("0.00125")).toBe("0.12%");
-    // 14.505% is a tie on the digits (half to even: 14.50%); through a float it reads 14.51%.
+    // 1.215% is a tie on the digits, so half to even gives 1.22%; as a float, 0.01215 x 100 is 1.2149999…, 1.21%.
+    expect(sharePercent("0.01215")).toBe("1.22%");
     expect(sharePercent("0.14505")).toBe("14.50%");
   });
 
