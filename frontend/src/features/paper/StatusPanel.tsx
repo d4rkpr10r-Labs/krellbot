@@ -21,6 +21,7 @@ import type {
 } from "./client";
 import { PaperStatusCsvExport } from "./PaperStatusCsvExport";
 import { PaperPnlPositionChart } from "./PaperPnlPositionChart";
+import { PaperPnlLedger, hasPnlLedger } from "./PaperPnlLedger";
 import { RehearsalPanel } from "./RehearsalPanel";
 import { TradingViewAlertPreview } from "./TradingViewAlertPreview";
 import { PaperHealthDetails, usePaperHealth } from "./paperHealth";
@@ -2096,6 +2097,22 @@ export function StatusPanel({
               readable={detailsReadable}
               pair={state.status?.pair}
             />
+            {/* M30.1: the paper P&L ledger for this market, beside (never
+                inside) the Owned position sentence, which stays as it is.
+                Read through the client's `getPnlLedger`; a client without it
+                shows no ledger. Re-read with the chart's counters. Its key
+                is its own: a sibling key shared with the loss-limit control
+                would make React duplicate it. */}
+            {hasPnlLedger(client) && chartMarket !== undefined ? (
+              <PaperPnlLedger
+                key={`ledger ${chartMarket.venue} ${chartMarket.pair}`}
+                client={client}
+                venue={chartMarket.venue}
+                pair={chartMarket.pair}
+                packId={state.status?.pack_id}
+                refreshKey={armEpoch + runRereads}
+              />
+            ) : null}
             {/* P&L + position (or mark) series from journal/export APIs,
                 for the strategy this status shows. One read per armed
                 mount / armEpoch bump / refreshKey bump / market change
