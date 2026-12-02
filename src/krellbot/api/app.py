@@ -2987,8 +2987,9 @@ def create_app(
         bytes it read), the run id over that order, the starting capital,
         costs, window and engine version, and, once the job succeeded, every
         pack's attempts, fills and ``insufficient_cash`` refusals, the equity
-        curve and the return against total starting capital, all exact
-        decimal text. ``state`` is the job's own state now and ``label`` its
+        line in brief (lowest and highest close) and the return against total
+        starting capital, all exact plain decimal text. The per-bar equity
+        curve stays in the side-car and is not served. ``state`` is the job's own state now and ``label`` its
         run label (development). Nothing here names a path, and refusals
         carry fixed words chosen by code. These are backtest figures,
         simulated, never market performance. An unknown job is 404

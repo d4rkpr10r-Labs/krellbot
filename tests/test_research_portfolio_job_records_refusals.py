@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 import time
 from decimal import Decimal, InvalidOperation
@@ -46,6 +47,7 @@ from krellbot.application.research_portfolio import (
     MAX_PORTFOLIO_PACKS,
     market_identity,
     portfolio_request_refusal,
+    read_market,
     run_message,
 )
 from krellbot.application.strategy import StrategyDraftService
@@ -101,6 +103,7 @@ DOCUMENT_KEYS = {
     "quote",
     "timeframe",
     "declared_order",
+    "series",
     "result",
     "refusal_count",
     "equity_summary",
@@ -285,6 +288,19 @@ def _side_car(home: Path, job_id: str) -> dict:
     return json.loads((home / "research-portfolios" / f"{job_id}.json").read_text(encoding="utf-8"))
 
 
+def _served(document: dict) -> dict:
+    """The side-car as the route serves it: the per-bar equity curve stays on disk."""
+
+    result = document.get("result")
+    if not isinstance(result, dict):
+        return document
+    return {**document, "result": {key: value for key, value in result.items() if key != "equity_curve"}}
+
+
+# Exponent spelling (``7E-8``, ``0E-17``): research's side-cars never write it, nor does a portfolio.
+_EXPONENT = re.compile(r'"-?[0-9.]+E[+-]?[0-9]+"')
+
+
 def _job_file(home: Path, job_id: str) -> dict:
     return json.loads((home / "research-jobs" / f"{job_id}.json").read_text(encoding="utf-8"))
 
@@ -314,8 +330,12 @@ def test_an_unfunded_second_pack_is_a_typed_refusal_in_the_stored_result(home: P
     body = _body(app, csrf, session, job_id)
     assert body["job_id"] == job_id and body["state"] == "succeeded"
     document = body["portfolio"]
-    # The route serves the side-car as written, outside research-jobs/.
-    assert document == _side_car(home, job_id)
+    # The route serves the side-car as written, outside research-jobs/, without the per-bar curve.
+    stored = _side_car(home, job_id)
+    assert document == _served(stored)
+    assert "equity_curve" not in document["result"]
+    assert [point["bar"] for point in stored["result"]["equity_curve"]] == [0, 1, 2, 3, 4, 5]
+    assert document["series"] is None
     assert document["status"] == "scored" and document["code"] is None and document["message"] is None
     assert document["basis"] == "backtest" and document["labels"] == ["simulated"]
     assert document["refusal_count"] == 1
@@ -343,8 +363,9 @@ def test_an_unfunded_second_pack_is_a_typed_refusal_in_the_stored_result(home: P
     assert Decimal(refusal["fill_price"]) == 50
     assert Decimal(refusal["available_cash"]) == LEFTOVER == Decimal(refusal["wanted_notional"])
     assert Decimal(refusal["cost_minimum"]) == B_LOT_COST
-    # The engine's own text for 0.000000499: exact, never a float.
-    assert (refusal["available_cash"], refusal["cost_minimum"]) == ("4.99E-7", "5.005E-7")
+    # Exact plain decimal text for 0.000000499: never a float, never exponent form.
+    assert (refusal["available_cash"], refusal["cost_minimum"]) == ("0.000000499", "0.0000005005")
+    assert _EXPONENT.search(json.dumps(stored)) is None
 
     # Return against total starting capital: A's 100.00000001 at the last close, plus the cash left.
     final = LEFTOVER + A_QTY * 112
@@ -502,6 +523,11 @@ def _assert_refused_before_any_job(app, csrf: str, session: str, home: Path, pay
         (("kraken", "SUIUSD"), ("kraken", "SUI-USD")),
         (("kraken", "XETHZUSD"), ("kraken", "ETH-USD")),
         (("coinbase", "BTC-USD"), ("coinbase", "BTCUSD")),
+        # Kraken's own asset codes written beside a dash are the same assets.
+        (("kraken", "ETH-ZUSD"), ("kraken", "ETH-USD")),
+        (("kraken", "XXBT-USD"), ("kraken", "BTC-USD")),
+        (("kraken", "XETH-ZUSD"), ("kraken", "ETHUSD")),
+        (("kraken", "BTC-ZEUR"), ("kraken", "XBTEUR")),
     ],
 )
 def test_one_market_spelled_two_ways_is_refused(home: Path, first, second) -> None:
@@ -573,6 +599,9 @@ def test_more_packs_than_the_cap_are_refused_with_the_arithmetic(home: Path) -> 
         ("0", "starting_capital_out_of_range"),
         ("0.000", "starting_capital_out_of_range"),
         ("1E4", "invalid_portfolio"),
+        # Leading zeros name the same capital as another text: refused, so the run id has one spelling.
+        ("010000", "invalid_portfolio"),
+        ("00.5", "invalid_portfolio"),
         ("-5", "invalid_portfolio"),
         ("NaN", "invalid_portfolio"),
         ("10,000", "invalid_portfolio"),
@@ -615,16 +644,26 @@ def test_a_venue_outside_the_research_whitelist_is_refused(home: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("b_bars", "b_start", "words"),
+    ("b_bars", "b_start", "words", "series"),
     [
         # B starts one bar later: its first bar in the window is A's second.
-        (BARS_B, T0 + H, "Bar 1 of pack 2 inside the window is at"),
+        (
+            BARS_B,
+            T0 + H,
+            "Bar 1 of pack 2 inside the window opens at another time than bar 1 of pack 1.",
+            {"pack": 2, "bar": 1, "ts_ms": T0 + H, "expected_ts_ms": T0, "bars": 5, "expected_bars": 6},
+        ),
         # B stops one bar early: fewer bars in the window.
-        (BARS_B[:5], T0, "Pack 2 has 5 bars inside the window and pack 1 has 6."),
+        (
+            BARS_B[:5],
+            T0,
+            "Pack 2 has 5 bars inside the window and pack 1 has 6.",
+            {"pack": 2, "bar": 6, "ts_ms": None, "expected_ts_ms": LAST_BAR, "bars": 5, "expected_bars": 6},
+        ),
     ],
 )
 def test_series_whose_bars_differ_inside_the_window_are_refused_never_trimmed(
-    home: Path, b_bars, b_start: int, words: str
+    home: Path, b_bars, b_start: int, words: str, series: dict
 ) -> None:
     a = _revision(home, _pack("pack-a", "AAAUSD"))
     b = _revision(home, _pack("pack-b", "BBBUSD"))
@@ -633,9 +672,16 @@ def test_series_whose_bars_differ_inside_the_window_are_refused_never_trimmed(
         {"revision_id": b, "dataset_csv": str(_csv(home, "b.csv", b_bars, start=b_start))},
     ]
     app, csrf, session = _session(home)
-    body = _assert_refused_before_any_job(app, csrf, session, home, _portfolio(packs), "series_misaligned")
+    status, body = _submit_job(app, csrf, session, _portfolio(packs))
+    assert status == 400, body
+    # The house shape, with the bars that differ beside it as whole numbers for the screen's local time.
+    assert set(body) == {"schema_version", "code", "message", "series"} and body["code"] == "series_misaligned"
+    assert body["series"] == series
+    assert _list_jobs(app, csrf, session) == [] and not (home / "research-portfolios").exists()
     assert body["message"].startswith(words)
     assert "never trims one pack's data" in body["message"]
+    # Words carry bar numbers only, never a raw epoch time.
+    assert str(T0) not in body["message"] and str(T0 + H) not in body["message"]
     # A window both series cover bar for bar runs.
     job_id = _run(app, csrf, session, _portfolio(packs, from_ms=T0 + H, to_ms=T0 + 4 * H))
     assert all(entry["bar_count"] == 4 for entry in _body(app, csrf, session, job_id)["portfolio"]["declared_order"])
@@ -655,6 +701,9 @@ def test_series_whose_bars_differ_inside_the_window_are_refused_never_trimmed(
         (lambda p: p.update(pack_path="packs/x.json"), "invalid_portfolio"),
         (lambda p: p.update(packs=[]), "invalid_portfolio"),
         (lambda p: p["packs"][0].update(revision_id="../../etc/passwd"), "invalid_portfolio"),
+        # A saved revision's id, then a path: the whole id must be 64 hex characters.
+        (lambda p: p["packs"][0].update(revision_id="a" * 64 + "/../passwd"), "invalid_portfolio"),
+        (lambda p: p.update(slippage_mult=100.5), "invalid_portfolio"),
         (lambda p: p["packs"][0].update(dataset_id="ds-1"), "invalid_portfolio"),
         (lambda p: p["packs"][0].update(pair=""), "invalid_portfolio"),
         (lambda p: p["packs"][0].update(nodes=[]), "invalid_portfolio"),
@@ -727,10 +776,46 @@ def test_a_pack_the_research_lint_refuses_is_refused_as_a_single_run_refuses_it(
         ("kraken", "BTC", None),
         ("kraken", "", None),
         ("kraken", None, None),
+        # A dash is where the quote starts: a stablecoin quote is never read as USD.
+        ("kraken", "BTC-PYUSD", ("BTC", "PYUSD")),
+        ("kraken", "BTC-TUSD", ("BTC", "TUSD")),
+        ("kraken", "XRP-RLUSD", ("XRP", "RLUSD")),
+        ("coinbase", "BTC-PYUSD", ("BTC", "PYUSD")),
+        # Kraken's legacy asset codes beside a dash.
+        ("kraken", "ETH-ZUSD", ("ETH", "USD")),
+        ("kraken", "XXBT-USD", ("BTC", "USD")),
+        ("kraken", "XETH-USD", ("ETH", "USD")),
+        ("kraken", "BTC-ZEUR", ("BTC", "EUR")),
+        ("kraken", "XXDG-ZUSD", ("DOGE", "USD")),
+        # Bare symbols that read one way only.
+        ("kraken", "DOTUSD", ("DOT", "USD")),
+        ("kraken", "XTZUSD", ("XTZ", "USD")),
+        ("kraken", "USDTZUSD", ("USDT", "USD")),
+        ("kraken", "ETHZUSD", ("ETH", "USD")),
+        ("kraken", "OPUSDT", ("OP", "USDT")),
+        # Bare symbols that read two ways are refused, never guessed.
+        ("kraken", "XRPRLUSD", None),
+        ("kraken", "XBTPYUSD", None),
+        ("kraken", "BTCTUSD", None),
+        ("kraken", "SHIBUSD", None),
+        ("coinbase", "BTCPYUSD", None),
     ],
 )
 def test_market_identity_resolves_a_venues_aliases(venue: str, pair, identity) -> None:
     assert market_identity(venue, pair) == identity
+
+
+@pytest.mark.parametrize(
+    ("venue", "pair", "code"),
+    [
+        ("kraken", "XRPRLUSD", "ambiguous_pair"),
+        ("coinbase", "BTCPYUSD", "ambiguous_pair"),
+        ("kraken", "BTC", "invalid_pair"),
+        ("kraken", "BTC_USD", "invalid_pair"),
+    ],
+)
+def test_a_pair_that_reads_two_ways_or_none_is_named_as_such(venue: str, pair: str, code: str) -> None:
+    assert read_market(venue, pair) == code
 
 
 # ---------------------------------------------------------------------------
@@ -1021,6 +1106,9 @@ def test_the_portfolio_route_is_gated_and_answers_404_in_the_house_shape(home: P
     ("raised", "code"),
     [
         (AssertionError(f"cash negative at t=3: -2E-13 {SECRET}"), "numeric_out_of_range"),
+        # Any other assertion is one of the engine's own invariants, never a numeric refusal.
+        (AssertionError(f"buy of quantity 0 at t=3 {SECRET}"), "engine_failed"),
+        (AssertionError(), "engine_failed"),
         (NumericRangeExceeded(f"equity exceeded 1E+20 {SECRET}"), "numeric_out_of_range"),
         (InvalidOperation(SECRET), "numeric_out_of_range"),
         (ValueError(f"power_mean p must be non-zero {SECRET}"), "pack_evaluation_failed"),
@@ -1204,7 +1292,264 @@ def test_the_shape_check_reads_no_file_and_never_echoes_the_request(home: Path, 
     # The capital bounds are inclusive at the top and exclusive at zero.
     assert portfolio_request_refusal({**ok, "starting_capital": "1000000000"}) is None
     assert portfolio_request_refusal({**ok, "starting_capital": "0.00000001"}) is None
+    # The multiplier cap is inclusive.
+    assert portfolio_request_refusal({**ok, "slippage_mult": 100}) is None
+    assert portfolio_request_refusal({**ok, "slippage_mult": 100.0}) is None
+    assert portfolio_request_refusal({**ok, "slippage_mult": 101})["code"] == "invalid_portfolio"
     assert portfolio_request_refusal({**ok, "id": "job"})["code"] == "invalid_portfolio"
     refused = portfolio_request_refusal({**ok, "packs": [{"revision_id": "<script>", "dataset_csv": "x.csv"}]})
     assert refused == {"code": "invalid_portfolio", "message": "Pack 1 needs the revision_id of a saved revision."}
     assert research_portfolio.MAX_STARTING_CAPITAL == Decimal(1_000_000_000)
+
+
+# ---------------------------------------------------------------------------
+# 11. Stablecoin quotes, market choice, defaults and the window's edges
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "code", "words"),
+    [
+        (
+            ("kraken", "BTC-PYUSD"),
+            ("kraken", "ETH-USD"),
+            "mixed_quotes",
+            "Pack 2 is quoted in USD and pack 1 in PYUSD.",
+        ),
+        (("kraken", "BTC-TUSD"), ("kraken", "BTC-USD"), "mixed_quotes", "Pack 2 is quoted in USD and pack 1 in TUSD."),
+        (
+            ("kraken", "XRP-RLUSD"),
+            ("kraken", "XRP-USD"),
+            "mixed_quotes",
+            "Pack 2 is quoted in USD and pack 1 in RLUSD.",
+        ),
+        (("kraken", "XRPRLUSD"), ("kraken", "XRPUSD"), "ambiguous_pair", "Pack 1: its pair has no dash"),
+        (("coinbase", "BTCPYUSD"), ("coinbase", "ETH-USD"), "ambiguous_pair", "Pack 1: its pair has no dash"),
+        # Controls: already refused before the fix.
+        (("coinbase", "BTC-PYUSD"), ("coinbase", "ETH-USD"), "mixed_quotes", "Pack 2 is quoted in USD and pack 1"),
+        (("kraken", "ETH-USDT"), ("kraken", "ETH-USD"), "mixed_quotes", "Pack 2 is quoted in USD and pack 1 in USDT."),
+    ],
+)
+def test_a_usd_stablecoin_quote_never_shares_a_usd_ledger(home: Path, first, second, code: str, words: str) -> None:
+    a = _revision(home, _pack("pack-a", first[1], venue=first[0]))
+    b = _revision(home, _pack("pack-b", second[1], venue=second[0]))
+    data = str(_csv(home, "a.csv", BARS_A))
+    app, csrf, session = _session(home)
+    body = _assert_refused_before_any_job(
+        app,
+        csrf,
+        session,
+        home,
+        _portfolio([{"revision_id": a, "dataset_csv": data}, {"revision_id": b, "dataset_csv": data}]),
+        code,
+    )
+    assert body["message"].startswith(words)
+
+
+def test_a_gap_before_the_window_is_refused_as_a_single_run_refuses_it(home: Path) -> None:
+    packs = _two_packs(home)
+    # One bar ten hours before the window: more than 1% of the dataset's bars missing.
+    gapped = _csv(home, "b-gapped.csv", [("50",)], start=T0 - 10 * H)
+    gapped.write_text(
+        gapped.read_text(encoding="utf-8") + "".join(Path(packs["B"]["dataset_csv"]).read_text().splitlines(True)[1:]),
+        encoding="utf-8",
+    )
+    app, csrf, session = _session(home)
+    payload = _portfolio([packs["A"], {**packs["B"], "dataset_csv": str(gapped)}])
+    body = _assert_refused_before_any_job(app, csrf, session, home, payload, "gapped_data")
+    assert body["message"] == "Pack 2: its dataset has gaps."
+    # The single research run of the same pack on the same dataset refuses it too.
+    single = _run(
+        app,
+        csrf,
+        session,
+        {
+            "kind": "research.backtest",
+            "revision_id": packs["B"]["revision_id"],
+            "dataset_csv": str(gapped),
+            "from_ms": T0,
+            "to_ms": LAST_BAR,
+        },
+        expect="failed",
+    )
+    assert _get_job(app, csrf, session, single)[1]["error"]["code"] == "gapped_data"
+
+
+def test_a_price_cell_that_is_not_a_number_is_an_unreadable_dataset(home: Path) -> None:
+    packs = _two_packs(home)
+    broken = Path(packs["B"]["dataset_csv"])
+    broken.write_text(broken.read_text(encoding="utf-8").replace(f"{T0 + 2 * H},50,", f"{T0 + 2 * H},abc,"))
+    app, csrf, session = _session(home)
+    body = _assert_refused_before_any_job(
+        app, csrf, session, home, _portfolio([packs["A"], packs["B"]]), "invalid_dataset"
+    )
+    assert body["message"] == "Pack 2: its dataset could not be found or read."
+
+
+def test_bars_shifted_inside_the_window_are_refused_even_at_equal_length(home: Path) -> None:
+    packs = _two_packs(home)
+    shifted = Path(packs["B"]["dataset_csv"])
+    # Bar 4 one millisecond late: the same six bars, one of them at another time.
+    shifted.write_text(shifted.read_text(encoding="utf-8").replace(f"{T0 + 3 * H},", f"{T0 + 3 * H + 1},"))
+    app, csrf, session = _session(home)
+    status, body = _submit_job(app, csrf, session, _portfolio([packs["A"], packs["B"]]))
+    assert status == 400 and body["code"] == "series_misaligned", body
+    assert body["message"].startswith("Bar 4 of pack 2 inside the window opens at another time than bar 4 of pack 1.")
+    assert body["series"] == {
+        "pack": 2,
+        "bar": 4,
+        "ts_ms": T0 + 3 * H + 1,
+        "expected_ts_ms": T0 + 3 * H,
+        "bars": 6,
+        "expected_bars": 6,
+    }
+    assert _list_jobs(app, csrf, session) == []
+
+
+def test_a_misaligned_window_found_at_run_time_keeps_its_bars_in_the_side_car(home: Path) -> None:
+    packs = _two_packs(home)
+    app, _csrf, _session_cookie = _session(home)
+    payload = _portfolio([packs["A"], packs["B"]])
+    manager = app.state.krellbot.jobs
+    assert manager.portfolio_submit_refusal(payload) is None
+    # The dataset changes after the submit check: the runner reads it again.
+    shifted = Path(packs["B"]["dataset_csv"])
+    shifted.write_text(shifted.read_text(encoding="utf-8").replace(f"{T0 + 3 * H},", f"{T0 + 3 * H + 1},"))
+    outcome = manager._run_portfolio({**payload, "id": "direct"}, None)
+    assert outcome["ok"] is False and outcome["code"] == "series_misaligned"
+    assert str(T0) not in outcome["message"]
+    assert outcome["portfolio"]["series"]["ts_ms"] == T0 + 3 * H + 1
+
+
+@pytest.mark.parametrize(
+    ("chosen", "pair"),
+    [
+        ({"venue": "kraken", "pair": "CCCUSD"}, "CCCUSD"),
+        ({"pair": "CCCUSD"}, "CCCUSD"),
+        ({"venue": "kraken"}, "AAAUSD"),
+    ],
+)
+def test_a_pack_with_several_markets_runs_the_one_the_request_picks(home: Path, chosen: dict, pair: str) -> None:
+    two_markets = _pack(
+        "pack-a", "AAAUSD", markets=[{"venue": "kraken", "pair": "AAAUSD"}, {"venue": "kraken", "pair": "CCCUSD"}]
+    )
+    revision = _revision(home, two_markets)
+    data = str(_csv(home, "a.csv", BARS_A))
+    app, csrf, session = _session(home)
+    job_id = _run(app, csrf, session, _portfolio([{"revision_id": revision, "dataset_csv": data, **chosen}]))
+    document = _body(app, csrf, session, job_id)["portfolio"]
+    assert document["declared_order"][0]["pair"] == pair
+    assert document["result"]["packs"][0]["pair"] == pair
+
+
+@pytest.mark.parametrize(
+    ("chosen", "code"),
+    [({}, "pack_has_several_markets"), ({"venue": "kraken", "pair": "DDDUSD"}, "pack_has_no_market")],
+)
+def test_a_pack_with_several_markets_needs_one_it_has(home: Path, chosen: dict, code: str) -> None:
+    two_markets = _pack(
+        "pack-a", "AAAUSD", markets=[{"venue": "kraken", "pair": "AAAUSD"}, {"venue": "kraken", "pair": "CCCUSD"}]
+    )
+    revision = _revision(home, two_markets)
+    data = str(_csv(home, "a.csv", BARS_A))
+    app, csrf, session = _session(home)
+    _assert_refused_before_any_job(
+        app, csrf, session, home, _portfolio([{"revision_id": revision, "dataset_csv": data, **chosen}]), code
+    )
+
+
+@pytest.mark.parametrize(("venue", "pair", "fee"), [("kraken", "AAAUSD", 40), ("coinbase", "AAA-USD", 120)])
+def test_unset_costs_default_as_a_single_research_run_defaults_them(
+    home: Path, venue: str, pair: str, fee: int
+) -> None:
+    revision = _revision(home, _pack("pack-a", pair, venue=venue))
+    data = str(_csv(home, "a.csv", BARS_A))
+    app, csrf, session = _session(home)
+    payload = _portfolio([{"revision_id": revision, "dataset_csv": data}])
+    for key in ("fee_bps", "slippage_bps"):
+        payload.pop(key)
+    document = _body(app, csrf, session, _run(app, csrf, session, payload))["portfolio"]
+    single = _run(
+        app,
+        csrf,
+        session,
+        {"kind": "research.backtest", "revision_id": revision, "dataset_csv": data, "from_ms": T0, "to_ms": LAST_BAR},
+    )
+    receipt = _get(app, f"/api/v1/jobs/{single}/result", csrf, session)[1]["legacy_receipt"]
+    assert (document["fee_bps"], document["slippage_bps"], document["slippage_mult"]) == (fee, 5, 1.0)
+    assert (receipt["fee_bps"], receipt["slippage_bps"], receipt["slippage_mult"]) == (fee, 5, 1.0)
+    assert document["run_inputs"]["fee_bps"] == fee and document["run_inputs"]["slippage_bps"] == 5
+    assert document["result"]["slippage_mult"] == "1.0"
+
+
+@pytest.mark.parametrize(
+    ("locked_from", "locked_to"),
+    [(T0, T0), (T0, T0 + H), (T0 + 2 * H, T0 + 2 * H), (LAST_BAR, LAST_BAR)],
+)
+def test_a_holdout_lock_anywhere_in_the_window_is_refused(home: Path, locked_from: int, locked_to: int) -> None:
+    packs = _two_packs(home)
+    record_holdout_lock(
+        home,
+        HoldoutLockKey(strategy_id="pack-a", venue="kraken", pair="AAAUSD", tf="1h"),
+        holdout_from_ms=locked_from,
+        holdout_to_ms=locked_to,
+        locked_at="2026-12-01T00:00:00Z",
+        job_id="earlier",
+        run_id=None,
+    )
+    app, csrf, session = _session(home)
+    body = _assert_refused_before_any_job(
+        app, csrf, session, home, _portfolio([packs["A"], packs["B"]]), "holdout_overlap"
+    )
+    assert body["message"].startswith("Pack 1: ")
+
+
+def test_one_pack_alone_spells_every_figure_as_its_single_run_does(home: Path) -> None:
+    """Values that the engine would write in exponent form read as plain decimals, as the single run's side-cars."""
+
+    revision = _revision(home, _pack("pack-a", "AAAUSD", stop=3))
+    # Sub-cent prices and a tiny capital: quantities and fees far below 1e-6.
+    bars = [
+        ("0.0001",),
+        ("0.0001",),
+        ("0.0001", "0.00011", "0.0001", "0.00011"),
+        ("0.0001",),
+        ("0.00009",),
+        ("0.00009",),
+    ]
+    data = str(_csv(home, "tiny.csv", bars))
+    costs = {"fee_bps": 10, "slippage_bps": 20}
+    app, csrf, session = _session(home)
+    single = _run(
+        app,
+        csrf,
+        session,
+        {
+            "kind": "research.backtest",
+            "revision_id": revision,
+            "dataset_csv": data,
+            "starting_cash": "0.0000001",
+            "from_ms": T0,
+            "to_ms": LAST_BAR,
+            **costs,
+        },
+    )
+    portfolio = _run(
+        app,
+        csrf,
+        session,
+        _portfolio([{"revision_id": revision, "dataset_csv": data}], starting_capital="0.0000001", **costs),
+    )
+    fills = _get(app, f"/api/v1/jobs/{single}/fills", csrf, session)[1]["fills"]
+    net = _get(app, f"/api/v1/jobs/{single}/costs", csrf, session)[1]["net_return_pct"]
+    stored = _side_car(home, portfolio)
+    [alone] = stored["result"]["packs"]
+    flat = [
+        (int(ts), leg["side"], leg["price"], leg["qty"], leg["fee"], leg["is_stop"])
+        for ts, legs in sorted(fills.items(), key=lambda item: int(item[0]))
+        for leg in legs
+    ]
+    assert flat, "the fixture must fill"
+    assert [(f["ts_ms"], f["side"], f["price"], f["qty"], f["fee"], f["is_stop"]) for f in alone["fills"]] == flat
+    assert stored["result"]["total_return_pct"] == net
+    assert _EXPONENT.search(json.dumps(stored)) is None

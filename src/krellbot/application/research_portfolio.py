@@ -32,8 +32,9 @@ the file and the route:
     ``pack_sha256`` is the receipt identity its single run carries. Then
     the packs must share one venue and one quote asset (the engine keeps
     one unit-less cash balance), name distinct markets once each venue's
-    aliases are resolved (``market_identity``: Kraken ``BTC/USD``,
-    ``XBTUSD`` and ``XXBTZUSD`` are one market), and run on one
+    aliases are resolved (``read_market``: Kraken ``BTC-USD``,
+    ``XXBT-ZUSD``, ``XBTUSD`` and ``XXBTZUSD`` are one market, and
+    ``BTC-PYUSD`` is quoted in PYUSD, not USD), and run on one
     timeframe. Then each dataset is read, checked for gaps and cut to the
     request's window as a single run cuts it, and each pack meets its
     strategy's holdout lock as a single run does (M29.6). Last, every
@@ -116,6 +117,7 @@ CODE_STARTING_CAPITAL_OUT_OF_RANGE = "starting_capital_out_of_range"
 CODE_REVISION_NOT_FOUND = "revision_not_found"
 CODE_UNKNOWN_VENUE = "unknown_venue"
 CODE_INVALID_PAIR = "invalid_pair"
+CODE_AMBIGUOUS_PAIR = "ambiguous_pair"
 CODE_MIXED_VENUES = "mixed_venues"
 CODE_MIXED_QUOTES = "mixed_quotes"
 CODE_DUPLICATE_PAIR = "duplicate_pair"
@@ -123,6 +125,7 @@ CODE_MIXED_TIMEFRAMES = "mixed_timeframes"
 CODE_SERIES_MISALIGNED = "series_misaligned"
 CODE_NUMERIC_OUT_OF_RANGE = "numeric_out_of_range"
 CODE_PACK_EVALUATION_FAILED = "pack_evaluation_failed"
+CODE_ENGINE_FAILED = "engine_failed"
 CODE_PORTFOLIO_TIME_LIMIT = "portfolio_time_limit"
 CODE_PORTFOLIO_NOT_SAVED = "portfolio_not_saved"
 
@@ -145,14 +148,16 @@ PACK_DATASET_KEYS: tuple[str, ...] = ("dataset_csv", "dataset_id")
 # A saved revision's id: the sha256 of its canonical pack bytes. Nothing else
 # ever reaches the draft store's lookup, so no request text becomes a path.
 _REVISION_ID = re.compile(r"[0-9a-f]{64}")
-_PLAIN_DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+# Canonical plain decimal text: no sign, no exponent, no leading zero before the
+# point (``010000`` would name the same capital as ``10000`` under another run id).
+_PLAIN_DECIMAL = re.compile(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
 
 KEYS_MESSAGE = (
     "A portfolio request takes packs, starting_capital, from_ms and to_ms, and may set fee_bps, "
     "slippage_bps and slippage_mult. This one has a field it does not take."
 )
 PACKS_MESSAGE = f"A portfolio needs a packs list of 1 to {MAX_PORTFOLIO_PACKS} saved revisions, each with its dataset."
-CAPITAL_TEXT_MESSAGE = 'Starting capital must be plain decimal text, such as "10000" or "2500.50".'
+CAPITAL_TEXT_MESSAGE = 'Starting capital must be plain decimal text with no leading zero, such as "10000" or "2500.50".'
 WINDOW_MESSAGE = (
     "A portfolio needs its window: from_ms and to_ms, whole milliseconds from 0 to "
     f"{MAX_WINDOW_MS}, with from_ms on or before to_ms. Every pack runs over the same bars inside it."
@@ -167,6 +172,7 @@ VENUE_WORDS = " or ".join(PORTFOLIO_VENUES)
 _RUN_MESSAGES: dict[str, str] = {
     CODE_NUMERIC_OUT_OF_RANGE: "The portfolio left the supported numeric range, so no result was kept.",
     CODE_PACK_EVALUATION_FAILED: "A pack's rules could not be evaluated on this data, so no result was kept.",
+    CODE_ENGINE_FAILED: "The shared-capital engine stopped on one of its own checks, so no result was kept.",
     CODE_PORTFOLIO_NOT_SAVED: "Krellbot could not save this portfolio's result, so the job did not finish.",
     "no_packs": "A portfolio needs at least one pack.",
     "pack_invalid": "A pack could not be sized by the shared-capital engine.",
@@ -180,6 +186,9 @@ _RUN_MESSAGES: dict[str, str] = {
     CODE_SERIES_MISALIGNED: "Every pack's data must carry the same bars inside the window.",
 }
 _RUN_REFUSED_MESSAGE = "The shared-capital backtest refused these inputs, so no result was kept."
+# How the engine's one known runtime assertion begins: shared cash below zero
+# once a quantity passes 28 significant digits (``engine.py``, ``portfolio.py``).
+CASH_NEGATIVE_ASSERTION = "cash negative at t="
 
 
 def run_message(code: str | None) -> str:
@@ -197,16 +206,25 @@ class PortfolioRequestRefused(Exception):
 
     ``order`` is each pack's entry as far as preparation resolved it (see
     ``order_entry``), so a refused job still lists its declared order.
+    ``series`` names, for ``series_misaligned`` only, the first bar that
+    differs as whole numbers (see ``_check_aligned``): the words carry bar
+    numbers, never a raw time, and the screen shows the times in local time.
     """
 
-    def __init__(self, code: str, message: str, order: list[dict] | None = None) -> None:
+    def __init__(self, code: str, message: str, order: list[dict] | None = None, series: dict | None = None) -> None:
         super().__init__(code)
         self.code = code
         self.message = message
         self.order = list(order or [])
+        self.series = dict(series) if series is not None else None
 
     def refusal(self) -> dict:
-        return {"code": self.code, "message": self.message}
+        """``{"code", "message"}``, and ``series`` beside them for a misaligned window."""
+
+        out: dict = {"code": self.code, "message": self.message}
+        if self.series is not None:
+            out["series"] = dict(self.series)
+        return out
 
 
 def _refusal(code: str, message: str) -> dict:
@@ -319,41 +337,139 @@ def portfolio_request_refusal(payload: Any) -> dict | None:
 # Market identity
 # ---------------------------------------------------------------------------
 
-# Kraken's legacy names: X or Z, a three-letter asset, X or Z, a three-letter asset (``XXBTZUSD``).
-_KRAKEN_LEGACY = re.compile(r"[XZ]([A-Z0-9]{3})[XZ]([A-Z0-9]{3})")
-# A venue's own bare spot symbol (``SUIUSD``, ``BTCUSDT``).
+# Kraken's legacy asset codes: an ``X`` (crypto) or ``Z`` (fiat) before a
+# three-letter asset. Kraken lists exactly these; any other asset is written
+# plain (``SUI``, ``XTZ``), so no other four-letter code is shortened.
+_KRAKEN_LEGACY_CODES: frozenset[str] = frozenset(
+    {
+        "XETC",
+        "XETH",
+        "XLTC",
+        "XMLN",
+        "XREP",
+        "XXBT",
+        "XXDG",
+        "XXLM",
+        "XXMR",
+        "XXRP",
+        "XZEC",
+        "ZAUD",
+        "ZCAD",
+        "ZEUR",
+        "ZGBP",
+        "ZJPY",
+        "ZUSD",
+    }
+)
+# A venue's own bare spot symbol (``SUIUSD``, ``BTCUSDT``, ``XXBTZUSD``).
 _BARE_SYMBOL = re.compile(r"[A-Z0-9]{4,20}")
-# Kraken's own names for assets every other venue spells otherwise.
-_ASSET_ALIASES: dict[str, str] = {"XBT": "BTC", "XDG": "DOGE"}
+# Quote assets a bare symbol can end in where a shorter one also fits: a
+# bare ``XRPRLUSD`` is XRP/RLUSD or XRPRL/USD. Longest first.
+_USD_QUOTES: tuple[str, ...] = ("PYUSD", "RLUSD", "FDUSD", "TUSD", "BUSD", "USDT", "USDC", "USD")
+# The rarer stablecoin quotes need a base of at least three letters before
+# them: ``XBTUSD`` and ``DOTUSD`` are never read as XB/TUSD or DO/TUSD.
+_COMMON_QUOTES: frozenset[str] = frozenset({"USD", "USDT", "USDC"})
+
+
+def _kraken_aliases() -> dict[str, str]:
+    """Kraken's names for assets every other venue spells otherwise (``XBT`` is BTC, ``XDG`` is DOGE).
+
+    Read from the table ``data.instruments.native_pair`` writes Kraken
+    symbols with, inverted, so the two never disagree.
+    """
+
+    from krellbot.data.instruments import _KRAKEN_BASES
+
+    return {kraken: asset for asset, kraken in _KRAKEN_BASES.items()}
+
+
+def _asset(venue: str, code: str) -> str:
+    """One side of a pair as an asset: Kraken's legacy prefix dropped, Kraken's aliases resolved."""
+
+    if venue == "kraken" and code in _KRAKEN_LEGACY_CODES:
+        code = code[1:]
+    return _kraken_aliases().get(code, code)
+
+
+def _bare_readings(venue: str, symbol: str) -> set[tuple[str, str]]:
+    """Every ``(base, quote)`` a bare symbol can be read as, assets resolved.
+
+    A USD-family quote reads after a base of two letters or more (three for
+    the rarer stablecoins). On Kraken a legacy quote code (``ZUSD``,
+    ``XXBT``, ...) after a base of three letters or more reads as that
+    asset and replaces the plain reading of the same letters
+    (``XBTZUSD`` is BTC/USD, not XBTZ/USD); ``XTZUSD``'s ``XT`` is too
+    short, so it stays XTZ/USD.
+    """
+
+    readings: set[tuple[str, str]] = set()
+    for quote in _USD_QUOTES:
+        base = symbol[: -len(quote)]
+        if symbol.endswith(quote) and len(base) >= (2 if quote in _COMMON_QUOTES else 3):
+            readings.add((_asset(venue, base), _asset(venue, quote)))
+    if venue == "kraken":
+        for code in sorted(_KRAKEN_LEGACY_CODES):
+            base = symbol[:-4]
+            if symbol.endswith(code) and len(base) >= 3:
+                readings.discard((_asset(venue, symbol[:-3]), _asset(venue, code[1:])))
+                readings.add((_asset(venue, base), _asset(venue, code)))
+    return readings
+
+
+def read_market(venue: str, pair: Any) -> tuple[str, str] | str:
+    """The ``(base, quote)`` assets a pair names on ``venue``, or the refusal code of a pair that names none.
+
+    * A pair written with a separator (``BTC-PYUSD``, ``XXBT/ZUSD``) splits
+      there, and each side is read as an asset: Kraken's legacy codes
+      (``XXBT``, ``XETH``, ``ZUSD``, ``ZEUR``, ...) drop their prefix and
+      Kraken's aliases resolve (``XBT`` is BTC, ``XDG`` is DOGE, the table
+      ``data.instruments.native_pair`` uses). The separator is never thrown
+      away: ``native_pair`` writes ``BTC-PYUSD`` as ``XBTPYUSD``, which no
+      longer says where the quote starts.
+    * A bare symbol splits where it can only be read one way: Kraken's
+      eight-letter legacy names by their two codes (``XXBTZUSD``), then a
+      USD-family quote (``PYUSD``, ``RLUSD``, ``FDUSD``, ``TUSD``,
+      ``BUSD``, ``USDT``, ``USDC``, ``USD``) or, on Kraken, a legacy quote
+      code (``_bare_readings``). A symbol that still reads two ways
+      (``XRPRLUSD`` is XRP/RLUSD or XRPRL/USD; ``BTCTUSD`` is BTC/TUSD or
+      BTCT/USD; ``SHIBUSD`` is SHI/BUSD or SHIB/USD) is ``ambiguous_pair``:
+      write it with a dash. A symbol none of those fit
+      splits as the paper venue splits it (``application.paper.base_quote``:
+      the last three letters, ``ETHXBT``).
+    * Anything else is ``invalid_pair``.
+
+    Two packs on one market, however each spells it, read the same; a quote
+    asset is compared the same way.
+    """
+
+    from krellbot.data.instruments import _HUMAN_PAIR
+
+    if not isinstance(pair, str):
+        return CODE_INVALID_PAIR
+    text = pair.strip().upper()
+    split = _HUMAN_PAIR.fullmatch(text)
+    if split is not None:
+        return _asset(venue, split.group(1)), _asset(venue, split.group(2))
+    if _BARE_SYMBOL.fullmatch(text) is None:
+        return CODE_INVALID_PAIR
+    if venue == "kraken" and len(text) == 8 and text[:4] in _KRAKEN_LEGACY_CODES and text[4:] in _KRAKEN_LEGACY_CODES:
+        return _asset(venue, text[:4]), _asset(venue, text[4:])
+    readings = _bare_readings(venue, text)
+    if len(readings) > 1:
+        return CODE_AMBIGUOUS_PAIR
+    if readings:
+        return next(iter(readings))
+    base, quote = base_quote(text)
+    if not base or not quote:
+        return CODE_INVALID_PAIR
+    return _asset(venue, base), _asset(venue, quote)
 
 
 def market_identity(venue: str, pair: Any) -> tuple[str, str] | None:
-    """The ``(base, quote)`` assets a pair names on ``venue``, aliases resolved; ``None`` when it names none.
+    """``read_market``'s ``(base, quote)``, or ``None`` for a pair it refuses."""
 
-    The pair goes through the venue's own symbol first
-    (``data.instruments.native_pair``), so ``BTC/USD``, ``btc-usd`` and
-    ``XXBTZUSD`` are one Kraken market, then splits into base and quote as
-    the paper venue splits it (``application.paper.base_quote``), Kraken's
-    legacy ``X…Z…`` names by their letters, and Kraken's ``XBT`` and
-    ``XDG`` read as ``BTC`` and ``DOGE``. Two packs on one market, however
-    each spells it, give one identity; a quote asset is compared the same way.
-    """
-
-    from krellbot.data.instruments import native_pair
-
-    if not isinstance(pair, str):
-        return None
-    native = native_pair(venue, pair)
-    if native is None:
-        text = pair.strip().upper()
-        native = text if _BARE_SYMBOL.fullmatch(text) else None
-    if native is None:
-        return None
-    legacy = _KRAKEN_LEGACY.fullmatch(native) if venue == "kraken" else None
-    base, quote = legacy.groups() if legacy is not None else base_quote(native)
-    if not base or not quote:
-        return None
-    return _ASSET_ALIASES.get(base, base), _ASSET_ALIASES.get(quote, quote)
+    market = read_market(venue, pair)
+    return None if isinstance(market, str) else market
 
 
 # ---------------------------------------------------------------------------
@@ -439,6 +555,10 @@ _PACK_MESSAGES: dict[str, str] = {
     "pack_has_several_markets": "the strategy trades on several markets; name its pair.",
     CODE_UNKNOWN_VENUE: f"its market's venue is not a research venue; use {VENUE_WORDS}.",
     CODE_INVALID_PAIR: "its pair cannot be read as a base and a quote asset.",
+    CODE_AMBIGUOUS_PAIR: (
+        "its pair has no dash and can be read as two markets (for example XRPRLUSD is XRP in RLUSD or XRPRL "
+        "in USD). Write it with a dash, such as XRP-RLUSD."
+    ),
     "unsupported_timeframe": "its timeframe is not supported.",
     "invalid_dataset": "its dataset could not be found or read.",
     "empty_dataset": "no bars of its dataset fall inside the window.",
@@ -529,9 +649,9 @@ def _identify(home: Path, number: int, entry: dict, order: list[dict]) -> dict:
     order[number - 1] = order_entry(number - 1, entry, resolved)
     if venue not in PORTFOLIO_VENUES:
         raise _pack_refused(CODE_UNKNOWN_VENUE, number, order)
-    identity = market_identity(venue, pair)
-    if identity is None:
-        raise _pack_refused(CODE_INVALID_PAIR, number, order)
+    identity = read_market(venue, pair)
+    if isinstance(identity, str):
+        raise _pack_refused(identity, number, order)
     base, quote = identity
     timeframe = pack.get("timeframe")
     resolved.update({"base": base, "quote": quote, "market": f"{base}/{quote}"})
@@ -605,7 +725,8 @@ def _read_series(
     try:
         body = Path(dataset_csv).read_bytes()
         candles = parse_csv_with_counts(body).candles
-    except (OSError, ValueError):
+    except (OSError, ValueError, ArithmeticError):
+        # ArithmeticError: a price cell Decimal cannot read (``InvalidOperation``).
         raise _pack_refused("invalid_dataset", number, order) from None
     digest = sha256_bytes(body)
     slot = number - 1
@@ -644,29 +765,48 @@ def _read_series(
     return digest, window
 
 
+_ALIGN_ADVICE = (
+    "Every pack runs over the same bars, and Krellbot never trims one pack's data to fit: pick a window "
+    "every dataset covers, bar for bar."
+)
+
+
 def _check_aligned(packs: list[PreparedPack], order: list[dict]) -> None:
-    """Every series must carry pack 1's bars inside the window: the same count and the same times."""
+    """Every series must carry pack 1's bars inside the window: the same count and the same times.
+
+    The words name bar numbers and counts only. The refusal's ``series``
+    names the first bar that differs: ``pack`` and ``bar`` (1-based),
+    ``ts_ms`` (that pack's bar, ``None`` when it has none there) and
+    ``expected_ts_ms`` (pack 1's, ``None`` when it has none there), and
+    both bar counts.
+    """
 
     clock = [candle.ts_ms for candle in packs[0].candles]
     for number, pack in enumerate(packs[1:], start=2):
         stamps = [candle.ts_ms for candle in pack.candles]
         if stamps == clock:
             continue
+        series = {"pack": number, "bars": len(stamps), "expected_bars": len(clock)}
         for bar, (want, got) in enumerate(zip(clock, stamps), start=1):
             if want != got:
                 raise PortfolioRequestRefused(
                     CODE_SERIES_MISALIGNED,
-                    f"Bar {bar} of pack {number} inside the window is at {got} ms and bar {bar} of pack 1 is at "
-                    f"{want} ms. Every pack runs over the same bars, and Krellbot never trims one pack's data to "
-                    "fit: pick a window every dataset covers, bar for bar.",
+                    f"Bar {bar} of pack {number} inside the window opens at another time than bar {bar} of "
+                    f"pack 1. {_ALIGN_ADVICE}",
                     order,
+                    {**series, "bar": bar, "ts_ms": got, "expected_ts_ms": want},
                 )
+        bar = min(len(stamps), len(clock)) + 1
         raise PortfolioRequestRefused(
             CODE_SERIES_MISALIGNED,
-            f"Pack {number} has {len(stamps)} bars inside the window and pack 1 has {len(clock)}. Every pack "
-            "runs over the same bars, and Krellbot never trims one pack's data to fit: pick a window every "
-            "dataset covers, bar for bar.",
+            f"Pack {number} has {len(stamps)} bars inside the window and pack 1 has {len(clock)}. {_ALIGN_ADVICE}",
             order,
+            {
+                **series,
+                "bar": bar,
+                "ts_ms": stamps[bar - 1] if len(stamps) >= bar else None,
+                "expected_ts_ms": clock[bar - 1] if len(clock) >= bar else None,
+            },
         )
 
 
@@ -825,7 +965,10 @@ def run_prepared(prepared: PreparedPortfolio) -> tuple[PortfolioResult | None, d
     a single research run's ``Backtester`` builds from the same float, so a
     pack alone prices every fill to the same text. A construction refusal
     keeps the engine's code; the engine's known runtime errors are refused
-    with a fixed code. Nothing here returns an exception's text.
+    with a fixed code: the cash-negative assertion, ``NumericRangeExceeded``
+    and ``InvalidOperation`` as ``numeric_out_of_range``, a rule that cannot
+    evaluate as ``pack_evaluation_failed``, any other assertion (an engine
+    invariant) as ``engine_failed``. Nothing here returns an exception's text.
     """
 
     try:
@@ -840,12 +983,70 @@ def run_prepared(prepared: PreparedPortfolio) -> tuple[PortfolioResult | None, d
         return None, _refusal(exc.code, run_message(exc.code))
     try:
         return engine.run(), None
-    except (AssertionError, ArithmeticError):
-        # The cash-negative assertion past 28 significant digits, NumericRangeExceeded and InvalidOperation.
+    except AssertionError as exc:
+        # Only the engine's known cash-negative assertion (quantities past 28 significant digits) is a
+        # numeric refusal. Any other assertion is one of the engine's own invariants: a fixed engine code.
+        # The text is read to tell them apart, and never returned.
+        known = str(exc).startswith(CASH_NEGATIVE_ASSERTION)
+        code = CODE_NUMERIC_OUT_OF_RANGE if known else CODE_ENGINE_FAILED
+        return None, _refusal(code, run_message(code))
+    except ArithmeticError:
+        # NumericRangeExceeded (an OverflowError) and decimal.InvalidOperation.
         return None, _refusal(CODE_NUMERIC_OUT_OF_RANGE, run_message(CODE_NUMERIC_OUT_OF_RANGE))
     except ValueError:
         # A pack rule the evaluator cannot compute on this data (for example ``power_mean`` with p = 0).
         return None, _refusal(CODE_PACK_EVALUATION_FAILED, run_message(CODE_PACK_EVALUATION_FAILED))
+
+
+# Every key of ``PortfolioResult.to_json()`` that holds Decimal text.
+_DECIMAL_KEYS: frozenset[str] = frozenset(
+    {
+        "starting_capital",
+        "slippage_mult",
+        "final_cash",
+        "final_equity",
+        "total_return_pct",
+        "price",
+        "qty",
+        "fee",
+        "final_qty",
+        "fill_price",
+        "wanted_notional",
+        "available_cash",
+        "cost_minimum",
+        "cash",
+        "equity",
+        "positions",
+    }
+)
+
+
+def plain_decimal(text: str) -> str:
+    """Decimal text as plain fixed-point (``7E-8`` is ``0.00000007``), as research's side-cars write it."""
+
+    return format(Decimal(text), "f")
+
+
+def _plain_json(value: Any, key: str | None = None) -> Any:
+    if isinstance(value, dict):
+        return {k: _plain_json(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain_json(item, key) for item in value]
+    if key in _DECIMAL_KEYS and isinstance(value, str):
+        return plain_decimal(value)
+    return value
+
+
+def result_json(result: PortfolioResult) -> dict:
+    """``result.to_json()`` with every Decimal in plain fixed-point text, never exponent form.
+
+    The engine writes ``str(Decimal)``, which can read ``7E-8`` or ``0E-17``;
+    research's fills and costs side-cars write ``format(value, "f")``. The
+    value is the same exact Decimal either way; only the spelling changes, so
+    one pack alone reads, text for text, as its single research run.
+    """
+
+    return _plain_json(result.to_json())
 
 
 def equity_summary(result: PortfolioResult) -> dict:
@@ -855,8 +1056,8 @@ def equity_summary(result: PortfolioResult) -> dict:
     low = min(curve, key=lambda point: point.equity)
     high = max(curve, key=lambda point: point.equity)
     return {
-        "low": {"bar": low.bar, "ts_ms": low.ts_ms, "equity": str(low.equity)},
-        "high": {"bar": high.bar, "ts_ms": high.ts_ms, "equity": str(high.equity)},
+        "low": {"bar": low.bar, "ts_ms": low.ts_ms, "equity": format(low.equity, "f")},
+        "high": {"bar": high.bar, "ts_ms": high.ts_ms, "equity": format(high.equity, "f")},
     }
 
 
@@ -894,6 +1095,7 @@ def new_portfolio_document(job_id: str, payload: dict) -> dict:
         "quote": None,
         "timeframe": None,
         "declared_order": [order_entry(index, entry) for index, entry in enumerate(entries)],
+        "series": None,
         "result": None,
         "refusal_count": None,
         "equity_summary": None,
@@ -928,7 +1130,7 @@ def scored_document(document: dict, result: PortfolioResult) -> dict:
         "status": STATUS_SCORED,
         "code": None,
         "message": None,
-        "result": result.to_json(),
+        "result": result_json(result),
         "refusal_count": refusal_count(result),
         "equity_summary": equity_summary(result),
     }

@@ -2155,6 +2155,10 @@ class JobManager:
         state now, and ``label`` its run label (``label_for``): a portfolio
         is a development run. A result is served only beside ``succeeded``:
         read between the worker's write and its state change, it is withheld.
+        The result's per-bar ``equity_curve`` stays in the side-car and is
+        left out of what this returns: the screen reads ``equity_summary``,
+        and the curve is most of the body (eight packs over 100k bars: about
+        18 of 42 MB).
         The path is built from the known job's stored id, never from the
         caller's text. ``None`` covers an unknown job, a job of another kind
         and a side-car that cannot be read.
@@ -2171,6 +2175,9 @@ class JobManager:
             return None
         if state != JOB_STATE_SUCCEEDED and document.get("status") == STATUS_SCORED:
             document = finished_document(document, status=STATUS_NOT_RUN, code=None, message=None)
+        result = document.get("result")
+        if isinstance(result, dict) and "equity_curve" in result:
+            document = {**document, "result": {key: value for key, value in result.items() if key != "equity_curve"}}
         label = self.label_for(stored_id)
         return {"state": state, "label": label["label"] if isinstance(label, dict) else None, "portfolio": document}
 
@@ -3849,7 +3856,11 @@ class JobManager:
         worker does. A single engine run is never cut short. The wall-time
         limit of a sweep (``SWEEP_WALL_TIME_LIMIT_S``) is checked at the same
         points before the backtest: a portfolio that has not reached its
-        backtest by then fails ``portfolio_time_limit``.
+        backtest by then fails ``portfolio_time_limit``. The limit never
+        bounds the backtest itself: once the engine starts it runs to its
+        end, however long that takes, and a cancel requested meanwhile is
+        seen only when it returns (the job reads ``cancelling`` until then).
+        In practice the limit bounds reading the revisions and datasets.
 
         Every outcome carries the side-car document as far as the run got
         (``portfolio``): the worker writes it, scored only for a job that
@@ -3909,7 +3920,10 @@ class JobManager:
         except _PortfolioTimeLimit:
             return timed_out(so_far())
         except PortfolioRequestRefused as exc:
-            return {"ok": False, **exc.refusal(), "portfolio": so_far()}
+            refused_document = so_far()
+            # A misaligned window keeps the bars that differ, for the screen to show in local time.
+            refused_document["series"] = exc.series
+            return {"ok": False, "code": exc.code, "message": exc.message, "portfolio": refused_document}
         inputs = run_id_inputs(prepared, engine_version=engine_version)
         document = prepared_document(job_id, payload, prepared, run_id=compute_portfolio_run_id(inputs), inputs=inputs)
         if control is not None and control.cancel_requested():
