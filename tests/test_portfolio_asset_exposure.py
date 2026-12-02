@@ -645,10 +645,12 @@ def test_a_failed_read_answers_a_fixed_message_never_its_text(home: Path, monkey
     )
 
 
-def test_a_corrupt_home_never_puts_exception_text_on_the_wire(home: Path) -> None:
+@pytest.mark.parametrize("wallet", ["{not json", "[1, 2]"])
+def test_a_corrupt_home_never_puts_exception_text_on_the_wire(home: Path, wallet: str) -> None:
     _two_venues(home)
     (home / "ops.sqlite").write_bytes(b"this is not a database at all")
-    (home / "run" / "paper-kraken.json").write_text("{not json", encoding="utf-8")
+    # Torn, or valid JSON that isn't a wallet: either way it can't be read, never a crash.
+    (home / "run" / "paper-kraken.json").write_text(wallet, encoding="utf-8")
     with (home / "journal" / "torn.jsonl").open("w", encoding="utf-8") as fh:
         fh.write('{"kind": "tick", "venue": "kraken", "pack": 7, "detail": []}\n{"torn\n')
     app = _build_app(home)

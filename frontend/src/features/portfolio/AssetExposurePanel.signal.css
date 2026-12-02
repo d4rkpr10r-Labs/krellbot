@@ -1,0 +1,229 @@
+/*
+ * Exposure by asset — Signal (KRELL-SIGNAL-20261010).
+ *
+ * Scoped under `.kbot-asset-exposure`. Tokens only. The panel is the
+ * Advanced disclosure around it: inside, groups use spacing, headings and
+ * hairline dividers, never another bordered and backgrounded box. A row
+ * that isn't exact is a callout with a coloured rule on the left. Amounts
+ * and sentences wrap rather than widen a 390 px page.
+ */
+
+.kbot-asset-exposure {
+  font-family: var(--font-ui);
+  color: var(--text);
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.kbot-asset-exposure *,
+.kbot-asset-exposure *::before,
+.kbot-asset-exposure *::after {
+  box-sizing: border-box;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+/* The honesty label: a pill, not a surface. */
+.kbot-asset-exposure .kbot-asset-exposure__label {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--seafoam);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__button {
+  margin: 0;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__button:focus-visible,
+.kbot-asset-exposure .kbot-asset-exposure__details-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__notes {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* One venue's wallet: a hairline divider above it, never a box. */
+.kbot-asset-exposure .kbot-asset-exposure__venue {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+/* The shell sizes a feature's h3 as a section heading (15px, bold, --text). */
+.kbot-asset-exposure .kbot-asset-exposure__venue-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__row {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__row-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__tag {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--caution-text);
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__figures {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px 16px;
+  min-width: 0;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__figure {
+  min-width: 0;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__figure dt {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__figure dd {
+  margin: 2px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__amount {
+  font-variant-numeric: tabular-nums;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__mark {
+  overflow-wrap: anywhere;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__callout {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--caution-border);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--caution-text);
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: 4px;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__callout .kbot-asset-exposure__text {
+  color: inherit;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__reasons {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__details {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__details-toggle {
+  cursor: pointer;
+}
+
+.kbot-asset-exposure .kbot-asset-exposure__codes {
+  margin: 6px 0 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .kbot-asset-exposure .kbot-asset-exposure__button,
+  .kbot-asset-exposure .kbot-asset-exposure__details-toggle {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .kbot-asset-exposure .kbot-asset-exposure__details-toggle {
+    display: flex;
+    align-items: center;
+  }
+
+  .kbot-asset-exposure .kbot-asset-exposure__figures {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
