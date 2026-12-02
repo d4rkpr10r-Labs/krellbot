@@ -115,10 +115,11 @@ function resultWire(): Wire {
             pair: "BBBUSD",
             bar: 3,
             ts_ms: at(3),
-            fill_price: "50.0",
-            wanted_notional: "4.99E-7",
-            available_cash: "4.99E-7",
-            cost_minimum: "5.005E-7",
+            fill_price: "100.0",
+            // Pack B sizes at 50%: it wanted half the cash free, below one lot's cost.
+            wanted_notional: "0.0000002495",
+            available_cash: "0.000000499",
+            cost_minimum: "0.000001001",
           },
         ],
         trade_count: 0,
@@ -126,7 +127,7 @@ function resultWire(): Wire {
       },
     ],
     equity_curve: [],
-    final_cash: "4.99E-7",
+    final_cash: "0.000000499",
     final_equity: "11200.000001619",
     total_return_pct: "11.88811188751926395291919120",
   };
@@ -159,6 +160,7 @@ function portfolioWire(state: string, overrides: Wire = {}): Wire {
       quote: "USD",
       timeframe: "1h",
       declared_order: [orderEntry(0, "pack-a", "AAAUSD", REV_A), orderEntry(1, "pack-b", "BBBUSD", REV_B)],
+      series: null,
       result: scored ? resultWire() : null,
       refusal_count: scored ? 1 : null,
       equity_summary: scored
@@ -309,11 +311,13 @@ describe("Research shared-capital backtest: the panel and its states", () => {
       "Enter a saved revision id: 64 characters, 0 to 9 and a to f.",
     );
     addPack(REV_A, "fixtures/a.csv");
-    fireEvent.change(within(panel()).getByLabelText("Total starting capital"), { target: { value: "1e4" } });
-    fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
-    expect(within(panel()).getByTestId("research-portfolio-error").textContent).toBe(
-      "Starting capital must be a plain number, such as 10000 or 2500.50.",
-    );
+    for (const capital of ["1e4", "010000", "-5"]) {
+      fireEvent.change(within(panel()).getByLabelText("Total starting capital"), { target: { value: capital } });
+      fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
+      expect(within(panel()).getByTestId("research-portfolio-error").textContent).toBe(
+        "Starting capital must be a plain number with no leading zero, such as 10000 or 2500.50.",
+      );
+    }
     fireEvent.change(within(panel()).getByLabelText("Total starting capital"), { target: { value: "10000" } });
     setField(/^to$/i, "");
     fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
@@ -423,7 +427,7 @@ describe("Research shared-capital backtest: the result", () => {
     expect(labels).toEqual(["Entries filled", "Entries not funded", "Signal exits", "Stops", "Trade count"]);
   });
 
-  it("lists every entry the shared cash could not fund, with its time in local time and exact amounts", async () => {
+  it("lists every entry the shared cash could not fund, with its time in local time and unit-precision amounts", async () => {
     const result = await runPortfolio(makeClient());
     const refusals = within(result).getByTestId("research-portfolio-refusals");
     expect(within(refusals).getByRole("heading").textContent).toBe("Entries the shared cash could not fund (1)");
@@ -432,14 +436,14 @@ describe("Research shared-capital backtest: the result", () => {
     const time = within(row).getByTestId("research-portfolio-refusal-0-time");
     expect(time.textContent).toBe(plainTime(at(3)).text);
     expect(time.querySelector("time")?.getAttribute("dateTime")).toBe(new Date(at(3)).toISOString());
-    for (const [key, exact] of [
-      ["wanted", "4.99E-7"],
-      ["available", "4.99E-7"],
-      ["minimum", "5.005E-7"],
+    for (const [key, shown, exact] of [
+      ["wanted", "0.00000025 USD", "0.0000002495"],
+      ["available", "0.0000005 USD", "0.000000499"],
+      ["minimum", "0.000001 USD", "0.000001001"],
     ] as const) {
       const amount = within(row).getByTestId(`research-portfolio-refusal-0-${key}`);
-      // Rounded on screen; the exact engine text is one hover away.
-      expect(amount.textContent).toBe("under 0.01 USD");
+      // Up to 8 places, so wanted, cash free and the smallest cost read apart; the exact text is the title.
+      expect(amount.textContent).toBe(shown);
       expect(amount.getAttribute("title")).toBe(`${exact} USD`);
     }
     // Plain words on screen; the engine's code only under a closed Details.
@@ -531,6 +535,89 @@ describe("Research shared-capital backtest: the result", () => {
   });
 });
 
+const MISALIGNED_WORDS =
+  "Bar 4 of pack 2 inside the window opens at another time than bar 4 of pack 1. Every pack runs over the same bars, and Krellbot never trims one pack's data to fit: pick a window every dataset covers, bar for bar.";
+const MISALIGNED_SERIES = { pack: 2, bar: 4, ts_ms: at(3) + 1, expected_ts_ms: at(3), bars: 6, expected_bars: 6 };
+
+describe("Research shared-capital backtest: long results and misaligned windows", () => {
+  it("draws at most 200 attempts and refusals, and counts the rest", async () => {
+    const wire = portfolioWire("succeeded");
+    const result = (wire.portfolio as Wire).result as Wire;
+    const b = (result.packs as Wire[])[1];
+    const refusal = (b.refusals as Wire[])[0];
+    b.attempts = Array.from({ length: 250 }, (_, n) => ({
+      bar: n,
+      ts_ms: at(n),
+      intent: "entry",
+      outcome: "insufficient_cash",
+    }));
+    b.refusals = Array.from({ length: 250 }, (_, n) => ({ ...refusal, bar: n, ts_ms: at(n) }));
+    (wire.portfolio as Wire).refusal_count = 250;
+    const shown = await runPortfolio(makeClient({ getPortfolio: vi.fn().mockResolvedValue(portfolioOf(wire)) }));
+    const attempts = within(shown).getByTestId("research-portfolio-attempts-1");
+    expect(within(attempts).getAllByRole("listitem")).toHaveLength(200);
+    expect(within(attempts).getByTestId("research-portfolio-attempts-1-more").textContent).toBe(
+      "Showing the first 200 of 250 attempts. Every one is in the stored result.",
+    );
+    expect(within(attempts).getByText(/^Every attempt by 2\. pack-b \(250\)$/)).toBeTruthy();
+    const table = within(shown).getByTestId("research-portfolio-refusals-table");
+    expect(within(table).getAllByRole("row")).toHaveLength(201);
+    expect(within(shown).getByTestId("research-portfolio-refusals-more").textContent).toBe(
+      "Showing the first 200 of 250 entries not funded. Every one is in the stored result.",
+    );
+    expect(within(shown).getByTestId("research-portfolio-refusals").querySelector("h3")?.textContent).toBe(
+      "Entries the shared cash could not fund (250)",
+    );
+    // A short list carries no note.
+    expect(within(shown).queryByTestId("research-portfolio-attempts-0-more")).toBeNull();
+  });
+
+  it("shows a misaligned window refused at submit in local time, with the raw times under Details", async () => {
+    const client = makeClient({
+      submitPortfolio: vi
+        .fn()
+        .mockRejectedValue(new PortfolioRefused("series_misaligned", MISALIGNED_WORDS, MISALIGNED_SERIES)),
+    });
+    await renderSetup(client);
+    addPack(REV_A, "fixtures/a.csv");
+    fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
+    const error = await within(panel()).findByTestId("research-portfolio-job-error");
+    expect(within(error).getByTestId("research-portfolio-job-error-words").textContent).toBe(MISALIGNED_WORDS);
+    const series = within(error).getByTestId("research-portfolio-job-error-series");
+    expect(within(series).getByTestId("research-portfolio-job-error-series-words").textContent).toBe(
+      `Pack 2's bar 4 opens ${plainTime(at(3) + 1).text}; pack 1's bar 4 opens ${plainTime(at(3)).text}.`,
+    );
+    const raw = within(series).getByTestId("research-portfolio-job-error-series-details") as HTMLDetailsElement;
+    expect(raw.open).toBe(false);
+    expect(raw.textContent).toContain(`${at(3) + 1} ms`);
+    // Raw epoch times and the code are never in the visible words.
+    expect(visibleText(panel())).not.toContain(String(at(3)));
+    expect(visibleText(panel())).not.toContain("series_misaligned");
+  });
+
+  it("shows a misaligned window found at run time from the stored result, in local time", async () => {
+    const failed = portfolioWire("failed", {
+      status: "refused",
+      code: "series_misaligned",
+      message: MISALIGNED_WORDS,
+      series: { ...MISALIGNED_SERIES, ts_ms: null, bar: 6, bars: 5, expected_ts_ms: at(5) },
+    });
+    const client = makeClient({
+      getJob: vi.fn().mockResolvedValue({
+        id: "pf-1",
+        state: "failed",
+        error: { code: "series_misaligned", message: MISALIGNED_WORDS },
+      }),
+      getPortfolio: vi.fn().mockResolvedValue(portfolioOf(failed)),
+    });
+    const result = await runPortfolio(client);
+    expect(within(result).getByTestId("research-portfolio-refused-series-words").textContent).toBe(
+      `Pack 1 has a bar at ${plainTime(at(5)).text} that pack 2 does not have.`,
+    );
+    expect(visibleText(panel())).not.toContain(String(at(5)));
+  });
+});
+
 describe("Research shared-capital backtest at phone width (390 px)", () => {
   const css = readFileSync(join(here, "ResearchView.portfolio.signal.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const narrow = css.slice(css.indexOf("@media (max-width: 640px)"));
@@ -606,7 +693,7 @@ describe("Research shared-capital client", () => {
     });
     const portfolio = await client.getPortfolio?.("pf/1");
     expect(calls[1].url).toBe("/api/v1/jobs/pf%2F1/portfolio");
-    expect(portfolio?.result?.packs[1].refusals[0].available_cash).toBe("4.99E-7");
+    expect(portfolio?.result?.packs[1].refusals[0].available_cash).toBe("0.000000499");
     expect(portfolio?.declared_order.map((entry) => entry.pack_id)).toEqual(["pack-a", "pack-b"]);
   });
 
@@ -626,6 +713,21 @@ describe("Research shared-capital client", () => {
     expect((refused as PortfolioRefused).message).toBe("Pack 2 is quoted in EUR.");
   });
 
+  it("keeps a misaligned window's bars from a 400, and reads none from a malformed one", async () => {
+    const responses = [
+      jsonResponse({ schema_version: "1", code: "series_misaligned", message: "Bar 4 …", series: MISALIGNED_SERIES }, 400),
+      jsonResponse({ schema_version: "1", code: "series_misaligned", message: "Bar 4 …", series: { pack: "2" } }, 400),
+    ];
+    vi.stubGlobal("fetch", vi.fn(async () => responses.shift() as Response));
+    const client = createHttpClient();
+    const request = { packs: [], startingCapital: "1", fromMs: 0, toMs: 0 };
+    const first = (await client.submitPortfolio?.(request).catch((err: unknown) => err)) as PortfolioRefused;
+    expect(first.series).toEqual(MISALIGNED_SERIES);
+    const second = (await client.submitPortfolio?.(request).catch((err: unknown) => err)) as PortfolioRefused;
+    expect(second.code).toBe("series_misaligned");
+    expect(second.series).toBeNull();
+  });
+
   it("reads a malformed body as unavailable, never a guessed figure", () => {
     expect(readResearchPortfolio(portfolioWire("succeeded"))).not.toBeNull();
     const badMoney = portfolioWire("succeeded");
@@ -640,6 +742,14 @@ describe("Research shared-capital client", () => {
     const badOrder = portfolioWire("succeeded");
     ((badOrder.portfolio as Wire).declared_order as Wire[])[1].index = 5;
     expect(readResearchPortfolio(badOrder)).toBeNull();
+    // A result that names another number of packs than the declared order.
+    const shortResult = portfolioWire("succeeded");
+    ((shortResult.portfolio as Wire).declared_order as Wire[]).pop();
+    expect(readResearchPortfolio(shortResult)).toBeNull();
+    // Exponent text is still exact decimal text.
+    const exponent = portfolioWire("succeeded");
+    ((exponent.portfolio as Wire).result as Wire).final_cash = "4.99E-7";
+    expect(readResearchPortfolio(exponent)?.result?.final_cash).toBe("4.99E-7");
     expect(readResearchPortfolio(null)).toBeNull();
     expect(readResearchPortfolio({ state: "succeeded" })).toBeNull();
   });

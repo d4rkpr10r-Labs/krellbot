@@ -1566,13 +1566,53 @@ export type PortfolioRunRequest = {
   slippageBps?: number;
 };
 
+/**
+ * The first bar that differs between two packs' data inside the window
+ * (`series_misaligned` only). Times are epoch milliseconds for the screen to
+ * show in local time; `null` where that pack has no bar there.
+ */
+export type PortfolioSeriesMismatch = {
+  pack: number;
+  bar: number;
+  ts_ms: number | null;
+  expected_ts_ms: number | null;
+  bars: number;
+  expected_bars: number;
+};
+
+/** A misaligned-window detail, or `null` when absent or malformed. */
+export function readPortfolioSeries(value: unknown): PortfolioSeriesMismatch | null {
+  if (
+    !isRecord(value) ||
+    !isWhole(value.pack) ||
+    !isWhole(value.bar) ||
+    !isWhole(value.bars) ||
+    !isWhole(value.expected_bars) ||
+    (value.ts_ms !== null && !isWhole(value.ts_ms)) ||
+    (value.expected_ts_ms !== null && !isWhole(value.expected_ts_ms))
+  ) {
+    return null;
+  }
+  return {
+    pack: value.pack,
+    bar: value.bar,
+    ts_ms: value.ts_ms as number | null,
+    expected_ts_ms: value.expected_ts_ms as number | null,
+    bars: value.bars,
+    expected_bars: value.expected_bars,
+  };
+}
+
 /** A portfolio the API refused before any job existed, with its code and the server's fixed words. */
 export class PortfolioRefused extends Error {
   readonly code: string;
+  /** For `series_misaligned`: the first bar that differs, for the screen's local time. */
+  readonly series: PortfolioSeriesMismatch | null;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, series: PortfolioSeriesMismatch | null = null) {
     super(message);
     this.code = code;
+    this.series = series;
   }
 }
 
@@ -1661,6 +1701,8 @@ export type ResearchPortfolio = {
   to_ms: number | null;
   quote: string | null;
   declared_order: ResearchPortfolioOrderEntry[];
+  /** For a `series_misaligned` refusal: the first bar that differs; `null` otherwise. */
+  series: PortfolioSeriesMismatch | null;
   result: ResearchPortfolioResult | null;
   refusal_count: number | null;
   equity_summary: { low: ResearchPortfolioEquityPoint; high: ResearchPortfolioEquityPoint } | null;
@@ -1949,6 +1991,8 @@ export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
     to_ms: p.to_ms as number | null,
     quote,
     declared_order: order,
+    // A server from before series existed sends none: that reads as no detail.
+    series: readPortfolioSeries(p.series),
     result,
     refusal_count: p.refusal_count as number | null,
     equity_summary: summary,
@@ -1990,7 +2034,7 @@ function gridJobBody(kind: string, request: Omit<SweepRunRequest, "costScenarios
 /** Post a research job the API may refuse before it exists; a 400 refusal is thrown as `refused(code, message)`. */
 async function postRefusableJob(
   body: Record<string, unknown>,
-  refused: (code: string, message: string) => Error,
+  refused: (code: string, message: string, body: Record<string, unknown>) => Error,
 ): Promise<ResearchJobSummary> {
   const response = await fetch("/api/v1/research/jobs", {
     method: "POST",
@@ -2011,7 +2055,7 @@ async function postRefusableJob(
         refusal = null;
       }
       if (isRecord(refusal) && typeof refusal.code === "string" && typeof refusal.message === "string") {
-        throw refused(refusal.code, refusal.message);
+        throw refused(refusal.code, refusal.message, refusal);
       }
     }
     throw new Error(`request failed: ${response.status}`);
@@ -2779,7 +2823,10 @@ export function createHttpClient(): ResearchClient {
       if (typeof request.slippageBps === "number") {
         body.slippage_bps = request.slippageBps;
       }
-      return await postRefusableJob(body, (code, message) => new PortfolioRefused(code, message));
+      return await postRefusableJob(
+        body,
+        (code, message, refusal) => new PortfolioRefused(code, message, readPortfolioSeries(refusal.series)),
+      );
     },
     async getPortfolio(jobId: string): Promise<ResearchPortfolio | null> {
       const raw = await getJson(

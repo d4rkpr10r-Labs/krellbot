@@ -13,6 +13,7 @@ import {
   RESEARCH_PORTFOLIO_MAX_PACKS,
   PortfolioRefused,
   type PortfolioPackRequest,
+  type PortfolioSeriesMismatch,
   type PortfolioRunRequest,
   type ResearchPortfolio,
   type ResearchPortfolioAttempt,
@@ -5842,12 +5843,19 @@ const PORTFOLIO_ORDER_RULE =
 const PORTFOLIO_EMPTY_COPY = "No packs yet. Enter a saved revision and the CSV path of its data, then add it.";
 const PORTFOLIO_REVISION_ERROR = "Enter a saved revision id: 64 characters, 0 to 9 and a to f.";
 const PORTFOLIO_DATASET_ERROR = "Enter the CSV path of the data this pack runs over.";
-const PORTFOLIO_CAPITAL_ERROR = "Starting capital must be a plain number, such as 10000 or 2500.50.";
+const PORTFOLIO_CAPITAL_ERROR =
+  "Starting capital must be a plain number with no leading zero, such as 10000 or 2500.50.";
 const PORTFOLIO_WINDOW_ERROR = "Set From and To above: every pack runs over the same bars between them.";
 const PORTFOLIO_SUBMIT_BUSY_LABEL = "Submitting…";
 const PORTFOLIO_LOADING_LABEL = "Loading the shared-capital result…";
 const PORTFOLIO_REVISION_ID = /^[0-9a-f]{64}$/;
-const PORTFOLIO_CAPITAL = /^\d+(\.\d+)?$/;
+// The server's canonical capital text: no sign, no exponent, no leading zero.
+const PORTFOLIO_CAPITAL = /^(0|[1-9]\d*)(\.\d+)?$/;
+/**
+ * At most this many attempts per pack, and refusals in all, are drawn; the
+ * rest are counted. Every one stays in the stored result.
+ */
+const PORTFOLIO_LIST_CAP = 200;
 const PORTFOLIO_LABEL_WORDS: Readonly<Record<string, string>> = { simulated: "Simulated" };
 /** The engine's code for an entry the shared cash could not fund; shown only under Details. */
 const PORTFOLIO_INSUFFICIENT_CASH = "insufficient_cash";
@@ -5857,6 +5865,70 @@ function describePortfolioProgress(progress: JobProgress | null): string {
     return "Waiting for the shared-capital backtest…";
   }
   return `Running the shared-capital backtest: ${progress.done} of ${progress.total} steps done…`;
+}
+
+/**
+ * A refusal amount at unit precision (up to 8 places): these sit below one
+ * lot's cost, so cents would read "under 0.01" for all three. The exact wire
+ * value is the title.
+ */
+function PortfolioAmount({ exact, quote, testId }: { exact: string; quote: string; testId: string }): JSX.Element {
+  const shown = formatPrice(exact, quote) ?? "unavailable";
+  return (
+    <span data-testid={testId} title={exactTitle(exact, quote, shown)}>
+      {shown}
+    </span>
+  );
+}
+
+/** How many of a list are drawn, and the words for the rest; `null` when all are drawn. */
+function cappedNote(total: number, noun: string): string | null {
+  return total > PORTFOLIO_LIST_CAP
+    ? `Showing the first ${PORTFOLIO_LIST_CAP} of ${total} ${noun}. Every one is in the stored result.`
+    : null;
+}
+
+/**
+ * The bars a misaligned window differs at, in local time; the raw epoch
+ * milliseconds stay under a closed Details.
+ */
+function PortfolioSeriesTimes({ series, testId }: { series: PortfolioSeriesMismatch; testId: string }): JSX.Element {
+  const words =
+    series.ts_ms !== null && series.expected_ts_ms !== null ? (
+      <>
+        {`Pack ${series.pack}'s bar ${series.bar} opens `}
+        <TradeTime ms={series.ts_ms} />
+        {`; pack 1's bar ${series.bar} opens `}
+        <TradeTime ms={series.expected_ts_ms} />.
+      </>
+    ) : series.ts_ms !== null ? (
+      <>
+        {`Pack ${series.pack} has a bar at `}
+        <TradeTime ms={series.ts_ms} />
+        {" that pack 1 does not have."}
+      </>
+    ) : series.expected_ts_ms !== null ? (
+      <>
+        {"Pack 1 has a bar at "}
+        <TradeTime ms={series.expected_ts_ms} />
+        {` that pack ${series.pack} does not have.`}
+      </>
+    ) : null;
+  return (
+    <div className="kbot-research__portfolio-series" data-testid={testId}>
+      {words !== null ? <span data-testid={`${testId}-words`}>{words}</span> : null}
+      <details className="kbot-research__sweep-code" data-testid={`${testId}-details`}>
+        <summary>Details</summary>
+        <span>
+          {`Pack ${series.pack}, bar ${series.bar}: `}
+          <code>{series.ts_ms === null ? "no bar" : `${series.ts_ms} ms`}</code>
+          {"; pack 1: "}
+          <code>{series.expected_ts_ms === null ? "no bar" : `${series.expected_ts_ms} ms`}</code>
+          {`. Bars inside the window: ${series.bars} and ${series.expected_bars}.`}
+        </span>
+      </details>
+    </div>
+  );
 }
 
 /** Money in the portfolio's quote, rounded on screen; the exact wire value is the title. */
@@ -6007,13 +6079,20 @@ function PortfolioAttemptsTable({ result }: { result: ResearchPortfolioResult })
           {pack.attempts.length === 0 ? (
             <p className="kbot-research__hint">This pack sent no order.</p>
           ) : (
-            <ol className="kbot-research__portfolio-attempt-list">
-              {pack.attempts.map((attempt, position) => (
-                <li key={`${attempt.bar}-${position}`}>
-                  {attemptWords(attempt)} · <TradeTime ms={attempt.ts_ms} />
-                </li>
-              ))}
-            </ol>
+            <>
+              <ol className="kbot-research__portfolio-attempt-list">
+                {pack.attempts.slice(0, PORTFOLIO_LIST_CAP).map((attempt, position) => (
+                  <li key={`${attempt.bar}-${position}`}>
+                    {attemptWords(attempt)} · <TradeTime ms={attempt.ts_ms} />
+                  </li>
+                ))}
+              </ol>
+              {cappedNote(pack.attempts.length, "attempts") !== null ? (
+                <p className="kbot-research__hint" data-testid={`research-portfolio-attempts-${pack.index}-more`}>
+                  {cappedNote(pack.attempts.length, "attempts")}
+                </p>
+              ) : null}
+            </>
           )}
         </details>
       ))}
@@ -6064,7 +6143,7 @@ function PortfolioRefusalsTable({ result, quote }: { result: ResearchPortfolioRe
                 </tr>
               </thead>
               <tbody role="rowgroup">
-                {refusals.map((refusal, position) => {
+                {refusals.slice(0, PORTFOLIO_LIST_CAP).map((refusal, position) => {
                   const id = `research-portfolio-refusal-${position}`;
                   return (
                     <tr role="row" key={`${refusal.pack_index}-${refusal.bar}`} data-testid={id}>
@@ -6078,13 +6157,13 @@ function PortfolioRefusalsTable({ result, quote }: { result: ResearchPortfolioRe
                         <TradeTime ms={refusal.ts_ms} />
                       </td>
                       <td role="cell" data-label="Wanted">
-                        <PortfolioMoney exact={refusal.wanted_notional} quote={quote} testId={`${id}-wanted`} />
+                        <PortfolioAmount exact={refusal.wanted_notional} quote={quote} testId={`${id}-wanted`} />
                       </td>
                       <td role="cell" data-label="Cash free">
-                        <PortfolioMoney exact={refusal.available_cash} quote={quote} testId={`${id}-available`} />
+                        <PortfolioAmount exact={refusal.available_cash} quote={quote} testId={`${id}-available`} />
                       </td>
                       <td role="cell" data-label="Smallest entry cost">
-                        <PortfolioMoney exact={refusal.cost_minimum} quote={quote} testId={`${id}-minimum`} />
+                        <PortfolioAmount exact={refusal.cost_minimum} quote={quote} testId={`${id}-minimum`} />
                       </td>
                     </tr>
                   );
@@ -6092,6 +6171,11 @@ function PortfolioRefusalsTable({ result, quote }: { result: ResearchPortfolioRe
               </tbody>
             </table>
           </div>
+          {cappedNote(refusals.length, "entries not funded") !== null ? (
+            <p className="kbot-research__hint" data-testid="research-portfolio-refusals-more">
+              {cappedNote(refusals.length, "entries not funded")}
+            </p>
+          ) : null}
           <SweepCodeDetails code={PORTFOLIO_INSUFFICIENT_CASH} testId="research-portfolio-refusals-details" />
         </>
       )}
@@ -6186,6 +6270,9 @@ function PortfolioResultView({ portfolio }: { portfolio: ResearchPortfolio }): J
       {portfolio.state === "failed" && portfolio.message !== null ? (
         <div className="kbot-research__sweep-note" data-testid="research-portfolio-refused">
           <span data-testid="research-portfolio-refused-words">{portfolio.message}</span>
+          {portfolio.series !== null ? (
+            <PortfolioSeriesTimes series={portfolio.series} testId="research-portfolio-refused-series" />
+          ) : null}
           <SweepCodeDetails code={portfolio.code} testId="research-portfolio-refused-details" />
         </div>
       ) : null}
@@ -6248,7 +6335,11 @@ function PortfolioPanel({
   // The portfolio job the panel follows; a newer one or unmount stops the old poll.
   const followed = useRef<string | null>(null);
   const [load, setLoad] = useState<PortfolioLoad | null>(null);
-  const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
+  const [jobError, setJobError] = useState<{
+    code: string;
+    message: string;
+    series?: PortfolioSeriesMismatch | null;
+  } | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
 
   // The open revision and the setup's dataset fill the pack fields; either can be changed.
@@ -6376,7 +6467,7 @@ function PortfolioPanel({
     } catch (err) {
       setJobError(
         err instanceof PortfolioRefused
-          ? { code: err.code, message: err.message }
+          ? { code: err.code, message: err.message, series: err.series }
           : {
               code: "submit_failed",
               message: `Could not submit the shared-capital backtest (${errorText(err)}). Check the workstation is running.`,
@@ -6555,6 +6646,9 @@ function PortfolioPanel({
       {showJobError && jobError !== null ? (
         <div className="kbot-research__error" role="alert" data-testid="research-portfolio-job-error">
           <span data-testid="research-portfolio-job-error-words">{jobError.message}</span>
+          {jobError.series ? (
+            <PortfolioSeriesTimes series={jobError.series} testId="research-portfolio-job-error-series" />
+          ) : null}
           <SweepCodeDetails code={jobError.code} testId="research-portfolio-job-error-details" />
         </div>
       ) : null}

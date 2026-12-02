@@ -92,6 +92,17 @@
   gap: 2px;
 }
 
+.kbot-research__portfolio-series {
+  display: grid;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.kbot-research__portfolio-series code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
 .kbot-research__portfolio-run-id code {
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
