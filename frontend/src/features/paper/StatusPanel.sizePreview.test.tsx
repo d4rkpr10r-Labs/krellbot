@@ -12,7 +12,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StatusPanel, sizePreviewSentence, sizePreviewTerms } from "./StatusPanel";
 import { createHttpClient } from "./client";
@@ -294,12 +294,15 @@ describe("The arm form previews the strategy's first buy without arming", () => 
     expect(getSizePreview).toHaveBeenCalledTimes(1);
 
     const balance = screen.getByTestId("paper-arm-balance");
-    fireEvent.change(balance, { target: { value: "abc" } });
-    // No usable balance: no read, and the old balance's size is not left on screen.
-    await waitFor(() => {
+    // No usable balance: no read, even after typing pauses, and the old balance's size is not left on screen.
+    for (const unusable of ["abc", "0"]) {
+      fireEvent.change(balance, { target: { value: unusable } });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      });
       expect(screen.queryByTestId("paper-arm-size-preview")).toBeNull();
-    });
-    fireEvent.change(balance, { target: { value: "0" } });
+      expect(getSizePreview).toHaveBeenCalledTimes(1);
+    }
     fireEvent.change(balance, { target: { value: "5" } });
     const sentence = await screen.findByText(
       "Next paper buy (derived): skipped. The 0.50 USD budget is under this exchange's minimum order.",
