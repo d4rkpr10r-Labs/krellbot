@@ -1,0 +1,947 @@
+"""Shared-capital research job (M30.8): several saved revisions on one ledger.
+
+A ``research.portfolio`` request runs 1 to ``MAX_PORTFOLIO_PACKS`` saved
+revisions, each over its own dataset, against one Decimal cash balance in
+the order the request lists them (decision 21), through the M30.7 engine
+(``backtest.portfolio.PortfolioBacktester``). The request is::
+
+    {
+      "packs": [{"revision_id", "dataset_csv" | "dataset_id", "venue"?, "pair"?}, ...],
+      "starting_capital": "<plain decimal text>",
+      "from_ms": <int>, "to_ms": <int>,
+      "fee_bps"?: <int>, "slippage_bps"?: <int>, "slippage_mult"?: <number>
+    }
+
+This module owns the request's shape, its preparation and the side-car
+document; the job layer (``krellbot.api.jobs``) owns the job, the run id,
+the file and the route:
+
+  * ``portfolio_request_refusal`` refuses a malformed request before any
+    IO: a field the request does not take, no packs or more than eight, a
+    revision id that is not a saved revision's sha256, a pack with no
+    dataset or two, a venue outside the research whitelist, a starting
+    capital that is not plain decimal text or is outside ``0`` to
+    ``MAX_STARTING_CAPITAL``, a window that is not two whole milliseconds
+    in order, and costs outside their ranges. Its words are fixed text with
+    at most a pack number, a count or the validated capital in them.
+  * ``prepare_portfolio`` reads what the run needs and refuses what cannot
+    share one ledger. Each pack is read and checked exactly as a single
+    research run reads it (``ResearchService``): the revision's pack file,
+    the legacy and lint checks, its market on the venue, its timeframe, the
+    editor keys stripped (``strategy_ir.strip_editor``), so its
+    ``pack_sha256`` is the receipt identity its single run carries. Then
+    the packs must share one venue and one quote asset (the engine keeps
+    one unit-less cash balance), name distinct markets once each venue's
+    aliases are resolved (``market_identity``: Kraken ``BTC/USD``,
+    ``XBTUSD`` and ``XXBTZUSD`` are one market), and run on one
+    timeframe. Then each dataset is read, checked for gaps and cut to the
+    request's window as a single run cuts it, and each pack meets its
+    strategy's holdout lock as a single run does (M29.6). Last, every
+    series must carry the same bars inside the window: the window is the
+    caller's explicit choice, and nothing is trimmed, filled or resampled
+    to make the series agree (``series_misaligned`` names the first bar
+    that differs). The API runs it before a job exists and answers 400;
+    the runner runs it again on the bytes it reads.
+  * ``run_prepared`` builds the engine and runs it. Its construction
+    refusals and the engine's known runtime errors (the cash-negative
+    ``AssertionError`` at extreme magnitudes, ``NumericRangeExceeded``,
+    ``decimal.InvalidOperation``, and a pack rule that cannot evaluate)
+    come back as a refusal with a fixed code and fixed words, never the
+    exception's text.
+  * ``new_portfolio_document`` and ``finished_document`` build the job's
+    side-car: the declared order, what each pack resolved to, the run id
+    and its inputs, the result when it scored, or the code and fixed words
+    of why not.
+
+Every figure is a backtest over the caller's datasets, never market
+performance: the document says so in ``basis`` and ``labels``.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from krellbot.application.paper import base_quote
+from krellbot.application.research_batch import BATCH_VENUES, MAX_WINDOW_MS
+from krellbot.backtest.portfolio import (
+    INSUFFICIENT_CASH,
+    PortfolioBacktester,
+    PortfolioPack,
+    PortfolioRefused,
+    PortfolioResult,
+)
+from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
+from krellbot.pack.model import Candle
+
+PORTFOLIO_SCHEMA_VERSION = "1"
+
+# At most this many packs share one ledger in one job (as a batch's members).
+MAX_PORTFOLIO_PACKS = 8
+# The research venue whitelist every pack's venue must be in.
+PORTFOLIO_VENUES: tuple[str, ...] = BATCH_VENUES
+# Starting capital is more than zero and at most this much. One billion keeps
+# a portfolio five orders of magnitude below where the engine's quantities
+# pass 28 significant digits at sub-cent prices (the cash-negative assertion,
+# about 1e14), and far above any research account.
+MAX_STARTING_CAPITAL = Decimal(1_000_000_000)
+# Plain decimal text: digits, an optional fraction, nothing else; at most this long.
+MAX_CAPITAL_TEXT = 40
+# Fee and slippage in whole basis points: 0 to 100%.
+MAX_COST_BPS = 10_000
+# The slippage multiplier, from 0 to this.
+MAX_SLIPPAGE_MULT = 100
+# A portfolio job's progress counts its steps: each pack read and checked, then the backtest.
+PORTFOLIO_PROGRESS_UNIT = "step"
+
+# Every figure is a backtest; the label is the agent tools' own word.
+PORTFOLIO_BASIS = "backtest"
+PORTFOLIO_LABELS: tuple[str, ...] = ("simulated",)
+
+STATUS_NOT_RUN = "not_run"
+STATUS_SCORED = "scored"
+STATUS_REFUSED = "refused"
+STATUS_CANCELLED = "cancelled"
+
+# Refusal codes this module adds. The rest are research's own
+# (``invalid_pack``, ``gapped_data``, ...) or the engine's (``duplicate_pair``,
+# ``mixed_timeframes``, ``series_misaligned``, ...).
+CODE_INVALID_PORTFOLIO = "invalid_portfolio"
+CODE_PORTFOLIO_TOO_LARGE = "portfolio_too_large"
+CODE_STARTING_CAPITAL_OUT_OF_RANGE = "starting_capital_out_of_range"
+CODE_REVISION_NOT_FOUND = "revision_not_found"
+CODE_UNKNOWN_VENUE = "unknown_venue"
+CODE_INVALID_PAIR = "invalid_pair"
+CODE_MIXED_VENUES = "mixed_venues"
+CODE_MIXED_QUOTES = "mixed_quotes"
+CODE_DUPLICATE_PAIR = "duplicate_pair"
+CODE_MIXED_TIMEFRAMES = "mixed_timeframes"
+CODE_SERIES_MISALIGNED = "series_misaligned"
+CODE_NUMERIC_OUT_OF_RANGE = "numeric_out_of_range"
+CODE_PACK_EVALUATION_FAILED = "pack_evaluation_failed"
+CODE_PORTFOLIO_TIME_LIMIT = "portfolio_time_limit"
+CODE_PORTFOLIO_NOT_SAVED = "portfolio_not_saved"
+
+PORTFOLIO_TOP_KEYS: frozenset[str] = frozenset(
+    {
+        "kind",
+        "correlation_id",
+        "packs",
+        "starting_capital",
+        "from_ms",
+        "to_ms",
+        "fee_bps",
+        "slippage_bps",
+        "slippage_mult",
+    }
+)
+PORTFOLIO_PACK_KEYS: frozenset[str] = frozenset({"revision_id", "dataset_csv", "dataset_id", "venue", "pair"})
+PACK_DATASET_KEYS: tuple[str, ...] = ("dataset_csv", "dataset_id")
+
+# A saved revision's id: the sha256 of its canonical pack bytes. Nothing else
+# ever reaches the draft store's lookup, so no request text becomes a path.
+_REVISION_ID = re.compile(r"[0-9a-f]{64}")
+_PLAIN_DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+
+KEYS_MESSAGE = (
+    "A portfolio request takes packs, starting_capital, from_ms and to_ms, and may set fee_bps, "
+    "slippage_bps and slippage_mult. This one has a field it does not take."
+)
+PACKS_MESSAGE = f"A portfolio needs a packs list of 1 to {MAX_PORTFOLIO_PACKS} saved revisions, each with its dataset."
+CAPITAL_TEXT_MESSAGE = 'Starting capital must be plain decimal text, such as "10000" or "2500.50".'
+WINDOW_MESSAGE = (
+    "A portfolio needs its window: from_ms and to_ms, whole milliseconds from 0 to "
+    f"{MAX_WINDOW_MS}, with from_ms on or before to_ms. Every pack runs over the same bars inside it."
+)
+FEE_MESSAGE = f"fee_bps must be whole basis points from 0 to {MAX_COST_BPS}."
+SLIPPAGE_MESSAGE = f"slippage_bps must be whole basis points from 0 to {MAX_COST_BPS}."
+SLIPPAGE_MULT_MESSAGE = f"slippage_mult must be a number from 0 to {MAX_SLIPPAGE_MULT}."
+VENUE_WORDS = " or ".join(PORTFOLIO_VENUES)
+
+# The words for a code the runner or the engine refuses with, outside a
+# pack-numbered refusal: fixed text only, never an exception's.
+_RUN_MESSAGES: dict[str, str] = {
+    CODE_NUMERIC_OUT_OF_RANGE: "The portfolio left the supported numeric range, so no result was kept.",
+    CODE_PACK_EVALUATION_FAILED: "A pack's rules could not be evaluated on this data, so no result was kept.",
+    CODE_PORTFOLIO_NOT_SAVED: "Krellbot could not save this portfolio's result, so the job did not finish.",
+    "no_packs": "A portfolio needs at least one pack.",
+    "pack_invalid": "A pack could not be sized by the shared-capital engine.",
+    "capital_not_decimal": "Starting capital must be a decimal amount.",
+    "capital_not_positive": "Starting capital must be more than zero.",
+    "costs_invalid": "Fee and slippage must be whole basis points, zero or more.",
+    CODE_DUPLICATE_PAIR: "Two packs trade one market; give each pack its own pair.",
+    CODE_MIXED_TIMEFRAMES: "Every pack must run on one timeframe.",
+    "empty_series": "Every pack needs bars inside the window.",
+    "series_invalid": "A dataset has a bar the engine cannot price.",
+    CODE_SERIES_MISALIGNED: "Every pack's data must carry the same bars inside the window.",
+}
+_RUN_REFUSED_MESSAGE = "The shared-capital backtest refused these inputs, so no result was kept."
+
+
+def run_message(code: str | None) -> str:
+    """Fixed words for a runner or engine refusal ``code``."""
+
+    return _RUN_MESSAGES.get(code or "", _RUN_REFUSED_MESSAGE)
+
+
+def time_limit_message(limit_words: str) -> str:
+    return f"The portfolio did not reach its backtest within {limit_words}, so it stopped. No result was kept."
+
+
+class PortfolioRequestRefused(Exception):
+    """The request cannot run as one shared-capital portfolio; ``code`` and fixed ``message`` say why.
+
+    ``order`` is each pack's entry as far as preparation resolved it (see
+    ``order_entry``), so a refused job still lists its declared order.
+    """
+
+    def __init__(self, code: str, message: str, order: list[dict] | None = None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.message = message
+        self.order = list(order or [])
+
+    def refusal(self) -> dict:
+        return {"code": self.code, "message": self.message}
+
+
+def _refusal(code: str, message: str) -> dict:
+    return {"code": code, "message": message}
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _is_whole(value: Any) -> bool:
+    return type(value) is int
+
+
+# ---------------------------------------------------------------------------
+# Request shape (no IO)
+# ---------------------------------------------------------------------------
+
+
+def _pack_refusal(number: int, entry: Any) -> dict | None:
+    """Why pack ``number`` (1-based) is malformed, or ``None``; fixed words, never the request's."""
+
+    if not isinstance(entry, dict):
+        return _refusal(CODE_INVALID_PORTFOLIO, f"Pack {number} must be an object with its revision_id and dataset.")
+    if any(key not in PORTFOLIO_PACK_KEYS for key in entry):
+        return _refusal(CODE_INVALID_PORTFOLIO, f"Pack {number} has a field a portfolio pack does not take.")
+    revision_id = entry.get("revision_id")
+    if not isinstance(revision_id, str) or _REVISION_ID.fullmatch(revision_id) is None:
+        return _refusal(CODE_INVALID_PORTFOLIO, f"Pack {number} needs the revision_id of a saved revision.")
+    datasets = [key for key in PACK_DATASET_KEYS if entry.get(key) is not None]
+    if len(datasets) != 1 or not _is_text(entry[datasets[0]]):
+        return _refusal(CODE_INVALID_PORTFOLIO, f"Pack {number} needs one dataset: dataset_csv or dataset_id.")
+    venue = entry.get("venue")
+    if venue is not None and venue not in PORTFOLIO_VENUES:
+        return _refusal(CODE_UNKNOWN_VENUE, f"Pack {number} venue must be {VENUE_WORDS}.")
+    pair = entry.get("pair")
+    if pair is not None and not _is_text(pair):
+        return _refusal(CODE_INVALID_PORTFOLIO, f"Pack {number} pair must be a non-empty string.")
+    return None
+
+
+def _capital_refusal(value: Any) -> dict | None:
+    if not isinstance(value, str) or len(value) > MAX_CAPITAL_TEXT or _PLAIN_DECIMAL.fullmatch(value) is None:
+        return _refusal(CODE_INVALID_PORTFOLIO, CAPITAL_TEXT_MESSAGE)
+    capital = Decimal(value)
+    if capital <= 0 or capital > MAX_STARTING_CAPITAL:
+        # The value is validated plain decimal text, so it is safe to show beside the bounds.
+        return _refusal(
+            CODE_STARTING_CAPITAL_OUT_OF_RANGE,
+            f"Starting capital must be more than 0 and at most {MAX_STARTING_CAPITAL}; this request asks for {value}.",
+        )
+    return None
+
+
+def _costs_refusal(payload: dict) -> dict | None:
+    for key, message in (("fee_bps", FEE_MESSAGE), ("slippage_bps", SLIPPAGE_MESSAGE)):
+        value = payload.get(key)
+        if value is not None and (not _is_whole(value) or not 0 <= value <= MAX_COST_BPS):
+            return _refusal(CODE_INVALID_PORTFOLIO, message)
+    mult = payload.get("slippage_mult")
+    if mult is not None:
+        if type(mult) not in (int, float):
+            return _refusal(CODE_INVALID_PORTFOLIO, SLIPPAGE_MULT_MESSAGE)
+        # A finite number in range: NaN fails both comparisons, an infinity the upper one.
+        if not 0 <= mult <= MAX_SLIPPAGE_MULT:
+            return _refusal(CODE_INVALID_PORTFOLIO, SLIPPAGE_MULT_MESSAGE)
+    return None
+
+
+def portfolio_request_refusal(payload: Any) -> dict | None:
+    """Why ``payload`` is not a portfolio request that can run, as ``{"code", "message"}``, or ``None``.
+
+    Shape only: it reads no file. The API calls it before a job exists and
+    answers 400 with it; the runner calls it again on the stored request.
+    """
+
+    if not isinstance(payload, dict):
+        return _refusal(CODE_INVALID_PORTFOLIO, PACKS_MESSAGE)
+    if any(key not in PORTFOLIO_TOP_KEYS for key in payload):
+        return _refusal(CODE_INVALID_PORTFOLIO, KEYS_MESSAGE)
+    packs = payload.get("packs")
+    if not isinstance(packs, list) or not packs:
+        return _refusal(CODE_INVALID_PORTFOLIO, PACKS_MESSAGE)
+    if len(packs) > MAX_PORTFOLIO_PACKS:
+        return _refusal(
+            CODE_PORTFOLIO_TOO_LARGE,
+            f"This portfolio lists {len(packs)} packs; at most {MAX_PORTFOLIO_PACKS} can share one ledger. "
+            f"Remove {len(packs) - MAX_PORTFOLIO_PACKS}.",
+        )
+    for number, entry in enumerate(packs, start=1):
+        refusal = _pack_refusal(number, entry)
+        if refusal is not None:
+            return refusal
+    refusal = _capital_refusal(payload.get("starting_capital"))
+    if refusal is not None:
+        return refusal
+    from_ms, to_ms = payload.get("from_ms"), payload.get("to_ms")
+    if (
+        not _is_whole(from_ms)
+        or not _is_whole(to_ms)
+        or not 0 <= from_ms <= MAX_WINDOW_MS
+        or not 0 <= to_ms <= MAX_WINDOW_MS
+        or from_ms > to_ms
+    ):
+        return _refusal(CODE_INVALID_PORTFOLIO, WINDOW_MESSAGE)
+    return _costs_refusal(payload)
+
+
+# ---------------------------------------------------------------------------
+# Market identity
+# ---------------------------------------------------------------------------
+
+# Kraken's legacy names: X or Z, a three-letter asset, X or Z, a three-letter asset (``XXBTZUSD``).
+_KRAKEN_LEGACY = re.compile(r"[XZ]([A-Z0-9]{3})[XZ]([A-Z0-9]{3})")
+# A venue's own bare spot symbol (``SUIUSD``, ``BTCUSDT``).
+_BARE_SYMBOL = re.compile(r"[A-Z0-9]{4,20}")
+# Kraken's own names for assets every other venue spells otherwise.
+_ASSET_ALIASES: dict[str, str] = {"XBT": "BTC", "XDG": "DOGE"}
+
+
+def market_identity(venue: str, pair: Any) -> tuple[str, str] | None:
+    """The ``(base, quote)`` assets a pair names on ``venue``, aliases resolved; ``None`` when it names none.
+
+    The pair goes through the venue's own symbol first
+    (``data.instruments.native_pair``), so ``BTC/USD``, ``btc-usd`` and
+    ``XXBTZUSD`` are one Kraken market, then splits into base and quote as
+    the paper venue splits it (``application.paper.base_quote``), Kraken's
+    legacy ``X…Z…`` names by their letters, and Kraken's ``XBT`` and
+    ``XDG`` read as ``BTC`` and ``DOGE``. Two packs on one market, however
+    each spells it, give one identity; a quote asset is compared the same way.
+    """
+
+    from krellbot.data.instruments import native_pair
+
+    if not isinstance(pair, str):
+        return None
+    native = native_pair(venue, pair)
+    if native is None:
+        text = pair.strip().upper()
+        native = text if _BARE_SYMBOL.fullmatch(text) else None
+    if native is None:
+        return None
+    legacy = _KRAKEN_LEGACY.fullmatch(native) if venue == "kraken" else None
+    base, quote = legacy.groups() if legacy is not None else base_quote(native)
+    if not base or not quote:
+        return None
+    return _ASSET_ALIASES.get(base, base), _ASSET_ALIASES.get(quote, quote)
+
+
+# ---------------------------------------------------------------------------
+# Preparation (reads the revisions and the datasets)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PreparedPack:
+    """One pack as the engine runs it, and what it resolved to."""
+
+    index: int
+    revision_id: str
+    dataset_id: str | None
+    pack: dict  # editor keys stripped: what the single research run scores
+    pack_id: str
+    pack_version: str
+    pack_sha256: str
+    venue: str
+    pair: str
+    base: str
+    quote: str
+    timeframe: str
+    data_manifest_sha256: str
+    candles: tuple[Candle, ...]
+
+
+@dataclass(frozen=True)
+class PreparedPortfolio:
+    """Every pack in declared order, its window cut, and the shared costs and capital."""
+
+    packs: tuple[PreparedPack, ...]
+    starting_capital: Decimal
+    starting_capital_text: str
+    fee_bps: int
+    slippage_bps: int
+    slippage_mult: float
+    from_ms: int
+    to_ms: int
+    venue: str
+    quote: str
+    timeframe: str
+
+
+def order_entry(index: int, entry: dict, resolved: dict | None = None) -> dict:
+    """A pack as the side-car lists it in declared order: what it asked for and what it resolved to.
+
+    Never a dataset path: a pack named by ``dataset_csv`` lists ``dataset_id``
+    as null, and the bytes it read are named by ``data_manifest_sha256``.
+    """
+
+    dataset_id = entry.get("dataset_id") if isinstance(entry, dict) else None
+    revision_id = entry.get("revision_id") if isinstance(entry, dict) else None
+    out = {
+        "index": index,
+        "revision_id": revision_id if isinstance(revision_id, str) else None,
+        "dataset_id": dataset_id if isinstance(dataset_id, str) else None,
+        "pack_id": None,
+        "pack_version": None,
+        "pack_sha256": None,
+        "venue": None,
+        "pair": None,
+        "market": None,
+        "timeframe": None,
+        "data_manifest_sha256": None,
+        "bar_count": None,
+    }
+    if resolved:
+        out.update({key: value for key, value in resolved.items() if key in out})
+    return out
+
+
+def _pack_words(number: int, words: str) -> str:
+    return f"Pack {number}: {words}"
+
+
+_PACK_MESSAGES: dict[str, str] = {
+    CODE_REVISION_NOT_FOUND: "its saved revision was not found.",
+    "missing_pack": "its saved revision could not be read as a pack.",
+    "legacy_pack_not_runnable": "legacy packs cannot run in research.",
+    "invalid_pack": "the pack did not pass validation.",
+    "pack_has_no_market": "the strategy has no market for this venue and pair.",
+    "pack_has_several_markets": "the strategy trades on several markets; name its pair.",
+    CODE_UNKNOWN_VENUE: f"its market's venue is not a research venue; use {VENUE_WORDS}.",
+    CODE_INVALID_PAIR: "its pair cannot be read as a base and a quote asset.",
+    "unsupported_timeframe": "its timeframe is not supported.",
+    "invalid_dataset": "its dataset could not be found or read.",
+    "empty_dataset": "no bars of its dataset fall inside the window.",
+    "gapped_data": "its dataset has gaps.",
+}
+
+
+def _pack_refused(code: str, number: int, order: list[dict]) -> PortfolioRequestRefused:
+    return PortfolioRequestRefused(code, _pack_words(number, _PACK_MESSAGES[code]), order)
+
+
+def _markets(pack: dict) -> list[tuple[str, str]]:
+    markets = pack.get("markets")
+    if not isinstance(markets, list):
+        return []
+    return [
+        (market["venue"], market["pair"])
+        for market in markets
+        if isinstance(market, dict) and _is_text(market.get("venue")) and _is_text(market.get("pair"))
+    ]
+
+
+def _resolve_market(pack: dict, venue: Any, pair: Any) -> tuple[str, str] | str:
+    """The pack's ``(venue, pair)`` as a single research run resolves it, or a refusal code.
+
+    A named venue runs the pack's first market there, or the one with the
+    named pair (``ResearchService._resolve_pair``). No venue runs the pack's
+    only market, or the one market the named pair picks.
+    """
+
+    markets = _markets(pack)
+    if not markets:
+        return "pack_has_no_market"
+    if isinstance(venue, str):
+        for market_venue, market_pair in markets:
+            if market_venue == venue and (pair is None or market_pair == pair):
+                return market_venue, market_pair
+        return "pack_has_no_market"
+    candidates = {market for market in markets if pair is None or market[1] == pair}
+    if not candidates:
+        return "pack_has_no_market"
+    if len(candidates) > 1:
+        return "pack_has_several_markets"
+    return next(iter(candidates))
+
+
+def _identify(home: Path, number: int, entry: dict, order: list[dict]) -> dict:
+    """Read pack ``number``'s revision and resolve its market; the resolved fields, or raise.
+
+    ``order[number - 1]`` is kept up to date with what resolved, so a refusal lists it.
+    """
+
+    from krellbot.application.research import ResearchService
+    from krellbot.application.strategy import RevisionNotFound, StrategyDraftService
+    from krellbot.data import TF_MS
+    from krellbot.pack import lint as pack_lint
+    from krellbot.strategy_ir.v1 import strip_editor
+
+    try:
+        path = StrategyDraftService(home=home).revision_path(entry["revision_id"])
+    except RevisionNotFound:
+        raise _pack_refused(CODE_REVISION_NOT_FOUND, number, order) from None
+    pack = ResearchService(home=home).load_pack(path)
+    if pack is None:
+        raise _pack_refused("missing_pack", number, order)
+    if pack_lint.is_legacy(pack):
+        raise _pack_refused("legacy_pack_not_runnable", number, order)
+    try:
+        errors = pack_lint.check(pack)
+    except RecursionError:
+        errors = ["nested too deep to lint"]
+    if errors:
+        raise _pack_refused("invalid_pack", number, order)
+    stripped = strip_editor(pack)
+    resolved: dict[str, Any] = {
+        "pack": stripped,
+        "pack_id": pack.get("id") if isinstance(pack.get("id"), str) else "",
+        "pack_version": pack.get("version") if isinstance(pack.get("version"), str) else "",
+        "pack_sha256": receipt_pack_sha256(stripped),
+    }
+    order[number - 1] = order_entry(number - 1, entry, resolved)
+    market = _resolve_market(pack, entry.get("venue"), entry.get("pair"))
+    if isinstance(market, str):
+        raise _pack_refused(market, number, order)
+    venue, pair = market
+    resolved.update({"venue": venue, "pair": pair})
+    order[number - 1] = order_entry(number - 1, entry, resolved)
+    if venue not in PORTFOLIO_VENUES:
+        raise _pack_refused(CODE_UNKNOWN_VENUE, number, order)
+    identity = market_identity(venue, pair)
+    if identity is None:
+        raise _pack_refused(CODE_INVALID_PAIR, number, order)
+    base, quote = identity
+    timeframe = pack.get("timeframe")
+    resolved.update({"base": base, "quote": quote, "market": f"{base}/{quote}"})
+    order[number - 1] = order_entry(number - 1, entry, resolved)
+    if not isinstance(timeframe, str) or timeframe not in TF_MS:
+        raise _pack_refused("unsupported_timeframe", number, order)
+    resolved["timeframe"] = timeframe
+    order[number - 1] = order_entry(number - 1, entry, resolved)
+    return resolved
+
+
+def _check_shared(identified: list[dict], order: list[dict]) -> None:
+    """Refuse packs that cannot share one ledger: venues, quote assets, markets and timeframes."""
+
+    first = identified[0]
+    seen: dict[tuple[str, str, str], int] = {}
+    for number, pack in enumerate(identified, start=1):
+        if pack["venue"] != first["venue"]:
+            raise PortfolioRequestRefused(
+                CODE_MIXED_VENUES,
+                f"Pack {number} runs on {pack['venue']} and pack 1 on {first['venue']}. Every pack in a "
+                "portfolio shares one venue's cash, so they must all run on one venue.",
+                order,
+            )
+        if pack["quote"] != first["quote"]:
+            raise PortfolioRequestRefused(
+                CODE_MIXED_QUOTES,
+                f"Pack {number} is quoted in {pack['quote']} and pack 1 in {first['quote']}. The shared cash is "
+                "one quote asset, so every pack must trade against the same one.",
+                order,
+            )
+        key = (pack["venue"], pack["base"], pack["quote"])
+        earlier = seen.setdefault(key, number)
+        if earlier != number:
+            raise PortfolioRequestRefused(
+                CODE_DUPLICATE_PAIR,
+                f"Pack {number} trades the same market as pack {earlier} ({pack['base']}/{pack['quote']} on "
+                f"{pack['venue']}), however each spells it. Give each pack its own pair.",
+                order,
+            )
+        if pack["timeframe"] != first["timeframe"]:
+            raise PortfolioRequestRefused(
+                CODE_MIXED_TIMEFRAMES,
+                f"Pack {number} runs on {pack['timeframe']} bars and pack 1 on {first['timeframe']}. Every pack "
+                "must run on one timeframe.",
+                order,
+            )
+
+
+def _read_series(
+    home: Path,
+    number: int,
+    entry: dict,
+    pack: dict,
+    *,
+    from_ms: int,
+    to_ms: int,
+    resolve_dataset: Callable[[Any, Any], tuple[Any, dict | None]],
+    order: list[dict],
+) -> tuple[str, tuple[Candle, ...]]:
+    """Read pack ``number``'s dataset and cut its window as a single research run does; or raise."""
+
+    from krellbot.application.research import holdout_lock_key
+    from krellbot.data import GapError, check_gaps
+    from krellbot.data.cache import parse_csv_with_counts, sha256_bytes
+    from krellbot.research.holdout_locks import HoldoutLockRefusal, check_holdout_lock, refusal_message
+
+    dataset_csv, refusal = resolve_dataset(entry.get("dataset_id"), entry.get("dataset_csv"))
+    if refusal is not None or not _is_text(dataset_csv):
+        raise _pack_refused("invalid_dataset", number, order)
+    try:
+        body = Path(dataset_csv).read_bytes()
+        candles = parse_csv_with_counts(body).candles
+    except (OSError, ValueError):
+        raise _pack_refused("invalid_dataset", number, order) from None
+    digest = sha256_bytes(body)
+    slot = number - 1
+    order[slot] = {**order[slot], "data_manifest_sha256": digest}
+    if not candles:
+        raise _pack_refused("empty_dataset", number, order)
+    timeframe, pair = pack["timeframe"], pack["pair"]
+    try:
+        check_gaps(candles, timeframe, pair=pair, allow_gaps=False)
+    except GapError:
+        raise _pack_refused("gapped_data", number, order) from None
+    window = tuple(candle for candle in candles if from_ms <= candle.ts_ms <= to_ms)
+    if not window:
+        raise _pack_refused("empty_dataset", number, order)
+    try:
+        check_gaps(list(window), timeframe, pair=pair, allow_gaps=False)
+    except GapError:
+        raise _pack_refused("gapped_data", number, order) from None
+    order[slot] = {**order[slot], "bar_count": len(window)}
+    # Every research run of a strategy meets its locked holdout (M29.6): a portfolio never scores one.
+    key = holdout_lock_key(pack["pack"], venue=pack["venue"], pair=pair, timeframe=timeframe)
+    if key is not None:
+        try:
+            check_holdout_lock(
+                home,
+                key,
+                declared=None,
+                scored_from_ms=window[0].ts_ms,
+                scored_to_ms=window[-1].ts_ms,
+                confirmation=False,
+            )
+        except HoldoutLockRefusal as exc:
+            raise PortfolioRequestRefused(
+                exc.code, _pack_words(number, refusal_message(exc.code, key)), order
+            ) from None
+    return digest, window
+
+
+def _check_aligned(packs: list[PreparedPack], order: list[dict]) -> None:
+    """Every series must carry pack 1's bars inside the window: the same count and the same times."""
+
+    clock = [candle.ts_ms for candle in packs[0].candles]
+    for number, pack in enumerate(packs[1:], start=2):
+        stamps = [candle.ts_ms for candle in pack.candles]
+        if stamps == clock:
+            continue
+        for bar, (want, got) in enumerate(zip(clock, stamps), start=1):
+            if want != got:
+                raise PortfolioRequestRefused(
+                    CODE_SERIES_MISALIGNED,
+                    f"Bar {bar} of pack {number} inside the window is at {got} ms and bar {bar} of pack 1 is at "
+                    f"{want} ms. Every pack runs over the same bars, and Krellbot never trims one pack's data to "
+                    "fit: pick a window every dataset covers, bar for bar.",
+                    order,
+                )
+        raise PortfolioRequestRefused(
+            CODE_SERIES_MISALIGNED,
+            f"Pack {number} has {len(stamps)} bars inside the window and pack 1 has {len(clock)}. Every pack "
+            "runs over the same bars, and Krellbot never trims one pack's data to fit: pick a window every "
+            "dataset covers, bar for bar.",
+            order,
+        )
+
+
+def _default_fee(venue: str) -> int:
+    from krellbot.application.paper import _PAPER_TAKER_BPS
+
+    # The single research run's default (``ResearchService._default_fee``).
+    return _PAPER_TAKER_BPS.get(venue, 120)
+
+
+def prepare_portfolio(
+    home: Path,
+    payload: dict,
+    *,
+    resolve_dataset: Callable[[Any, Any], tuple[Any, dict | None]],
+    pack_done: Callable[[int], Any] | None = None,
+    order: list[dict] | None = None,
+) -> PreparedPortfolio:
+    """Read and check everything a well-formed request runs; the prepared portfolio, or raise.
+
+    Raises ``PortfolioRequestRefused`` with a fixed code and fixed words
+    (see the module docstring). ``resolve_dataset(dataset_id, dataset_csv)``
+    returns the dataset CSV path a pack names, or a refusal (the job layer's
+    catalog lookup). ``pack_done(n)`` is called once ``n`` packs' datasets
+    are read and checked; it may raise to stop (a cancel, a time limit).
+    ``order`` is filled with each pack's entry as far as it resolved.
+    Raises ``ValueError`` for a request ``portfolio_request_refusal`` refuses.
+    """
+
+    if portfolio_request_refusal(payload) is not None:
+        raise ValueError("not a well-formed portfolio request")
+    order = order if order is not None else []
+    entries: list[dict] = payload["packs"]
+    # Every pack is listed as asked first, so a refusal still names the whole declared order.
+    order[:] = [order_entry(index, entry) for index, entry in enumerate(entries)]
+    identified = [_identify(home, number, entry, order) for number, entry in enumerate(entries, start=1)]
+    _check_shared(identified, order)
+    from_ms, to_ms = payload["from_ms"], payload["to_ms"]
+    prepared: list[PreparedPack] = []
+    for number, (entry, pack) in enumerate(zip(entries, identified), start=1):
+        digest, window = _read_series(
+            home,
+            number,
+            entry,
+            pack,
+            from_ms=from_ms,
+            to_ms=to_ms,
+            resolve_dataset=resolve_dataset,
+            order=order,
+        )
+        prepared.append(
+            PreparedPack(
+                index=number - 1,
+                revision_id=entry["revision_id"],
+                dataset_id=entry.get("dataset_id") if isinstance(entry.get("dataset_id"), str) else None,
+                pack=pack["pack"],
+                pack_id=pack["pack_id"],
+                pack_version=pack["pack_version"],
+                pack_sha256=pack["pack_sha256"],
+                venue=pack["venue"],
+                pair=pack["pair"],
+                base=pack["base"],
+                quote=pack["quote"],
+                timeframe=pack["timeframe"],
+                data_manifest_sha256=digest,
+                candles=window,
+            )
+        )
+        if pack_done is not None:
+            pack_done(number)
+    _check_aligned(prepared, order)
+    first = prepared[0]
+    fee_bps = payload.get("fee_bps")
+    slippage_bps = payload.get("slippage_bps")
+    slippage_mult = payload.get("slippage_mult")
+    return PreparedPortfolio(
+        packs=tuple(prepared),
+        starting_capital=Decimal(payload["starting_capital"]),
+        starting_capital_text=payload["starting_capital"],
+        fee_bps=fee_bps if fee_bps is not None else _default_fee(first.venue),
+        # The single research run's defaults (``ResearchService._run``).
+        slippage_bps=slippage_bps if slippage_bps is not None else 5,
+        slippage_mult=float(slippage_mult) if slippage_mult is not None else 1.0,
+        from_ms=from_ms,
+        to_ms=to_ms,
+        venue=first.venue,
+        quote=first.quote,
+        timeframe=first.timeframe,
+    )
+
+
+def prepared_order(prepared: PreparedPortfolio, payload: dict) -> list[dict]:
+    """Every pack's side-car entry once the whole portfolio resolved."""
+
+    return [
+        order_entry(
+            pack.index,
+            payload["packs"][pack.index],
+            {
+                "pack_id": pack.pack_id,
+                "pack_version": pack.pack_version,
+                "pack_sha256": pack.pack_sha256,
+                "venue": pack.venue,
+                "pair": pack.pair,
+                "market": f"{pack.base}/{pack.quote}",
+                "timeframe": pack.timeframe,
+                "data_manifest_sha256": pack.data_manifest_sha256,
+                "bar_count": len(pack.candles),
+            },
+        )
+        for pack in prepared.packs
+    ]
+
+
+def run_id_inputs(prepared: PreparedPortfolio, *, engine_version: str) -> dict:
+    """What a portfolio's run id hashes: the ordered packs, their data, capital, costs, window, engine.
+
+    The packs are a list, so their order is part of the id. Each names its
+    receipt identity (``pack_sha256``), the sha256 of the dataset bytes it
+    read and the market it ran. ``starting_capital`` is the exact decimal
+    text the engine ran with. ``slippage_mult`` is a float, as the single
+    run id keeps it, so ``1`` and ``1.0`` name one run.
+    """
+
+    return {
+        "kind": "research.portfolio",
+        "engine_version": engine_version,
+        "packs": [
+            {
+                "pack_sha256": pack.pack_sha256,
+                "data_manifest_sha256": pack.data_manifest_sha256,
+                "venue": pack.venue,
+                "pair": pack.pair,
+                "tf": pack.timeframe,
+            }
+            for pack in prepared.packs
+        ],
+        "starting_capital": prepared.starting_capital_text,
+        "fee_bps": prepared.fee_bps,
+        "slippage_bps": prepared.slippage_bps,
+        "slippage_mult": prepared.slippage_mult,
+        "from_ms": prepared.from_ms,
+        "to_ms": prepared.to_ms,
+    }
+
+
+# ---------------------------------------------------------------------------
+# The run
+# ---------------------------------------------------------------------------
+
+
+def run_prepared(prepared: PreparedPortfolio) -> tuple[PortfolioResult | None, dict | None]:
+    """Run the prepared portfolio through the engine; ``(result, None)`` or ``(None, refusal)``.
+
+    ``slippage_mult`` reaches the engine as ``Decimal(str(float))``, the text
+    a single research run's ``Backtester`` builds from the same float, so a
+    pack alone prices every fill to the same text. A construction refusal
+    keeps the engine's code; the engine's known runtime errors are refused
+    with a fixed code. Nothing here returns an exception's text.
+    """
+
+    try:
+        engine = PortfolioBacktester(
+            [PortfolioPack(pack=pack.pack, pair=pack.pair, candles=pack.candles) for pack in prepared.packs],
+            starting_capital=prepared.starting_capital,
+            fee_bps=prepared.fee_bps,
+            slippage_bps=prepared.slippage_bps,
+            slippage_mult=Decimal(str(prepared.slippage_mult)),
+        )
+    except PortfolioRefused as exc:
+        return None, _refusal(exc.code, run_message(exc.code))
+    try:
+        return engine.run(), None
+    except (AssertionError, ArithmeticError):
+        # The cash-negative assertion past 28 significant digits, NumericRangeExceeded and InvalidOperation.
+        return None, _refusal(CODE_NUMERIC_OUT_OF_RANGE, run_message(CODE_NUMERIC_OUT_OF_RANGE))
+    except ValueError:
+        # A pack rule the evaluator cannot compute on this data (for example ``power_mean`` with p = 0).
+        return None, _refusal(CODE_PACK_EVALUATION_FAILED, run_message(CODE_PACK_EVALUATION_FAILED))
+
+
+def equity_summary(result: PortfolioResult) -> dict:
+    """The equity line in brief: its lowest and highest close, each with its bar and time (exact text)."""
+
+    curve = result.equity_curve
+    low = min(curve, key=lambda point: point.equity)
+    high = max(curve, key=lambda point: point.equity)
+    return {
+        "low": {"bar": low.bar, "ts_ms": low.ts_ms, "equity": str(low.equity)},
+        "high": {"bar": high.bar, "ts_ms": high.ts_ms, "equity": str(high.equity)},
+    }
+
+
+def refusal_count(result: PortfolioResult) -> int:
+    return sum(1 for pack in result.packs for refusal in pack.refusals if refusal.code == INSUFFICIENT_CASH)
+
+
+# ---------------------------------------------------------------------------
+# The side-car document
+# ---------------------------------------------------------------------------
+
+
+def new_portfolio_document(job_id: str, payload: dict) -> dict:
+    """The side-car for a request before it runs: the declared order as asked, nothing resolved."""
+
+    packs = payload.get("packs") if isinstance(payload, dict) else None
+    entries = packs if isinstance(packs, list) else []
+    return {
+        "schema_version": PORTFOLIO_SCHEMA_VERSION,
+        "job_id": job_id,
+        "basis": PORTFOLIO_BASIS,
+        "labels": list(PORTFOLIO_LABELS),
+        "status": STATUS_NOT_RUN,
+        "code": None,
+        "message": None,
+        "run_id": None,
+        "run_inputs": None,
+        "starting_capital": payload.get("starting_capital"),
+        "from_ms": payload.get("from_ms"),
+        "to_ms": payload.get("to_ms"),
+        "fee_bps": payload.get("fee_bps"),
+        "slippage_bps": payload.get("slippage_bps"),
+        "slippage_mult": payload.get("slippage_mult"),
+        "venue": None,
+        "quote": None,
+        "timeframe": None,
+        "declared_order": [order_entry(index, entry) for index, entry in enumerate(entries)],
+        "result": None,
+        "refusal_count": None,
+        "equity_summary": None,
+    }
+
+
+def prepared_document(job_id: str, payload: dict, prepared: PreparedPortfolio, *, run_id: str, inputs: dict) -> dict:
+    """The side-car once every input resolved: costs as the engine ran them, the run id, no result yet."""
+
+    document = new_portfolio_document(job_id, payload)
+    document.update(
+        {
+            "run_id": run_id,
+            "run_inputs": inputs,
+            "fee_bps": prepared.fee_bps,
+            "slippage_bps": prepared.slippage_bps,
+            "slippage_mult": prepared.slippage_mult,
+            "venue": prepared.venue,
+            "quote": prepared.quote,
+            "timeframe": prepared.timeframe,
+            "declared_order": prepared_order(prepared, payload),
+        }
+    )
+    return document
+
+
+def scored_document(document: dict, result: PortfolioResult) -> dict:
+    """``document`` with the engine's result: exact Decimal text, every refusal kept."""
+
+    return {
+        **document,
+        "status": STATUS_SCORED,
+        "code": None,
+        "message": None,
+        "result": result.to_json(),
+        "refusal_count": refusal_count(result),
+        "equity_summary": equity_summary(result),
+    }
+
+
+def finished_document(document: dict, *, status: str, code: str | None, message: str | None) -> dict:
+    """``document`` as a job that did not score leaves it: no result, its code and fixed words."""
+
+    return {
+        **document,
+        "status": status,
+        "code": code,
+        "message": message,
+        "result": None,
+        "refusal_count": None,
+        "equity_summary": None,
+    }

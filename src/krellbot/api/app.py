@@ -38,9 +38,11 @@ from krellbot.api.jobs import (
     JOB_ERROR_FILLS_UNAVAILABLE,
     JOB_ERROR_LABEL_UNAVAILABLE,
     JOB_ERROR_NOT_A_BATCH,
+    JOB_ERROR_NOT_A_PORTFOLIO,
     JOB_ERROR_NOT_A_SWEEP,
     JOB_ERROR_NOT_A_WALK_FORWARD,
     JOB_ERROR_NOT_FOUND,
+    JOB_ERROR_PORTFOLIO_UNAVAILABLE,
     JOB_ERROR_RESULT_UNAVAILABLE,
     JOB_ERROR_RUN_UNAVAILABLE,
     JOB_ERROR_SWEEP_UNAVAILABLE,
@@ -48,12 +50,15 @@ from krellbot.api.jobs import (
     JOB_ERROR_WALK_FORWARD_UNAVAILABLE,
     JOB_KIND_RESEARCH_BACKTEST,
     JOB_KIND_RESEARCH_BATCH,
+    JOB_KIND_RESEARCH_PORTFOLIO,
     JOB_KIND_RESEARCH_SWEEP,
     JOB_KIND_RESEARCH_WALK_FORWARD,
     LABEL_UNAVAILABLE_MESSAGE,
     NOT_A_BATCH_MESSAGE,
+    NOT_A_PORTFOLIO_MESSAGE,
     NOT_A_SWEEP_MESSAGE,
     NOT_A_WALK_FORWARD_MESSAGE,
+    PORTFOLIO_UNAVAILABLE_MESSAGE,
     SUPPORTED_JOB_KINDS,
     SWEEP_UNAVAILABLE_MESSAGE,
     UNSUPPORTED_KIND_MESSAGE,
@@ -91,6 +96,7 @@ from krellbot.application.paper import (
     project_portfolio_history,
 )
 from krellbot.application.research_batch import batch_request_refusal
+from krellbot.application.research_portfolio import portfolio_request_refusal
 from krellbot.application.research_sweep import sweep_request_refusal
 from krellbot.application.research_walk_forward import walk_forward_request_refusal
 from krellbot.application.strategy import (
@@ -2585,6 +2591,22 @@ def create_app(
             if walk_forward_refusal is not None:
                 return JSONResponse({"schema_version": SCHEMA_VERSION, **walk_forward_refusal}, status_code=400)
 
+        # --- research.portfolio (M30.8) ---------------------------------------
+        # A malformed portfolio (a field it does not take, no packs or more than
+        # eight, a capital outside its range, a window that is not two whole
+        # milliseconds in order, costs outside their ranges) is refused before a
+        # job exists, and so is one whose packs cannot share one ledger: another
+        # venue or quote asset, one market twice however it is spelled, another
+        # timeframe, a venue outside the research whitelist, or series whose bars
+        # differ inside the window. The revisions and datasets are read off the
+        # event loop; every refusal is fixed words chosen by code.
+        if kind == JOB_KIND_RESEARCH_PORTFOLIO:
+            portfolio_refusal = portfolio_request_refusal(payload)
+            if portfolio_refusal is None:
+                portfolio_refusal = await asyncio.to_thread(s.jobs.portfolio_submit_refusal, payload)
+            if portfolio_refusal is not None:
+                return JSONResponse({"schema_version": SCHEMA_VERSION, **portfolio_refusal}, status_code=400)
+
         try:
             job = s.jobs.submit(kind=kind, correlation_id=correlation_id, request=payload)
         except QueueFull as qf:
@@ -2948,6 +2970,58 @@ def create_app(
                 "job_id": snap.id,
                 "state": walk_forward["state"],
                 "walk_forward": walk_forward["walk_forward"],
+            },
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # --- research.portfolio (M30.8) -------------------------------------------
+
+    @app.get("/api/v1/jobs/{job_id}/portfolio")
+    async def get_job_portfolio(request: Request, job_id: str) -> Response:
+        """Serve a research.portfolio job's shared-capital result, read-only.
+
+        Same session gate as the result route (``_gate_get``). The body names
+        the declared order (each pack's revision, what it resolved to and the
+        bytes it read), the run id over that order, the starting capital,
+        costs, window and engine version, and, once the job succeeded, every
+        pack's attempts, fills and ``insufficient_cash`` refusals, the equity
+        curve and the return against total starting capital, all exact
+        decimal text. ``state`` is the job's own state now and ``label`` its
+        run label (development). Nothing here names a path, and refusals
+        carry fixed words chosen by code. These are backtest figures,
+        simulated, never market performance. An unknown job is 404
+        ``not_found``, a job of another kind 404 ``not_a_portfolio``.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        snap = s.jobs.get(job_id)
+        if snap is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
+                status_code=404,
+            )
+        if snap.kind != JOB_KIND_RESEARCH_PORTFOLIO:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_A_PORTFOLIO, "message": NOT_A_PORTFOLIO_MESSAGE}, status_code=404
+            )
+        portfolio = await asyncio.to_thread(s.jobs.portfolio_for, snap.id)
+        if portfolio is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_PORTFOLIO_UNAVAILABLE, "message": PORTFOLIO_UNAVAILABLE_MESSAGE},
+                status_code=404,
+            )
+        return JSONResponse(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "job_id": snap.id,
+                "state": portfolio["state"],
+                "label": portfolio["label"],
+                "portfolio": portfolio["portfolio"],
             },
             status_code=200,
             headers={"Cache-Control": "no-store"},
