@@ -211,6 +211,10 @@ def test_one_wallet_with_usd_and_usdt_pairs_takes_each_fee_from_its_own_quote(ho
     fill(lambda: paper.place_entry_with_stop("eth-1", Decimal("0.1"), Decimal(2000), pair="ETHUSDT"))
     bar("ETHUSDT", 1, "3100")
     fill(lambda: paper.place_exit("eth-x", Decimal("0.1"), pair="ETHUSDT"))
+    # A USDT stop in a wallet the venue seeds with USD: its fee is USDT, never the seed quote.
+    fill(lambda: paper.place_entry_with_stop("eth-2", Decimal("0.1"), Decimal(3050), pair="ETHUSDT"))
+    bar("ETHUSDT", 2, "3000")  # opens below the ETHUSDT stop
+    fill(paper.snapshot)
     bar("SUIUSD", 1, "1.8500")  # opens below the SUIUSD stop
     fill(paper.snapshot)
 
@@ -218,6 +222,8 @@ def test_one_wallet_with_usd_and_usdt_pairs_takes_each_fee_from_its_own_quote(ho
         ("SUIUSD", "buy", None, "0.8004", "USD"),
         ("ETHUSDT", "buy", None, "1.20", "USDT"),
         ("ETHUSDT", "sell", None, "1.23", "USDT"),
+        ("ETHUSDT", "buy", None, "1.24", "USDT"),  # 0.1 at 3101.55: 1.24062, down to 1.24
+        ("ETHUSDT", "sell", "stop", "1.19", "USDT"),  # 0.1 at 3000 x 0.9995 = 2998.50: 1.1994, down to 1.19
         ("SUIUSD", "sell", "stop", "0.7396", "USD"),
     ]
     for fill_, before, after in moves:
