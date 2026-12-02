@@ -86,8 +86,11 @@ const ADA = asset({
   pairs: ["ADAUSD"],
   owned_qty: "200",
   marks: [{ pair: "ADAUSD", source: "last_paper_fill", price: "0.45", ts_ms: at(4), side: "sell" }],
-  value: "90",
-  share: "0.086376008199962378",
+  // The runs' fills claim 200 ADA, the wallet holds none: no value or share is put on them.
+  value: null,
+  value_reason: "owned_exceeds_wallet",
+  share: null,
+  share_reason: "value_unknown",
   figures: "not_exact",
   reasons: ["owned_exceeds_wallet", "unlinked_sale"],
   wallet_qty: "0",
@@ -190,7 +193,7 @@ async function show(body: Row): Promise<HTMLElement> {
     expect(client.getExposure).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("asset-exposure-refresh").textContent).toBe("Refresh");
     // The answer is on screen: its rows, or the empty line.
-    expect(screen.queryAllByTestId(/^asset-exposure-(row|empty)$/).length).toBeGreaterThan(0);
+    expect(screen.queryAllByTestId(/^asset-exposure-(row|empty|unreadable)$/).length).toBeGreaterThan(0);
   });
   return screen.getByTestId("asset-exposure");
 }
@@ -332,7 +335,10 @@ describe("Exposure by asset in plain words", () => {
     expect(why.textContent).toContain("ada-b's own fills hold 200 ADA, but the paper wallet holds 0 ADA.");
     expect(why.textContent).toContain("A sale on this market isn't linked to any run");
     expect(within(ada).getByTestId("asset-exposure-owned").textContent).toBe("200 ADA");
-    expect(within(ada).getByTestId("asset-exposure-value").textContent).toBe("90.00 USD");
+    expect(within(ada).getByTestId("asset-exposure-value").textContent).toBe(
+      "Not known: the runs' fills hold more of this coin than the paper wallet does.",
+    );
+    expect(within(ada).getByTestId("asset-exposure-share").textContent).toBe("Not known without a value.");
   });
 
   it("names a shortfall across runs when no single run's fills exceed the wallet", async () => {
@@ -397,6 +403,96 @@ describe("Exposure by asset in plain words", () => {
     for (const id of ["asset-exposure-value", "asset-exposure-share"]) {
       expect(within(dot).getByTestId(id).textContent).not.toMatch(/0\.00|0%/);
     }
+  });
+
+  it("never shows an uncertain holding as a 0 value or a 0.00% share", async () => {
+    // An ambiguous journal credits the run nothing, while its 100 SUI sit in the wallet.
+    const uncertain = asset({
+      owned_qty: "0",
+      value: null,
+      value_reason: "holding_unknown",
+      share: null,
+      share_reason: "value_unknown",
+      figures: "not_exact",
+      reasons: ["journal_ambiguous"],
+      wallet_qty: "100",
+      held_by_all_runs: "0",
+    });
+    const root = await show(wire({ assets: [uncertain] }));
+
+    const row = within(root).getByTestId("asset-exposure-row");
+    expect(row.getAttribute("data-exact")).toBe("0");
+    expect(within(row).getByTestId("asset-exposure-value").textContent).toBe("Not known: a run's holding isn't certain.");
+    expect(within(row).getByTestId("asset-exposure-share").textContent).toBe("Not known without a value.");
+    expect(within(row).getByTestId("asset-exposure-value").textContent).not.toMatch(/0\.00/);
+    expect(within(row).getByTestId("asset-exposure-share").textContent).not.toMatch(/%/);
+    expect(within(row).getByTestId("asset-exposure-not-exact").textContent).toContain(
+      "Some journal records can't be tied to one run",
+    );
+  });
+
+  it("says why a value isn't known, for every reason the server sends", async () => {
+    const cases: Array<[string, string]> = [
+      ["holding_unknown", "Not known: a run's holding isn't certain."],
+      ["owned_exceeds_wallet", "Not known: the runs' fills hold more of this coin than the paper wallet does."],
+      ["wallet_unreadable", "Not known: the paper wallet can't be read."],
+      ["no_fill", "Not known: no paper fill on SUIUSD yet."],
+      ["something_new", "Not known."],
+    ];
+    for (const [reason, words] of cases) {
+      const root = await show(wire({ assets: [asset({ value: null, value_reason: reason, share: null, share_reason: "value_unknown" })] }));
+      expect(within(root).getByTestId("asset-exposure-value").textContent, reason).toBe(words);
+      cleanup();
+    }
+  });
+
+  it("marks a wallet value that may be off as not exact, and says why", async () => {
+    const root = await show(
+      wire({
+        wallets: [
+          {
+            venue: "kraken",
+            quote: "USD",
+            equity: "1041.956",
+            equity_ts_ms: at(5),
+            equity_reason: null,
+            reasons: ["fills_skipped", "wallet_differs_from_fills"],
+          },
+        ],
+        assets: [asset({ figures: "not_exact", reasons: ["wallet_differs_from_fills"] })],
+      }),
+    );
+
+    const line = within(root).getByTestId("asset-exposure-wallet");
+    expect(line.getAttribute("data-exact")).toBe("0");
+    expect(within(line).getByTestId("asset-exposure-wallet-not-exact").textContent?.trim()).toBe("not exact");
+    expect(within(line).getByTestId("asset-exposure-wallet-may-be-off").textContent?.trim()).toBe(
+      "It may be off: some fill records in the paper wallet can't be read; the paper wallet holds coins its fills don't explain.",
+    );
+    cleanup();
+    const exact = await show(wire());
+    const plain = within(exact).getAllByTestId("asset-exposure-wallet")[0];
+    expect(plain.getAttribute("data-exact")).toBe("1");
+    expect(within(plain).queryByTestId("asset-exposure-wallet-not-exact")).toBeNull();
+    expect(within(plain).queryByTestId("asset-exposure-wallet-may-be-off")).toBeNull();
+  });
+
+  it("keeps a row whose mark has no usable time, and never says nothing is held when rows came", async () => {
+    const zero = asset({
+      marks: [{ pair: "SUIUSD", source: "last_paper_fill", price: "2.5", ts_ms: 0, side: "sell" }],
+    });
+    const root = await show(wire({ assets: [zero] }));
+    expect(within(root).getByTestId("asset-exposure-mark").textContent).toBe("2.5 USD on SUIUSD at an unknown time");
+    expect(within(root).getByTestId("asset-exposure-value").textContent).toBe("150.00 USD");
+    cleanup();
+
+    // Every row the server sent is unreadable: say so, never "No paper runs armed".
+    const broken = await show(wire({ assets: [asset({ owned_qty: 60 })] }));
+    expect(within(broken).queryByTestId("asset-exposure-empty")).toBeNull();
+    expect(within(broken).getByTestId("asset-exposure-unreadable").textContent).toBe(
+      "1 row couldn't be read, so it isn't shown.",
+    );
+    expect(within(broken).getByTestId("asset-exposure-codes").textContent).toContain("unreadable rows: 1");
   });
 
   it("says why a wallet's value or a share is not known", async () => {
@@ -511,6 +607,16 @@ describe("Exposure by asset never says P&L or equity without 'not live P&L'", ()
         assets: [asset({ share: null, share_reason: "no_fills" }), DOT],
       }),
       wire({ assets: [], wallets: [] }),
+      wire({
+        wallets: [
+          { venue: "kraken", quote: "USD", equity: "1041.956", equity_ts_ms: 0, equity_reason: null, reasons },
+        ],
+        assets: [
+          asset({ value: null, value_reason: "holding_unknown", share: null, share_reason: "value_unknown" }),
+          asset({ asset: "BTC", marks: [{ pair: "SUIUSD", source: "x", price: "1", ts_ms: 0, side: "buy" }] }),
+          asset({ owned_qty: 1 }),
+        ],
+      }),
     ];
     for (const body of bodies) {
       await show(body);
@@ -547,6 +653,8 @@ describe("Exposure by asset reads the wire carefully", () => {
     expect(sharePercent("0.000000000000000001")).toBe("under 0.01%");
     // Half to even on the digits, never a float: 0.00125 is 0.125%, which rounds to 0.12%.
     expect(sharePercent("0.00125")).toBe("0.12%");
+    // 14.505% is a tie on the digits (half to even: 14.50%); through a float it reads 14.51%.
+    expect(sharePercent("0.14505")).toBe("14.50%");
   });
 
   it("drops a malformed row or wallet rather than guess, and refuses a body without its lists", () => {
@@ -557,6 +665,7 @@ describe("Exposure by asset reads the wire carefully", () => {
       }),
     );
     expect(body.assets).toHaveLength(1);
+    expect(body.unreadable).toBe(4);
     expect(body.wallets.map((w) => w.equity)).toEqual(["1"]);
     expect(() => adaptAssetExposure({ assets: [] })).toThrow("paper exposure body malformed");
   });

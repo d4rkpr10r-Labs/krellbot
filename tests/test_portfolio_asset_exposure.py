@@ -15,8 +15,10 @@ The contract pinned here:
   3. Amounts in different quotes are never added: a coin priced in USD and in
      USDT is two rows, each against its own wallet value.
   4. Unknowns stay unknown: no fill, no wallet value, a wallet worth nothing,
-     never 0. An unknown funder never makes the wallet value unknown.
-  5. Partial, ambiguous or mismatched figures are never shown as exact.
+     an uncertain holding, coins the wallet doesn't hold: never 0. An unknown
+     funder never makes the wallet value unknown.
+  5. Partial, ambiguous or mismatched figures are never shown as exact, and
+     the rows and the wallet value come from one read of the wallet.
   6. The route: the session gate, a 400 and a 404 in the house shape, no
      exception text, a read off the event loop that writes nothing, and the
      pinned ``/paper/details`` and Portfolio history bodies left as they are.
@@ -29,7 +31,7 @@ from __future__ import annotations
 
 import json
 import threading
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, ROUND_UP, Decimal, localcontext
 from pathlib import Path
 
 import pytest
@@ -265,7 +267,9 @@ def test_exposure_by_asset_matches_a_hand_worked_two_venue_fixture(home: Path) -
     # ada-b's own fills hold 200 ADA, the wallet none: never clamped, flagged, never exact.
     assert (ada["owned_qty"], ada["wallet_qty"]) == ("200", "0")
     assert ada["marks"][0]["price"] == "0.45" and ada["marks"][0]["ts_ms"] == _at(4)
-    assert (ada["value"], ada["share"]) == ("90", _share("90", "1041.956")) == ("90", "0.086376008199962378")
+    # No value or share is put on coins the wallet doesn't hold (200 x 0.45 would read 90, 8.64%).
+    assert (ada["value"], ada["value_reason"]) == (None, "owned_exceeds_wallet")
+    assert (ada["share"], ada["share_reason"]) == (None, "value_unknown")
     assert ada["figures"] == "not_exact"
     assert ada["reasons"] == ["owned_exceeds_wallet", "unlinked_sale"]
     (run,) = ada["runs"]
@@ -431,12 +435,24 @@ def test_a_quote_whose_wallet_value_is_unknown_leaves_only_that_quotes_shares_un
         (Decimal(0), Decimal(100), (Decimal(0), None)),
         (Decimal(1), Decimal(3), (Decimal("0.333333333333333333"), None)),
         (Decimal(2), Decimal(3), (Decimal("0.666666666666666667"), None)),
+        # Exact ties at the 19th place round to the even 18th digit: half up would give 1E-18 and 3E-18.
+        (Decimal("5E-19"), Decimal(1), (Decimal(0), None)),
+        (Decimal("2.5E-18"), Decimal(1), (Decimal("2E-18"), None)),
+        (Decimal("1.5E-18"), Decimal(1), (Decimal("2E-18"), None)),
     ],
 )
+@pytest.mark.parametrize("caller_rounding", [None, ROUND_HALF_UP, ROUND_UP])
 def test_a_share_is_a_decimal_ratio_and_unknown_whenever_either_side_is(
-    value: Decimal | None, wallet_value: Decimal | None, expected: tuple[Decimal | None, str | None]
+    value: Decimal | None,
+    wallet_value: Decimal | None,
+    expected: tuple[Decimal | None, str | None],
+    caller_rounding: str | None,
 ) -> None:
-    share, reason = asset_exposure_share(value, wallet_value)
+    # Whatever rounding the calling thread's context has, the share rounds half to even.
+    with localcontext() as ctx:
+        if caller_rounding is not None:
+            ctx.rounding = caller_rounding
+        share, reason = asset_exposure_share(value, wallet_value)
     assert (share, reason) == expected
     assert share is None or isinstance(share, Decimal)
 
@@ -471,7 +487,8 @@ def test_an_unknown_funder_never_makes_the_wallet_value_unknown(home: Path) -> N
     rows = _rows(body)
     # A stopped run's coins stay in the wallet's value, never in a row.
     assert set(rows) == {("kraken", "ADA", "USD"), ("kraken", "DOT", "USD")}
-    assert rows[("kraken", "ADA", "USD")]["share"] == _share("90", "1041.956")
+    # Any share still unknown here is unknown for its own row's reason, never for the wallet's value.
+    assert {row["share_reason"] for row in rows.values()} == {"value_unknown"}
 
 
 def test_a_venue_with_no_armed_paper_run_is_none_and_an_empty_home_has_no_rows(home: Path) -> None:
@@ -523,8 +540,43 @@ def test_an_older_journal_without_mode_leaves_the_coin_ambiguous_never_exact(hom
     sui = _rows(project_asset_exposure(home, venue="kraken") or {"assets": []})[("kraken", "SUI", "USD")]
 
     assert sui["figures"] == "not_exact" and "journal_ambiguous" in sui["reasons"]
-    # The ledger credits an ambiguous run nothing, and so does this row.
+    # The ledger credits an ambiguous run nothing, and so does this row's quantity, under "not exact".
     assert sui["owned_qty"] == "0"
+    # Its coins are still in the wallet, so a value or share from that 0 would understate it: neither is known.
+    assert (sui["value"], sui["value_reason"]) == (None, "holding_unknown")
+    assert (sui["share"], sui["share_reason"]) == (None, "value_unknown")
+
+
+def test_a_fill_linked_to_two_runs_leaves_the_holding_unknown_never_a_smaller_value(home: Path) -> None:
+    _two_venues(home)
+    # A stopped run's older tick names sui-a's entry coid: the ledger gives that fill to neither run.
+    _journal(home, _tick(0, venue="kraken", pack="old-sui", pair="SUIUSD", entry_qty="100", entry_coid="A1"))
+    ledger = project_paper_pnl_ledger(home, venue="kraken")
+    assert ledger is not None and "fill_linked_to_two_runs" in ledger["notes"]
+
+    body = project_asset_exposure(home, venue="kraken")
+
+    assert body is not None
+    for row in body["assets"]:
+        assert row["figures"] == "not_exact" and "fill_linked_to_two_runs" in row["reasons"], row["asset"]
+        # The DOT row has no fill at all; every other row's holding isn't certain.
+        assert row["value"] is None and row["share"] is None, row["asset"]
+    sui = _rows(body)[("kraken", "SUI", "USD")]
+    assert sui["value_reason"] == "holding_unknown"
+
+
+def test_a_journal_that_disagrees_with_the_fills_alone_makes_the_row_not_exact(home: Path) -> None:
+    _two_venues(home)
+    # The journal says a second entry of 50 executed, but no fill exists for it: the fills hold 60, the journal 110.
+    _journal(home, _tick(6, venue="kraken", pack="sui-a", pair="SUIUSD", entry_qty="50", entry_coid="never-filled"))
+
+    sui = _rows(project_asset_exposure(home, venue="kraken") or {"assets": []})[("kraken", "SUI", "USD")]
+
+    (run,) = sui["runs"]
+    assert (run["owned_qty"], run["journal_qty"], run["reasons"]) == ("60", "110", ["journal_differs"])
+    assert (sui["figures"], sui["reasons"]) == ("not_exact", ["journal_differs"])
+    # The fills' quantity, which the wallet holds, keeps its value, flagged.
+    assert (sui["owned_qty"], sui["value"]) == ("60", "150")
 
 
 def test_a_wallet_whose_coins_differ_from_its_fills_makes_every_share_there_not_exact(home: Path) -> None:
@@ -557,6 +609,49 @@ def test_a_shortfall_across_runs_is_flagged_even_when_no_single_run_exceeds_the_
         row = rows[("coinbase", "ETH", quote)]
         assert row["figures"] == "not_exact" and "owned_exceeds_wallet" in row["reasons"], quote
         assert (row["held_by_all_runs"], row["wallet_qty"]) == ("0.5", "0.4")
+        assert (row["value"], row["value_reason"], row["share"]) == (None, "owned_exceeds_wallet", None), quote
+
+
+def test_a_shortfall_left_unchecked_by_unreadable_order_records_still_puts_no_value_on_it(home: Path) -> None:
+    _two_venues(home)
+    (home / "ops.sqlite").write_bytes(b"this is not a database at all")
+
+    ada = _rows(project_asset_exposure(home, venue="kraken") or {"assets": []})[("kraken", "ADA", "USD")]
+
+    # The ledger leaves the shortfall unchecked (the exit may be one it can't link), but 200 ADA still exceed 0.
+    assert "owned_exceeds_wallet" not in ada["runs"][0]["reasons"] and "wallet_unchecked" in ada["runs"][0]["reasons"]
+    assert (ada["value"], ada["value_reason"], ada["share"]) == (None, "owned_exceeds_wallet", None)
+
+
+def test_the_rows_and_the_wallet_value_come_from_one_read_of_the_wallet(home: Path, monkeypatch) -> None:
+    from krellbot.application import paper
+
+    _two_venues(home)
+    real = paper.project_paper_pnl_ledger
+    path = home / "run" / "paper-kraken.json"
+
+    def ledger_then_a_tick(*args, **kwargs):
+        body = real(*args, **kwargs)
+        if kwargs.get("venue") == "kraken":
+            # A tick lands right after the ledger's read: sui-a sells 10 more SUI at 3.00.
+            state = json.loads(path.read_text(encoding="utf-8"))
+            state["recent_fills"].append(_fill("X2", "SUIUSD", "sell", "10", "3.00", "0.12", 6))
+            state["balances"].update({"USD": "896.836", "SUI": "60"})
+            path.write_text(json.dumps(state), encoding="utf-8")
+        return body
+
+    monkeypatch.setattr(paper, "project_paper_pnl_ledger", ledger_then_a_tick)
+
+    body = project_asset_exposure(home, venue="kraken")
+
+    assert body is not None
+    # Rows and value are both from before the tick: 60 SUI at 2.50, against 1041.956 (after it: 1076.836).
+    sui = _rows(body)[("kraken", "SUI", "USD")]
+    assert (sui["owned_qty"], sui["marks"][0]["price"], sui["value"]) == ("60", "2.5", "150")
+    assert _wallets(body)[("kraken", "USD")]["equity"] == "1041.956"
+    # And a fresh read sees the tick in both.
+    after = project_asset_exposure(home, venue="kraken")
+    assert after is not None and _wallets(after)[("kraken", "USD")]["equity"] == "1076.836"
 
 
 # ---- 6: the route ---------------------------------------------------------------------

@@ -139,6 +139,12 @@
   color: var(--caution-text);
 }
 
+/* Why a figure may be off, in the line it qualifies. */
+.kbot-asset-exposure .kbot-asset-exposure__caution {
+  color: var(--caution-text);
+  overflow-wrap: anywhere;
+}
+
 .kbot-asset-exposure .kbot-asset-exposure__figures {
   margin: 0;
   display: grid;

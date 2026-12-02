@@ -36,7 +36,8 @@ export type ExposureMark = {
   pair: string;
   source: string;
   price: string;
-  ts_ms: number;
+  /** Null when the fill carries no usable time: the row stays, its time reads unknown. */
+  ts_ms: number | null;
   side: string;
 };
 
@@ -81,6 +82,8 @@ export type AssetExposure = {
   label: string;
   wallets: ExposureWallet[];
   assets: ExposureAsset[];
+  /** Rows the server sent that couldn't be read, and so aren't shown. */
+  unreadable: number;
 };
 
 export type AssetExposureClient = {
@@ -115,9 +118,8 @@ function adaptMark(raw: unknown): ExposureMark | null {
   const row = raw as Record<string, unknown>;
   const pair = text(row.pair);
   const price = decimalOrNull(row.price);
-  const ts = stamp(row.ts_ms);
-  if (pair === null || typeof price !== "string" || ts === null) return null;
-  return { pair, source: text(row.source) ?? "", price, ts_ms: ts, side: text(row.side) ?? "" };
+  if (pair === null || typeof price !== "string") return null;
+  return { pair, source: text(row.source) ?? "", price, ts_ms: stamp(row.ts_ms), side: text(row.side) ?? "" };
 }
 
 function adaptRun(raw: unknown): ExposureRun | null {
@@ -204,10 +206,12 @@ export function adaptAssetExposure(raw: Record<string, unknown>): AssetExposure 
   if (!Array.isArray(raw.assets) || !Array.isArray(raw.wallets)) {
     throw new Error("paper exposure body malformed");
   }
+  const assets = raw.assets.map(adaptAsset).filter((a): a is ExposureAsset => a !== null);
   return {
     label: text(raw.label) ?? LABEL,
     wallets: raw.wallets.map(adaptWallet).filter((w): w is ExposureWallet => w !== null),
-    assets: raw.assets.map(adaptAsset).filter((a): a is ExposureAsset => a !== null),
+    assets,
+    unreadable: raw.assets.length - assets.length,
   };
 }
 
@@ -242,6 +246,36 @@ const NOTE_OWN =
 const LOADING_TEXT = "Reading paper exposure…";
 const ERROR_TEXT = "Could not read paper exposure. Check the workstation is running.";
 const EMPTY_TEXT = "No paper runs armed, so nothing is held.";
+
+/** How many rows couldn't be read: never "nothing is held" when the server sent rows. */
+function unreadableText(count: number): string {
+  return count === 1
+    ? "1 row couldn't be read, so it isn't shown."
+    : `${count} rows couldn't be read, so they aren't shown.`;
+}
+
+/** Why the wallet's value may be off, in plain words. */
+const WALLET_REASON_WORDS: Readonly<Record<string, string>> = {
+  wallet_differs_from_fills: "the paper wallet holds coins its fills don't explain",
+  fills_skipped: "some fill records in the paper wallet can't be read",
+};
+const WALLET_REASON_UNKNOWN = "Krellbot can't confirm it";
+
+/** Why a row's value isn't known, in plain words. */
+function valueUnknown(row: ExposureAsset, missing: string[]): string {
+  switch (row.value_reason) {
+    case "holding_unknown":
+      return "Not known: a run's holding isn't certain.";
+    case "owned_exceeds_wallet":
+      return "Not known: the runs' fills hold more of this coin than the paper wallet does.";
+    case "wallet_unreadable":
+      return "Not known: the paper wallet can't be read.";
+    case "no_fill":
+      return `Not known: no paper fill on ${(missing.length > 0 ? missing : row.pairs).join(" or ")} yet.`;
+    default:
+      return "Not known.";
+  }
+}
 
 const VENUE_NAMES: Readonly<Record<string, string>> = {
   kraken: "Kraken",
@@ -344,7 +378,10 @@ function Quantity({ value, asset, testId }: { value: string; asset: string; test
   );
 }
 
-function LocalTime({ ms, testId }: { ms: number; testId?: string }): JSX.Element {
+function LocalTime({ ms, testId }: { ms: number | null; testId?: string }): JSX.Element {
+  if (ms === null) {
+    return <span data-testid={testId}>an unknown time</span>;
+  }
   const at = plainTime(ms);
   return (
     <time dateTime={at.iso ?? undefined} title={at.iso ?? undefined} data-testid={testId}>
@@ -376,9 +413,18 @@ function useDisclosureOpen(ref: RefObject<HTMLElement | null>): boolean {
 }
 
 function WalletLine({ wallet }: { wallet: ExposureWallet }): JSX.Element {
+  const exact = wallet.reasons.length === 0;
+  const why = wallet.reasons.map((r) => (Object.hasOwn(WALLET_REASON_WORDS, r) ? WALLET_REASON_WORDS[r] : WALLET_REASON_UNKNOWN));
   return (
-    <p className="kbot-asset-exposure__text" data-testid="asset-exposure-wallet">
-      Paper wallet value in {wallet.quote} (derived):{" "}
+    <p className="kbot-asset-exposure__text" data-testid="asset-exposure-wallet" data-exact={exact ? "1" : "0"}>
+      Paper wallet value in {wallet.quote} (derived)
+      {exact ? null : (
+        <span className="kbot-asset-exposure__tag" data-testid="asset-exposure-wallet-not-exact">
+          {" "}
+          not exact
+        </span>
+      )}
+      :{" "}
       {wallet.equity !== null ? (
         <>
           <Money value={wallet.equity} code={wallet.quote} testId="asset-exposure-wallet-value" />
@@ -391,6 +437,12 @@ function WalletLine({ wallet }: { wallet: ExposureWallet }): JSX.Element {
         </>
       ) : (
         <span data-testid="asset-exposure-wallet-unknown">{walletValueUnknown(wallet.equity_reason, wallet.quote)}.</span>
+      )}
+      {exact || wallet.equity === null ? null : (
+        <span className="kbot-asset-exposure__caution" data-testid="asset-exposure-wallet-may-be-off">
+          {" "}
+          It may be off: {[...new Set(why)].join("; ")}.
+        </span>
       )}
     </p>
   );
@@ -469,7 +521,7 @@ function AssetRow({ row }: { row: ExposureAsset }): JSX.Element {
             {row.value !== null ? (
               <Money value={row.value} code={row.quote} />
             ) : (
-              `Not known: no paper fill on ${(noMark.length > 0 ? noMark : row.pairs).join(" or ")} yet.`
+              valueUnknown(row, noMark)
             )}
           </dd>
         </div>
@@ -544,6 +596,7 @@ function Venue({ venue, exposure }: { venue: string; exposure: AssetExposure }):
 /** Raw codes, for a bug report, under a closed Details. */
 function Codes({ exposure }: { exposure: AssetExposure }): JSX.Element {
   const lines = [
+    ...(exposure.unreadable > 0 ? [`unreadable rows: ${exposure.unreadable}`] : []),
     ...exposure.wallets.map(
       (w) => `wallet ${w.venue} ${w.quote}: ${w.equity_reason ?? "known"}${w.reasons.length ? ` [${w.reasons.join(", ")}]` : ""}`,
     ),
@@ -634,15 +687,22 @@ function ExposureBody({ client, refreshKey }: { client: AssetExposureClient; ref
           ) : null}
         </div>
       ) : null}
-      {exposure !== null && exposure.assets.length === 0 ? (
+      {exposure !== null && exposure.assets.length === 0 && exposure.unreadable === 0 ? (
         <p className="kbot-asset-exposure__text" data-testid="asset-exposure-empty">
           {EMPTY_TEXT}
+        </p>
+      ) : null}
+      {exposure !== null && exposure.unreadable > 0 ? (
+        <p className="kbot-asset-exposure__callout" data-testid="asset-exposure-unreadable">
+          {unreadableText(exposure.unreadable)}
         </p>
       ) : null}
       {exposure !== null
         ? venues.map((venue) => <Venue key={venue} venue={venue} exposure={exposure} />)
         : null}
-      {exposure !== null && exposure.assets.length > 0 ? <Codes exposure={exposure} /> : null}
+      {exposure !== null && (exposure.assets.length > 0 || exposure.unreadable > 0) ? (
+        <Codes exposure={exposure} />
+      ) : null}
     </div>
   );
 }
