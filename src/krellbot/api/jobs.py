@@ -1968,21 +1968,15 @@ class JobManager:
         """
 
         first, last = declared
+        declares = type(first) is int and type(last) is int
         if key is not None:
             try:
                 lock = read_holdout_locks(self._home).get(key)
             except HoldoutLockRefusal as exc:
                 return {"code": exc.code, "message": refusal_message(exc.code, key)}
             if lock is not None:
-                if (
-                    type(first) is int
-                    and type(last) is int
-                    and (first, last)
-                    != (
-                        lock.holdout_from_ms,
-                        lock.holdout_to_ms,
-                    )
-                ):
+                # Other dates than the lock's: every run would refuse them (M29.6), so the job is refused now.
+                if declares and (first, last) != (lock.holdout_from_ms, lock.holdout_to_ms):
                     return {
                         "code": CODE_HOLDOUT_LOCK_CHANGED,
                         "message": refusal_message(CODE_HOLDOUT_LOCK_CHANGED, key),
@@ -1990,7 +1984,7 @@ class JobManager:
                 overlap = plan_overlap(plan, lock.holdout_from_ms, lock.holdout_to_ms)
                 if overlap is not None:
                     return plan_overlap_refusal(*overlap, market=key.words())
-        if type(first) is int and type(last) is int and first <= last:
+        if declares and first <= last:
             overlap = plan_overlap(plan, first, last)
             if overlap is not None:
                 return plan_overlap_refusal(*overlap, market=None)
