@@ -914,6 +914,13 @@ CAPITAL_SKIP_UNKNOWN_VENUE = "unknown_venue"
 CAPITAL_SKIP_NO_QUOTE = "no_quote_asset"
 CAPITAL_SKIP_CAP = "cap_not_usable"
 CAPITAL_SKIP_CASH = "starting_cash_not_usable"
+# Whether a listed run can buy at the next tick, as far as its record, journal and wallet tell. Only
+# ``can_buy`` runs count against a wallet's free cash; the others are named, never counted.
+CAPITAL_NEXT_CAN_BUY = "can_buy"
+CAPITAL_NEXT_IN_POSITION = "in_position"
+CAPITAL_NEXT_PAUSED = "paused"
+CAPITAL_NEXT_CLOSED = "closed"
+CAPITAL_NEXT_OWNERSHIP_UNKNOWN = "ownership_unknown"
 # Longest pack id a skipped entry is named by; a longer one is not a pack id.
 _CAPITAL_PACK_ID_MAX = 128
 
@@ -988,18 +995,45 @@ def _capital_reservation_totals(home: Path) -> tuple[Decimal, Decimal] | None:
     return reserved, pool
 
 
-def _capital_free_cash(
-    home: Path, venue: str, quote: str, wallets: dict[str, dict | None]
-) -> tuple[str, Decimal | None]:
+def _capital_wallet(home: Path, venue: str, wallets: dict[str, dict | None]) -> dict | None:
+    """The venue's paper wallet, read once per call: ``None`` before it exists, ``{}`` when unreadable."""
+    if venue not in wallets:
+        path = Path(home) / "run" / f"paper-{venue}.json"
+        wallets[venue] = _read_paper_wallet(home, venue) if path.exists() else None
+    return wallets[venue]
+
+
+def _capital_next_buy(home: Path, armed: kb_config.ArmedPack, wallet: dict | None) -> str:
+    """Whether this paper run can buy at the next tick, from what its record, journal and wallet tell.
+
+    The tick buys only for a run whose new buys are on (not paused, not held since an operator close),
+    whose journal can show what it holds, and that holds nothing: the journal-attributed quantity,
+    bounded by the base the wallet holds, as ``run.tick`` bounds it. A wallet that does not exist or
+    cannot be read holds no base, as the tick reads it. Other entry gates (the kill switch, a lapsed
+    license, a daily loss limit, an unresolved order) are not read here.
+    """
+    from krellbot.run.reconcile import OwnershipIdentity, project_ownership
+
+    if armed.entries_paused:
+        return CAPITAL_NEXT_PAUSED
+    if armed.closed_by_operator_at is not None:
+        return CAPITAL_NEXT_CLOSED
+    identity = OwnershipIdentity(pack_id=armed.pack_id, venue=armed.venue, pair=armed.pair, mode="paper")
+    ownership = project_ownership(home, identity)
+    if ownership.ambiguous:
+        return CAPITAL_NEXT_OWNERSHIP_UNKNOWN
+    balances = wallet.get("balances") if isinstance(wallet, dict) else None
+    held = _wallet_decimal(balances.get(base_quote(armed.pair)[0])) if isinstance(balances, dict) else None
+    wallet_base = held if held is not None and held > 0 else Decimal(0)
+    return CAPITAL_NEXT_IN_POSITION if min(ownership.attributable_qty, wallet_base) > 0 else CAPITAL_NEXT_CAN_BUY
+
+
+def _capital_free_cash(state: dict | None, quote: str) -> tuple[str, Decimal | None]:
     """A venue wallet's free ``quote`` cash as the tick reads it: ``(state, amount)``.
 
     A wallet not created yet, or one that cannot be read, has no amount. A missing quote balance is
     zero, as the tick reads it. A balance that is not a finite amount of at least zero is never shown.
     """
-    if venue not in wallets:
-        path = Path(home) / "run" / f"paper-{venue}.json"
-        wallets[venue] = _read_paper_wallet(home, venue) if path.exists() else None
-    state = wallets[venue]
     if state is None:
         return CAPITAL_WALLET_NONE_YET, None
     balances = state.get("balances", {})
@@ -1024,16 +1058,22 @@ def project_capital_commitments(home: Path) -> dict:
     * ``arms`` — paper runs in declared order: the config's insertion order, which is the order
       ``run.tick`` walks a venue's runs in. ``position`` counts across all of them, ``venue_order``
       within the venue: earlier runs size first. ``commitment`` is the run's arm-time reservation,
-      ``starting_cash * cap / 100`` (``None`` without a recorded starting cash).
+      ``starting_cash * cap / 100`` (``None`` without a recorded starting cash). It never sizes a
+      buy: the tick buys ``cap`` percent of the free cash left when the run's turn comes.
+      ``next_buy`` says whether the run can buy at the next tick (``can_buy``) or why not
+      (``in_position``, ``paused``, ``closed``, ``ownership_unknown``).
     * ``reservations`` — the arm-time check: ``reserved`` and ``pool`` are its own totals,
       ``listed`` adds the commitments above, and ``check`` says whether they agree (``matches``),
       differ (``mismatch``, both shown) or cannot be added up (``unavailable``, no totals shown).
-      ``left_to_reserve`` is how much more a new arm may reserve inside the pool; ``over_reserved``
-      how far reservations already exceed it. ``quotes`` names every quote asset the check adds
-      together as plain numbers.
+      The check spans every venue. ``left_to_reserve`` is how much more a new run starting with at
+      most ``pool`` may reserve (a larger deposit raises the pool for its own arm); ``over_reserved``
+      how far reservations already exceed it. Both are derived, and ``None`` unless ``check`` is
+      ``matches``. ``quotes`` names every quote asset the check adds together as plain numbers.
     * ``wallets`` — one per venue and quote asset with a paper run: the wallet's free quote cash,
-      what its runs committed, and ``shortfall``, committed minus free cash and never below zero.
-      An unknown free cash (no wallet yet, unreadable, not a usable amount) leaves both ``None``.
+      ``committed``, what the runs that can buy next reserved (``counted`` lists them; ``positions``
+      lists every run on the wallet), and ``shortfall``, committed minus free cash and never below
+      zero (derived). An unknown free cash (no wallet yet, unreadable, not a usable amount) leaves
+      both ``None``.
     * ``skipped`` — config entries not counted, with why. Live runs are not listed or read.
 
     Open-order quantity and base balances are never part of the answer. Amounts are exact Decimal
@@ -1047,6 +1087,7 @@ def project_capital_commitments(home: Path) -> dict:
     commitments: list[Decimal] = []
     venue_counts: dict[str, int] = {}
     wallet_rows: dict[tuple[str, str], dict] = {}
+    wallet_reads: dict[str, dict | None] = {}
     for armed in loaded:
         reason = _capital_skip_reason(armed)
         if reason is not None:
@@ -1056,6 +1097,7 @@ def project_capital_commitments(home: Path) -> dict:
             continue
         quote = base_quote(armed.pair)[1]
         commitment = _capital_commitment(armed)
+        next_buy = _capital_next_buy(home, armed, _capital_wallet(home, armed.venue, wallet_reads))
         venue_counts[armed.venue] = venue_counts.get(armed.venue, 0) + 1
         position = len(arms) + 1
         arms.append(
@@ -1069,18 +1111,23 @@ def project_capital_commitments(home: Path) -> dict:
                 "cap_pct": _exact(armed.cap),
                 "starting_cash": _exact(armed.starting_cash),
                 "commitment": _exact(commitment),
+                "next_buy": next_buy,
             }
         )
-        row = wallet_rows.setdefault((armed.venue, quote), {"committed": Decimal(0), "positions": []})
+        row = wallet_rows.setdefault((armed.venue, quote), {"committed": Decimal(0), "positions": [], "counted": []})
         row["positions"].append(position)
         if commitment is not None:
             commitments.append(commitment)
-            row["committed"] += commitment
+        # A wallet counts only what the runs that can buy next reserved: a run in a position, or with
+        # new buys held, does not draw on free cash at the next tick.
+        if next_buy == CAPITAL_NEXT_CAN_BUY:
+            row["counted"].append(position)
+            if commitment is not None:
+                row["committed"] += commitment
 
-    wallet_reads: dict[str, dict | None] = {}
     wallets: list[dict] = []
     for (venue, quote), row in wallet_rows.items():
-        state, free = _capital_free_cash(home, venue, quote, wallet_reads)
+        state, free = _capital_free_cash(wallet_reads[venue], quote)
         shortfall = None if free is None else max(row["committed"] - free, Decimal(0))
         wallets.append(
             {
@@ -1091,6 +1138,7 @@ def project_capital_commitments(home: Path) -> dict:
                 "committed": _exact(row["committed"]),
                 "shortfall": _exact(shortfall),
                 "positions": row["positions"],
+                "counted": row["counted"],
             }
         )
 
@@ -1101,6 +1149,8 @@ def project_capital_commitments(home: Path) -> dict:
     else:
         reserved, pool = totals
         check = CAPITAL_CHECK_MATCHES if reserved == listed else CAPITAL_CHECK_MISMATCH
+    # Room to reserve is derived from the check's totals only while they agree with this list.
+    matches = totals is not None and check == CAPITAL_CHECK_MATCHES
     quotes = sorted({a["quote"] for a in arms if a["commitment"] is not None})
     return {
         "schema_version": SCHEMA_VERSION,
@@ -1112,8 +1162,8 @@ def project_capital_commitments(home: Path) -> dict:
             "pool": _exact(pool),
             "reserved": _exact(reserved),
             "listed": _exact(listed),
-            "left_to_reserve": None if totals is None else _exact(max(pool - reserved, Decimal(0))),
-            "over_reserved": None if totals is None else _exact(max(reserved - pool, Decimal(0))),
+            "left_to_reserve": _exact(max(pool - reserved, Decimal(0))) if matches else None,
+            "over_reserved": _exact(max(reserved - pool, Decimal(0))) if matches else None,
             "quotes": quotes,
         },
         "arms": arms,

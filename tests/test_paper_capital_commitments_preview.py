@@ -10,13 +10,23 @@ for spot paper runs only:
      ``paper_account_cash(home)``, and "left to reserve" is exactly the
      arm-time check's boundary, so the panel and the check cannot disagree
      without the panel saying so (``check: "mismatch"`` or ``"unavailable"``).
+     "Left to reserve" holds for a new run starting with at most the pool; a
+     larger deposit raises the pool for that arm. Unless the check matches,
+     no left or over figure is sent.
   2. **Order.** Runs are listed in declared order: the config's insertion
      order, the order ``run.tick`` walks a venue's runs in. Not alphabetical,
      not by arm time.
-  3. **Shortfall.** Per venue wallet (venue and quote asset): what that
-     wallet's runs committed minus the quote cash the wallet holds free, never
-     below zero. Free cash is never shown negative: a wallet balance that is
-     not a usable amount reads as unknown, and so does its shortfall.
+  3. **Shortfall.** Per venue wallet (venue and quote asset): what the runs
+     that can buy next reserved, minus the quote cash the wallet holds free,
+     never below zero. A run that can buy next holds nothing by its journal and
+     the wallet (read-only ``run.reconcile.project_ownership``) and has new
+     buys on; a run in a position, paused, closed by the operator, or whose
+     journal can't show it is flat is named and not counted. The tick sizes
+     each buy as free cash left x cap / 100 in order, so a reservation never
+     sizes a buy: a real arm and tick pin that a lone run in a position is not
+     short and that a second 50% run buys about half its reservation. Free
+     cash is never shown negative: a wallet balance that is not a usable
+     amount reads as unknown, and so does its shortfall.
   4. **Scope.** Live runs are never listed, and their wallets are never
      opened. Open-order quantity (a resting stop) is never shown as holdings:
      no base balance or order quantity is on the wire at all.
@@ -58,8 +68,9 @@ ARM_KEYS = {
     "cap_pct",
     "starting_cash",
     "commitment",
+    "next_buy",
 }
-WALLET_KEYS = {"venue", "quote", "state", "free_cash", "committed", "shortfall", "positions"}
+WALLET_KEYS = {"venue", "quote", "state", "free_cash", "committed", "shortfall", "positions", "counted"}
 BODY_KEYS = {"schema_version", "mode", "scope", "config", "reservations", "arms", "wallets", "skipped"}
 
 
@@ -199,6 +210,7 @@ def test_two_packs_on_one_venue_and_one_on_another_commit_and_fall_short_as_work
             "cap_pct": "30",
             "starting_cash": "1000",
             "commitment": "300",
+            "next_buy": "can_buy",
         },
         {
             "position": 2,
@@ -210,6 +222,7 @@ def test_two_packs_on_one_venue_and_one_on_another_commit_and_fall_short_as_work
             "cap_pct": "25",
             "starting_cash": "1000",
             "commitment": "250",
+            "next_buy": "can_buy",
         },
         {
             "position": 3,
@@ -221,6 +234,7 @@ def test_two_packs_on_one_venue_and_one_on_another_commit_and_fall_short_as_work
             "cap_pct": "20",
             "starting_cash": "500",
             "commitment": "100",
+            "next_buy": "can_buy",
         },
     ]
     # Coinbase: 300 + 250 = 550 committed against 412.50 free, so 137.50 short.
@@ -234,6 +248,7 @@ def test_two_packs_on_one_venue_and_one_on_another_commit_and_fall_short_as_work
             "committed": "550",
             "shortfall": "137.50",
             "positions": [1, 2],
+            "counted": [1, 2],
         },
         {
             "venue": "kraken",
@@ -243,6 +258,7 @@ def test_two_packs_on_one_venue_and_one_on_another_commit_and_fall_short_as_work
             "committed": "100",
             "shortfall": "0",
             "positions": [3],
+            "counted": [3],
         },
     ]
     # The arm-time check: the largest paper starting cash (1000) is the pool, 650 is reserved, 350 is left.
@@ -391,6 +407,256 @@ def test_a_run_with_no_recorded_starting_cash_reserves_nothing_but_still_sizes_i
     assert (body["reservations"]["reserved"], body["reservations"]["check"]) == ("400", "matches")
 
 
+# ---- 3: who can buy next, as a real arm and tick show it -----------------------
+
+RISING_BARS = 12
+FIRST_BAR_MS = 1_772_323_200_000  # 2026-03-01T00:00Z, long closed
+
+
+def _always_long(pack_id: str, *, venue: str, pair: str, cap: int) -> dict:
+    """Long whenever the close is above its 2-bar mean: every bar of a rising series."""
+
+    return {
+        "schema_version": 1,
+        "id": pack_id,
+        "version": "1.0.0",
+        "label": f"{pack_id} rising",
+        "author": "capital commitments tests",
+        "timeframe": "1h",
+        "indicators": {"mean": {"fn": "sma", "src": "close", "len": 2}},
+        "entry": {"all": [["close", ">", "mean"]]},
+        "exit": {"any": [["close", "<", "mean"]]},
+        "risk": {"max_account_pct": cap, "stop": {"type": "pct", "pct": 10}},
+        "markets": [{"venue": venue, "pair": pair}],
+    }
+
+
+def _arm_long(home: Path, pack_id: str, *, pair: str, cap: int, balance: str) -> None:
+    path = home / f"{pack_id}.json"
+    path.write_text(json.dumps(_always_long(pack_id, venue="coinbase", pair=pair, cap=cap)), encoding="utf-8")
+    result = PaperService(home=home).arm(
+        path, venue="coinbase", mode="paper", paper_balance=Decimal(balance), correlation_id=pack_id
+    )
+    assert result.code == "armed", result.code
+
+
+def _seed_coinbase_rules(home: Path, *pairs: str) -> None:
+    """Labeled fixture instrument rules for Coinbase USD pairs, as the engine reads them offline."""
+
+    records = {}
+    for pair in pairs:
+        base, quote = pair.split("-")
+        records[pair] = {
+            "schema_version": "1",
+            "venue": "coinbase",
+            "canonical_pair": pair,
+            "venue_symbol": pair,
+            "base_asset": base,
+            "quote_asset": quote,
+            "min_quantity": "0.00001",
+            "min_notional": "1",
+            "quantity_increment": "0.00001",
+            "price_increment": "0.01",
+            "source": {
+                "endpoint": "fixture://capital-commitments",
+                "retrieved_at": "2026-03-01T00:00:00Z",
+                "source_version": "capital-commitments-fixture",
+                "payload_sha256": "0" * 64,
+            },
+            "usable_until": "2099-01-01T00:00:00Z",
+        }
+    path = home / "run" / "instrument-rules.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"schema_version": "1", "records": {"coinbase": records}}), encoding="utf-8")
+
+
+def _no_fetch(*_args, **_kwargs):
+    raise AssertionError("an offline tick never fetches")
+
+
+def _tick_coinbase(home: Path) -> dict:
+    """One engine tick over a rising hourly series; returns the paper wallet it wrote."""
+
+    from krellbot.cli import cmd_tick
+
+    rows = [f"{FIRST_BAR_MS + i * 3_600_000},{100 + i},{101 + i},{99 + i},{100 + i},1000" for i in range(RISING_BARS)]
+    csv = home / "data" / "rising.csv"
+    csv.parent.mkdir(exist_ok=True)
+    csv.write_text("\n".join(["ts_ms,open,high,low,close,volume", *rows]) + "\n", encoding="utf-8")
+    assert cmd_tick(["--venue", "coinbase", "--offline-candles", str(csv)], fetch=_no_fetch, transport=object()) == 0
+    return json.loads((home / "run" / "paper-coinbase.json").read_text(encoding="utf-8"))
+
+
+def _buy_notional(state: dict, pair: str) -> Decimal:
+    (fill,) = [f for f in state["recent_fills"] if f["pair"] == pair and f["side"] == "buy"]
+    return Decimal(str(fill["qty"])) * Decimal(str(fill["price"]))
+
+
+def test_a_lone_run_holding_its_position_is_not_counted_and_not_short(home: Path) -> None:
+    _seed_coinbase_rules(home, "BTC-USD")
+    _arm_long(home, "btc-all-in", pair="BTC-USD", cap=100, balance="1000")
+    _seed_wallet(home, "coinbase", {"USD": "1000"})
+
+    (before,) = project_capital_commitments(home)["wallets"]
+    assert (before["counted"], before["committed"], before["free_cash"], before["shortfall"]) == (
+        [1],
+        "1000",
+        "1000",
+        "0",
+    )
+
+    state = _tick_coinbase(home)
+    # 100% of 1000, less Coinbase's 1.2% fee on top: about 988 of BTC.
+    assert Decimal(980) < _buy_notional(state, "BTC-USD") <= Decimal(1000)
+
+    body = _capital(home)
+    assert [a["next_buy"] for a in body["arms"]] == ["in_position"]
+    (wallet,) = body["wallets"]
+    # Its reserved cash is in its own position: nothing can buy next, so nothing is short.
+    assert (wallet["positions"], wallet["counted"], wallet["committed"], wallet["shortfall"]) == ([1], [], "0", "0")
+    assert Decimal(wallet["free_cash"]) < Decimal(1)
+
+
+def test_two_half_cap_runs_size_from_what_is_left_and_are_not_short_once_both_bought(home: Path) -> None:
+    _seed_coinbase_rules(home, "BTC-USD", "ETH-USD")
+    _arm_long(home, "btc-half", pair="BTC-USD", cap=50, balance="1000")
+    _arm_long(home, "eth-half", pair="ETH-USD", cap=50, balance="1000")
+    _seed_wallet(home, "coinbase", {"USD": "1000"})
+
+    before = project_capital_commitments(home)
+    assert [(a["pack_id"], a["commitment"], a["next_buy"]) for a in before["arms"]] == [
+        ("btc-half", "500", "can_buy"),
+        ("eth-half", "500", "can_buy"),
+    ]
+    (wallet,) = before["wallets"]
+    assert (wallet["counted"], wallet["committed"], wallet["free_cash"], wallet["shortfall"]) == (
+        [1, 2],
+        "1000",
+        "1000",
+        "0",
+    )
+
+    state = _tick_coinbase(home)
+
+    # Free cash covered both reservations, yet only the first run bought about its 500:
+    # the second sized 50% of what the first left, about half its reservation.
+    assert Decimal(490) < _buy_notional(state, "BTC-USD") <= Decimal(500)
+    assert Decimal(240) < _buy_notional(state, "ETH-USD") <= Decimal(250)
+    after = _capital(home)
+    assert [a["next_buy"] for a in after["arms"]] == ["in_position", "in_position"]
+    (wallet,) = after["wallets"]
+    # Both bought and hold their positions: no run can buy next, so nothing reads short.
+    assert (wallet["counted"], wallet["committed"], wallet["shortfall"]) == ([], "0", "0")
+    assert Decimal(240) < Decimal(wallet["free_cash"]) < Decimal(260)
+    # The arm-time reservations still count both: that check ignores positions.
+    assert (after["reservations"]["reserved"], after["reservations"]["check"]) == ("1000", "matches")
+
+
+def test_paused_closed_and_unclear_runs_are_named_and_not_counted(home: Path) -> None:
+    _write_config(
+        home,
+        _entry("paused-run", venue="coinbase", pair="ETH-USD", cap="30", entries_paused=True),
+        _entry("closed-run", venue="coinbase", pair="BTC-USD", cap="20", closed_by_operator_at=1_772_470_900),
+        _entry("unclear-run", venue="coinbase", pair="SOL-USD", cap="10"),
+        _entry("ready-run", venue="coinbase", pair="ADA-USD", cap="25"),
+    )
+    # A tick record with no mode: the journal can't show whether unclear-run holds SOL.
+    _seed_journal(
+        home,
+        {
+            "ts": 1,
+            "kind": "tick",
+            "venue": "coinbase",
+            "pack": "unclear-run",
+            "bar_ts": 0,
+            "detail": {"pair": "SOL-USD", "entry_qty": "2"},
+        },
+    )
+    _seed_wallet(home, "coinbase", {"USD": "200", "SOL": "2"})
+
+    body = _capital(home)
+
+    assert [(a["pack_id"], a["next_buy"]) for a in body["arms"]] == [
+        ("paused-run", "paused"),
+        ("closed-run", "closed"),
+        ("unclear-run", "ownership_unknown"),
+        ("ready-run", "can_buy"),
+    ]
+    (wallet,) = body["wallets"]
+    assert (wallet["positions"], wallet["counted"], wallet["committed"], wallet["shortfall"]) == (
+        [1, 2, 3, 4],
+        [4],
+        "250",
+        "50",
+    )
+    assert body["reservations"]["reserved"] == "850"
+
+
+def test_a_run_whose_journal_holds_more_than_its_wallet_counts_what_the_wallet_holds(home: Path) -> None:
+    # The journal says 0.5 ETH was bought; whether the run still holds it is what the wallet holds.
+    _write_config(home, _entry("eth-run", venue="coinbase", pair="ETH-USD", cap="30"))
+    _seed_journal(
+        home,
+        {
+            "ts": 1,
+            "kind": "tick",
+            "venue": "coinbase",
+            "pack": "eth-run",
+            "bar_ts": 0,
+            "detail": {"pair": "ETH-USD", "mode": "paper", "entry_qty": "0.5"},
+        },
+    )
+
+    _seed_wallet(home, "coinbase", {"USD": "500", "ETH": "0.5"})
+    assert project_capital_commitments(home)["arms"][0]["next_buy"] == "in_position"
+
+    # A stop sold it and the journal has not recorded that yet: the wallet holds no ETH.
+    _seed_wallet(home, "coinbase", {"USD": "950"})
+    assert project_capital_commitments(home)["arms"][0]["next_buy"] == "can_buy"
+
+
+def _seed_journal(home: Path, *records: dict) -> None:
+    journal = home / "journal"
+    journal.mkdir(parents=True, exist_ok=True)
+    (journal / "2026-03.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+
+def test_left_to_reserve_is_for_a_run_starting_with_at_most_the_pool_and_a_larger_deposit_raises_it(
+    home: Path,
+) -> None:
+    _armed(home, "eth-half", venue="coinbase", pair="ETH-USD", cap=50, balance="1000")
+    res = project_capital_commitments(home)["reservations"]
+    assert (res["pool"], res["reserved"], res["left_to_reserve"]) == ("1000", "500", "500")
+
+    # A new run that brings 5000 raises the limit to its own deposit: it reserves 4000, eight times "left".
+    assert _arm(home, "btc-big", venue="coinbase", pair="BTC-USD", cap=80, balance="5000") == "armed"
+
+    res = project_capital_commitments(home)["reservations"]
+    assert (res["pool"], res["reserved"], res["left_to_reserve"], res["check"]) == ("5000", "4500", "500", "matches")
+
+
+def test_a_mismatch_sends_no_left_or_over_figure_whatever_the_totals_say(home: Path) -> None:
+    # Hand-edited: a negative cap the arm would refuse. The check adds it in; this list skips it.
+    _write_config(
+        home,
+        _entry("good", venue="coinbase", pair="ETH-USD", cap="50"),
+        _entry("neg-cap", venue="coinbase", pair="BTC-USD", cap="-200"),
+    )
+
+    body = _capital(home)
+
+    assert body["reservations"] == {
+        "check": "mismatch",
+        "pool": "1000",
+        "reserved": "-1500",
+        "listed": "500",
+        "left_to_reserve": None,
+        "over_reserved": None,
+        "quotes": ["USD"],
+    }
+    assert body["skipped"] == [{"pack_id": "neg-cap", "reason": "cap_not_usable"}]
+
+
 # ---- 4: open orders, live runs, scope ------------------------------------------
 
 
@@ -482,6 +748,7 @@ def test_a_stopped_run_commits_nothing_and_its_lone_wallet_drops_out(home: Path)
             "committed": "250",
             "shortfall": "0",
             "positions": [1],
+            "counted": [1],
         }
     ]
     assert (body["reservations"]["reserved"], body["reservations"]["pool"]) == ("250", "1000")
@@ -503,6 +770,7 @@ def test_a_wallet_without_the_quote_asset_has_no_free_cash_for_it(home: Path) ->
         "committed": "200",
         "shortfall": "200",
         "positions": [1],
+        "counted": [1],
     }
 
 
