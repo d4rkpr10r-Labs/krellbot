@@ -10,6 +10,14 @@ import {
 import {
   RESEARCH_BATCH_MAX_MEMBERS,
   RESEARCH_BATCH_VENUES,
+  RESEARCH_PORTFOLIO_MAX_PACKS,
+  PortfolioRefused,
+  type PortfolioPackRequest,
+  type PortfolioRunRequest,
+  type ResearchPortfolio,
+  type ResearchPortfolioAttempt,
+  type ResearchPortfolioPack,
+  type ResearchPortfolioResult,
   RESEARCH_DEFAULT_SLIPPAGE_BPS,
   RESEARCH_FEE_MODEL_LABEL,
   RESEARCH_SWEEP_MAX_COST_SCENARIOS,
@@ -79,6 +87,7 @@ import "./ResearchView.batch.signal.css";
 import "./ResearchView.resultLabel.signal.css";
 import "./ResearchView.sweep.signal.css";
 import "./ResearchView.walkForward.signal.css";
+import "./ResearchView.portfolio.signal.css";
 
 export type { ResearchClient, StoredResult } from "./client";
 
@@ -2259,6 +2268,17 @@ export function ResearchView({
           holdoutFrom={holdoutFrom}
           holdoutTo={holdoutTo}
           market={markets[marketIndex] ?? markets[0]}
+        />
+      ) : null}
+      {client.submitPortfolio !== undefined && client.getPortfolio !== undefined ? (
+        <PortfolioPanel
+          client={client}
+          revisionId={revisionId ?? null}
+          datasetPath={datasetPath}
+          fromMs={fromMs}
+          toMs={toMs}
+          feeBps={feeBps}
+          slippageBps={slippageBps}
         />
       ) : null}
     </section>
@@ -5801,6 +5821,774 @@ function WalkForwardPanel({
         ) : null}
         {load?.status === "loaded" ? <WalkForwardResult walkForward={load.walkForward} /> : null}
       </DisclosureSection>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Shared-capital backtest (M30.8)
+// ---------------------------------------------------------------------------
+
+const PORTFOLIO_TITLE = "Shared-capital backtest";
+const PORTFOLIO_NOTE =
+  `Run up to ${RESEARCH_PORTFOLIO_MAX_PACKS} saved revisions against one starting balance, bar by bar. ` +
+  "Each pack runs over its own dataset, and every dataset needs the same bars between From and To above. " +
+  "The packs share one venue and one quote currency, each on its own pair. Fee and slippage come from the setup.";
+const PORTFOLIO_BASIS = "Backtest, simulated: never market performance and never live P&L.";
+const PORTFOLIO_ORDER_RULE =
+  "Packs act in this order, one after another on every bar, so an earlier pack's entry is funded first. " +
+  "An earlier pack's exit or stop frees cash for a later pack's entry on the same bar, even a stop that " +
+  "filled after the bar opened: a simplification. A later pack's exit never funds an earlier pack's entry.";
+const PORTFOLIO_EMPTY_COPY = "No packs yet. Enter a saved revision and the CSV path of its data, then add it.";
+const PORTFOLIO_REVISION_ERROR = "Enter a saved revision id: 64 characters, 0 to 9 and a to f.";
+const PORTFOLIO_DATASET_ERROR = "Enter the CSV path of the data this pack runs over.";
+const PORTFOLIO_CAPITAL_ERROR = "Starting capital must be a plain number, such as 10000 or 2500.50.";
+const PORTFOLIO_WINDOW_ERROR = "Set From and To above: every pack runs over the same bars between them.";
+const PORTFOLIO_SUBMIT_BUSY_LABEL = "Submitting…";
+const PORTFOLIO_LOADING_LABEL = "Loading the shared-capital result…";
+const PORTFOLIO_REVISION_ID = /^[0-9a-f]{64}$/;
+const PORTFOLIO_CAPITAL = /^\d+(\.\d+)?$/;
+const PORTFOLIO_LABEL_WORDS: Readonly<Record<string, string>> = { simulated: "Simulated" };
+/** The engine's code for an entry the shared cash could not fund; shown only under Details. */
+const PORTFOLIO_INSUFFICIENT_CASH = "insufficient_cash";
+
+function describePortfolioProgress(progress: JobProgress | null): string {
+  if (progress === null || progress.unit !== "step") {
+    return "Waiting for the shared-capital backtest…";
+  }
+  return `Running the shared-capital backtest: ${progress.done} of ${progress.total} steps done…`;
+}
+
+/** Money in the portfolio's quote, rounded on screen; the exact wire value is the title. */
+function PortfolioMoney({ exact, quote, testId }: { exact: string; quote: string; testId?: string }): JSX.Element {
+  const shown = formatMoney(exact, quote) ?? "unavailable";
+  return (
+    <span data-testid={testId} title={exactTitle(exact, quote, shown)}>
+      {shown}
+    </span>
+  );
+}
+
+function portfolioPackName(index: number, packId: string | null): string {
+  return `${index + 1}. ${packId ?? "pack not read"}`;
+}
+
+function attemptWords(attempt: ResearchPortfolioAttempt): string {
+  if (attempt.intent === "stop") {
+    return "Stop";
+  }
+  if (attempt.intent === "exit") {
+    return "Signal exit";
+  }
+  return attempt.outcome === PORTFOLIO_INSUFFICIENT_CASH ? "Entry not funded: not enough free cash" : "Entry filled";
+}
+
+function portfolioStateWords(portfolio: ResearchPortfolio): string {
+  switch (portfolio.state) {
+    case "succeeded": {
+      const refused = portfolio.refusal_count ?? 0;
+      const packs = portfolio.declared_order.length;
+      const entries =
+        refused === 0
+          ? "every entry was funded"
+          : `${refused} ${refused === 1 ? "entry" : "entries"} the shared cash could not fund`;
+      return `Finished: ${packs} ${packs === 1 ? "pack" : "packs"} on one balance, ${entries}.`;
+    }
+    case "cancelled":
+      return "Cancelled. No result was kept.";
+    case "interrupted":
+      return "The workstation stopped before this backtest finished. No result was kept.";
+    case "failed":
+      return "Did not run. No result was kept.";
+    default:
+      return "Not finished yet.";
+  }
+}
+
+/** The declared order: each pack as the run resolved it, in the order the packs act. */
+function PortfolioOrder({ portfolio }: { portfolio: ResearchPortfolio }): JSX.Element {
+  return (
+    <div className="kbot-research__portfolio-group" data-testid="research-portfolio-order">
+      <h3 className="kbot-research__portfolio-heading">Declared order</h3>
+      <p className="kbot-research__panel-note" data-testid="research-portfolio-order-rule">
+        {PORTFOLIO_ORDER_RULE}
+      </p>
+      <ol className="kbot-research__batch-draft" aria-label="Declared order">
+        {portfolio.declared_order.map((entry) => (
+          <li
+            key={entry.index}
+            className="kbot-research__batch-draft-item"
+            data-testid={`research-portfolio-order-${entry.index}`}
+          >
+            <span className="kbot-research__batch-draft-text">
+              <span className="kbot-research__portfolio-pack-name">{portfolioPackName(entry.index, entry.pack_id)}</span>
+              <span>
+                {entry.venue !== null && entry.pair !== null
+                  ? `${entry.venue} ${entry.pair}${entry.timeframe !== null ? ` · ${entry.timeframe}` : ""}${
+                      entry.bar_count !== null ? ` · ${entry.bar_count} bars` : ""
+                    }`
+                  : "market not read"}
+              </span>
+              <span className="kbot-research__batch-draft-dataset" title={entry.revision_id ?? undefined}>
+                {entry.revision_id !== null ? `revision ${entry.revision_id.slice(0, 12)}…` : "revision unavailable"}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+/** Each pack's attempts, counted: entries filled and not funded, signal exits and stops. */
+function PortfolioAttemptsTable({ result }: { result: ResearchPortfolioResult }): JSX.Element {
+  const columns: ReadonlyArray<{ key: string; label: string; count: (pack: ResearchPortfolioPack) => number }> = [
+    {
+      key: "entries",
+      label: "Entries filled",
+      count: (pack) => pack.attempts.filter((a) => a.intent === "entry" && a.outcome !== PORTFOLIO_INSUFFICIENT_CASH).length,
+    },
+    { key: "not-funded", label: "Entries not funded", count: (pack) => pack.refusals.length },
+    { key: "exits", label: "Signal exits", count: (pack) => pack.attempts.filter((a) => a.intent === "exit").length },
+    { key: "stops", label: "Stops", count: (pack) => pack.attempts.filter((a) => a.intent === "stop").length },
+    { key: "trades", label: "Trade count", count: (pack) => pack.trade_count },
+  ];
+  return (
+    <div className="kbot-research__portfolio-group">
+      <h3 className="kbot-research__portfolio-heading">Attempts by pack</h3>
+      <div className="kbot-research__per-year-scroll kbot-research__batch-scroll">
+        <table
+          role="table"
+          className="kbot-research__per-year-table kbot-research__batch-table"
+          data-testid="research-portfolio-packs"
+          aria-label="Attempts by pack"
+        >
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">
+                Pack
+              </th>
+              {columns.map((column) => (
+                <th scope="col" role="columnheader" key={column.key}>
+                  {column.label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            {result.packs.map((pack) => (
+              <tr role="row" key={pack.index} data-testid={`research-portfolio-pack-${pack.index}`}>
+                <th scope="row" role="rowheader">
+                  <span className="kbot-research__batch-member-market">{portfolioPackName(pack.index, pack.pack_id)}</span>
+                  <span className="kbot-research__batch-member-window">{pack.pair}</span>
+                </th>
+                {columns.map((column) => (
+                  <td
+                    role="cell"
+                    key={column.key}
+                    data-label={column.label}
+                    data-testid={`research-portfolio-pack-${pack.index}-${column.key}`}
+                  >
+                    {column.count(pack)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {result.packs.map((pack) => (
+        <details
+          key={pack.index}
+          className="kbot-research__portfolio-attempts"
+          data-testid={`research-portfolio-attempts-${pack.index}`}
+        >
+          <summary>{`Every attempt by ${portfolioPackName(pack.index, pack.pack_id)} (${pack.attempts.length})`}</summary>
+          {pack.attempts.length === 0 ? (
+            <p className="kbot-research__hint">This pack sent no order.</p>
+          ) : (
+            <ol className="kbot-research__portfolio-attempt-list">
+              {pack.attempts.map((attempt, position) => (
+                <li key={`${attempt.bar}-${position}`}>
+                  {attemptWords(attempt)} · <TradeTime ms={attempt.ts_ms} />
+                </li>
+              ))}
+            </ol>
+          )}
+        </details>
+      ))}
+    </div>
+  );
+}
+
+/** Every entry the shared cash could not fund: pack, bar time, the budget wanted, the cash free, one lot's cost. */
+function PortfolioRefusalsTable({ result, quote }: { result: ResearchPortfolioResult; quote: string }): JSX.Element {
+  const refusals = result.packs.flatMap((pack) => pack.refusals);
+  return (
+    <div className="kbot-research__portfolio-group" data-testid="research-portfolio-refusals">
+      <h3 className="kbot-research__portfolio-heading">{`Entries the shared cash could not fund (${refusals.length})`}</h3>
+      {refusals.length === 0 ? (
+        <p className="kbot-research__hint" data-testid="research-portfolio-refusals-none">
+          Every entry was funded.
+        </p>
+      ) : (
+        <>
+          <p className="kbot-research__panel-note">
+            Each entry wanted its pack&apos;s share of the cash free at that moment, and that share could not buy the
+            smallest lot, fee included. It was refused, never filled at zero.
+          </p>
+          <div className="kbot-research__per-year-scroll kbot-research__batch-scroll">
+            <table
+              role="table"
+              className="kbot-research__per-year-table kbot-research__batch-table"
+              data-testid="research-portfolio-refusals-table"
+              aria-label="Entries the shared cash could not fund"
+            >
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th scope="col" role="columnheader">
+                    Pack
+                  </th>
+                  <th scope="col" role="columnheader">
+                    Bar time
+                  </th>
+                  <th scope="col" role="columnheader">
+                    Wanted
+                  </th>
+                  <th scope="col" role="columnheader">
+                    Cash free
+                  </th>
+                  <th scope="col" role="columnheader">
+                    Smallest entry cost
+                  </th>
+                </tr>
+              </thead>
+              <tbody role="rowgroup">
+                {refusals.map((refusal, position) => {
+                  const id = `research-portfolio-refusal-${position}`;
+                  return (
+                    <tr role="row" key={`${refusal.pack_index}-${refusal.bar}`} data-testid={id}>
+                      <th scope="row" role="rowheader" data-testid={`${id}-pack`}>
+                        <span className="kbot-research__batch-member-market">
+                          {portfolioPackName(refusal.pack_index, refusal.pack_id)}
+                        </span>
+                        <span className="kbot-research__batch-member-window">{refusal.pair}</span>
+                      </th>
+                      <td role="cell" data-label="Bar time" data-testid={`${id}-time`}>
+                        <TradeTime ms={refusal.ts_ms} />
+                      </td>
+                      <td role="cell" data-label="Wanted">
+                        <PortfolioMoney exact={refusal.wanted_notional} quote={quote} testId={`${id}-wanted`} />
+                      </td>
+                      <td role="cell" data-label="Cash free">
+                        <PortfolioMoney exact={refusal.available_cash} quote={quote} testId={`${id}-available`} />
+                      </td>
+                      <td role="cell" data-label="Smallest entry cost">
+                        <PortfolioMoney exact={refusal.cost_minimum} quote={quote} testId={`${id}-minimum`} />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <SweepCodeDetails code={PORTFOLIO_INSUFFICIENT_CASH} testId="research-portfolio-refusals-details" />
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Return against total starting capital, and the equity line in brief. Simulated, never live P&L. */
+function PortfolioReturn({ portfolio, result }: { portfolio: ResearchPortfolio; result: ResearchPortfolioResult }): JSX.Element {
+  const quote = portfolio.quote ?? "";
+  const percent = formatPercent(result.total_return_pct) ?? "unavailable";
+  const summary = portfolio.equity_summary;
+  return (
+    <dl className="kbot-research__portfolio-figures" data-testid="research-portfolio-return">
+      <div>
+        <dt>Simulated return on total starting capital</dt>
+        <dd data-testid="research-portfolio-return-pct" title={percent === `${result.total_return_pct}%` ? undefined : result.total_return_pct}>
+          {percent}
+        </dd>
+      </div>
+      <div>
+        <dt>Total starting capital</dt>
+        <dd>
+          <PortfolioMoney exact={result.starting_capital} quote={quote} testId="research-portfolio-capital" />
+        </dd>
+      </div>
+      <div>
+        <dt>Simulated final equity (backtest, not live P&amp;L)</dt>
+        <dd>
+          <PortfolioMoney exact={result.final_equity} quote={quote} testId="research-portfolio-final-equity" />
+        </dd>
+      </div>
+      <div>
+        <dt>Simulated cash left</dt>
+        <dd>
+          <PortfolioMoney exact={result.final_cash} quote={quote} testId="research-portfolio-final-cash" />
+        </dd>
+      </div>
+      {summary !== null ? (
+        <>
+          <div>
+            <dt>Lowest simulated equity (not live P&amp;L)</dt>
+            <dd data-testid="research-portfolio-equity-low">
+              <PortfolioMoney exact={summary.low.equity} quote={quote} /> at <TradeTime ms={summary.low.ts_ms} />
+            </dd>
+          </div>
+          <div>
+            <dt>Highest simulated equity (not live P&amp;L)</dt>
+            <dd data-testid="research-portfolio-equity-high">
+              <PortfolioMoney exact={summary.high.equity} quote={quote} /> at <TradeTime ms={summary.high.ts_ms} />
+            </dd>
+          </div>
+        </>
+      ) : null}
+      <div>
+        <dt>Bars</dt>
+        <dd>{`${result.bar_count} ${result.timeframe} bars`}</dd>
+      </div>
+    </dl>
+  );
+}
+
+/** The shared-capital result: labels, honesty, return, declared order, attempts and every refusal. */
+function PortfolioResultView({ portfolio }: { portfolio: ResearchPortfolio }): JSX.Element {
+  const labels = portfolio.labels
+    .map((label) => PORTFOLIO_LABEL_WORDS[label])
+    .filter((label): label is string => label !== undefined);
+  const result = portfolio.state === "succeeded" ? portfolio.result : null;
+  return (
+    <div className="kbot-research__portfolio-result" data-testid="research-portfolio-result">
+      <ul className="kbot-research__batch-labels" aria-label="Result labels">
+        {labels.map((label) => (
+          <li key={label} className="kbot-research__batch-label" data-testid="research-portfolio-label">
+            {label}
+          </li>
+        ))}
+        <li className="kbot-research__batch-label" data-testid="research-portfolio-basis">
+          {portfolio.basis === "backtest" ? "Backtest" : portfolio.basis}
+        </li>
+        {portfolio.label !== null ? (
+          <li className="kbot-research__batch-label" data-testid="research-portfolio-run-label">
+            {sentenceCase(portfolio.label)}
+          </li>
+        ) : null}
+      </ul>
+      <p className="kbot-research__result-honesty" data-testid="research-portfolio-honesty">
+        {RESULT_HONESTY_COPY}
+      </p>
+      <p className="kbot-research__status" data-testid="research-portfolio-summary">
+        {portfolioStateWords(portfolio)}
+      </p>
+      {portfolio.state === "failed" && portfolio.message !== null ? (
+        <div className="kbot-research__sweep-note" data-testid="research-portfolio-refused">
+          <span data-testid="research-portfolio-refused-words">{portfolio.message}</span>
+          <SweepCodeDetails code={portfolio.code} testId="research-portfolio-refused-details" />
+        </div>
+      ) : null}
+      {result !== null ? <PortfolioReturn portfolio={portfolio} result={result} /> : null}
+      {portfolio.declared_order.length > 0 ? <PortfolioOrder portfolio={portfolio} /> : null}
+      {result !== null ? <PortfolioAttemptsTable result={result} /> : null}
+      {result !== null ? <PortfolioRefusalsTable result={result} quote={portfolio.quote ?? ""} /> : null}
+      {portfolio.run_id !== null ? (
+        <p className="kbot-research__panel-note kbot-research__portfolio-run-id" data-testid="research-portfolio-run-id">
+          Run id <code>{portfolio.run_id}</code>. The same packs in the same order, capital, costs, window and data
+          give the same id.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+type PortfolioLoad =
+  | { status: "waiting"; progress: JobProgress | null }
+  | { status: "loading" }
+  | { status: "loaded"; portfolio: ResearchPortfolio }
+  | { status: "unavailable" }
+  | { status: "failed"; message: string };
+
+type PortfolioPanelProps = {
+  client: ResearchClient;
+  revisionId: string | null;
+  datasetPath: string;
+  fromMs: string;
+  toMs: string;
+  feeBps: string;
+  slippageBps: string;
+};
+
+/**
+ * Shared-capital backtest (M30.8, KRELL-SIGNAL-20261010). Saved revisions,
+ * each with its own dataset, run as one research.portfolio job against one
+ * starting balance in the order listed here (decision 21). The result lists
+ * the declared order, each pack's attempts, every entry the shared cash
+ * could not fund, and the return against total starting capital. Every
+ * figure is a simulated backtest, never market performance or live P&L.
+ */
+function PortfolioPanel({
+  client,
+  revisionId,
+  datasetPath,
+  fromMs,
+  toMs,
+  feeBps,
+  slippageBps,
+}: PortfolioPanelProps): JSX.Element {
+  const [revision, setRevision] = useState(revisionId ?? "");
+  const [dataset, setDataset] = useState(datasetPath);
+  const [packs, setPacks] = useState<PortfolioPackRequest[]>([]);
+  const [capital, setCapital] = useState("10000");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  // The portfolio job the panel follows; a newer one or unmount stops the old poll.
+  const followed = useRef<string | null>(null);
+  const [load, setLoad] = useState<PortfolioLoad | null>(null);
+  const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  // The open revision and the setup's dataset fill the pack fields; either can be changed.
+  useEffect(() => {
+    if (revisionId) {
+      setRevision(revisionId);
+    }
+  }, [revisionId]);
+  useEffect(() => {
+    setDataset(datasetPath);
+  }, [datasetPath]);
+  useEffect(
+    () => () => {
+      followed.current = null;
+    },
+    [],
+  );
+
+  const handleAdd = (): void => {
+    if (packs.length >= RESEARCH_PORTFOLIO_MAX_PACKS) {
+      setFormError(`A shared-capital backtest holds at most ${RESEARCH_PORTFOLIO_MAX_PACKS} packs.`);
+      return;
+    }
+    const revisionText = revision.trim();
+    if (!PORTFOLIO_REVISION_ID.test(revisionText)) {
+      setFormError(PORTFOLIO_REVISION_ERROR);
+      return;
+    }
+    if (dataset.trim() === "") {
+      setFormError(PORTFOLIO_DATASET_ERROR);
+      return;
+    }
+    setFormError(null);
+    setPacks((previous) => [...previous, { revisionId: revisionText, datasetPath: dataset.trim() }]);
+  };
+
+  const moveUp = (index: number): void => {
+    setPacks((previous) => {
+      const next = [...previous];
+      [next[index - 1], next[index]] = [next[index], next[index - 1]];
+      return next;
+    });
+  };
+
+  const readPortfolio = async (id: string): Promise<void> => {
+    const getPortfolio = client.getPortfolio;
+    if (getPortfolio === undefined) {
+      return;
+    }
+    setLoad({ status: "loading" });
+    try {
+      const portfolio = await getPortfolio.call(client, id);
+      if (followed.current === id) {
+        setLoad(portfolio === null ? { status: "unavailable" } : { status: "loaded", portfolio });
+      }
+    } catch (err) {
+      if (followed.current === id) {
+        setLoad({ status: "failed", message: errorText(err) });
+      }
+    }
+  };
+
+  const follow = (id: string): Promise<void> =>
+    followMultiRunJob(client, id, {
+      isFollowed: () => followed.current === id,
+      // Still running: keep following it, with Cancel on offer.
+      onWaiting: (progress) => setLoad({ status: "waiting", progress }),
+      onEnded: async (snap) => {
+        if (snap.state === "failed") {
+          setJobError(snap.error ?? { code: "job_failed", message: "job failed" });
+        }
+        await readPortfolio(id);
+      },
+      onUnreadable: () => setLoad({ status: "failed", message: "the shared-capital job could not be read" }),
+    });
+
+  const handleRun = async (): Promise<void> => {
+    const submitPortfolio = client.submitPortfolio;
+    if (submitInFlight.current || submitPortfolio === undefined) {
+      return;
+    }
+    if (packs.length === 0) {
+      setFormError("Add at least one pack to run a shared-capital backtest.");
+      return;
+    }
+    const capitalText = capital.trim();
+    if (!PORTFOLIO_CAPITAL.test(capitalText)) {
+      setFormError(PORTFOLIO_CAPITAL_ERROR);
+      return;
+    }
+    const from = parseRequiredIntegerField(fromMs, PORTFOLIO_WINDOW_ERROR);
+    const to = parseRequiredIntegerField(toMs, PORTFOLIO_WINDOW_ERROR);
+    if (!from.ok || !to.ok || from.value < 0 || from.value > to.value) {
+      setFormError(PORTFOLIO_WINDOW_ERROR);
+      return;
+    }
+    const request: PortfolioRunRequest = { packs, startingCapital: capitalText, fromMs: from.value, toMs: to.value };
+    const fee = parseOptionalIntegerField(feeBps, "Fee basis points must be a nonnegative integer");
+    if (!fee.ok || (fee.value !== undefined && fee.value < 0)) {
+      setFormError("Fee basis points must be a nonnegative integer");
+      return;
+    }
+    const slippage = parseOptionalIntegerField(slippageBps, SLIPPAGE_ERROR);
+    if (!slippage.ok || (slippage.value !== undefined && slippage.value < 0)) {
+      setFormError(SLIPPAGE_ERROR);
+      return;
+    }
+    if (fee.value !== undefined) {
+      request.feeBps = fee.value;
+    }
+    if (slippage.value !== undefined) {
+      request.slippageBps = slippage.value;
+    }
+    setFormError(null);
+    setJobError(null);
+    setCancelError(null);
+    submitInFlight.current = true;
+    setSubmitting(true);
+    try {
+      const summary = await submitPortfolio.call(client, request);
+      followed.current = summary.id;
+      setJobId(summary.id);
+      setLoad({ status: "waiting", progress: null });
+      void follow(summary.id);
+    } catch (err) {
+      setJobError(
+        err instanceof PortfolioRefused
+          ? { code: err.code, message: err.message }
+          : {
+              code: "submit_failed",
+              message: `Could not submit the shared-capital backtest (${errorText(err)}). Check the workstation is running.`,
+            },
+      );
+    } finally {
+      submitInFlight.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async (): Promise<void> => {
+    if (jobId === null) {
+      return;
+    }
+    setCancelError(null);
+    try {
+      await client.cancelJob(jobId);
+    } catch (err) {
+      setCancelError(
+        `Cancel failed: ${errorText(err)}. The backtest may still be running; check its state before you try again.`,
+      );
+    }
+  };
+
+  const waiting = load?.status === "waiting";
+  // A failed job's words show once, in the result when it was read, else here.
+  const showJobError = jobError !== null && !(load?.status === "loaded" && load.portfolio.state === "failed");
+  return (
+    <section
+      className="kbot-research__panel kbot-research__portfolio"
+      data-testid="research-portfolio"
+      aria-labelledby="kbot-research-portfolio-title"
+    >
+      <h2 className="kbot-research__panel-title" id="kbot-research-portfolio-title">
+        {PORTFOLIO_TITLE}
+      </h2>
+      <p className="kbot-research__panel-note">{PORTFOLIO_NOTE}</p>
+      <p className="kbot-research__panel-note" data-testid="research-portfolio-basis-note">
+        {PORTFOLIO_BASIS}
+      </p>
+      <div className="kbot-research__portfolio-fields">
+        <label className="kbot-research__field" htmlFor="kbot-research-portfolio-revision">
+          <span className="kbot-research__field-label">Saved revision</span>
+          <input
+            id="kbot-research-portfolio-revision"
+            className="kbot-research__input"
+            type="text"
+            value={revision}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setRevision(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className="kbot-research__field" htmlFor="kbot-research-portfolio-dataset">
+          <span className="kbot-research__field-label">This pack&apos;s data (CSV path)</span>
+          <input
+            id="kbot-research-portfolio-dataset"
+            className="kbot-research__input"
+            type="text"
+            value={dataset}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setDataset(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+      </div>
+      {packs.length === 0 ? (
+        <p className="kbot-research__hint" data-testid="research-portfolio-empty">
+          {PORTFOLIO_EMPTY_COPY}
+        </p>
+      ) : (
+        <>
+          <p className="kbot-research__panel-note" data-testid="research-portfolio-draft-rule">
+            {PORTFOLIO_ORDER_RULE}
+          </p>
+          <ol className="kbot-research__batch-draft" data-testid="research-portfolio-draft" aria-label="Packs in order">
+            {packs.map((pack, index) => (
+              <li
+                key={`${index}-${pack.revisionId}-${pack.datasetPath}`}
+                className="kbot-research__batch-draft-item"
+                data-testid={`research-portfolio-draft-${index}`}
+              >
+                <span className="kbot-research__batch-draft-text">
+                  <span title={pack.revisionId}>{`${index + 1}. revision ${pack.revisionId.slice(0, 12)}…`}</span>
+                  <span className="kbot-research__batch-draft-dataset">{pack.datasetPath}</span>
+                </span>
+                <span className="kbot-research__portfolio-draft-actions">
+                  {index > 0 ? (
+                    <button
+                      type="button"
+                      className="kbot-research__action"
+                      aria-label={`Move pack ${index + 1} up`}
+                      onClick={() => moveUp(index)}
+                    >
+                      Move up
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="kbot-research__action"
+                    aria-label={`Remove pack ${index + 1}`}
+                    onClick={() => setPacks((previous) => previous.filter((_, at) => at !== index))}
+                  >
+                    Remove
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+      <label className="kbot-research__field" htmlFor="kbot-research-portfolio-capital">
+        <span className="kbot-research__field-label">Total starting capital</span>
+        <input
+          id="kbot-research-portfolio-capital"
+          className="kbot-research__input"
+          type="text"
+          inputMode="decimal"
+          value={capital}
+          onChange={(event: ChangeEvent<HTMLInputElement>) => setCapital(event.target.value)}
+          autoComplete="off"
+        />
+      </label>
+      <div className="kbot-research__runbar kbot-research__batch-actions">
+        <button
+          type="button"
+          className="kbot-research__action"
+          data-testid="research-portfolio-add"
+          onClick={handleAdd}
+        >
+          Add this pack
+        </button>
+        <button
+          type="button"
+          className="kbot-research__action"
+          data-testid="research-portfolio-run"
+          aria-busy={submitting}
+          disabled={submitting}
+          onClick={() => {
+            void handleRun();
+          }}
+        >
+          {submitting
+            ? PORTFOLIO_SUBMIT_BUSY_LABEL
+            : `Run shared-capital backtest (${packs.length} of ${RESEARCH_PORTFOLIO_MAX_PACKS} packs)`}
+        </button>
+        {jobId !== null && waiting ? (
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-portfolio-cancel"
+            onClick={() => {
+              void handleCancel();
+            }}
+          >
+            Cancel shared-capital backtest
+          </button>
+        ) : null}
+        {jobId !== null ? (
+          <p className="kbot-research__job" data-testid="research-portfolio-job-id">
+            <b>shared-capital job</b> {jobId}
+          </p>
+        ) : null}
+      </div>
+      {formError !== null ? (
+        <p className="kbot-research__error" role="alert" data-testid="research-portfolio-error">
+          {formError}
+        </p>
+      ) : null}
+      {cancelError !== null ? (
+        <p className="kbot-research__error" role="alert" data-testid="research-portfolio-cancel-error">
+          {cancelError}
+        </p>
+      ) : null}
+      {showJobError && jobError !== null ? (
+        <div className="kbot-research__error" role="alert" data-testid="research-portfolio-job-error">
+          <span data-testid="research-portfolio-job-error-words">{jobError.message}</span>
+          <SweepCodeDetails code={jobError.code} testId="research-portfolio-job-error-details" />
+        </div>
+      ) : null}
+      {load?.status === "waiting" || load?.status === "loading" ? (
+        <p className="kbot-research__status" data-testid="research-portfolio-status" aria-live="polite">
+          <span className="kbot-research__status-dot" aria-hidden="true" />
+          {load.status === "waiting" ? describePortfolioProgress(load.progress) : PORTFOLIO_LOADING_LABEL}
+        </p>
+      ) : null}
+      {load?.status === "unavailable" ? (
+        <p className="kbot-research__status" data-testid="research-portfolio-unavailable">
+          This shared-capital backtest has no record.
+        </p>
+      ) : null}
+      {load?.status === "failed" ? (
+        <>
+          <p className="kbot-research__error" role="alert" data-testid="research-portfolio-read-error">
+            Reading the shared-capital result failed ({load.message}). Use Load shared-capital result to try again.
+          </p>
+          {jobId !== null ? (
+            <button
+              type="button"
+              className="kbot-research__action"
+              data-testid="research-portfolio-load"
+              onClick={() => {
+                void readPortfolio(jobId);
+              }}
+            >
+              Load shared-capital result
+            </button>
+          ) : null}
+        </>
+      ) : null}
+      {load?.status === "loaded" ? <PortfolioResultView portfolio={load.portfolio} /> : null}
     </section>
   );
 }

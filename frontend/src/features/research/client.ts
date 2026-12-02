@@ -377,6 +377,10 @@ export type ResearchClient = {
   submitWalkForward?(request: WalkForwardRunRequest): Promise<ResearchJobSummary>;
   /** `null` when the job is not a walk-forward, has no folds on record (404) or the body is malformed. */
   getWalkForward?(jobId: string): Promise<ResearchWalkForward | null>;
+  /** Submit a research.portfolio job: saved revisions in declared order on one shared balance. */
+  submitPortfolio?(request: PortfolioRunRequest): Promise<ResearchJobSummary>;
+  /** `null` when the job is not a portfolio, has no record (404) or the body is malformed. */
+  getPortfolio?(jobId: string): Promise<ResearchPortfolio | null>;
   /** The markets of a saved revision's pack; `null` when they cannot be read. */
   getPackMarkets?(revisionId: string): Promise<PackMarket[] | null>;
   /** A saved revision's strategy id (its pack's `id`); `null` when it cannot be read. */
@@ -1539,6 +1543,418 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
   };
 }
 
+// ---------------------------------------------------------------------------
+// Shared-capital research job (M30.8)
+// ---------------------------------------------------------------------------
+
+/** At most this many saved revisions share one ledger in one research.portfolio job. */
+export const RESEARCH_PORTFOLIO_MAX_PACKS = 8;
+/** The largest starting capital a portfolio takes, as the server's plain decimal text. */
+export const RESEARCH_PORTFOLIO_MAX_CAPITAL = "1000000000";
+
+/** One pack of a portfolio: a saved revision and the dataset it runs over. */
+export type PortfolioPackRequest = { revisionId: string; datasetPath: string };
+
+/** A research.portfolio request: packs in declared order on one balance, over one window. */
+export type PortfolioRunRequest = {
+  packs: PortfolioPackRequest[];
+  /** Plain decimal text, sent exactly as typed. */
+  startingCapital: string;
+  fromMs: number;
+  toMs: number;
+  feeBps?: number;
+  slippageBps?: number;
+};
+
+/** A portfolio the API refused before any job existed, with its code and the server's fixed words. */
+export class PortfolioRefused extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export type ResearchPortfolioAttempt = {
+  bar: number;
+  ts_ms: number;
+  intent: "entry" | "exit" | "stop";
+  /** `filled`, or `insufficient_cash` for an entry the shared cash could not fund. */
+  outcome: string;
+};
+
+export type ResearchPortfolioFill = {
+  bar: number;
+  ts_ms: number;
+  side: "buy" | "sell";
+  price: string;
+  qty: string;
+  fee: string;
+  is_stop: boolean;
+};
+
+/** An entry the shared cash could not fund. Money is exact decimal text. */
+export type ResearchPortfolioRefusal = {
+  code: string;
+  pack_index: number;
+  pack_id: string;
+  pair: string;
+  bar: number;
+  ts_ms: number;
+  fill_price: string;
+  wanted_notional: string;
+  available_cash: string;
+  cost_minimum: string;
+};
+
+export type ResearchPortfolioPack = {
+  index: number;
+  pack_id: string;
+  pair: string;
+  attempts: ResearchPortfolioAttempt[];
+  fills: ResearchPortfolioFill[];
+  refusals: ResearchPortfolioRefusal[];
+  trade_count: number;
+  final_qty: string;
+};
+
+export type ResearchPortfolioResult = {
+  timeframe: string;
+  starting_capital: string;
+  bar_count: number;
+  packs: ResearchPortfolioPack[];
+  final_cash: string;
+  final_equity: string;
+  total_return_pct: string;
+};
+
+/** One pack in declared order, as the request named it and as far as the run resolved it. */
+export type ResearchPortfolioOrderEntry = {
+  index: number;
+  revision_id: string | null;
+  dataset_id: string | null;
+  pack_id: string | null;
+  pack_sha256: string | null;
+  venue: string | null;
+  pair: string | null;
+  market: string | null;
+  timeframe: string | null;
+  data_manifest_sha256: string | null;
+  bar_count: number | null;
+};
+
+export type ResearchPortfolioEquityPoint = { bar: number; ts_ms: number; equity: string };
+
+/** `GET /api/v1/jobs/{id}/portfolio`: the job's state and run label, and its side-car. */
+export type ResearchPortfolio = {
+  state: string;
+  label: string | null;
+  basis: string;
+  labels: string[];
+  status: "not_run" | "scored" | "refused" | "cancelled";
+  code: string | null;
+  message: string | null;
+  run_id: string | null;
+  starting_capital: string | null;
+  from_ms: number | null;
+  to_ms: number | null;
+  quote: string | null;
+  declared_order: ResearchPortfolioOrderEntry[];
+  result: ResearchPortfolioResult | null;
+  refusal_count: number | null;
+  equity_summary: { low: ResearchPortfolioEquityPoint; high: ResearchPortfolioEquityPoint } | null;
+};
+
+const PORTFOLIO_STATUSES: readonly string[] = ["not_run", "scored", "refused", "cancelled"];
+const PORTFOLIO_INTENTS: readonly string[] = ["entry", "exit", "stop"];
+/** Exact decimal text as the engine writes it, exponent included ("4.99E-7"). */
+const PORTFOLIO_DECIMAL = /^-?\d+(\.\d+)?(E[+-]\d+)?$/;
+
+function isWhole(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value);
+}
+
+function isPortfolioDecimal(value: unknown): value is string {
+  return typeof value === "string" && PORTFOLIO_DECIMAL.test(value);
+}
+
+function readNullableText(value: unknown): string | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  return typeof value === "string" ? value : undefined;
+}
+
+function readPortfolioAttempt(value: unknown): ResearchPortfolioAttempt | null {
+  if (
+    !isRecord(value) ||
+    !isWhole(value.bar) ||
+    !isWhole(value.ts_ms) ||
+    typeof value.intent !== "string" ||
+    !PORTFOLIO_INTENTS.includes(value.intent) ||
+    typeof value.outcome !== "string"
+  ) {
+    return null;
+  }
+  return {
+    bar: value.bar,
+    ts_ms: value.ts_ms,
+    intent: value.intent as ResearchPortfolioAttempt["intent"],
+    outcome: value.outcome,
+  };
+}
+
+function readPortfolioFill(value: unknown): ResearchPortfolioFill | null {
+  if (
+    !isRecord(value) ||
+    !isWhole(value.bar) ||
+    !isWhole(value.ts_ms) ||
+    (value.side !== "buy" && value.side !== "sell") ||
+    !isPortfolioDecimal(value.price) ||
+    !isPortfolioDecimal(value.qty) ||
+    !isPortfolioDecimal(value.fee) ||
+    typeof value.is_stop !== "boolean"
+  ) {
+    return null;
+  }
+  return {
+    bar: value.bar,
+    ts_ms: value.ts_ms,
+    side: value.side,
+    price: value.price,
+    qty: value.qty,
+    fee: value.fee,
+    is_stop: value.is_stop,
+  };
+}
+
+function readPortfolioRefusal(value: unknown): ResearchPortfolioRefusal | null {
+  if (
+    !isRecord(value) ||
+    typeof value.code !== "string" ||
+    !isWhole(value.pack_index) ||
+    typeof value.pack_id !== "string" ||
+    typeof value.pair !== "string" ||
+    !isWhole(value.bar) ||
+    !isWhole(value.ts_ms) ||
+    !isPortfolioDecimal(value.fill_price) ||
+    !isPortfolioDecimal(value.wanted_notional) ||
+    !isPortfolioDecimal(value.available_cash) ||
+    !isPortfolioDecimal(value.cost_minimum)
+  ) {
+    return null;
+  }
+  return {
+    code: value.code,
+    pack_index: value.pack_index,
+    pack_id: value.pack_id,
+    pair: value.pair,
+    bar: value.bar,
+    ts_ms: value.ts_ms,
+    fill_price: value.fill_price,
+    wanted_notional: value.wanted_notional,
+    available_cash: value.available_cash,
+    cost_minimum: value.cost_minimum,
+  };
+}
+
+function readPortfolioList<T>(value: unknown, read: (entry: unknown) => T | null): T[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const out: T[] = [];
+  for (const entry of value) {
+    const item = read(entry);
+    if (item === null) {
+      return null;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function readPortfolioPack(value: unknown, position: number): ResearchPortfolioPack | null {
+  if (
+    !isRecord(value) ||
+    value.index !== position ||
+    typeof value.pack_id !== "string" ||
+    typeof value.pair !== "string" ||
+    !isWhole(value.trade_count) ||
+    !isPortfolioDecimal(value.final_qty)
+  ) {
+    return null;
+  }
+  const attempts = readPortfolioList(value.attempts, readPortfolioAttempt);
+  const fills = readPortfolioList(value.fills, readPortfolioFill);
+  const refusals = readPortfolioList(value.refusals, readPortfolioRefusal);
+  if (attempts === null || fills === null || refusals === null) {
+    return null;
+  }
+  return {
+    index: position,
+    pack_id: value.pack_id,
+    pair: value.pair,
+    attempts,
+    fills,
+    refusals,
+    trade_count: value.trade_count,
+    final_qty: value.final_qty,
+  };
+}
+
+function readPortfolioResult(value: unknown): ResearchPortfolioResult | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (
+    !isRecord(value) ||
+    value.kind !== "portfolio_backtest" ||
+    typeof value.timeframe !== "string" ||
+    !isPortfolioDecimal(value.starting_capital) ||
+    !isWhole(value.bar_count) ||
+    !isPortfolioDecimal(value.final_cash) ||
+    !isPortfolioDecimal(value.final_equity) ||
+    !isPortfolioDecimal(value.total_return_pct) ||
+    !Array.isArray(value.packs) ||
+    value.packs.length === 0
+  ) {
+    return undefined;
+  }
+  const packs: ResearchPortfolioPack[] = [];
+  for (const [position, entry] of value.packs.entries()) {
+    const pack = readPortfolioPack(entry, position);
+    if (pack === null) {
+      return undefined;
+    }
+    packs.push(pack);
+  }
+  return {
+    timeframe: value.timeframe,
+    starting_capital: value.starting_capital,
+    bar_count: value.bar_count,
+    packs,
+    final_cash: value.final_cash,
+    final_equity: value.final_equity,
+    total_return_pct: value.total_return_pct,
+  };
+}
+
+function readPortfolioOrderEntry(value: unknown, position: number): ResearchPortfolioOrderEntry | null {
+  if (!isRecord(value) || value.index !== position) {
+    return null;
+  }
+  const texts = [
+    "revision_id",
+    "dataset_id",
+    "pack_id",
+    "pack_sha256",
+    "venue",
+    "pair",
+    "market",
+    "timeframe",
+    "data_manifest_sha256",
+  ] as const;
+  const out: Record<string, string | null> = {};
+  for (const key of texts) {
+    const text = readNullableText(value[key]);
+    if (text === undefined) {
+      return null;
+    }
+    out[key] = text;
+  }
+  const bars = value.bar_count;
+  if (bars !== null && !isWhole(bars)) {
+    return null;
+  }
+  return { index: position, ...(out as Omit<ResearchPortfolioOrderEntry, "index" | "bar_count">), bar_count: bars };
+}
+
+function readEquityPoint(value: unknown): ResearchPortfolioEquityPoint | null {
+  if (!isRecord(value) || !isWhole(value.bar) || !isWhole(value.ts_ms) || !isPortfolioDecimal(value.equity)) {
+    return null;
+  }
+  return { bar: value.bar, ts_ms: value.ts_ms, equity: value.equity };
+}
+
+/**
+ * Validate `GET /api/v1/jobs/{id}/portfolio`. A missing or wrong-typed field
+ * makes the whole body unreadable (`null`) rather than showing a guessed figure.
+ */
+export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
+  if (!isRecord(raw) || typeof raw.state !== "string" || !isRecord(raw.portfolio)) {
+    return null;
+  }
+  const p = raw.portfolio;
+  const label = readNullableText(raw.label);
+  const code = readNullableText(p.code);
+  const message = readNullableText(p.message);
+  const runId = readNullableText(p.run_id);
+  const capital = readNullableText(p.starting_capital);
+  const quote = readNullableText(p.quote);
+  if (
+    label === undefined ||
+    typeof p.basis !== "string" ||
+    !Array.isArray(p.labels) ||
+    !p.labels.every((entry) => typeof entry === "string") ||
+    typeof p.status !== "string" ||
+    !PORTFOLIO_STATUSES.includes(p.status) ||
+    code === undefined ||
+    message === undefined ||
+    runId === undefined ||
+    (runId !== null && !SHA256_HEX.test(runId)) ||
+    capital === undefined ||
+    quote === undefined ||
+    (p.from_ms !== null && !isWhole(p.from_ms)) ||
+    (p.to_ms !== null && !isWhole(p.to_ms)) ||
+    !Array.isArray(p.declared_order) ||
+    p.declared_order.length > RESEARCH_PORTFOLIO_MAX_PACKS ||
+    (p.refusal_count !== null && !isWhole(p.refusal_count))
+  ) {
+    return null;
+  }
+  const order: ResearchPortfolioOrderEntry[] = [];
+  for (const [position, entry] of p.declared_order.entries()) {
+    const read = readPortfolioOrderEntry(entry, position);
+    if (read === null) {
+      return null;
+    }
+    order.push(read);
+  }
+  const result = readPortfolioResult(p.result);
+  if (result === undefined || (result !== null && result.packs.length !== order.length)) {
+    return null;
+  }
+  let summary: ResearchPortfolio["equity_summary"] = null;
+  if (p.equity_summary !== null) {
+    const s = isRecord(p.equity_summary) ? p.equity_summary : {};
+    const low = readEquityPoint(s.low);
+    const high = readEquityPoint(s.high);
+    if (low === null || high === null) {
+      return null;
+    }
+    summary = { low, high };
+  }
+  return {
+    state: raw.state,
+    label,
+    basis: p.basis,
+    labels: p.labels as string[],
+    status: p.status as ResearchPortfolio["status"],
+    code,
+    message,
+    run_id: runId,
+    starting_capital: capital,
+    from_ms: p.from_ms as number | null,
+    to_ms: p.to_ms as number | null,
+    quote,
+    declared_order: order,
+    result,
+    refusal_count: p.refusal_count as number | null,
+    equity_summary: summary,
+  };
+}
+
 /** The body a sweep or a walk-forward posts for the setup they share: strategy, data, market, window and holdout. */
 function gridJobBody(kind: string, request: Omit<SweepRunRequest, "costScenarios">): Record<string, unknown> {
   const body: Record<string, unknown> = {
@@ -2347,6 +2763,29 @@ export function createHttpClient(): ResearchClient {
         `/api/v1/jobs/${encodeURIComponent(jobId)}/walk-forward`,
       );
       return readResearchWalkForward(raw);
+    },
+    async submitPortfolio(request: PortfolioRunRequest): Promise<ResearchJobSummary> {
+      const body: Record<string, unknown> = {
+        kind: "research.portfolio",
+        correlation_id: "research-ui",
+        packs: request.packs.map((pack) => ({ revision_id: pack.revisionId, dataset_csv: pack.datasetPath })),
+        starting_capital: request.startingCapital,
+        from_ms: request.fromMs,
+        to_ms: request.toMs,
+      };
+      if (typeof request.feeBps === "number") {
+        body.fee_bps = request.feeBps;
+      }
+      if (typeof request.slippageBps === "number") {
+        body.slippage_bps = request.slippageBps;
+      }
+      return await postRefusableJob(body, (code, message) => new PortfolioRefused(code, message));
+    },
+    async getPortfolio(jobId: string): Promise<ResearchPortfolio | null> {
+      const raw = await getJson(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/portfolio`,
+      );
+      return readResearchPortfolio(raw);
     },
     async getResultDownload(jobId: string): Promise<Response> {
       const response = await fetch(
