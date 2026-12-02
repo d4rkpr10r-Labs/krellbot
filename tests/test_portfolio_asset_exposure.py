@@ -270,6 +270,8 @@ def test_exposure_by_asset_matches_a_hand_worked_two_venue_fixture(home: Path) -
     assert ada["reasons"] == ["owned_exceeds_wallet", "unlinked_sale"]
     (run,) = ada["runs"]
     assert (run["owned_qty"], run["wallet_qty"], run["shortfall"]) == ("200", "0", "200")
+    # The run itself is flagged, so the screen can name it: its own fills exceed the wallet, and a sale isn't linked.
+    assert (run["journal_qty"], run["reasons"]) == ("200", ["owned_exceeds_wallet", "unlinked_sale"])
 
     dot = rows[("kraken", "DOT", "USD")]
     # No fill on DOTUSD: no price, so its value and share are not known. Never 0.
