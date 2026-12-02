@@ -109,11 +109,20 @@ function clientFor(...bodies: PaperCapital[]): CapitalCommitmentsClient & { getC
   return { getCapital: vi.fn(async () => structuredClone(queue.shift() ?? last)) };
 }
 
+/** A loaded runner can take longer than testing-library's 1 s default. */
+const SETTLE = { timeout: 5000 };
+
+/**
+ * Open the section and wait for the read's answer. The read starts only once
+ * the section's body is shown, a tick after the click, so the idle state
+ * before it (no loading line, "Refresh") is no sign that anything was read:
+ * wait for the Details, which render only from an answer.
+ */
 async function openPanel(client: CapitalCommitmentsClient, refreshKey = 0) {
   const view = render(<CapitalCommitmentsPanel client={client} refreshKey={refreshKey} />);
   fireEvent.click(screen.getByTestId("paper-capital-disclosure-toggle"));
-  await waitFor(() => expect(screen.queryByTestId("paper-capital-loading")).toBeNull());
-  await waitFor(() => expect(screen.getByTestId("paper-capital-refresh").textContent).toBe("Refresh"));
+  await screen.findByTestId("paper-capital-details", {}, SETTLE);
+  await waitFor(() => expect(screen.getByTestId("paper-capital-refresh").textContent).toBe("Refresh"), SETTLE);
   return view;
 }
 
@@ -146,8 +155,8 @@ describe("Committed and free paper cash", () => {
 
     fireEvent.click(toggle);
 
-    await waitFor(() => expect(client.getCapital).toHaveBeenCalledTimes(1));
-    expect(await screen.findByTestId("paper-capital-wallets")).toBeTruthy();
+    await waitFor(() => expect(client.getCapital).toHaveBeenCalledTimes(1), SETTLE);
+    expect(await screen.findByTestId("paper-capital-wallets", {}, SETTLE)).toBeTruthy();
   });
 
   it("says spot paper only, that a reservation is an arm-time check, and that ticks size from free cash", async () => {
@@ -272,13 +281,13 @@ describe("Committed and free paper cash", () => {
     );
 
     fireEvent.click(screen.getByTestId("paper-capital-refresh"));
-    expect((await screen.findByTestId("paper-capital-check-unavailable")).textContent).toBe(
+    expect((await screen.findByTestId("paper-capital-check-unavailable", {}, SETTLE)).textContent).toBe(
       "The arm-time check can't add up the reservations right now.",
     );
     expect(screen.queryByTestId("paper-capital-reserved")).toBeNull();
 
     fireEvent.click(screen.getByTestId("paper-capital-refresh"));
-    expect((await screen.findByTestId("paper-capital-over")).textContent).toBe("400.00 USD");
+    expect((await screen.findByTestId("paper-capital-over", {}, SETTLE)).textContent).toBe("400.00 USD");
     expect(screen.queryByTestId("paper-capital-left")).toBeNull();
   });
 
@@ -368,17 +377,20 @@ describe("Committed and free paper cash", () => {
     const view = render(<CapitalCommitmentsPanel client={{ getCapital }} refreshKey={0} />);
     fireEvent.click(screen.getByTestId("paper-capital-disclosure-toggle"));
 
-    const error = await screen.findByTestId("paper-capital-error");
+    const error = await screen.findByTestId("paper-capital-error", {}, SETTLE);
     expect(error.getAttribute("role")).toBe("alert");
     expect(visibleText(error)).toBe("Could not load paper cash. Check the workstation is running.Retry");
     expect(visibleText(error)).not.toContain("500");
     fireEvent.click(screen.getByTestId("paper-capital-retry"));
-    expect(await screen.findByTestId("paper-capital-wallets")).toBeTruthy();
+    expect(await screen.findByTestId("paper-capital-wallets", {}, SETTLE)).toBeTruthy();
     expect(getCapital).toHaveBeenCalledTimes(2);
 
     view.rerender(<CapitalCommitmentsPanel client={{ getCapital }} refreshKey={1} />);
-    await waitFor(() => expect(getCapital).toHaveBeenCalledTimes(3));
-    await waitFor(() => expect(screen.getByTestId("paper-capital-refresh").textContent).toBe("Refresh"));
+    await waitFor(() => expect(getCapital).toHaveBeenCalledTimes(3), SETTLE);
+    // Settle that read's own answer: the "Refresh" left from the last one is no sign of it.
+    await act(async () => {
+      await getCapital.mock.results[2].value;
+    });
 
     // Closed again, a changed run is not read until the section opens.
     fireEvent.click(screen.getByTestId("paper-capital-disclosure-toggle"));
@@ -391,8 +403,11 @@ describe("Committed and free paper cash", () => {
     });
     expect(getCapital).toHaveBeenCalledTimes(3);
     fireEvent.click(screen.getByTestId("paper-capital-disclosure-toggle"));
-    await waitFor(() => expect(getCapital).toHaveBeenCalledTimes(4));
-    await waitFor(() => expect(screen.getByTestId("paper-capital-refresh").textContent).toBe("Refresh"));
+    await waitFor(() => expect(getCapital).toHaveBeenCalledTimes(4), SETTLE);
+    await act(async () => {
+      await getCapital.mock.results[3].value;
+    });
+    expect(screen.getByTestId("paper-capital-refresh").textContent).toBe("Refresh");
   });
 
   it("reads the gated capital route and refuses a failed answer", async () => {
