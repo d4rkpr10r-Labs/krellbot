@@ -121,7 +121,8 @@ Save that as `~/.krellbot/packs/trend-follow.json`, then run `krellbot lint
 
 This is how `entry` and `exit` are read today in a backtest
 (`backtest/engine.py`) and on paper (the scheduled tick, `run.tick`). Both
-decide with the same evaluator, `pack/evaluate.py`.
+decide with the same evaluator, `pack/evaluate.py`. Rehearsal runs the same
+tick over complete synthetic sample bars, so the rules behave the same there.
 
 **Closed bars only.** The rules are checked after a bar closes, never on a
 bar that is still forming. A backtest treats every bar it is given as
@@ -134,7 +135,10 @@ protective stop is the one exception, because price triggers it during a
 bar. A backtest fills it on the bar whose low reaches it. The paper venue
 fills it when the low of a later closed bar, or of the bar still forming,
 reaches it. Both fill it at the lower of the stop and the bar's open, less
-slippage.
+slippage. The stop's price can differ, though: on paper the tick raises it on
+each later bar where the entry rule still holds and the new price is higher,
+while a backtest keeps the stop set on the entry signal bar, so one bar can
+stop paper out and leave the backtest long (see `docs/milestones/PARKING.md`).
 
 **Event versus state.** Every leaf is one or the other.
 
@@ -149,9 +153,9 @@ slippage.
   `all` with an event leg is true only on a bar where that event is true,
   and an `any` with a state leg is true on every bar that state holds.
 
-The strategy explanation shows each rule's kind ("Event: fires on the bar it
-crosses", "State: true while it holds"), and so does the selected bar of a
-Research trace.
+The strategy explanation shows each rule's kind ("Event: true only on the
+bar where it crosses", "State: true while it holds"), and so does the
+selected bar of a Research trace.
 
 **Re-entry after an exit or a stop.** The evaluator reads only the pack and
 the bars, never the position or the last exit. So after an exit or a stop,
@@ -177,7 +181,11 @@ entry that needs an event waits for a new crossing.
 **No cooldown today.** No pack field makes a strategy wait after an exit or
 a stop: the schema has none, and neither the backtest nor the paper tick
 counts bars since the last exit. A strategy whose entry still holds can buy
-again on the first bar the rules above allow.
+again on the first bar the rules above allow. On paper, controls outside the
+pack can still hold that buy, the same-tick buy after a stop included: Pause
+new buys, a daily loss limit, Close position (which pauses new buys until
+you resume them), the kill switch, and a lapsed license for a pack that
+needs one.
 
 **Exit precedence.** On one closed bar the evaluator decides in this order:
 
@@ -190,7 +198,11 @@ again on the first bar the rules above allow.
    cannot be computed on that bar (an ATR stop still warming up), the bar
    decides nothing.
 4. Otherwise the bar is flat. A flat bar sells nothing: the entry rule
-   ceasing to hold never sells a position; the exit rule or the stop does.
+   ceasing to hold never sells a position. Of the rules, only the exit rule
+   and the stop sell. On paper two other things sell: Close position, and
+   the tick itself when it re-places a missing stop and the paper venue
+   refuses it (for example, for a quantity below the pair's minimum order),
+   so the position is not left without a stop.
 
 The stop comes first of all. It fills during the bar, before that bar's rules
 are checked, and in a backtest it takes the place of an exit queued for that

@@ -646,7 +646,7 @@ function leafTrigger(op: ClassifiedOperator): OperatorTrigger {
 
 /** The kinds in plain words, shown beside each rule and in the Research trace. */
 export const TRIGGER_KIND_WORDS: Readonly<Record<OperatorTrigger, string>> = {
-  event: "Event: fires on the bar it crosses",
+  event: "Event: true only on the bar where it crosses",
   state: "State: true while it holds",
 };
 

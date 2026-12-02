@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, isInaccessible, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TRIGGER_KIND_WORDS,
@@ -55,7 +55,7 @@ function schemaOperators(): string[] {
   return ops as string[];
 }
 
-const EVENT_WORDS = "Event: fires on the bar it crosses";
+const EVENT_WORDS = "Event: true only on the bar where it crosses";
 const STATE_WORDS = "State: true while it holds";
 
 const basePack = {
@@ -270,6 +270,12 @@ describe("the Research trace shows each condition's kind on the selected bar", (
     expect(kindOf(rows[0])?.getAttribute("data-trigger")).toBe("event");
     expect(kindOf(rows[1])?.textContent).toBe(STATE_WORDS);
     expect(kindOf(rows[1])?.getAttribute("data-trigger")).toBe("state");
+    // Shown, not just present: not hidden, display:none or aria-hidden, here or above.
+    for (const row of rows.slice(0, 2)) {
+      const kind = kindOf(row);
+      expect(kind).not.toBeNull();
+      expect(isInaccessible(kind as Element)).toBe(false);
+    }
     // A condition the trace cannot name an operator for gets no kind.
     expect(kindOf(rows[2])).toBeNull();
 
