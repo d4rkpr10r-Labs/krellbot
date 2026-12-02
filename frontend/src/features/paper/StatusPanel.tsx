@@ -1287,14 +1287,6 @@ function ArmForm({
   revisionReader,
   onReplaceNotStarted,
 }: {
-  /** M31.1: reads the picked revision's pack for the diff before a start. */
-  revisionReader?: ArmRevisionReader;
-  /**
-   * M31.1: a confirmed stop was followed by a start that was refused or
-   * whose outcome is unknown. Paper status shows the sentence and reads the
-   * market again; without it the form shows the sentence itself.
-   */
-  onReplaceNotStarted?: (text: string) => void;
   client: PaperClient;
   /**
    * Fired exactly once per backend-confirmed arm (never on a refusal or an
@@ -1306,6 +1298,14 @@ function ArmForm({
   /** Reports whether an arm is in flight, so the panel holds its automatic re-reads. */
   onPendingChange?: (pending: boolean) => void;
   preferredRevisionId?: string | null;
+  /** M31.1: reads the picked revision's pack for the diff before a start. */
+  revisionReader?: ArmRevisionReader;
+  /**
+   * M31.1: a confirmed stop was followed by a start that was refused or
+   * whose outcome is unknown. Paper status shows the sentence and reads the
+   * market again; without it the form shows the sentence itself.
+   */
+  onReplaceNotStarted?: (text: string) => void;
 }): JSX.Element | null {
   const canArm =
     typeof client === "object" &&
