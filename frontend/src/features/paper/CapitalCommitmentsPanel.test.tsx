@@ -2,7 +2,7 @@
  * Committed and free paper cash (M30.4): behind Advanced, in plain words.
  * Spot paper only; a reservation is an arm-time check while ticks size from
  * free cash; earlier runs on a venue size first, each from what is left. Each
- * wallet shows its free cash, what the runs that can buy next reserved and
+ * wallet shows its free cash, what the counted runs reserved and
  * any shortfall (derived), with every run in declared order saying whether it
  * is counted and why. "Covered" never claims a run gets its reservation; a
  * mismatch with the arm-time check is always shown; "left to reserve" says it
@@ -193,7 +193,7 @@ describe("Committed and free paper cash", () => {
     expect(kraken.map((li) => li.querySelector(".kbot-paper-capital__pack")?.textContent)).toEqual(["mid-trend"]);
     expect(within(wallet("Coinbase")).getByRole("list", { name: "Coinbase runs, in the order they size" })).toBeTruthy();
     expect(visibleText(coinbase[0])).toBe(
-      "zeta-trend ETH-USD reserves 300.00 USD (30% of 1000.00 USD) Counted: it holds nothing, and new buys are on.",
+      "zeta-trend ETH-USD reserves 300.00 USD (30% of 1000.00 USD) Counted: it holds nothing, and its new buys aren't paused or closed.",
     );
   });
 
@@ -205,13 +205,13 @@ describe("Committed and free paper cash", () => {
     expect(within(coinbase).getByTestId("paper-capital-committed").textContent).toBe("550.00 USD");
     const short = within(coinbase).getByTestId("paper-capital-short");
     expect(visibleText(short)).toBe(
-      "Derived: free cash is 137.50 USD below what the runs that can buy next reserved.",
+      "Derived: free cash is 137.50 USD below what the counted runs reserved.",
     );
 
     const kraken = wallet("Kraken");
     expect(within(kraken).queryByTestId("paper-capital-short")).toBeNull();
     expect(visibleText(within(kraken).getByTestId("paper-capital-covered"))).toBe(
-      "Derived: free cash is at least what the runs that can buy next reserved. Each still buys only its percent of the cash left when its turn comes.",
+      "Derived: free cash is at least what the counted runs reserved. Each still buys only its percent of the cash left when its turn comes.",
     );
 
     expect(screen.getByTestId("paper-capital-pool").textContent).toBe("1000.00 USD");
@@ -270,7 +270,7 @@ describe("Committed and free paper cash", () => {
     const binance = wallet("Binance");
     expect(within(binance).getByTestId("paper-capital-free").textContent).toBe("0.00 USDC");
     expect(visibleText(within(binance).getByTestId("paper-capital-short"))).toContain(
-      "Derived: free cash is 300.00 USDC below what the runs that can buy next reserved.",
+      "Derived: free cash is 300.00 USDC below what the counted runs reserved.",
     );
     expect(visibleText(binance)).toContain("This wallet holds no USDC.");
   });
@@ -410,7 +410,7 @@ describe("Committed and free paper cash", () => {
     const view = await openPanel(clientFor(halves));
 
     expect(visibleText(screen.getByTestId("paper-capital-covered"))).toBe(
-      "Derived: free cash is at least what the runs that can buy next reserved. Each still buys only its percent of the cash left when its turn comes.",
+      "Derived: free cash is at least what the counted runs reserved. Each still buys only its percent of the cash left when its turn comes.",
     );
     const text = visibleText(view.container);
     expect(text).not.toMatch(/covers what|get what is left|skip the buy|later runs get less/);
@@ -431,7 +431,7 @@ describe("Committed and free paper cash", () => {
 
     const coinbase = wallet("Coinbase");
     expect(within(coinbase).getByTestId("paper-capital-none-counted").textContent).toBe(
-      "No run here can buy next, so none is counted against this wallet's free cash.",
+      "No run here is counted against this wallet's free cash.",
     );
     expect(within(coinbase).queryByTestId("paper-capital-short")).toBeNull();
     expect(within(coinbase).queryByTestId("paper-capital-covered")).toBeNull();
@@ -533,6 +533,104 @@ describe("Committed and free paper cash", () => {
     expect(error.getAttribute("role")).toBe("alert");
     expect(within(error).getByTestId("paper-capital-stale").textContent).toBe("The figures below are from the last read.");
     expect(screen.getByTestId("paper-capital-wallets")).toBeTruthy();
+  });
+
+  it("never claims a counted run's new buys are on, and names the holds it doesn't check", async () => {
+    await openPanel(clientFor(capital()));
+
+    expect(screen.getAllByTestId("paper-capital-next-buy").map((n) => n.textContent)).toEqual([
+      "Counted: it holds nothing, and its new buys aren't paused or closed.",
+      "Counted: it holds nothing, and its new buys aren't paused or closed.",
+      "Counted: it holds nothing, and its new buys aren't paused or closed.",
+    ]);
+    const wallets = visibleText(screen.getByTestId("paper-capital-wallets"));
+    expect(wallets).toContain(
+      "Only runs that hold nothing and whose new buys aren't paused, closed, or held by the kill switch or an unsettled order count against it; the others are named but not counted.",
+    );
+    expect(wallets).toContain(
+      "A daily loss limit or a lapsed license can still hold a counted run's buy, and this panel doesn't check those.",
+    );
+    expect(wallets).not.toMatch(/new buys are on|can buy next/);
+  });
+
+  it("with the kill switch on, counts no run, says so, and shows no shortfall", async () => {
+    // The body the route sends in the real-tick test: one run at cap 100 on a 500 USD wallet, kill switch on.
+    const killed = capital({
+      reservations: { ...capital().reservations, reserved: "1000", listed: "1000", left_to_reserve: "0" },
+      arms: [{ ...capital().arms[0], pack_id: "btc-all-in", pair: "BTC-USD", cap_pct: "100", commitment: "1000", next_buy: "kill_switch" }],
+      wallets: [
+        { venue: "coinbase", quote: "USD", state: "ok", free_cash: "500", committed: "0", shortfall: "0", positions: [1], counted: [] },
+      ],
+    });
+    await openPanel(clientFor(killed));
+
+    const coinbase = wallet("Coinbase");
+    expect(within(coinbase).getByTestId("paper-capital-next-buy").textContent).toBe(
+      "Not counted: the kill switch is on, so new buys are held.",
+    );
+    expect(within(coinbase).getByTestId("paper-capital-none-counted").textContent).toBe(
+      "No run here is counted against this wallet's free cash.",
+    );
+    expect(within(coinbase).getByTestId("paper-capital-committed").textContent).toBe("0.00 USD");
+    expect(within(coinbase).queryByTestId("paper-capital-short")).toBeNull();
+    expect(visibleText(coinbase)).not.toContain("below what");
+  });
+
+  it("says an unsettled order holds a run's new buys", async () => {
+    await openPanel(
+      clientFor(
+        capital({
+          arms: capital().arms.map((arm) => ({ ...arm, next_buy: "unresolved_order" })),
+          wallets: capital().wallets.map((w) => ({ ...w, committed: "0", shortfall: "0", counted: [] })),
+        }),
+      ),
+    );
+
+    expect(within(wallet("Kraken")).getByTestId("paper-capital-next-buy").textContent).toBe(
+      "Not counted: an earlier order isn't settled, or can't be checked, so new buys are held.",
+    );
+  });
+
+  it("keeps the wire's counted runs apart from its runs, through the client", async () => {
+    const wire = {
+      ...capital(),
+      arms: capital().arms.map((arm) => ({ ...arm, next_buy: arm.position === 3 ? "can_buy" : "in_position" })),
+      wallets: [
+        { ...capital().wallets[0], committed: "250", shortfall: "0", positions: [1, 3], counted: [3] },
+        { ...capital().wallets[1], committed: "0", shortfall: "0", positions: [2], counted: [] },
+      ],
+    } as unknown as Record<string, unknown>;
+    const adapted = adaptPaperCapital(wire);
+    expect(adapted.wallets.map((w) => [w.positions, w.counted])).toEqual([
+      [[1, 3], [3]],
+      [[2], []],
+    ]);
+    await openPanel(clientFor(adapted));
+
+    expect(within(wallet("Kraken")).getByTestId("paper-capital-none-counted")).toBeTruthy();
+    expect(within(wallet("Coinbase")).queryByTestId("paper-capital-none-counted")).toBeNull();
+    expect(within(wallet("Coinbase")).getByTestId("paper-capital-covered")).toBeTruthy();
+  });
+
+  it("shows no over-the-limit figure while the check disagrees, whatever the wire sends", async () => {
+    const wire = {
+      ...capital(),
+      reservations: {
+        check: "mismatch",
+        pool: "1000",
+        reserved: "1400",
+        listed: "650",
+        left_to_reserve: "0",
+        over_reserved: "400",
+        quotes: ["USD"],
+      },
+    } as unknown as Record<string, unknown>;
+    await openPanel(clientFor(adaptPaperCapital(wire)));
+
+    expect(screen.getByTestId("paper-capital-check-mismatch")).toBeTruthy();
+    expect(screen.queryByTestId("paper-capital-over")).toBeNull();
+    expect(screen.queryByTestId("paper-capital-left")).toBeNull();
+    expect(visibleText(screen.getByTestId("paper-capital-reservations"))).not.toContain("Over the limit");
   });
 
   it("offers Retry when the read fails, and re-reads when a run changes while it is open", async () => {

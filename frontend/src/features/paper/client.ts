@@ -1467,9 +1467,10 @@ export type PaperCapitalArm = {
   starting_cash: string | null;
   commitment: string | null;
   /**
-   * Whether the run can buy at the next tick: "can_buy", or why not
-   * ("in_position" | "paused" | "closed" | "ownership_unknown"); any other
-   * value is kept as sent and read as not counted.
+   * Whether the run is counted against its wallet's free cash: "can_buy",
+   * or why not ("paused" | "closed" | "kill_switch" | "unresolved_order" |
+   * "ownership_unknown" | "in_position"); any other value is kept as sent
+   * and read as not counted.
    */
   next_buy: string;
 };
@@ -1485,7 +1486,7 @@ export type PaperCapitalWallet = {
   shortfall: string | null;
   /** The `position` of each run on this wallet, in declared order. */
   positions: number[];
-  /** The runs that can buy next: the only ones `committed` and `shortfall` count. */
+  /** The counted runs: the only ones `committed` and `shortfall` add up. */
   counted: number[];
 };
 

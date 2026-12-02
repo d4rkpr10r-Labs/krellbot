@@ -13,9 +13,11 @@ import {
 /**
  * Committed versus available paper cash (M30.4, KRELL-SIGNAL-20261010),
  * behind Advanced. Spot paper only. For each venue wallet: the free quote
- * cash, what the runs that can buy next reserved, any shortfall (derived),
- * and every run in the order it sizes from that cash (declared order,
- * decision 21), each saying whether it is counted and why. A reservation
+ * cash, what the counted runs reserved, any shortfall (derived), and every
+ * run in the order it sizes from that cash (declared order, decision 21),
+ * each saying whether it is counted and why. A counted run holds nothing and
+ * no hold the server reads stops its buy; a daily loss limit or a lapsed
+ * license still can, and the copy says this panel doesn't check those. A reservation
  * never sizes a buy: the tick buys a run's percent of the free cash left when
  * its turn comes. Above them, the arm-time reservation check's own totals,
  * which span every venue.
@@ -38,7 +40,7 @@ const RESERVATIONS_RULE =
   "Each run reserves its starting cash times its percent. When you arm, the reservations of every paper run on every venue, plus the new one, must stay within the largest starting cash, the new run's own included.";
 const WALLETS_TITLE = "Wallets, with runs in the order they size";
 const WALLETS_RULE =
-  "Free cash is the cash the paper wallet holds now. Only runs that can buy next count against it: a run holding a position, or with new buys off, is named but not counted.";
+  "Free cash is the cash the paper wallet holds now. Only runs that hold nothing and whose new buys aren't paused, closed, or held by the kill switch or an unsettled order count against it; the others are named but not counted. A daily loss limit or a lapsed license can still hold a counted run's buy, and this panel doesn't check those.";
 const EMPTY_TEXT = "No paper runs armed, so nothing is committed.";
 const LOADING_TEXT = "Loading paper cash…";
 const ERROR_TEXT = "Could not load paper cash. Check the workstation is running.";
@@ -67,13 +69,15 @@ const VENUE_NAMES: Readonly<Record<string, string>> = {
 
 /** Whether a run counts against its wallet's free cash, and why not, in plain words. */
 const NEXT_BUY: Readonly<Record<string, string>> = {
-  can_buy: "Counted: it holds nothing, and new buys are on.",
+  can_buy: "Counted: it holds nothing, and its new buys aren't paused or closed.",
   in_position: "Not counted: it holds a position, so it won't buy again until it sells.",
   paused: "Not counted: new buys are paused.",
   closed: "Not counted: new buys stay off since you closed its position, until you resume them.",
+  kill_switch: "Not counted: the kill switch is on, so new buys are held.",
+  unresolved_order: "Not counted: an earlier order isn't settled, or can't be checked, so new buys are held.",
   ownership_unknown: "Not counted: its journal can't show it holds nothing, so new buys are held.",
 };
-const NEXT_BUY_UNKNOWN = "Not counted: Krellbot can't tell whether it can buy next.";
+const NEXT_BUY_UNKNOWN = "Not counted: Krellbot can't tell whether its next buy is held.";
 
 /** Why a config entry is not counted, in plain words. */
 const SKIPPED_BECAUSE: Readonly<Record<string, string>> = {
@@ -210,7 +214,7 @@ function ShortfallLine({ wallet }: { wallet: PaperCapitalWallet }): JSX.Element 
   if (wallet.counted.length === 0) {
     return (
       <p className="kbot-paper-capital__text" data-testid="paper-capital-none-counted">
-        No run here can buy next, so none is counted against this wallet's free cash.
+        No run here is counted against this wallet's free cash.
       </p>
     );
   }
@@ -226,15 +230,15 @@ function ShortfallLine({ wallet }: { wallet: PaperCapitalWallet }): JSX.Element 
   if (!/[1-9]/.test(wallet.shortfall)) {
     return (
       <p className="kbot-paper-capital__text" data-testid="paper-capital-covered">
-        Derived: free cash is at least what the runs that can buy next reserved. Each still buys only its percent
-        of the cash left when its turn comes.
+        Derived: free cash is at least what the counted runs reserved. Each still buys only its percent of the
+        cash left when its turn comes.
       </p>
     );
   }
   return (
     <p className="kbot-paper-capital__callout" data-testid="paper-capital-short">
       Derived: free cash is <Money value={wallet.shortfall} code={wallet.quote} testId="paper-capital-shortfall" />{" "}
-      below what the runs that can buy next reserved.
+      below what the counted runs reserved.
       {wallet.state === "no_quote" ? ` This wallet holds no ${wallet.quote}.` : null}
     </p>
   );
@@ -276,7 +280,7 @@ function Wallet({ wallet, arms }: { wallet: PaperCapitalWallet; arms: PaperCapit
           <dd>{freeCashLine(wallet)}</dd>
         </div>
         <div className="kbot-paper-capital__figure">
-          <dt>Reserved by runs that can buy next</dt>
+          <dt>Reserved by counted runs</dt>
           <dd>
             <Money value={wallet.committed} code={wallet.quote} testId="paper-capital-committed" />
           </dd>
