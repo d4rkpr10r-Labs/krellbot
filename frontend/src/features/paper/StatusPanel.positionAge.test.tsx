@@ -213,6 +213,42 @@ describe("Paper status shows how long the armed run has held its position", () =
     expect(line.textContent).toBe("Position age unavailable");
   });
 
+  it("drops the old run's line at once when another run is picked, and shows the new run's when it lands", async () => {
+    const ethStatus = armedStatus({ venue: "coinbase", pair: "ETH-USD", pack_id: "eth-run" });
+    const ethAge = age({ venue: "coinbase", pair: "ETH-USD", pack_id: "eth-run", age_bars: 3 });
+    let release: (read: PaperPositionAge) => void = () => undefined;
+    const getPositionAge = vi.fn(async (select: { venue: string; pair: string }) =>
+      select.pair === "ETH-USD"
+        ? new Promise<PaperPositionAge>((resolve) => {
+            release = resolve;
+          })
+        : age(),
+    );
+    const client = armedClient({
+      getStatus: vi.fn(async (select?: { venue: string; pair: string }) =>
+        select?.pair === "ETH-USD" ? ethStatus : armedStatus(),
+      ),
+      getPositionAge,
+    });
+    const view = render(<StatusPanel client={client} select={{ venue: "kraken", pair: "SUIUSD" }} />);
+    expect((await screen.findByTestId("paper-position-age")).textContent).toContain("held 12 bars");
+
+    view.rerender(<StatusPanel client={client} select={{ venue: "coinbase", pair: "ETH-USD" }} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("paper-status-pack").textContent).toBe("eth-run on coinbase ETH-USD"),
+    );
+    // ETH's read is still in flight: SUI's age is never shown under ETH's heading.
+    expect(getPositionAge).toHaveBeenLastCalledWith({ venue: "coinbase", pair: "ETH-USD" });
+    expect(screen.queryByTestId("paper-position-age")).toBeNull();
+
+    await act(async () => {
+      release(ethAge);
+    });
+    expect(screen.getByTestId("paper-position-age").textContent).toBe(
+      `Position held 3 bars since ${plainTime(OPENED).text}`,
+    );
+  });
+
   it("shows nothing for a client without the position age read", async () => {
     const { getPositionAge: _omitted, ...legacy } = armedClient();
     render(<StatusPanel client={legacy as PaperClient} />);
