@@ -13,6 +13,7 @@ v1 API exposes at:
   * ``GET  /api/v1/jobs/{id}/coverage`` (coverage manifest, see ``coverage_for``)
   * ``GET  /api/v1/jobs/{id}/batch`` (a research.batch's members, see ``batch_for``)
   * ``GET  /api/v1/jobs/{id}/sweep`` (a research.sweep's trials, see ``sweep_for``)
+  * ``GET  /api/v1/jobs/{id}/walk-forward`` (a research.walk_forward's folds, see ``walk_forward_for``)
   * ``GET  /api/v1/jobs/{id}/label`` (development or confirmation, see ``label_for``)
   * ``GET  /api/v1/events``
 
@@ -94,6 +95,39 @@ from krellbot.application.research_sweep import (
     trial_scored_holdout_message,
     unknown_scored_bars_message,
 )
+from krellbot.application.research_walk_forward import (
+    CODE_HOLDOUT_LOCKED_MID_RUN,
+    CODE_WALK_FORWARD_DATASET_CHANGED,
+    CODE_WALK_FORWARD_NOT_SAVED,
+    CODE_WALK_FORWARD_TIME_LIMIT,
+    GUARD_TRIAL_MESSAGE,
+    OUT_OF_SAMPLE_NOT_SCORED,
+    OUT_OF_SAMPLE_REFUSED,
+    WALK_FORWARD_FILENAME,
+    WALK_FORWARD_PACK_UNREADABLE_MESSAGE,
+    WALK_FORWARD_PROGRESS_UNIT,
+    FoldPlan,
+    aggregate,
+    bar_stamps,
+    fold_gap,
+    fold_plan_refusal,
+    fold_trials,
+    holdout_guard,
+    holdout_guard_message,
+    new_walk_forward_document,
+    out_of_sample_entry,
+    out_of_sample_from,
+    out_of_sample_run_id,
+    plan_folds,
+    plan_overlap,
+    plan_overlap_refusal,
+    record_fold_not_run,
+    walk_forward_message,
+    walk_forward_request_refusal,
+    walk_forward_run_records,
+    walk_forward_size_refusal,
+    walk_forward_view,
+)
 from krellbot.paths import atomic_write
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
 from krellbot.research.holdout_locks import (
@@ -128,14 +162,17 @@ DATASET_CATALOG_FILENAME = "datasets.json"
 JOB_KIND_RESEARCH_BACKTEST = "research.backtest"
 JOB_KIND_RESEARCH_BATCH = "research.batch"
 JOB_KIND_RESEARCH_SWEEP = "research.sweep"
+JOB_KIND_RESEARCH_WALK_FORWARD = "research.walk_forward"
 # Declared, but it has no handler yet, so a submission of it is refused.
 JOB_KIND_EXPORT_REPRODUCIBILITY = "export.reproducibility"
 # The kinds the default runner has a handler for; the API refuses any other
 # kind before a job exists (``unsupported_kind``).
-SUPPORTED_JOB_KINDS = frozenset({JOB_KIND_RESEARCH_BACKTEST, JOB_KIND_RESEARCH_BATCH, JOB_KIND_RESEARCH_SWEEP})
+SUPPORTED_JOB_KINDS = frozenset(
+    {JOB_KIND_RESEARCH_BACKTEST, JOB_KIND_RESEARCH_BATCH, JOB_KIND_RESEARCH_SWEEP, JOB_KIND_RESEARCH_WALK_FORWARD}
+)
 # Kinds that run several research runs and store no single result: their
-# runs are in their own side-car (a batch file, a sweep's ledger).
-MULTI_RUN_JOB_KINDS = frozenset({JOB_KIND_RESEARCH_BATCH, JOB_KIND_RESEARCH_SWEEP})
+# runs are in their own side-car (a batch file, a sweep's or a walk-forward's ledger).
+MULTI_RUN_JOB_KINDS = frozenset({JOB_KIND_RESEARCH_BATCH, JOB_KIND_RESEARCH_SWEEP, JOB_KIND_RESEARCH_WALK_FORWARD})
 
 JOB_STATE_QUEUED = "queued"
 JOB_STATE_RUNNING = "running"
@@ -165,13 +202,18 @@ JOB_ERROR_BATCH_NOT_SAVED = "batch_not_saved"
 JOB_ERROR_LABEL_UNAVAILABLE = "label_unavailable"
 JOB_ERROR_NOT_A_SWEEP = "not_a_sweep"
 JOB_ERROR_SWEEP_UNAVAILABLE = "sweep_unavailable"
+JOB_ERROR_NOT_A_WALK_FORWARD = "not_a_walk_forward"
+JOB_ERROR_WALK_FORWARD_UNAVAILABLE = "walk_forward_unavailable"
 LABEL_UNAVAILABLE_MESSAGE = "This job has no run record to label yet."
 UNSUPPORTED_KIND_MESSAGE = (
-    "Krellbot cannot run jobs of this kind. Submit research.backtest, research.batch or research.sweep."
+    "Krellbot cannot run jobs of this kind. Submit research.backtest, research.batch, research.sweep "
+    "or research.walk_forward."
 )
 NOT_A_BATCH_MESSAGE = "This job is not a batch."
 NOT_A_SWEEP_MESSAGE = "This job is not a sweep."
 SWEEP_UNAVAILABLE_MESSAGE = "This sweep has no recorded trials."
+NOT_A_WALK_FORWARD_MESSAGE = "This job is not a walk-forward."
+WALK_FORWARD_UNAVAILABLE_MESSAGE = "This walk-forward has no recorded folds."
 SWEEP_PACK_UNREADABLE_MESSAGE = (
     "The strategy's pack could not be read as a JSON object, so the sweep cannot be sized. "
     "Check the pack path or open the saved revision again."
@@ -795,6 +837,24 @@ def _trace_window(detail: Any) -> tuple[int, int] | None:
     return first, last
 
 
+@dataclass(frozen=True)
+class _GridSetup:
+    """What a research.sweep or a research.walk_forward resolves once, before its first trial.
+
+    ``request`` is the shared ``ResearchRequest`` (strategy, dataset, market,
+    window, holdout bounds, starting cash), ``identity`` the run inputs the
+    job layer resolved for it, ``pack`` the pack linted in full, ``digest``
+    the sha256 of the dataset bytes every trial must score, and ``payload``
+    the strategy source each run record echoes (never a dataset path).
+    """
+
+    request: Any
+    identity: dict
+    pack: dict
+    digest: str
+    payload: dict
+
+
 def _stopped_outcome(identity: dict, resolved: dict | None) -> dict:
     """The outcome of a default run a cancel stopped early.
 
@@ -1212,6 +1272,46 @@ class JobManager:
         stored = self._read_sweep(job_id)
         return run_records(stored[1]) if stored is not None else []
 
+    def _persist_walk_forward(self, job_id: str, ledger: dict, document: dict) -> bool:
+        """Write a research.walk_forward job's ledger, then its folds; whether both were written.
+
+        Both live in the sweep store (``<home>/research-sweeps/<job_id>/``),
+        outside ``research-jobs/``, and are rewritten whole, each by an atomic
+        write, as each trial and each out-of-sample run is recorded. The
+        ledger goes first, so it is never behind the folds.
+        """
+        directory = self._sweep_dir(job_id)
+        if directory is None:
+            return False
+        try:
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write(directory / LEDGER_FILENAME, json.dumps(ledger).encode("utf-8"))
+            atomic_write(directory / WALK_FORWARD_FILENAME, json.dumps(document).encode("utf-8"))
+        except (OSError, TypeError, ValueError):
+            return False
+        return True
+
+    def _read_walk_forward(self, job_id: str) -> tuple[dict, dict] | None:
+        """A research.walk_forward job's ``(ledger, folds document)``, when both are readable and name that job."""
+        directory = self._sweep_dir(job_id)
+        if directory is None:
+            return None
+        documents: list[dict] = []
+        for name in (LEDGER_FILENAME, WALK_FORWARD_FILENAME):
+            try:
+                document = json.loads((directory / name).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            if not isinstance(document, dict) or document.get("job_id") != job_id:
+                return None
+            documents.append(document)
+        return documents[0], documents[1]
+
+    def _walk_forward_runs(self, job_id: str) -> list:
+        """The run records a walk-forward's folds hold, for variants tried; none when unreadable."""
+        stored = self._read_walk_forward(job_id)
+        return walk_forward_run_records(stored[1]) if stored is not None else []
+
     def _start_batch(self, internal: _InternalJob) -> None:
         """List every member of a new batch job in its batch file, each ``not_run`` until it runs.
 
@@ -1246,6 +1346,9 @@ class JobManager:
             elif internal.kind == JOB_KIND_RESEARCH_SWEEP:
                 # The trials a sweep recorded before it stopped, for variants tried.
                 internal.member_runs = self._sweep_runs(internal.id)
+            elif internal.kind == JOB_KIND_RESEARCH_WALK_FORWARD:
+                # Every fold's trials and out-of-sample runs it recorded, for variants tried.
+                internal.member_runs = self._walk_forward_runs(internal.id)
             if job.state not in JOB_STATES_TERMINAL:
                 job.state = JOB_STATE_INTERRUPTED
                 job.finished_at = _now_iso()
@@ -1519,7 +1622,9 @@ class JobManager:
         record (``krellbot.application.pack_evidence``) reads these; nothing
         here is recomputed or written, and no job id or path is handed out.
         A research.sweep job is not listed: its own record names no strategy
-        or pack bytes, and its trials are not listed here yet.
+        or pack bytes, and its trials are not listed here yet. Nor is a
+        research.walk_forward job, for the same reasons: its fold runs are
+        development runs, and none of them is ever out-of-sample evidence.
         """
 
         def wanted(record: dict) -> bool:
@@ -1536,7 +1641,7 @@ class JobManager:
                     if internal.job.state in JOB_STATES_TERMINAL:
                         entries.append(("batch", internal.id, None))
                     continue
-                if internal.kind == JOB_KIND_RESEARCH_SWEEP:
+                if internal.kind in (JOB_KIND_RESEARCH_SWEEP, JOB_KIND_RESEARCH_WALK_FORWARD):
                     continue
                 if not isinstance(internal.run, dict) or not wanted(internal.run):
                     continue
@@ -1706,6 +1811,156 @@ class JobManager:
         if pack is None:
             return {"code": "invalid_pack", "message": SWEEP_PACK_UNREADABLE_MESSAGE}
         return sweep_size_refusal(pack, request_payload)
+
+    def walk_forward_for(self, job_id: str) -> dict | None:
+        """Return ``{"state", "walk_forward"}`` for a known research.walk_forward job, or ``None``.
+
+        ``walk_forward`` is the job's ledger and folds as last written
+        (``research_walk_forward.walk_forward_view``): every fold with its
+        windows, its chosen variant, its in-sample and out-of-sample metrics
+        and their gap, and its in-sample sweep; then the aggregate and the
+        ledger. ``state`` is the job's own state now. The folder is found from
+        the known job's stored id, never from the caller's text. ``None``
+        covers an unknown job, a job of another kind, and a walk-forward whose
+        files are missing, unreadable or not the shape it writes (one
+        cancelled before it started has none).
+        """
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if internal is None or internal.kind != JOB_KIND_RESEARCH_WALK_FORWARD:
+                return None
+            stored_id = internal.id
+            state = internal.job.state
+        stored = self._read_walk_forward(stored_id)
+        if stored is None:
+            return None
+        ledger, document = stored
+        try:
+            view = walk_forward_view(ledger, document, state=state)
+        except (AttributeError, KeyError, TypeError):
+            return None
+        return {"state": state, "walk_forward": view}
+
+    def walk_forward_submit_refusal(self, request_payload: dict) -> dict | None:
+        """Why a well-formed walk-forward cannot run, decided before a job exists, or ``None``.
+
+        The API asks before a job exists. It reads what the runner would
+        read: the pack (``_resolve_pack_path``, ``ResearchService.load_pack``;
+        unreadable is ``invalid_pack`` in fixed words, as for a sweep), sizes
+        one fold's grid (``walk_forward_too_large``), then reads the dataset
+        and lays out the folds over its bars (``plan_folds``): too few bars
+        for one fold or more than the fold cap is refused with the arithmetic,
+        and a fold window that overlaps the strategy's locked holdout, or the
+        holdout bounds the request declares, is refused ``holdout_overlap``.
+        What cannot be resolved here (a revision the draft store does not
+        hold, a market, a dataset that cannot be read, a window that is not
+        whole numbers) is the runner's to refuse; it plans and checks the
+        folds again before its first trial.
+        """
+
+        from krellbot.application.research import ResearchService
+
+        pack_path, refusal = self._resolve_pack_path(request_payload)
+        if refusal is not None or not pack_path:
+            return None
+        pack = ResearchService(home=self._home).load_pack(Path(str(pack_path)))
+        if pack is None:
+            return {"code": "invalid_pack", "message": WALK_FORWARD_PACK_UNREADABLE_MESSAGE}
+        refusal = walk_forward_size_refusal(pack, request_payload)
+        if refusal is not None:
+            return refusal
+        venue, pair, refusal = _resolve_market(pack_path, request_payload.get("venue"), request_payload.get("pair"))
+        if refusal is not None:
+            return None
+        dataset_csv, refusal = _resolve_dataset_id(
+            self._home, request_payload.get("dataset_id"), request_payload.get("dataset_csv")
+        )
+        from_ms, to_ms = request_payload.get("from_ms"), request_payload.get("to_ms")
+        if refusal is not None or not isinstance(dataset_csv, str) or not dataset_csv:
+            return None
+        if any(bound is not None and type(bound) is not int for bound in (from_ms, to_ms)):
+            return None
+        stamps, failed = self._walk_forward_stamps(Path(dataset_csv), from_ms=from_ms, to_ms=to_ms)
+        if failed is not None:
+            return None
+        plan = plan_folds(
+            stamps,
+            in_sample_bars=request_payload["in_sample_bars"],
+            out_of_sample_bars=request_payload["out_of_sample_bars"],
+        )
+        refusal = fold_plan_refusal(plan)
+        if refusal is not None:
+            return refusal
+        timeframe = request_payload.get("timeframe")
+        key = self._walk_forward_lock_key(
+            pack, venue=venue, pair=pair if isinstance(pair, str) else None, timeframe=timeframe
+        )
+        declared = (request_payload.get("holdout_from_ms"), request_payload.get("holdout_to_ms"))
+        return self._walk_forward_holdout_refusal(key, plan, declared)
+
+    # ---- research.walk_forward helpers ------------------------------------
+
+    @staticmethod
+    def _walk_forward_stamps(
+        dataset_csv: Path, *, from_ms: int | None, to_ms: int | None, digest: str | None = None
+    ) -> tuple[list[int], dict | None]:
+        """The window's bars (``research_walk_forward.bar_stamps``) from one read of the dataset bytes.
+
+        With ``digest``, the bytes must be the ones it names (the bytes every
+        trial scores), else ``dataset_changed``. A file that cannot be read
+        or parsed is ``invalid_dataset``.
+        """
+
+        from krellbot.data.cache import parse_csv_with_counts, sha256_bytes
+
+        try:
+            body = dataset_csv.read_bytes()
+        except (OSError, ValueError):
+            return [], {"code": CODE_INVALID_DATASET}
+        if digest is not None and sha256_bytes(body) != digest:
+            return [], {"code": CODE_WALK_FORWARD_DATASET_CHANGED}
+        try:
+            candles = parse_csv_with_counts(body).candles
+        except (UnicodeDecodeError, ValueError):
+            return [], {"code": CODE_INVALID_DATASET}
+        return bar_stamps(candles, from_ms=from_ms, to_ms=to_ms), None
+
+    def _walk_forward_lock_key(self, pack: dict, *, venue: Any, pair: str | None, timeframe: Any) -> Any:
+        """The holdout lock key every run of the walk-forward meets, as the research service keys it; or ``None``."""
+
+        from krellbot.application.research import ResearchService, holdout_lock_key
+
+        if not isinstance(venue, str) or not venue:
+            return None
+        resolved_pair = ResearchService(home=self._home)._resolve_pair(pack, venue, pair)
+        tf = timeframe if isinstance(timeframe, str) and timeframe else pack.get("timeframe")
+        if resolved_pair is None or not isinstance(tf, str) or not tf:
+            return None
+        return holdout_lock_key(pack, venue=venue, pair=resolved_pair, timeframe=tf)
+
+    def _walk_forward_holdout_refusal(self, key: Any, plan: FoldPlan, declared: tuple[Any, Any]) -> dict | None:
+        """``holdout_overlap`` when a fold window overlaps the locked holdout or the declared bounds; else ``None``.
+
+        Read-only. A lock file that cannot be read refuses with M29.6's code
+        and words, as every research run would.
+        """
+
+        if key is not None:
+            try:
+                lock = read_holdout_locks(self._home).get(key)
+            except HoldoutLockRefusal as exc:
+                return {"code": exc.code, "message": refusal_message(exc.code, key)}
+            if lock is not None:
+                overlap = plan_overlap(plan, lock.holdout_from_ms, lock.holdout_to_ms)
+                if overlap is not None:
+                    return plan_overlap_refusal(*overlap, market=key.words())
+        first, last = declared
+        if type(first) is int and type(last) is int and first <= last:
+            overlap = plan_overlap(plan, first, last)
+            if overlap is not None:
+                return plan_overlap_refusal(*overlap, market=None)
+        return None
 
     def label_for(self, job_id: str) -> dict | None:
         """Return ``{"label", "members"}`` for a finished job's run record, or ``None``.
@@ -2278,10 +2533,11 @@ class JobManager:
         It dispatches on the request's ``kind``: a research.backtest (also a
         request that names no kind) runs as above, a research.batch runs its
         members (``_run_batch``), a research.sweep its trials
-        (``_run_sweep``), and any other kind is refused with
+        (``_run_sweep``), a research.walk_forward its folds
+        (``_run_walk_forward``), and any other kind is refused with
         ``unsupported_kind``; the API refuses those before a job exists. A
-        batch or a sweep leaves ``resolved`` empty: its runs have records of
-        their own.
+        batch, a sweep or a walk-forward leaves ``resolved`` empty: its runs
+        have records of their own.
         """
 
         identity = resolved if resolved is not None else {}
@@ -2290,6 +2546,8 @@ class JobManager:
             outcome = self._run_batch(request_payload, control)
         elif kind == JOB_KIND_RESEARCH_SWEEP:
             outcome = self._run_sweep(request_payload, control)
+        elif kind == JOB_KIND_RESEARCH_WALK_FORWARD:
+            outcome = self._run_walk_forward(request_payload, control)
         elif kind == JOB_KIND_RESEARCH_BACKTEST:
             outcome = self._run_default(request_payload, identity, control)
         else:
@@ -2587,6 +2845,50 @@ class JobManager:
         code = code if isinstance(code, str) and code else JOB_ERROR_JOB_FAILED
         return {"ok": False, "code": code, "message": sweep_message(code)}
 
+    def _grid_setup(
+        self,
+        request_payload: dict,
+        size_refusal: Callable[[dict, dict], dict | None],
+        failed: Callable[[Any], dict],
+    ) -> tuple[_GridSetup | None, dict | None]:
+        """Resolve what a sweep's or a walk-forward's trials share, once; ``(setup, None)`` or ``(None, outcome)``.
+
+        The shared inputs (strategy, dataset, market, window, holdout bounds,
+        starting cash) are resolved as a research.backtest resolves them
+        (``_research_request``). The pack is read and linted once in full,
+        its declared grid included, and its size checked again
+        (``size_refusal``). Every trial then scores the dataset bytes read
+        here. ``failed(code)`` words a refusal in the job's own fixed words.
+        """
+
+        from krellbot.application.research import ResearchService
+        from krellbot.pack import lint as pack_lint
+
+        base_identity: dict = {}
+        base_request, refused = self._research_request(request_payload, base_identity)
+        if refused is not None:
+            return None, failed(refused.get("code"))
+        pack = ResearchService(home=self._home).load_pack(base_request.pack_path)
+        if pack is None:
+            return None, failed("missing_pack")
+        if pack_lint.is_legacy(pack):
+            return None, failed("legacy_pack_not_runnable")
+        # The whole grid is linted here, once; each trial lints its own variant only.
+        if pack_lint.check(pack):
+            return None, failed("invalid_pack")
+        refusal = size_refusal(pack, request_payload)
+        if refusal is not None:
+            return None, {"ok": False, **refusal}
+        # Every trial scores the bytes read here, before the first trial.
+        digest = base_identity.get("data_manifest_sha256")
+        if not isinstance(digest, str):
+            return None, failed(
+                "invalid_dataset" if base_request.dataset_csv is not None else "no_dataset_and_no_fetch"
+            )
+        # The run records echo the strategy source only, never a dataset path.
+        payload = {key: request_payload[key] for key in ("pack_path", "revision_id") if key in request_payload}
+        return _GridSetup(request=base_request, identity=base_identity, pack=pack, digest=digest, payload=payload), None
+
     @staticmethod
     def _trial_identity(base: dict, trial: SweepTrial) -> dict:
         """A trial's run inputs: the sweep's shared ones, its variant's identity and its costs."""
@@ -2639,7 +2941,6 @@ class JobManager:
         """
 
         from krellbot.application.research import ResearchService
-        from krellbot.pack import lint as pack_lint
 
         refusal = sweep_request_refusal(request_payload)
         if refusal is not None:
@@ -2649,27 +2950,11 @@ class JobManager:
         # The sweep's files are written only for the manager's own job.
         job_id = control.job_id if control is not None else ""
 
-        base_identity: dict = {}
-        base_request, refused = self._research_request(request_payload, base_identity)
-        if refused is not None:
-            return self._sweep_failed(refused.get("code"))
-        pack = ResearchService(home=self._home).load_pack(base_request.pack_path)
-        if pack is None:
-            return self._sweep_failed("missing_pack")
-        if pack_lint.is_legacy(pack):
-            return self._sweep_failed("legacy_pack_not_runnable")
-        # The whole grid is linted here, once; each trial lints its own variant only.
-        if pack_lint.check(pack):
-            return self._sweep_failed("invalid_pack")
-        refusal = sweep_size_refusal(pack, request_payload)
-        if refusal is not None:
-            return {"ok": False, **refusal}
-        # Every trial scores the bytes read here, before the first trial.
-        sweep_digest = base_identity.get("data_manifest_sha256")
-        if not isinstance(sweep_digest, str):
-            return self._sweep_failed(
-                "invalid_dataset" if base_request.dataset_csv is not None else "no_dataset_and_no_fetch"
-            )
+        setup, failed = self._grid_setup(request_payload, sweep_size_refusal, self._sweep_failed)
+        if setup is None:
+            return failed or self._sweep_failed(None)
+        base_request, base_identity, pack = setup.request, setup.identity, setup.pack
+        sweep_digest, base_payload = setup.digest, setup.payload
 
         trials = plan_trials(pack, request_payload)
         ledger = new_ledger_document(job_id)
@@ -2686,8 +2971,6 @@ class JobManager:
                 control.stop_if_cancelled()
 
         service = ResearchService(home=self._home, checkpoint=checkpoint)
-        # The run records echo the strategy source only, never a dataset path.
-        base_payload = {key: request_payload[key] for key in ("pack_path", "revision_id") if key in request_payload}
 
         def record(sweep: SweepRun) -> None:
             if control is None:
@@ -3023,6 +3306,284 @@ class JobManager:
             metrics=copy.deepcopy(metrics) if isinstance(metrics, dict) else None,
             reveal=None if reveal is None else {"count": reveal.get("count"), "revealed_at": reveal.get("revealed_at")},
         )
+
+    # ---- research.walk_forward ---------------------------------------------
+
+    @staticmethod
+    def _walk_forward_failed(code: Any) -> dict:
+        """A walk-forward that cannot run a fold, with fixed words for its code (never the service's)."""
+        code = code if isinstance(code, str) and code else JOB_ERROR_JOB_FAILED
+        return {"ok": False, "code": code, "message": walk_forward_message(code)}
+
+    def _run_walk_forward(self, request_payload: dict, control: JobControl | None) -> dict:
+        """Run a research.walk_forward job's folds in order (``application/research_walk_forward``).
+
+        The shared inputs are resolved once, as for a sweep (``_grid_setup``),
+        and the folds laid out over the bars of the very dataset bytes every
+        run scores (``plan_folds``). The plan is refused again here when it is
+        out of the caps, or when a fold window overlaps the locked holdout or
+        the declared bounds, before anything runs.
+
+        Each fold runs M29.9's grid on its in-sample window (``run_sweep``,
+        each trial through ``_run_sweep_trial``), chooses a variant by M29.9's
+        rule (``research_sweep.select``), and scores that variant on its
+        out-of-sample window through ``_run_sweep_trial`` too: an ordinary
+        run of the variant, never a confirmation, so no reveal is recorded.
+        Before each out-of-sample run the lock is read again
+        (``research_walk_forward.holdout_guard``): one that covers a bar any
+        run scored or a remaining fold would score, or a run whose bars
+        cannot be known, stops the walk-forward there (``holdout_locked_mid_run``).
+
+        With ``control`` the cancel flag is checked before every fold, every
+        trial and every out-of-sample run, progress counts every fold's
+        trials, and the files are rewritten as each run is recorded. A cut
+        short walk-forward records every trial it did not reach as cancelled
+        and every out-of-sample run it did not reach as not scored, and
+        computes no aggregate. A walk-forward that ran every fold reads
+        ``succeeded`` even when a fold scored nothing: its folds say what
+        scored.
+        """
+
+        from krellbot.application.research import ResearchService
+
+        refusal = walk_forward_request_refusal(request_payload)
+        if refusal is not None:
+            return {"ok": False, **refusal}
+        if control is not None and control.cancel_requested():
+            return {"ok": False, "code": JOB_STATE_CANCELLED, "message": CANCELLED_BEFORE_DONE_MESSAGE}
+        # The walk-forward's files are written only for the manager's own job.
+        job_id = control.job_id if control is not None else ""
+
+        setup, failed = self._grid_setup(request_payload, walk_forward_size_refusal, self._walk_forward_failed)
+        if setup is None:
+            return failed or self._walk_forward_failed(None)
+        dataset_csv = setup.request.dataset_csv
+        stamps, failed = self._walk_forward_stamps(
+            Path(str(dataset_csv)), from_ms=setup.request.from_ms, to_ms=setup.request.to_ms, digest=setup.digest
+        )
+        if failed is not None:
+            return self._walk_forward_failed(failed["code"])
+        plan = plan_folds(
+            stamps,
+            in_sample_bars=request_payload["in_sample_bars"],
+            out_of_sample_bars=request_payload["out_of_sample_bars"],
+        )
+        refusal = fold_plan_refusal(plan)
+        if refusal is not None:
+            return {"ok": False, **refusal}
+        key = self._walk_forward_lock_key(
+            setup.pack, venue=setup.request.venue, pair=setup.request.pair, timeframe=setup.request.timeframe
+        )
+        refusal = self._walk_forward_holdout_refusal(
+            key, plan, (setup.request.holdout_from_ms, setup.request.holdout_to_ms)
+        )
+        if refusal is not None:
+            return {"ok": False, **refusal}
+
+        trials_by_fold = [fold_trials(setup.pack, request_payload, fold) for fold in plan.folds]
+        ledger = new_ledger_document(job_id)
+        document = new_walk_forward_document(job_id, setup.pack, request_payload, plan, trials_by_fold)
+        saved = {"last": self._persist_walk_forward(job_id, ledger, document) if control is not None else True}
+        # What the run in flight had resolved at its last phase boundary.
+        reached: dict = {}
+        # The first and last bar every run scored so far, ``None`` where unknown (``_run_sweep_trial``).
+        scored: dict[str, tuple[int, int] | None] = {}
+
+        def checkpoint(_phase: str, resolved: dict) -> None:
+            reached["resolved"] = resolved
+            if control is not None:
+                control.stop_if_cancelled()
+
+        service = ResearchService(home=self._home, checkpoint=checkpoint)
+
+        def record() -> None:
+            if control is None:
+                return
+            runs = walk_forward_run_records(document)
+            with self._lock:
+                internal = self._jobs.get(job_id)
+                if internal is not None:
+                    internal.member_runs = copy.deepcopy(runs)
+            saved["last"] = self._persist_walk_forward(job_id, ledger, document)
+
+        total = document["trial_count"]
+        done_before = {"trials": 0}
+
+        def report(done: int, _fold_total: int) -> None:
+            if control is not None:
+                control.report(done_before["trials"] + done, total, WALK_FORWARD_PROGRESS_UNIT)
+
+        started = _sweep_clock()
+
+        def deadline_passed() -> bool:
+            return _sweep_clock() - started >= SWEEP_WALL_TIME_LIMIT_S
+
+        # Why no further fold runs: ``{"code", "message"}``, or ``None`` while it goes on.
+        stopped: dict | None = None
+        for fold, trials in zip(plan.folds, trials_by_fold, strict=True):
+            entry = document["folds"][fold.fold - 1]
+            results = entry["sweep"]
+            fold_request = replace(setup.request, from_ms=fold.in_sample_from_ms, to_ms=fold.in_sample_to_ms)
+            fold_identity = {**setup.identity, "from_ms": fold.in_sample_from_ms, "to_ms": fold.in_sample_to_ms}
+
+            def not_reached(trial: SweepTrial, identity: dict = fold_identity) -> dict:
+                # A trial never started keeps the inputs the walk-forward resolved for it.
+                return build_run_record(
+                    state=JOB_STATE_CANCELLED,
+                    request=setup.payload,
+                    identity=self._trial_identity(identity, trial),
+                    receipt=None,
+                    receipt_digest=None,
+                )
+
+            # Between folds: a cancel or the time limit stops the walk-forward here.
+            if stopped is None and control is not None and control.cancel_requested():
+                stopped = {"code": CODE_TRIAL_CANCELLED, "message": None}
+            if stopped is None and deadline_passed():
+                stopped = {"code": CODE_SWEEP_TIME_LIMIT, "message": None}
+            if stopped is not None:
+                record_fold_not_run(
+                    trials,
+                    ledger=ledger,
+                    results=results,
+                    not_reached=not_reached,
+                    code=stopped["code"],
+                    message=GUARD_TRIAL_MESSAGE if stopped["code"] == CODE_HOLDOUT_LOCKED_MID_RUN else None,
+                )
+                entry["out_of_sample_result"] = self._walk_forward_unscored(stopped)
+                record()
+                continue
+
+            sweep = run_sweep(
+                trials,
+                ledger=ledger,
+                results=results,
+                run_trial=lambda trial, request=fold_request, identity=fold_identity: self._run_sweep_trial(
+                    trial, request, identity, setup.payload, setup.digest, service, control, reached, scored
+                ),
+                not_reached=not_reached,
+                stop_requested=control.cancel_requested if control is not None else None,
+                deadline_passed=deadline_passed,
+                report=report,
+                on_trial=lambda _sweep: record(),
+            )
+            done_before["trials"] += len(trials)
+            if sweep.stopped is not None:
+                stopped = {"code": sweep.stopped, "message": None}
+                entry["out_of_sample_result"] = self._walk_forward_unscored(stopped)
+                record()
+                continue
+            best = select(results)
+            if best is None:
+                entry["out_of_sample_result"] = out_of_sample_entry(OUT_OF_SAMPLE_NOT_SCORED, code=CODE_NO_BEST_TRIAL)
+                record()
+                continue
+            entry["chosen"] = results["best"]
+            entry["in_sample_metrics"] = copy.deepcopy(best.get("metrics"))
+
+            # Between the in-sample trials and the out-of-sample run.
+            if control is not None and control.cancel_requested():
+                stopped = {"code": CODE_TRIAL_CANCELLED, "message": None}
+            elif deadline_passed():
+                stopped = {"code": CODE_SWEEP_TIME_LIMIT, "message": None}
+            else:
+                stopped = self._walk_forward_guard(key, scored, plan, fold.fold)
+            if stopped is not None:
+                entry["out_of_sample_result"] = self._walk_forward_unscored(stopped)
+                record()
+                continue
+
+            trial = next(trial for trial in trials if trial.trial_id == best["trial_id"])
+            outcome = self._run_sweep_trial(
+                replace(trial, trial_id=out_of_sample_run_id(fold.fold)),
+                replace(setup.request, from_ms=fold.out_of_sample_from_ms, to_ms=fold.out_of_sample_to_ms),
+                {**setup.identity, "from_ms": fold.out_of_sample_from_ms, "to_ms": fold.out_of_sample_to_ms},
+                setup.payload,
+                setup.digest,
+                service,
+                control,
+                reached,
+                scored,
+            )
+            entry["out_of_sample_result"] = out_of_sample_from(outcome)
+            if outcome.state == TRIAL_SUCCEEDED:
+                entry["gap"] = fold_gap(entry["in_sample_metrics"], outcome.metrics)
+            elif outcome.state == TRIAL_CANCELLED:
+                stopped = {"code": CODE_TRIAL_CANCELLED, "message": None}
+            record()
+
+        if stopped is None:
+            document["complete"] = True
+            document["aggregate"] = aggregate(document["folds"])
+            record()
+            if not saved["last"]:
+                return self._walk_forward_failed(CODE_WALK_FORWARD_NOT_SAVED)
+            correlation_id = str(request_payload.get("correlation_id") or "")
+            return {"ok": True, "result_ref": f"walk_forward:{correlation_id}:{job_id}"}
+        outcome = self._walk_forward_stopped(stopped)
+        document["stopped"] = {"code": outcome["code"], "message": outcome["message"]}
+        record()
+        return outcome
+
+    def _walk_forward_stopped(self, stopped: dict) -> dict:
+        """The job outcome of a walk-forward that stopped before every fold ran, in its own words.
+
+        A cancel reads ``cancelled`` (the worker stores no success for it),
+        the time limit fails ``walk_forward_time_limit``, a mid-run lock
+        ``holdout_locked_mid_run``, and a lock file that cannot be read with
+        M29.6's code and words.
+        """
+        code = stopped["code"]
+        if code == CODE_TRIAL_CANCELLED:
+            return {
+                "ok": False,
+                "code": JOB_STATE_CANCELLED,
+                "message": (
+                    "The walk-forward was cancelled. The folds and trials it ran are on record; "
+                    "no aggregate was computed."
+                ),
+            }
+        if code == CODE_SWEEP_TIME_LIMIT:
+            return self._walk_forward_failed(CODE_WALK_FORWARD_TIME_LIMIT)
+        if code == CODE_HOLDOUT_LOCKED_MID_RUN:
+            return self._walk_forward_failed(CODE_HOLDOUT_LOCKED_MID_RUN)
+        return {"ok": False, "code": code, "message": stopped["message"] or walk_forward_message(code)}
+
+    @staticmethod
+    def _walk_forward_unscored(stopped: dict) -> dict:
+        """A fold's out-of-sample result when the walk-forward stopped before scoring it."""
+        if stopped["code"] in (CODE_TRIAL_CANCELLED, CODE_SWEEP_TIME_LIMIT):
+            return out_of_sample_entry(OUT_OF_SAMPLE_NOT_SCORED, code=stopped["code"])
+        return out_of_sample_entry(OUT_OF_SAMPLE_REFUSED, code=stopped["code"], message=stopped["message"])
+
+    def _walk_forward_guard(
+        self, key: Any, scored: dict[str, tuple[int, int] | None], plan: FoldPlan, fold: int
+    ) -> dict | None:
+        """Read the lock again before fold ``fold``'s out-of-sample run; why it stops the walk-forward, or ``None``.
+
+        A lock another Krellbot on this home set while the walk-forward ran
+        stops it when it covers a bar any run scored (``scored``, whatever
+        bytes it read), a bar this fold's out-of-sample window or a later
+        fold would score, or when the bars any run scored cannot be known.
+        A lock file that cannot be read stops it with M29.6's code and words.
+        Read-only; no lock means nothing to guard.
+        """
+
+        if key is None:
+            return None
+        try:
+            lock = read_holdout_locks(self._home).get(key)
+        except HoldoutLockRefusal as exc:
+            return {"code": exc.code, "message": refusal_message(exc.code, key)}
+        if lock is None:
+            return None
+        remaining = [
+            (later.out_of_sample_from_ms, later.out_of_sample_to_ms) for later in plan.folds if later.fold == fold
+        ] + [(first, last) for later in plan.folds if later.fold > fold for _part, first, last in later.parts()]
+        reason = holdout_guard(scored, remaining, lock.holdout_from_ms, lock.holdout_to_ms)
+        if reason is None:
+            return None
+        return {"code": CODE_HOLDOUT_LOCKED_MID_RUN, "message": holdout_guard_message(reason, key.words())}
 
     def _run_default(
         self, request_payload: dict, identity: dict, control: JobControl | None = None, *, batch_member: bool = False
