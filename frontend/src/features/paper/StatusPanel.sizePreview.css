@@ -1,0 +1,42 @@
+/*
+ * M30.5 next-entry size preview — KRELL-SIGNAL-20261010.
+ *
+ * Plain text inside the Paper status panel and the arm form: no box of its
+ * own (one surface level). A skipped buy is a callout, so it takes a caution
+ * rule on the left. Long amounts wrap inside a 390px column. Tokens only.
+ */
+
+.kbot-paper-size-preview {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.kbot-paper-size-preview__line,
+.kbot-paper-size-preview__terms {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.45;
+}
+
+.kbot-paper-size-preview__line {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.kbot-paper-size-preview__terms {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.kbot-paper-size-preview--skip {
+  padding-left: 10px;
+  border-left: 2px solid var(--caution-border);
+}
+
+.kbot-paper-size-preview--skip .kbot-paper-size-preview__line {
+  color: var(--caution-text);
+}
