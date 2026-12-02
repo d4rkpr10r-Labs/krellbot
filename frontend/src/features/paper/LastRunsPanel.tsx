@@ -9,6 +9,14 @@ import {
 import { plainTime } from "../../components/format/timeFormat";
 import type { PaperClient, PaperRun, PaperRunFillAmounts, PaperRunFills, PaperRunsClient } from "./client";
 import {
+  PAPER_FILLS_CSV_NUMBER_COLUMNS,
+  PaperFillsExportError,
+  type PaperFillsExport,
+  type PaperFillsExportClient,
+} from "./client";
+import { exportTimestamp } from "./PaperStatusCsvExport";
+import { csvField, guardFormula } from "./RehearsalFillsCsvExport";
+import {
   LEFT_IN_PLACE_LABEL,
   leftInPlaceKey,
   leftInPlaceSentence,
@@ -26,6 +34,11 @@ export type LastRunsPanelProps = {
    * again). A bump while a read is in flight is skipped: that read is fresh.
    */
   refreshKey?: number;
+  /**
+   * M30.3: exports every paper fill as the documented CSV. Its own client,
+   * beside the Paper runs reads; without one the panel offers no export.
+   */
+  fillsExport?: PaperFillsExportClient;
 };
 
 /**
@@ -202,7 +215,177 @@ function summaryOf(run: PaperRun, left: PaperLeftInPlace | undefined): string {
   return `${summary.slice(0, -status.length)}, ${LEFT_IN_PLACE_LABEL.toLowerCase()}`;
 }
 
-export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): JSX.Element {
+// ---- M30.3: paper fills CSV export (docs/export-schema.md) ----------------------
+
+/** A number cell as the engine sends it: plain, non-negative decimal text, or empty. */
+const PLAIN_NUMBER = /^(?:\d+(?:\.\d+)?)?$/;
+
+/**
+ * The paper fills CSV, RFC 4180: a header row, then each row; CRLF after
+ * every record; a field with a comma, quote, CR or LF quoted. Every text cell
+ * goes through the rehearsal fills export's formula guard. A number cell is
+ * written exactly as sent, digit for digit, since it can't start with a
+ * formula character; one that isn't a plain number is guarded like text.
+ */
+export function toPaperFillsCsv(exported: PaperFillsExport): string {
+  const lines = [exported.columns.map((column) => csvField(guardFormula(column))).join(",")];
+  for (const row of exported.rows) {
+    lines.push(
+      row
+        .map((cell, index) => {
+          const number = PAPER_FILLS_CSV_NUMBER_COLUMNS.has(exported.columns[index] ?? "") && PLAIN_NUMBER.test(cell);
+          return csvField(number ? cell : guardFormula(cell));
+        })
+        .join(","),
+    );
+  }
+  return `${lines.join("\r\n")}\r\n`;
+}
+
+/** The file the browser saves: `krellbot-paper-fills-<UTC yyyymmddHHMMSS>.csv`. */
+export function paperFillsFilename(date: Date = new Date()): string {
+  return `krellbot-paper-fills-${exportTimestamp(date)}.csv`;
+}
+
+/** Hands `csv` to the browser as a download; the anchor and object URL are always released. */
+function saveCsvFile(csv: string, filename: string): void {
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const anchor = document.createElement("a");
+  let attached = false;
+  try {
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    attached = true;
+    anchor.click();
+  } finally {
+    if (attached) {
+      try {
+        document.body.removeChild(anchor);
+      } catch {
+        // removal refused: contained
+      }
+    }
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // revoke refused: contained
+    }
+  }
+}
+
+type FillsExportState =
+  | { kind: "idle" }
+  | { kind: "busy" }
+  | { kind: "saved"; fills: number; skipped: number; filename: string }
+  | { kind: "failed"; code: string };
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/** What a saved export says, in plain words. */
+function savedText(fills: number, skipped: number, filename: string): string {
+  const saved =
+    fills === 0
+      ? `No paper fills yet. Saved ${filename} with the starting cash row only.`
+      : `Saved ${plural(fills, "paper fill", "paper fills")} to ${filename}.`;
+  if (skipped === 0) {
+    return saved;
+  }
+  return `${saved} ${plural(skipped, "fill record", "fill records")} couldn't be read and ${
+    skipped === 1 ? "isn't" : "aren't"
+  } in the file.`;
+}
+
+/** Why an export failed, in plain words; the code itself stays under Details. */
+function failedText(code: string): string {
+  if (code === "secret_detected") {
+    return "Export refused: a paper fill holds what looks like a private key or license token. No file was saved.";
+  }
+  if (code === "http_403") {
+    return "Export refused: this page's session has ended. Reload the page, then export again. No file was saved.";
+  }
+  if (code === "network") {
+    return "Couldn't reach Krellbot. No file was saved.";
+  }
+  if (code === "unexpected_format") {
+    return "The export didn't match the documented file format, so no file was saved.";
+  }
+  if (code === "save_failed") {
+    return "Your browser didn't take the file. No file was saved.";
+  }
+  return "Krellbot couldn't build the file. No file was saved.";
+}
+
+/**
+ * Exports every paper fill as a CSV whose columns docs/export-schema.md
+ * documents. The engine sends the rows; the file is built whole, through the
+ * rehearsal export's formula guard, before the browser is handed it, so a
+ * failure never leaves part of a file.
+ */
+function PaperFillsCsvExport({ exportFills }: { exportFills: () => Promise<PaperFillsExport> }): JSX.Element {
+  const [state, setState] = useState<FillsExportState>({ kind: "idle" });
+
+  // One export at a time: the button is disabled from the click until the file is saved or refused.
+  const handleExport = async (): Promise<void> => {
+    setState({ kind: "busy" });
+    let exported: PaperFillsExport;
+    try {
+      exported = await exportFills();
+    } catch (reason) {
+      setState({ kind: "failed", code: reason instanceof PaperFillsExportError ? reason.code : "export_failed" });
+      return;
+    }
+    const filename = paperFillsFilename();
+    try {
+      saveCsvFile(toPaperFillsCsv(exported), filename);
+    } catch {
+      setState({ kind: "failed", code: "save_failed" });
+      return;
+    }
+    setState({ kind: "saved", fills: exported.fills, skipped: exported.skippedFills, filename });
+  };
+
+  const status =
+    state.kind === "busy"
+      ? "Preparing the paper fills file…"
+      : state.kind === "saved"
+        ? savedText(state.fills, state.skipped, state.filename)
+        : "Every paper fill as a CSV, with each paper wallet's starting cash. Simulated fills, not live trades.";
+
+  return (
+    <div className="kbot-paper-runs__export" data-testid="paper-fills-export">
+      <button
+        type="button"
+        className="kbot-paper-runs__action"
+        disabled={state.kind === "busy"}
+        onClick={() => {
+          void handleExport();
+        }}
+        data-testid="paper-fills-export-button"
+      >
+        Export paper fills (CSV)
+      </button>
+      <p className="kbot-paper-runs__export-status" role="status" aria-live="polite" data-testid="paper-fills-export-status">
+        {status}
+      </p>
+      {state.kind === "failed" ? (
+        <>
+          <p className="kbot-paper-runs__error" role="alert" data-testid="paper-fills-export-error">
+            {failedText(state.code)}
+          </p>
+          <details className="kbot-paper-runs__export-details" data-testid="paper-fills-export-details">
+            <summary>Details</summary>
+            <code>{state.code}</code>
+          </details>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsPanelProps): JSX.Element {
   const detailId = useId();
   const [runs, setRuns] = useState<PaperRun[] | null>(null);
   const [leftovers, setLeftovers] = useState<Leftovers>(NO_LEFTOVERS);
@@ -214,6 +397,8 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [fillPrices, setFillPrices] = useState<FillPrices | null>(null);
   const readsFillPrices = client.listRunFills !== undefined;
+  // M30.3: with an export client, the panel offers the paper fills export.
+  const exportPaperFills = fillsExport?.exportPaperFills.bind(fillsExport);
 
   // Each selected run object (a fresh one after every Refresh) reads its
   // fills' amounts once. An answer for a run that is no longer selected is
@@ -436,6 +621,7 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
           Refresh
         </button>
       </header>
+      {exportPaperFills !== undefined ? <PaperFillsCsvExport exportFills={exportPaperFills} /> : null}
       <div className="kbot-paper-runs__body">
         <section
           className="kbot-paper-runs__panel"
