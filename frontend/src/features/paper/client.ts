@@ -1466,17 +1466,46 @@ export type PaperSizePreviewRequest =
   | { venue: string; pair: string }
   | { venue: string; revision_id: string; paper_balance: string };
 
-/** ``sized`` carries a size (or a skip); the others say why nothing is sized. */
+/**
+ * ``sized`` carries a size (or a skip); the others say why nothing is sized.
+ * ``holding``: the run holds a position, and the tick buys only for a run
+ * that owns nothing. ``rules_stale``: the saved order minimums are out of date.
+ */
 export type PaperSizePreviewState =
   | "sized"
+  | "holding"
   | "no_price"
   | "no_rules"
+  | "rules_stale"
   | "not_armed"
   | "already_armed"
   | "wallet_unreadable";
 
 /** The tick's two entry gates: the budget, then the sized quantity and notional. */
 export type PaperSizePreviewSkip = "insufficient_cash" | "minimum_not_met";
+
+/**
+ * A paper run armed earlier on the same exchange, counted as if it bought
+ * first: ``buys`` (sized as the tick sizes it), ``skips`` (a gate or the
+ * wallet refuses it), ``holds`` (it holds a position, so it can't buy) or
+ * ``unpriced`` (no saved close or rules, so it counts at its whole budget).
+ * ``spend`` is what it takes from the quote cash.
+ */
+export type PaperSizePreviewEarlierRun = {
+  pack_id: string | null;
+  pair: string;
+  sizing: "buys" | "skips" | "holds" | "unpriced";
+  spend: string | null;
+};
+
+/** This run's size if every earlier run on the exchange buys first on the same bar. */
+export type PaperSizePreviewAfterEarlier = {
+  free_cash: string | null;
+  budget: string | null;
+  qty: string | null;
+  notional: string | null;
+  would_skip: PaperSizePreviewSkip | null;
+};
 
 /**
  * What the next paper tick would size, derived by the engine from free paper
@@ -1505,6 +1534,10 @@ export type PaperSizePreview = {
   quantity_increment: string | null;
   price_increment: string | null;
   would_skip: PaperSizePreviewSkip | null;
+  /** Paper runs armed earlier on the exchange, in arm order: they size first on each bar. */
+  earlier_runs: PaperSizePreviewEarlierRun[];
+  /** Null when no run is earlier, or nothing is sized. */
+  if_earlier_runs_buy: PaperSizePreviewAfterEarlier | null;
 };
 
 export type PaperSizePreviewClient = {
@@ -1513,17 +1546,64 @@ export type PaperSizePreviewClient = {
 
 const SIZE_PREVIEW_STATES: readonly PaperSizePreviewState[] = [
   "sized",
+  "holding",
   "no_price",
   "no_rules",
+  "rules_stale",
   "not_armed",
   "already_armed",
   "wallet_unreadable",
 ];
+const EARLIER_RUN_SIZINGS: readonly PaperSizePreviewEarlierRun["sizing"][] = ["buys", "skips", "holds", "unpriced"];
+// More earlier runs than any exchange holds in practice; the list stays bounded.
+const MAX_EARLIER_RUNS = 64;
 const SIZE_PREVIEW_SKIPS: readonly PaperSizePreviewSkip[] = ["insufficient_cash", "minimum_not_met"];
 const SIZE_PREVIEW_DECIMAL = /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
 
 function sizePreviewDecimal(raw: unknown): string | null {
   return typeof raw === "string" && SIZE_PREVIEW_DECIMAL.test(raw) ? raw : null;
+}
+
+function sizePreviewSkip(raw: unknown): PaperSizePreviewSkip | null {
+  return SIZE_PREVIEW_SKIPS.find((known) => known === raw) ?? null;
+}
+
+function adaptEarlierRuns(raw: unknown): PaperSizePreviewEarlierRun[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const runs: PaperSizePreviewEarlierRun[] = [];
+  for (const row of raw.slice(0, MAX_EARLIER_RUNS)) {
+    if (typeof row !== "object" || row === null) {
+      continue;
+    }
+    const item = row as Record<string, unknown>;
+    const sizing = EARLIER_RUN_SIZINGS.find((known) => known === item.sizing);
+    if (typeof item.pair !== "string" || item.pair === "" || sizing === undefined) {
+      continue;
+    }
+    runs.push({
+      pack_id: typeof item.pack_id === "string" && item.pack_id !== "" ? item.pack_id : null,
+      pair: item.pair,
+      sizing,
+      spend: sizePreviewDecimal(item.spend),
+    });
+  }
+  return runs;
+}
+
+function adaptAfterEarlier(raw: unknown): PaperSizePreviewAfterEarlier | null {
+  if (typeof raw !== "object" || raw === null) {
+    return null;
+  }
+  const item = raw as Record<string, unknown>;
+  return {
+    free_cash: sizePreviewDecimal(item.free_cash),
+    budget: sizePreviewDecimal(item.budget),
+    qty: sizePreviewDecimal(item.qty),
+    notional: sizePreviewDecimal(item.notional),
+    would_skip: sizePreviewSkip(item.would_skip),
+  };
 }
 
 /**
@@ -1559,7 +1639,9 @@ export function adaptSizePreview(raw: Record<string, unknown>, request: PaperSiz
     min_notional: sizePreviewDecimal(raw.min_notional),
     quantity_increment: sizePreviewDecimal(raw.quantity_increment),
     price_increment: sizePreviewDecimal(raw.price_increment),
-    would_skip: SIZE_PREVIEW_SKIPS.find((known) => known === raw.would_skip) ?? null,
+    would_skip: sizePreviewSkip(raw.would_skip),
+    earlier_runs: adaptEarlierRuns(raw.earlier_runs),
+    if_earlier_runs_buy: adaptAfterEarlier(raw.if_earlier_runs_buy),
   };
 }
 

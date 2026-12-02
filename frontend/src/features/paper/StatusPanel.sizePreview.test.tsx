@@ -14,7 +14,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { StatusPanel, sizePreviewSentence, sizePreviewTerms } from "./StatusPanel";
+import {
+  SIZE_PREVIEW_NOT_AN_ARM_CHECK,
+  StatusPanel,
+  sizePreviewEarlier,
+  sizePreviewSentence,
+  sizePreviewTerms,
+} from "./StatusPanel";
 import { createHttpClient } from "./client";
 import type {
   PaperArmDraftSummary,
@@ -60,8 +66,33 @@ function preview(extra: Partial<PaperSizePreview> = {}): PaperSizePreview {
     quantity_increment: "0.001",
     price_increment: "0.01",
     would_skip: null,
+    earlier_runs: [],
+    if_earlier_runs_buy: null,
     ...extra,
   };
+}
+
+/** SOLUSD armed first on the exchange at cap 50; this run (AVAXUSD) sized alone and after it buys. */
+function afterEarlierRun(extra: Partial<PaperSizePreview> = {}): PaperSizePreview {
+  return preview({
+    pair: "AVAXUSD",
+    pack_id: "second-run",
+    base: "AVAX",
+    cap_pct: "50",
+    free_cash: "1000",
+    budget: "500",
+    qty: "3.279",
+    notional: "497.65383",
+    earlier_runs: [{ pack_id: "first-run", pair: "SOLUSD", sizing: "buys", spend: "499.87336" }],
+    if_earlier_runs_buy: {
+      free_cash: "500.12664",
+      budget: "250.06332",
+      qty: "1.640",
+      notional: "248.90280",
+      would_skip: null,
+    },
+    ...extra,
+  });
 }
 
 function armedStatus(): PaperStatus {
@@ -235,7 +266,7 @@ describe("Paper status shows the armed run's next buy size", () => {
 
     const sentence = await screen.findByTestId("paper-size-preview-sentence");
     expect(sentence.textContent).toBe(
-      "No price yet: the next paper buy is sized once candles for this market are saved on this computer.",
+      "No price yet: no price is saved for this market. A backtest or a price import of this market saves one; paper runs don't save prices.",
     );
     const terms = screen.getByTestId("paper-size-preview-terms").textContent ?? "";
     // What is known still shows; no amount is invented.
@@ -344,6 +375,115 @@ describe("The arm form previews the strategy's first buy without arming", () => 
   });
 });
 
+describe("Runs armed earlier on the exchange size first (decision 21)", () => {
+  it("says earlier runs size first, names them, and shows this run's size if they all buy first", async () => {
+    const client = armedClient({
+      getStatus: vi.fn().mockResolvedValue({ ...armedStatus(), pair: "AVAXUSD", pack_id: "second-run" }),
+      getPosition: vi.fn().mockResolvedValue({ ...position(), pair: "AVAXUSD" }),
+      getSizePreview: vi.fn().mockResolvedValue(afterEarlierRun()),
+    });
+    render(<StatusPanel client={client} />);
+
+    const earlier = await screen.findByTestId("paper-size-preview-earlier");
+    expect(client.getSizePreview).toHaveBeenCalledWith({ venue: "kraken", pair: "AVAXUSD" });
+    expect(earlier.textContent).toBe(
+      "Runs armed earlier on this exchange size first (first-run on SOLUSD), so this buy can be smaller. " +
+        "If they all buy first: 1.640 AVAX, about 248.90 USD, from a 250.06 USD budget.",
+    );
+    expect(earlier.getAttribute("title")).toContain("about 248.90280 USD, from a 250.06332 USD budget.");
+    // The size alone stays the main line.
+    expect(screen.getByTestId("paper-size-preview-sentence").textContent).toBe(
+      "Next paper buy (derived): 3.279 AVAX, about 497.65 USD at the last saved close.",
+    );
+    expect(screen.getByTestId("paper-size-preview").textContent).not.toMatch(RAW_CODES);
+  });
+
+  it("says when every earlier run buying first would skip this buy, and counts an unpriced run at its whole budget", () => {
+    const short = afterEarlierRun({
+      earlier_runs: [{ pack_id: "first-run", pair: "SOLUSD", sizing: "unpriced", spend: "999" }],
+      if_earlier_runs_buy: { free_cash: "1", budget: "0.5", qty: null, notional: null, would_skip: "insufficient_cash" },
+    });
+    expect(sizePreviewEarlier(short)).toBe(
+      "Runs armed earlier on this exchange size first (first-run on SOLUSD), so this buy can be smaller. " +
+        "If they all buy first, its 0.50 USD budget is under this exchange's minimum order, so it's skipped. " +
+        "An earlier run with no saved price counts at its whole budget.",
+    );
+    const under = afterEarlierRun({
+      if_earlier_runs_buy: { free_cash: "20", budget: "10", qty: "0.065", notional: "9.86505", would_skip: "minimum_not_met" },
+    });
+    expect(sizePreviewEarlier(under)).toContain(
+      "If they all buy first, 0.065 AVAX, about 9.87 USD is under this exchange's minimum order, so it's skipped.",
+    );
+    expect(sizePreviewEarlier(under)).not.toMatch(RAW_CODES);
+  });
+
+  it("says nothing about earlier runs when the run is first on its exchange or holds a position", () => {
+    expect(sizePreviewEarlier(preview())).toBeNull();
+    expect(sizePreviewEarlier(afterEarlierRun({ state: "holding", if_earlier_runs_buy: null }))).toBeNull();
+  });
+
+  it("names the runs already on the exchange in the arm form, where a new run always goes last", async () => {
+    const client = unarmedClient({
+      getSizePreview: vi.fn().mockResolvedValue(afterEarlierRun({ pack_id: "trend-follow" })),
+    });
+    render(<StatusPanel client={client} />);
+
+    const earlier = await screen.findByTestId("paper-arm-size-preview-earlier");
+    expect(earlier.textContent).toContain("Runs armed earlier on this exchange size first (first-run on SOLUSD)");
+    expect(earlier.textContent).toContain("If they all buy first: 1.640 AVAX, about 248.90 USD");
+  });
+});
+
+describe("A run that holds a position", () => {
+  it("says no buy is sized while it holds, and that the next one is sized after it sells", async () => {
+    const client = armedClient({
+      getSizePreview: vi.fn().mockResolvedValue(
+        preview({ state: "holding", free_cash: null, budget: null, qty: null, notional: null }),
+      ),
+    });
+    render(<StatusPanel client={client} />);
+
+    const sentence = await screen.findByTestId("paper-size-preview-sentence");
+    expect(sentence.textContent).toBe(
+      "No paper buy is sized while this run holds a position. Its next buy is sized after it sells, from the cash free then.",
+    );
+    const note = screen.getByTestId("paper-size-preview");
+    // No size, no budget: nothing reads as a buy the bot is about to make.
+    expect(note.textContent).not.toContain("Next paper buy (derived)");
+    expect(note.textContent).not.toContain("Budget");
+    expect(note.textContent).not.toMatch(RAW_CODES);
+  });
+});
+
+describe("The arm form's preview is not an arm check", () => {
+  it("says the run can still be refused, without checking the arm itself", async () => {
+    const client = unarmedClient();
+    render(<StatusPanel client={client} />);
+
+    const line = await screen.findByTestId("paper-arm-size-preview-not-an-arm-check");
+    expect(line.textContent).toBe(SIZE_PREVIEW_NOT_AN_ARM_CHECK);
+    expect(client.arm).not.toHaveBeenCalled();
+  });
+
+  it("is not said in Paper status, where the run is already armed", async () => {
+    render(<StatusPanel client={armedClient()} />);
+    await screen.findByTestId("paper-size-preview-sentence");
+    expect(screen.queryByTestId("paper-size-preview-not-an-arm-check")).toBeNull();
+  });
+
+  it("reads nothing for a balance longer than the preview route takes", async () => {
+    const getSizePreview = vi.fn().mockResolvedValue(preview());
+    render(<StatusPanel client={unarmedClient({ getSizePreview })} />);
+    await screen.findByTestId("paper-arm-size-preview-sentence");
+    fireEvent.change(screen.getByTestId("paper-arm-balance"), { target: { value: `1.${"1".repeat(19)}` } });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(getSizePreview).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("paper-arm-size-preview")).toBeNull();
+  });
+});
+
 describe("Preview words and numbers", () => {
   it("rounds only on screen: long quantities and cash through the format helpers, exact in the title text", () => {
     const shown = preview({ qty: "0.123456789", notional: "18.73703716", budget: "100.005", free_cash: "1000.05" });
@@ -357,9 +497,20 @@ describe("Preview words and numbers", () => {
     expect(sizePreviewTerms(shown, true)).toContain("Budget 100.005 USD: 10% of 1000.05 USD free paper cash.");
   });
 
+  it("shows the risk cap through the format helpers, exact in the title text", () => {
+    const capped = preview({ cap_pct: "33.333" });
+    expect(sizePreviewTerms(capped)).toContain("Budget 98.77 USD: 33.33% of 987.65 USD free paper cash.");
+    expect(sizePreviewTerms(capped, true)).toContain("Budget 98.76543 USD: 33.333% of 987.6543 USD free paper cash.");
+    expect(sizePreviewTerms(preview({ cap_pct: "10" }))).toContain(": 10% of 987.65 USD");
+  });
+
   it("gives every state its own plain sentence", () => {
     const states: Array<[Partial<PaperSizePreview>, string]> = [
       [{ state: "no_rules" }, "Next paper buy size not known yet: this exchange's order minimums are not saved on this computer."],
+      [
+        { state: "rules_stale" },
+        "Next paper buy size not known yet: this exchange's saved order minimums are out of date. The next scheduled check refreshes them.",
+      ],
       [{ state: "not_armed" }, "Next paper buy size unavailable: this run is no longer armed."],
       [{ state: "wallet_unreadable" }, "Next paper buy size unavailable: the paper wallet couldn't be read."],
     ];
@@ -406,6 +557,34 @@ describe("The size preview client", () => {
     const read = await createHttpClient().getSizePreview({ venue: "kraken", pair: "SOLUSD" });
     expect([read.qty, read.notional, read.would_skip]).toEqual([null, null, null]);
     expect(read.budget).toBe("98.76543");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({
+          ...afterEarlierRun({ pair: "SOLUSD" }),
+          earlier_runs: [
+            { pack_id: "first-run", pair: "ETHUSD", sizing: "buys", spend: "499.87336" },
+            { pack_id: "", pair: "XRPUSD", sizing: "holds", spend: 0 },
+            { pack_id: "bad", pair: "DOTUSD", sizing: "made_up", spend: "1" },
+            "not a row",
+          ],
+          if_earlier_runs_buy: { free_cash: "500.12664", budget: "250.06332", qty: "1e3", notional: null, would_skip: "x" },
+        }),
+      ),
+    );
+    const withEarlier = await createHttpClient().getSizePreview({ venue: "kraken", pair: "SOLUSD" });
+    expect(withEarlier.earlier_runs).toEqual([
+      { pack_id: "first-run", pair: "ETHUSD", sizing: "buys", spend: "499.87336" },
+      { pack_id: null, pair: "XRPUSD", sizing: "holds", spend: null },
+    ]);
+    expect(withEarlier.if_earlier_runs_buy).toEqual({
+      free_cash: "500.12664",
+      budget: "250.06332",
+      qty: null,
+      notional: null,
+      would_skip: null,
+    });
 
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ code: "invalid_pair", detail: "x" }, 400)));
     await expect(createHttpClient().getSizePreview({ venue: "kraken", pair: "SOLUSD" })).rejects.toThrow(
