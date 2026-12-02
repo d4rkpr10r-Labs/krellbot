@@ -5359,7 +5359,8 @@ function WalkForwardResult({ walkForward }: { walkForward: ResearchWalkForward }
       </p>
       <p className="kbot-research__panel-note" data-testid="research-walk-forward-plan">
         {`Each fold has ${plan.in_sample_bars} in-sample bars, then ${plan.out_of_sample_bars} out-of-sample bars that start right after them. Each fold starts ${plan.step_bars} bars after the one before.`}
-        {plan.unused_bars > 0
+        {plan.unused_bars === 1 ? " The last bar of the window fills no whole fold, so it was not used." : ""}
+        {plan.unused_bars > 1
           ? ` The last ${plan.unused_bars} bars of the window fill no whole fold, so they were not used.`
           : ""}
       </p>

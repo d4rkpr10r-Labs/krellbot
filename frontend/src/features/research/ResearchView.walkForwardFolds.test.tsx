@@ -466,7 +466,7 @@ describe("Research walk-forward: the fold table beside the sweep", () => {
       "Walk-forward finished: 2 of 2 folds scored out-of-sample; 6 of 6 trials on record.",
     );
     expect(screen.getByTestId("research-walk-forward-plan").textContent).toBe(
-      "Each fold has 6 in-sample bars, then 4 out-of-sample bars that start right after them. Each fold starts 4 bars after the one before. The last 1 bars of the window fill no whole fold, so they were not used.",
+      "Each fold has 6 in-sample bars, then 4 out-of-sample bars that start right after them. Each fold starts 4 bars after the one before. The last bar of the window fills no whole fold, so it was not used.",
     );
     expect(screen.getByTestId("research-walk-forward-selection").textContent).toBe(
       "Each fold picks by Total return (higher is better) on its in-sample bars only. A tie goes to the earliest trial. The gap is in-sample less out-of-sample.",
