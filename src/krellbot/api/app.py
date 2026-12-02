@@ -799,6 +799,16 @@ PAPER_HISTORY_MAX_FILLS = 50
 # hyphens, starting with a letter or digit (ETH-USD, BTCUSDT, XXBTZUSD).
 _PAPER_FILLS_PAIR = re.compile(r"[A-Z0-9][A-Z0-9-]{2,23}")
 
+# ---- M30.5: ``GET /api/v1/paper/size-preview`` request checks ----------------
+# A strategy revision id is the sha256 of its canonical pack (application/strategy.py).
+_SIZE_PREVIEW_REVISION = re.compile(r"[0-9a-f]{64}")
+# A paper balance as the arm form sends it: a plain decimal, no sign or exponent.
+_SIZE_PREVIEW_BALANCE = re.compile(r"(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,18})?")
+_SIZE_PREVIEW_BAD_SHAPE = "invalid_request"
+_SIZE_PREVIEW_SHAPE_DETAIL = (
+    "send venue and pair for an armed run, or venue, revision_id and paper_balance for a strategy not armed yet"
+)
+
 
 def _read_journal_records(home: Path) -> list[dict]:
     """Return every valid tick record under ``<home>/journal/*.jsonl``.
@@ -4755,6 +4765,93 @@ def create_app(
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
+
+    # ---- M30.5: next-entry size preview ---------------------------------------
+
+    @app.get("/api/v1/paper/size-preview")
+    async def paper_size_preview(request: Request) -> Response:
+        """What the next paper tick would size for one run, before it runs.
+
+        Same gate as the other paper reads (``_gate_get``). Two request shapes,
+        both query parameters:
+
+        * ``venue`` + ``pair``: the paper run armed on that market (one per
+          venue and pair). A market with no paper arm answers
+          ``state: not_armed``; a live arm is never read.
+        * ``venue`` + ``revision_id`` + ``paper_balance``: a saved, runnable
+          strategy that is not armed yet, as the arm form would arm it. The
+          pair and cap come from the strategy, as ``paper.arm`` reads them.
+          Nothing is armed.
+
+        ``venue`` is a known venue id, ``pair`` a plain pair id,
+        ``revision_id`` a 64-character revision id and ``paper_balance`` a
+        plain decimal above 0. Anything else, a revision that is not saved
+        or not runnable, or a strategy with no market on the venue is a 400
+        ``{"schema_version", "code", "detail"}``; no exception text is sent.
+
+        The body sizes the entry exactly as the tick does
+        (``run._fundable_entry_qty`` and its two gates) from the free paper
+        cash times the cap, the pair rules from the tick's own offline
+        provider and the newest closed bar in the local candle cache:
+        ``budget``, ``qty``, ``notional`` (qty x close, what the tick checks
+        against ``min_notional``), ``min_quantity``, ``min_notional``,
+        ``quantity_increment``, ``price_increment`` and ``would_skip``
+        (``insufficient_cash``, ``minimum_not_met`` or null), all exact
+        Decimal strings. ``state`` says when it cannot size: ``no_price`` (no
+        cached close), ``no_rules``, ``wallet_unreadable``, ``not_armed`` or
+        ``already_armed``. Paper, derived; never market performance.
+        Never arms, constructs a venue, fetches or writes a file.
+        """
+
+        from krellbot import secrets as kb_secrets
+        from krellbot.application import paper as paper_app
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(code: str, detail: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "detail": detail},
+                status_code=400,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        params = request.query_params
+        venue = params.get("venue") or ""
+        pair = params.get("pair")
+        revision_id = params.get("revision_id")
+        raw_balance = params.get("paper_balance")
+        if venue not in kb_secrets.VENUES:
+            return refused("invalid_venue", "venue must be a known venue id, e.g. kraken")
+        if pair is not None:
+            if revision_id is not None or raw_balance is not None:
+                return refused(_SIZE_PREVIEW_BAD_SHAPE, _SIZE_PREVIEW_SHAPE_DETAIL)
+            if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
+                return refused("invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
+            body = paper_app.project_armed_size_preview(s.home, venue=venue, pair=pair, now=_app_now(s))
+            return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
+        if revision_id is None or raw_balance is None:
+            return refused(_SIZE_PREVIEW_BAD_SHAPE, _SIZE_PREVIEW_SHAPE_DETAIL)
+        if _SIZE_PREVIEW_REVISION.fullmatch(revision_id) is None:
+            return refused("invalid_revision", "revision_id must be a saved revision id")
+        if _SIZE_PREVIEW_BALANCE.fullmatch(raw_balance) is None or Decimal(raw_balance) <= 0:
+            return refused("invalid_balance", "paper_balance must be a plain decimal above 0, e.g. 1000")
+        try:
+            _path, pack = _draft_service(s).pack_for_arm(revision_id)
+        except RevisionNotFound:
+            return refused("draft_not_found", "no saved strategy has this revision id")
+        except DraftNotRunnable:
+            return refused("draft_not_runnable", "this revision is not validated yet")
+        try:
+            body = paper_app.project_pack_size_preview(
+                s.home, venue=venue, pack=pack, paper_balance=Decimal(raw_balance), now=_app_now(s)
+            )
+        except paper_app.SizePreviewRefused as err:
+            return refused(err.code, err.detail)
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/v1/journal")
     async def journal_browse(request: Request) -> Response:
