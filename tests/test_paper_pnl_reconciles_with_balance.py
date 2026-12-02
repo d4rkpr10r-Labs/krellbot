@@ -586,6 +586,14 @@ def test_a_fee_derived_without_a_price_step_is_only_checked_within_what_rounding
     )
     usd = _row(project_paper_pnl_ledger(home, venue="kraken"), "USD")
     assert (usd["status"], usd["difference"]) == ("mismatch", "-0.009968")
+    # So is one above everything the unrounded fee could over-state (0.264132).
+    _rewrite_wallet(
+        home,
+        "kraken",
+        lambda state: state["balances"].update({"USD": str(Decimal(state["balances"]["USD"]) + Decimal("0.3"))}),
+    )
+    usd = _row(project_paper_pnl_ledger(home, venue="kraken"), "USD")
+    assert (usd["status"], usd["difference"]) == ("mismatch", "0.290032")
 
 
 # ---- 7: stopped runs, empty runs, older journals, corrupt records ----------------
@@ -708,6 +716,24 @@ def test_a_run_stopped_before_the_wallet_existed_never_funded_it(home: Path, sto
         assert _row(body, "USD")["status"] == "unchecked"
 
 
+def test_a_run_that_ticked_when_the_wallet_was_funded_and_left_no_stop_receipt_may_have_funded_it(
+    home: Path,
+) -> None:
+    # "older" ticked at the funding tick, alongside hand-sui, and has no stop receipt (stopped before
+    # receipts existed): it may have been first in config then, so its starting cash may be the wallet's.
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+    _journal(home, _tick(T_FILL, pack="older", pair="ADAUSD"), _tick(T_FILL, entry_qty="100", entry_coid="E1"))
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None and body["wallet"]["starting_cash"] is None
+    assert body["wallet"]["starting_cash_reason"] == "funder_stopped"
+    assert _row(body, "USD")["status"] == "unchecked"
+
+
 def test_an_older_wallets_unlinked_stop_fill_never_lets_a_run_claim_coins_the_wallet_lacks(home: Path) -> None:
     _arm_sui(home)
     desk = _SuiDesk(home)
@@ -755,17 +781,46 @@ def test_a_skipped_fill_record_never_reads_as_matching(home: Path) -> None:
 
 def test_a_ledger_read_never_writes_the_order_records_even_with_a_dead_writers_log(home: Path) -> None:
     _engine_run(home)
-    # A process that wrote to ops.sqlite and died without closing leaves its write-ahead log behind.
+    # A process committed one more exit intent to ops.sqlite and died without closing: the intent is
+    # only in the write-ahead log it left behind.
+    intent = {
+        "coid": "late-exit",
+        "venue": "coinbase",
+        "mode": "paper",
+        "sent": True,
+        "body": json.dumps({"kind": "exit", "pack_id": "j10-eth-breakout", "pair": "ETH-USD", "qty": "0.00001"}),
+    }
     child = (
         "import os, sqlite3, sys\n"
         "conn = sqlite3.connect(sys.argv[1])\n"
-        "conn.execute(\"INSERT INTO ledger (kind, payload) VALUES ('note', '{}')\")\n"
+        "conn.execute(\"INSERT INTO ledger (kind, payload) VALUES ('outbox', ?)\", (sys.argv[2],))\n"
         "conn.commit()\n"
         "os._exit(0)\n"
     )
-    subprocess.run([sys.executable, "-c", child, str(home / "ops.sqlite")], check=True)
+    subprocess.run([sys.executable, "-c", child, str(home / "ops.sqlite"), json.dumps(intent)], check=True)
     wal = home / "ops.sqlite-wal"
     assert wal.is_file() and wal.stat().st_size > 0
+
+    def late_exit(state: dict) -> None:
+        state["recent_fills"].append(
+            {
+                "id": "late-exit",
+                "coid": "late-exit",
+                "pair": "ETH-USD",
+                "side": "sell",
+                "qty": "0.00001",
+                "price": "2000",
+                "fee": "0",
+                "ts_ms": 2**41,
+            }
+        )
+        state["balances"]["ETH"] = str(Decimal(state["balances"]["ETH"]) - Decimal("0.00001"))
+        state["balances"]["USD"] = str(Decimal(state["balances"]["USD"]) + Decimal("0.02"))
+
+    _rewrite_wallet(home, "coinbase", late_exit)
+    # Journaled after the engine's ticks (its arm and ticks run on the real clock).
+    tick = _tick(2_000_000_000, pack="j10-eth-breakout", pair="ETH-USD", venue="coinbase", exit_qty="0.00001")
+    (home / "journal" / "9999-12.jsonl").write_text(json.dumps(tick) + "\n", encoding="utf-8")
 
     def stored() -> dict[str, str]:
         return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (home / "ops.sqlite", wal)}
@@ -775,7 +830,9 @@ def test_a_ledger_read_never_writes_the_order_records_even_with_a_dead_writers_l
 
     # Read without checkpointing the log into the store or deleting it.
     assert stored() == before
-    assert body is not None and body["status"] == "matches" and body["wallet"]["unlinked_fills"] == 0
+    # And the log's intent was read: the late exit is the run's own.
+    assert body is not None and body["wallet"]["unlinked_fills"] == 0
+    assert _run(body, "j10-eth-breakout")["sells"] == 3 and body["status"] == "matches"
 
 
 def test_an_armed_run_with_no_fills_reads_empty_and_unchecked_never_zero_profit(home: Path) -> None:
