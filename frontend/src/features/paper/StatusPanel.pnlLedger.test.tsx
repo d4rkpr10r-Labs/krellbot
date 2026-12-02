@@ -154,7 +154,7 @@ describe("StatusPanel paper P&L ledger", () => {
       );
     });
     const panel = screen.getByTestId("paper-pnl-ledger");
-    expect(within(panel).getByTestId("paper-pnl-ledger-realized").textContent).toBe("Realized P&L0.00 USD");
+    expect(within(panel).getByTestId("paper-pnl-ledger-realized").textContent).toBe("Realized0.00 USD");
     expect(getPnlLedger).toHaveBeenCalledWith({ venue: "kraken", pair: "SUIUSD" });
 
     const owned = await screen.findByTestId("paper-position");

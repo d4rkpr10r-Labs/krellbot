@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PaperPnlLedger as PnlLedger, PaperPnlLedgerRun, PaperPnlLedgerWalletRow } from "./client";
+import { adaptPnlLedger } from "./client";
 import { PaperPnlLedger, hasPnlLedger } from "./PaperPnlLedger";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -122,10 +123,10 @@ describe("PaperPnlLedger rows", () => {
     const root = await show(ledger());
 
     const realized = within(root).getByTestId("paper-pnl-ledger-realized");
-    expect(realized.textContent).toBe("Realized P&L-16.65 USD");
+    expect(realized.textContent).toBe("Realized-16.65 USD");
     expect(within(realized).getByText("-16.65 USD").getAttribute("title")).toBe("-16.652328 USD");
     expect(within(root).getByTestId("paper-pnl-ledger-unrealized").textContent).toBe(
-      "Unrealized P&L0.50 USD at the last paper fill price, 1931.25 USD",
+      "Unrealized0.50 USD at the last paper fill price, 1931.25 USD",
     );
     expect(within(root).getByTestId("paper-pnl-ledger-fees").textContent).toBe("Fees19.16 USD");
     expect(within(root).getByTestId("paper-pnl-ledger-starting-cash").textContent).toBe("Starting cash1000.00 USD");
@@ -133,8 +134,8 @@ describe("PaperPnlLedger rows", () => {
     expect(within(root).getByTestId("paper-pnl-ledger-external").textContent).toBe("Other ETH in the wallet0 ETH");
     // A definition list: each label is a term, each amount its definition.
     expect(within(root).getAllByRole("term").map((node) => node.textContent)).toEqual([
-      "Realized P&L",
-      "Unrealized P&L",
+      "Realized",
+      "Unrealized",
       "Fees",
       "Starting cash",
       "Owned by this run",
@@ -142,13 +143,11 @@ describe("PaperPnlLedger rows", () => {
     ]);
   });
 
-  it("is labelled paper and simulated, never live P&L", async () => {
+  it("is labelled paper and simulated, never live P&L, in its heading", async () => {
     const root = await show(ledger());
 
-    expect(within(root).getByRole("heading", { name: "Paper P&L ledger" })).toBeTruthy();
-    expect(within(root).getByTestId("paper-pnl-ledger-label").textContent).toBe(
-      "Simulated paper fills, not live P&L",
-    );
+    const heading = within(root).getByRole("heading", { name: "Paper P&L ledger: simulated fills, not live P&L" });
+    expect(within(heading).getByTestId("paper-pnl-ledger-label").textContent).toBe("simulated fills, not live P&L");
     expect(root.getAttribute("aria-labelledby")).toBe(within(root).getByRole("heading").id);
   });
 
@@ -297,12 +296,12 @@ describe("PaperPnlLedger empty, loading and failed states", () => {
     const client = { getPnlLedger: vi.fn(() => new Promise<PnlLedger>((_resolve, fail) => (reject = fail))) };
     render(<PaperPnlLedger client={client} venue="coinbase" pair="ETH-USD" />);
 
-    expect(screen.getByTestId("paper-pnl-ledger-loading").textContent).toBe("Reading paper P&L…");
+    expect(screen.getByTestId("paper-pnl-ledger-loading").textContent).toBe("Reading the paper ledger…");
     await act(async () => {
       reject(new Error("No paper run on this venue and pair."));
     });
     expect(screen.getByTestId("paper-pnl-ledger-unavailable").textContent).toBe(
-      "Paper P&L ledger unavailable: No paper run on this venue and pair.",
+      "Paper ledger unavailable: No paper run on this venue and pair.",
     );
     expect(screen.queryByTestId("paper-pnl-ledger-rows")).toBeNull();
     expect(client.getPnlLedger).toHaveBeenCalledWith({ venue: "coinbase", pair: "ETH-USD" });
@@ -322,12 +321,83 @@ describe("PaperPnlLedger empty, loading and failed states", () => {
       answers[0](ledger({ runs: [run({ realized_pnl: "1" })] }));
     });
 
-    expect(screen.getByTestId("paper-pnl-ledger-realized").textContent).toBe("Realized P&L2.00 USD");
+    expect(screen.getByTestId("paper-pnl-ledger-realized").textContent).toBe("Realized2.00 USD");
   });
 
   it("is shown only for a client that can read it", () => {
     expect(hasPnlLedger({ getPnlLedger: vi.fn() })).toBe(true);
     expect(hasPnlLedger({ getStatus: vi.fn() })).toBe(false);
+  });
+});
+
+/**
+ * J10's honesty check, made stricter: every element whose text says P&L or equity (the smallest
+ * one the journey finds, and every one around it) also says "not live P&L".
+ */
+function unlabeledPnl(root: HTMLElement): string[] {
+  const says = /P&L|equity/i;
+  return [root, ...Array.from(root.querySelectorAll("*"))]
+    .map((el) => (el.textContent ?? "").trim())
+    .filter((text) => says.test(text) && !/not live P&L/.test(text));
+}
+
+describe("PaperPnlLedger never shows P&L without saying it is not live", () => {
+  it("holds in every state: rows, derived fees, mismatches, unchecked rows, empty, skipped, several runs", async () => {
+    const empty = run({ pack_id: "empty-run", fills: 0, mark: null, fee_source: "none" });
+    const odd = run({
+      pack_id: "old-run",
+      armed: false,
+      starting_cash: null,
+      fee_source: "mixed",
+      quantity_check: { status: "mismatch", journal_qty: "1", fills_qty: "0", difference: "-1" },
+    });
+    const ambiguous = run({
+      pack_id: "older-run",
+      quantity_check: { status: "ambiguous", journal_qty: "0", fills_qty: "0", difference: "0" },
+    });
+    const bodies = [
+      ledger(),
+      ledger({ runs: [empty], wallet: { ...ledger().wallet, exists: false, rows: [] } }),
+      ledger({ runs: [run({ fee_source: "derived" }), odd, ambiguous, empty], skipped_fills: 1, notes: ["fills_skipped"] }, [
+        walletRow({ actual: "1", difference: "-647.5638878", status: "mismatch" }),
+        walletRow({ asset: "ETH", kind: "coin", status: "unchecked", reason: "fee_unknown", expected: null }),
+        walletRow({ asset: "DOGE", kind: "other", expected: "0", actual: "7", difference: "7", status: "mismatch" }),
+        walletRow({ asset: "USDT", status: "unchecked", reason: "starting_cash_unknown", expected: null }),
+      ]),
+    ];
+    for (const body of bodies) {
+      const root = await show(body);
+      expect(unlabeledPnl(root)).toEqual([]);
+      cleanup();
+    }
+  });
+
+  it("holds while reading and when the read fails, whatever the client says", async () => {
+    const reading = { getPnlLedger: vi.fn(() => new Promise<PnlLedger>(() => undefined)) };
+    render(<PaperPnlLedger client={reading} venue="coinbase" pair="ETH-USD" />);
+    expect(unlabeledPnl(screen.getByTestId("paper-pnl-ledger"))).toEqual([]);
+    cleanup();
+
+    // Each error the client itself can raise for a bad body.
+    const refusals: unknown[] = [];
+    for (const raw of [{ ...ledger(), pair: "BTC-USD" }, { ...ledger(), runs: null }, { ...ledger(), wallet: "x" }]) {
+      try {
+        adaptPnlLedger(raw as unknown as Record<string, unknown>, { venue: "coinbase", pair: "ETH-USD" });
+      } catch (error) {
+        refusals.push(error);
+      }
+    }
+    expect(refusals).toHaveLength(3);
+    for (const reason of [...refusals, new Error("paper ledger read failed: 500"), "not an error"]) {
+      const failing = { getPnlLedger: vi.fn().mockRejectedValue(reason) };
+      render(<PaperPnlLedger client={failing} venue="coinbase" pair="ETH-USD" />);
+      const root = screen.getByTestId("paper-pnl-ledger");
+      await waitFor(() => {
+        expect(within(root).getByTestId("paper-pnl-ledger-unavailable")).toBeTruthy();
+      });
+      expect(unlabeledPnl(root)).toEqual([]);
+      cleanup();
+    }
   });
 });
 
@@ -352,7 +422,7 @@ describe("PaperPnlLedger words and layout", () => {
     const how = within(root).getByTestId("paper-pnl-ledger-how").textContent ?? "";
 
     expect(how).toContain("less the average cost of what they sold");
-    expect(how).toContain("Fees on buys and sells come off P&L when they are paid");
+    expect(how).toContain("Fees on buys and on sells are taken off as they are paid");
     expect(how).toContain("at the last paper fill price");
     expect(how).toContain("cash is checked for the whole wallet");
   });

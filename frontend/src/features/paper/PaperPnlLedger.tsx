@@ -96,13 +96,13 @@ function RunRows({ run }: { run: PaperPnlLedgerRun }): JSX.Element {
   return (
     <dl className="kbot-paper-pnl-ledger__rows" data-testid="paper-pnl-ledger-rows">
       <div className="kbot-paper-pnl-ledger__row" data-testid="paper-pnl-ledger-realized">
-        <dt>Realized P&amp;L</dt>
+        <dt>Realized</dt>
         <dd>
           <Money value={run.realized_pnl} quote={quote} />
         </dd>
       </div>
       <div className="kbot-paper-pnl-ledger__row" data-testid="paper-pnl-ledger-unrealized">
-        <dt>Unrealized P&amp;L</dt>
+        <dt>Unrealized</dt>
         <dd>
           <Money value={run.unrealized_pnl} quote={quote} />
           {mark !== null ? (
@@ -258,22 +258,21 @@ export function PaperPnlLedger({
     // A div, not a section: the shell paints every `kbot-` section as a panel
     // (`.kbot-shell__main section[class^="kbot-"]`), and this sits inside one.
     <div className="kbot-paper-pnl-ledger" data-testid="paper-pnl-ledger" role="group" aria-labelledby={headingId}>
-      <div className="kbot-paper-pnl-ledger__head">
-        <h3 className="kbot-paper-pnl-ledger__title" id={headingId}>
-          Paper P&amp;L ledger
-        </h3>
-        <p className="kbot-paper-pnl-ledger__label" data-testid="paper-pnl-ledger-label">
-          Simulated paper fills, not live P&amp;L
-        </p>
-      </div>
+      {/* Every element that says P&L here also says it is not live P&L (J10's honesty check). */}
+      <h3 className="kbot-paper-pnl-ledger__title" id={headingId}>
+        Paper P&amp;L ledger:{" "}
+        <span className="kbot-paper-pnl-ledger__label" data-testid="paper-pnl-ledger-label">
+          simulated fills, not live P&amp;L
+        </span>
+      </h3>
       {state.status === "loading" ? (
         <p className="kbot-paper-pnl-ledger__muted" data-testid="paper-pnl-ledger-loading">
-          Reading paper P&amp;L…
+          Reading the paper ledger…
         </p>
       ) : null}
       {state.status === "failed" ? (
         <p className="kbot-paper-pnl-ledger__muted" data-testid="paper-pnl-ledger-unavailable">
-          Paper P&amp;L ledger unavailable: {state.message}
+          Paper ledger unavailable: {state.message}
         </p>
       ) : null}
       {state.status === "ready" ? (
@@ -340,11 +339,11 @@ function LedgerBody({
       <details className="kbot-paper-pnl-ledger__how" data-testid="paper-pnl-ledger-how">
         <summary>How this is worked out</summary>
         <p>
-          Realized P&amp;L is what sales brought in, less the average cost of what they sold. Fees on
-          buys and sells come off P&amp;L when they are paid; they aren&apos;t part of the cost.
-          Fees the paper wallet recorded are used as they are; for an older fill without one, the
-          fee is derived the way the paper venue charges it. Unrealized P&amp;L values what this run
-          holds at the last paper fill price, before the fee a sale would pay.
+          Realized is what sales brought in, less the average cost of what they sold. Fees on buys
+          and on sells are taken off as they are paid; they aren&apos;t part of the cost. Fees the
+          paper wallet recorded are used as they are; for an older fill without one, the fee is
+          derived the way the paper venue charges it. Unrealized is what this run holds, valued at
+          the last paper fill price, less what it cost, before the fee a sale would pay.
         </p>
         <p>
           Runs on one venue share one paper wallet, funded once by the first run armed there, so

@@ -20,19 +20,12 @@
   color: var(--text);
 }
 
-.kbot-paper-pnl-ledger__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px var(--space-tight);
-  min-width: 0;
-}
-
 .kbot-paper-pnl-ledger__title {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 .kbot-paper-pnl-ledger__label,
@@ -43,8 +36,10 @@
   overflow-wrap: anywhere;
 }
 
+/* The heading's own qualifier: it says paper, simulated and not live in the heading itself. */
 .kbot-paper-pnl-ledger__label {
   font-size: 11.5px;
+  font-weight: 400;
 }
 
 .kbot-paper-pnl-ledger__run {

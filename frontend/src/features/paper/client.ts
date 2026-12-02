@@ -1461,7 +1461,7 @@ function ledgerCount(raw: unknown): number {
 
 function ledgerRecord(raw: unknown, what: string): Record<string, unknown> {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error(`paper P&L ledger ${what} malformed`);
+    throw new Error(`paper ledger ${what} malformed`);
   }
   return raw as Record<string, unknown>;
 }
@@ -1530,11 +1530,11 @@ function adaptLedgerWalletRow(raw: unknown): PaperPnlLedgerWalletRow {
  */
 export function adaptPnlLedger(raw: Record<string, unknown>, select: PaperStatusSelect): PaperPnlLedger {
   if (raw.venue !== select.venue || raw.pair !== select.pair) {
-    throw new Error("paper P&L ledger answered for another market");
+    throw new Error("paper ledger answered for another market");
   }
   const wallet = ledgerRecord(raw.wallet, "wallet");
   if (!Array.isArray(raw.runs) || !Array.isArray(wallet.rows)) {
-    throw new Error("paper P&L ledger body missing runs or wallet rows");
+    throw new Error("paper ledger body missing runs or wallet rows");
   }
   return {
     schema_version: typeof raw.schema_version === "string" ? raw.schema_version : "1",
@@ -1581,7 +1581,7 @@ async function getPaperPnlLedger(select: PaperStatusSelect): Promise<PaperPnlLed
       detail = null;
     }
     throw new Error(
-      typeof detail === "string" && detail !== "" ? detail : `paper P&L ledger failed: ${response.status}`,
+      typeof detail === "string" && detail !== "" ? detail : `paper ledger read failed: ${response.status}`,
     );
   }
   return adaptPnlLedger((await response.json()) as Record<string, unknown>, select);
