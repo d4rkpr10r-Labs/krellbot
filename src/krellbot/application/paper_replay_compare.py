@@ -186,6 +186,10 @@ REASON_TEXT: dict[str, str] = {
     "dataset_ends": "The dataset ends at this bar, so the backtest has no next bar to fill at.",
 }
 _POSITIONS_PAPER_STOP = "Paper's stop filled on this bar and the backtest's did not, so they hold different positions."
+_POSITIONS_FORMING_STOP = (
+    "Paper's stop filled on the still-forming bar after this one, before the tick decided this bar; "
+    "the backtest checks stops on closed bars only, so they hold different positions."
+)
 _POSITIONS_REPLAY_STOP = "The backtest's stop filled on this bar and paper's did not, so they hold different positions."
 
 NOTE_MODELED_PX = (
@@ -636,7 +640,7 @@ def _market_datasets(home: Path, armed: kb_config.ArmedPack, tf: str, recorded: 
             found.append(dataset)
     try:
         catalog = json.loads((home / DATASET_CATALOG_FILENAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         catalog = None
     for dataset_id, value in sorted(catalog.items()) if isinstance(catalog, dict) else []:
         if not isinstance(value, str) or not value:
@@ -783,6 +787,8 @@ def _replay_view(bar: _ReplayBar) -> dict:
         "signal": bar.signal,
         "position": bar.position,
         "action": bar.action,
+        # Why an actionable signal was not queued: ``stop_bar`` or ``dataset_ends``; else ``None``.
+        "held_by": bar.held_by,
         "stop": copy.deepcopy(bar.stop),
         "fill": copy.deepcopy(bar.fill),
     }
@@ -861,7 +867,9 @@ def _classify(bar_ts: int, paper: _PaperBar | None, replay: _ReplayBar | None) -
     if paper.action == "sold_stop_unplaced":
         return _row(bar_ts, CLASS_DECISION_DIFFERS, "stop_unplaced_exit", **both)
     if paper.position != replay.position:
-        if paper.stops and replay.stop is None:
+        if any((stop["trigger_bar_ts"] or 0) > bar_ts for stop in paper.stops):
+            reason = _POSITIONS_FORMING_STOP
+        elif paper.stops and replay.stop is None:
             reason = _POSITIONS_PAPER_STOP
         elif replay.stop is not None and not paper.stops:
             reason = _POSITIONS_REPLAY_STOP
@@ -1038,12 +1046,13 @@ def project_replay_compare(
     except (_LegsDisagree, KeyError, TypeError, ArithmeticError):
         return _unavailable(body, CODE_REPLAY_FILLS_UNAVAILABLE)
 
-    source_kind = result.coverage["source_kind"] if isinstance(result.coverage, dict) else None
+    # Where the candles came from, as the research path itself labels the file it read.
+    source_kind = _text(result.coverage.get("source_kind")) if isinstance(result.coverage, dict) else None
     body["dataset"] = {
         "data_manifest_sha256": chosen.digest,
         "source_kind": source_kind,
         "dataset_id": chosen.dataset_id,
-        "coverage": _window_coverage(chosen, window, tf=tf, armed=armed, source_kind=str(source_kind)),
+        "coverage": _window_coverage(chosen, window, tf=tf, armed=armed, source_kind=source_kind or "unknown"),
     }
     try:
         run_id: str | None = compute_run_id(

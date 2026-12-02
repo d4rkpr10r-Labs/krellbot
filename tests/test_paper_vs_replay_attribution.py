@@ -468,6 +468,7 @@ def test_a_kraken_stop_then_re_entry_on_one_tick_reads_gated_by_the_backtest_sto
     ]
     stop_bar = _bar(body, bars[3])
     assert stop_bar["side"] == "replay" and stop_bar["gate"]["code"] == "stop_bar"
+    assert stop_bar["replay"]["held_by"] == "stop_bar"
     assert stop_bar["gate"]["journaled"] is None
     assert (stop_bar["paper"]["action"], stop_bar["replay"]["action"]) == ("entered", "none")
     (stop,) = [c for c in stop_bar["fill_comparisons"] if c["kind"] == "stop"]
@@ -572,6 +573,55 @@ def test_an_unsent_entry_with_no_journaled_gate_reads_unknown_never_a_guess(home
     assert "reconcile_blocked" in row["reason"]
 
 
+def test_a_paper_stop_on_the_forming_bar_after_a_decision_reads_decision_differs_and_says_so(home: Path) -> None:
+    """A forming bar can fill paper's stop before the tick decides the closed bar before it.
+
+    The tick then buys again on the same tick (parked: docs/milestones/PARKING.md, the J10 ETH stop line);
+    the backtest is still long on that closed bar.
+    """
+    armed = _arm_eth(home)
+    _store_dataset(home, J10_ROWS)
+    ticks = _long_until_exit(armed)[:6]
+    fired = f"stop-ETH-USD-{J10_BARS[7]}"
+    ticks.append(
+        _tick(armed, 6, "entry", entry_qty="0.1", stop_qty="0.1", stop_fill_ids=[fired], owned_qty_after="0.1")
+    )
+    _journal(home, *ticks)
+    wallet = home / "run" / "paper-coinbase.json"
+    wallet.write_text(
+        json.dumps(
+            {
+                "venue": "coinbase",
+                "balances": {"USD": "700"},
+                "open_orders": [],
+                "recent_fills": [
+                    {
+                        "id": fired,
+                        "coid": fired,
+                        "kind": "stop",
+                        "pair": "ETH-USD",
+                        "side": "sell",
+                        "qty": "0.1",
+                        "price": "3100.00",
+                        "stop_price": "3101.55",
+                        "ts_ms": 1,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    row = _bar(_compare(home), J10_BARS[6])
+
+    assert (row["class"], row["reason_code"]) == ("decision_differs", "positions_differ")
+    assert "still-forming bar" in row["reason"]
+    (stop,) = row["paper"]["stops"]
+    assert (stop["price"], stop["trigger"], stop["trigger_bar_ts"]) == ("3100.00", "3101.55", J10_BARS[7])
+    assert (row["paper"]["position"], row["paper"]["action"]) == ("flat", "entered")
+    assert (row["replay"]["position"], row["replay"]["stop"]) == ("long", None)
+
+
 def test_a_different_signal_reads_decision_differs_with_both_decisions(home: Path) -> None:
     armed = _arm_eth(home)
     _store_dataset(home, J10_ROWS)
@@ -608,7 +658,7 @@ def test_a_dataset_that_ends_on_an_actionable_bar_reads_unknown_for_the_replay(h
     row = _bar(_compare(home), J10_BARS[4])
 
     assert (row["class"], row["side"], row["reason_code"]) == ("unknown", "replay", "dataset_ends")
-    assert row["replay"]["action"] == "none"
+    assert row["replay"]["action"] == "none" and row["replay"]["held_by"] == "dataset_ends"
 
 
 def test_ticks_before_the_arm_and_records_that_are_not_evaluations_are_not_bars(home: Path) -> None:
