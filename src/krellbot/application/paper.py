@@ -5288,11 +5288,21 @@ def project_pack_size_preview(
 # that bar. The walk must end on the projection's own quantity; when it does
 # not, the age is not known.
 #
+# The journal can still credit coins the run no longer holds: a sale its ticks
+# never recorded (a second paper stop fill on one forming bar shares the first
+# one's fill id, so the tick takes it as already counted). So two more checks
+# stand between a journal quantity and a number on screen. The run's newest tick
+# must have counted the same quantity as owned (``owned_qty_after``: the wallet's
+# coin, bounded by the journal), and a readable paper wallet must hold at least
+# that much of the coin. Otherwise the age is not known (``history_unclear``).
+#
 # Age is counted in closed bars of the pack's timeframe, from the opening bar to
 # the newest bar the run's journal saw. Never from a clock, so two reads of the
-# same journal agree, and bars a scheduler skipped still count. A stop fill counts
-# once a tick records it (a paper tick records one in the tick that sees it).
-# Reads the config, the journal and the armed pack; writes nothing.
+# same journal agree, and bars a scheduler skipped still count. ``opened_bar_ts``
+# is the open time of the bar the buy was decided on; the buy fills as that bar
+# closes, so the screen dates the position from the bar's close.
+# Reads the config, the journal, the armed pack and the paper wallet; writes
+# nothing.
 
 POSITION_AGE_HELD = "held"
 POSITION_AGE_FLAT = "flat"
@@ -5300,7 +5310,8 @@ POSITION_AGE_UNKNOWN = "unknown"
 POSITION_AGE_NOT_ARMED = "not_armed"
 # Why an age is ``unknown``.
 POSITION_AGE_OWNERSHIP_AMBIGUOUS = "ownership_ambiguous"  # the ownership projection can't attribute the journal
-POSITION_AGE_HISTORY_UNCLEAR = "history_unclear"  # the run's records don't walk to the quantity it is credited
+# The run's records don't walk to the quantity it is credited, or its newest tick or its wallet holds another.
+POSITION_AGE_HISTORY_UNCLEAR = "history_unclear"
 POSITION_AGE_ENTRY_BAR_UNKNOWN = "entry_bar_unknown"  # the buy that opened the position names no bar
 POSITION_AGE_TIMEFRAME_UNKNOWN = "timeframe_unknown"  # the armed pack's timeframe can't be read
 POSITION_AGE_BARS_OFF_TIMEFRAME = "bars_off_timeframe"  # its bar times are not whole bars of that timeframe apart
@@ -5348,6 +5359,42 @@ def _walk_position_age(ticks: list[dict]) -> _PositionAgeWalk | None:
     return _PositionAgeWalk(qty=qty, opened_bar_ts=opened if qty > 0 else None, latest_bar_ts=latest)
 
 
+# No tick of the run records the quantity it counted as owned (only reconcile records, or none yet).
+_POSITION_AGE_NOT_COUNTED = object()
+
+
+def _position_age_last_counted(ticks: list[dict]) -> object:
+    """``owned_qty_after`` of the run's newest tick that records one, read as the ownership projection reads quantities.
+
+    It is what that tick counted as owned: the wallet's coin, bounded by the
+    journal. ``None`` when it can't be read; ``_POSITION_AGE_NOT_COUNTED`` when
+    no tick records one.
+    """
+    from krellbot.run.reconcile import _qty
+
+    for record in reversed(ticks):
+        if "owned_qty_after" in record["detail"]:
+            return _qty(record["detail"], "owned_qty_after")
+    return _POSITION_AGE_NOT_COUNTED
+
+
+def _position_age_wallet_coin(home: Path, armed: kb_config.ArmedPack) -> Decimal | None:
+    """How much of the pair's coin the paper wallet holds now; ``None`` without a wallet that can be read.
+
+    A readable wallet with no balance for the coin holds none. The tick owns
+    ``min(wallet, journal)`` (``run.reconcile.reconcile_owned_qty``), so a
+    wallet holding less than the journal credits means a sale the journal has
+    not recorded.
+    """
+    if not (Path(home) / "run" / f"paper-{armed.venue}.json").is_file():
+        return None
+    balances = _read_paper_wallet(home, armed.venue).get("balances")
+    if not isinstance(balances, dict):
+        return None
+    held = _wallet_decimal(balances.get(base_quote(armed.pair)[0], "0"))
+    return held if held is not None and held >= 0 else None
+
+
 def _position_age_body(
     *,
     venue: str,
@@ -5383,7 +5430,9 @@ def project_position_age(home: Path, *, venue: str, pair: str) -> dict:
     (the newest bar the run's journal saw), the pack's ``timeframe`` and
     ``age_bars``, the closed bars of that timeframe between the two. ``flat``
     when the run owns nothing. ``unknown`` with a ``reason`` when the age can't
-    be worked out: what is known is still given, never a guess. ``not_armed``
+    be worked out, including when the run's newest tick or its paper wallet
+    holds other than the journal credits: what is known is still given, never
+    a guess. ``not_armed``
     when no paper run is armed on the market; a live arm is never read, and a
     stopped run's pack (and so its timeframe) is no longer on record.
 
@@ -5404,10 +5453,17 @@ def project_position_age(home: Path, *, venue: str, pair: str) -> dict:
     ownership = project_ownership(home, identity)
     if ownership.ambiguous:
         return body(POSITION_AGE_UNKNOWN, reason=POSITION_AGE_OWNERSHIP_AMBIGUOUS)
+    ticks = _paper_run_ticks(home, armed)
+    counted = _position_age_last_counted(ticks)
+    if counted is not _POSITION_AGE_NOT_COUNTED and counted != ownership.attributable_qty:
+        return body(POSITION_AGE_UNKNOWN, reason=POSITION_AGE_HISTORY_UNCLEAR)
     if ownership.attributable_qty <= 0:
         return body(POSITION_AGE_FLAT)
-    walk = _walk_position_age(_paper_run_ticks(home, armed))
+    walk = _walk_position_age(ticks)
     if walk is None or walk.qty != ownership.attributable_qty:
+        return body(POSITION_AGE_UNKNOWN, reason=POSITION_AGE_HISTORY_UNCLEAR)
+    coin = _position_age_wallet_coin(home, armed)
+    if coin is not None and coin < walk.qty:
         return body(POSITION_AGE_UNKNOWN, reason=POSITION_AGE_HISTORY_UNCLEAR)
     pack_timeframe = _preview_run(armed).timeframe  # the armed pack's, read as the tick reads it
     timeframe = pack_timeframe if isinstance(pack_timeframe, str) and pack_timeframe in TF_MS else None

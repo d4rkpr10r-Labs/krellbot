@@ -7,21 +7,26 @@ of the pack's timeframe from that bar to the newest bar the run's journal saw.
 
 The contract pinned here:
 
-  1. An entry, adds, partial exits, a full exit then a re-entry, a stop fill
-     (alone, and with a re-entry on the same bar) and a journal that never
-     reached zero each date the position to the right bar.
+  1. An entry, adds, partial exits, an oversell, a full exit then a re-entry, a
+     stop fill (alone, and with a re-entry on the same bar) and a journal that
+     never reached zero each date the position to the right bar.
   2. Whether anything is held is the ownership projection's call
      (``run.reconcile.project_ownership``). A journal it calls ambiguous gives
      no opening bar and says why, and nothing held is ``flat``. Other runs'
-     records and external inventory never date this position.
+     records and external inventory never date this position. When the run's
+     newest tick counted another quantity as owned, or the paper wallet holds
+     less of the coin than the journal credits, the age is not known: the
+     journal is crediting a sale it never recorded.
   3. Age is closed bars of the pack's timeframe, never wall clock: bars the
      journal skipped still count, reads at two clock times agree, and a
      timeframe that can't be read or bar times off it are ``unknown``.
-  4. A paused run still has its age. A market with no paper run, a live arm
-     and a stopped run are ``not_armed``.
+  4. A paused run still has its age, and so does the same pack armed again
+     while it holds. A market with no paper run, a live arm and a stopped run
+     are ``not_armed``.
   5. On the engine's own ticks over the J10 ETH fixture (buy, stop fill, buy,
      signal exit, buy), the age after every tick is what the paper wallet's
-     own fills say.
+     own fills say. When two stops fill on one forming bar and the engine never
+     journals the second sale, the age is never a number.
   6. The route: the session gate, a 400 in the house error shape, a closed
      body, the pinned paper reads unchanged, and reading writes nothing.
 
@@ -274,6 +279,29 @@ def test_a_reconciled_entry_is_dated_to_the_bar_of_its_intent(home: Path) -> Non
     assert _age(home) == _held(_bar(1), _bar(4), 3)
 
 
+def test_a_reconciled_entry_recorded_last_still_ages_to_the_newest_bar(home: Path) -> None:
+    # The bar's own tick was already journaled, so the reconcile record is the run's last record.
+    _arm(home)
+    _journal(
+        home,
+        _tick(_bar(1)),
+        _tick(_bar(2)),
+        _tick(_bar(3)),
+        _tick(_bar(1), entry="2", reason="reconciled", resolved_coid="c-1", entry_coid="c-1"),
+    )
+
+    assert _age(home) == _held(_bar(1), _bar(3), 2)
+
+
+def test_a_sale_of_more_than_was_held_leaves_nothing_and_a_later_buy_opens_anew(home: Path) -> None:
+    # The ownership projection floors at zero after an oversell, and so does the walk.
+    _arm(home)
+    _journal(home, _tick(_bar(1), entry="5"), _tick(_bar(2), exit="7"), _tick(_bar(4), entry="3"), _tick(_bar(5)))
+
+    assert project_ownership(home, OwnershipIdentity(PACK, "kraken", "SUIUSD", "paper")).attributable_qty == 3
+    assert _age(home) == _held(_bar(4), _bar(5), 1)
+
+
 # ---- 2: ownership is the projection's; ambiguity and other identities ----------
 
 
@@ -345,6 +373,77 @@ def test_records_the_walk_cannot_square_with_the_ownership_projection_are_not_da
 
     assert project_ownership(home, OwnershipIdentity(PACK, "kraken", "SUIUSD", "paper")).attributable_qty == 2
     assert _age(home) == _blank("unknown", reason="history_unclear")
+
+
+def _wallet(home: Path, **balances: str) -> None:
+    path = home / "run" / "paper-kraken.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state = {"venue": "kraken", "balances": {"USD": "500", **balances}, "open_orders": [], "recent_fills": []}
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("counted", "held"),
+    [("0", False), ("3", False), ("lots", False), ("5", True), ("5.000", True)],
+    ids=["tick-sold-it", "tick-counted-less", "unreadable", "agrees", "agrees-other-spelling"],
+)
+def test_a_newest_tick_that_counted_another_quantity_leaves_the_age_unknown(
+    home: Path, counted: str, held: bool
+) -> None:
+    # The journal credits 5; the run's newest tick says what it counted as owned after it ran.
+    _arm(home)
+    _journal(home, _tick(_bar(1), entry="5", owned_qty_after="5"), _tick(_bar(2), owned_qty_after=counted))
+
+    expected = _held(_bar(1), _bar(2), 1) if held else _blank("unknown", reason="history_unclear")
+    assert _age(home) == expected
+
+
+def test_a_tick_that_counted_coins_the_journal_never_bought_is_not_shown_as_flat(home: Path) -> None:
+    # The journal credits nothing, but the run's tick counted 2 as owned (its resting stop shows them).
+    _arm(home)
+    _journal(home, _tick(_bar(1), owned_qty_after="0"), _tick(_bar(2), owned_qty_after="2"))
+
+    assert _age(home) == _blank("unknown", reason="history_unclear")
+
+
+def test_only_ticks_that_count_ownership_are_checked(home: Path) -> None:
+    # A feed failure or a reconcile record carries no owned_qty_after: the newest tick that does is the one read.
+    _arm(home)
+    _journal(
+        home,
+        _tick(_bar(1), entry="5", owned_qty_after="5"),
+        _tick(_bar(2), owned_qty_after="5"),
+        _tick(_bar(3), reason="fetch_error"),
+    )
+
+    assert _age(home) == _held(_bar(1), _bar(3), 2)
+
+
+@pytest.mark.parametrize(
+    ("coins", "held"),
+    [({"SUI": "2"}, False), ({}, False), ({"SUI": "5"}, True), ({"SUI": "105"}, True)],
+    ids=["wallet-holds-less", "wallet-holds-none", "wallet-agrees", "wallet-holds-external-too"],
+)
+def test_a_wallet_holding_less_than_the_journal_credits_leaves_the_age_unknown(
+    home: Path, coins: dict, held: bool
+) -> None:
+    # A sale the journal never recorded: the paper wallet sold the coins, the journal still credits 5.
+    _arm(home)
+    _journal(home, _tick(_bar(1), entry="5"), _tick(_bar(2)))
+    _wallet(home, **coins)
+
+    expected = _held(_bar(1), _bar(2), 1) if held else _blank("unknown", reason="history_unclear")
+    assert _age(home) == expected
+
+
+def test_a_wallet_that_cannot_be_read_leaves_the_journal_and_its_ticks_to_say(home: Path) -> None:
+    _arm(home)
+    _journal(home, _tick(_bar(1), entry="5", owned_qty_after="5"), _tick(_bar(2), owned_qty_after="5"))
+    wallet = home / "run" / "paper-kraken.json"
+    wallet.parent.mkdir(parents=True, exist_ok=True)
+    wallet.write_text("{not json", encoding="utf-8")
+
+    assert _age(home) == _held(_bar(1), _bar(2), 1)
 
 
 # ---- 3: closed bars of the pack's timeframe, never the clock --------------------
@@ -518,6 +617,129 @@ def test_engine_ticks_over_the_j10_fixture_age_as_the_wallets_own_fills_say(home
     # The fixture really walks the five steps, and ends holding.
     assert events == ["buy", "stop", "buy", "exit", "buy"], events
     assert held > 0
+
+
+class _EthDesk:
+    """Coinbase ETH-USD paper ticks over hand-made 1h bars, on a pinned tick clock.
+
+    A bar is ``open 100, high 101, low 99.5, close 100, volume 100`` unless set.
+    The pack buys on ``volume > 150`` while the close is above the 2-bar mean
+    low, sells on ``volume < 50`` and rests a 5% stop.
+    """
+
+    def __init__(self, home: Path, monkeypatch: pytest.MonkeyPatch, *, bars: int) -> None:
+        self.home = home
+        self.monkeypatch = monkeypatch
+        self.rows = {i: ("100", "101", "99.5", "100", "100") for i in range(bars)}
+        self.csvs = 0
+        _seed_rules(home, "coinbase", "ETH-USD", "ETH", "USD")
+
+    @staticmethod
+    def pack(version: str = "1.0.0") -> dict:
+        return {
+            "schema_version": 1,
+            "id": "age-eth",
+            "version": version,
+            "label": "age-eth",
+            "author": "paper position age tests",
+            "timeframe": "1h",
+            "indicators": {"floor": {"fn": "sma", "src": "low", "len": 2}},
+            "entry": {"all": [["volume", ">", 150], ["close", ">", "floor"]]},
+            "exit": ["volume", "<", 50],
+            "risk": {"max_account_pct": 40, "stop": {"type": "pct", "pct": 5}},
+            "markets": [{"venue": "coinbase", "pair": "ETH-USD"}],
+        }
+
+    def arm(self, version: str = "1.0.0") -> None:
+        path = self.home / f"age-eth-{version}.json"
+        path.write_text(json.dumps(self.pack(version)), encoding="utf-8")
+        armed = PaperService(home=self.home).arm(
+            path, venue="coinbase", mode="paper", paper_balance=Decimal(1000), correlation_id="age-eth"
+        )
+        assert armed.ok, (armed.code, armed.message)
+
+    def tick(self, closed: int, *, forming: int | None = None) -> None:
+        """Tick on bars ``0..closed``; with ``forming``, half way through that bar, which is in the feed too."""
+        import krellbot.run as kb_run
+        from krellbot.cli import cmd_tick
+
+        shown = [*range(closed + 1), *([] if forming is None else [forming])]
+        lines = ["ts_ms,open,high,low,close,volume"] + [",".join([str(_bar(i)), *self.rows[i]]) for i in shown]
+        self.csvs += 1
+        csv = self.home / "data" / f"age-eth-{self.csvs:03d}.csv"
+        csv.parent.mkdir(exist_ok=True)
+        csv.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        now_ms = _bar(forming) + HOUR_MS // 2 if forming is not None else _bar(closed + 1) + 60_000
+        self.monkeypatch.setattr(kb_run, "_now_seconds", lambda: now_ms / 1000)
+        assert (
+            cmd_tick(["--venue", "coinbase", "--offline-candles", str(csv)], fetch=_no_fetch, transport=object()) == 0
+        )
+
+    def age(self) -> dict:
+        return project_position_age(self.home, venue="coinbase", pair="ETH-USD")
+
+    def wallet(self) -> dict:
+        return json.loads((self.home / "run" / "paper-coinbase.json").read_text(encoding="utf-8"))
+
+
+def _short(body: dict) -> tuple:
+    return body["state"], body["opened_bar_ts"], body["latest_bar_ts"], body["age_bars"], body["reason"]
+
+
+def test_two_stops_on_one_forming_bar_never_show_a_number_for_a_sale_the_journal_missed(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop fills on a forming bar, the same tick buys again, and the new stop fills on that bar too.
+
+    The paper venue names both stop fills ``stop-ETH-USD-<forming bar>``, so the
+    tick takes the second as already counted and never journals that sale
+    (parked: the engine's duplicate stop fill id). The journal then credits ETH
+    the wallet sold. From that tick on, the age is not known, never a number.
+    """
+    desk = _EthDesk(home, monkeypatch, bars=12)
+    desk.arm()
+    desk.rows[3] = ("100", "101", "99.5", "100", "200")  # buy on bar 3
+    desk.rows[5] = ("100", "101", "99.5", "100", "200")  # still long on bar 5
+    desk.rows[6] = ("100", "101", "90", "100", "100")  # forming bar 6 falls through both stops
+    desk.rows[9] = ("100", "101", "99.5", "100", "200")  # buy again on bar 9
+    for closed in range(5):
+        desk.tick(closed)
+    assert _short(desk.age()) == ("held", _bar(3), _bar(4), 1, None)
+
+    desk.tick(5, forming=6)
+
+    stops = [f for f in desk.wallet()["recent_fills"] if f.get("kind") == "stop"]
+    assert len(stops) == 2 and stops[0]["id"] == stops[1]["id"], stops  # the engine's duplicate id
+    identity = OwnershipIdentity("age-eth", "coinbase", "ETH-USD", "paper")
+    assert Decimal(desk.wallet()["balances"]["ETH"]) == 0 < project_ownership(home, identity).attributable_qty
+    assert _short(desk.age()) == ("unknown", None, None, None, "history_unclear")
+
+    for closed in range(6, 11):
+        desk.tick(closed)
+        assert _short(desk.age()) == ("unknown", None, None, None, "history_unclear"), closed
+    # Bar 9 bought again: the wallet holds ETH, but the journal still credits the sale it missed.
+    assert Decimal(desk.wallet()["balances"]["ETH"]) > 0
+
+
+def test_the_same_pack_armed_again_while_it_holds_keeps_the_age(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Stop paper run leaves the position in place; arming the same pack again (a new version)
+    # manages it again, and the ownership identity excludes the version, so the age carries on.
+    desk = _EthDesk(home, monkeypatch, bars=10)
+    desk.arm()
+    desk.rows[3] = ("100", "101", "99.5", "100", "200")  # buy on bar 3
+    for closed in range(5):
+        desk.tick(closed)
+    assert _short(desk.age()) == ("held", _bar(3), _bar(4), 1, None)
+
+    assert PaperService(home=home).disarm(venue="coinbase", pair="ETH-USD").ok
+    assert desk.age()["state"] == "not_armed"
+    desk.arm("1.1.0")
+    assert _short(desk.age()) == ("held", _bar(3), _bar(4), 1, None)
+
+    desk.tick(6)
+
+    assert _short(desk.age()) == ("held", _bar(3), _bar(6), 3, None)
+    assert Decimal(desk.wallet()["balances"]["ETH"]) > 0
 
 
 # ---- 6: the route --------------------------------------------------------------
