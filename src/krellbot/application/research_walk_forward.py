@@ -158,6 +158,10 @@ FOLD_RULE = (
     "out_of_sample_bars bars after the one before. Bars after the last full out-of-sample window are not used."
 )
 GAP_RULE = "The gap is the chosen trial's in-sample value less its out-of-sample value."
+# Why a cancelled walk-forward holds every fold and an aggregate: the cancel came after the last fold.
+CANCELLED_AFTER_COMPLETE_NOTE = (
+    "The cancel arrived after every fold had run, so it stopped nothing: every fold and the aggregate are on record."
+)
 AGGREGATE_RULE = (
     "Each mean is over the folds whose out-of-sample run scored and that have both values for the metric; "
     "the gap's mean is the in-sample mean less the out-of-sample mean."
@@ -799,7 +803,11 @@ def walk_forward_view(ledger: dict, document: dict, *, state: str | None = None)
     walk-forward out-of-sample, simulated), its gap, and its in-sample sweep
     as ``GET /api/v1/jobs/{id}/sweep`` would serve it (``sweep_view``, with
     the fold's own ledger records); then the aggregate and the whole ledger.
-    Labels are derived here on every read and never written.
+    Labels are derived here on every read and never written. ``note`` is
+    plain words for a job ``state`` the record would otherwise contradict: a
+    walk-forward whose job reads cancelled though every fold ran, because the
+    cancel came after the last one (``CANCELLED_AFTER_COMPLETE_NOTE``, as
+    M29.9 says for a sweep); ``None`` otherwise.
     """
 
     records = ledger.get("records") if isinstance(ledger.get("records"), list) else []
@@ -834,6 +842,7 @@ def walk_forward_view(ledger: dict, document: dict, *, state: str | None = None)
         "trial_count": document.get("trial_count"),
         "complete": document.get("complete") is True,
         "stopped": document.get("stopped"),
+        "note": CANCELLED_AFTER_COMPLETE_NOTE if state == "cancelled" and document.get("complete") is True else None,
         "folds": folds,
         "aggregate": document.get("aggregate"),
         "gap_rule": document.get("gap_rule"),
@@ -842,6 +851,7 @@ def walk_forward_view(ledger: dict, document: dict, *, state: str | None = None)
 
 
 __all__ = [
+    "CANCELLED_AFTER_COMPLETE_NOTE",
     "CODE_HOLDOUT_LOCKED_MID_RUN",
     "CODE_HOLDOUT_OVERLAP",
     "CODE_INVALID_WALK_FORWARD",

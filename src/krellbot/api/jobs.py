@@ -132,6 +132,7 @@ from krellbot.application.research_walk_forward import (
 from krellbot.paths import atomic_write
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
 from krellbot.research.holdout_locks import (
+    CODE_HOLDOUT_LOCK_CHANGED,
     CODE_HOLDOUT_LOCK_NOT_SAVED,
     CODE_HOLDOUT_NOT_LOCKED,
     REVEALED_BY_WORKSTATION,
@@ -1839,7 +1840,8 @@ class JobManager:
         ledger, document = stored
         try:
             view = walk_forward_view(ledger, document, state=state)
-        except (AttributeError, KeyError, TypeError):
+        except (AttributeError, KeyError, TypeError, ValueError):
+            # Not the shape the runner writes (a hand-edited file): unavailable, never a guess.
             return None
         return {"state": state, "walk_forward": view}
 
@@ -1855,7 +1857,9 @@ class JobManager:
         and lays out the folds over its bars (``plan_folds``): too few bars
         for one fold or more than the fold cap is refused with the arithmetic,
         and a fold window that overlaps the strategy's locked holdout, or the
-        holdout bounds the request declares, is refused ``holdout_overlap``.
+        holdout bounds the request declares, is refused ``holdout_overlap``;
+        declared bounds that differ from the lock are refused
+        ``holdout_lock_changed``.
         What cannot be resolved here (a revision the draft store does not
         hold, a market, a dataset that cannot be read, a window that is not
         whole numbers) is the runner's to refuse; it plans and checks the
@@ -1954,22 +1958,38 @@ class JobManager:
         return holdout_lock_key(pack, venue=venue, pair=resolved_pair, timeframe=tf)
 
     def _walk_forward_holdout_refusal(self, key: Any, plan: FoldPlan, declared: tuple[Any, Any]) -> dict | None:
-        """``holdout_overlap`` when a fold window overlaps the locked holdout or the declared bounds; else ``None``.
+        """Why the folds may not run against the holdout, or ``None``; read-only.
 
-        Read-only. A lock file that cannot be read refuses with M29.6's code
-        and words, as every research run would.
+        ``holdout_lock_changed`` when the request declares other bounds than
+        the strategy's lock (every run would refuse them), ``holdout_overlap``
+        when a fold window overlaps the locked holdout or the declared bounds.
+        A lock file that cannot be read refuses with M29.6's code and words,
+        as every research run would.
         """
 
+        first, last = declared
         if key is not None:
             try:
                 lock = read_holdout_locks(self._home).get(key)
             except HoldoutLockRefusal as exc:
                 return {"code": exc.code, "message": refusal_message(exc.code, key)}
             if lock is not None:
+                if (
+                    type(first) is int
+                    and type(last) is int
+                    and (first, last)
+                    != (
+                        lock.holdout_from_ms,
+                        lock.holdout_to_ms,
+                    )
+                ):
+                    return {
+                        "code": CODE_HOLDOUT_LOCK_CHANGED,
+                        "message": refusal_message(CODE_HOLDOUT_LOCK_CHANGED, key),
+                    }
                 overlap = plan_overlap(plan, lock.holdout_from_ms, lock.holdout_to_ms)
                 if overlap is not None:
                     return plan_overlap_refusal(*overlap, market=key.words())
-        first, last = declared
         if type(first) is int and type(last) is int and first <= last:
             overlap = plan_overlap(plan, first, last)
             if overlap is not None:

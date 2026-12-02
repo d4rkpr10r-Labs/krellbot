@@ -111,6 +111,7 @@ VIEW_KEYS = {
     "trial_count",
     "complete",
     "stopped",
+    "note",
     "folds",
     "aggregate",
     "gap_rule",
@@ -533,6 +534,7 @@ def test_each_fold_picks_by_the_sweep_s_rule_in_sample_and_scores_the_choice_on_
     body = _walk_forward_body(app, csrf, session, job_id)
     view = body["walk_forward"]
     assert body["state"] == "succeeded" and view["complete"] is True and view["stopped"] is None
+    assert view["note"] is None
     assert view["basis"] == "backtest" and view["labels"] == ["simulated"]
     assert view["trial_count"] == 12 and len(view["folds"]) == 4
     assert view["selection"]["metric"] == "total_return_pct" and view["selection"]["cost_scenario"] == 0
@@ -743,10 +745,20 @@ def test_the_aggregate_of_a_walk_forward_is_its_folds_figures_by_the_hand_rule(h
 
 def test_a_fold_window_over_the_locked_holdout_is_refused_with_400_before_any_job_exists(home: Path) -> None:
     csv_path, pack_path, stamps = _wf_inputs(home)
-    _lock(home, stamps[22], stamps[23])
     ran: list[dict] = []
     app = _build_app(home, runner=lambda request: ran.append(request) or {"ok": True, "result_ref": "synthetic"})
     csrf, session = _bootstrap_session(app)
+    # The holdout bounds a request declares guard the folds before any lock exists.
+    status, body = _submit_job(
+        app,
+        csrf,
+        session,
+        _walk_forward(pack_path, csv_path, stamps, holdout_from_ms=stamps[5], holdout_to_ms=stamps[5]),
+    )
+    assert (status, body["code"]) == (400, "holdout_overlap"), body
+    assert body["message"].startswith("Fold 1's in-sample window overlaps the holdout this request declares")
+    _assert_no_job(app, home, csrf, session)
+    _lock(home, stamps[22], stamps[23])
     # Eight in-sample and four out-of-sample bars over all 24: fold 4 is scored on bars 20 to 23.
     payload = _walk_forward(pack_path, csv_path, stamps, to_ms=stamps[23], in_sample_bars=8)
     status, body = _submit_job(app, csrf, session, payload)
@@ -761,16 +773,6 @@ def test_a_fold_window_over_the_locked_holdout_is_refused_with_400_before_any_jo
             ),
         },
     )
-    _assert_no_job(app, home, csrf, session)
-    # The holdout bounds a request declares guard the same way, before any lock exists.
-    status, body = _submit_job(
-        app,
-        csrf,
-        session,
-        _walk_forward(pack_path, csv_path, stamps, holdout_from_ms=stamps[5], holdout_to_ms=stamps[5]),
-    )
-    assert (status, body["code"]) == (400, "holdout_overlap"), body
-    assert body["message"].startswith("Fold 1's in-sample window overlaps the holdout this request declares")
     _assert_no_job(app, home, csrf, session)
     assert ran == []
     # Six and four over all 24 bars leaves bars 22 and 23 unused: no fold touches the lock, so it is accepted.
@@ -1084,7 +1086,7 @@ def test_a_cancel_between_folds_records_every_later_fold_unrun_and_computes_no_a
     assert len(view["ledger"]) == 12
     assert [r["state"] for r in view["ledger"]] == ["succeeded"] * 3 + ["cancelled"] * 9
     assert view["complete"] is False and view["aggregate"] is None
-    assert view["stopped"]["code"] == "cancelled"
+    assert view["stopped"]["code"] == "cancelled" and view["note"] is None
     # Nothing ran after fold 1.
     assert len(windows) == 4
 
@@ -1223,8 +1225,14 @@ def test_the_walk_forward_route_keeps_the_read_gate_and_answers_unknown_and_othe
         404,
         {"code": "not_a_sweep", "message": "This job is not a sweep."},
     )
+    # A hand-edited file that is not the shape the runner writes reads unavailable, never a 500.
+    document_path = home / "research-sweeps" / job_id / "walk-forward.json"
+    document = json.loads(document_path.read_text(encoding="utf-8"))
+    document["folds"][0]["out_of_sample_result"] = ["abc"]
+    document_path.write_text(json.dumps(document), encoding="utf-8")
+    assert _get(app, path, headers) == (404, WALK_FORWARD_UNAVAILABLE)
     # Files that are gone read unavailable, never a guess.
-    (home / "research-sweeps" / job_id / "walk-forward.json").unlink()
+    document_path.unlink()
     assert _get(app, path, headers) == (404, WALK_FORWARD_UNAVAILABLE)
     # A folder is built only from a known, well-formed job id.
     manager = JobManager(home=home)
@@ -1414,3 +1422,183 @@ def test_single_backtests_stay_byte_identical_beside_a_walk_forward(home: Path, 
     assert _canonical(costs) == pinned["costs"]
     assert _canonical(analytics) == pinned["analytics"]
     assert _canonical(fills) == pinned["fills"]
+
+
+# ---------------------------------------------------------------------------
+# 9. Cost scenarios, changed bytes, the fold cap's edge, the time limit before
+#    an out-of-sample run, a late cancel, and a lock the request contradicts
+# ---------------------------------------------------------------------------
+
+TWO_SCENARIOS = [{"fee_bps": 10, "slippage_bps": 20}, {"fee_bps": 300, "slippage_bps": 300}]
+
+
+def test_with_two_cost_scenarios_each_fold_picks_and_scores_at_the_first(home: Path) -> None:
+    csv_path, pack_path, stamps = _wf_inputs(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    payload = _walk_forward(pack_path, csv_path, stamps, fee_bps=None, slippage_bps=None, cost_scenarios=TWO_SCENARIOS)
+    job_id = _run(app, csrf, session, payload)
+    view = _walk_forward_body(app, csrf, session, job_id)["walk_forward"]
+    # Three variants at two scenarios: six trials a fold, 24 in all.
+    assert view["trial_count"] == 24 and view["plan"]["fold_count"] == 4
+    differs = 0
+    for fold in view["folds"]:
+        trials = fold["sweep"]["trials"]
+        assert len(trials) == 6 and [t["cost_scenario"] for t in trials] == [0, 1] * 3
+        chosen = best_trial(trials, "total_return_pct", 0)
+        # The choice is made at the first scenario, and its in-sample figures are that scenario's.
+        assert fold["chosen"]["trial_id"] == chosen["trial_id"] and fold["chosen"]["cost_scenario"] == 0
+        assert fold["in_sample_metrics"] == chosen["metrics"]
+        # The out-of-sample run scores the chosen variant at the first scenario's costs, never another's.
+        run = fold["out_of_sample_result"]["run"]
+        assert (run["inputs"]["fee_bps"], run["inputs"]["slippage_bps"]) == (10, 20)
+        assert run["inputs"]["pack_sha256"] == chosen["pack_sha256"]
+        # The best under the second scenario is reported, and never feeds the out-of-sample run.
+        (first_best, second_best) = (row["best"] for row in fold["sweep"]["best_by_cost_scenario"])
+        assert first_best["trial_id"] == chosen["trial_id"]
+        assert second_best["cost_scenario"] == 1 and second_best["run_id"] != run["run_id"]
+        if second_best["parameters"] != chosen["parameters"]:
+            differs += 1
+            second_pack = next(t["pack_sha256"] for t in trials if t["trial_id"] == second_best["trial_id"])
+            assert run["inputs"]["pack_sha256"] != second_pack
+        # The gap compares the chosen trial's in-sample figure with its own out-of-sample one.
+        in_text = _decimal_text(chosen["metrics"]["total_return_pct"])
+        out_text = _decimal_text(fold["out_of_sample_result"]["metrics"]["total_return_pct"])
+        assert fold["gap"]["total_return_pct"] == format(Decimal(in_text) - Decimal(out_text), "f")
+    # The costs change the winner in some fold, so the pin above is not empty.
+    assert differs >= 1
+
+
+def test_dataset_bytes_that_change_after_the_walk_forward_read_them_refuse_it_with_no_fold_run(
+    home: Path, monkeypatch
+) -> None:
+    csv_path, pack_path, stamps = _wf_inputs(home)
+    original = jobs_module._dataset_identity
+    changed = csv_path.read_bytes().replace(b"6.30,300", b"6.31,300")
+
+    def identity_then_change(path: Path) -> dict:
+        resolved = original(path)
+        # The runner has hashed the bytes; they change before it lays the folds out.
+        Path(path).write_bytes(changed)
+        return resolved
+
+    monkeypatch.setattr(jobs_module, "_dataset_identity", identity_then_change)
+    monkeypatch.setattr(ResearchService, "_run", lambda *_a, **_k: pytest.fail("no trial may run"))
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    job_id = _run(app, csrf, session, _walk_forward(pack_path, csv_path, stamps), expect="failed")
+    assert _get_job(app, csrf, session, job_id)[1]["error"] == {
+        "code": "dataset_changed",
+        "message": "The dataset changed while the walk-forward read it, so no fold ran.",
+    }
+    assert not (home / "research-sweeps").exists()
+
+
+def test_eight_folds_are_accepted_and_nine_are_refused(home: Path) -> None:
+    stamps = [1_000 + 10 * n for n in range(20)]
+    # Two in-sample and two out-of-sample bars: 18 bars make eight folds, 20 make nine.
+    assert wf.fold_plan_refusal(wf.plan_folds(stamps[:18], in_sample_bars=2, out_of_sample_bars=2)) is None
+    nine = wf.plan_folds(stamps, in_sample_bars=2, out_of_sample_bars=2)
+    assert nine.fold_count == 9 and wf.fold_plan_refusal(nine)["code"] == "walk_forward_too_many_folds"
+
+    csv_path, pack_path, data = _wf_inputs(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    eight = _walk_forward(pack_path, csv_path, data, to_ms=data[17], in_sample_bars=2, out_of_sample_bars=2)
+    job_id = _run(app, csrf, session, eight)
+    view = _walk_forward_body(app, csrf, session, job_id)["walk_forward"]
+    assert view["plan"]["fold_count"] == 8 and len(view["folds"]) == 8 and view["plan"]["unused_bars"] == 0
+    status, body = _submit_job(app, csrf, session, {**eight, "to_ms": data[19]})
+    assert (status, body["code"]) == (400, "walk_forward_too_many_folds"), body
+    assert "would run 9 folds" in body["message"]
+
+
+def test_the_time_limit_is_checked_again_before_each_out_of_sample_run(home: Path, monkeypatch) -> None:
+    csv_path, pack_path, stamps = _wf_inputs(home)
+    calls = _on_run(monkeypatch, lambda _request, _result: None)
+    # The limit passes once fold 1's three in-sample trials are done, before its out-of-sample run.
+    monkeypatch.setattr(jobs_module, "_sweep_clock", lambda: 0.0 if calls["runs"] < 3 else 1_000.0)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    job_id = _run(app, csrf, session, _walk_forward(pack_path, csv_path, stamps), expect="failed")
+    assert _get_job(app, csrf, session, job_id)[1]["error"]["code"] == "walk_forward_time_limit"
+    view = _walk_forward_body(app, csrf, session, job_id)["walk_forward"]
+    first = view["folds"][0]
+    # Fold 1 chose its variant, then scored nothing out of sample: no run started after the limit.
+    assert [t["state"] for t in first["sweep"]["trials"]] == ["succeeded"] * 3 and first["chosen"] is not None
+    result = first["out_of_sample_result"]
+    assert (result["status"], result["code"], result["run"]) == ("not_scored", "sweep_time_limit", None)
+    assert result["message"] == (
+        "The walk-forward reached its time limit before this fold's out-of-sample window was scored."
+    )
+    assert calls["runs"] == 3 and view["aggregate"] is None
+
+
+def test_a_cancel_after_every_fold_ran_reads_cancelled_and_says_why_the_folds_stand(home: Path, monkeypatch) -> None:
+    csv_path, pack_path, stamps = _wf_inputs(home)
+    real = JobManager._persist_walk_forward
+    cancelled: list[str] = []
+
+    def persist(self, job_id, ledger, document):
+        written = real(self, job_id, ledger, document)
+        # Every fold is on record and the aggregate written: the cancel lands after the last fold.
+        if not cancelled and document["complete"] is True:
+            cancelled.append(job_id)
+            self.cancel(job_id)
+        return written
+
+    monkeypatch.setattr(JobManager, "_persist_walk_forward", persist)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    job_id = _run(app, csrf, session, _walk_forward(pack_path, csv_path, stamps), expect="cancelled")
+    view = _walk_forward_body(app, csrf, session, job_id)["walk_forward"]
+    assert view["complete"] is True and view["aggregate"]["folds_scored"] == 4 and view["stopped"] is None
+    assert (
+        view["note"]
+        == wf.CANCELLED_AFTER_COMPLETE_NOTE
+        == (
+            "The cancel arrived after every fold had run, so it stopped nothing: every fold and the aggregate are on "
+            "record."
+        )
+    )
+    # The job's own words never say it stopped early.
+    assert _get_job(app, csrf, session, job_id)[1]["error"] is None
+
+
+def test_declared_bounds_that_contradict_the_lock_are_refused_at_submit_and_by_the_runner(
+    home: Path, monkeypatch
+) -> None:
+    csv_path, pack_path, stamps = _wf_inputs(home)
+    _lock(home, stamps[22], stamps[23])
+    ran: list[dict] = []
+    app = _build_app(home, runner=lambda request: ran.append(request) or {"ok": True, "result_ref": "synthetic"})
+    csrf, session = _bootstrap_session(app)
+    # Other dates than the lock's, though they touch no fold.
+    other = _walk_forward(pack_path, csv_path, stamps, holdout_from_ms=stamps[22], holdout_to_ms=stamps[22])
+    status, body = _submit_job(app, csrf, session, other)
+    assert (status, body) == (
+        400,
+        {
+            "schema_version": "1",
+            "code": "holdout_lock_changed",
+            "message": (
+                "The holdout for sma-cross on kraken SUIUSD 1h is locked to other dates. Leave the holdout blank or "
+                "send the locked one."
+            ),
+        },
+    )
+    _assert_no_job(app, home, csrf, session)
+    # The locked dates themselves are accepted.
+    same = _walk_forward(pack_path, csv_path, stamps, holdout_from_ms=stamps[22], holdout_to_ms=stamps[23])
+    status, job = _submit_job(app, csrf, session, same)
+    assert status == 200, job
+    assert _wait_terminal(app, csrf, session, job["id"])["state"] == "succeeded" and len(ran) == 1
+
+    # The runner refuses them too, before any trial, when the submit check is skipped.
+    monkeypatch.setattr(JobManager, "walk_forward_submit_refusal", lambda _self, _payload: None)
+    monkeypatch.setattr(ResearchService, "_run", lambda *_a, **_k: pytest.fail("no trial may run"))
+    real_app = _build_app(home)
+    csrf2, session2 = _bootstrap_session(real_app)
+    job_id = _run(real_app, csrf2, session2, other, expect="failed")
+    assert _get_job(real_app, csrf2, session2, job_id)[1]["error"]["code"] == "holdout_lock_changed"
+    assert _reveal_count(home) == 0
