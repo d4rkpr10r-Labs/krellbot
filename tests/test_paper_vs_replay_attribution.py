@@ -49,6 +49,7 @@ from krellbot.application.paper_replay_compare import (
     MODEL_DIFFERENCES,
     project_replay_compare,
 )
+from krellbot.backtest.engine import Backtester
 from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
 from krellbot.data.cache import write_cache
 from krellbot.pack.model import Candle
@@ -176,6 +177,29 @@ def _wallet(home: Path, venue: str = "coinbase") -> dict:
     return json.loads((home / "run" / f"paper-{venue}.json").read_text(encoding="utf-8"))
 
 
+def _stop_fill(fill_id: str, price: str, trigger: str) -> dict:
+    return {
+        "id": fill_id,
+        "coid": fill_id,
+        "kind": "stop",
+        "pair": "ETH-USD",
+        "side": "sell",
+        "qty": "0.1",
+        "price": price,
+        "stop_price": trigger,
+        "ts_ms": 1,
+    }
+
+
+def _write_wallet(home: Path, fills: list[dict]) -> None:
+    wallet = home / "run" / "paper-coinbase.json"
+    wallet.parent.mkdir(parents=True, exist_ok=True)
+    wallet.write_text(
+        json.dumps({"venue": "coinbase", "balances": {"USD": "700"}, "open_orders": [], "recent_fills": fills}),
+        encoding="utf-8",
+    )
+
+
 def _journal(home: Path, *records: dict) -> None:
     path = home / "journal" / "2026-12.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -292,6 +316,9 @@ def test_every_bar_the_paper_run_evaluated_is_classified_and_the_raised_stop_rea
     # entry stop (2963.885) did not, so the two hold different positions.
     stopped = _bar(body, J10_BARS[10])
     assert stopped["class"] == "decision_differs" and stopped["reason_code"] == "positions_differ"
+    assert stopped["reason"] == (
+        "Paper's stop filled on this bar and the backtest's did not, so they hold different positions."
+    )
     assert stopped["side"] is None and stopped["gate"] is None
     assert (stopped["paper"]["position"], stopped["replay"]["position"]) == ("flat", "long")
     (paper_stop,) = stopped["paper"]["stops"]
@@ -326,7 +353,9 @@ def test_every_bar_the_paper_run_evaluated_is_classified_and_the_raised_stop_rea
     assert replay["data_manifest_sha256"] == digest
     assert (replay["fee_bps"], replay["slippage_bps"], replay["slippage_mult"]) == (120, 5, 1.0)
     assert replay["starting_cash"] == "1000"
-    assert isinstance(replay["run_id"], str) and len(replay["run_id"]) == 64
+    # The dataset starts at the first evaluated bar: no history, and the replay trades from there.
+    assert (replay["history_bars"], replay["history_from_ms"], replay["trade_from_ms"]) == (0, None, J10_BARS[0])
+    assert replay["to_ms"] == J10_BARS[-1]
 
 
 def test_a_bar_both_sides_traded_compares_the_paper_fill_with_the_modelled_fill_exactly(home: Path) -> None:
@@ -481,6 +510,46 @@ def test_a_kraken_stop_then_re_entry_on_one_tick_reads_gated_by_the_backtest_sto
     assert body["replay"]["fee_bps"] == 40
 
 
+def test_when_both_stops_filled_the_reason_never_says_only_one_did(home: Path) -> None:
+    """Paper's stop sold part of the position on the bar the backtest's stop sold all of it."""
+    _seed_rules(home, "kraken", "SUIUSD", "SUI", "USD", price_increment="0.0001")
+    path = home / "sui.json"
+    path.write_text(json.dumps(SUI_PACK), encoding="utf-8")
+    assert PaperService(home=home).arm(path, venue="kraken", mode="paper", paper_balance=Decimal(1000)).ok
+    (armed,) = kb_config.load_config(home).armed
+    _store_dataset(home, SUI_ROWS, venue="kraken", pair="SUIUSD")
+    bars = [SUI_T0 + i * HOUR_MS for i in range(4)]
+
+    def tick(index: int, reason: str, **fields: object) -> dict:
+        record = _tick(armed, 0, reason, **fields)
+        return {**record, "ts": armed.armed_at_ts + index + 1, "bar_ts": bars[index]}
+
+    coid = coid_for(
+        pack_id=armed.pack_id,
+        pack_version=armed.pack_version,
+        venue="kraken",
+        pair="SUIUSD",
+        bar_ts=bars[1],
+        intent="entry",
+    )
+    fired = f"stop-SUIUSD-{bars[3]}"
+    _journal(
+        home,
+        tick(0, "warmup"),
+        tick(1, "entry", entry_qty="100", owned_qty_after="100", entry_coid=coid),
+        tick(2, "entry", owned_qty_after="100"),
+        tick(3, "entry", stop_qty="50", stop_fill_ids=[fired], owned_qty_after="50"),
+    )
+
+    row = _bar(_compare(home, "kraken", "SUIUSD"), bars[3])
+
+    assert (row["class"], row["reason_code"]) == ("decision_differs", "positions_differ")
+    assert row["paper"]["stops"][0]["trigger_bar_ts"] == bars[3] and row["replay"]["stop"] is not None
+    assert row["reason"] == (
+        "Paper and the backtest came into this bar holding different positions (paper long, backtest flat)."
+    )
+
+
 # ---- 1: gates, fills not made, unknowns -------------------------------------------
 
 
@@ -587,30 +656,7 @@ def test_a_paper_stop_on_the_forming_bar_after_a_decision_reads_decision_differs
         _tick(armed, 6, "entry", entry_qty="0.1", stop_qty="0.1", stop_fill_ids=[fired], owned_qty_after="0.1")
     )
     _journal(home, *ticks)
-    wallet = home / "run" / "paper-coinbase.json"
-    wallet.write_text(
-        json.dumps(
-            {
-                "venue": "coinbase",
-                "balances": {"USD": "700"},
-                "open_orders": [],
-                "recent_fills": [
-                    {
-                        "id": fired,
-                        "coid": fired,
-                        "kind": "stop",
-                        "pair": "ETH-USD",
-                        "side": "sell",
-                        "qty": "0.1",
-                        "price": "3100.00",
-                        "stop_price": "3101.55",
-                        "ts_ms": 1,
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
+    _write_wallet(home, [_stop_fill(fired, "3100.00", "3101.55")])
 
     row = _bar(_compare(home), J10_BARS[6])
 
@@ -666,9 +712,11 @@ def test_ticks_before_the_arm_and_records_that_are_not_evaluations_are_not_bars(
     _store_dataset(home, J10_ROWS)
     old = {**_tick(armed, 0, "warmup"), "ts": armed.armed_at_ts - 10}
     other_pack = {**_tick(armed, 1, "warmup"), "pack": "someone-else"}
+    other_pair = _tick(armed, 0, "warmup", pair="BTC-USD")
+    live = _tick(armed, 1, "warmup", mode="live")
     reconciled = _tick(armed, 3, "reconciled")
     no_candles = {**_tick(armed, 3, "no_candles"), "bar_ts": 0}
-    _journal(home, old, other_pack, reconciled, no_candles, *_flat_until_entry(armed)[2:4])
+    _journal(home, old, other_pack, other_pair, live, reconciled, no_candles, *_flat_until_entry(armed)[2:4])
 
     body = _compare(home)
 
@@ -812,8 +860,8 @@ def test_the_replay_links_the_research_run_of_the_armed_pack_bytes_and_its_datas
     assert body["dataset"]["dataset_id"] == "j10-eth"
     assert body["dataset"]["data_manifest_sha256"] == run_record["inputs"]["data_manifest_sha256"]
     assert body["replay"]["pack_sha256"] == run_record["inputs"]["pack_sha256"]
-    # The research run scored the whole dataset at the same costs: the replay is that run.
-    assert body["replay"]["run_id"] == run_record["run_id"]
+    # The research run started with research's default cash; the replay starts with the run's own.
+    assert body["replay"]["starting_cash"] == "1000"
     assert body["counts"]["match"] == 23
 
 
@@ -826,6 +874,403 @@ def test_without_a_research_run_the_link_reads_none_with_a_note(home: Path) -> N
 
     assert status == 200 and body["research_run"] is None
     assert any("research run" in note for note in body["notes"])
+
+
+# ---- the replay starts where paper started ----------------------------------------
+
+DAY_MS = 24 * HOUR_MS
+# The J10 day again, a day earlier: history before the paper run's first bar, with trades of its own.
+J10_HISTORY_ROWS = [f"{int(row.split(',')[0]) - DAY_MS},{row.split(',', 1)[1]}" for row in J10_ROWS]
+
+
+def test_the_replay_warms_up_on_history_but_trades_nothing_before_the_first_compared_bar(home: Path) -> None:
+    """Indicators read the history; the replay comes to paper's first bar flat with exactly its starting cash."""
+    rows = J10_HISTORY_ROWS + J10_ROWS
+    _arm_eth(home)
+    for index in range(len(J10_ROWS)):
+        # The tick's reader returns the history too, as a public candle fetch does.
+        _tick_engine(home, "coinbase", HEADER, rows[: len(J10_HISTORY_ROWS) + index + 1])
+    _store_dataset(home, rows)
+    # A backtest that traded the history would come to J10 bar 0 long, with other cash.
+    traded = Backtester(ETH_BREAKOUT, _candles(rows), starting_cash=Decimal(1000), fee_bps=120, slippage_bps=5)
+    before = traded.run()[len(J10_HISTORY_ROWS) - 1]
+    assert traded.trade_count > 0 and before.qty_after > 0 and before.cash_after != Decimal(1000)
+
+    body = _compare(home)
+
+    replay = body["replay"]
+    assert (replay["history_bars"], replay["history_from_ms"]) == (24, J10_BARS[0] - DAY_MS)
+    assert (replay["trade_from_ms"], replay["history_missing_count"], replay["starting_cash"]) == (
+        J10_BARS[0],
+        0,
+        "1000",
+    )
+    assert body["window"]["from_bar_ms"] == J10_BARS[0]
+    assert [b["bar_ts"] for b in body["bars"]] == J10_BARS
+    # Warm indicators: bars 0-3 read a signal, not warmup, on both sides.
+    assert [b["replay"]["signal"] for b in body["bars"][:4]] == ["exit"] * 4
+    assert [b["paper"]["signal"] for b in body["bars"]] == [b["replay"]["signal"] for b in body["bars"]]
+    first = _bar(body, J10_BARS[0])
+    assert first["class"] == "match" and first["replay"]["position"] == "flat"
+    # The first modelled entry is sized from the run's 1000, not from cash the history left.
+    (entry,) = _bar(body, J10_BARS[4])["fill_comparisons"]
+    price = Decimal(entry["modelled_price"])
+    budget = Decimal(1000) * 33 / 100
+    assert Decimal(entry["modelled_qty"]) == (budget / (price * Decimal("1.012"))).quantize(
+        Decimal("0.00000001"), rounding=ROUND_DOWN
+    )
+    assert body["counts"]["match"] == 23 and body["counts"]["decision_differs"] == 1
+
+
+def test_a_run_first_ticking_mid_dataset_starts_flat_there(home: Path) -> None:
+    """A replay of past candles whose first tick is bar 6: the backtest's own bar-4 entry is history, not a position."""
+    _eth_engine_run(home, skip=tuple(range(6)))
+    _store_dataset(home, J10_ROWS)
+
+    body = _compare(home)
+
+    assert body["counts"] == {
+        "match": 18,
+        "signal_gated": 0,
+        "signal_without_fill": 0,
+        "bar_missing": 0,
+        "decision_differs": 0,
+        "unknown": 0,
+    }
+    assert (body["replay"]["history_bars"], body["replay"]["trade_from_ms"]) == (6, J10_BARS[6])
+    first = _bar(body, J10_BARS[6])
+    assert (first["paper"]["action"], first["replay"]["position"], first["replay"]["action"]) == (
+        "entered",
+        "flat",
+        "entered",
+    )
+
+
+def test_history_reaches_back_at_most_the_replay_history_bars(home: Path, monkeypatch) -> None:
+    import krellbot.application.paper_replay_compare as compare
+
+    _eth_engine_run(home, skip=tuple(range(6)))
+    _store_dataset(home, J10_ROWS)
+    monkeypatch.setattr(compare, "REPLAY_HISTORY_BARS", 4)
+
+    replay = _compare(home)["replay"]
+
+    assert (replay["history_bars"], replay["history_from_ms"], replay["trade_from_ms"]) == (4, J10_BARS[2], J10_BARS[6])
+
+
+def test_bars_between_the_arm_and_the_first_tick_read_bar_missing_on_the_paper_side(home: Path) -> None:
+    """Armed a minute into bar 4, first ticked on bar 6: bars 4 and 5 were due and no tick evaluated them."""
+    _eth_engine_run(home, skip=tuple(range(6)))
+    config = kb_config.load_config(home)
+    config.armed[0].armed_at_ts = J10_BARS[4] // 1000 + 60
+    kb_config.save_config(home, config)
+    _store_dataset(home, J10_ROWS)
+
+    body = _compare(home)
+
+    assert body["window"]["from_bar_ms"] == J10_BARS[4]
+    assert body["replay"]["trade_from_ms"] == J10_BARS[4]
+    # Bar 3 closed before the arm: history, not a missed bar.
+    assert [b["bar_ts"] for b in body["bars"]] == J10_BARS[4:]
+    for index in (4, 5):
+        row = _bar(body, J10_BARS[index])
+        assert (row["class"], row["side"], row["reason_code"]) == ("bar_missing", "paper", "paper_tick_missing")
+    # The backtest bought on bar 4's signal; paper, ticking first on bar 6, was flat.
+    first_tick = _bar(body, J10_BARS[6])
+    assert (first_tick["class"], first_tick["reason_code"]) == ("decision_differs", "positions_differ")
+    assert body["counts"]["bar_missing"] == 2
+
+
+def test_a_run_whose_first_tick_evaluates_the_bar_forming_at_its_arm_misses_no_bar(home: Path) -> None:
+    """The usual schedule: armed during bar 6, the next tick evaluates bar 6 once it closes."""
+    _eth_engine_run(home, skip=tuple(range(6)))
+    config = kb_config.load_config(home)
+    config.armed[0].armed_at_ts = J10_BARS[6] // 1000 + 1800
+    kb_config.save_config(home, config)
+    _store_dataset(home, J10_ROWS)
+
+    body = _compare(home)
+
+    assert body["window"]["from_bar_ms"] == J10_BARS[6]
+    assert body["counts"]["bar_missing"] == 0 and body["counts"]["match"] == 18
+
+
+# ---- more branches pinned ---------------------------------------------------------
+
+
+def test_a_sale_paper_made_because_it_could_not_place_its_stop_reads_decision_differs(home: Path) -> None:
+    armed = _arm_eth(home)
+    _store_dataset(home, J10_ROWS)
+    ticks = _long_until_exit(armed)[:7]
+    ticks.append(_tick(armed, 7, "entry", exit_qty="0.1", owned_qty_after="0", ensure_stop_failed=True))
+    _journal(home, *ticks)
+
+    row = _bar(_compare(home), J10_BARS[7])
+
+    assert (row["class"], row["reason_code"]) == ("decision_differs", "stop_unplaced_exit")
+    assert (row["paper"]["position"], row["paper"]["action"]) == ("long", "sold_stop_unplaced")
+    assert row["paper"]["fill"]["kind"] == "exit"
+    assert (row["replay"]["position"], row["replay"]["action"]) == ("long", "none")
+
+
+def test_an_entry_the_backtest_could_not_fund_reads_signal_without_fill_for_the_replay(home: Path) -> None:
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    config = kb_config.load_config(home)
+    config.armed[0].starting_cash = Decimal("0.00001")
+    kb_config.save_config(home, config)
+
+    row = _bar(_compare(home), J10_BARS[4])
+
+    assert (row["class"], row["side"], row["reason_code"]) == (
+        "signal_without_fill",
+        "replay",
+        "replay_entry_not_funded",
+    )
+    assert (row["paper"]["action"], row["replay"]["action"], row["replay"]["fill"]) == (
+        "entered",
+        "entry_not_funded",
+        None,
+    )
+    assert row["fill_comparisons"] == []
+
+
+def test_an_entry_paper_could_not_fund_says_the_tick_cleared_its_gates_not_that_it_sent_one(home: Path) -> None:
+    """Paper balance 2 at a 33% cap is 0.66 of cash, under the 1 USD minimum: the entry is never placed."""
+    _seed_rules(home, "coinbase", "ETH-USD", "ETH", "USD")
+    path = home / "eth-breakout.json"
+    path.write_text(json.dumps(ETH_BREAKOUT), encoding="utf-8")
+    assert PaperService(home=home).arm(path, venue="coinbase", mode="paper", paper_balance=Decimal(2)).ok
+    for index in range(6):
+        _tick_engine(home, "coinbase", HEADER, J10_ROWS[: index + 1])
+    _store_dataset(home, J10_ROWS)
+
+    row = _bar(_compare(home), J10_BARS[4])
+
+    assert (row["class"], row["side"], row["reason_code"]) == ("signal_without_fill", "paper", "paper_entry_not_filled")
+    assert "cleared every gate" in row["reason"] and "sent" not in row["reason"]
+    assert _wallet(home)["recent_fills"] == []
+
+
+def test_a_paper_stop_on_an_earlier_bar_no_tick_evaluated_says_so(home: Path) -> None:
+    armed = _arm_eth(home)
+    _store_dataset(home, J10_ROWS)
+    ticks = _long_until_exit(armed)[:7]
+    fired = f"stop-ETH-USD-{J10_BARS[7]}"
+    ticks.append(
+        _tick(armed, 8, "entry", stop_qty="0.1", stop_fill_ids=[fired], owned_qty_after="0", entries_paused=True)
+    )
+    _journal(home, *ticks)
+    _write_wallet(home, [_stop_fill(fired, "3300.00", "3301.55")])
+
+    body = _compare(home)
+
+    assert _bar(body, J10_BARS[7])["class"] == "bar_missing"
+    row = _bar(body, J10_BARS[8])
+    assert (row["class"], row["reason_code"]) == ("decision_differs", "positions_differ")
+    assert row["reason"] == (
+        "Paper's stop filled on an earlier bar that no tick evaluated, and the backtest's did not, "
+        "so they hold different positions."
+    )
+    assert row["paper"]["stops"][0]["trigger_bar_ts"] == J10_BARS[7]
+
+
+def test_a_fill_after_a_gap_in_the_dataset_is_never_compared_as_a_match(home: Path) -> None:
+    """With bar 5 missing, the backtest fills bar 4's entry at bar 6's open: not paper's next bar."""
+    _eth_engine_run(home)
+    _store_dataset(home, [row for index, row in enumerate(J10_ROWS) if index != 5])
+
+    body = _compare(home)
+
+    row = _bar(body, J10_BARS[4])
+    assert (row["class"], row["side"], row["reason_code"]) == ("unknown", "replay", "replay_fill_after_gap")
+    assert row["replay"]["fill"]["bar_ts"] == J10_BARS[6]
+    assert row["fill_comparisons"] == []
+    assert _bar(body, J10_BARS[5])["class"] == "bar_missing"
+
+
+def test_a_locked_holdout_on_the_compared_bars_is_a_typed_reason_and_one_on_history_only_is_not(home: Path) -> None:
+    from krellbot.research.holdout_locks import HoldoutLockKey, holdout_locks_path, record_holdout_lock
+
+    rows = J10_HISTORY_ROWS + J10_ROWS
+    _arm_eth(home)
+    for index in range(len(J10_ROWS)):
+        _tick_engine(home, "coinbase", HEADER, rows[: len(J10_HISTORY_ROWS) + index + 1])
+    _store_dataset(home, rows)
+    key = HoldoutLockKey(strategy_id=ETH_BREAKOUT["id"], venue="coinbase", pair="ETH-USD", tf="1h")
+    # Locked on the history day only: those bars are evaluated, never traded or scored.
+    record_holdout_lock(
+        home,
+        key,
+        holdout_from_ms=J10_BARS[0] - DAY_MS,
+        holdout_to_ms=J10_BARS[-1] - DAY_MS,
+        locked_at="2026-03-01T00:00:00Z",
+        job_id="fixture-job",
+        run_id=None,
+    )
+    assert _compare(home)["status"] == "compared"
+
+    # The same strategy locked on bars the replay trades instead.
+    holdout_locks_path(home).unlink()
+    record_holdout_lock(
+        home,
+        key,
+        holdout_from_ms=J10_BARS[10],
+        holdout_to_ms=J10_BARS[12],
+        locked_at="2026-03-01T00:00:00Z",
+        job_id="fixture-job",
+        run_id=None,
+    )
+    body = _compare(home)
+
+    _unavailable(body, "holdout_locked")
+    assert body["unavailable"]["refusal_code"] == "holdout_overlap"
+
+
+def test_bars_listed_are_the_newest_and_counts_cover_every_bar(home: Path, monkeypatch) -> None:
+    import krellbot.application.paper_replay_compare as compare
+
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    monkeypatch.setattr(compare, "BARS_LISTED_MAX", 5)
+
+    body = _compare(home)
+
+    assert [b["bar_ts"] for b in body["bars"]] == J10_BARS[-5:]
+    assert (body["bar_count"], body["bars_omitted"], sum(body["counts"].values())) == (24, 19, 24)
+
+
+def test_a_store_file_whose_bytes_are_not_its_digest_is_not_a_dataset(home: Path) -> None:
+    from krellbot.data.cache import dataset_version_path
+
+    _eth_engine_run(home)
+    impostor = dataset_version_path(home, "coinbase", "ETH-USD", "1h", "a" * 64)
+    impostor.parent.mkdir(parents=True)
+    impostor.write_text("\n".join([HEADER, *J10_ROWS]) + "\n", encoding="utf-8")
+
+    _unavailable(_compare(home), "no_covering_dataset")
+
+
+# ---- research runs read through ``read_runs`` ---------------------------------------
+
+J10_LONGER_ROWS = [*J10_ROWS, f"{J10_BARS[-1] + HOUR_MS},1954.20,1960.00,1950.00,1955.00,300"]
+
+
+def _run_row(run_id: str, digest: str, *, state: str = "succeeded", coverage_venue: str = "coinbase") -> dict:
+    """A stored research run's evidence row, as ``JobManager.run_evidence`` returns it."""
+    return {
+        "state": state,
+        "run": {
+            "run_id": run_id,
+            "inputs": {
+                "pack_sha256": receipt_pack_sha256(strip_editor(ETH_BREAKOUT)),
+                "data_manifest_sha256": digest,
+                "venue": "coinbase",
+                "pair": "ETH-USD",
+                "tf": "1h",
+                "fee_bps": 120,
+                "slippage_bps": 5,
+                "slippage_mult": 1.0,
+            },
+        },
+        "coverage": {"venue": coverage_venue, "pair": "ETH-USD", "tf": "1h", "data_manifest_sha256": digest},
+    }
+
+
+def _two_datasets(home: Path) -> str:
+    """J10 in the store, and a longer J10 user CSV in the catalog; returns the CSV's digest."""
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    path = _catalog_dataset(home, J10_LONGER_ROWS, "longer")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_a_dataset_a_research_run_of_these_pack_bytes_used_is_preferred_and_its_newest_run_linked(home: Path) -> None:
+    digest = _two_datasets(home)
+    rows = [_run_row("run-older", digest), _run_row("run-newer", digest)]
+
+    body = project_replay_compare(home, venue="coinbase", pair="ETH-USD", read_runs=lambda **_: rows)
+
+    assert (body["dataset"]["dataset_id"], body["dataset"]["data_manifest_sha256"]) == ("longer", digest)
+    assert body["dataset"]["source_kind"] == "user CSV — venue not verified"
+    assert body["research_run"]["run_id"] == "run-newer" and body["research_run"]["same_dataset"] is True
+
+
+def test_a_failed_research_run_is_not_linked_and_the_store_is_preferred_without_a_link(home: Path) -> None:
+    digest = _two_datasets(home)
+    rows = [_run_row("run-failed", digest, state="failed")]
+
+    body = project_replay_compare(home, venue="coinbase", pair="ETH-USD", read_runs=lambda **_: rows)
+
+    assert body["research_run"] is None
+    assert body["dataset"]["dataset_id"] is None
+    assert body["dataset"]["source_kind"] == "content-addressed cache coinbase/ETH-USD/1h"
+
+
+def test_a_user_csv_whose_coverage_names_another_market_is_not_this_markets_dataset(home: Path) -> None:
+    _eth_engine_run(home)
+    path = _catalog_dataset(home, J10_ROWS, "other")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    rows = [_run_row("run-elsewhere", digest, coverage_venue="kraken")]
+
+    body = project_replay_compare(home, venue="coinbase", pair="ETH-USD", read_runs=lambda **_: rows)
+
+    _unavailable(body, "no_covering_dataset")
+
+
+# ---- the pack the replay runs ---------------------------------------------------------
+
+
+def _rewrite_pack(home: Path, raw: bytes) -> None:
+    """Replace the armed pack file's bytes and re-record their sha256, as a fresh arm of them would."""
+    config = kb_config.load_config(home)
+    Path(config.armed[0].pack_path).write_bytes(raw)
+    config.armed[0].pack_sha256 = hashlib.sha256(raw).hexdigest()
+    kb_config.save_config(home, config)
+
+
+@pytest.mark.parametrize(
+    ("raw", "code", "refusal"),
+    [
+        pytest.param(b"{not json", "pack_unreadable", None, id="not json"),
+        pytest.param(b"[1, 2]", "pack_unreadable", None, id="not an object"),
+        pytest.param(
+            json.dumps({**ETH_BREAKOUT, "timeframe": "15m"}).encode(),
+            "replay_refused",
+            "unsupported_timeframe",
+            id="timeframe",
+        ),
+        pytest.param(
+            json.dumps({**ETH_BREAKOUT, "risk": {"max_account_pct": 0}}).encode(),
+            "replay_refused",
+            "invalid_pack",
+            id="lint",
+        ),
+        pytest.param(
+            json.dumps({**ETH_BREAKOUT, "markets": [{"venue": "kraken", "pair": "SUIUSD"}]}).encode(),
+            "replay_refused",
+            "pack_has_no_market",
+            id="market",
+        ),
+    ],
+)
+def test_a_pack_the_backtest_cannot_run_is_a_typed_reason(home: Path, raw: bytes, code: str, refusal) -> None:
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    _rewrite_pack(home, raw)
+
+    body = _compare(home)
+
+    _unavailable(body, code)
+    assert body["unavailable"]["refusal_code"] == refusal
+
+
+def test_a_missing_pack_file_is_a_typed_reason(home: Path) -> None:
+    armed = _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    Path(armed.pack_path).unlink()
+
+    _unavailable(_compare(home), "pack_unreadable")
 
 
 # ---- 3: declared model differences --------------------------------------------------
