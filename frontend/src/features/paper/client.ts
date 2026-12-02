@@ -243,8 +243,6 @@ export type PaperRunsClient = {
   listRunFills?(venue: string, pair: string): Promise<PaperRunFills>;
   /** What each stopped paper run left in place; a client without it shows none. */
   listLeftInPlace?(): Promise<PaperLeftInPlaceRun[]>;
-  /** M30.3: every paper fill as export rows; a client without it offers no export. */
-  exportPaperFills?(): Promise<PaperFillsExport>;
 };
 
 // ---- M30.3: paper fills export (docs/export-schema.md) ----------------------
@@ -292,6 +290,12 @@ export type PaperFillsExport = {
   fills: number;
   /** Fill records the engine couldn't read; they are not in the rows. */
   skippedFills: number;
+};
+
+/** M30.3: the paper fills export, its own client beside the Paper runs reads. */
+export type PaperFillsExportClient = {
+  /** Every paper fill as export rows (``POST /api/v1/paper/fills/export``). */
+  exportPaperFills(): Promise<PaperFillsExport>;
 };
 
 /** Why the paper fills export failed: the engine's ``code``, or ``http_<status>``, ``network``, ``unexpected_format``. */
@@ -1863,7 +1867,12 @@ export function createFleetHttpClient(): FleetArmedClient & FleetFreshnessClient
 }
 
 export function createLastRunsHttpClient(): Required<PaperRunsClient> {
-  return { listRuns, listLeftInPlace, listRunFills, exportPaperFills };
+  return { listRuns, listLeftInPlace, listRunFills };
+}
+
+/** M30.3: the paper fills export over HTTP, as the Workstation wires it to Paper runs. */
+export function createPaperFillsExportHttpClient(): PaperFillsExportClient {
+  return { exportPaperFills };
 }
 
 export function createForwardPaperLedgerHttpClient(): ForwardPaperLedgerClient {

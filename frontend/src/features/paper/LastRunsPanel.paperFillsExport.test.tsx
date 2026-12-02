@@ -25,7 +25,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { WorkstationShell } from "../../shell/WorkstationShell";
+import { clickShellNav } from "../../shell/navTestUtils";
+import { chooseAdvancedRunMode } from "../run-guided/runModeTestUtils";
 import { LastRunsPanel, paperFillsFilename, toPaperFillsCsv } from "./LastRunsPanel";
 import {
   PAPER_FILLS_CSV_COLUMNS,
@@ -33,12 +36,32 @@ import {
   PaperFillsExportError,
   adaptPaperFillsExport,
   createLastRunsHttpClient,
+  createPaperFillsExportHttpClient,
   type PaperClient,
   type PaperFillsExport,
+  type PaperFillsExportClient,
   type PaperHistory,
   type PaperRunsClient,
 } from "./client";
 import { guardFormula } from "./RehearsalFillsCsvExport";
+
+vi.mock("../../session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../session")>()),
+  redeemBootstrap: vi.fn(async () => undefined),
+  recoverCsrf: vi.fn(async () => true),
+}));
+
+class ResizeObserverStub {
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+}
+
+beforeAll(() => {
+  if (typeof globalThis.ResizeObserver !== "function") {
+    globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
+  }
+});
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const BUTTON = "Export paper fills (CSV)";
@@ -141,15 +164,18 @@ const HISTORY: PaperHistory = {
 
 type Client = PaperClient & PaperRunsClient;
 
-function clientWith(exportPaperFills?: PaperRunsClient["exportPaperFills"]): Client {
+function runsClient(): Client {
   return {
     getStatus: vi.fn(),
     pauseEntries: vi.fn(),
     resumeEntries: vi.fn(),
     disarm: vi.fn(),
     listRuns: vi.fn().mockResolvedValue(HISTORY),
-    ...(exportPaperFills !== undefined ? { exportPaperFills } : {}),
   } as unknown as Client;
+}
+
+function exportClient(exportPaperFills: PaperFillsExportClient["exportPaperFills"]): PaperFillsExportClient {
+  return { exportPaperFills };
 }
 
 /** jsdom neither makes blob URLs nor follows downloads, so both are recorded here. */
@@ -213,8 +239,8 @@ function parseCsv(text: string): string[][] {
   return records;
 }
 
-async function openPanel(client: Client): Promise<HTMLElement> {
-  render(<LastRunsPanel client={client} />);
+async function openPanel(fillsExport: PaperFillsExportClient): Promise<HTMLElement> {
+  render(<LastRunsPanel client={runsClient()} fillsExport={fillsExport} />);
   await waitFor(() => expect(screen.getByTestId("paper-last-runs-table")).toBeDefined());
   return screen.getByTestId("paper-fills-export");
 }
@@ -228,6 +254,8 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  window.localStorage.clear();
 });
 
 describe("the documented schema", () => {
@@ -295,8 +323,8 @@ describe("the CSV file", () => {
 });
 
 describe("the export button on Paper runs", () => {
-  it("is offered only by a client that can export, in plain words", async () => {
-    const block = await openPanel(clientWith(vi.fn().mockResolvedValue(exported())));
+  it("is offered only with an export client, in plain words", async () => {
+    const block = await openPanel(exportClient(vi.fn().mockResolvedValue(exported())));
 
     expect(within(block).getByRole("button", { name: BUTTON })).toBeDefined();
     expect(within(block).getByRole("status").textContent).toBe(
@@ -306,7 +334,7 @@ describe("the export button on Paper runs", () => {
     expect(within(screen.getByTestId("paper-last-runs-table")).queryByRole("button", { name: BUTTON })).toBeNull();
     cleanup();
 
-    render(<LastRunsPanel client={clientWith()} />);
+    render(<LastRunsPanel client={runsClient()} />);
     await waitFor(() => expect(screen.getByTestId("paper-last-runs-table")).toBeDefined());
     expect(screen.queryByRole("button", { name: BUTTON })).toBeNull();
     expect(screen.queryByTestId("paper-fills-export")).toBeNull();
@@ -315,7 +343,7 @@ describe("the export button on Paper runs", () => {
   it("saves the whole file under its dated name and says how many fills it holds", async () => {
     const downloads = recordDownloads();
     const exportPaperFills = vi.fn().mockResolvedValue(exported());
-    const block = await openPanel(clientWith(exportPaperFills));
+    const block = await openPanel(exportClient(exportPaperFills));
 
     fireEvent.click(within(block).getByRole("button", { name: BUTTON }));
 
@@ -338,7 +366,7 @@ describe("the export button on Paper runs", () => {
       .mockResolvedValueOnce(exported([SEED]))
       .mockResolvedValueOnce(exported([SEED, BUY], 2))
       .mockResolvedValueOnce(exported([SEED, BUY], 1));
-    const block = await openPanel(clientWith(exportPaperFills));
+    const block = await openPanel(exportClient(exportPaperFills));
     const button = within(block).getByRole("button", { name: BUTTON });
     const status = within(block).getByRole("status");
 
@@ -364,7 +392,7 @@ describe("the export button on Paper runs", () => {
     const downloads = recordDownloads();
     let answer: (value: PaperFillsExport) => void = () => {};
     const exportPaperFills = vi.fn(() => new Promise<PaperFillsExport>((done) => (answer = done)));
-    const block = await openPanel(clientWith(exportPaperFills));
+    const block = await openPanel(exportClient(exportPaperFills));
     const button = within(block).getByRole<HTMLButtonElement>("button", { name: BUTTON });
 
     fireEvent.click(button);
@@ -389,7 +417,7 @@ describe("the export button on Paper runs", () => {
     ["export_failed", "Krellbot couldn't build the file. No file was saved."],
   ])("a %s refusal saves nothing and says why in plain words, the code only under a closed Details", async (code, words) => {
     const downloads = recordDownloads();
-    const block = await openPanel(clientWith(vi.fn().mockRejectedValue(new PaperFillsExportError(code, "refused"))));
+    const block = await openPanel(exportClient(vi.fn().mockRejectedValue(new PaperFillsExportError(code, "refused"))));
 
     fireEvent.click(within(block).getByRole("button", { name: BUTTON }));
 
@@ -415,7 +443,7 @@ describe("the export button on Paper runs", () => {
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {
       throw new Error("download blocked");
     });
-    const block = await openPanel(clientWith(vi.fn().mockResolvedValue(exported())));
+    const block = await openPanel(exportClient(vi.fn().mockResolvedValue(exported())));
 
     fireEvent.click(within(block).getByRole("button", { name: BUTTON }));
 
@@ -439,11 +467,16 @@ describe("the HTTP client", () => {
     skipped_fills: 3,
   };
 
+  it("is its own client: the Paper runs client keeps only its reads", () => {
+    expect(Object.keys(createPaperFillsExportHttpClient())).toEqual(["exportPaperFills"]);
+    expect("exportPaperFills" in createLastRunsHttpClient()).toBe(false);
+  });
+
   it("posts to the export route with the home export's CSRF header and adapts the rows", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(wire), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    const result = await createLastRunsHttpClient().exportPaperFills();
+    const result = await createPaperFillsExportHttpClient().exportPaperFills();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -465,7 +498,7 @@ describe("the HTTP client", () => {
         .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "csrf required" }), { status: 403 }))
         .mockRejectedValueOnce(new TypeError("Failed to fetch")),
     );
-    const client = createLastRunsHttpClient();
+    const client = createPaperFillsExportHttpClient();
 
     await expect(client.exportPaperFills()).rejects.toMatchObject({ code: "secret_detected" });
     await expect(client.exportPaperFills()).rejects.toMatchObject({ code: "http_403" });
@@ -487,5 +520,67 @@ describe("the HTTP client", () => {
     } catch (reason) {
       expect((reason as PaperFillsExportError).code).toBe("unexpected_format");
     }
+  });
+});
+
+describe("on the Workstation", () => {
+  /** A Run screen with nothing armed: Paper runs reads one run and the export goes over HTTP. */
+  function stubEngine(): { posts: string[] } {
+    const posts: string[] = [];
+    const wire = {
+      schema_version: "1",
+      export_schema: "1",
+      mode: "paper",
+      presentation: "simulated",
+      columns: [...PAPER_FILLS_CSV_COLUMNS],
+      rows: [SEED, BUY],
+      fills: 1,
+      skipped_fills: 0,
+    };
+    const bodies: Record<string, unknown> = {
+      "/api/v1/paper/history": HISTORY,
+      "/api/v1/paper/left-in-place": { schema_version: "1", runs: [] },
+      "/api/v1/portfolio/history": { schema_version: "1", equity: [], deployments: [] },
+      "/api/v1/operations/unresolved-orders": { schema_version: "1", orders: [] },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input instanceof Request ? input.url : input).split("?")[0];
+        if (path === "/api/v1/paper/fills/export" && init?.method === "POST") {
+          posts.push(path);
+          return new Response(JSON.stringify(wire), { status: 200 });
+        }
+        if (path in bodies) {
+          return new Response(JSON.stringify(bodies[path]), { status: 200 });
+        }
+        throw new TypeError("Failed to fetch");
+      }),
+    );
+    return { posts };
+  }
+
+  it("Paper runs offers the export and saves the documented file through the engine's route", async () => {
+    chooseAdvancedRunMode();
+    const { posts } = stubEngine();
+    const downloads = recordDownloads();
+    const paper = {
+      ...runsClient(),
+      getStatus: vi.fn(async () => ({ schema_version: "1", armed: false, armed_count: 0 })),
+    } as unknown as PaperClient;
+    render(<WorkstationShell paperClient={paper} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    clickShellNav("Run");
+
+    const panel = await screen.findByTestId("paper-last-runs-panel");
+    const button = await within(panel).findByRole("button", { name: BUTTON });
+    fireEvent.click(button);
+
+    await waitFor(() => expect(downloads.saved).toHaveLength(1));
+    expect(posts).toEqual(["/api/v1/paper/fills/export"]);
+    expect(downloads.saved[0].filename).toBe(FILENAME);
+    expect(await downloads.saved[0].text).toBe(toPaperFillsCsv(exported([SEED, BUY])));
   });
 });

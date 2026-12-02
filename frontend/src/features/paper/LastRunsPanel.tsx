@@ -8,7 +8,12 @@ import {
 } from "../../components/format/decimalFormat";
 import { plainTime } from "../../components/format/timeFormat";
 import type { PaperClient, PaperRun, PaperRunFillAmounts, PaperRunFills, PaperRunsClient } from "./client";
-import { PAPER_FILLS_CSV_NUMBER_COLUMNS, PaperFillsExportError, type PaperFillsExport } from "./client";
+import {
+  PAPER_FILLS_CSV_NUMBER_COLUMNS,
+  PaperFillsExportError,
+  type PaperFillsExport,
+  type PaperFillsExportClient,
+} from "./client";
 import { exportTimestamp } from "./PaperStatusCsvExport";
 import { csvField, guardFormula } from "./RehearsalFillsCsvExport";
 import {
@@ -29,6 +34,11 @@ export type LastRunsPanelProps = {
    * again). A bump while a read is in flight is skipped: that read is fresh.
    */
   refreshKey?: number;
+  /**
+   * M30.3: exports every paper fill as the documented CSV. Its own client,
+   * beside the Paper runs reads; without one the panel offers no export.
+   */
+  fillsExport?: PaperFillsExportClient;
 };
 
 /**
@@ -382,7 +392,7 @@ function PaperFillsCsvExport({ exportFills }: { exportFills: () => Promise<Paper
   );
 }
 
-export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): JSX.Element {
+export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsPanelProps): JSX.Element {
   const detailId = useId();
   const [runs, setRuns] = useState<PaperRun[] | null>(null);
   const [leftovers, setLeftovers] = useState<Leftovers>(NO_LEFTOVERS);
@@ -394,8 +404,8 @@ export function LastRunsPanel({ client, refreshKey = 0 }: LastRunsPanelProps): J
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [fillPrices, setFillPrices] = useState<FillPrices | null>(null);
   const readsFillPrices = client.listRunFills !== undefined;
-  // M30.3: a client that can export the paper fills offers the export.
-  const exportPaperFills = client.exportPaperFills?.bind(client);
+  // M30.3: with an export client, the panel offers the paper fills export.
+  const exportPaperFills = fillsExport?.exportPaperFills.bind(fillsExport);
 
   // Each selected run object (a fresh one after every Refresh) reads its
   // fills' amounts once. An answer for a run that is no longer selected is
