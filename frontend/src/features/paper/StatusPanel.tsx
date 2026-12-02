@@ -42,7 +42,7 @@ import { plainTime } from "../../components/format/timeFormat";
 import type { PaperSizePreview, PaperSizePreviewRequest } from "./client";
 import "./StatusPanel.sizePreview.css";
 // M31.12: how long the paper position has been held.
-import type { TimeOptions } from "../../components/format/timeFormat";
+import type { PlainTime, TimeOptions } from "../../components/format/timeFormat";
 import type { PaperPositionAge } from "./client";
 
 export type {
@@ -1278,17 +1278,47 @@ function barsWord(count: number): string {
   return count === 1 ? "bar" : "bars";
 }
 
+/** A bar's length by timeframe, as the engine counts it (`krellbot.data.TF_MS`). */
+const POSITION_AGE_BAR_MS: ReadonlyMap<string, number> = new Map([
+  ["1h", 3_600_000],
+  ["4h", 14_400_000],
+  ["1d", 86_400_000],
+]);
+
+function positionAgeBarMs(age: PaperPositionAge): number | undefined {
+  return age.timeframe !== null ? POSITION_AGE_BAR_MS.get(age.timeframe) : undefined;
+}
+
 /**
- * The position age in plain words: "Position held N bars since <the opening
- * bar's time>", or "not known" with why. Null when there is nothing to say:
- * the run holds nothing, or no paper run is armed.
+ * A held age as the words before a time. `opened_bar_ts` is the open of the
+ * bar the buy was decided on, and the buy fills as that bar closes, so the
+ * position is held "since" that close, and N counts the bars closed after it
+ * (0 on the bar it was bought). A timeframe this screen doesn't know the
+ * length of reads "bought on the bar that opened" its open instead. Null when
+ * the age isn't held or has no bar time to show.
+ */
+function heldWords(age: PaperPositionAge, options: TimeOptions = {}): { lead: string; time: PlainTime } | null {
+  if (age.state !== "held" || age.age_bars === null || age.opened_bar_ts === null) {
+    return null;
+  }
+  const held = `Position held ${age.age_bars} ${barsWord(age.age_bars)}`;
+  const barMs = positionAgeBarMs(age);
+  const time = plainTime(barMs !== undefined ? age.opened_bar_ts + barMs : age.opened_bar_ts, options);
+  if (time.iso === null) {
+    return null;
+  }
+  return { lead: barMs !== undefined ? `${held} since` : `${held}, bought on the bar that opened`, time };
+}
+
+/**
+ * The position age in plain words: "Position held N bars since <when the
+ * buy's bar closed>", or "not known" with why. Null when there is nothing to
+ * say: the run holds nothing, or no paper run is armed.
  */
 export function positionAgeSentence(age: PaperPositionAge, options: TimeOptions = {}): string | null {
-  if (age.state === "held" && age.age_bars !== null) {
-    const since = plainTime(age.opened_bar_ts, options);
-    return since.iso !== null
-      ? `Position held ${age.age_bars} ${barsWord(age.age_bars)} since ${since.text}`
-      : POSITION_AGE_UNAVAILABLE;
+  if (age.state === "held") {
+    const words = heldWords(age, options);
+    return words !== null ? `${words.lead} ${words.time.text}` : POSITION_AGE_UNAVAILABLE;
   }
   if (age.state === "unknown") {
     const why = (age.reason !== null ? POSITION_AGE_REASONS.get(age.reason) : undefined) ?? "the journal can't say";
@@ -1297,16 +1327,21 @@ export function positionAgeSentence(age: PaperPositionAge, options: TimeOptions 
   return null;
 }
 
-/** The exact bars behind a held age, for a `title`: the timeframe and both bar times in UTC. */
+/** The exact bars behind a held age, for a `title`: the timeframe and the bar times in UTC. */
 function positionAgeTitle(age: PaperPositionAge): string | undefined {
   const opened = plainTime(age.opened_bar_ts).iso;
-  const latest = plainTime(age.latest_bar_ts).iso;
-  if (age.state !== "held" || age.age_bars === null || opened === null) {
+  if (age.state !== "held" || age.age_bars === null || age.opened_bar_ts === null || opened === null) {
     return undefined;
   }
-  const unit = `${age.timeframe !== null ? `${age.timeframe} ` : ""}${barsWord(age.age_bars)}`;
-  const to = latest !== null ? ` to the latest bar its journal saw, which opened ${latest}` : "";
-  return `${age.age_bars} closed ${unit} from the bar that opened ${opened}${to}. Paper, from the run's journal.`;
+  const closedBars = `${age.age_bars} closed ${barsWord(age.age_bars)} since`;
+  const barMs = positionAgeBarMs(age);
+  if (barMs === undefined) {
+    return `Bought on the bar that opened ${opened}; ${closedBars}. Paper, from the run's journal.`;
+  }
+  const bought = plainTime(age.opened_bar_ts + barMs).iso;
+  const latest = age.latest_bar_ts !== null ? plainTime(age.latest_bar_ts + barMs).iso : null;
+  const to = latest !== null ? `, to the latest bar the run's journal saw, which closed at ${latest}` : "";
+  return `Bought as the ${age.timeframe} bar that opened ${opened} closed, at ${bought}. ${closedBars}${to}. Paper, from the run's journal.`;
 }
 
 /**
@@ -1369,8 +1404,8 @@ function PositionAgeLine({ read }: { read: PositionAgeRead | null }): JSX.Elemen
   if (sentence === null) {
     return null;
   }
-  const since = plainTime(age.opened_bar_ts);
-  if (age.state === "held" && age.age_bars !== null && since.iso !== null) {
+  const words = heldWords(age);
+  if (words !== null && words.time.iso !== null) {
     return (
       <p
         className="kbot-paper-status__pack"
@@ -1378,8 +1413,7 @@ function PositionAgeLine({ read }: { read: PositionAgeRead | null }): JSX.Elemen
         data-state="held"
         title={positionAgeTitle(age)}
       >
-        Position held {age.age_bars} {barsWord(age.age_bars)} since{" "}
-        <time dateTime={since.iso}>{since.text}</time>
+        {words.lead} <time dateTime={words.time.iso}>{words.time.text}</time>
       </p>
     );
   }

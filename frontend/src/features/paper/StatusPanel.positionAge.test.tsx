@@ -5,9 +5,10 @@
  * its journal: the bar it opened on and the closed bars of the pack's
  * timeframe since. Paper status shows "Position held N bars since <time>" as
  * its own line beside the Owned position sentence, which keeps its words.
- * The time is the opening bar's own, through the shared time format, so the
- * line changes only when a new status read brings a new tick, never with the
- * clock. Nothing held shows no line; an age the journal can't give says "not
+ * The buy is decided on a bar and fills as that bar closes, so the time is
+ * that bar's close, worked out from the bar and its timeframe (never a clock)
+ * and shown through the shared time format; N counts the bars closed after
+ * it. The line changes only when a new status read brings a new tick. Nothing held shows no line; an age the journal can't give says "not
  * known" and why, in plain words.
  */
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -25,9 +26,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// 2026-03-02T05:00:00Z and twelve hourly bars later.
+// The buy's bar opened 2026-03-02T05:00:00Z and was bought as it closed, at 06:00; the latest bar opened twelve hours later.
+const HOUR = 3_600_000;
 const OPENED = 1_772_427_600_000;
-const LATEST = OPENED + 12 * 3_600_000;
+const BOUGHT = OPENED + HOUR;
+const LATEST = OPENED + 12 * HOUR;
 const RAW_CODES = /ownership_ambiguous|history_unclear|entry_bar_unknown|timeframe_unknown|bars_off_timeframe|not_armed/;
 
 function age(extra: Partial<PaperPositionAge> = {}): PaperPositionAge {
@@ -121,14 +124,16 @@ describe("Paper status shows how long the armed run has held its position", () =
 
     const line = await screen.findByTestId("paper-position-age");
     expect(client.getPositionAge).toHaveBeenCalledWith({ venue: "kraken", pair: "SUIUSD" });
-    const since = plainTime(OPENED);
+    const since = plainTime(BOUGHT);
     expect(line.textContent).toBe(`Position held 12 bars since ${since.text}`);
     expect(line.getAttribute("data-state")).toBe("held");
-    expect(line.querySelector("time")?.getAttribute("dateTime")).toBe("2026-03-02T05:00:00.000Z");
-    // The exact bars stay in the title: the timeframe and both bar times in UTC.
+    // Since the buy's bar closed, an hour after it opened: when the buy filled, as the chart and fills show it.
+    expect(line.querySelector("time")?.getAttribute("dateTime")).toBe("2026-03-02T06:00:00.000Z");
+    // The exact bars stay in the title: the timeframe and the bar times in UTC.
     expect(line.getAttribute("title")).toBe(
-      "12 closed 1h bars from the bar that opened 2026-03-02T05:00:00.000Z to the latest bar its journal saw, " +
-        "which opened 2026-03-02T17:00:00.000Z. Paper, from the run's journal.",
+      "Bought as the 1h bar that opened 2026-03-02T05:00:00.000Z closed, at 2026-03-02T06:00:00.000Z. " +
+        "12 closed bars since, to the latest bar the run's journal saw, which closed at 2026-03-02T18:00:00.000Z. " +
+        "Paper, from the run's journal.",
     );
   });
 
@@ -150,7 +155,7 @@ describe("Paper status shows how long the armed run has held its position", () =
     render(<StatusPanel client={armedClient({ getStatus: vi.fn().mockResolvedValue(armedStatus({ entries_paused: true })) })} />);
 
     expect((await screen.findByTestId("paper-position-age")).textContent).toBe(
-      `Position held 12 bars since ${plainTime(OPENED).text}`,
+      `Position held 12 bars since ${plainTime(BOUGHT).text}`,
     );
     expect(screen.getByTestId("paper-status-entries").textContent).toMatch(/paused/i);
   });
@@ -172,6 +177,20 @@ describe("Paper status shows how long the armed run has held its position", () =
     render(<StatusPanel client={client} />);
 
     await screen.findByTestId("paper-status-empty");
+    expect(client.getPositionAge).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("paper-position-age")).toBeNull();
+  });
+
+  it("never reads the age for a live run", async () => {
+    const client = armedClient({ getStatus: vi.fn(async () => armedStatus({ mode: "live" })) });
+    render(<StatusPanel client={client} />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("paper-status-next-action").textContent).toBe("Next: controls unavailable"),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(client.getPositionAge).not.toHaveBeenCalled();
     expect(screen.queryByTestId("paper-position-age")).toBeNull();
   });
@@ -245,7 +264,7 @@ describe("Paper status shows how long the armed run has held its position", () =
       release(ethAge);
     });
     expect(screen.getByTestId("paper-position-age").textContent).toBe(
-      `Position held 3 bars since ${plainTime(OPENED).text}`,
+      `Position held 3 bars since ${plainTime(BOUGHT).text}`,
     );
   });
 
@@ -270,7 +289,7 @@ describe("Paper status shows how long the armed run has held its position", () =
 
     const line = await screen.findByTestId("paper-position-age");
     const first = line.textContent;
-    expect(first).toBe(`Position held 12 bars since ${plainTime(OPENED).text}`);
+    expect(first).toBe(`Position held 12 bars since ${plainTime(BOUGHT).text}`);
 
     // An hour of clock time with no new status read: no read, and not one character changes.
     await act(async () => {
@@ -284,7 +303,7 @@ describe("Paper status shows how long the armed run has held its position", () =
     rerender(<StatusPanel client={client} refreshKey={1} />);
     await waitFor(() => {
       expect(screen.getByTestId("paper-position-age").textContent).toBe(
-        `Position held 13 bars since ${plainTime(OPENED).text}`,
+        `Position held 13 bars since ${plainTime(BOUGHT).text}`,
       );
     });
     expect(getPositionAge).toHaveBeenCalledTimes(2);
@@ -295,12 +314,28 @@ describe("Position age words", () => {
   const utc = { timeZone: "UTC", now: OPENED };
 
   it("says 1 bar, and 0 bars on the bar it was bought", () => {
-    expect(positionAgeSentence(age({ age_bars: 1 }), utc)).toBe("Position held 1 bar since Mar 2, 5:00 AM");
+    expect(positionAgeSentence(age({ age_bars: 1 }), utc)).toBe("Position held 1 bar since Mar 2, 6:00 AM");
     expect(positionAgeSentence(age({ age_bars: 0, latest_bar_ts: OPENED }), utc)).toBe(
-      "Position held 0 bars since Mar 2, 5:00 AM",
+      "Position held 0 bars since Mar 2, 6:00 AM",
     );
     expect(positionAgeSentence(age(), { timeZone: "UTC", now: Date.UTC(2027, 0, 1) })).toBe(
-      "Position held 12 bars since Mar 2, 2026, 5:00 AM",
+      "Position held 12 bars since Mar 2, 2026, 6:00 AM",
+    );
+  });
+
+  it("dates the position from the close of the bar it was bought on, a whole bar of its timeframe after it opened", () => {
+    const fourHours = age({ timeframe: "4h", opened_bar_ts: OPENED - HOUR, latest_bar_ts: OPENED + 7 * HOUR, age_bars: 2 });
+    expect(positionAgeSentence(fourHours, utc)).toBe("Position held 2 bars since Mar 2, 8:00 AM");
+    const daily = age({ timeframe: "1d", opened_bar_ts: OPENED - 5 * HOUR, latest_bar_ts: OPENED + 43 * HOUR, age_bars: 2 });
+    expect(positionAgeSentence(daily, utc)).toBe("Position held 2 bars since Mar 3, 12:00 AM");
+  });
+
+  it("names the bar it was bought on when this screen doesn't know the timeframe's length", () => {
+    expect(positionAgeSentence(age({ timeframe: "15m" }), utc)).toBe(
+      "Position held 12 bars, bought on the bar that opened Mar 2, 5:00 AM",
+    );
+    expect(positionAgeSentence(age({ timeframe: null }), utc)).toBe(
+      "Position held 12 bars, bought on the bar that opened Mar 2, 5:00 AM",
     );
   });
 
