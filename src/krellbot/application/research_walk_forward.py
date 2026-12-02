@@ -49,10 +49,15 @@ windows overlap the strategy's lock, or the holdout bounds it declares, is
 refused before any job exists (``holdout_overlap``), and again before the
 first trial. Before each fold's out-of-sample run the lock is read again: a
 lock another Krellbot on the same home set while the walk-forward ran stops
-it when it covers any bar a trial or an earlier out-of-sample run scored
-(whatever bytes it read), or any bar a remaining fold would score, or when
-the bars any run scored cannot be known (``holdout_guard``). Then no further
-out-of-sample window is scored and the job fails ``holdout_locked_mid_run``.
+it when it covers any bar of a window a run has started on, or any bar a
+remaining fold would score (``holdout_guard``). A run scores only bars
+inside its own request window, whatever bytes it read and however it ends
+(the research service keeps ``from_ms <= ts_ms <= to_ms`` before it
+backtests), and every walk-forward run's window is a fold window, so the
+guard reads those windows: what any run scored is always known, and a run
+that failed never stops the walk-forward. Then no further out-of-sample
+window is scored and the job fails ``holdout_locked_mid_run``, in the
+guard's own words.
 A walk-forward never scores the holdout and never records a reveal: it
 refuses ``confirmation``, and none of its runs asks for one.
 
@@ -92,7 +97,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal, localcontext
 from typing import Any
@@ -181,7 +186,6 @@ OUT_OF_SAMPLE_NOT_SCORED = "not_scored"
 
 # Why ``holdout_guard`` stops a walk-forward.
 GUARD_SCORED = "scored"
-GUARD_UNKNOWN = "unknown"
 GUARD_PLANNED = "planned"
 
 WALK_FORWARD_STRATEGY_MESSAGE = "A walk-forward runs one strategy: give a pack_path or a revision_id, not both."
@@ -491,27 +495,25 @@ def plan_overlap_refusal(fold: int, part: str, *, market: str | None) -> dict:
 
 
 def holdout_guard(
-    scored: dict[str, tuple[int, int] | None],
+    started: Mapping[str, tuple[int, int]],
     remaining: Sequence[tuple[int, int]],
     holdout_from_ms: int,
     holdout_to_ms: int,
 ) -> str | None:
     """Why a lock stops the walk-forward before its next out-of-sample run, or ``None``.
 
-    ``scored`` maps every run so far (each trial of every fold and each
-    out-of-sample run) to the first and last bar it scored, whatever bytes it
-    read, or ``None`` when that cannot be known; ``remaining`` lists the
-    windows still to score. ``GUARD_SCORED`` when the lock covers a bar a run
-    scored, ``GUARD_UNKNOWN`` when some run's bars cannot be known (they
-    cannot be shown to miss it), ``GUARD_PLANNED`` when it covers a bar a
-    remaining window would score.
+    ``started`` maps every window a run has started on (each reached fold's
+    in-sample window, each out-of-sample window scored or tried) to its first
+    and last bar: a run scores only bars inside its own window, whatever bytes
+    it read and however it ends, so these bound every bar any run scored.
+    ``remaining`` lists the windows still to score. ``GUARD_SCORED`` when the
+    lock covers a bar of a started window, ``GUARD_PLANNED`` when it covers a
+    bar a remaining window would score.
     """
 
-    for window in scored.values():
-        if window is not None and _overlaps(window[0], window[1], holdout_from_ms, holdout_to_ms):
+    for first, last in started.values():
+        if _overlaps(first, last, holdout_from_ms, holdout_to_ms):
             return GUARD_SCORED
-    if any(window is None for window in scored.values()):
-        return GUARD_UNKNOWN
     for first, last in remaining:
         if _overlaps(first, last, holdout_from_ms, holdout_to_ms):
             return GUARD_PLANNED
@@ -523,14 +525,8 @@ def holdout_guard_message(reason: str, market: str) -> str:
 
     if reason == GUARD_SCORED:
         return (
-            f"The holdout locked for {market} covers bars this walk-forward already scored: it was locked while the "
-            "walk-forward ran. No further out-of-sample window was scored and no reveal was recorded."
-        )
-    if reason == GUARD_UNKNOWN:
-        return (
-            "Krellbot cannot tell which bars every run of this walk-forward scored (a run failed, or the dataset "
-            f"changed while it ran), so it cannot show they missed the holdout locked for {market}. No further "
-            "out-of-sample window was scored and no reveal was recorded."
+            f"The holdout locked for {market} covers bars in windows this walk-forward already ran on: it was locked "
+            "while the walk-forward ran. No further out-of-sample window was scored and no reveal was recorded."
         )
     return (
         f"The holdout locked for {market} while this walk-forward ran covers bars its remaining folds would score. "

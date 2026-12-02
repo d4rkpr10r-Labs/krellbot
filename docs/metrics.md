@@ -410,9 +410,11 @@ simulated backtest, never market performance.
   over the strategy's locked holdout, or over the holdout bounds it
   declares, is refused before any job exists (`holdout_overlap`). Before
   each out-of-sample run the lock is read again: a lock another Krellbot set
-  while the walk-forward ran stops it when it covers a bar any run already
-  scored or a remaining fold would score, or when the bars a run scored
-  cannot be known (`holdout_locked_mid_run`). A walk-forward never scores
+  while the walk-forward ran stops it when it covers a bar of a window a run
+  has started on, or a bar a remaining fold would score
+  (`holdout_locked_mid_run`, with words that say which). A run scores only
+  bars inside its own window, whatever bytes it read and however it ends,
+  so a failed run never stops a walk-forward. A walk-forward never scores
   the holdout and never records a reveal.
 - **Labels.** Out-of-sample figures are "walk-forward out-of-sample
   (simulated)": not a holdout confirmation. Every run of a walk-forward

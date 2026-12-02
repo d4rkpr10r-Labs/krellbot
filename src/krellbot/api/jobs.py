@@ -3344,9 +3344,11 @@ class JobManager:
         out-of-sample window through ``_run_sweep_trial`` too: an ordinary
         run of the variant, never a confirmation, so no reveal is recorded.
         Before each out-of-sample run the lock is read again
-        (``research_walk_forward.holdout_guard``): one that covers a bar any
-        run scored or a remaining fold would score, or a run whose bars
-        cannot be known, stops the walk-forward there (``holdout_locked_mid_run``).
+        (``research_walk_forward.holdout_guard``): one that covers a bar of a
+        window a run has started on, or a bar a remaining fold would score,
+        stops the walk-forward there (``holdout_locked_mid_run``), in the
+        guard's own words. A run that failed never stops it: its bars lie
+        inside its window, which the guard reads.
 
         With ``control`` the cancel flag is checked before every fold, every
         trial and every out-of-sample run, progress counts every fold's
@@ -3400,8 +3402,11 @@ class JobManager:
         saved = {"last": self._persist_walk_forward(job_id, ledger, document) if control is not None else True}
         # What the run in flight had resolved at its last phase boundary.
         reached: dict = {}
-        # The first and last bar every run scored so far, ``None`` where unknown (``_run_sweep_trial``).
-        scored: dict[str, tuple[int, int] | None] = {}
+        # ``_run_sweep_trial`` records each run's coverage window here; the guard does not read it.
+        coverage_windows: dict[str, tuple[int, int] | None] = {}
+        # Every window a run has started on, by run: the guard's record of what any run scored. A run scores
+        # only bars inside its own request window, whatever bytes it read and however it ends.
+        started_windows: dict[str, tuple[int, int]] = {}
 
         def checkpoint(_phase: str, resolved: dict) -> None:
             reached["resolved"] = resolved
@@ -3468,12 +3473,13 @@ class JobManager:
                 record()
                 continue
 
+            started_windows[f"f{fold.fold:02d}-in-sample"] = (fold.in_sample_from_ms, fold.in_sample_to_ms)
             sweep = run_sweep(
                 trials,
                 ledger=ledger,
                 results=results,
                 run_trial=lambda trial, request=fold_request, identity=fold_identity: self._run_sweep_trial(
-                    trial, request, identity, setup.payload, setup.digest, service, control, reached, scored
+                    trial, request, identity, setup.payload, setup.digest, service, control, reached, coverage_windows
                 ),
                 not_reached=not_reached,
                 stop_requested=control.cancel_requested if control is not None else None,
@@ -3501,13 +3507,14 @@ class JobManager:
             elif deadline_passed():
                 stopped = {"code": CODE_SWEEP_TIME_LIMIT, "message": None}
             else:
-                stopped = self._walk_forward_guard(key, scored, plan, fold.fold)
+                stopped = self._walk_forward_guard(key, started_windows, plan, fold.fold)
             if stopped is not None:
                 entry["out_of_sample_result"] = self._walk_forward_unscored(stopped)
                 record()
                 continue
 
             trial = next(trial for trial in trials if trial.trial_id == best["trial_id"])
+            started_windows[out_of_sample_run_id(fold.fold)] = (fold.out_of_sample_from_ms, fold.out_of_sample_to_ms)
             outcome = self._run_sweep_trial(
                 replace(trial, trial_id=out_of_sample_run_id(fold.fold)),
                 replace(setup.request, from_ms=fold.out_of_sample_from_ms, to_ms=fold.out_of_sample_to_ms),
@@ -3517,7 +3524,7 @@ class JobManager:
                 service,
                 control,
                 reached,
-                scored,
+                coverage_windows,
             )
             entry["out_of_sample_result"] = out_of_sample_from(outcome)
             if outcome.state == TRIAL_SUCCEEDED:
@@ -3544,8 +3551,9 @@ class JobManager:
 
         A cancel reads ``cancelled`` (the worker stores no success for it),
         the time limit fails ``walk_forward_time_limit``, a mid-run lock
-        ``holdout_locked_mid_run``, and a lock file that cannot be read with
-        M29.6's code and words.
+        ``holdout_locked_mid_run`` in the guard's own words (which say what the
+        lock covers), and a lock file that cannot be read with M29.6's code
+        and words.
         """
         code = stopped["code"]
         if code == CODE_TRIAL_CANCELLED:
@@ -3559,8 +3567,6 @@ class JobManager:
             }
         if code == CODE_SWEEP_TIME_LIMIT:
             return self._walk_forward_failed(CODE_WALK_FORWARD_TIME_LIMIT)
-        if code == CODE_HOLDOUT_LOCKED_MID_RUN:
-            return self._walk_forward_failed(CODE_HOLDOUT_LOCKED_MID_RUN)
         return {"ok": False, "code": code, "message": stopped["message"] or walk_forward_message(code)}
 
     @staticmethod
@@ -3571,14 +3577,14 @@ class JobManager:
         return out_of_sample_entry(OUT_OF_SAMPLE_REFUSED, code=stopped["code"], message=stopped["message"])
 
     def _walk_forward_guard(
-        self, key: Any, scored: dict[str, tuple[int, int] | None], plan: FoldPlan, fold: int
+        self, key: Any, started: dict[str, tuple[int, int]], plan: FoldPlan, fold: int
     ) -> dict | None:
         """Read the lock again before fold ``fold``'s out-of-sample run; why it stops the walk-forward, or ``None``.
 
         A lock another Krellbot on this home set while the walk-forward ran
-        stops it when it covers a bar any run scored (``scored``, whatever
-        bytes it read), a bar this fold's out-of-sample window or a later
-        fold would score, or when the bars any run scored cannot be known.
+        stops it when it covers a bar of a window a run has started on
+        (``started``: every bar any run scored lies in one), or a bar this
+        fold's out-of-sample window or a later fold would score.
         A lock file that cannot be read stops it with M29.6's code and words.
         Read-only; no lock means nothing to guard.
         """
@@ -3594,7 +3600,7 @@ class JobManager:
         remaining = [
             (later.out_of_sample_from_ms, later.out_of_sample_to_ms) for later in plan.folds if later.fold == fold
         ] + [(first, last) for later in plan.folds if later.fold > fold for _part, first, last in later.parts()]
-        reason = holdout_guard(scored, remaining, lock.holdout_from_ms, lock.holdout_to_ms)
+        reason = holdout_guard(started, remaining, lock.holdout_from_ms, lock.holdout_to_ms)
         if reason is None:
             return None
         return {"code": CODE_HOLDOUT_LOCKED_MID_RUN, "message": holdout_guard_message(reason, key.words())}

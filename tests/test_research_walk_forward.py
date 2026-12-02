@@ -853,20 +853,19 @@ def test_a_lock_set_mid_run_over_scored_bars_refuses_the_remaining_out_of_sample
     app = _build_app(home)
     csrf, session = _bootstrap_session(app)
     job_id = _run(app, csrf, session, _walk_forward(pack_path, csv_path, stamps), expect="failed")
+    words = (
+        "The holdout locked for sma-cross on kraken SUIUSD 1h covers bars in windows this walk-forward already ran "
+        "on: it was locked while the walk-forward ran. No further out-of-sample window was scored and no reveal was "
+        "recorded."
+    )
+    # The job says what the lock covers, in the guard's own words.
     snap = _get_job(app, csrf, session, job_id)[1]
-    assert snap["error"] == {
-        "code": "holdout_locked_mid_run",
-        "message": wf.walk_forward_message("holdout_locked_mid_run"),
-    }
+    assert snap["error"] == {"code": "holdout_locked_mid_run", "message": words}
     view = _walk_forward_body(app, csrf, session, job_id)["walk_forward"]
     first, second, third, fourth = view["folds"]
     # Fold 1 scored before the lock; fold 2 ran its trials, then the lock stopped its out-of-sample run.
     assert first["out_of_sample_result"]["status"] == "scored"
     assert [t["state"] for t in second["sweep"]["trials"]] == ["succeeded"] * 3
-    words = (
-        "The holdout locked for sma-cross on kraken SUIUSD 1h covers bars this walk-forward already scored: it was "
-        "locked while the walk-forward ran. No further out-of-sample window was scored and no reveal was recorded."
-    )
     for fold in (second, third, fourth):
         result = fold["out_of_sample_result"]
         assert (result["status"], result["code"], result["message"]) == ("refused", "holdout_locked_mid_run", words)
@@ -900,21 +899,25 @@ def test_a_lock_set_mid_run_over_bars_a_later_fold_would_score_stops_it_too(home
     job_id = _run(app, csrf, session, _walk_forward(pack_path, csv_path, stamps), expect="failed")
     view = _walk_forward_body(app, csrf, session, job_id)["walk_forward"]
     result = view["folds"][1]["out_of_sample_result"]
-    assert (result["status"], result["code"]) == ("refused", "holdout_locked_mid_run")
-    assert result["message"] == (
+    words = (
         "The holdout locked for sma-cross on kraken SUIUSD 1h while this walk-forward ran covers bars its remaining "
         "folds would score. No further out-of-sample window was scored and no reveal was recorded."
     )
+    assert (result["status"], result["code"], result["message"]) == ("refused", "holdout_locked_mid_run", words)
+    # The job and its record say the same, never the words for another reason.
+    assert _get_job(app, csrf, session, job_id)[1]["error"] == {"code": "holdout_locked_mid_run", "message": words}
+    assert view["stopped"] == {"code": "holdout_locked_mid_run", "message": words}
     assert calls["confirmations"] == 0 and _reveal_count(home) == 0
 
 
-def test_a_run_whose_scored_bars_cannot_be_known_stops_the_walk_forward_under_a_lock(home: Path, monkeypatch) -> None:
+def test_a_failed_trial_never_stops_a_walk_forward_under_a_lock_no_fold_touches(home: Path, monkeypatch) -> None:
     csv_path, pack_path, stamps = _wf_inputs(home)
+    # The strategy's lock predates the job and covers bars 22 and 23, which this plan leaves unused.
     _lock(home, stamps[22], stamps[23])
     original = ResearchService.run
 
     def run(self, request, **kwargs):
-        # Fold 2's first trial raises: which bars it scored is unknown.
+        # Fold 2's first trial raises. Whatever it did, it scored only bars inside fold 2's in-sample window.
         if request.from_ms == stamps[4] and (request.pack or {}).get("risk", {}).get("max_account_pct") == 25:
             raise RuntimeError(f"boom in {home}")
         return original(self, request, **kwargs)
@@ -922,24 +925,31 @@ def test_a_run_whose_scored_bars_cannot_be_known_stops_the_walk_forward_under_a_
     monkeypatch.setattr(ResearchService, "run", run)
     app = _build_app(home)
     csrf, session = _bootstrap_session(app)
-    job_id = _run(app, csrf, session, _walk_forward(pack_path, csv_path, stamps), expect="failed")
+    job_id = _run(app, csrf, session, _walk_forward(pack_path, csv_path, stamps, to_ms=stamps[23]))
+    # The job finished, and its words claim no holdout event: nothing was locked while it ran.
+    snap = _get_job(app, csrf, session, job_id)[1]
+    assert (snap["state"], snap["error"]) == ("succeeded", None)
     view = _walk_forward_body(app, csrf, session, job_id)["walk_forward"]
-    assert view["folds"][0]["out_of_sample_result"]["status"] == "scored"
+    assert view["plan"]["unused_bars"] == 2
     assert [t["state"] for t in view["folds"][1]["sweep"]["trials"]] == ["failed", "succeeded", "succeeded"]
-    result = view["folds"][1]["out_of_sample_result"]
-    assert (result["status"], result["code"]) == ("refused", "holdout_locked_mid_run")
-    assert result["message"].startswith("Krellbot cannot tell which bars every run of this walk-forward scored")
+    # Every fold, the one with the failed trial included, was scored out of sample.
+    assert [f["out_of_sample_result"]["status"] for f in view["folds"]] == ["scored"] * 4
+    assert view["complete"] is True and view["stopped"] is None
+    assert view["aggregate"]["folds_scored"] == 4
+    text = json.dumps(view) + _get_text(app, f"/api/v1/jobs/{job_id}", csrf, session)
+    assert "locked while" not in text and "holdout_locked_mid_run" not in text
+    assert "boom" not in text and str(home) not in text
     assert _reveal_count(home) == 0
-    assert "boom" not in json.dumps(view) and str(home) not in json.dumps(view)
 
 
-def test_the_holdout_guard_reads_scored_unknown_and_planned_bars() -> None:
-    scored = {"f01-t01": (0, 50), "f01-out-of-sample": (60, 90)}
-    assert wf.holdout_guard(scored, [(100, 130)], 200, 300) is None
+def test_the_holdout_guard_reads_the_windows_runs_started_on_and_the_planned_ones() -> None:
+    started = {"f01-in-sample": (0, 50), "f01-out-of-sample": (60, 90)}
+    assert wf.holdout_guard(started, [(100, 130)], 200, 300) is None
     # A shared endpoint is overlap: assert_disjoint's closed-interval rule.
-    assert wf.holdout_guard(scored, [(100, 130)], 90, 95) == wf.GUARD_SCORED
-    assert wf.holdout_guard(scored, [(100, 130)], 130, 140) == wf.GUARD_PLANNED
-    assert wf.holdout_guard({**scored, "f02-t01": None}, [(100, 130)], 200, 300) == wf.GUARD_UNKNOWN
+    assert wf.holdout_guard(started, [(100, 130)], 90, 95) == wf.GUARD_SCORED
+    assert wf.holdout_guard(started, [(100, 130)], 130, 140) == wf.GUARD_PLANNED
+    # No reason for bars that cannot be known: every started window is a known fold window.
+    assert not hasattr(wf, "GUARD_UNKNOWN")
 
 
 # ---------------------------------------------------------------------------
