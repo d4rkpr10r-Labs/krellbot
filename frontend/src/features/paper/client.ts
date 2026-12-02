@@ -177,6 +177,8 @@ export type PaperClient = {
   createRehearsalClient?(): RehearsalClient;
   /** What the stopped runs on one market left in place; a client without it shows none. */
   getLeftInPlace?(select: PaperStatusSelect): Promise<PaperLeftInPlaceRun[]>;
+  /** M30.5: the next entry's size; a client without it shows no size preview. */
+  getSizePreview?(request: PaperSizePreviewRequest): Promise<PaperSizePreview>;
 };
 
 export type PaperRunFill = {
@@ -1367,6 +1369,7 @@ export function createHttpClient(): PaperClient &
   FleetArmedClient &
   FleetFreshnessClient &
   ForwardPaperLedgerClient &
+  PaperSizePreviewClient &
   Required<Pick<PaperClient, "raiseStop" | "getLeftInPlace">> {
   return {
     getStatus(select?: PaperStatusSelect): Promise<PaperStatus> {
@@ -1435,6 +1438,8 @@ export function createHttpClient(): PaperClient &
     createRehearsalClient(): RehearsalClient {
       return createRehearsalHttpClient();
     },
+    // M30.5: next-entry size preview.
+    getSizePreview: getPaperSizePreview,
   };
 }
 
@@ -1448,4 +1453,136 @@ export function createLastRunsHttpClient(): Required<PaperRunsClient> {
 
 export function createForwardPaperLedgerHttpClient(): ForwardPaperLedgerClient {
   return { listForwardLedger };
+}
+
+// ---- M30.5: next-entry size preview ------------------------------------------
+
+/**
+ * Which entry ``GET /api/v1/paper/size-preview`` sizes: the paper run armed
+ * on ``venue`` + ``pair``, or a saved strategy revision that is not armed
+ * yet, as the arm form would arm it with ``paper_balance``.
+ */
+export type PaperSizePreviewRequest =
+  | { venue: string; pair: string }
+  | { venue: string; revision_id: string; paper_balance: string };
+
+/** ``sized`` carries a size (or a skip); the others say why nothing is sized. */
+export type PaperSizePreviewState =
+  | "sized"
+  | "no_price"
+  | "no_rules"
+  | "not_armed"
+  | "already_armed"
+  | "wallet_unreadable";
+
+/** The tick's two entry gates: the budget, then the sized quantity and notional. */
+export type PaperSizePreviewSkip = "insufficient_cash" | "minimum_not_met";
+
+/**
+ * What the next paper tick would size, derived by the engine from free paper
+ * cash x cap, the tick's pair rules and the last saved close. Decimal values
+ * are the server's exact strings (anything else becomes null); only the
+ * screen rounds them.
+ */
+export type PaperSizePreview = {
+  schema_version: string;
+  mode: "paper";
+  venue: string;
+  pair: string;
+  pack_id: string | null;
+  base: string;
+  quote: string;
+  state: PaperSizePreviewState;
+  cap_pct: string | null;
+  free_cash: string | null;
+  budget: string | null;
+  close: string | null;
+  close_ts_ms: number | null;
+  qty: string | null;
+  notional: string | null;
+  min_quantity: string | null;
+  min_notional: string | null;
+  quantity_increment: string | null;
+  price_increment: string | null;
+  would_skip: PaperSizePreviewSkip | null;
+};
+
+export type PaperSizePreviewClient = {
+  getSizePreview(request: PaperSizePreviewRequest): Promise<PaperSizePreview>;
+};
+
+const SIZE_PREVIEW_STATES: readonly PaperSizePreviewState[] = [
+  "sized",
+  "no_price",
+  "no_rules",
+  "not_armed",
+  "already_armed",
+  "wallet_unreadable",
+];
+const SIZE_PREVIEW_SKIPS: readonly PaperSizePreviewSkip[] = ["insufficient_cash", "minimum_not_met"];
+const SIZE_PREVIEW_DECIMAL = /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
+
+function sizePreviewDecimal(raw: unknown): string | null {
+  return typeof raw === "string" && SIZE_PREVIEW_DECIMAL.test(raw) ? raw : null;
+}
+
+/**
+ * Decode a size preview body for ``request``. A body for another market, a
+ * non-paper body or an unknown state is refused, never shown under this one.
+ */
+export function adaptSizePreview(raw: Record<string, unknown>, request: PaperSizePreviewRequest): PaperSizePreview {
+  const state = SIZE_PREVIEW_STATES.find((known) => known === raw.state);
+  if (raw.mode !== "paper" || state === undefined) {
+    throw new Error("size preview body is not a paper preview");
+  }
+  if (raw.venue !== request.venue || typeof raw.pair !== "string" || ("pair" in request && raw.pair !== request.pair)) {
+    throw new Error("size preview answered for another market");
+  }
+  const closeTs = raw.close_ts_ms;
+  return {
+    schema_version: typeof raw.schema_version === "string" ? raw.schema_version : "1",
+    mode: "paper",
+    venue: raw.venue,
+    pair: raw.pair,
+    pack_id: typeof raw.pack_id === "string" && raw.pack_id !== "" ? raw.pack_id : null,
+    base: typeof raw.base === "string" ? raw.base : "",
+    quote: typeof raw.quote === "string" ? raw.quote : "",
+    state,
+    cap_pct: sizePreviewDecimal(raw.cap_pct),
+    free_cash: sizePreviewDecimal(raw.free_cash),
+    budget: sizePreviewDecimal(raw.budget),
+    close: sizePreviewDecimal(raw.close),
+    close_ts_ms: typeof closeTs === "number" && Number.isSafeInteger(closeTs) && closeTs > 0 ? closeTs : null,
+    qty: sizePreviewDecimal(raw.qty),
+    notional: sizePreviewDecimal(raw.notional),
+    min_quantity: sizePreviewDecimal(raw.min_quantity),
+    min_notional: sizePreviewDecimal(raw.min_notional),
+    quantity_increment: sizePreviewDecimal(raw.quantity_increment),
+    price_increment: sizePreviewDecimal(raw.price_increment),
+    would_skip: SIZE_PREVIEW_SKIPS.find((known) => known === raw.would_skip) ?? null,
+  };
+}
+
+/**
+ * GET ``/api/v1/paper/size-preview``: the next entry's size for one run or
+ * one unarmed strategy. Same authenticated GET envelope as the other paper
+ * reads; no retry. The read never arms anything.
+ */
+export async function getPaperSizePreview(request: PaperSizePreviewRequest): Promise<PaperSizePreview> {
+  const params: Record<string, string> =
+    "pair" in request
+      ? { venue: request.venue, pair: request.pair }
+      : { venue: request.venue, revision_id: request.revision_id, paper_balance: request.paper_balance };
+  const response = await fetch(`/api/v1/paper/size-preview?${new URLSearchParams(params).toString()}`, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`size preview failed: ${response.status}`);
+  }
+  const raw = (await response.json()) as Record<string, unknown>;
+  return adaptSizePreview(raw, request);
 }
