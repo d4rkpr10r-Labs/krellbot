@@ -406,7 +406,7 @@ describe("Runs armed earlier on the exchange size first (decision 21)", () => {
     expect(sizePreviewEarlier(short)).toBe(
       "Runs armed earlier on this exchange size first (first-run on SOLUSD), so this buy can be smaller. " +
         "If they all buy first, its 0.50 USD budget is under this exchange's minimum order, so it's skipped. " +
-        "An earlier run with no saved price counts at its whole budget.",
+        "An earlier run with no saved price or order minimums counts at its whole budget.",
     );
     const under = afterEarlierRun({
       if_earlier_runs_buy: { free_cash: "20", budget: "10", qty: "0.065", notional: "9.86505", would_skip: "minimum_not_met" },
@@ -420,6 +420,42 @@ describe("Runs armed earlier on the exchange size first (decision 21)", () => {
   it("says nothing about earlier runs when the run is first on its exchange or holds a position", () => {
     expect(sizePreviewEarlier(preview())).toBeNull();
     expect(sizePreviewEarlier(afterEarlierRun({ state: "holding", if_earlier_runs_buy: null }))).toBeNull();
+  });
+
+  it("says nothing on screen about earlier runs that hold, skip or have new buys paused", async () => {
+    for (const sizing of ["holds", "skips", "paused"] as const) {
+      const client = armedClient({
+        getStatus: vi.fn().mockResolvedValue({ ...armedStatus(), pair: "AVAXUSD", pack_id: "second-run" }),
+        getPosition: vi.fn().mockResolvedValue({ ...position(), pair: "AVAXUSD" }),
+        getSizePreview: vi.fn().mockResolvedValue(
+          afterEarlierRun({
+            earlier_runs: [{ pack_id: "first-run", pair: "SOLUSD", sizing, spend: "0" }],
+            if_earlier_runs_buy: null,
+          }),
+        ),
+      });
+      render(<StatusPanel client={client} />);
+
+      await screen.findByTestId("paper-size-preview-sentence");
+      const note = screen.getByTestId("paper-size-preview");
+      expect(screen.queryByTestId("paper-size-preview-earlier")).toBeNull();
+      expect(note.textContent).not.toContain("can be smaller");
+      expect(note.textContent).not.toContain("first-run");
+      cleanup();
+    }
+  });
+
+  it("names only the earlier runs that take this run's cash first", () => {
+    const mixed = afterEarlierRun({
+      earlier_runs: [
+        { pack_id: "holding-run", pair: "DOTUSD", sizing: "holds", spend: "0" },
+        { pack_id: "first-run", pair: "SOLUSD", sizing: "buys", spend: "499.87336" },
+        { pack_id: "paused-run", pair: "XRPUSD", sizing: "paused", spend: "0" },
+      ],
+    });
+    const words = sizePreviewEarlier(mixed) ?? "";
+    expect(words).toContain("size first (first-run on SOLUSD), so this buy can be smaller.");
+    expect(words).not.toMatch(/holding-run|paused-run/);
   });
 
   it("names the runs already on the exchange in the arm form, where a new run always goes last", async () => {
@@ -452,6 +488,24 @@ describe("A run that holds a position", () => {
     expect(note.textContent).not.toContain("Next paper buy (derived)");
     expect(note.textContent).not.toContain("Budget");
     expect(note.textContent).not.toMatch(RAW_CODES);
+  });
+});
+
+describe("Arming a strategy again whose stopped run left a position", () => {
+  it("says in the arm form that it holds that position and buys nothing until it sells", async () => {
+    const client = unarmedClient({
+      getSizePreview: vi.fn().mockResolvedValue(
+        preview({ state: "holding", free_cash: null, budget: null, qty: null, notional: null }),
+      ),
+    });
+    render(<StatusPanel client={client} />);
+
+    const sentence = await screen.findByTestId("paper-arm-size-preview-sentence");
+    expect(sentence.textContent).toBe(
+      "This strategy's stopped run left a position on this market. Armed again, it holds that and buys nothing until it sells.",
+    );
+    expect(screen.getByTestId("paper-arm-size-preview").textContent).not.toContain("Next paper buy (derived)");
+    expect(client.arm).not.toHaveBeenCalled();
   });
 });
 

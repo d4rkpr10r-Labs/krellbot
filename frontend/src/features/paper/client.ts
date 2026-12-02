@@ -1485,16 +1485,17 @@ export type PaperSizePreviewState =
 export type PaperSizePreviewSkip = "insufficient_cash" | "minimum_not_met";
 
 /**
- * A paper run armed earlier on the same exchange, counted as if it bought
- * first: ``buys`` (sized as the tick sizes it), ``skips`` (a gate or the
- * wallet refuses it), ``holds`` (it holds a position, so it can't buy) or
- * ``unpriced`` (no saved close or rules, so it counts at its whole budget).
- * ``spend`` is what it takes from the quote cash.
+ * A paper run armed earlier on the same exchange that takes this run's quote
+ * cash first if it buys on the same bar: ``buys`` (sized as the tick sizes
+ * it) or ``unpriced`` (no usable saved close or rules, so it counts at its
+ * whole budget). ``spend`` is what it takes. The engine names no other
+ * earlier run; ``skips``, ``holds`` and ``paused`` are still decoded, and
+ * the screen leaves them out.
  */
 export type PaperSizePreviewEarlierRun = {
   pack_id: string | null;
   pair: string;
-  sizing: "buys" | "skips" | "holds" | "unpriced";
+  sizing: "buys" | "unpriced" | "skips" | "holds" | "paused";
   spend: string | null;
 };
 
@@ -1554,7 +1555,13 @@ const SIZE_PREVIEW_STATES: readonly PaperSizePreviewState[] = [
   "already_armed",
   "wallet_unreadable",
 ];
-const EARLIER_RUN_SIZINGS: readonly PaperSizePreviewEarlierRun["sizing"][] = ["buys", "skips", "holds", "unpriced"];
+const EARLIER_RUN_SIZINGS: readonly PaperSizePreviewEarlierRun["sizing"][] = [
+  "buys",
+  "unpriced",
+  "skips",
+  "holds",
+  "paused",
+];
 // More earlier runs than any exchange holds in practice; the list stays bounded.
 const MAX_EARLIER_RUNS = 64;
 const SIZE_PREVIEW_SKIPS: readonly PaperSizePreviewSkip[] = ["insufficient_cash", "minimum_not_met"];

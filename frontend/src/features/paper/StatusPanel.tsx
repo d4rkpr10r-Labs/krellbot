@@ -1008,7 +1008,7 @@ export const SIZE_PREVIEW_NOT_AN_ARM_CHECK =
  * The preview's main sentence in plain words. With `exact` it quotes the
  * engine's strings digit for digit, for the `title`.
  */
-export function sizePreviewSentence(preview: PaperSizePreview, exact = false): string {
+export function sizePreviewSentence(preview: PaperSizePreview, exact = false, armForm = false): string {
   const { base, quote } = preview;
   switch (preview.state) {
     case "sized": {
@@ -1025,7 +1025,9 @@ export function sizePreviewSentence(preview: PaperSizePreview, exact = false): s
       return `${SIZE_PREVIEW_LABEL}: ${size} at the last saved close.`;
     }
     case "holding":
-      return "No paper buy is sized while this run holds a position. Its next buy is sized after it sells, from the cash free then.";
+      return armForm
+        ? "This strategy's stopped run left a position on this market. Armed again, it holds that and buys nothing until it sells."
+        : "No paper buy is sized while this run holds a position. Its next buy is sized after it sells, from the cash free then.";
     case "no_price":
       return "No price yet: no price is saved for this market. A backtest or a price import of this market saves one; paper runs don't save prices.";
     case "no_rules":
@@ -1073,13 +1075,18 @@ export function sizePreviewTerms(preview: PaperSizePreview, exact = false): stri
   return parts.length > 0 ? parts.join(" ") : null;
 }
 
+/** An earlier run that takes this run's cash first: it buys, or counts at its whole budget, and spends. */
+function takesCashFirst(run: PaperSizePreview["earlier_runs"][number]): boolean {
+  return (run.sizing === "buys" || run.sizing === "unpriced") && run.spend !== null && /[1-9]/.test(run.spend);
+}
+
 /**
  * Runs armed earlier on the exchange size first on each bar, so this run's
- * buy can be smaller: who they are, and this run's size if they all buy
- * first. Null when no run is earlier or nothing is being sized.
+ * buy can be smaller: the ones that take its cash first, and this run's size
+ * if they all buy first. Null when none takes its cash or nothing is sized.
  */
 export function sizePreviewEarlier(preview: PaperSizePreview, exact = false): string | null {
-  const runs = preview.earlier_runs;
+  const runs = preview.earlier_runs.filter(takesCashFirst);
   const sizing = ["sized", "no_price", "no_rules", "rules_stale"].includes(preview.state);
   if (runs.length === 0 || !sizing) {
     return null;
@@ -1102,7 +1109,7 @@ export function sizePreviewEarlier(preview: PaperSizePreview, exact = false): st
     }
   }
   if (runs.some((run) => run.sizing === "unpriced")) {
-    parts.push("An earlier run with no saved price counts at its whole budget.");
+    parts.push("An earlier run with no saved price or order minimums counts at its whole budget.");
   }
   return parts.join(" ");
 }
@@ -1191,8 +1198,8 @@ function SizePreviewNote({
     );
   }
   const { preview } = read;
-  const sentence = sizePreviewSentence(preview);
-  const exactSentence = sizePreviewSentence(preview, true);
+  const sentence = sizePreviewSentence(preview, false, armForm);
+  const exactSentence = sizePreviewSentence(preview, true, armForm);
   const terms = sizePreviewTerms(preview);
   const exactTerms = sizePreviewTerms(preview, true);
   const earlier = sizePreviewEarlier(preview);
