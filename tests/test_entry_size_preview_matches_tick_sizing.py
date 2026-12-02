@@ -30,6 +30,7 @@ exchange, key or network is touched, and nothing here is market performance.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import socket
 from decimal import Decimal
@@ -187,6 +188,52 @@ class _FailingTransport:
 
     def post(self, *args, **kwargs):
         _fail()
+
+
+def _is_loopback(host: object) -> bool:
+    """Whether ``host`` is a loopback IP literal (``127.0.0.1``, ``::1``)."""
+
+    if not isinstance(host, str):
+        return False
+    try:
+        return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def _no_outbound_network(monkeypatch) -> None:
+    """Fail the test on any name lookup, HTTP request or connection that leaves the machine.
+
+    A connection to a loopback IP literal is the one exception. The test's
+    ASGI helper (``tests/test_ns06_api.asgi_call``) runs each request under
+    ``asyncio.run``, and the event loop builds its self-pipe with
+    ``socket.socketpair()``. Where the OS has no native socketpair (Windows,
+    as on CI), Python's fallback connects a TCP socket to its own listener on
+    127.0.0.1. That is the loop's plumbing, not the preview reaching out, so
+    it stays allowed. Everything the preview could use to reach a venue still
+    fails: DNS, ``socket.create_connection``, ``http.client``, ``urllib`` and
+    any connect to a non-loopback address.
+    """
+
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+
+    def connect(sock, address):
+        if not (isinstance(address, tuple) and _is_loopback(address[0])):
+            _fail()
+        return real_connect(sock, address)
+
+    def connect_ex(sock, address):
+        if not (isinstance(address, tuple) and _is_loopback(address[0])):
+            _fail()
+        return real_connect_ex(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+    monkeypatch.setattr(socket, "getaddrinfo", _fail)
+    monkeypatch.setattr(socket, "create_connection", _fail)
+    monkeypatch.setattr("http.client.HTTPConnection.connect", _fail)
+    monkeypatch.setattr("urllib.request.urlopen", _fail)
 
 
 def _real_tick(home: Path, venue: str, csv: Path, monkeypatch) -> list[tuple]:
@@ -393,8 +440,7 @@ def test_preview_drops_a_forming_bar_like_the_tick_signal_reader(home: Path, mon
 
 def test_no_cached_close_is_a_plain_no_price_state_and_nothing_is_fetched(home: Path, monkeypatch) -> None:
     _arm(home, "kraken", "SUIUSD", balance="250", cap="25")
-    monkeypatch.setattr("urllib.request.urlopen", _fail)
-    monkeypatch.setattr(socket.socket, "connect", _fail)
+    _no_outbound_network(monkeypatch)
 
     preview = _armed_preview(home, "kraken", "SUIUSD")
 
@@ -557,10 +603,16 @@ def test_a_revision_not_validated_or_without_a_market_on_the_venue_is_a_400(home
 
 
 def _tripwires(monkeypatch) -> None:
-    """Anything that would arm, build a venue or reach the network fails the test."""
+    """Anything that would arm, build a venue or reach the network fails the test.
 
-    monkeypatch.setattr("urllib.request.urlopen", _fail)
-    monkeypatch.setattr(socket.socket, "connect", _fail)
+    The event loop takes the fallback socketpair, as it does on Windows, so
+    every OS runs the loopback connect ``_no_outbound_network`` must allow.
+    """
+
+    fallback = getattr(socket, "_fallback_socketpair", None)
+    if fallback is not None:
+        monkeypatch.setattr(socket, "socketpair", fallback)
+    _no_outbound_network(monkeypatch)
     monkeypatch.setattr(kb_cli, "_default_transport", lambda: _FailingTransport())
     monkeypatch.setattr("krellbot.data.instruments.ensure_instrument_rules", _fail)
     monkeypatch.setattr("krellbot.venues.paper.PaperVenue.__init__", _fail)
