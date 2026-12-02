@@ -255,7 +255,9 @@ export function PaperPnlLedger({
   }, [client, venue, pair, refreshKey]);
 
   return (
-    <section className="kbot-paper-pnl-ledger" data-testid="paper-pnl-ledger" aria-labelledby={headingId}>
+    // A div, not a section: the shell paints every `kbot-` section as a panel
+    // (`.kbot-shell__main section[class^="kbot-"]`), and this sits inside one.
+    <div className="kbot-paper-pnl-ledger" data-testid="paper-pnl-ledger" role="group" aria-labelledby={headingId}>
       <div className="kbot-paper-pnl-ledger__head">
         <h3 className="kbot-paper-pnl-ledger__title" id={headingId}>
           Paper P&amp;L ledger
@@ -277,7 +279,7 @@ export function PaperPnlLedger({
       {state.status === "ready" ? (
         <LedgerBody ledger={state.ledger} packId={packId} readAtMs={state.readAtMs} />
       ) : null}
-    </section>
+    </div>
   );
 }
 

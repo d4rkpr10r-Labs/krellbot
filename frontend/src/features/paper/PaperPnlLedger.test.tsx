@@ -152,6 +152,17 @@ describe("PaperPnlLedger rows", () => {
     expect(root.getAttribute("aria-labelledby")).toBe(within(root).getByRole("heading").id);
   });
 
+  it("is a labelled group, never a section the shell would paint as a nested panel", async () => {
+    const root = await show(ledger());
+
+    // The shell styles every `kbot-` section inside it as a panel box (shell.css).
+    expect(root.tagName).toBe("DIV");
+    expect(root.getAttribute("role")).toBe("group");
+    expect(root.querySelector("section")).toBeNull();
+    const shell = readFileSync(join(here, "../../styles/shell.css"), "utf8");
+    expect(shell).toMatch(/\.kbot-shell__main section\[class\^="kbot-"\]/);
+  });
+
   it("says 'derived' when the fees were worked out rather than recorded by the wallet", async () => {
     for (const [source, derived] of [
       ["derived", true],
