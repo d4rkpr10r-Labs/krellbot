@@ -5137,6 +5137,56 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    # ---- M30.9: account-wide exposure by asset (read-only) ----
+
+    @app.get("/api/v1/portfolio/exposure")
+    async def portfolio_exposure(request: Request) -> Response:
+        """Return what armed paper runs hold, per venue and coin, at the last paper fill price.
+
+        Same session gate as ``GET /api/v1/portfolio/history`` (``_gate_get``):
+        session cookie + loopback Origin + loopback Host, no CSRF. ``venue``
+        (a known venue id) is optional and narrows the answer to that venue; a
+        bad value is a 400 with a typed ``code`` before any file is read, and
+        a venue with no armed paper run is a 404 (``no_paper_run``).
+
+        The body (``project_asset_exposure``) sums each armed run's owned
+        quantity from the M30.1 paper ledger per venue, coin and quote, values
+        it at the ledger's mark (the last paper fill on the pair) and sets it
+        against the venue's paper wallet value as Portfolio history replays
+        it, in the same quote. Exact Decimal strings, labelled 'paper, last
+        fill mark': never live P&L. Read-only: never constructs a venue,
+        writes, or reaches the network; the read runs in a worker thread, off
+        the event loop. A failure answers a fixed message, never its text.
+        """
+
+        from krellbot import secrets as kb_secrets
+        from krellbot.application.paper import project_asset_exposure
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(status_code: int, code: str, detail: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "detail": detail},
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        venue = request.query_params.get("venue")
+        # The venue names a file under <home>/run, so only a known venue id passes.
+        if venue is not None and venue not in kb_secrets.VENUES:
+            return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
+        try:
+            # It reads the journal, wallets and Outbox per venue: off the event loop, as the ledger does.
+            body = await asyncio.to_thread(project_asset_exposure, s.home, venue=venue)
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
+            return refused(500, "exposure_unavailable", "Krellbot could not read paper exposure.")
+        if body is None:
+            return refused(404, "no_paper_run", "No paper run armed on this venue.")
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/v1/agents/activity")
     async def agents_activity(request: Request) -> Response:
         """Return recent agent tool calls (Krell and MCP clients), newest first.
