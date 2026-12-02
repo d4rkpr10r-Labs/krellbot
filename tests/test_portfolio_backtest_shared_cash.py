@@ -39,6 +39,7 @@ from krellbot.backtest.portfolio import (
 )
 from krellbot.backtest.receipt import build_receipt
 from krellbot.backtest.trades import record_legs, round_trips
+from krellbot.pack.lint import check as lint_check
 from krellbot.pack.model import Candle
 from tests.test_backtest_trade_excursions import BUY, CASH0, PINNED_RECORDS_SHA256, H
 from tests.test_backtest_trade_excursions import _candles as _excursion_candles
@@ -286,6 +287,68 @@ def test_an_earlier_packs_exit_funds_a_later_packs_entry_on_the_same_bar() -> No
     assert result.final_equity == Decimal(13440)
 
 
+# Capital 10000, no costs. A (100%, 10% stop) signals at bar 2 (close 110,
+# stop 99) and buys 100 at bar 3's open of 100, holding all the cash. Bar 5
+# opens at 100 and trades down to 80, so A's stop fills at min(99, 100) = 99
+# for 9900, later in the bar than its open. B (100%) signals at bar 4 and its
+# entry fills at bar 5's open of 50.
+#   A declared first: A's stop acts first and its proceeds fund B's entry at
+#     that same open, 9900 / 50 = 198. This is the documented simplification,
+#     the same as the paper tick's per-arm order.
+#   B declared first: B acts before A's stop, finds no cash and is refused.
+STOP_A = _series(
+    [
+        ("100",),
+        ("100",),
+        ("100", "110", "100", "110"),
+        ("100", "112", "100", "112"),
+        ("112",),
+        ("100", "100", "80", "90"),
+        ("90",),
+    ]
+)
+STOP_B = _series([("50",)] * 4 + [("50", "55", "50", "55"), ("50", "56", "50", "56"), ("56",)])
+
+
+def _same_bar_stop(order: str) -> PortfolioResult:
+    stopper = _pack("pack-a", 100)
+    stopper["risk"]["stop"] = {"type": "pct", "pct": 10}
+    legs = {
+        "A": PortfolioPack(stopper, "AAAUSD", STOP_A),
+        "B": PortfolioPack(_pack("pack-b", 100), "BBBUSD", STOP_B),
+    }
+    return PortfolioBacktester([legs[name] for name in order], starting_capital=Decimal(10000)).run()
+
+
+def test_an_earlier_packs_stop_funds_a_later_packs_entry_at_the_same_open() -> None:
+    result = _same_bar_stop("AB")
+    a, b = result.packs
+    assert [(f.bar, f.side, f.qty, f.price, f.is_stop) for f in a.fills] == [
+        (3, "buy", Decimal(100), Decimal(100), False),
+        (5, "sell", Decimal(100), Decimal(99), True),
+    ]
+    assert [(x.bar, x.intent, x.outcome) for x in a.attempts] == [(3, "entry", "filled"), (5, "stop", "filled")]
+    assert [(f.bar, f.side, f.qty, f.price) for f in b.fills] == [(5, "buy", Decimal(198), Decimal(50))]
+    assert b.refusals == ()
+    assert result.equity_curve[5].cash == 0
+    assert result.final_equity == Decimal(198) * 56
+
+
+def test_a_later_packs_stop_does_not_fund_an_earlier_packs_entry_at_the_same_open() -> None:
+    result = _same_bar_stop("BA")
+    b, a = result.packs
+    assert [(f.bar, f.side, f.qty, f.price, f.is_stop) for f in a.fills] == [
+        (3, "buy", Decimal(100), Decimal(100), False),
+        (5, "sell", Decimal(100), Decimal(99), True),
+    ]
+    assert b.fills == ()
+    assert [(r.bar, r.available_cash, r.wanted_notional, r.cost_minimum) for r in b.refusals] == [
+        (5, Decimal(0), Decimal(0), LOT * 50)
+    ]
+    assert [(x.bar, x.intent, x.outcome) for x in b.attempts] == [(5, "entry", "insufficient_cash")]
+    assert result.final_cash == result.final_equity == Decimal(9900)
+
+
 # ---------------------------------------------------------------------------
 # Return against total starting capital (no costs)
 # ---------------------------------------------------------------------------
@@ -472,6 +535,32 @@ def test_one_pack_alone_reproduces_the_pinned_single_backtest_bar_for_bar() -> N
     )
 
 
+def test_attempts_name_each_order_as_an_entry_a_signal_exit_or_a_stop() -> None:
+    # The trade-excursions fixture: entry, signal exit; entry, stop two bars
+    # later; entry stopped on its own candle (two attempts on bar 13); entry
+    # still held at the last bar.
+    _single, _records, result = _alone(CASH0)
+    (pack,) = result.packs
+    assert [(x.bar, x.intent, x.outcome) for x in pack.attempts] == [
+        (3, "entry", "filled"),
+        (5, "exit", "filled"),
+        (8, "entry", "filled"),
+        (10, "stop", "filled"),
+        (13, "entry", "filled"),
+        (13, "stop", "filled"),
+        (16, "entry", "filled"),
+    ]
+    assert [x["intent"] for x in result.to_json()["packs"][0]["attempts"]] == [
+        "entry",
+        "exit",
+        "entry",
+        "stop",
+        "entry",
+        "stop",
+        "entry",
+    ]
+
+
 def test_one_pack_alone_refuses_exactly_the_entries_the_single_backtest_misses() -> None:
     # 0.0000001 cannot buy one lot of anything priced above 10: the single
     # engine records zero-quantity buys at bars 3, 8, 13 and 16, which its
@@ -563,9 +652,26 @@ def _refused(packs, **kw) -> PortfolioRefused:
 def test_two_packs_on_one_pair_are_refused() -> None:
     refused = _refused([_leg("pack-a", "AAAUSD"), _leg("pack-b", "BBBUSD"), _leg("pack-c", "AAAUSD")])
     assert refused.code == "duplicate_pair"
-    assert refused.detail == {"pair": "AAAUSD", "first_index": 0, "index": 2}
+    assert refused.detail == {"pair": "AAAUSD", "first_pair": "AAAUSD", "first_index": 0, "index": 2}
     # The same pack on two pairs is fine.
     PortfolioBacktester([_leg("pack-a", "AAAUSD"), _leg("pack-a", "BBBUSD")], starting_capital=Decimal(1))
+
+
+@pytest.mark.parametrize("spelling", ["aaausd", "AAA/USD", "aaa-usd", " AAA-USD ", "Aaa/Usd"])
+def test_two_spellings_of_one_pair_are_one_pair(spelling: str) -> None:
+    # Compared as data.instruments.human_pair gives them, "/" dropped.
+    refused = _refused([_leg("pack-a", "AAAUSD"), _leg("pack-b", spelling)])
+    assert refused.code == "duplicate_pair"
+    assert refused.detail == {"pair": spelling, "first_pair": "AAAUSD", "first_index": 0, "index": 1}
+
+
+def test_pairs_that_only_look_alike_stay_distinct_and_keep_their_spelling() -> None:
+    result = PortfolioBacktester(
+        [_leg("pack-a", "AAA-USD"), _leg("pack-b", "AAA-USDT"), _leg("pack-c", "AAUSD")],
+        starting_capital=Decimal(10000),
+    ).run()
+    assert [p.pair for p in result.packs] == ["AAA-USD", "AAA-USDT", "AAUSD"]
+    assert [d["pair"] for d in result.to_json()["declared_order"]] == ["AAA-USD", "AAA-USDT", "AAUSD"]
 
 
 def test_an_empty_pack_list_is_refused() -> None:
@@ -652,11 +758,36 @@ def test_packs_the_engine_cannot_size_are_refused() -> None:
         pack["risk"]["max_account_pct"] = pct
         return PortfolioPack(pack, "AAAUSD", RETURN_A)
 
-    for pct in (0, 101, 50.0, True, None):
+    # What the pack lint refuses: not a whole number, a bool, out of range.
+    for pct in (0, 101, 50.5, 100.5, "50", True, None, float("nan"), float("inf")):
         assert _refused([with_pct(pct)]).code == "pack_invalid"
     assert _refused([PortfolioPack({"id": "x"}, "AAAUSD", RETURN_A)]).code == "pack_invalid"
     assert _refused([PortfolioPack(_pack("pack-a", 50), "", RETURN_A)]).code == "pack_invalid"
+    assert _refused([PortfolioPack(_pack("pack-a", 50), "   ", RETURN_A)]).code == "pack_invalid"
     assert _refused([(_pack("pack-a", 50), "AAAUSD", RETURN_A)]).code == "pack_invalid"
+
+
+def test_a_whole_number_float_max_account_pct_runs_as_the_single_engine_runs_it() -> None:
+    # JSON Schema counts 25.0 as an integer, so the pack lint accepts it, and
+    # the single engine reads it through int(). The portfolio does the same.
+    whole_float = _pack("pack-a", 25)
+    whole_float["risk"]["max_account_pct"] = 25.0
+    assert lint_check(whole_float) == []
+    records = Backtester(whole_float, RETURN_A, starting_cash=Decimal(10000)).run()
+    result = PortfolioBacktester(
+        [PortfolioPack(whole_float, "AAAUSD", RETURN_A)], starting_capital=Decimal(10000)
+    ).run()
+    assert _record_rows(_single_records(result, RETURN_A)) == _record_rows(records)
+    # 25% of 10000 at 100: 25 units, exactly as max_account_pct 25 buys.
+    assert [(f.bar, f.qty) for f in result.packs[0].fills] == [(3, Decimal(25)), (5, Decimal(25))]
+    as_int = PortfolioBacktester(
+        [PortfolioPack(_pack("pack-a", 25), "AAAUSD", RETURN_A)], starting_capital=Decimal(10000)
+    ).run()
+    assert result.equity_curve == as_int.equity_curve
+    assert result.packs[0].fills == as_int.packs[0].fills
+    assert result.packs[0].max_account_pct == 25
+    assert result.to_json()["packs"][0]["max_account_pct"] == 25
+    assert _floats(result.to_json()) == []
 
 
 def test_series_with_float_or_non_positive_prices_are_refused() -> None:
