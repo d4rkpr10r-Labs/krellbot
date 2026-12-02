@@ -179,6 +179,53 @@ def test_every_fill_kind_records_the_fee_it_took_and_the_asset_it_took_it_from(
     ]
 
 
+def test_one_wallet_with_usd_and_usdt_pairs_takes_each_fee_from_its_own_quote(home: Path) -> None:
+    path = home / "run" / "paper-kraken.json"
+    path.parent.mkdir(parents=True)
+    wallet = {"balances": {"USD": "1000", "USDT": "1000"}, "open_orders": [], "recent_fills": [], "seeded": True}
+    path.write_text(json.dumps({**wallet, "venue": "kraken"}), encoding="utf-8")
+    bars: dict[str, list[Candle]] = {"SUIUSD": [], "ETHUSDT": []}
+    rules = {"SUIUSD": default_rules("SUIUSD"), "ETHUSDT": FIXTURE_RULES}
+    paper = PaperVenue(
+        "kraken",
+        rules_provider=rules.__getitem__,
+        candle_reader=lambda _venue, pair: list(bars[pair]),
+        home=home,
+        clock=lambda: float(NOW_S),
+    )
+    moves: list[tuple[dict, dict[str, Decimal], dict[str, Decimal]]] = []
+
+    def bar(pair: str, hour: int, price: str) -> None:
+        bars[pair].append(Candle(hour * HOUR_MS, *(Decimal(price),) * 4, Decimal(1)))
+
+    def fill(action) -> None:
+        before = json.loads(path.read_text(encoding="utf-8"))
+        action()
+        after = json.loads(path.read_text(encoding="utf-8"))
+        (new,) = after["recent_fills"][len(before["recent_fills"]) :]
+        moves.append((new, _balances(before), _balances(after)))
+
+    bar("SUIUSD", 0, "2.0000")
+    fill(lambda: paper.place_entry_with_stop("sui-1", Decimal(100), Decimal("1.9"), pair="SUIUSD"))
+    bar("ETHUSDT", 0, "3000")
+    fill(lambda: paper.place_entry_with_stop("eth-1", Decimal("0.1"), Decimal(2000), pair="ETHUSDT"))
+    bar("ETHUSDT", 1, "3100")
+    fill(lambda: paper.place_exit("eth-x", Decimal("0.1"), pair="ETHUSDT"))
+    bar("SUIUSD", 1, "1.8500")  # opens below the SUIUSD stop
+    fill(paper.snapshot)
+
+    assert [(f["pair"], f["side"], f.get("kind"), f["fee"], f["fee_asset"]) for f, _b, _a in moves] == [
+        ("SUIUSD", "buy", None, "0.8004", "USD"),
+        ("ETHUSDT", "buy", None, "1.20", "USDT"),
+        ("ETHUSDT", "sell", None, "1.23", "USDT"),
+        ("SUIUSD", "sell", "stop", "0.7396", "USD"),
+    ]
+    for fill_, before, after in moves:
+        base, quote = ("SUI", "USD") if fill_["pair"] == "SUIUSD" else ("ETH", "USDT")
+        # The fee left the fill's own quote; the other quote did not move.
+        assert _fee_moves(fill_, before, after, base, quote) == {quote: -Decimal(fill_["fee"])}, fill_
+
+
 # ---- the only bytes it adds, and a replay ---------------------------------------------------
 
 

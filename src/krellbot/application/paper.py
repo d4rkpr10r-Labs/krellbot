@@ -2230,6 +2230,8 @@ def pnl_fill_fee_asset(item: dict, *, quote: str) -> str:
     The ``fee_asset`` the paper venue wrote with the fill when it has one
     (every fill written since M30.2). An older fill has none: its fee came
     out of the pair's quote, as every paper fee does, so that is ``quote``.
+    The ledger's figures are in the quote, so a fee recorded in any other
+    asset is not counted: the fill's fee reads unknown (``_pnl_fills``).
     """
     recorded = item.get("fee_asset")
     return recorded if isinstance(recorded, str) and recorded else quote
