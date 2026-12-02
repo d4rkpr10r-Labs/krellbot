@@ -1,0 +1,820 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { plainTime } from "../../components/format/timeFormat";
+import {
+  createHttpClient,
+  PortfolioRefused,
+  readResearchPortfolio,
+  type ResearchPortfolio,
+} from "./client";
+import { ResearchView, type ResearchClient, type StoredResult } from "./ResearchView";
+
+/**
+ * Shared-capital backtest (M30.8): saved revisions, each over its own
+ * dataset, run as one research.portfolio job against one starting balance in
+ * the order listed. Research shows the declared order, each pack's attempts,
+ * every entry the shared cash could not fund (pack, bar time in local time,
+ * wanted, cash free, the smallest entry's cost) and the return against total
+ * starting capital, all labelled simulated backtest, never live P&L. Engine
+ * codes stay under a closed Details.
+ *
+ * Transport note: the view tests use in-memory vi.fn() clients standing in
+ * for the loopback research API, and the client tests stub fetch. Every
+ * figure below is a synthetic backtest fixture, never market data.
+ */
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  cleanup();
+});
+
+const here = dirname(fileURLToPath(import.meta.url));
+const T0 = 1_699_999_200_000;
+const HOUR_MS = 3_600_000;
+const at = (bar: number): number => T0 + bar * HOUR_MS;
+const REV_A = "a".repeat(64);
+const REV_B = "b".repeat(64);
+const RUN_ID = "c".repeat(64);
+
+type Wire = Record<string, unknown>;
+
+function orderEntry(index: number, packId: string | null, pair: string | null, revision: string): Wire {
+  return {
+    index,
+    revision_id: revision,
+    dataset_id: null,
+    pack_id: packId,
+    pack_version: packId === null ? null : "1.0.0",
+    pack_sha256: packId === null ? null : "d".repeat(64),
+    venue: packId === null ? null : "kraken",
+    pair,
+    market: pair === null ? null : `${pair.slice(0, 3)}/USD`,
+    timeframe: packId === null ? null : "1h",
+    data_manifest_sha256: packId === null ? null : "e".repeat(64),
+    bar_count: packId === null ? null : 6,
+  };
+}
+
+/** Pack A funded at bar 3; pack B's entry at the same bar could not be funded (the M30.8 backend fixture). */
+function resultWire(): Wire {
+  return {
+    kind: "portfolio_backtest",
+    schema_version: 1,
+    timeframe: "1h",
+    starting_capital: "10010.0000015",
+    fee_bps: 10,
+    slippage_bps: 0,
+    slippage_mult: "1.0",
+    bar_count: 6,
+    declared_order: [
+      { index: 0, pack_id: "pack-a", pair: "AAAUSD" },
+      { index: 1, pack_id: "pack-b", pair: "BBBUSD" },
+    ],
+    packs: [
+      {
+        index: 0,
+        pack_id: "pack-a",
+        pack_version: "1.0.0",
+        pack_sha256: "d".repeat(64),
+        pair: "AAAUSD",
+        max_account_pct: 100,
+        attempts: [
+          { bar: 3, ts_ms: at(3), intent: "entry", outcome: "filled" },
+          { bar: 4, ts_ms: at(4), intent: "stop", outcome: "filled" },
+          { bar: 5, ts_ms: at(5), intent: "entry", outcome: "filled" },
+        ],
+        fills: [
+          { bar: 3, ts_ms: at(3), side: "buy", price: "100.0", qty: "100.00000001", fee: "10.000000001", is_stop: false },
+          { bar: 4, ts_ms: at(4), side: "sell", price: "50.0", qty: "100.00000001", fee: "5.0000000005", is_stop: true },
+          { bar: 5, ts_ms: at(5), side: "buy", price: "100.0", qty: "49.0", fee: "4.9", is_stop: false },
+        ],
+        refusals: [],
+        trade_count: 2,
+        final_qty: "49.0",
+      },
+      {
+        index: 1,
+        pack_id: "pack-b",
+        pack_version: "1.0.0",
+        pack_sha256: "f".repeat(64),
+        pair: "BBBUSD",
+        max_account_pct: 100,
+        attempts: [
+          { bar: 3, ts_ms: at(3), intent: "entry", outcome: "insufficient_cash" },
+          { bar: 5, ts_ms: at(5), intent: "exit", outcome: "filled" },
+        ],
+        fills: [],
+        refusals: [
+          {
+            code: "insufficient_cash",
+            pack_index: 1,
+            pack_id: "pack-b",
+            pair: "BBBUSD",
+            bar: 3,
+            ts_ms: at(3),
+            fill_price: "100.0",
+            // Pack B sizes at 50%: it wanted half the cash free, below one lot's cost.
+            wanted_notional: "0.0000002495",
+            available_cash: "0.000000499",
+            cost_minimum: "0.000001001",
+          },
+        ],
+        trade_count: 0,
+        final_qty: "0",
+      },
+    ],
+    equity_curve: [],
+    final_cash: "0.000000499",
+    final_equity: "11200.000001619",
+    total_return_pct: "11.88811188751926395291919120",
+  };
+}
+
+function portfolioWire(state: string, overrides: Wire = {}): Wire {
+  const scored = state === "succeeded";
+  return {
+    schema_version: "1",
+    job_id: "pf-1",
+    state,
+    label: state === "running" || state === "queued" ? null : "development",
+    portfolio: {
+      schema_version: "1",
+      job_id: "pf-1",
+      basis: "backtest",
+      labels: ["simulated"],
+      status: scored ? "scored" : "not_run",
+      code: null,
+      message: null,
+      run_id: RUN_ID,
+      run_inputs: {},
+      starting_capital: "10010.0000015",
+      from_ms: at(0),
+      to_ms: at(5),
+      fee_bps: 10,
+      slippage_bps: 0,
+      slippage_mult: 1.0,
+      venue: "kraken",
+      quote: "USD",
+      timeframe: "1h",
+      declared_order: [orderEntry(0, "pack-a", "AAAUSD", REV_A), orderEntry(1, "pack-b", "BBBUSD", REV_B)],
+      series: null,
+      result: scored ? resultWire() : null,
+      refusal_count: scored ? 1 : null,
+      pack_counts: scored
+        ? [
+            { index: 0, attempts: 3, entries_filled: 2, entries_not_funded: 0, exits: 0, stops: 1, fills: 3 },
+            { index: 1, attempts: 2, entries_filled: 0, entries_not_funded: 1, exits: 1, stops: 0, fills: 0 },
+          ]
+        : null,
+      list_cap: 500,
+      equity_summary: scored
+        ? {
+            low: { bar: 0, ts_ms: at(0), equity: "10010.0000015" },
+            high: { bar: 3, ts_ms: at(3), equity: "11200.000001619" },
+          }
+        : null,
+      ...overrides,
+    },
+  };
+}
+
+function portfolioOf(wire: unknown): ResearchPortfolio {
+  const portfolio = readResearchPortfolio(wire);
+  if (portfolio === null) {
+    throw new Error("fixture portfolio did not read");
+  }
+  return portfolio;
+}
+
+const FAILED_WORDS =
+  "Bar 1 of pack 2 inside the window is at 1700002800000 ms and bar 1 of pack 1 is at 1699999200000 ms. Every pack runs over the same bars, and Krellbot never trims one pack's data to fit: pick a window every dataset covers, bar for bar.";
+
+function makeClient(overrides: Partial<ResearchClient> = {}): ResearchClient {
+  const stored: StoredResult = { legacy_receipt: {}, trace: [] };
+  return {
+    submitRun: vi.fn().mockResolvedValue({ id: "job-single", state: "running" }),
+    cancelJob: vi.fn().mockResolvedValue(undefined),
+    getResult: vi.fn().mockResolvedValue(stored),
+    getJob: vi.fn().mockResolvedValue({ id: "pf-1", state: "succeeded" }),
+    getResultDownload: vi.fn().mockResolvedValue(new Response("{}")),
+    getPackMarkets: vi.fn().mockResolvedValue([{ venue: "kraken", pair: "AAAUSD" }]),
+    submitPortfolio: vi.fn().mockResolvedValue({ id: "pf-1", state: "running" }),
+    getPortfolio: vi.fn().mockResolvedValue(portfolioOf(portfolioWire("succeeded"))),
+    ...overrides,
+  };
+}
+
+function panel(): HTMLElement {
+  return screen.getByTestId("research-portfolio");
+}
+
+function setField(label: RegExp, value: string): void {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+}
+
+async function renderSetup(client: ResearchClient, revisionId: string = REV_A): Promise<void> {
+  render(<ResearchView client={client} revisionId={revisionId} />);
+  await waitFor(() => expect(client.getPackMarkets).toHaveBeenCalled());
+  setField(/dataset path/i, "fixtures/a.csv");
+  setField(/^from$/i, String(at(0)));
+  setField(/^to$/i, String(at(5)));
+  setField(/fee basis points/i, "10");
+}
+
+function addPack(revision: string, dataset: string): void {
+  fireEvent.change(within(panel()).getByLabelText("Saved revision"), { target: { value: revision } });
+  fireEvent.change(within(panel()).getByLabelText("This pack's data (CSV path)"), { target: { value: dataset } });
+  fireEvent.click(within(panel()).getByRole("button", { name: "Add this pack" }));
+}
+
+async function runPortfolio(client: ResearchClient): Promise<HTMLElement> {
+  await renderSetup(client);
+  addPack(REV_A, "fixtures/a.csv");
+  addPack(REV_B, "fixtures/b.csv");
+  fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
+  return await screen.findByTestId("research-portfolio-result");
+}
+
+/** Text a reader sees: closed Details contents left out, as a browser draws them. */
+function visibleText(element: HTMLElement): string {
+  const copy = element.cloneNode(true) as HTMLElement;
+  for (const details of Array.from(copy.querySelectorAll("details"))) {
+    if (!(details as HTMLDetailsElement).open) {
+      for (const child of Array.from(details.childNodes)) {
+        if (!(child instanceof HTMLElement && child.tagName === "SUMMARY")) {
+          child.remove();
+        }
+      }
+    }
+  }
+  return copy.textContent ?? "";
+}
+
+describe("Research shared-capital backtest: the panel and its states", () => {
+  it("is its own panel after the walk-forward, labelled simulated backtest, and starts empty", () => {
+    const client = makeClient();
+    render(<ResearchView client={client} revisionId={REV_A} />);
+    const section = panel();
+    expect(within(section).getByRole("heading", { name: "Shared-capital backtest" })).toBeTruthy();
+    expect(within(section).getByTestId("research-portfolio-basis-note").textContent).toBe(
+      "Backtest, simulated: not live P&L and never market performance.",
+    );
+    expect(within(section).getByTestId("research-portfolio-empty").textContent).toBe(
+      "No packs yet. Enter a saved revision and the CSV path of its data, then add it.",
+    );
+    // The open revision fills the pack field; nothing ran yet.
+    expect((within(section).getByLabelText("Saved revision") as HTMLInputElement).value).toBe(REV_A);
+    expect(within(section).queryByTestId("research-portfolio-result")).toBeNull();
+    // One panel, never nested in another.
+    expect(section.parentElement?.closest(".kbot-research__panel")).toBeNull();
+    expect(section.querySelectorAll(".kbot-research__panel")).toHaveLength(0);
+  });
+
+  it("appears only for a client that can run a portfolio", () => {
+    const { submitPortfolio: _s, getPortfolio: _g, ...single } = makeClient();
+    render(<ResearchView client={single} />);
+    expect(screen.queryByTestId("research-portfolio")).toBeNull();
+  });
+
+  it("lists packs in declared order, moves one up, removes one, and posts them in that order", async () => {
+    const client = makeClient();
+    await renderSetup(client);
+    addPack(REV_A, "fixtures/a.csv");
+    addPack(REV_B, "fixtures/b.csv");
+    const draft = within(panel()).getByTestId("research-portfolio-draft");
+    expect(within(draft).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      `1. revision ${REV_A.slice(0, 12)}…fixtures/a.csvRemove`,
+      `2. revision ${REV_B.slice(0, 12)}…fixtures/b.csvMove upRemove`,
+    ]);
+    expect(within(panel()).getByTestId("research-portfolio-draft-rule").textContent).toContain(
+      "so an earlier pack's entry is funded first",
+    );
+    fireEvent.click(within(panel()).getByRole("button", { name: "Move pack 2 up" }));
+    addPack("c".repeat(64), "fixtures/c.csv");
+    fireEvent.click(within(panel()).getByRole("button", { name: "Remove pack 3" }));
+    // Spaces around the capital are trimmed before it is sent; the server refuses any it is sent.
+    fireEvent.change(within(panel()).getByLabelText("Total starting capital"), {
+      target: { value: "  10010.0000015\t" },
+    });
+    fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
+    await screen.findByTestId("research-portfolio-result");
+    expect(client.submitPortfolio).toHaveBeenCalledWith({
+      packs: [
+        { revisionId: REV_B, datasetPath: "fixtures/b.csv" },
+        { revisionId: REV_A, datasetPath: "fixtures/a.csv" },
+      ],
+      startingCapital: "10010.0000015",
+      fromMs: at(0),
+      toMs: at(5),
+      feeBps: 10,
+    });
+  });
+
+  it("refuses a malformed pack, capital or window before anything is sent", async () => {
+    const client = makeClient();
+    await renderSetup(client);
+    addPack("not-a-revision", "fixtures/a.csv");
+    expect(within(panel()).getByTestId("research-portfolio-error").textContent).toBe(
+      "Enter a saved revision id: 64 characters, 0 to 9 and a to f.",
+    );
+    addPack(REV_A, "fixtures/a.csv");
+    for (const capital of ["1e4", "010000", "-5"]) {
+      fireEvent.change(within(panel()).getByLabelText("Total starting capital"), { target: { value: capital } });
+      fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
+      expect(within(panel()).getByTestId("research-portfolio-error").textContent).toBe(
+        "Starting capital must be a plain number with no leading zero, such as 10000 or 2500.50.",
+      );
+    }
+    fireEvent.change(within(panel()).getByLabelText("Total starting capital"), { target: { value: "10000" } });
+    setField(/^to$/i, "");
+    fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
+    expect(within(panel()).getByTestId("research-portfolio-error").textContent).toBe(
+      "Set From and To above: every pack runs over the same bars between them.",
+    );
+    expect(client.submitPortfolio).not.toHaveBeenCalled();
+  });
+
+  it("shows progress while running and offers Cancel", async () => {
+    let release: (value: { id: string; state: string; progress: { done: number; total: number; unit: string } }) => void =
+      () => undefined;
+    const getJob = vi
+      .fn()
+      .mockResolvedValueOnce({ id: "pf-1", state: "running", progress: { done: 1, total: 4, unit: "step" } })
+      .mockImplementation(() => new Promise((resolve) => (release = resolve)));
+    const client = makeClient({ getJob });
+    await renderSetup(client);
+    addPack(REV_A, "fixtures/a.csv");
+    fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
+    const status = await within(panel()).findByText("Running the shared-capital backtest: 1 of 4 steps done…");
+    expect(status.closest("[data-testid='research-portfolio-status']")).not.toBeNull();
+    fireEvent.click(within(panel()).getByRole("button", { name: "Cancel shared-capital backtest" }));
+    await waitFor(() => expect(client.cancelJob).toHaveBeenCalledWith("pf-1"));
+    expect(within(panel()).queryByTestId("research-portfolio-result")).toBeNull();
+    release({ id: "pf-1", state: "running", progress: { done: 2, total: 4, unit: "step" } });
+  });
+});
+
+describe("Research shared-capital backtest: the result", () => {
+  it("shows the return against total starting capital under the simulated backtest labels", async () => {
+    const result = await runPortfolio(makeClient());
+    expect(within(result).getAllByTestId("research-portfolio-label").map((el) => el.textContent)).toEqual(["Simulated"]);
+    expect(within(result).getByTestId("research-portfolio-basis").textContent).toBe("Backtest");
+    expect(within(result).getByTestId("research-portfolio-run-label").textContent).toBe("Development");
+    expect(within(result).getByTestId("research-portfolio-honesty").textContent).toBe(
+      "Backtest / pinned fixture — not live market performance.",
+    );
+    expect(within(result).getByTestId("research-portfolio-summary").textContent).toBe(
+      "Finished: 2 packs on one balance, 1 entry the shared cash could not fund.",
+    );
+    const figures = within(result).getByTestId("research-portfolio-return");
+    expect(within(figures).getByText("Simulated return on total starting capital")).toBeTruthy();
+    const pct = within(figures).getByTestId("research-portfolio-return-pct");
+    expect(pct.textContent).toBe("11.89%");
+    expect(pct.getAttribute("title")).toBe("11.88811188751926395291919120");
+    const capital = within(figures).getByTestId("research-portfolio-capital");
+    expect(capital.textContent).toBe("10010.00 USD");
+    expect(capital.getAttribute("title")).toBe("10010.0000015 USD");
+    expect(within(figures).getByTestId("research-portfolio-final-equity").textContent).toBe("11200.00 USD");
+    // Every figure that names equity says it is simulated and not live P&L.
+    for (const term of Array.from(figures.querySelectorAll("dt"))) {
+      if (/equity|P&L/i.test(term.textContent ?? "")) {
+        expect(term.textContent).toMatch(/simulated/i);
+        expect(term.textContent).toMatch(/not live P&L/);
+      }
+    }
+    expect(within(figures).getByTestId("research-portfolio-equity-low").textContent).toBe(
+      `10010.00 USD at ${plainTime(at(0)).text}`,
+    );
+    expect(within(result).getByTestId("research-portfolio-run-id").textContent).toContain(RUN_ID);
+  });
+
+  it("lists the declared order with each pack's market and revision", async () => {
+    const result = await runPortfolio(makeClient());
+    const order = within(result).getByTestId("research-portfolio-order");
+    expect(within(order).getByTestId("research-portfolio-order-rule").textContent).toContain(
+      "Packs act in this order, one after another on every bar, so an earlier pack's entry is funded first.",
+    );
+    expect(within(order).getByTestId("research-portfolio-order-rule").textContent).toContain(
+      "even a stop that filled after the bar opened: a simplification",
+    );
+    const first = within(order).getByTestId("research-portfolio-order-0");
+    expect(first.textContent).toBe(`1. pack-akraken AAAUSD · 1h · 6 barsrevision ${REV_A.slice(0, 12)}…`);
+    expect(within(order).getByTestId("research-portfolio-order-1").textContent).toContain("2. pack-b");
+  });
+
+  it("counts each pack's attempts: entries, entries not funded, signal exits and stops", async () => {
+    const result = await runPortfolio(makeClient());
+    const cell = (pack: number, key: string): string =>
+      within(result).getByTestId(`research-portfolio-pack-${pack}-${key}`).textContent ?? "";
+    expect(["entries", "not-funded", "exits", "stops", "trades"].map((key) => cell(0, key))).toEqual([
+      "2",
+      "0",
+      "0",
+      "1",
+      "2",
+    ]);
+    expect(["entries", "not-funded", "exits", "stops", "trades"].map((key) => cell(1, key))).toEqual([
+      "0",
+      "1",
+      "1",
+      "0",
+      "0",
+    ]);
+    const attempts = within(result).getByTestId("research-portfolio-attempts-1") as HTMLDetailsElement;
+    expect(attempts.open).toBe(false);
+    expect(within(attempts).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      `Entry not funded: not enough free cash · ${plainTime(at(3)).text}`,
+      `Signal exit · ${plainTime(at(5)).text}`,
+    ]);
+    // Each value names its column for the phone layout.
+    const labels = Array.from(
+      within(result).getByTestId("research-portfolio-pack-0").querySelectorAll("td"),
+      (td) => td.getAttribute("data-label"),
+    );
+    expect(labels).toEqual(["Entries filled", "Entries not funded", "Signal exits", "Stops", "Trade count"]);
+  });
+
+  it("lists every entry the shared cash could not fund, with its time in local time and exact amounts", async () => {
+    const result = await runPortfolio(makeClient());
+    const refusals = within(result).getByTestId("research-portfolio-refusals");
+    expect(within(refusals).getByRole("heading").textContent).toBe("Entries the shared cash could not fund (1)");
+    const row = within(refusals).getByTestId("research-portfolio-refusal-0");
+    expect(within(row).getByTestId("research-portfolio-refusal-0-pack").textContent).toBe("2. pack-bBBBUSD");
+    const time = within(row).getByTestId("research-portfolio-refusal-0-time");
+    expect(time.textContent).toBe(plainTime(at(3)).text);
+    expect(time.querySelector("time")?.getAttribute("dateTime")).toBe(new Date(at(3)).toISOString());
+    for (const [key, exact] of [
+      ["wanted", "0.0000002495"],
+      ["available", "0.000000499"],
+      ["minimum", "0.000001001"],
+    ] as const) {
+      const amount = within(row).getByTestId(`research-portfolio-refusal-0-${key}`);
+      // The exact Decimal text, so wanted, cash free and the smallest cost always read apart; also on hover.
+      expect(amount.textContent).toBe(`${exact} USD`);
+      expect(amount.getAttribute("title")).toBe(`${exact} USD`);
+    }
+    // Plain words on screen; the engine's code only under a closed Details.
+    const details = within(refusals).getByTestId("research-portfolio-refusals-details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain("insufficient_cash");
+    expect(visibleText(panel())).not.toContain("insufficient_cash");
+    expect(panel().querySelectorAll("p details")).toHaveLength(0);
+  });
+
+  it("says every entry was funded when none was refused", async () => {
+    const wire = portfolioWire("succeeded", { refusal_count: 0 });
+    const result = (wire.portfolio as Wire).result as Wire;
+    (result.packs as Wire[])[1].refusals = [];
+    (result.packs as Wire[])[1].attempts = [];
+    const client = makeClient({ getPortfolio: vi.fn().mockResolvedValue(portfolioOf(wire)) });
+    const shown = await runPortfolio(client);
+    expect(within(shown).getByTestId("research-portfolio-refusals-none").textContent).toBe("Every entry was funded.");
+    expect(within(shown).getByTestId("research-portfolio-summary").textContent).toBe(
+      "Finished: 2 packs on one balance, every entry was funded.",
+    );
+  });
+
+  it("shows a failed job's fixed words, its code under Details, and no figures", async () => {
+    const failed = portfolioWire("failed", { status: "refused", code: "series_misaligned", message: FAILED_WORDS });
+    const client = makeClient({
+      getJob: vi.fn().mockResolvedValue({
+        id: "pf-1",
+        state: "failed",
+        error: { code: "series_misaligned", message: FAILED_WORDS },
+      }),
+      getPortfolio: vi.fn().mockResolvedValue(portfolioOf(failed)),
+    });
+    const result = await runPortfolio(client);
+    expect(within(result).getByTestId("research-portfolio-summary").textContent).toBe(
+      "Did not run. No result was kept.",
+    );
+    expect(within(result).getByTestId("research-portfolio-refused-words").textContent).toBe(FAILED_WORDS);
+    const details = within(result).getByTestId("research-portfolio-refused-details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain("series_misaligned");
+    expect(visibleText(panel())).not.toContain("series_misaligned");
+    // The words show once: in the result, not again as a job error.
+    expect(within(panel()).queryByTestId("research-portfolio-job-error")).toBeNull();
+    expect(within(result).queryByTestId("research-portfolio-return")).toBeNull();
+    expect(within(result).queryByTestId("research-portfolio-refusals")).toBeNull();
+    expect(within(result).getByTestId("research-portfolio-order")).toBeTruthy();
+  });
+
+  it("shows a cancelled job as cancelled with no result kept", async () => {
+    const client = makeClient({
+      getJob: vi.fn().mockResolvedValue({ id: "pf-1", state: "cancelled" }),
+      getPortfolio: vi.fn().mockResolvedValue(portfolioOf(portfolioWire("cancelled", { status: "cancelled" }))),
+    });
+    const result = await runPortfolio(client);
+    expect(within(result).getByTestId("research-portfolio-summary").textContent).toBe(
+      "Cancelled. No result was kept.",
+    );
+    expect(within(result).queryByTestId("research-portfolio-return")).toBeNull();
+    expect(within(result).queryByTestId("research-portfolio-packs")).toBeNull();
+  });
+
+  it("never shows a result beside a state that is not succeeded", async () => {
+    // A scored side-car read beside another state (a race the server also guards) shows no figures.
+    const client = makeClient({
+      getJob: vi.fn().mockResolvedValue({ id: "pf-1", state: "cancelled" }),
+      getPortfolio: vi.fn().mockResolvedValue(
+        portfolioOf({ ...portfolioWire("succeeded"), state: "cancelled" }),
+      ),
+    });
+    const result = await runPortfolio(client);
+    expect(within(result).queryByTestId("research-portfolio-return")).toBeNull();
+    expect(within(result).queryByTestId("research-portfolio-refusals")).toBeNull();
+  });
+
+  it("shows a refused submit in the server's words with its code under Details", async () => {
+    const words = "Pack 2 trades the same market as pack 1 (BTC/USD on kraken), however each spells it. Give each pack its own pair.";
+    const client = makeClient({
+      submitPortfolio: vi.fn().mockRejectedValue(new PortfolioRefused("duplicate_pair", words)),
+    });
+    await renderSetup(client);
+    addPack(REV_A, "fixtures/a.csv");
+    fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
+    const error = await within(panel()).findByTestId("research-portfolio-job-error");
+    expect(within(error).getByTestId("research-portfolio-job-error-words").textContent).toBe(words);
+    expect((within(error).getByTestId("research-portfolio-job-error-details") as HTMLDetailsElement).open).toBe(false);
+    expect(visibleText(panel())).not.toContain("duplicate_pair");
+    expect(client.getPortfolio).not.toHaveBeenCalled();
+  });
+});
+
+const MISALIGNED_WORDS =
+  "Bar 4 of pack 2 inside the window opens at another time than bar 4 of pack 1. Every pack runs over the same bars, and Krellbot never trims one pack's data to fit: pick a window every dataset covers, bar for bar.";
+const MISALIGNED_SERIES = { pack: 2, bar: 4, ts_ms: at(3) + 1, expected_ts_ms: at(3), bars: 6, expected_bars: 6 };
+
+describe("Research shared-capital backtest: long results and misaligned windows", () => {
+  it("draws at most 200 attempts and refusals, and counts the rest", async () => {
+    const wire = portfolioWire("succeeded");
+    const result = (wire.portfolio as Wire).result as Wire;
+    const b = (result.packs as Wire[])[1];
+    const refusal = (b.refusals as Wire[])[0];
+    b.attempts = Array.from({ length: 250 }, (_, n) => ({
+      bar: n,
+      ts_ms: at(n),
+      intent: "entry",
+      outcome: "insufficient_cash",
+    }));
+    b.refusals = Array.from({ length: 250 }, (_, n) => ({ ...refusal, bar: n, ts_ms: at(n) }));
+    (wire.portfolio as Wire).refusal_count = 250;
+    ((wire.portfolio as Wire).pack_counts as Wire[])[1].attempts = 250;
+    const shown = await runPortfolio(makeClient({ getPortfolio: vi.fn().mockResolvedValue(portfolioOf(wire)) }));
+    const attempts = within(shown).getByTestId("research-portfolio-attempts-1");
+    expect(within(attempts).getAllByRole("listitem")).toHaveLength(200);
+    expect(within(attempts).getByTestId("research-portfolio-attempts-1-more").textContent).toBe(
+      "Showing the first 200 of 250 attempts. Every one is in the stored result.",
+    );
+    expect(within(attempts).getByText(/^Every attempt by 2\. pack-b \(250\)$/)).toBeTruthy();
+    const table = within(shown).getByTestId("research-portfolio-refusals-table");
+    expect(within(table).getAllByRole("row")).toHaveLength(201);
+    expect(within(shown).getByTestId("research-portfolio-refusals-more").textContent).toBe(
+      "Showing the first 200 of 250 entries not funded. Every one is in the stored result.",
+    );
+    expect(within(shown).getByTestId("research-portfolio-refusals").querySelector("h3")?.textContent).toBe(
+      "Entries the shared cash could not fund (250)",
+    );
+    // A short list carries no note.
+    expect(within(shown).queryByTestId("research-portfolio-attempts-0-more")).toBeNull();
+  });
+
+  it("counts every entry the server counted, though its route sent fewer", async () => {
+    // The route cut pack B's lists at its cap; its counts name them all.
+    const wire = portfolioWire("succeeded");
+    const counts = (wire.portfolio as Wire).pack_counts as Wire[];
+    counts[1] = { ...counts[1], attempts: 9_000, entries_not_funded: 8_000, exits: 1_000 };
+    (wire.portfolio as Wire).refusal_count = 8_000;
+    const shown = await runPortfolio(makeClient({ getPortfolio: vi.fn().mockResolvedValue(portfolioOf(wire)) }));
+    const cell = (key: string): string => within(shown).getByTestId(`research-portfolio-pack-1-${key}`).textContent ?? "";
+    expect([cell("not-funded"), cell("exits")]).toEqual(["8000", "1000"]);
+    expect(within(shown).getByTestId("research-portfolio-attempts-1-more").textContent).toBe(
+      "Showing the first 2 of 9000 attempts. Every one is in the stored result.",
+    );
+    expect(within(shown).getByTestId("research-portfolio-refusals").querySelector("h3")?.textContent).toBe(
+      "Entries the shared cash could not fund (8000)",
+    );
+    expect(within(shown).getByTestId("research-portfolio-refusals-more").textContent).toBe(
+      "Showing the first 1 of 8000 entries not funded. Every one is in the stored result.",
+    );
+  });
+
+  it("shows a misaligned window refused at submit by its bar numbers only", async () => {
+    const client = makeClient({
+      submitPortfolio: vi.fn().mockRejectedValue(new PortfolioRefused("series_misaligned", MISALIGNED_WORDS)),
+    });
+    await renderSetup(client);
+    addPack(REV_A, "fixtures/a.csv");
+    fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
+    const error = await within(panel()).findByTestId("research-portfolio-job-error");
+    expect(within(error).getByTestId("research-portfolio-job-error-words").textContent).toBe(MISALIGNED_WORDS);
+    // A refusal before any job carries no times: the words name the bars.
+    expect(error.querySelector("time")).toBeNull();
+    expect(visibleText(panel())).not.toContain("series_misaligned");
+  });
+
+  it("shows a misaligned window found at run time with both times in local time, raw times under Details", async () => {
+    const failed = portfolioWire("failed", {
+      status: "refused",
+      code: "series_misaligned",
+      message: MISALIGNED_WORDS,
+      series: MISALIGNED_SERIES,
+    });
+    const client = makeClient({
+      getJob: vi.fn().mockResolvedValue({
+        id: "pf-1",
+        state: "failed",
+        error: { code: "series_misaligned", message: MISALIGNED_WORDS },
+      }),
+      getPortfolio: vi.fn().mockResolvedValue(portfolioOf(failed)),
+    });
+    const result = await runPortfolio(client);
+    const series = within(result).getByTestId("research-portfolio-refused-series");
+    expect(within(series).getByTestId("research-portfolio-refused-series-words").textContent).toBe(
+      `Pack 2's bar 4 opens ${plainTime(at(3) + 1).text}; pack 1's bar 4 opens ${plainTime(at(3)).text}.`,
+    );
+    const raw = within(series).getByTestId("research-portfolio-refused-series-details") as HTMLDetailsElement;
+    expect(raw.open).toBe(false);
+    expect(raw.textContent).toContain(`${at(3) + 1} ms`);
+    // Raw epoch times and the code are never in the visible words.
+    expect(visibleText(panel())).not.toContain(String(at(3)));
+    expect(visibleText(panel())).not.toContain("series_misaligned");
+  });
+
+  it("shows a misaligned window found at run time from the stored result, in local time", async () => {
+    const failed = portfolioWire("failed", {
+      status: "refused",
+      code: "series_misaligned",
+      message: MISALIGNED_WORDS,
+      series: { ...MISALIGNED_SERIES, ts_ms: null, bar: 6, bars: 5, expected_ts_ms: at(5) },
+    });
+    const client = makeClient({
+      getJob: vi.fn().mockResolvedValue({
+        id: "pf-1",
+        state: "failed",
+        error: { code: "series_misaligned", message: MISALIGNED_WORDS },
+      }),
+      getPortfolio: vi.fn().mockResolvedValue(portfolioOf(failed)),
+    });
+    const result = await runPortfolio(client);
+    expect(within(result).getByTestId("research-portfolio-refused-series-words").textContent).toBe(
+      `Pack 1 has a bar at ${plainTime(at(5)).text} that pack 2 does not have.`,
+    );
+    expect(visibleText(panel())).not.toContain(String(at(5)));
+  });
+});
+
+describe("Research shared-capital backtest at phone width (390 px)", () => {
+  const css = readFileSync(join(here, "ResearchView.portfolio.signal.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const narrow = css.slice(css.indexOf("@media (max-width: 640px)"));
+
+  it("stacks its fields and figures in one column and keeps 44 px targets", () => {
+    expect(css.indexOf("@media (max-width: 640px)")).toBeGreaterThan(0);
+    expect(narrow).toMatch(
+      /\.kbot-research__portfolio-fields,\s*\.kbot-research__portfolio-figures\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/,
+    );
+    expect(narrow).toMatch(/\.kbot-research__portfolio input\.kbot-research__input[^{]*\{[^}]*min-height:\s*44px/);
+    expect(narrow).toMatch(/\.kbot-research__portfolio-attempts > summary[^{]*\{[^}]*min-height:\s*44px/);
+    expect(narrow).toMatch(/\.kbot-research__portfolio-draft-actions\s*\{[^}]*flex-direction:\s*column/);
+  });
+
+  it("uses tokens only: no raw colours", () => {
+    expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(|hsl\(/i);
+    for (const color of css.match(/color:\s*[^;]+;/g) ?? []) {
+      expect(color).toMatch(/var\(--/);
+    }
+  });
+
+  it("reuses the batch table's phone layout, so its tables never scroll sideways", async () => {
+    const result = await runPortfolio(makeClient());
+    for (const testId of ["research-portfolio-packs", "research-portfolio-refusals-table"]) {
+      const table = within(result).getByTestId(testId);
+      expect(table.classList.contains("kbot-research__batch-table")).toBe(true);
+      expect(table.parentElement?.classList.contains("kbot-research__batch-scroll")).toBe(true);
+    }
+  });
+});
+
+describe("Research shared-capital client", () => {
+  function jsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  }
+
+  it("posts one research.portfolio with the packs in order, and reads the result back unchanged", async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const responses = [jsonResponse({ id: "pf-1", state: "running" }), jsonResponse(portfolioWire("succeeded"))];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ url, init });
+        return responses.shift() as Response;
+      }),
+    );
+    const client = createHttpClient();
+    const summary = await client.submitPortfolio?.({
+      packs: [
+        { revisionId: REV_B, datasetPath: "fixtures/b.csv" },
+        { revisionId: REV_A, datasetPath: "fixtures/a.csv" },
+      ],
+      startingCapital: "10010.0000015",
+      fromMs: at(0),
+      toMs: at(5),
+      feeBps: 10,
+      slippageBps: 0,
+    });
+    expect(summary).toEqual({ id: "pf-1", state: "running" });
+    expect(calls[0].url).toBe("/api/v1/research/jobs");
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({
+      kind: "research.portfolio",
+      correlation_id: "research-ui",
+      packs: [
+        { revision_id: REV_B, dataset_csv: "fixtures/b.csv" },
+        { revision_id: REV_A, dataset_csv: "fixtures/a.csv" },
+      ],
+      starting_capital: "10010.0000015",
+      from_ms: at(0),
+      to_ms: at(5),
+      fee_bps: 10,
+      slippage_bps: 0,
+    });
+    const portfolio = await client.getPortfolio?.("pf/1");
+    expect(calls[1].url).toBe("/api/v1/jobs/pf%2F1/portfolio");
+    expect(portfolio?.result?.packs[1].refusals[0].available_cash).toBe("0.000000499");
+    expect(portfolio?.declared_order.map((entry) => entry.pack_id)).toEqual(["pack-a", "pack-b"]);
+  });
+
+  it("turns a 400 into a PortfolioRefused with the server's code and words", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({ schema_version: "1", code: "mixed_quotes", message: "Pack 2 is quoted in EUR." }, 400),
+      ),
+    );
+    const client = createHttpClient();
+    const refused = await client
+      .submitPortfolio?.({ packs: [], startingCapital: "1", fromMs: 0, toMs: 0 })
+      .catch((err: unknown) => err);
+    expect(refused).toBeInstanceOf(PortfolioRefused);
+    expect((refused as PortfolioRefused).code).toBe("mixed_quotes");
+    expect((refused as PortfolioRefused).message).toBe("Pack 2 is quoted in EUR.");
+  });
+
+  it("reads a refused submit as its code and words alone, the research-job refusal shape", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ schema_version: "1", code: "series_misaligned", message: MISALIGNED_WORDS }, 400)),
+    );
+    const client = createHttpClient();
+    const request = { packs: [], startingCapital: "1", fromMs: 0, toMs: 0 };
+    const refused = (await client.submitPortfolio?.(request).catch((err: unknown) => err)) as PortfolioRefused;
+    expect(refused).toBeInstanceOf(PortfolioRefused);
+    expect({ code: refused.code, message: refused.message }).toEqual({
+      code: "series_misaligned",
+      message: MISALIGNED_WORDS,
+    });
+  });
+
+  it("reads a malformed body as unavailable, never a guessed figure", () => {
+    expect(readResearchPortfolio(portfolioWire("succeeded"))).not.toBeNull();
+    const badMoney = portfolioWire("succeeded");
+    ((badMoney.portfolio as Wire).result as Wire).final_equity = 11200.5;
+    expect(readResearchPortfolio(badMoney)).toBeNull();
+    const badRefusal = portfolioWire("succeeded");
+    const packs = ((badRefusal.portfolio as Wire).result as Wire).packs as Wire[];
+    (packs[1].refusals as Wire[])[0].available_cash = "NaN";
+    expect(readResearchPortfolio(badRefusal)).toBeNull();
+    const badStatus = portfolioWire("succeeded", { status: "won" });
+    expect(readResearchPortfolio(badStatus)).toBeNull();
+    const badOrder = portfolioWire("succeeded");
+    ((badOrder.portfolio as Wire).declared_order as Wire[])[1].index = 5;
+    expect(readResearchPortfolio(badOrder)).toBeNull();
+    // A result that names another number of packs than the declared order.
+    const shortResult = portfolioWire("succeeded");
+    ((shortResult.portfolio as Wire).declared_order as Wire[]).pop();
+    expect(readResearchPortfolio(shortResult)).toBeNull();
+    // Counts for another number of packs, a negative count or a bad cap are malformed.
+    const shortCounts = portfolioWire("succeeded");
+    ((shortCounts.portfolio as Wire).pack_counts as Wire[]).pop();
+    expect(readResearchPortfolio(shortCounts)).toBeNull();
+    const negative = portfolioWire("succeeded");
+    ((negative.portfolio as Wire).pack_counts as Wire[])[0].stops = -1;
+    expect(readResearchPortfolio(negative)).toBeNull();
+    expect(readResearchPortfolio(portfolioWire("succeeded", { list_cap: 0 }))).toBeNull();
+    // A server from before counts and caps reads as neither.
+    const older = portfolioWire("succeeded");
+    delete (older.portfolio as Wire).pack_counts;
+    delete (older.portfolio as Wire).list_cap;
+    expect(readResearchPortfolio(older)?.pack_counts).toBeNull();
+    expect(readResearchPortfolio(older)?.list_cap).toBeNull();
+    // Exponent text is still exact decimal text.
+    const exponent = portfolioWire("succeeded");
+    ((exponent.portfolio as Wire).result as Wire).final_cash = "4.99E-7";
+    expect(readResearchPortfolio(exponent)?.result?.final_cash).toBe("4.99E-7");
+    expect(readResearchPortfolio(null)).toBeNull();
+    expect(readResearchPortfolio({ state: "succeeded" })).toBeNull();
+  });
+});
