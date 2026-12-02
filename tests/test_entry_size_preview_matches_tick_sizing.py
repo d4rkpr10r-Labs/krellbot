@@ -30,6 +30,7 @@ exchange, key or network is touched, and nothing here is market performance.
 
 from __future__ import annotations
 
+import dataclasses
 import ipaddress
 import json
 import socket
@@ -43,6 +44,7 @@ from krellbot import run as kb_run
 from krellbot.application import paper as paper_app
 from krellbot.application.paper import PaperService, build_paper_rules_provider
 from krellbot.application.strategy import StrategyDraftService
+from krellbot.config import ArmedPack, Config, save_config
 from krellbot.data.cache import cache_path, write_cache
 from krellbot.data.instruments import InstrumentMetadataError, InstrumentRulesSnapshot, InstrumentRulesV1
 from krellbot.pack.model import Candle
@@ -77,7 +79,11 @@ BODY_KEYS = {
     "quantity_increment",
     "price_increment",
     "would_skip",
+    "earlier_runs",
+    "if_earlier_runs_buy",
 }
+# The tick's own sizing, kept before any test wraps it in a spy.
+_TICK_SIZING = kb_run._fundable_entry_qty
 
 
 # ---- fixtures: rules, candles, an arm ------------------------------------------
@@ -92,8 +98,9 @@ def _rules(
     min_notional: str,
     quantity_increment: str,
     price_increment: str,
+    usable_until: str = "2099-01-01T00:00:00Z",
 ) -> None:
-    """A fixture instrument snapshot record, as the tick's provider reads it offline."""
+    """Add a fixture instrument snapshot record, as the tick's provider reads it offline."""
 
     base, quote = paper_app.base_quote(pair)
     record = InstrumentRulesV1(
@@ -113,9 +120,29 @@ def _rules(
             "source_version": "fixture",
             "payload_sha256": "0" * 64,
         },
-        usable_until="2099-01-01T00:00:00Z",
+        usable_until=usable_until,
     )
-    InstrumentRulesSnapshot(home).write({venue: {pair: record}})
+    path = home / "run" / "instrument-rules.json"
+    body = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"schema_version": "1", "records": {}}
+    if not body["records"]:
+        InstrumentRulesSnapshot(home).write({venue: {pair: record}})
+        return
+    body["records"].setdefault(venue, {})[pair] = dataclasses.asdict(record)
+    path.write_text(json.dumps(body, sort_keys=True), encoding="utf-8")
+
+
+def _sol_like_rules(home: Path, venue: str, pair: str, *, min_notional: str = "1") -> None:
+    """The kraken SOLUSD fixture rules: a 0.001 lot, a 0.01 price step, minimum 0.01."""
+
+    _rules(
+        home,
+        venue,
+        pair,
+        min_quantity="0.01",
+        min_notional=min_notional,
+        quantity_increment="0.001",
+        price_increment="0.01",
+    )
 
 
 def _bar(index: int, close: str) -> Candle:
@@ -151,11 +178,11 @@ def _pack(venue: str, pair: str, *, cap: str, pack_id: str = "size-preview") -> 
     }
 
 
-def _arm(home: Path, venue: str, pair: str, *, balance: str, cap: str) -> None:
+def _arm(home: Path, venue: str, pair: str, *, balance: str, cap: str, pack_id: str = "size-preview") -> None:
     packs = home / "packs"
     packs.mkdir(parents=True, exist_ok=True)
-    path = packs / f"size-preview-{venue}.json"
-    path.write_text(json.dumps(_pack(venue, pair, cap=cap)), encoding="utf-8")
+    path = packs / f"{pack_id}-{venue}-{pair}.json"
+    path.write_text(json.dumps(_pack(venue, pair, cap=cap, pack_id=pack_id)), encoding="utf-8")
     result = PaperService(home=home).arm(path, venue=venue, mode="paper", paper_balance=Decimal(balance))
     assert result.ok, result.message
 
@@ -236,7 +263,7 @@ def _no_outbound_network(monkeypatch) -> None:
     monkeypatch.setattr("urllib.request.urlopen", _fail)
 
 
-def _real_tick(home: Path, venue: str, csv: Path, monkeypatch) -> list[tuple]:
+def _real_tick(home: Path, venue: str, csv: Path, monkeypatch, *, now: int = NOW_S) -> list[tuple]:
     """Run the CLI's offline paper tick over ``csv``; return each sizing call it made.
 
     Each call is ``(budget, close_price, rules, fee_bps, qty)``: the tick's own
@@ -244,22 +271,21 @@ def _real_tick(home: Path, venue: str, csv: Path, monkeypatch) -> list[tuple]:
     """
 
     calls: list[tuple] = []
-    sizing = kb_run._fundable_entry_qty
 
     def spy(budget, *, close_price, rules, fee_bps):
-        qty = sizing(budget, close_price=close_price, rules=rules, fee_bps=fee_bps)
+        qty = _TICK_SIZING(budget, close_price=close_price, rules=rules, fee_bps=fee_bps)
         calls.append((budget, close_price, rules, fee_bps, qty))
         return qty
 
     monkeypatch.setattr(kb_run, "_fundable_entry_qty", spy)
-    monkeypatch.setattr(kb_run, "_now_seconds", lambda: float(NOW_S))
+    monkeypatch.setattr(kb_run, "_now_seconds", lambda: float(now))
     rc = kb_cli._tick_one_venue(home, venue, offline=csv, fetch=_fail, transport=_FailingTransport())
     assert rc == 0
     return calls
 
 
-def _armed_preview(home: Path, venue: str, pair: str) -> dict:
-    return paper_app.project_armed_size_preview(home, venue=venue, pair=pair, now=NOW_S)
+def _armed_preview(home: Path, venue: str, pair: str, *, now: int = NOW_S) -> dict:
+    return paper_app.project_armed_size_preview(home, venue=venue, pair=pair, now=now)
 
 
 def _assert_preview_is_the_tick(home: Path, venue: str, preview: dict, calls: list[tuple]) -> None:
@@ -433,6 +459,252 @@ def test_preview_drops_a_forming_bar_like_the_tick_signal_reader(home: Path, mon
     assert preview["close_ts_ms"] == T0_MS + HOUR_MS
 
     _assert_preview_is_the_tick(home, "kraken", preview, _real_tick(home, "kraken", csv, monkeypatch))
+
+
+# ---- runs armed earlier on the same exchange size first (decision 21) -------------
+#
+# The tick sizes a venue's paper runs in arm (config) order, each from the cash
+# the runs before it left on the same bar. The preview sizes a run both alone
+# and as if every earlier run bought first. Same fixture bars for every pair:
+# the offline tick replays one CSV for all of them.
+
+LATER_S = NOW_S + 3600  # one bar later
+
+
+def _two_runs_on_kraken(home: Path, *, first_min_notional: str = "1") -> Path:
+    """kraken, one 1000 USD wallet: SOLUSD armed first, then AVAXUSD, each at cap 50."""
+
+    _sol_like_rules(home, "kraken", "SOLUSD", min_notional=first_min_notional)
+    _sol_like_rules(home, "kraken", "AVAXUSD")
+    _arm(home, "kraken", "SOLUSD", balance="1000", cap="50", pack_id="first-run")
+    _arm(home, "kraken", "AVAXUSD", balance="1000", cap="50", pack_id="second-run")
+    _cache(home, "kraken", "AVAXUSD", "149", "151.77")
+    return _cache(home, "kraken", "SOLUSD", "149", "151.77")
+
+
+def _buys(home: Path, venue: str) -> dict[str, dict]:
+    return {f["pair"]: f for f in _wallet(home, venue).get("recent_fills", []) if f["side"] == "buy"}
+
+
+def test_a_later_run_is_sized_alone_and_after_every_earlier_run_buys_first_as_the_tick_sizes_it(
+    home: Path, monkeypatch
+) -> None:
+    csv = _two_runs_on_kraken(home)
+    first = _armed_preview(home, "kraken", "SOLUSD")
+    second = _armed_preview(home, "kraken", "AVAXUSD")
+    assert (first["earlier_runs"], first["if_earlier_runs_buy"]) == ([], None)
+    assert (first["budget"], first["qty"], first["would_skip"]) == ("500", "3.279", None)
+    # Alone, the second run would size from the whole wallet, like the first.
+    assert (second["budget"], second["qty"], second["would_skip"]) == ("500", "3.279", None)
+    assert second["earlier_runs"] == [
+        {"pack_id": "first-run", "pair": "SOLUSD", "sizing": "buys", "spend": "499.87336"}
+    ]
+    after = second["if_earlier_runs_buy"]
+    assert (after["free_cash"], after["budget"], after["qty"], after["would_skip"]) == (
+        "500.12664",
+        "250.06332",
+        "1.640",
+        None,
+    )
+
+    calls = _real_tick(home, "kraken", csv, monkeypatch)
+    # Arm order: the first run sizes from the whole wallet, the second from what the first left.
+    (budget_1, _c1, _r1, _f1, qty_1), (budget_2, close_2, _r2, _f2, qty_2) = calls
+    assert (format(budget_1, "f"), format(qty_1, "f")) == (first["budget"], first["qty"])
+    assert (format(budget_2, "f"), format(qty_2, "f")) == (after["budget"], after["qty"])
+    assert Decimal(after["notional"]) == qty_2 * close_2
+    buys = _buys(home, "kraken")
+    assert Decimal(buys["SOLUSD"]["qty"]) == Decimal(first["qty"])
+    assert Decimal(buys["AVAXUSD"]["qty"]) == Decimal(after["qty"])
+    # The earlier run's spend is exactly what the wallet took for its fill.
+    sol = buys["SOLUSD"]
+    assert Decimal(sol["qty"]) * Decimal(sol["price"]) + Decimal(sol["fee"]) == Decimal(
+        second["earlier_runs"][0]["spend"]
+    )
+
+
+def test_the_arm_form_counts_every_run_already_on_the_exchange_as_earlier(home: Path, monkeypatch) -> None:
+    _sol_like_rules(home, "kraken", "SOLUSD")
+    _sol_like_rules(home, "kraken", "AVAXUSD")
+    _arm(home, "kraken", "SOLUSD", balance="1000", cap="50", pack_id="first-run")
+    _cache(home, "kraken", "AVAXUSD", "149", "151.77")
+    csv = _cache(home, "kraken", "SOLUSD", "149", "151.77")
+    revision_id = _runnable_revision(home, "kraken", "AVAXUSD", cap="50")
+    path, pack = StrategyDraftService(home=home).pack_for_arm(revision_id)
+
+    shown = paper_app.project_pack_size_preview(home, venue="kraken", pack=pack, paper_balance=Decimal(1000), now=NOW_S)
+    assert shown["earlier_runs"] == [{"pack_id": "first-run", "pair": "SOLUSD", "sizing": "buys", "spend": "499.87336"}]
+    after = shown["if_earlier_runs_buy"]
+    assert (after["budget"], after["qty"]) == ("250.06332", "1.640")
+
+    assert PaperService(home=home).arm(path, venue="kraken", mode="paper", paper_balance=Decimal(1000)).ok
+    calls = _real_tick(home, "kraken", csv, monkeypatch)
+    budget, _close, _rules_used, _fee, qty = calls[-1]
+    assert (format(budget, "f"), format(qty, "f")) == (after["budget"], after["qty"])
+    assert Decimal(_buys(home, "kraken")["AVAXUSD"]["qty"]) == Decimal(after["qty"])
+
+
+def test_an_earlier_run_the_tick_skips_spends_nothing(home: Path, monkeypatch) -> None:
+    csv = _two_runs_on_kraken(home, first_min_notional="10000")
+    second = _armed_preview(home, "kraken", "AVAXUSD")
+    assert second["earlier_runs"] == [{"pack_id": "first-run", "pair": "SOLUSD", "sizing": "skips", "spend": "0"}]
+    assert second["if_earlier_runs_buy"]["budget"] == second["budget"] == "500"
+
+    # The first run's budget is under its minimum notional: the tick never sizes it.
+    ((budget, _close, _rules_used, _fee, qty),) = _real_tick(home, "kraken", csv, monkeypatch)
+    assert (format(budget, "f"), format(qty, "f")) == ("500", second["if_earlier_runs_buy"]["qty"])
+
+
+def test_an_earlier_run_holding_a_position_cannot_buy_and_spends_nothing(home: Path, monkeypatch) -> None:
+    _sol_like_rules(home, "kraken", "SOLUSD")
+    _sol_like_rules(home, "kraken", "AVAXUSD")
+    _arm(home, "kraken", "SOLUSD", balance="1000", cap="10", pack_id="first-run")
+    csv = _cache(home, "kraken", "SOLUSD", "149", "151.77")
+    assert len(_real_tick(home, "kraken", csv, monkeypatch)) == 1  # the first run buys and now holds
+    _arm(home, "kraken", "AVAXUSD", balance="1000", cap="50", pack_id="second-run")
+    _cache(home, "kraken", "AVAXUSD", "149", "151.77", "152.5")
+    csv = _cache(home, "kraken", "SOLUSD", "149", "151.77", "152.5")
+
+    second = _armed_preview(home, "kraken", "AVAXUSD", now=LATER_S)
+    assert second["earlier_runs"] == [{"pack_id": "first-run", "pair": "SOLUSD", "sizing": "holds", "spend": "0"}]
+    assert second["if_earlier_runs_buy"]["budget"] == second["budget"]
+
+    ((budget, _close, _rules_used, _fee, qty),) = _real_tick(home, "kraken", csv, monkeypatch, now=LATER_S)
+    assert (format(budget, "f"), format(qty, "f")) == (second["budget"], second["qty"])
+
+
+def test_an_earlier_run_with_no_saved_price_counts_at_its_whole_budget(home: Path) -> None:
+    _sol_like_rules(home, "kraken", "SOLUSD")
+    _sol_like_rules(home, "kraken", "AVAXUSD")
+    _arm(home, "kraken", "SOLUSD", balance="1000", cap="50", pack_id="first-run")
+    _arm(home, "kraken", "AVAXUSD", balance="1000", cap="50", pack_id="second-run")
+    _cache(home, "kraken", "AVAXUSD", "149", "151.77")
+
+    second = _armed_preview(home, "kraken", "AVAXUSD")
+    # No close for SOLUSD: it counts as spending all it may, 50% of the wallet.
+    assert second["earlier_runs"] == [{"pack_id": "first-run", "pair": "SOLUSD", "sizing": "unpriced", "spend": "500"}]
+    assert (second["if_earlier_runs_buy"]["free_cash"], second["if_earlier_runs_buy"]["budget"]) == ("500", "250")
+
+
+# ---- a run that holds a position --------------------------------------------------
+
+
+def test_a_run_holding_a_position_says_so_and_the_tick_sizes_no_buy(home: Path, monkeypatch) -> None:
+    _sol_like_rules(home, "kraken", "SOLUSD")
+    _arm(home, "kraken", "SOLUSD", balance="1000", cap="10")
+    csv = _cache(home, "kraken", "SOLUSD", "149", "151.77")
+    assert len(_real_tick(home, "kraken", csv, monkeypatch)) == 1  # a real entry
+    csv = _cache(home, "kraken", "SOLUSD", "149", "151.77", "152.5")
+
+    preview = _armed_preview(home, "kraken", "SOLUSD", now=LATER_S)
+    assert set(preview) == BODY_KEYS
+    assert preview["state"] == "holding"
+    # No size and no budget: its next buy comes after it sells, from the cash free then.
+    assert (preview["free_cash"], preview["budget"], preview["qty"], preview["notional"], preview["would_skip"]) == (
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    assert (preview["close"], preview["min_quantity"]) == ("152.5", "0.01")
+
+    assert _real_tick(home, "kraken", csv, monkeypatch, now=LATER_S) == []
+    last = _tick_records(home)[-1]
+    assert last["bar_ts"] == T0_MS + 2 * HOUR_MS
+    assert Decimal(last["detail"]["entry_qty"]) == 0
+    assert Decimal(last["detail"]["owned_qty_after"]) == Decimal("0.655")
+
+
+# ---- live arms, old wallets, out-of-date rules -----------------------------------
+
+
+def _live_arm(home: Path, pair: str, *, starting_cash: Decimal | None) -> ArmedPack:
+    return ArmedPack(
+        pack_path=str(home / "packs" / "live-never-read.json"),
+        pack_sha256="0" * 64,
+        pack_id="live-run",
+        pack_version="1.0.0",
+        venue="kraken",
+        pair=pair,
+        cap=Decimal(50),
+        stop=Decimal(5),
+        mode="live",
+        starting_cash=starting_cash,
+        requires_license=False,
+        armed_at_ts=1,
+    )
+
+
+def _never(*_args, **_kwargs):
+    pytest.fail("the size preview read a live arm's market")
+
+
+def test_a_live_arm_on_the_market_is_not_armed_and_nothing_of_it_is_read(home: Path, monkeypatch) -> None:
+    save_config(home, Config(armed=[_live_arm(home, "SOLUSD", starting_cash=None)]))
+    for name in ("_paper_wallet", "_held_qty", "_pair_rules", "_cached_bars", "_preview_run"):
+        monkeypatch.setattr(paper_app, name, _never)
+    monkeypatch.setattr("krellbot.secrets.get", _never)
+
+    preview = _armed_preview(home, "kraken", "SOLUSD")
+
+    assert set(preview) == BODY_KEYS
+    assert (preview["state"], preview["pack_id"], preview["budget"], preview["earlier_runs"]) == (
+        "not_armed",
+        None,
+        None,
+        [],
+    )
+
+
+def test_a_live_arm_first_on_the_exchange_neither_seeds_the_wallet_nor_sizes_first(home: Path) -> None:
+    save_config(home, Config(armed=[_live_arm(home, "XXBTZUSD", starting_cash=Decimal(77))]))
+    _sol_like_rules(home, "kraken", "SOLUSD")
+    _arm(home, "kraken", "SOLUSD", balance="1000", cap="10")
+    _cache(home, "kraken", "SOLUSD", "149", "151.77")
+    assert not (home / "run" / "paper-kraken.json").exists()
+
+    preview = _armed_preview(home, "kraken", "SOLUSD")
+
+    # The tick seeds the paper wallet from the first paper arm, never a live one.
+    assert (preview["free_cash"], preview["budget"], preview["earlier_runs"]) == ("1000", "100", [])
+
+
+def test_a_wallet_without_a_seeded_key_counts_as_seeded_like_the_venue(home: Path, monkeypatch) -> None:
+    """An older wallet file has no ``seeded`` key; the venue treats it as seeded and never re-seeds it."""
+
+    _sol_like_rules(home, "kraken", "SOLUSD")
+    _arm(home, "kraken", "SOLUSD", balance="1000", cap="10")
+    wallet = {"venue": "kraken", "balances": {"USD": "500"}, "open_orders": [], "recent_fills": []}
+    (home / "run" / "paper-kraken.json").write_text(json.dumps(wallet), encoding="utf-8")
+    csv = _cache(home, "kraken", "SOLUSD", "149", "151.77")
+
+    preview = _armed_preview(home, "kraken", "SOLUSD")
+    assert (preview["free_cash"], preview["budget"]) == ("500", "50")
+
+    _assert_preview_is_the_tick(home, "kraken", preview, _real_tick(home, "kraken", csv, monkeypatch))
+
+
+def test_out_of_date_rules_say_so_and_are_never_refreshed(home: Path, monkeypatch) -> None:
+    monkeypatch.setattr("krellbot.data.instruments.ensure_instrument_rules", _fail)
+    _rules(
+        home,
+        "kraken",
+        "SOLUSD",
+        min_quantity="0.01",
+        min_notional="1",
+        quantity_increment="0.001",
+        price_increment="0.01",
+        usable_until="2020-01-01T00:00:00Z",
+    )
+    _arm(home, "kraken", "SOLUSD", balance="1000", cap="10")
+    _cache(home, "kraken", "SOLUSD", "149", "151.77")
+
+    preview = _armed_preview(home, "kraken", "SOLUSD")
+
+    assert preview["state"] == "rules_stale"
+    assert (preview["close"], preview["budget"]) == ("151.77", "100")
+    assert (preview["qty"], preview["min_quantity"], preview["would_skip"]) == (None, None, None)
 
 
 # ---- states that cannot size -----------------------------------------------------

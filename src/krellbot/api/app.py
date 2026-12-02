@@ -4797,10 +4797,19 @@ def create_app(
         against ``min_notional``), ``min_quantity``, ``min_notional``,
         ``quantity_increment``, ``price_increment`` and ``would_skip``
         (``insufficient_cash``, ``minimum_not_met`` or null), all exact
-        Decimal strings. ``state`` says when it cannot size: ``no_price`` (no
-        cached close), ``no_rules``, ``wallet_unreadable``, ``not_armed`` or
-        ``already_armed``. Paper, derived; never market performance.
-        Never arms, constructs a venue, fetches or writes a file.
+        Decimal strings. ``state`` says when it cannot size: ``holding`` (the
+        run holds a position, and the tick buys only for a run that owns
+        nothing), ``no_price`` (no cached close), ``no_rules``,
+        ``rules_stale``, ``wallet_unreadable``, ``not_armed`` or
+        ``already_armed``.
+
+        Runs armed earlier on the venue size first on each bar (decision 21):
+        ``earlier_runs`` lists them in arm order, each with how it was counted
+        and what it spends, and ``if_earlier_runs_buy`` sizes this run as if
+        every one of them bought first. A new strategy goes last, so every
+        paper run already on the venue is earlier. The arm form's preview is a
+        size preview, not an arm check. Paper, derived; never market
+        performance. Never arms, constructs a venue, fetches or writes a file.
         """
 
         from krellbot import secrets as kb_secrets
