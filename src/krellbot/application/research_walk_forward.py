@@ -539,7 +539,7 @@ def holdout_guard_message(reason: str, market: str) -> str:
 
 
 GUARD_TRIAL_MESSAGE = (
-    "A holdout was locked over bars this walk-forward scored or would score, so this trial did not run."
+    "A holdout was locked over bars in windows this walk-forward ran on or would score, so this trial did not run."
 )
 
 

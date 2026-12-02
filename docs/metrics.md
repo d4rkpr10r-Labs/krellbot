@@ -409,7 +409,9 @@ simulated backtest, never market performance.
   and 8 out-of-sample runs. One run at a time inside the one job, and 15
   minutes of wall time for the whole walk-forward, checked before each
   trial and each out-of-sample run. Requests outside the caps are refused
-  before any job exists, with the arithmetic.
+  before any job exists, with the arithmetic. The grid's size is checked
+  before the pack is linted; a pack that then fails lint, or nests too deep
+  to lint, is refused `invalid_pack` before any job exists.
 - **The locked holdout.** No fold may touch it. A request with a fold window
   over the strategy's locked holdout, or over the holdout bounds it
   declares, is refused before any job exists (`holdout_overlap`), and so are

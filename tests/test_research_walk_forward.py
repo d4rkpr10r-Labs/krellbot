@@ -1602,3 +1602,150 @@ def test_declared_bounds_that_contradict_the_lock_are_refused_at_submit_and_by_t
     job_id = _run(real_app, csrf2, session2, other, expect="failed")
     assert _get_job(real_app, csrf2, session2, job_id)[1]["error"]["code"] == "holdout_lock_changed"
     assert _reveal_count(home) == 0
+
+
+# ---------------------------------------------------------------------------
+# 10. The submit's own checks never fail as a 500, and keep the arithmetic;
+#     the guard covers every window a run started on
+# ---------------------------------------------------------------------------
+
+
+def _client_post(app, csrf: str, session: str, payload: dict) -> tuple[int, str, str]:
+    """POST a research job as a real client sees it: a server error is a status, never a raised exception."""
+
+    from starlette.testclient import TestClient
+
+    client = TestClient(app, base_url=f"http://127.0.0.1:{TEST_PORT}", raise_server_exceptions=False)
+    response = client.post(
+        "/api/v1/research/jobs",
+        content=json.dumps(payload),
+        headers={
+            "Host": f"127.0.0.1:{TEST_PORT}",
+            "Origin": f"http://127.0.0.1:{TEST_PORT}",
+            "X-Krellbot-CSRF": csrf,
+            "Cookie": f"krellbot_session={session}",
+            "Content-Type": "application/json",
+        },
+    )
+    return response.status_code, response.headers.get("content-type", ""), response.text
+
+
+@pytest.mark.parametrize("depth", [150, 400])
+def test_a_pack_nested_too_deep_to_lint_is_refused_with_400_never_a_500(home: Path, depth: int) -> None:
+    csv_path, pack_path, stamps = _wf_inputs(home)
+    pack = json.loads(pack_path.read_text(encoding="utf-8"))
+    node = pack["entry"]
+    for _ in range(depth):
+        node = {"all": [node]}
+    pack["entry"] = node
+    target = home / "inputs" / "deep.json"
+    target.write_text(json.dumps(pack), encoding="utf-8")
+    # It still parses as a JSON object: only the pack's lint walks too deep.
+    assert isinstance(ResearchService(home).load_pack(target), dict)
+    app = _build_app(home, runner=lambda _req: pytest.fail("a pack that cannot be linted must never run"))
+    csrf, session = _bootstrap_session(app)
+    status, content_type, body = _client_post(app, csrf, session, _walk_forward(target, csv_path, stamps))
+    assert (status, content_type.split(";")[0]) == (400, "application/json"), body
+    assert json.loads(body) == {
+        "schema_version": "1",
+        "code": "invalid_pack",
+        "message": wf.WALK_FORWARD_PACK_INVALID_MESSAGE,
+    }
+    assert "Recursion" not in body and str(home) not in body
+    _assert_no_job(app, home, csrf, session)
+
+
+def test_a_grid_over_64_variants_alone_is_refused_with_its_arithmetic_not_as_an_invalid_pack(home: Path) -> None:
+    csv_path, pack_path, stamps = _wf_inputs(home)
+    pack = json.loads(pack_path.read_text(encoding="utf-8"))
+    # 65 values for one parameter at one cost scenario: over the cap, and over lint's own value limit too.
+    pack["parameters"] = [{"path": "risk.max_account_pct", "type": "integer", "values": list(range(1, 66))}]
+    target = home / "inputs" / "big-grid.json"
+    target.write_text(json.dumps(pack), encoding="utf-8")
+    app = _build_app(home, runner=lambda _req: pytest.fail("a refused walk-forward must never run"))
+    csrf, session = _bootstrap_session(app)
+    status, body = _submit_job(app, csrf, session, _walk_forward(target, csv_path, stamps))
+    assert (status, body) == (
+        400,
+        {
+            "schema_version": "1",
+            "code": "walk_forward_too_large",
+            "message": (
+                "Each fold of this walk-forward would run 65 trials (65 parameter combinations times 1 cost "
+                "scenarios); at most 64 are allowed. Declare fewer values or list fewer cost scenarios."
+            ),
+        },
+    )
+    _assert_no_job(app, home, csrf, session)
+
+
+def test_a_mid_run_lock_over_the_window_of_runs_that_all_failed_still_stops_the_walk_forward(
+    home: Path, monkeypatch
+) -> None:
+    csv_path, pack_path, stamps = _wf_inputs(home)
+    original = ResearchService.run
+    locked: list[bool] = []
+
+    def run(self, request, **kwargs):
+        # Every trial of fold 1 raises: fold 1 scores nothing, chooses nothing and has no out-of-sample run.
+        if (request.from_ms, request.to_ms) == (stamps[0], stamps[5]):
+            raise RuntimeError("the trial raised")
+        result = original(self, request, **kwargs)
+        # During fold 2, another Krellbot locks bars 0 and 1: inside fold 1's in-sample window only.
+        if (request.from_ms, request.to_ms) == (stamps[4], stamps[9]) and not locked:
+            locked.append(True)
+            _lock_elsewhere(home, stamps[0], stamps[1])
+        return result
+
+    monkeypatch.setattr(ResearchService, "run", run)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    job_id = _run(app, csrf, session, _walk_forward(pack_path, csv_path, stamps), expect="failed")
+    view = _walk_forward_body(app, csrf, session, job_id)["walk_forward"]
+    first, second = view["folds"][0], view["folds"][1]
+    assert {t["state"] for t in first["sweep"]["trials"]} == {"failed"}
+    assert (first["out_of_sample_result"]["status"], first["out_of_sample_result"]["code"]) == (
+        "not_scored",
+        "no_best_trial",
+    )
+    # The runs that raised still ran on bars 0 to 5, so the lock over bars 0 and 1 stops fold 2's out-of-sample run.
+    words = (
+        "The holdout locked for sma-cross on kraken SUIUSD 1h covers bars in windows this walk-forward already ran "
+        "on: it was locked while the walk-forward ran. No further out-of-sample window was scored and no reveal was "
+        "recorded."
+    )
+    assert (second["out_of_sample_result"]["code"], second["out_of_sample_result"]["message"]) == (
+        "holdout_locked_mid_run",
+        words,
+    )
+    assert _get_job(app, csrf, session, job_id)[1]["error"] == {"code": "holdout_locked_mid_run", "message": words}
+    assert _reveal_count(home) == 0
+
+
+def test_a_mid_run_lock_over_bars_only_an_earlier_out_of_sample_window_covered_stops_the_walk_forward(
+    home: Path, monkeypatch
+) -> None:
+    csv_path, pack_path, stamps = _wf_inputs(home)
+    # Two in-sample and four out-of-sample bars: fold 1 is in-sample 0-1, out-of-sample 2-5; fold 2 in-sample 4-5,
+    # out-of-sample 6-9. Bars 2 and 3 lie in fold 1's out-of-sample window and in no in-sample window.
+    scored_out: list[tuple[int, int]] = []
+
+    def after(request, result) -> None:
+        if (request.from_ms, request.to_ms) in {(stamps[2], stamps[5]), (stamps[6], stamps[9])} and result.ok:
+            scored_out.append((request.from_ms, request.to_ms))
+        if (request.from_ms, request.to_ms) == (stamps[2], stamps[5]) and result.ok:
+            _lock_elsewhere(home, stamps[2], stamps[3])
+
+    _on_run(monkeypatch, after)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    payload = _walk_forward(pack_path, csv_path, stamps, in_sample_bars=2, out_of_sample_bars=4, to_ms=stamps[17])
+    job_id = _run(app, csrf, session, payload, expect="failed")
+    view = _walk_forward_body(app, csrf, session, job_id)["walk_forward"]
+    assert view["folds"][0]["out_of_sample_result"]["status"] == "scored"
+    result = view["folds"][1]["out_of_sample_result"]
+    assert (result["status"], result["code"]) == ("refused", "holdout_locked_mid_run")
+    assert "covers bars in windows this walk-forward already ran on" in result["message"]
+    # Fold 2's out-of-sample window was never scored.
+    assert scored_out == [(stamps[2], stamps[5])]
+    assert _reveal_count(home) == 0

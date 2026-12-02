@@ -1850,10 +1850,12 @@ class JobManager:
 
         The API asks before a job exists. It reads what the runner would
         read: the pack (``_resolve_pack_path``, ``ResearchService.load_pack``;
-        unreadable is ``invalid_pack`` in fixed words, as for a sweep), lints
-        it in full (``pack.lint.check``; a pack that fails, a malformed
-        ``markets`` among them, is ``invalid_pack`` in fixed words), sizes
-        one fold's grid (``walk_forward_too_large``), then reads the dataset
+        unreadable is ``invalid_pack`` in fixed words, as for a sweep), sizes
+        one fold's grid (``walk_forward_too_large``, with the arithmetic,
+        before lint so the cap is named as the sweep names it), lints the
+        pack in full (``pack.lint.check``; a pack that fails, a malformed
+        ``markets`` among them, or one nested too deep to lint, is
+        ``invalid_pack`` in fixed words), then reads the dataset
         and lays out the folds over its bars (``plan_folds``): too few bars
         for one fold or more than the fold cap is refused with the arithmetic,
         and a fold window that overlaps the strategy's locked holdout, or the
@@ -1875,12 +1877,19 @@ class JobManager:
         pack = ResearchService(home=self._home).load_pack(Path(str(pack_path)))
         if pack is None:
             return {"code": "invalid_pack", "message": WALK_FORWARD_PACK_UNREADABLE_MESSAGE}
-        # The folds are keyed by the pack's market: only a pack that lints is read for one.
-        if pack_lint.check(pack):
-            return {"code": "invalid_pack", "message": WALK_FORWARD_PACK_INVALID_MESSAGE}
+        # The grid's size first, as the sweep and the runner check it: a grid over the cap is named with its
+        # arithmetic, never as a generic invalid pack (lint refuses an oversized declaration too).
         refusal = walk_forward_size_refusal(pack, request_payload)
         if refusal is not None:
             return refusal
+        # The folds are keyed by the pack's market: only a pack that lints is read for one. A pack that
+        # parses but nests too deep for lint's schema walk is refused in the same fixed words.
+        try:
+            lint_errors = pack_lint.check(pack)
+        except RecursionError:
+            lint_errors = ["nested too deep to lint"]
+        if lint_errors:
+            return {"code": "invalid_pack", "message": WALK_FORWARD_PACK_INVALID_MESSAGE}
         venue, pair, refusal = _resolve_market(pack_path, request_payload.get("venue"), request_payload.get("pair"))
         if refusal is not None:
             return None
