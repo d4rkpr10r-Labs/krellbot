@@ -62,8 +62,15 @@ from krellbot.research.holdout_locks import (
     record_holdout_lock,
 )
 from krellbot.research.run_label import LABEL_DEVELOPMENT, run_label
-from tests.test_ns06_api import TEST_PORT, asgi_call
-from tests.test_ns06_jobs import _bootstrap_session, _build_app, _cancel_job, _get_job, _submit_job
+from tests.test_ns06_api import TEST_PORT, _post_json, asgi_call
+from tests.test_ns06_jobs import (
+    _auth_headers,
+    _bootstrap_session,
+    _build_app,
+    _cancel_job,
+    _get_job,
+    _submit_job,
+)
 from tests.test_research_coverage_manifest import (
     PINNED_ENGINE_VERSION,
     PINNED_RECEIPT_DIGESTS,
@@ -1282,6 +1289,38 @@ def test_an_unreadable_pack_is_refused_with_400_before_any_job_exists(home: Path
     )
     assert str(home) not in json.dumps(body)
     _assert_no_job(app, home, csrf, session)
+
+
+@pytest.mark.parametrize(
+    "markets",
+    [
+        pytest.param([1], id="list-of-numbers"),
+        pytest.param("kraken", id="text"),
+        pytest.param({"kraken": "SUIUSD"}, id="object"),
+    ],
+)
+def test_a_pack_with_malformed_markets_is_refused_with_400_in_the_house_shape(home: Path, markets) -> None:
+    csv_path, pack_path, stamps = _wf_inputs(home)
+    pack = json.loads(pack_path.read_text(encoding="utf-8"))
+    pack["markets"] = markets
+    target = home / "inputs" / "malformed-markets.json"
+    target.write_text(json.dumps(pack), encoding="utf-8")
+    app = _build_app(home, runner=lambda _req: pytest.fail("a pack that fails validation must never run"))
+    csrf, session = _bootstrap_session(app)
+    status, flat, raw, _cookies = _post_json(
+        app, "/api/v1/research/jobs", _walk_forward(target, csv_path, stamps), headers=_auth_headers(csrf, session)
+    )
+    assert status == 400, raw
+    assert {k.lower(): v for k, v in flat}.get("content-type", "").startswith("application/json")
+    assert json.loads(raw) == {
+        "schema_version": "1",
+        "code": "invalid_pack",
+        "message": wf.WALK_FORWARD_PACK_INVALID_MESSAGE,
+    }
+    assert str(home) not in raw.decode("utf-8") and "Error" not in raw.decode("utf-8")
+    _assert_no_job(app, home, csrf, session)
+    # The lock key reads such a pack as having no market to lock, never a crash.
+    assert JobManager(home=home)._walk_forward_lock_key(pack, venue="kraken", pair=None, timeframe="1h") is None
 
 
 # ---------------------------------------------------------------------------

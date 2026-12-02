@@ -196,6 +196,10 @@ WALK_FORWARD_PACK_UNREADABLE_MESSAGE = (
     "The strategy's pack could not be read as a JSON object, so the walk-forward cannot be sized. "
     "Check the pack path or open the saved revision again."
 )
+WALK_FORWARD_PACK_INVALID_MESSAGE = (
+    "The strategy's pack or its declared parameters did not pass validation, so the walk-forward cannot run. "
+    "Fix the pack and submit it again."
+)
 
 # The codes the shared setup (strategy, dataset, market, starting cash) can
 # fail with before any fold runs: their words are the sweep's, which say no
@@ -862,6 +866,7 @@ __all__ = [
     "OUT_OF_SAMPLE_REFUSED",
     "OUT_OF_SAMPLE_SCORED",
     "WALK_FORWARD_FILENAME",
+    "WALK_FORWARD_PACK_INVALID_MESSAGE",
     "WALK_FORWARD_PACK_UNREADABLE_MESSAGE",
     "WALK_FORWARD_PROGRESS_UNIT",
     "FoldPlan",

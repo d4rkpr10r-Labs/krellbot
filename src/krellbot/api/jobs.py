@@ -104,6 +104,7 @@ from krellbot.application.research_walk_forward import (
     OUT_OF_SAMPLE_NOT_SCORED,
     OUT_OF_SAMPLE_REFUSED,
     WALK_FORWARD_FILENAME,
+    WALK_FORWARD_PACK_INVALID_MESSAGE,
     WALK_FORWARD_PACK_UNREADABLE_MESSAGE,
     WALK_FORWARD_PROGRESS_UNIT,
     FoldPlan,
@@ -1847,7 +1848,9 @@ class JobManager:
 
         The API asks before a job exists. It reads what the runner would
         read: the pack (``_resolve_pack_path``, ``ResearchService.load_pack``;
-        unreadable is ``invalid_pack`` in fixed words, as for a sweep), sizes
+        unreadable is ``invalid_pack`` in fixed words, as for a sweep), lints
+        it in full (``pack.lint.check``; a pack that fails, a malformed
+        ``markets`` among them, is ``invalid_pack`` in fixed words), sizes
         one fold's grid (``walk_forward_too_large``), then reads the dataset
         and lays out the folds over its bars (``plan_folds``): too few bars
         for one fold or more than the fold cap is refused with the arithmetic,
@@ -1860,6 +1863,7 @@ class JobManager:
         """
 
         from krellbot.application.research import ResearchService
+        from krellbot.pack import lint as pack_lint
 
         pack_path, refusal = self._resolve_pack_path(request_payload)
         if refusal is not None or not pack_path:
@@ -1867,6 +1871,9 @@ class JobManager:
         pack = ResearchService(home=self._home).load_pack(Path(str(pack_path)))
         if pack is None:
             return {"code": "invalid_pack", "message": WALK_FORWARD_PACK_UNREADABLE_MESSAGE}
+        # The folds are keyed by the pack's market: only a pack that lints is read for one.
+        if pack_lint.check(pack):
+            return {"code": "invalid_pack", "message": WALK_FORWARD_PACK_INVALID_MESSAGE}
         refusal = walk_forward_size_refusal(pack, request_payload)
         if refusal is not None:
             return refusal
@@ -1927,11 +1934,18 @@ class JobManager:
         return bar_stamps(candles, from_ms=from_ms, to_ms=to_ms), None
 
     def _walk_forward_lock_key(self, pack: dict, *, venue: Any, pair: str | None, timeframe: Any) -> Any:
-        """The holdout lock key every run of the walk-forward meets, as the research service keys it; or ``None``."""
+        """The holdout lock key every run of the walk-forward meets, as the research service keys it; or ``None``.
+
+        ``None`` too for a pack whose ``markets`` is not a list of objects: it
+        names no market to lock (lint refuses such a pack before this).
+        """
 
         from krellbot.application.research import ResearchService, holdout_lock_key
 
         if not isinstance(venue, str) or not venue:
+            return None
+        markets = pack.get("markets")
+        if not isinstance(markets, list) or not all(isinstance(market, dict) for market in markets):
             return None
         resolved_pair = ResearchService(home=self._home)._resolve_pair(pack, venue, pair)
         tf = timeframe if isinstance(timeframe, str) and timeframe else pack.get("timeframe")
