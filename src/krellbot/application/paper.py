@@ -890,6 +890,238 @@ def project_left_in_place(home: Path) -> list[dict]:
     ]
 
 
+# ---- committed versus available paper capital (M30.4, read-only) ---------------
+
+# Whether the listed commitments agree with the arm-time check's own total.
+CAPITAL_CHECK_MATCHES = "matches"
+CAPITAL_CHECK_MISMATCH = "mismatch"
+CAPITAL_CHECK_UNAVAILABLE = "unavailable"
+# The run config as this read found it.
+CAPITAL_CONFIG_OK = "ok"
+CAPITAL_CONFIG_MISSING = "missing"
+CAPITAL_CONFIG_UNREADABLE = "unreadable"
+# A venue wallet's quote cash.
+CAPITAL_WALLET_OK = "ok"
+CAPITAL_WALLET_NONE_YET = "no_wallet"
+CAPITAL_WALLET_UNREADABLE = "unreadable"
+CAPITAL_WALLET_NO_QUOTE = "no_quote"
+CAPITAL_WALLET_INVALID_BALANCE = "invalid_balance"
+# Why a config entry is not listed. ``unreadable_entry`` is one config.load_config drops (so no tick or
+# arm-time check sees it either); the rest load, but hold a value no paper run can be counted with.
+CAPITAL_SKIP_UNREADABLE = "unreadable_entry"
+CAPITAL_SKIP_UNKNOWN_MODE = "unknown_mode"
+CAPITAL_SKIP_UNKNOWN_VENUE = "unknown_venue"
+CAPITAL_SKIP_NO_QUOTE = "no_quote_asset"
+CAPITAL_SKIP_CAP = "cap_not_usable"
+CAPITAL_SKIP_CASH = "starting_cash_not_usable"
+# Longest pack id a skipped entry is named by; a longer one is not a pack id.
+_CAPITAL_PACK_ID_MAX = 128
+
+
+def _capital_commitment(armed: kb_config.ArmedPack) -> Decimal | None:
+    """What this paper arm reserves at arm time, or ``None`` when it records no starting cash.
+
+    This is the term ``reservations.reserved_cash`` adds for the arm, written the same way, so the
+    commitments listed here add up to that total. ``project_capital_commitments`` checks that they do
+    and reports any difference instead of hiding it.
+    """
+    if armed.starting_cash is None:
+        return None
+    return Decimal(str(armed.starting_cash)) * Decimal(str(armed.cap)) / Decimal(100)
+
+
+def _capital_skip_reason(armed: kb_config.ArmedPack) -> str | None:
+    """Why a loaded paper or live record is not a countable paper run, else ``None``."""
+    if armed.mode not in ("paper", "live"):
+        return CAPITAL_SKIP_UNKNOWN_MODE
+    if armed.mode == "live":
+        return None
+    if not _names_a_market(armed.venue):
+        return CAPITAL_SKIP_UNKNOWN_VENUE
+    if not base_quote(armed.pair)[1]:
+        return CAPITAL_SKIP_NO_QUOTE
+    cap = armed.cap
+    if not cap.is_finite() or cap <= 0 or cap > 100:
+        return CAPITAL_SKIP_CAP
+    cash = armed.starting_cash
+    if cash is not None and (not cash.is_finite() or cash <= 0):
+        return CAPITAL_SKIP_CASH
+    return None
+
+
+def _capital_skipped_pack_id(pack_id: object) -> str | None:
+    if isinstance(pack_id, str) and 0 < len(pack_id) <= _CAPITAL_PACK_ID_MAX and pack_id.isprintable():
+        return pack_id
+    return None
+
+
+def _capital_config(home: Path) -> tuple[str, list[kb_config.ArmedPack], int]:
+    """``(config state, loaded records in config order, entries config.load_config dropped)``.
+
+    The records are ``config.load_config``'s own, the list both ``run.tick`` and the arm-time check
+    read. A config it cannot load (it raises on a value that is not a number) or that is not a JSON
+    object with an ``armed`` list is ``unreadable``: nothing in it is counted.
+    """
+    path = kb_config.config_path(home)
+    if not path.exists():
+        return CAPITAL_CONFIG_MISSING, [], 0
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        loaded = kb_config.load_config(home).armed
+    except (OSError, ValueError, ArithmeticError, TypeError, RecursionError):
+        return CAPITAL_CONFIG_UNREADABLE, [], 0
+    entries = raw.get("armed", []) if isinstance(raw, dict) else None
+    if not isinstance(entries, list):
+        return CAPITAL_CONFIG_UNREADABLE, [], 0
+    return CAPITAL_CONFIG_OK, loaded, max(len(entries) - len(loaded), 0)
+
+
+def _capital_reservation_totals(home: Path) -> tuple[Decimal, Decimal] | None:
+    """``(reserved, pool)`` from the arm-time check's own functions; ``None`` when it cannot add them up."""
+    try:
+        reserved = reservations.reserved_cash(home)
+        pool = reservations.paper_account_cash(home)
+    except (OSError, ValueError, ArithmeticError, TypeError, RecursionError):
+        return None
+    if not (reserved.is_finite() and pool.is_finite()):
+        return None
+    return reserved, pool
+
+
+def _capital_free_cash(
+    home: Path, venue: str, quote: str, wallets: dict[str, dict | None]
+) -> tuple[str, Decimal | None]:
+    """A venue wallet's free ``quote`` cash as the tick reads it: ``(state, amount)``.
+
+    A wallet not created yet, or one that cannot be read, has no amount. A missing quote balance is
+    zero, as the tick reads it. A balance that is not a finite amount of at least zero is never shown.
+    """
+    if venue not in wallets:
+        path = Path(home) / "run" / f"paper-{venue}.json"
+        wallets[venue] = _read_paper_wallet(home, venue) if path.exists() else None
+    state = wallets[venue]
+    if state is None:
+        return CAPITAL_WALLET_NONE_YET, None
+    balances = state.get("balances", {})
+    if not state or not isinstance(balances, dict):
+        return CAPITAL_WALLET_UNREADABLE, None
+    if quote not in balances:
+        return CAPITAL_WALLET_NO_QUOTE, Decimal(0)
+    amount = _wallet_decimal(balances[quote])
+    if amount is None or amount < 0:
+        return CAPITAL_WALLET_INVALID_BALANCE, None
+    return CAPITAL_WALLET_OK, amount
+
+
+def project_capital_commitments(home: Path) -> dict:
+    """Committed versus available spot paper capital, in the order runs size from cash.
+
+    Read-only, from ``<home>/config.json`` (through ``config.load_config``), the paper wallets
+    ``<home>/run/paper-<venue>.json`` of venues with a paper run, and the arm-time check's own
+    ``reservations.reserved_cash`` and ``reservations.paper_account_cash``. Never constructs a
+    venue, evaluates a stop, writes, or reaches the network.
+
+    * ``arms`` — paper runs in declared order: the config's insertion order, which is the order
+      ``run.tick`` walks a venue's runs in. ``position`` counts across all of them, ``venue_order``
+      within the venue: earlier runs size first. ``commitment`` is the run's arm-time reservation,
+      ``starting_cash * cap / 100`` (``None`` without a recorded starting cash).
+    * ``reservations`` — the arm-time check: ``reserved`` and ``pool`` are its own totals,
+      ``listed`` adds the commitments above, and ``check`` says whether they agree (``matches``),
+      differ (``mismatch``, both shown) or cannot be added up (``unavailable``, no totals shown).
+      ``left_to_reserve`` is how much more a new arm may reserve inside the pool; ``over_reserved``
+      how far reservations already exceed it. ``quotes`` names every quote asset the check adds
+      together as plain numbers.
+    * ``wallets`` — one per venue and quote asset with a paper run: the wallet's free quote cash,
+      what its runs committed, and ``shortfall``, committed minus free cash and never below zero.
+      An unknown free cash (no wallet yet, unreadable, not a usable amount) leaves both ``None``.
+    * ``skipped`` — config entries not counted, with why. Live runs are not listed or read.
+
+    Open-order quantity and base balances are never part of the answer. Amounts are exact Decimal
+    strings without exponent.
+    """
+    home = Path(home)
+    config_state, loaded, dropped = _capital_config(home)
+    skipped: list[dict] = [{"pack_id": None, "reason": CAPITAL_SKIP_UNREADABLE} for _ in range(dropped)]
+
+    arms: list[dict] = []
+    commitments: list[Decimal] = []
+    venue_counts: dict[str, int] = {}
+    wallet_rows: dict[tuple[str, str], dict] = {}
+    for armed in loaded:
+        reason = _capital_skip_reason(armed)
+        if reason is not None:
+            skipped.append({"pack_id": _capital_skipped_pack_id(armed.pack_id), "reason": reason})
+            continue
+        if armed.mode != "paper":
+            continue
+        quote = base_quote(armed.pair)[1]
+        commitment = _capital_commitment(armed)
+        venue_counts[armed.venue] = venue_counts.get(armed.venue, 0) + 1
+        position = len(arms) + 1
+        arms.append(
+            {
+                "position": position,
+                "venue_order": venue_counts[armed.venue],
+                "venue": armed.venue,
+                "pair": armed.pair,
+                "pack_id": armed.pack_id,
+                "quote": quote,
+                "cap_pct": _exact(armed.cap),
+                "starting_cash": _exact(armed.starting_cash),
+                "commitment": _exact(commitment),
+            }
+        )
+        row = wallet_rows.setdefault((armed.venue, quote), {"committed": Decimal(0), "positions": []})
+        row["positions"].append(position)
+        if commitment is not None:
+            commitments.append(commitment)
+            row["committed"] += commitment
+
+    wallet_reads: dict[str, dict | None] = {}
+    wallets: list[dict] = []
+    for (venue, quote), row in wallet_rows.items():
+        state, free = _capital_free_cash(home, venue, quote, wallet_reads)
+        shortfall = None if free is None else max(row["committed"] - free, Decimal(0))
+        wallets.append(
+            {
+                "venue": venue,
+                "quote": quote,
+                "state": state,
+                "free_cash": _exact(free),
+                "committed": _exact(row["committed"]),
+                "shortfall": _exact(shortfall),
+                "positions": row["positions"],
+            }
+        )
+
+    listed = sum(commitments, Decimal(0))
+    totals = _capital_reservation_totals(home) if config_state != CAPITAL_CONFIG_UNREADABLE else None
+    if totals is None:
+        check, reserved, pool = CAPITAL_CHECK_UNAVAILABLE, None, None
+    else:
+        reserved, pool = totals
+        check = CAPITAL_CHECK_MATCHES if reserved == listed else CAPITAL_CHECK_MISMATCH
+    quotes = sorted({a["quote"] for a in arms if a["commitment"] is not None})
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "mode": "paper",
+        "scope": "spot_paper",
+        "config": config_state,
+        "reservations": {
+            "check": check,
+            "pool": _exact(pool),
+            "reserved": _exact(reserved),
+            "listed": _exact(listed),
+            "left_to_reserve": None if totals is None else _exact(max(pool - reserved, Decimal(0))),
+            "over_reserved": None if totals is None else _exact(max(reserved - pool, Decimal(0))),
+            "quotes": quotes,
+        },
+        "arms": arms,
+        "wallets": wallets,
+        "skipped": skipped,
+    }
+
+
 # ---- paper command receipts and the stop raise's reads -------------------------
 
 

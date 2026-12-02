@@ -82,6 +82,7 @@ from krellbot.application.live_preflight import evaluate as live_preflight_evalu
 from krellbot.application.paper import (
     PaperChartMarketError,
     paper_run_stop_times,
+    project_capital_commitments,
     project_forward_paper_ledger,
     project_left_in_place,
     project_owned_position,
@@ -4685,6 +4686,43 @@ def create_app(
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
+
+    # ---- committed versus available paper capital (M30.4) ----------------------
+
+    @app.get("/api/v1/paper/capital")
+    async def paper_capital(request: Request) -> Response:
+        """Return committed versus available spot paper capital, in the order runs size from cash.
+
+        Same session gate as ``GET /api/v1/paper/status`` (``_gate_get``):
+        session cookie + loopback Origin + loopback Host, no CSRF. It takes
+        no parameters. The body is ``project_capital_commitments``: each
+        paper run's arm-time reservation in declared (config) order, the
+        arm-time check's own totals and whether the listed commitments agree
+        with them, and per venue wallet the free quote cash, what its runs
+        committed and the shortfall. Live runs are not read. Its own route,
+        so ``/api/v1/paper/details`` keeps its pinned shape. A failure answers
+        a fixed message, never its text. Read-only: never constructs a venue,
+        writes, or reaches the network.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        try:
+            body = project_capital_commitments(s.home)
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "capital_unavailable",
+                    "message": "Krellbot could not read paper capital.",
+                },
+                status_code=500,
+                headers={"Cache-Control": "no-store"},
+            )
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/v1/paper/ledger")
     async def paper_ledger(request: Request) -> Response:
