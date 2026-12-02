@@ -129,6 +129,14 @@ describe("paper client P&L ledger read", () => {
     expect(() => adaptPnlLedger(body({ wallet: "x" }), SELECT)).toThrow(/malformed/);
   });
 
+  it("keeps an unknown funder unknown: funded_wallet is true, false or null, never guessed", () => {
+    for (const [sent, kept] of [[true, true], [false, false], [null, null], ["yes", null]] as const) {
+      const raw = body();
+      (raw.runs as Array<Record<string, unknown>>)[0].funded_wallet = sent;
+      expect(adaptPnlLedger(raw, SELECT).runs[0].funded_wallet).toBe(kept);
+    }
+  });
+
   it("never repairs a value that is not a plain decimal", () => {
     const raw = body();
     const [run] = raw.runs as Array<Record<string, unknown>>;

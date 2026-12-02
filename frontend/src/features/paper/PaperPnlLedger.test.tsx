@@ -277,7 +277,7 @@ describe("PaperPnlLedger wallet check", () => {
     );
 
     expect(within(root).getByTestId("paper-pnl-ledger-unchecked").textContent).toBe(
-      "Can't check USD cash against the paper wallet: a fee was worked out without the pair's price step, so it may be a little above what the paper venue charged.",
+      "Can't check USD cash against the paper wallet: a fee was worked out without the pair's price step, and the difference is within that fee estimate's rounding.",
     );
     expect(within(root).queryByTestId("paper-pnl-ledger-mismatch")).toBeNull();
   });
@@ -380,6 +380,33 @@ describe("PaperPnlLedger never shows a figure it can't stand behind", () => {
       "This venue's paper wallet is shared: it was funded once, by an earlier run.",
     );
     expect(shownText(root)).not.toMatch(/500\.00 USD(?! set at arm, not deposited)/);
+  });
+
+  it("never says a run's cash wasn't deposited when whether it funded the shared wallet isn't known", async () => {
+    const first = run({ funded_wallet: null });
+    const body = ledger({ runs: [first] });
+    body.wallet = { ...body.wallet, starting_cash: null, starting_cash_reason: "funder_stopped", funded_by: null };
+    const root = await show(body);
+
+    expect(within(root).getByTestId("paper-pnl-ledger-starting-cash").textContent).toBe(
+      "Starting cash1000.00 USD set at arm; whether it funded this shared wallet isn't known",
+    );
+    expect(within(root).queryByTestId("paper-pnl-ledger-shared-wallet")).toBeNull();
+    expect(shownText(root)).not.toContain("not deposited");
+    expect(shownText(root)).not.toContain("by an earlier run");
+  });
+
+  it("says a check can't run while the order records can't be read", async () => {
+    const root = await show(
+      ledger({ status: "unchecked", notes: ["order_records_unreadable"] }, [
+        walletRow({ asset: "ETH", kind: "coin", status: "unchecked", reason: "order_records_unreadable", shortfall: "0.16856" }),
+      ]),
+    );
+
+    expect(within(root).getByTestId("paper-pnl-ledger-unchecked").textContent).toBe(
+      "Can't check ETH against the paper wallet: the paper order records can't be read, so sales can't be linked to runs.",
+    );
+    expect(within(root).queryByTestId("paper-pnl-ledger-mismatch")).toBeNull();
   });
 
   it("shows the funder's own starting cash plainly, with no shared-wallet line", async () => {

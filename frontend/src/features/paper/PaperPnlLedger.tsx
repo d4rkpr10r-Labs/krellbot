@@ -60,7 +60,8 @@ const REASON_WORDS: Readonly<Record<string, string>> = {
   wallet_unreadable: "the paper wallet file can't be read",
   fee_unknown: "the fee of a fill isn't known",
   fee_step_unknown:
-    "a fee was worked out without the pair's price step, so it may be a little above what the paper venue charged",
+    "a fee was worked out without the pair's price step, and the difference is within that fee estimate's rounding",
+  order_records_unreadable: "the paper order records can't be read, so sales can't be linked to runs",
   balance_unreadable: "its balance in the paper wallet can't be read",
 };
 
@@ -119,8 +120,17 @@ function StartingCash({ run }: { run: PaperPnlLedgerRun }): JSX.Element {
   if (run.starting_cash === null) {
     return <span>{run.armed ? "unavailable" : "not kept after the run stopped"}</span>;
   }
-  if (run.funded_wallet) {
+  if (run.funded_wallet === true) {
     return <Money value={run.starting_cash} quote={run.quote} />;
+  }
+  if (run.funded_wallet === null) {
+    // Nothing proves whether this run funded the shared wallet: never say it didn't.
+    return (
+      <span>
+        <Money value={run.starting_cash} quote={run.quote} /> set at arm; whether it funded this shared
+        wallet isn&apos;t known
+      </span>
+    );
   }
   // Only the run that funded the shared wallet deposited its starting cash.
   return (
@@ -211,7 +221,8 @@ function MarkLine({ run }: { run: PaperPnlLedgerRun }): JSX.Element | null {
 
 /** The line under a run that isn't the shared wallet's funder: who funded it, and with what. */
 function SharedWalletLine({ run, ledger }: { run: PaperPnlLedgerRun; ledger: PnlLedger }): JSX.Element | null {
-  if (run.funded_wallet || !run.armed || !ledger.wallet.exists) {
+  // Only for a run that provably didn't fund the wallet.
+  if (run.funded_wallet !== false || !run.armed || !ledger.wallet.exists) {
     return null;
   }
   const funder = ledger.wallet.funded_by;

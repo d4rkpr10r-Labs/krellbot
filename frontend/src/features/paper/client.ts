@@ -1409,7 +1409,8 @@ export type PaperPnlLedgerRun = {
   base: string;
   quote: string;
   starting_cash: string | null;
-  funded_wallet: boolean;
+  /** Whether this run funded the shared paper wallet: ``null`` when that can't be told. */
+  funded_wallet: boolean | null;
   fills: number;
   stop_fills: number;
   owned_qty: string | null;
@@ -1506,7 +1507,7 @@ function adaptLedgerRun(raw: unknown): PaperPnlLedgerRun {
     base: ledgerText(row.base),
     quote: ledgerText(row.quote),
     starting_cash: detailsDecimal(row.starting_cash),
-    funded_wallet: row.funded_wallet === true,
+    funded_wallet: typeof row.funded_wallet === "boolean" ? row.funded_wallet : null,
     fills: ledgerCount(row.fills),
     stop_fills: ledgerCount(row.stop_fills),
     owned_qty: detailsDecimal(row.owned_qty),
