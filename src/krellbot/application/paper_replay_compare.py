@@ -1,0 +1,1108 @@
+"""Why a paper run differed from its backtest, bar by bar (M31.8). Read-only.
+
+``project_replay_compare(home, venue=, pair=)`` takes the paper run armed on
+one market and replays the bars its paper ticks evaluated since it was armed,
+then lines each bar up with the run's journal tick and names what happened:
+
+  * ``match``: paper and the backtest made the same decision. When both
+    traded, the paper fill price is set beside the backtest's modelled fill
+    price, as exact Decimal strings.
+  * ``signal_gated``: both read a signal the other side acted on, and a gate
+    held one side. On paper the gate is what the tick journaled (the kill
+    switch, ``entries_paused``, the license gate, the daily loss limit, an
+    ``intent_refused`` or ``metadata_refusal`` code, ``entry_skipped``, or a
+    held exit); in the backtest it is its own rule of no entry on a stop bar.
+  * ``signal_without_fill``: one side acted on the signal but no fill came of
+    it (paper sent an entry the wallet did not fill, an exit sold nothing, or
+    the backtest could not fund its entry).
+  * ``bar_missing``: only one side has the bar, named by ``side``.
+  * ``decision_differs``: the two read different signals, or held different
+    positions coming into the bar; both decisions are shown.
+  * ``unknown``: the journal cannot tell, and ``reason`` says why. The tick
+    does not journal ``reconcile_blocked`` (unresolved orders holding new
+    entries), so a flat entry signal with nothing sent and no gate journaled
+    is unknown, never guessed (parked with ``modeled_px``, the price a paper
+    fill was modelled from, which the tick keeps only for telemetry).
+
+The replay is not a new engine. It is a research run: ``ResearchService``
+runs the armed record's exact pack bytes (checked against the sha256 the arm
+recorded) through the same evaluator and backtest engine a research job uses,
+at the paper venue's own fee and slippage (the research defaults for the
+venue) and the run's starting cash, over a dataset that covers every bar the
+run evaluated. A dataset is a version of this market in the content-addressed
+dataset store (a cache import, or a fetch that stores there), or a user CSV in
+``datasets.json`` whose digest a stored research run of this market recorded
+in its M29.2 coverage manifest (a user CSV names no market of its own). One
+that misses the first or the last evaluated bar does not cover the run, and
+the answer is ``no_covering_dataset``, never a partial replay. The replay
+starts up to ``REPLAY_HISTORY_BARS`` before the first evaluated bar, for
+indicator history, and runs one bar past the last, to model its fill. The
+M29.1 research run of these pack bytes on this market is linked by its run
+id, preferring one on the same dataset.
+
+Only Kraken and Coinbase arms are replayed (the venues research and the
+scheduled public candle fetch both cover); any other arm reads 'venue not
+supported for replay'. ``MODEL_DIFFERENCES`` lists, from the code, every way
+the paper venue's model differs from the backtest fill model.
+
+Nothing is written: the config, journal, wallet, ``ops.sqlite``, datasets
+and research results are only read (files with plain reads; no SQLite store
+is opened). A live arm is never read: a market whose arm is live answers as
+one with no paper run. Everything here is paper evidence or a backtest
+replay, labelled so, and never live results or market performance.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from decimal import Decimal
+from itertools import pairwise
+from pathlib import Path
+
+from krellbot import config as kb_config
+from krellbot import journal as kb_journal
+from krellbot.api.jobs import DATASET_CATALOG_FILENAME, JOB_STATE_SUCCEEDED, compute_run_id
+from krellbot.application.paper import _read_paper_wallet, _tick_mode, _wallet_decimal
+from krellbot.application.research import (
+    ResearchRequest,
+    ResearchService,
+    _window_dropped_rows,
+    coverage_manifest,
+)
+from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
+from krellbot.data import TF_MS
+from krellbot.data.cache import dataset_version_path, parse_csv_with_counts, sha256_bytes
+from krellbot.pack.model import Candle
+
+# Read-only imports from the tick (risk path): the coid it gives an intent and its journaled codes.
+from krellbot.run import OWNERSHIP_AMBIGUOUS, coid_for
+from krellbot.run.daily_loss import CODE_DAILY_LOSS_LIMIT, CODE_LOSS_LIMIT_UNAVAILABLE
+from krellbot.strategy_ir.v1 import strip_editor
+
+SCHEMA_VERSION = "1"
+MODE = "paper"
+BASIS = "paper evidence and backtest"
+LABEL = (
+    "Paper evidence beside a backtest replay of the same bars, both simulated on this machine: "
+    "not live results and not market performance."
+)
+
+# The venues research and the scheduled public candle fetch both cover.
+REPLAY_VENUES = frozenset({"kraken", "coinbase"})
+# Bars of indicator history the replay starts with before the first evaluated
+# bar: Kraken's public OHLC page, the most a paper tick's reader returns.
+REPLAY_HISTORY_BARS = 720
+# The newest bars listed; ``counts`` always cover every bar.
+BARS_LISTED_MAX = 1000
+
+STATUS_COMPARED = "compared"
+STATUS_UNAVAILABLE = "unavailable"
+
+CLASS_MATCH = "match"
+CLASS_SIGNAL_GATED = "signal_gated"
+CLASS_SIGNAL_WITHOUT_FILL = "signal_without_fill"
+CLASS_BAR_MISSING = "bar_missing"
+CLASS_DECISION_DIFFERS = "decision_differs"
+CLASS_UNKNOWN = "unknown"
+CLASSES: tuple[str, ...] = (
+    CLASS_MATCH,
+    CLASS_SIGNAL_GATED,
+    CLASS_SIGNAL_WITHOUT_FILL,
+    CLASS_BAR_MISSING,
+    CLASS_DECISION_DIFFERS,
+    CLASS_UNKNOWN,
+)
+
+SIDE_PAPER = "paper"
+SIDE_REPLAY = "replay"
+
+CODE_VENUE_NOT_SUPPORTED = "venue_not_supported_for_replay"
+CODE_PACK_UNREADABLE = "pack_unreadable"
+CODE_PACK_CHANGED = "pack_changed_since_arm"
+CODE_NO_TICKS = "no_ticks_since_arm"
+CODE_NO_COVERING_DATASET = "no_covering_dataset"
+CODE_REPLAY_REFUSED = "replay_refused"
+CODE_DATASET_CHANGED = "dataset_changed"
+CODE_REPLAY_FILLS_UNAVAILABLE = "replay_fills_unavailable"
+UNAVAILABLE_MESSAGES: dict[str, str] = {
+    CODE_VENUE_NOT_SUPPORTED: "venue not supported for replay",
+    CODE_PACK_UNREADABLE: "The armed pack file cannot be read, so its bars cannot be replayed.",
+    CODE_PACK_CHANGED: (
+        "The armed pack file has changed since it was armed, so the bytes the paper run used cannot be replayed."
+    ),
+    CODE_NO_TICKS: "No paper tick has evaluated a bar since this run was armed.",
+    CODE_NO_COVERING_DATASET: (
+        "No dataset covers every bar this paper run evaluated. Import or fetch this market's candles "
+        "from its first evaluated bar to its last."
+    ),
+    CODE_REPLAY_REFUSED: "The research path refused to replay these bars.",
+    CODE_DATASET_CHANGED: "The dataset changed while it was replayed. Read the comparison again.",
+    CODE_REPLAY_FILLS_UNAVAILABLE: (
+        "The backtest's fills could not be matched to its bars, so its bars cannot be compared."
+    ),
+}
+
+# The four decisions a tick journals as ``reason`` (``krellbot.pack.model.Target``);
+# any other reason (``reconciled``, ``close``, refusals) is not an evaluation.
+_DECISIONS = frozenset({"warmup", "exit", "entry", "flat"})
+
+GATE_TEXT: dict[str, str] = {
+    "kill_switch": "The kill switch held new paper entries.",
+    "entries_paused": "New buys were paused (Pause new buys, or the hold after Close position).",
+    "license": "The license gate held new entries.",
+    "daily_loss": "The daily loss limit held new entries.",
+    "ownership_ambiguous": "The run's holdings could not be attributed, so new entries were held.",
+    "intent_refused": "The order was refused before the paper wallet filled it.",
+    "instrument_metadata": "The market's instrument rules were not usable, so no entry was sized.",
+    "entry_skipped": "The entry was skipped: not enough cash, or below the venue minimum.",
+    "exits_held": "A sale on this market is not linked to an order, so exits were held until it is resolved.",
+    "exit_pending": "An earlier exit's outcome was not settled, so exits were held.",
+    "stop_bar": "The backtest takes no new entry on the bar its stop fills.",
+}
+
+REASON_TEXT: dict[str, str] = {
+    "same_decision": "Paper and the backtest made the same decision on this bar.",
+    "signals_differ": "Paper and the backtest read different signals on this bar.",
+    "stop_unplaced_exit": "Paper sold because its protective stop could not be placed; the backtest has no such rule.",
+    "paper_tick_missing": "No paper tick evaluated this bar, so the paper run did not act on it.",
+    "replay_bar_missing": "The dataset has no bar at this time, so the backtest did not evaluate it.",
+    "paper_entry_not_filled": (
+        "The tick sent an entry, but the paper wallet recorded no fill for it "
+        "(below the venue minimum, not funded, or refused)."
+    ),
+    "paper_exit_not_filled": "An exit was due, but the paper wallet recorded no sale for it.",
+    "replay_entry_not_funded": "The backtest could not fund the entry: its sized quantity was zero.",
+    "entry_hold_not_journaled": (
+        "Paper sent no entry and journaled no gate. The tick does not journal reconcile_blocked "
+        "(unresolved orders holding new entries), so why is unknown."
+    ),
+    "duplicate_ticks": "The journal has more than one paper tick for this bar, so which one acted is unknown.",
+    "tick_unreadable": "This paper tick's quantities cannot be read.",
+    "dataset_ends": "The dataset ends at this bar, so the backtest has no next bar to fill at.",
+}
+_POSITIONS_PAPER_STOP = "Paper's stop filled on this bar and the backtest's did not, so they hold different positions."
+_POSITIONS_REPLAY_STOP = "The backtest's stop filled on this bar and paper's did not, so they hold different positions."
+
+NOTE_MODELED_PX = (
+    "The tick does not journal the price it modelled a paper fill from (modeled_px), "
+    "so a paper fill is compared with the backtest's modelled fill only."
+)
+NOTE_NO_RESEARCH_RUN = "No research run of these pack bytes on this market is on record."
+NOTE_RUNS_NOT_READ = "Stored research runs were not read, so no research run is linked."
+NOTE_HISTORY = "Bars before the first evaluated bar are replay history only and are not classified."
+
+# Every way the paper venue's model differs from the backtest fill model, read
+# from the code each side cites (a path, then the functions).
+MODEL_DIFFERENCES: list[dict[str, str]] = [
+    {
+        "id": "fill_timing",
+        "paper": (
+            "A signal on the latest closed bar is filled by a market order in the same tick, at the forming "
+            "bar's close when the candle reader includes it, else at that closed bar's close, plus or minus "
+            "5 bps slippage."
+        ),
+        "backtest": "A signal on a bar's close fills at the next bar's open, plus or minus the slippage in force.",
+        "paper_source": "src/krellbot/venues/paper.py PaperVenue.place_entry_with_stop, PaperVenue.place_exit",
+        "backtest_source": "src/krellbot/backtest/engine.py Backtester.step_bar",
+    },
+    {
+        "id": "price_rounding",
+        "paper": "Fill prices and fees are rounded down to the market's price step.",
+        "backtest": "Fill prices and fees stay exact, unrounded.",
+        "paper_source": "src/krellbot/venues/paper.py PaperVenue.place_entry_with_stop, _quantize",
+        "backtest_source": "src/krellbot/backtest/engine.py Backtester._execute_pending",
+    },
+    {
+        "id": "sizing",
+        "paper": (
+            "An entry spends the wallet's quote cash times the cap, in the market's lot steps, and needs the "
+            "venue's minimum quantity and notional."
+        ),
+        "backtest": "An entry spends max_account_pct of the backtest's cash, in 8-decimal steps, with no venue minimum.",
+        "paper_source": "src/krellbot/run/__init__.py tick, _fundable_entry_qty",
+        "backtest_source": "src/krellbot/backtest/engine.py _buy_qty",
+    },
+    {
+        "id": "stop_raise",
+        "paper": "While the entry signal holds, the tick raises the resting stop when the bar's stop is higher.",
+        "backtest": "The stop set on entry is kept until it fills or the position exits; it is never raised.",
+        "paper_source": "src/krellbot/run/__init__.py tick (raise_stop)",
+        "backtest_source": "src/krellbot/backtest/engine.py Backtester.step_bar",
+    },
+    {
+        "id": "stop_on_forming_bar",
+        "paper": "A still-forming bar whose low reaches the stop fills it before that bar closes.",
+        "backtest": "A stop is checked against closed bars only.",
+        "paper_source": "src/krellbot/venues/paper.py PaperVenue._apply_triggered_stops",
+        "backtest_source": "src/krellbot/backtest/engine.py Backtester.step_bar",
+    },
+    {
+        "id": "entry_on_stop_bar",
+        "paper": "A stop fills in the tick's snapshot, before the decision, so the same tick can buy again.",
+        "backtest": "No new entry or exit is queued on the bar a stop fills.",
+        "paper_source": "src/krellbot/run/__init__.py tick",
+        "backtest_source": "src/krellbot/backtest/engine.py Backtester.step_bar",
+    },
+    {
+        "id": "exit_or_stop",
+        "paper": "An exit signal sells at once, in its own tick, and cancels the stop.",
+        "backtest": "An exit signal sells at the next open, unless that bar's low reaches the stop; then the stop fills.",
+        "paper_source": "src/krellbot/run/__init__.py tick",
+        "backtest_source": "src/krellbot/backtest/engine.py Backtester.step_bar",
+    },
+    {
+        "id": "missed_bars",
+        "paper": "Each tick acts on the latest closed bar only, so a bar no tick evaluated is never acted on.",
+        "backtest": "Every bar in the dataset is evaluated and acted on.",
+        "paper_source": "src/krellbot/run/__init__.py tick",
+        "backtest_source": "src/krellbot/backtest/engine.py Backtester.run",
+    },
+    {
+        "id": "entry_gates",
+        "paper": (
+            "New entries can be held by Pause new buys, the kill switch, the license gate, the daily loss "
+            "limit, unresolved orders, unattributed holdings or unusable instrument rules."
+        ),
+        "backtest": "No gate holds an entry.",
+        "paper_source": "src/krellbot/run/__init__.py tick",
+        "backtest_source": "src/krellbot/backtest/engine.py Backtester.step_bar",
+    },
+    {
+        "id": "indicator_history",
+        "paper": "Indicators are computed over the candles the tick's reader returned.",
+        "backtest": "Indicators are computed over the dataset from the replay's first bar.",
+        "paper_source": "src/krellbot/run/__init__.py tick",
+        "backtest_source": "src/krellbot/pack/evaluate.py run_series",
+    },
+]
+
+RunReader = Callable[..., Iterable[dict]]
+
+
+# ---- small readers ----------------------------------------------------------------
+
+
+def _exact(value: Decimal | None) -> str | None:
+    """A finite Decimal as plain text with its own digits (no exponent), else ``None``."""
+    if value is None or not value.is_finite():
+        return None
+    return format(value, "f")
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _is_int(value: object) -> bool:
+    return type(value) is int
+
+
+def _paper_arm(home: Path, venue: str, pair: str) -> kb_config.ArmedPack | None:
+    """The paper record armed on ``(venue, pair)``; ``None`` for none, or for a live one (never read)."""
+    for armed in kb_config.load_config(home).armed:
+        if armed.venue == venue and armed.pair == pair:
+            return armed if armed.mode == MODE else None
+    return None
+
+
+# ---- the paper side -------------------------------------------------------------------
+
+
+@dataclass
+class _PaperBar:
+    """One bar as the run's paper tick journaled it."""
+
+    signal: str
+    detail: dict
+    # Why the tick cannot be read as one evaluation: ``duplicate_ticks`` or ``tick_unreadable``.
+    unreadable: str | None = None
+    position: str | None = None
+    action: str | None = None
+    stops: list[dict] = field(default_factory=list)
+    fill: dict | None = None
+
+
+def _evaluation_ticks(records: list[dict], armed: kb_config.ArmedPack) -> dict[int, list[dict]]:
+    """The run's tick records that evaluated a bar since it was armed, by ``bar_ts``.
+
+    A tick counts when it names the run's venue, pack, pair and paper mode, was
+    journaled at or after the arm, and carries a closed bar and one of the four
+    decisions. Reconciled outcomes, operator closes and refusals are not
+    evaluations of a bar.
+    """
+    out: dict[int, list[dict]] = {}
+    for record in records:
+        detail = record.get("detail")
+        if record.get("kind") != "tick" or record.get("venue") != armed.venue or record.get("pack") != armed.pack_id:
+            continue
+        if not isinstance(detail, dict) or detail.get("pair") != armed.pair or _tick_mode(detail) != MODE:
+            continue
+        ts, bar_ts = record.get("ts"), record.get("bar_ts")
+        if not _is_int(ts) or ts < armed.armed_at_ts or not _is_int(bar_ts) or bar_ts <= 0:
+            continue
+        if detail.get("reason") not in _DECISIONS:
+            continue
+        out.setdefault(bar_ts, []).append(record)
+    return out
+
+
+def _wallet_fills(home: Path, venue: str, pair: str) -> tuple[dict[str, dict], dict[str, dict]]:
+    """The pair's paper wallet fills: market fills by coid, stop fills by fill id."""
+    state = _read_paper_wallet(home, venue)
+    fills = state.get("recent_fills")
+    by_coid: dict[str, dict] = {}
+    stops: dict[str, dict] = {}
+    for fill in fills if isinstance(fills, list) else []:
+        if not isinstance(fill, dict) or fill.get("pair") != pair:
+            continue
+        if fill.get("kind") == "stop":
+            fill_id = _text(fill.get("id"))
+            if fill_id is not None:
+                stops.setdefault(fill_id, fill)
+            continue
+        coid = _text(fill.get("coid"))
+        if coid is not None:
+            by_coid.setdefault(coid, fill)
+    return by_coid, stops
+
+
+def _paper_fill(kind: str, coid: str | None, qty: Decimal, by_coid: dict[str, dict], side: str) -> dict:
+    """A paper market fill as the wallet recorded it; its price is ``None`` when the wallet has no such fill."""
+    fill = by_coid.get(coid) if coid is not None else None
+    if fill is None or fill.get("side") != side:
+        return {"kind": kind, "coid": coid, "price": None, "qty": _exact(qty)}
+    return {
+        "kind": kind,
+        "coid": coid,
+        "price": _exact(_wallet_decimal(fill.get("price"))),
+        "qty": _exact(_wallet_decimal(fill.get("qty"))),
+    }
+
+
+def _paper_stops(detail: dict, stop_qty: Decimal, pair: str, stops: dict[str, dict]) -> list[dict]:
+    """The stop fills this tick accounted (``stop_fill_ids``), with the price and trigger the wallet records.
+
+    ``trigger_bar_ts`` is the bar whose low fired the stop, from the paper
+    venue's fill id (``stop-<pair>-<bar_ts>``): this tick's bar, an earlier
+    bar no tick evaluated, or the forming bar after it. A stop quantity the
+    tick journaled without fill ids has no price, never a guessed one.
+    """
+    ids = detail.get("stop_fill_ids")
+    named = [i for i in ids if isinstance(i, str) and i] if isinstance(ids, list) else []
+    pattern = re.compile(rf"stop-{re.escape(pair)}-([0-9]+)")
+    out: list[dict] = []
+    for fill_id in named:
+        fill = stops.get(fill_id)
+        match = pattern.fullmatch(fill_id)
+        out.append(
+            {
+                "price": _exact(_wallet_decimal(fill.get("price"))) if fill else None,
+                "qty": _exact(_wallet_decimal(fill.get("qty"))) if fill else None,
+                "trigger": _exact(_wallet_decimal(fill.get("stop_price"))) if fill else None,
+                "trigger_bar_ts": int(match.group(1)) if match else None,
+            }
+        )
+    if not out and stop_qty > 0:
+        out.append({"price": None, "qty": _exact(stop_qty), "trigger": None, "trigger_bar_ts": None})
+    return out
+
+
+def _paper_bar(
+    records: list[dict],
+    armed: kb_config.ArmedPack,
+    bar_ts: int,
+    by_coid: dict[str, dict],
+    stops: dict[str, dict],
+) -> _PaperBar:
+    """Read one bar's paper tick: the signal, the position it decided on, what it did and filled."""
+    record = records[0]
+    detail = record["detail"]
+    bar = _PaperBar(signal=detail["reason"], detail=detail)
+    if len(records) > 1:
+        bar.unreadable = "duplicate_ticks"
+        return bar
+    entry, sold, stopped, owned = (
+        _wallet_decimal(detail.get(key)) for key in ("entry_qty", "exit_qty", "stop_qty", "owned_qty_after")
+    )
+    if entry is None or sold is None or stopped is None or owned is None:
+        bar.unreadable = "tick_unreadable"
+        return bar
+    # A sale on a bar the pack does not exit is the tick's own protection: it
+    # could not place a stop, so it sold what it held, before any decision.
+    stop_unplaced = sold > 0 and bar.signal != "exit"
+    held = owned - entry + sold
+    bar.position = "long" if stop_unplaced or held > 0 else "flat"
+    bar.stops = _paper_stops(detail, stopped, armed.pair, stops)
+    exit_coid = coid_for(
+        pack_id=armed.pack_id,
+        pack_version=armed.pack_version,
+        venue=armed.venue,
+        pair=armed.pair,
+        bar_ts=bar_ts,
+        intent="exit",
+    )
+    if entry > 0:
+        bar.action = "entered"
+        bar.fill = _paper_fill("entry", _text(detail.get("entry_coid")), entry, by_coid, "buy")
+    elif stop_unplaced:
+        bar.action = "sold_stop_unplaced"
+        bar.fill = _paper_fill("exit", exit_coid, sold, by_coid, "sell")
+    elif sold > 0:
+        bar.action = "exited"
+        bar.fill = _paper_fill("exit", exit_coid, sold, by_coid, "sell")
+    else:
+        bar.action = "none"
+    return bar
+
+
+def _entry_gate(detail: dict) -> tuple[str, str] | None:
+    """The gate a tick journaled on a new entry, as ``(gate, journaled key or code)``; ``None`` for none."""
+    if detail.get("kill_switch") is True:
+        return "kill_switch", "kill_switch"
+    if detail.get("entries_paused") is True:
+        return "entries_paused", "entries_paused"
+    if detail.get("entries_blocked") is True:
+        return "license", "entries_blocked"
+    refused = _text(detail.get("intent_refused"))
+    if refused in (CODE_DAILY_LOSS_LIMIT, CODE_LOSS_LIMIT_UNAVAILABLE):
+        return "daily_loss", refused
+    if refused == OWNERSHIP_AMBIGUOUS:
+        return "ownership_ambiguous", refused
+    if refused is not None:
+        return "intent_refused", refused
+    metadata = _text(detail.get("metadata_refusal"))
+    if metadata is not None:
+        return "instrument_metadata", metadata
+    # Journaled once M30.6 lands: an entry not sized for cash or the venue minimum.
+    skipped = _text(detail.get("entry_skipped"))
+    if skipped is not None:
+        return "entry_skipped", skipped
+    return None
+
+
+def _exit_gate(detail: dict) -> tuple[str, str] | None:
+    """The hold a tick journaled on an exit, as ``(gate, journaled key or code)``; ``None`` for none."""
+    if detail.get("exits_held_by"):
+        return "exits_held", "exits_held_by"
+    if detail.get("exits_pending"):
+        return "exit_pending", "exits_pending"
+    refused = _text(detail.get("intent_refused"))
+    if refused is not None:
+        return "intent_refused", refused
+    return None
+
+
+# ---- the replay side ---------------------------------------------------------------
+
+
+@dataclass
+class _ReplayBar:
+    """One bar as the backtest replayed it."""
+
+    signal: str
+    position: str
+    # A stop that filled on this bar on its own, not as the fill of an exit queued the bar before.
+    stop: dict | None
+    action: str = "none"
+    # Why an actionable signal was not queued: ``stop_bar`` or ``dataset_ends``.
+    held_by: str | None = None
+    # The modelled fill of this bar's decision, on the next bar.
+    fill: dict | None = None
+
+
+class _LegsDisagree(ValueError):
+    """The backtest's fill legs do not follow its own queueing rule; nothing is read from them."""
+
+
+def _replay_bars(trace: list[dict], fills: dict[int, list[dict]]) -> dict[int, _ReplayBar]:
+    """Each replayed bar's signal, position, stop and the modelled fill of its decision.
+
+    The legs are the research path's own (``ResearchResult.fills``); this walk
+    follows ``Backtester.step_bar``'s queueing rule to say which bar's
+    decision each leg filled. A leg the rule does not account for raises
+    ``_LegsDisagree``, so a position is never guessed.
+    """
+    bars = [int(entry["bar_ts"]) for entry in trace]
+    out: dict[int, _ReplayBar] = {}
+    held = Decimal(0)
+    queued: tuple[int, str] | None = None
+    for index, bar_ts in enumerate(bars):
+        legs = fills.get(bar_ts) or []
+        executed: tuple[str, dict] | None = None
+        stop: dict | None = None
+        for leg in legs:
+            side, is_stop, qty = leg["side"], bool(leg["is_stop"]), Decimal(leg["qty"])
+            if side == "buy":
+                if queued is None or queued[1] != "buy" or executed is not None:
+                    raise _LegsDisagree(bar_ts)
+                held += qty
+                executed = ("entry", leg)
+            elif queued is not None and queued[1] == "sell" and executed is None:
+                held = Decimal(0)
+                executed = ("stop" if is_stop else "exit", leg)
+            elif is_stop:
+                held = Decimal(0)
+                stop = {"price": _exact(Decimal(leg["price"])), "qty": _exact(qty)}
+            else:
+                raise _LegsDisagree(bar_ts)
+        if queued is not None:
+            decided = out[bars[queued[0]]]
+            if executed is not None:
+                kind, leg = executed
+                decided.action = "entered" if kind == "entry" else "exited"
+                decided.fill = {
+                    "kind": kind,
+                    "price": _exact(Decimal(leg["price"])),
+                    "qty": _exact(Decimal(leg["qty"])),
+                    "bar_ts": bar_ts,
+                }
+            elif queued[1] == "buy":
+                decided.action = "entry_not_funded"
+            else:
+                raise _LegsDisagree(bar_ts)
+        queued = None
+        signal = trace[index]["target"]["reason"]
+        bar = _ReplayBar(signal=signal, position="long" if held > 0 else "flat", stop=stop)
+        if (signal == "entry" and held == 0) or (signal == "exit" and held > 0):
+            if any(leg["is_stop"] for leg in legs):
+                bar.held_by = "stop_bar"
+            elif index + 1 >= len(bars):
+                bar.held_by = "dataset_ends"
+            else:
+                queued = (index, "buy" if signal == "entry" else "sell")
+        out[bar_ts] = bar
+    return out
+
+
+# ---- datasets ----------------------------------------------------------------------
+
+
+@dataclass
+class _Dataset:
+    path: Path
+    digest: str
+    dataset_id: str | None
+    candles: list[Candle]
+    dropped_at: tuple[int, ...]
+    # Kept in the content-addressed store under this market.
+    stored: bool
+    # A linked research run of these pack bytes scored it.
+    linked: bool = False
+
+
+def _read_dataset(path: Path, *, dataset_id: str | None, stored: bool) -> _Dataset | None:
+    try:
+        body = path.read_bytes()
+        parsed = parse_csv_with_counts(body)
+    except (OSError, ValueError):
+        return None
+    candles = parsed.candles
+    if not candles or any(a.ts_ms > b.ts_ms for a, b in pairwise(candles)):
+        return None
+    return _Dataset(
+        path=path,
+        digest=sha256_bytes(body),
+        dataset_id=dataset_id,
+        candles=candles,
+        dropped_at=parsed.dropped_at,
+        stored=stored,
+    )
+
+
+def _market_datasets(home: Path, armed: kb_config.ArmedPack, tf: str, recorded: set[str]) -> list[_Dataset]:
+    """Every dataset this market can be replayed on.
+
+    The content-addressed store keeps each version of the market under its
+    own directory, named by its digest. A user CSV in ``datasets.json`` names
+    no market, so only one whose digest a stored research run of this market
+    recorded (``recorded``, from their M29.2 coverage manifests) is a dataset
+    of this market. No path comes from a request.
+    """
+    found: list[_Dataset] = []
+    try:
+        store = dataset_version_path(home, armed.venue, armed.pair, tf, "0" * 64).parent
+        versions = sorted(store.glob("*.csv")) if store.is_dir() else []
+    except (OSError, ValueError):
+        versions = []
+    for path in versions:
+        dataset = _read_dataset(path, dataset_id=None, stored=True)
+        # The store names each version by its digest; a file that disagrees is not that version.
+        if dataset is not None and dataset.digest == path.stem:
+            found.append(dataset)
+    try:
+        catalog = json.loads((home / DATASET_CATALOG_FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        catalog = None
+    for dataset_id, value in sorted(catalog.items()) if isinstance(catalog, dict) else []:
+        if not isinstance(value, str) or not value:
+            continue
+        dataset = _read_dataset(Path(value), dataset_id=dataset_id, stored=False)
+        if dataset is not None and dataset.digest in recorded:
+            found.append(dataset)
+    return found
+
+
+def _replay_bounds(dataset: _Dataset, window: tuple[int, int], tf_ms: int) -> tuple[int | None, int | None]:
+    """The replay's ``from_ms`` and ``to_ms``: history before the window, one bar after it; ``None`` for the edge."""
+    history_from = window[0] - REPLAY_HISTORY_BARS * tf_ms
+    from_ms = None if dataset.candles[0].ts_ms >= history_from else history_from
+    after = next((c.ts_ms for c in dataset.candles if c.ts_ms > window[1]), None)
+    to_ms = None if after is None or after == dataset.candles[-1].ts_ms else after
+    return from_ms, to_ms
+
+
+def _covering(datasets: list[_Dataset], window: tuple[int, int], tf: str) -> _Dataset | None:
+    """The dataset to replay on: one whose bars span the window, with no repeated bar in the replay.
+
+    Preferred: one a linked research run of these pack bytes used, then the
+    fewest missing bars inside the window (M29.2 coverage), then the store,
+    then digest and id, so the choice never depends on file order.
+    """
+    tf_ms = TF_MS[tf]
+    ranked: list[tuple[tuple, _Dataset]] = []
+    for dataset in datasets:
+        if dataset.candles[0].ts_ms > window[0] or dataset.candles[-1].ts_ms < window[1]:
+            continue
+        from_ms, to_ms = _replay_bounds(dataset, window, tf_ms)
+        replayed = [
+            c.ts_ms
+            for c in dataset.candles
+            if (from_ms is None or c.ts_ms >= from_ms) and (to_ms is None or c.ts_ms <= to_ms)
+        ]
+        if len(replayed) != len(set(replayed)):
+            continue
+        inside = [c for c in dataset.candles if window[0] <= c.ts_ms <= window[1]]
+        missing = (window[1] - window[0]) // tf_ms + 1 - len(inside)
+        key = (not dataset.linked, missing, not dataset.stored, dataset.digest, dataset.dataset_id or "")
+        ranked.append((key, dataset))
+    return min(ranked, key=lambda pair: pair[0])[1] if ranked else None
+
+
+def _window_coverage(
+    dataset: _Dataset, window: tuple[int, int], *, tf: str, armed: kb_config.ArmedPack, source_kind: str
+):
+    """The M29.2 coverage manifest of the dataset's bars inside the window."""
+    inside = [c for c in dataset.candles if window[0] <= c.ts_ms <= window[1]]
+    if not inside:
+        return None
+    return coverage_manifest(
+        inside,
+        tf=tf,
+        venue=armed.venue,
+        pair=armed.pair,
+        data_manifest_sha256=dataset.digest,
+        source_kind=source_kind,
+        dropped_rows=_window_dropped_rows(dataset.candles, inside, dataset.dropped_at),
+    )
+
+
+# ---- research runs -------------------------------------------------------------------
+
+
+def _inputs(row: dict) -> dict:
+    run = row.get("run")
+    inputs = run.get("inputs") if isinstance(run, dict) else None
+    return inputs if isinstance(inputs, dict) else {}
+
+
+def _market_runs(rows: Iterable[dict], armed: kb_config.ArmedPack, tf: str) -> list[dict]:
+    """Stored research runs of this market (venue, pair and timeframe), oldest first."""
+    out = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        inputs = _inputs(row)
+        if (inputs.get("venue"), inputs.get("pair"), inputs.get("tf")) == (armed.venue, armed.pair, tf):
+            out.append(row)
+    return out
+
+
+def _recorded_digests(runs: list[dict], armed: kb_config.ArmedPack, tf: str) -> set[str]:
+    """The dataset digests the M29.2 coverage manifests of this market's research runs recorded."""
+    out: set[str] = set()
+    for row in runs:
+        coverage = row.get("coverage")
+        if not isinstance(coverage, dict):
+            continue
+        if (coverage.get("venue"), coverage.get("pair"), coverage.get("tf")) != (armed.venue, armed.pair, tf):
+            continue
+        digest = _text(coverage.get("data_manifest_sha256"))
+        if digest is not None:
+            out.add(digest)
+    return out
+
+
+def _linked_runs(runs: list[dict], identity: str) -> list[dict]:
+    """Succeeded research runs of these pack bytes (their receipt identity) with a run id."""
+    return [
+        row
+        for row in runs
+        if _inputs(row).get("pack_sha256") == identity
+        and row.get("state") == JOB_STATE_SUCCEEDED
+        and _text((row.get("run") or {}).get("run_id")) is not None
+    ]
+
+
+def _research_link(linked: list[dict], digest: str | None) -> dict | None:
+    """The newest linked run on the replayed dataset, else the newest linked run."""
+    if not linked:
+        return None
+    same = [row for row in linked if _inputs(row).get("data_manifest_sha256") == digest]
+    row = (same or linked)[-1]
+    inputs = _inputs(row)
+    return {
+        "run_id": row["run"]["run_id"],
+        "data_manifest_sha256": inputs.get("data_manifest_sha256"),
+        "same_dataset": bool(same),
+        "fee_bps": inputs.get("fee_bps"),
+        "slippage_bps": inputs.get("slippage_bps"),
+        "slippage_mult": inputs.get("slippage_mult"),
+    }
+
+
+# ---- classification ---------------------------------------------------------------
+
+
+def _paper_view(bar: _PaperBar) -> dict:
+    return {
+        "signal": bar.signal,
+        "position": bar.position,
+        "action": bar.action,
+        "stops": copy.deepcopy(bar.stops),
+        "fill": copy.deepcopy(bar.fill),
+    }
+
+
+def _replay_view(bar: _ReplayBar) -> dict:
+    return {
+        "signal": bar.signal,
+        "position": bar.position,
+        "action": bar.action,
+        "stop": copy.deepcopy(bar.stop),
+        "fill": copy.deepcopy(bar.fill),
+    }
+
+
+def _row(
+    bar_ts: int,
+    cls: str,
+    reason_code: str,
+    *,
+    side: str | None = None,
+    reason: str | None = None,
+    gate: tuple[str, str | None] | None = None,
+    paper: _PaperBar | None = None,
+    replay: _ReplayBar | None = None,
+    comparisons: list[dict] | None = None,
+) -> dict:
+    return {
+        "bar_ts": bar_ts,
+        "class": cls,
+        "side": side,
+        "reason_code": reason_code,
+        "reason": reason
+        if reason is not None
+        else REASON_TEXT.get(reason_code, GATE_TEXT.get(gate[0]) if gate else None),
+        "gate": None if gate is None else {"code": gate[0], "journaled": gate[1], "text": GATE_TEXT[gate[0]]},
+        "paper": None if paper is None else _paper_view(paper),
+        "replay": None if replay is None else _replay_view(replay),
+        "fill_comparisons": comparisons or [],
+    }
+
+
+def _comparisons(paper: _PaperBar, replay: _ReplayBar, bar_ts: int) -> list[dict]:
+    """Paper fill beside modelled fill, for each kind of fill both sides made on this bar, in execution order."""
+    out: list[dict] = []
+    if len(paper.stops) == 1 and replay.stop is not None:
+        stop = paper.stops[0]
+        out.append(
+            {
+                "kind": "stop",
+                "paper_price": stop["price"],
+                "paper_qty": stop["qty"],
+                "modelled_kind": "stop",
+                "modelled_price": replay.stop["price"],
+                "modelled_qty": replay.stop["qty"],
+                "modelled_bar_ts": bar_ts,
+            }
+        )
+    for action, kind in (("entered", "entry"), ("exited", "exit")):
+        if paper.action == action and replay.action == action and paper.fill and replay.fill:
+            out.append(
+                {
+                    "kind": kind,
+                    "paper_price": paper.fill["price"],
+                    "paper_qty": paper.fill["qty"],
+                    "modelled_kind": replay.fill["kind"],
+                    "modelled_price": replay.fill["price"],
+                    "modelled_qty": replay.fill["qty"],
+                    "modelled_bar_ts": replay.fill["bar_ts"],
+                }
+            )
+    return out
+
+
+def _classify(bar_ts: int, paper: _PaperBar | None, replay: _ReplayBar | None) -> dict:
+    """One bar's class, the side it applies to, and why."""
+    if paper is None:
+        return _row(bar_ts, CLASS_BAR_MISSING, "paper_tick_missing", side=SIDE_PAPER, replay=replay)
+    if replay is None:
+        return _row(bar_ts, CLASS_BAR_MISSING, "replay_bar_missing", side=SIDE_REPLAY, paper=paper)
+    if paper.unreadable is not None:
+        return _row(bar_ts, CLASS_UNKNOWN, paper.unreadable, side=SIDE_PAPER, paper=paper, replay=replay)
+    both = {"paper": paper, "replay": replay}
+    if paper.signal != replay.signal:
+        return _row(bar_ts, CLASS_DECISION_DIFFERS, "signals_differ", **both)
+    if paper.action == "sold_stop_unplaced":
+        return _row(bar_ts, CLASS_DECISION_DIFFERS, "stop_unplaced_exit", **both)
+    if paper.position != replay.position:
+        if paper.stops and replay.stop is None:
+            reason = _POSITIONS_PAPER_STOP
+        elif replay.stop is not None and not paper.stops:
+            reason = _POSITIONS_REPLAY_STOP
+        else:
+            reason = (
+                f"Paper and the backtest came into this bar holding different positions "
+                f"(paper {paper.position}, backtest {replay.position})."
+            )
+        return _row(bar_ts, CLASS_DECISION_DIFFERS, "positions_differ", reason=reason, **both)
+    comparisons = _comparisons(paper, replay, bar_ts)
+    actionable = (paper.signal == "entry" and paper.position == "flat") or (
+        paper.signal == "exit" and paper.position == "long"
+    )
+    paper_acted = paper.action in ("entered", "exited")
+    replay_acted = replay.action in ("entered", "exited")
+    if not actionable or (paper_acted and replay_acted):
+        return _row(bar_ts, CLASS_MATCH, "same_decision", comparisons=comparisons, **both)
+    if not paper_acted:
+        gate = _entry_gate(paper.detail) if paper.signal == "entry" else _exit_gate(paper.detail)
+        if gate is not None:
+            return _row(
+                bar_ts, CLASS_SIGNAL_GATED, "gated", side=SIDE_PAPER, gate=gate, comparisons=comparisons, **both
+            )
+        if paper.signal == "exit":
+            code, cls = "paper_exit_not_filled", CLASS_SIGNAL_WITHOUT_FILL
+        elif _text(paper.detail.get("entry_coid")) is not None:
+            # Only an entry past every gate, reconcile_blocked included, is given a coid.
+            code, cls = "paper_entry_not_filled", CLASS_SIGNAL_WITHOUT_FILL
+        else:
+            code, cls = "entry_hold_not_journaled", CLASS_UNKNOWN
+        return _row(bar_ts, cls, code, side=SIDE_PAPER, comparisons=comparisons, **both)
+    if replay.held_by == "stop_bar":
+        return _row(
+            bar_ts,
+            CLASS_SIGNAL_GATED,
+            "gated",
+            side=SIDE_REPLAY,
+            gate=("stop_bar", None),
+            comparisons=comparisons,
+            **both,
+        )
+    if replay.action == "entry_not_funded":
+        return _row(
+            bar_ts,
+            CLASS_SIGNAL_WITHOUT_FILL,
+            "replay_entry_not_funded",
+            side=SIDE_REPLAY,
+            comparisons=comparisons,
+            **both,
+        )
+    return _row(bar_ts, CLASS_UNKNOWN, "dataset_ends", side=SIDE_REPLAY, comparisons=comparisons, **both)
+
+
+# ---- the projection ---------------------------------------------------------------
+
+
+def _skeleton(armed: kb_config.ArmedPack) -> dict:
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "mode": MODE,
+        "basis": BASIS,
+        "label": LABEL,
+        "venue": armed.venue,
+        "pair": armed.pair,
+        "pack_id": armed.pack_id,
+        "timeframe": None,
+        "status": STATUS_UNAVAILABLE,
+        "unavailable": None,
+        "window": None,
+        "dataset": None,
+        "research_run": None,
+        "replay": None,
+        "counts": None,
+        "bar_count": None,
+        "bars": [],
+        "bars_omitted": None,
+        "model_differences": copy.deepcopy(MODEL_DIFFERENCES),
+        "notes": [NOTE_MODELED_PX],
+    }
+
+
+def _unavailable(body: dict, code: str, *, refusal_code: str | None = None) -> dict:
+    body["status"] = STATUS_UNAVAILABLE
+    body["unavailable"] = {"code": code, "message": UNAVAILABLE_MESSAGES[code], "refusal_code": refusal_code}
+    return body
+
+
+def project_replay_compare(
+    home: Path,
+    *,
+    venue: str,
+    pair: str,
+    read_runs: RunReader | None = None,
+) -> dict | None:
+    """Classify every bar the paper run armed on ``(venue, pair)`` evaluated since arm; ``None`` for no paper arm.
+
+    ``read_runs()`` returns the stored research runs' evidence rows
+    (``JobManager.run_evidence``: each run record with its M29.2 coverage);
+    without it no research run is linked and no user CSV is found. See the
+    module docstring. Read-only.
+    """
+    home = Path(home)
+    armed = _paper_arm(home, venue, pair)
+    if armed is None:
+        return None
+    body = _skeleton(armed)
+    if armed.venue not in REPLAY_VENUES:
+        return _unavailable(body, CODE_VENUE_NOT_SUPPORTED)
+
+    try:
+        pack_bytes = Path(armed.pack_path).read_bytes()
+    except OSError:
+        return _unavailable(body, CODE_PACK_UNREADABLE)
+    if hashlib.sha256(pack_bytes).hexdigest() != armed.pack_sha256:
+        return _unavailable(body, CODE_PACK_CHANGED)
+    try:
+        pack = json.loads(pack_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        pack = None
+    if not isinstance(pack, dict):
+        return _unavailable(body, CODE_PACK_UNREADABLE)
+    tf = pack.get("timeframe")
+    body["timeframe"] = tf if isinstance(tf, str) else None
+
+    ticks = _evaluation_ticks(kb_journal.read_records_lenient(home), armed)
+    if not ticks:
+        return _unavailable(body, CODE_NO_TICKS)
+    window = (min(ticks), max(ticks))
+    body["window"] = {"from_bar_ms": window[0], "to_bar_ms": window[1], "paper_ticks": sum(map(len, ticks.values()))}
+    if not isinstance(tf, str) or tf not in TF_MS:
+        return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code="unsupported_timeframe")
+
+    identity = receipt_pack_sha256(strip_editor(pack))
+    runs = _market_runs(read_runs(), armed, tf) if read_runs is not None else []
+    linked = _linked_runs(runs, identity)
+    linked_digests = {_inputs(row).get("data_manifest_sha256") for row in linked}
+    datasets = _market_datasets(home, armed, tf, _recorded_digests(runs, armed, tf))
+    for dataset in datasets:
+        dataset.linked = dataset.digest in linked_digests
+    chosen = _covering(datasets, window, tf)
+    body["research_run"] = _research_link(linked, chosen.digest if chosen else None)
+    if read_runs is None:
+        body["notes"].append(NOTE_RUNS_NOT_READ)
+    elif body["research_run"] is None:
+        body["notes"].append(NOTE_NO_RESEARCH_RUN)
+    if chosen is None:
+        return _unavailable(body, CODE_NO_COVERING_DATASET)
+
+    from_ms, to_ms = _replay_bounds(chosen, window, TF_MS[tf])
+    starting_cash = armed.starting_cash if armed.starting_cash is not None and armed.starting_cash > 0 else None
+    request = ResearchRequest(
+        pack_path=Path(armed.pack_path),
+        pack=pack,
+        venue=armed.venue,
+        pair=armed.pair,
+        dataset_csv=chosen.path,
+        from_ms=from_ms,
+        to_ms=to_ms,
+        allow_gaps=True,
+        **({"starting_cash": starting_cash} if starting_cash is not None else {}),
+    )
+    result = ResearchService(home).run(request)
+    if not result.ok or not isinstance(result.legacy_receipt, dict):
+        refusal = result.refusal if isinstance(result.refusal, dict) else {}
+        return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code=_text(refusal.get("code")))
+    receipt = result.legacy_receipt
+    if receipt.get("data_manifest_sha256") != chosen.digest:
+        return _unavailable(body, CODE_DATASET_CHANGED)
+    trace = result.detail.get("trace") if isinstance(result.detail, dict) else None
+    if result.fills is None or not isinstance(trace, list):
+        return _unavailable(body, CODE_REPLAY_FILLS_UNAVAILABLE)
+    try:
+        replayed = _replay_bars(trace, result.fills)
+    except (_LegsDisagree, KeyError, TypeError, ArithmeticError):
+        return _unavailable(body, CODE_REPLAY_FILLS_UNAVAILABLE)
+
+    source_kind = result.coverage["source_kind"] if isinstance(result.coverage, dict) else None
+    body["dataset"] = {
+        "data_manifest_sha256": chosen.digest,
+        "source_kind": source_kind,
+        "dataset_id": chosen.dataset_id,
+        "coverage": _window_coverage(chosen, window, tf=tf, armed=armed, source_kind=str(source_kind)),
+    }
+    try:
+        run_id: str | None = compute_run_id(
+            pack_sha256=receipt["pack_sha256"],
+            data_manifest_sha256=receipt["data_manifest_sha256"],
+            engine_version=receipt["engine_version"],
+            fee_bps=receipt["fee_bps"],
+            slippage_bps=receipt["slippage_bps"],
+            slippage_mult=receipt["slippage_mult"],
+            from_ms=from_ms,
+            to_ms=to_ms,
+            holdout_from_ms=None,
+            holdout_to_ms=None,
+            venue=receipt["venue"],
+            pair=receipt["pair"],
+            tf=receipt["tf"],
+        )
+    except (KeyError, TypeError, ValueError):
+        run_id = None
+    body["replay"] = {
+        "engine": "backtest",
+        "run_id": run_id,
+        "engine_version": receipt.get("engine_version"),
+        "pack_sha256": receipt.get("pack_sha256"),
+        "data_manifest_sha256": receipt.get("data_manifest_sha256"),
+        "from_ms": from_ms,
+        "to_ms": to_ms,
+        "first_bar_ms": int(trace[0]["bar_ts"]) if trace else None,
+        "fee_bps": receipt.get("fee_bps"),
+        "slippage_bps": receipt.get("slippage_bps"),
+        "slippage_mult": receipt.get("slippage_mult"),
+        "starting_cash": _exact(request.starting_cash),
+    }
+    body["notes"].append(NOTE_HISTORY)
+
+    by_coid, stops = _wallet_fills(home, armed.venue, armed.pair)
+    inside = {ts for ts in replayed if window[0] <= ts <= window[1]}
+    rows = []
+    for bar_ts in sorted(set(ticks) | inside):
+        paper = _paper_bar(ticks[bar_ts], armed, bar_ts, by_coid, stops) if bar_ts in ticks else None
+        rows.append(_classify(bar_ts, paper, replayed.get(bar_ts) if bar_ts in inside else None))
+    counts = dict.fromkeys(CLASSES, 0)
+    for row in rows:
+        counts[row["class"]] += 1
+    body["status"] = STATUS_COMPARED
+    body["counts"] = counts
+    body["bar_count"] = len(rows)
+    body["bars"] = rows[-BARS_LISTED_MAX:]
+    body["bars_omitted"] = len(rows) - len(body["bars"])
+    return body
+
+
+__all__ = [
+    "BARS_LISTED_MAX",
+    "BASIS",
+    "CLASSES",
+    "LABEL",
+    "MODEL_DIFFERENCES",
+    "REPLAY_HISTORY_BARS",
+    "REPLAY_VENUES",
+    "project_replay_compare",
+]
