@@ -22,6 +22,7 @@ import { StatusPanel } from "../features/paper/StatusPanel";
 import { createHttpClient as createPaperHttpClient } from "../features/paper/client";
 import { LastRunsPanel } from "../features/paper/LastRunsPanel";
 import { createLastRunsHttpClient } from "../features/paper/client";
+import { createPaperFillsExportHttpClient } from "../features/paper/client";
 import { ForwardPaperLedgerPanel } from "../features/paper/ForwardPaperLedgerPanel";
 import { createForwardPaperLedgerHttpClient } from "../features/paper/client";
 import type { ForwardPaperLedgerClient } from "../features/paper/client";
@@ -30,6 +31,7 @@ import { ArmedRecordsList } from "../features/paper/ArmedRecordsList";
 import { FleetArmedList } from "../features/paper/FleetArmedList";
 import { createFleetHttpClient } from "../features/paper/client";
 import { PortfolioHistoryPanel } from "../features/portfolio/PortfolioHistoryPanel";
+import { AssetExposurePanel } from "../features/portfolio/AssetExposurePanel";
 import { createPortfolioHttpClient } from "../features/portfolio/client";
 import type { PortfolioClient } from "../features/portfolio/client";
 import { ResearchView } from "../features/research/ResearchView";
@@ -822,6 +824,8 @@ export function WorkstationShell({
     () => Object.assign({}, paper, createLastRunsHttpClient()),
     [paper],
   );
+  // M30.3: the paper fills CSV export on Paper runs, its own client.
+  const paperFillsExport = useMemo(() => createPaperFillsExportHttpClient(), []);
   const paperLedger: ForwardPaperLedgerClient = useMemo(() => {
     const candidate = paper as PaperClient & Partial<ForwardPaperLedgerClient>;
     if (
@@ -1553,7 +1557,11 @@ export function WorkstationShell({
                       runRefreshKey={runRefreshKey}
                       onCommandConfirmed={handleRunRowCommand}
                     />
-                    <LastRunsPanel client={paperRuns} refreshKey={runRefreshKey} />
+                    <LastRunsPanel
+                      client={paperRuns}
+                      refreshKey={runRefreshKey}
+                      fillsExport={paperFillsExport}
+                    />
                     <DisclosureSection
                       title="Forward paper ledger"
                       summary="Chronological paper evidence (arms, ticks, fills, refusals) for outsider reproduction — not live P&L."
@@ -1593,6 +1601,8 @@ export function WorkstationShell({
                         refreshKey={runRefreshKey}
                       />
                     </DisclosureSection>
+                    {/* M30.9: exposure by asset, next to Portfolio history; reads only while open. */}
+                    <AssetExposurePanel refreshKey={runRefreshKey} />
                     {/* The shell factory returns PaperClient & PaperRunsClient & PaperArmedClient;
                         an injected legacy client without listArmed renders the
                         truthful unavailable state instead of crashing. */}
