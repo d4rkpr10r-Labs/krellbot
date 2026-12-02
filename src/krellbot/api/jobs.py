@@ -2184,12 +2184,15 @@ class JobManager:
         its gaps and its window, the holdout locks, and last the bars every
         series carries inside the window. Any refusal is answered 400 with
         its code and fixed words; the runner reads and checks it all again.
+        Anything else that goes wrong here is the runner's to fail closed.
         """
 
         try:
             prepare_portfolio(self._home, request_payload, resolve_dataset=self._dataset_resolver())
         except PortfolioRequestRefused as exc:
             return exc.refusal()
+        except Exception:  # noqa: BLE001 — never a 500 with a cause: the runner fails it closed (job_failed)
+            return None
         return None
 
     def _dataset_resolver(self) -> Callable[[Any, Any], tuple[Any, dict | None]]:

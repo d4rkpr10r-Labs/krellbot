@@ -251,7 +251,7 @@ describe("Research shared-capital backtest: the panel and its states", () => {
     const section = panel();
     expect(within(section).getByRole("heading", { name: "Shared-capital backtest" })).toBeTruthy();
     expect(within(section).getByTestId("research-portfolio-basis-note").textContent).toBe(
-      "Backtest, simulated: never market performance and never live P&L.",
+      "Backtest, simulated: not live P&L and never market performance.",
     );
     expect(within(section).getByTestId("research-portfolio-empty").textContent).toBe(
       "No packs yet. Enter a saved revision and the CSV path of its data, then add it.",

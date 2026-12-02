@@ -5834,7 +5834,7 @@ const PORTFOLIO_NOTE =
   `Run up to ${RESEARCH_PORTFOLIO_MAX_PACKS} saved revisions against one starting balance, bar by bar. ` +
   "Each pack runs over its own dataset, and every dataset needs the same bars between From and To above. " +
   "The packs share one venue and one quote currency, each on its own pair. Fee and slippage come from the setup.";
-const PORTFOLIO_BASIS = "Backtest, simulated: never market performance and never live P&L.";
+const PORTFOLIO_BASIS = "Backtest, simulated: not live P&L and never market performance.";
 const PORTFOLIO_ORDER_RULE =
   "Packs act in this order, one after another on every bar, so an earlier pack's entry is funded first. " +
   "An earlier pack's exit or stop frees cash for a later pack's entry on the same bar, even a stop that " +

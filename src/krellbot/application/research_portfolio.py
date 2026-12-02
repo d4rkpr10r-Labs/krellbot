@@ -499,7 +499,8 @@ def _identify(home: Path, number: int, entry: dict, order: list[dict]) -> dict:
 
     try:
         path = StrategyDraftService(home=home).revision_path(entry["revision_id"])
-    except RevisionNotFound:
+    except (RevisionNotFound, OSError):
+        # A draft store that cannot be walked holds no revision this run can read.
         raise _pack_refused(CODE_REVISION_NOT_FOUND, number, order) from None
     pack = ResearchService(home=home).load_pack(path)
     if pack is None:

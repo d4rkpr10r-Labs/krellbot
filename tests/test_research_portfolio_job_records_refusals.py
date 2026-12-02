@@ -692,6 +692,24 @@ def test_a_window_over_a_strategys_locked_holdout_is_refused(home: Path) -> None
 
 
 @pytest.mark.parametrize(
+    "edit",
+    [
+        lambda pack: pack["risk"].update(max_account_pct=0),
+        # Canvas state: research lints the raw pack, and the schema takes no editor key at the top level.
+        lambda pack: pack.update(layout={"nodes": []}),
+    ],
+)
+def test_a_pack_the_research_lint_refuses_is_refused_as_a_single_run_refuses_it(home: Path, edit) -> None:
+    packs = _two_packs(home)
+    bad = _pack("pack-c", "CCCUSD")
+    edit(bad)
+    payload = _portfolio([packs["A"], {"revision_id": _revision(home, bad), "dataset_csv": packs["B"]["dataset_csv"]}])
+    app, csrf, session = _session(home)
+    body = _assert_refused_before_any_job(app, csrf, session, home, payload, "invalid_pack")
+    assert body["message"] == "Pack 2: the pack did not pass validation."
+
+
+@pytest.mark.parametrize(
     ("venue", "pair", "identity"),
     [
         ("kraken", "BTC/USD", ("BTC", "USD")),
@@ -842,6 +860,36 @@ def test_a_cancel_during_the_run_keeps_no_result_and_progress_counts_each_step(h
     assert document == _side_car(home, job_id)
     assert [entry["pack_id"] for entry in document["declared_order"]] == ["pack-a", "pack-b"]
     assert _job_file(home, job_id)["result"] is None
+
+
+def test_a_scored_side_car_is_never_served_beside_a_state_that_is_not_succeeded(home: Path, monkeypatch) -> None:
+    packs = _two_packs(home)
+    app, csrf, session = _session(home)
+    payload = _portfolio([packs["A"], packs["B"]])
+    scored = _side_car(home, _run(app, csrf, session, payload))
+    entered, release = threading.Event(), threading.Event()
+    real = jobs_module.run_prepared
+
+    def held(prepared):
+        entered.set()
+        assert release.wait(20)
+        return real(prepared)
+
+    monkeypatch.setattr(jobs_module, "run_prepared", held)
+    status, job = _submit_job(app, csrf, session, payload)
+    assert status == 200, job
+    try:
+        assert entered.wait(10)
+        # A scored side-car read before the worker flips the job's state (the gap the worker's write leaves).
+        path = home / "research-portfolios" / f"{job['id']}.json"
+        path.write_text(json.dumps({**scored, "job_id": job["id"]}), encoding="utf-8")
+        body = _body(app, csrf, session, job["id"])
+        assert body["state"] == "running"
+        assert body["portfolio"]["status"] == "not_run" and body["portfolio"]["result"] is None
+        assert body["portfolio"]["equity_summary"] is None and body["portfolio"]["refusal_count"] is None
+    finally:
+        release.set()
+    _wait_terminal(app, csrf, session, job["id"])
 
 
 def test_a_portfolio_cancelled_while_queued_never_runs(home: Path, monkeypatch) -> None:
@@ -1147,6 +1195,15 @@ def test_the_shape_check_reads_no_file_and_never_echoes_the_request(home: Path, 
     monkeypatch.setattr(Path, "read_text", no_io)
     ok = _portfolio([{"revision_id": "a" * 64, "dataset_csv": "x.csv"}])
     assert portfolio_request_refusal(ok) is None
+    # The cap is inclusive: eight packs share one ledger, nine do not.
+    eight = _portfolio([{"revision_id": "a" * 64, "dataset_id": f"ds-{n}"} for n in range(MAX_PORTFOLIO_PACKS)])
+    assert portfolio_request_refusal(eight) is None
+    assert portfolio_request_refusal({**eight, "packs": [*eight["packs"], eight["packs"][0]]})["code"] == (
+        "portfolio_too_large"
+    )
+    # The capital bounds are inclusive at the top and exclusive at zero.
+    assert portfolio_request_refusal({**ok, "starting_capital": "1000000000"}) is None
+    assert portfolio_request_refusal({**ok, "starting_capital": "0.00000001"}) is None
     assert portfolio_request_refusal({**ok, "id": "job"})["code"] == "invalid_portfolio"
     refused = portfolio_request_refusal({**ok, "packs": [{"revision_id": "<script>", "dataset_csv": "x.csv"}]})
     assert refused == {"code": "invalid_portfolio", "message": "Pack 1 needs the revision_id of a saved revision."}
