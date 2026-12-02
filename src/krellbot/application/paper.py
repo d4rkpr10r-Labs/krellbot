@@ -3050,10 +3050,12 @@ SIZE_PREVIEW_WALLET_UNREADABLE = "wallet_unreadable"
 SIZE_SKIP_INSUFFICIENT_CASH = "insufficient_cash"
 SIZE_SKIP_MINIMUM_NOT_MET = CODE_MINIMUM_NOT_MET
 # How an earlier run on the venue is counted when every earlier run buys first.
+# Only ``buys`` and ``unpriced`` runs take cash, so only they are returned.
 EARLIER_RUN_BUYS = "buys"  # sized as the tick sizes it; spends what the paper wallet takes
+EARLIER_RUN_UNPRICED = "unpriced"  # no usable saved close or rules: counted at its whole budget
 EARLIER_RUN_SKIPS = "skips"  # a gate or the wallet refuses its entry; spends nothing
 EARLIER_RUN_HOLDS = "holds"  # it holds a position, so it cannot buy; spends nothing
-EARLIER_RUN_UNPRICED = "unpriced"  # no saved close or rules: counted at its whole budget
+EARLIER_RUN_PAUSED = "paused"  # new buys paused, or held after Close position; spends nothing
 # The candle cache files a market as ``<venue>__<pair>__<tf>.csv``; only a
 # plain pair id names a file there.
 _SIZE_PREVIEW_PAIR = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{1,31}")
@@ -3070,12 +3072,17 @@ class SizePreviewRefused(ValueError):
 
 @dataclass(frozen=True)
 class _PreviewRun:
-    """One paper run on a venue as the next tick sizes it."""
+    """One paper run on a venue as the next tick sizes it.
+
+    ``entries_held``: the arm's ``entries_paused`` or ``closed_by_operator_at``,
+    which the tick reads to suppress the run's new entries.
+    """
 
     pack_id: str
     pair: str
     timeframe: object
     cap: Decimal
+    entries_held: bool = False
 
 
 def _plain(value: Decimal | None) -> str | None:
@@ -3090,7 +3097,13 @@ def _preview_run(armed: kb_config.ArmedPack) -> _PreviewRun:
     except (OSError, ValueError):
         pack = {}
     timeframe = pack.get("timeframe") if isinstance(pack, dict) else None
-    return _PreviewRun(pack_id=armed.pack_id, pair=armed.pair, timeframe=timeframe, cap=armed.cap)
+    return _PreviewRun(
+        pack_id=armed.pack_id,
+        pair=armed.pair,
+        timeframe=timeframe,
+        cap=armed.cap,
+        entries_held=bool(armed.entries_paused) or armed.closed_by_operator_at is not None,
+    )
 
 
 def _preview_body(*, venue: str, pair: str, pack_id: str | None, state: str) -> dict:
@@ -3268,9 +3281,14 @@ def _earlier_runs_buy_first(
     Every earlier run that can buy is assumed to have an entry signal on the
     same bar. Each sizes from the cash the runs before it left, with its own
     cap, pair rules and close (``_tick_entry``), and spends what the paper
-    wallet takes for that entry. A run that holds a position cannot buy. A
-    run with no saved close or rules counts at its whole budget, the most it
-    could spend. Returns one row per earlier run and the balances after them.
+    wallet takes for that entry, at the price the wallet fills it (a bar
+    still forming, when the cache holds one). A run that holds a position,
+    or whose new buys are paused or held after Close position, cannot buy
+    and spends nothing, as the tick suppresses it. A run with no usable saved
+    close or rules counts at its whole budget at its last saved close; that
+    is an estimate, not a bound, since a fill on a rising bar can take a
+    little more. Returns one row per earlier run, with the quote it spends,
+    and the balances after them.
     """
     from krellbot.data.candles import pricing_close
 
@@ -3282,23 +3300,34 @@ def _earlier_runs_buy_first(
         spend = Decimal(0)
         if _held_qty(home, venue, run, balances) > 0:
             sizing = EARLIER_RUN_HOLDS
+        elif run.entries_held:
+            sizing = EARLIER_RUN_PAUSED
         else:
             budget = cash * run.cap / Decimal(100)
             rules, _code = _pair_rules(home, venue, run.pair)
             bars = _cached_bars(home, venue, run.pair, run.timeframe)
             latest = _closed_close(bars, run.timeframe, now_ms)
-            if rules is None or latest is None or bars is None:
+            fill_close = _finite_positive(pricing_close(bars, str(run.timeframe), now_ms)) if latest else None
+            if rules is None or latest is None or bars is None or fill_close is None:
                 sizing = EARLIER_RUN_UNPRICED
                 spend = max(budget, Decimal(0))
             else:
                 qty, _notional, skip = _tick_entry(budget, latest[1], rules, venue)
                 if skip is None and qty is not None:
-                    fill_close = pricing_close(bars, str(run.timeframe), now_ms)
-                    spend = _wallet_entry_debit(venue, qty, Decimal(str(fill_close)), rules, cash)
+                    spend = _wallet_entry_debit(venue, qty, fill_close, rules, cash)
                 sizing = EARLIER_RUN_BUYS if spend > 0 else EARLIER_RUN_SKIPS
         after[quote] = after.get(quote, Decimal(0)) - spend
-        rows.append({"pack_id": run.pack_id, "pair": run.pair, "sizing": sizing, "spend": _plain(spend)})
+        rows.append({"pack_id": run.pack_id, "pair": run.pair, "quote": quote, "sizing": sizing, "spend": spend})
     return rows, after
+
+
+def _finite_positive(value: object) -> Decimal | None:
+    """``value`` as a Decimal price when it is finite and above zero, else None (a corrupt cache row)."""
+    try:
+        price = Decimal(str(value))
+        return price if price.is_finite() and price > 0 else None
+    except (InvalidOperation, ValueError):
+        return None
 
 
 def _size_preview(
@@ -3308,7 +3337,6 @@ def _size_preview(
     run: _PreviewRun,
     earlier: list[_PreviewRun],
     seed: Decimal | None,
-    armed: bool,
     now: float,
 ) -> dict:
     from krellbot.data.instruments import METADATA_STALE
@@ -3331,17 +3359,25 @@ def _size_preview(
     if latest is not None:
         body["close"] = _plain(latest[1])
         body["close_ts_ms"] = int(latest[0].ts_ms)
+    quote = base_quote(run.pair)[1]
     rows, after = _earlier_runs_buy_first(home, venue, earlier, balances, now_ms)
-    body["earlier_runs"] = rows
+    # Only the earlier runs that take this run's quote cash first are named.
+    takers = [r for r in rows if r["quote"] == quote and r["spend"] > 0]
+    body["earlier_runs"] = [
+        {"pack_id": r["pack_id"], "pair": r["pair"], "sizing": r["sizing"], "spend": _plain(r["spend"])} for r in takers
+    ]
 
     # The tick buys only for a run that owns nothing (``owned == 0``); its next
-    # buy comes after a sale, from the cash free then. A new arm owns nothing.
-    if armed and _held_qty(home, venue, run, balances) > 0:
+    # buy comes after a sale, from the cash free then. That holds for the arm
+    # form too: a strategy armed again owns what its stopped run left in place
+    # (the same pack, venue, pair and mode), so its first tick buys nothing.
+    if _held_qty(home, venue, run, balances) > 0:
+        body["earlier_runs"] = []
         body["state"] = SIZE_PREVIEW_HOLDING
         return body
 
     # The tick's budget for a paper arm: free quote cash x cap / 100.
-    cash = _positive(balances.get(base_quote(run.pair)[1]))
+    cash = _positive(balances.get(quote))
     budget = cash * run.cap / Decimal(100)
     body["free_cash"] = _plain(cash)
     body["budget"] = _plain(budget)
@@ -3356,8 +3392,8 @@ def _size_preview(
     body["qty"] = _plain(qty)
     body["notional"] = _plain(notional)
     body["would_skip"] = skip
-    if earlier:
-        cash_after = _positive(after.get(base_quote(run.pair)[1]))
+    if takers:
+        cash_after = _positive(after.get(quote))
         budget_after = cash_after * run.cap / Decimal(100)
         qty_after, notional_after, skip_after = _tick_entry(budget_after, latest[1], rules, venue)
         body["if_earlier_runs_buy"] = {
@@ -3403,7 +3439,6 @@ def project_armed_size_preview(home: Path, *, venue: str, pair: str, now: float)
         run=_preview_run(armed),
         earlier=[_preview_run(a) for a in earlier],
         seed=_first_arm_seed(config, venue),
-        armed=True,
         now=now,
     )
 
@@ -3453,6 +3488,5 @@ def project_pack_size_preview(
         run=_PreviewRun(pack_id=pack_id, pair=pair, timeframe=pack.get("timeframe"), cap=cap),
         earlier=[_preview_run(a) for a in _paper_arms_on(config, venue)],
         seed=paper_balance if seed is None else seed,
-        armed=False,
         now=now,
     )
