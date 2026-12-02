@@ -890,6 +890,312 @@ def project_left_in_place(home: Path) -> list[dict]:
     ]
 
 
+# ---- committed versus available paper capital (M30.4, read-only) ---------------
+
+# Whether the listed commitments agree with the arm-time check's own total.
+CAPITAL_CHECK_MATCHES = "matches"
+CAPITAL_CHECK_MISMATCH = "mismatch"
+CAPITAL_CHECK_UNAVAILABLE = "unavailable"
+# The run config as this read found it.
+CAPITAL_CONFIG_OK = "ok"
+CAPITAL_CONFIG_MISSING = "missing"
+CAPITAL_CONFIG_UNREADABLE = "unreadable"
+# A venue wallet's quote cash.
+CAPITAL_WALLET_OK = "ok"
+CAPITAL_WALLET_NONE_YET = "no_wallet"
+CAPITAL_WALLET_UNREADABLE = "unreadable"
+CAPITAL_WALLET_NO_QUOTE = "no_quote"
+CAPITAL_WALLET_INVALID_BALANCE = "invalid_balance"
+# Why a config entry is not listed. ``unreadable_entry`` is one config.load_config drops (so no tick or
+# arm-time check sees it either); the rest load, but hold a value no paper run can be counted with.
+CAPITAL_SKIP_UNREADABLE = "unreadable_entry"
+CAPITAL_SKIP_UNKNOWN_MODE = "unknown_mode"
+CAPITAL_SKIP_UNKNOWN_VENUE = "unknown_venue"
+CAPITAL_SKIP_NO_QUOTE = "no_quote_asset"
+CAPITAL_SKIP_CAP = "cap_not_usable"
+CAPITAL_SKIP_CASH = "starting_cash_not_usable"
+# Whether a listed run can buy at the next tick, as far as its record, journal and wallet tell. Only
+# ``can_buy`` runs count against a wallet's free cash; the others are named, never counted.
+CAPITAL_NEXT_CAN_BUY = "can_buy"
+CAPITAL_NEXT_IN_POSITION = "in_position"
+CAPITAL_NEXT_PAUSED = "paused"
+CAPITAL_NEXT_CLOSED = "closed"
+CAPITAL_NEXT_KILL_SWITCH = "kill_switch"
+CAPITAL_NEXT_UNRESOLVED_ORDER = "unresolved_order"
+CAPITAL_NEXT_OWNERSHIP_UNKNOWN = "ownership_unknown"
+# Longest pack id a skipped entry is named by; a longer one is not a pack id.
+_CAPITAL_PACK_ID_MAX = 128
+
+
+def _capital_commitment(armed: kb_config.ArmedPack) -> Decimal | None:
+    """What this paper arm reserves at arm time, or ``None`` when it records no starting cash.
+
+    This is the term ``reservations.reserved_cash`` adds for the arm, written the same way, so the
+    commitments listed here add up to that total. ``project_capital_commitments`` checks that they do
+    and reports any difference instead of hiding it.
+    """
+    if armed.starting_cash is None:
+        return None
+    return Decimal(str(armed.starting_cash)) * Decimal(str(armed.cap)) / Decimal(100)
+
+
+def _capital_skip_reason(armed: kb_config.ArmedPack) -> str | None:
+    """Why a loaded paper or live record is not a countable paper run, else ``None``."""
+    if armed.mode not in ("paper", "live"):
+        return CAPITAL_SKIP_UNKNOWN_MODE
+    if armed.mode == "live":
+        return None
+    if not _names_a_market(armed.venue):
+        return CAPITAL_SKIP_UNKNOWN_VENUE
+    if not base_quote(armed.pair)[1]:
+        return CAPITAL_SKIP_NO_QUOTE
+    cap = armed.cap
+    if not cap.is_finite() or cap <= 0 or cap > 100:
+        return CAPITAL_SKIP_CAP
+    cash = armed.starting_cash
+    if cash is not None and (not cash.is_finite() or cash <= 0):
+        return CAPITAL_SKIP_CASH
+    return None
+
+
+def _capital_skipped_pack_id(pack_id: object) -> str | None:
+    if isinstance(pack_id, str) and 0 < len(pack_id) <= _CAPITAL_PACK_ID_MAX and pack_id.isprintable():
+        return pack_id
+    return None
+
+
+def _capital_config(home: Path) -> tuple[str, list[kb_config.ArmedPack], int]:
+    """``(config state, loaded records in config order, entries config.load_config dropped)``.
+
+    The records are ``config.load_config``'s own, the list both ``run.tick`` and the arm-time check
+    read. A config it cannot load (it raises on a value that is not a number) or that is not a JSON
+    object with an ``armed`` list is ``unreadable``: nothing in it is counted.
+    """
+    path = kb_config.config_path(home)
+    if not path.exists():
+        return CAPITAL_CONFIG_MISSING, [], 0
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        loaded = kb_config.load_config(home).armed
+    except (OSError, ValueError, ArithmeticError, TypeError, RecursionError):
+        return CAPITAL_CONFIG_UNREADABLE, [], 0
+    entries = raw.get("armed", []) if isinstance(raw, dict) else None
+    if not isinstance(entries, list):
+        return CAPITAL_CONFIG_UNREADABLE, [], 0
+    return CAPITAL_CONFIG_OK, loaded, max(len(entries) - len(loaded), 0)
+
+
+def _capital_reservation_totals(home: Path) -> tuple[Decimal, Decimal] | None:
+    """``(reserved, pool)`` from the arm-time check's own functions; ``None`` when it cannot add them up."""
+    try:
+        reserved = reservations.reserved_cash(home)
+        pool = reservations.paper_account_cash(home)
+    except (OSError, ValueError, ArithmeticError, TypeError, RecursionError):
+        return None
+    if not (reserved.is_finite() and pool.is_finite()):
+        return None
+    return reserved, pool
+
+
+def _capital_wallet(home: Path, venue: str, wallets: dict[str, dict | None]) -> dict | None:
+    """The venue's paper wallet, read once per call: ``None`` before it exists, ``{}`` when unreadable."""
+    if venue not in wallets:
+        path = Path(home) / "run" / f"paper-{venue}.json"
+        wallets[venue] = _read_paper_wallet(home, venue) if path.exists() else None
+    return wallets[venue]
+
+
+def _capital_next_buy(
+    home: Path, armed: kb_config.ArmedPack, wallet: dict | None, *, kill_engaged: bool, obligations
+) -> str:
+    """Whether this paper run is counted against its wallet's free cash, or why not.
+
+    A run is counted (``can_buy``) when none of the holds ``run.tick`` reads here stops its next buy:
+    new buys not paused and not held since an operator close; the kill switch off
+    (``live_gate.kill_state``, fail-closed); no unsettled order on its venue and mode, and a readable
+    order store (``obligations.blocks_entries``); a journal that can show what it holds; and nothing
+    held, the journal-attributed quantity bounded by the base the wallet holds, as the tick bounds it.
+    A wallet that does not exist or cannot be read holds no base, as the tick reads it. A daily loss
+    limit and a lapsed license can still hold a counted run's buy: they need candles or the license
+    cache, are not read here, and the screen says so.
+    """
+    from krellbot.run.reconcile import OwnershipIdentity, project_ownership
+
+    if armed.entries_paused:
+        return CAPITAL_NEXT_PAUSED
+    if armed.closed_by_operator_at is not None:
+        return CAPITAL_NEXT_CLOSED
+    if kill_engaged:
+        return CAPITAL_NEXT_KILL_SWITCH
+    if obligations.blocks_entries(venue=armed.venue, mode="paper"):
+        return CAPITAL_NEXT_UNRESOLVED_ORDER
+    identity = OwnershipIdentity(pack_id=armed.pack_id, venue=armed.venue, pair=armed.pair, mode="paper")
+    ownership = project_ownership(home, identity)
+    if ownership.ambiguous:
+        return CAPITAL_NEXT_OWNERSHIP_UNKNOWN
+    balances = wallet.get("balances") if isinstance(wallet, dict) else None
+    held = _wallet_decimal(balances.get(base_quote(armed.pair)[0])) if isinstance(balances, dict) else None
+    wallet_base = held if held is not None and held > 0 else Decimal(0)
+    return CAPITAL_NEXT_IN_POSITION if min(ownership.attributable_qty, wallet_base) > 0 else CAPITAL_NEXT_CAN_BUY
+
+
+def _capital_free_cash(state: dict | None, quote: str) -> tuple[str, Decimal | None]:
+    """A venue wallet's free ``quote`` cash as the tick reads it: ``(state, amount)``.
+
+    A wallet not created yet, or one that cannot be read, has no amount. A missing quote balance is
+    zero, as the tick reads it. A balance that is not a finite amount of at least zero is never shown.
+    """
+    if state is None:
+        return CAPITAL_WALLET_NONE_YET, None
+    balances = state.get("balances", {})
+    if not state or not isinstance(balances, dict):
+        return CAPITAL_WALLET_UNREADABLE, None
+    if quote not in balances:
+        return CAPITAL_WALLET_NO_QUOTE, Decimal(0)
+    amount = _wallet_decimal(balances[quote])
+    if amount is None or amount < 0:
+        return CAPITAL_WALLET_INVALID_BALANCE, None
+    return CAPITAL_WALLET_OK, amount
+
+
+def project_capital_commitments(home: Path) -> dict:
+    """Committed versus available spot paper capital, in the order runs size from cash.
+
+    Read-only, from ``<home>/config.json`` (through ``config.load_config``), the paper wallets
+    ``<home>/run/paper-<venue>.json`` of venues with a paper run, and the arm-time check's own
+    ``reservations.reserved_cash`` and ``reservations.paper_account_cash``. Never constructs a
+    venue, evaluates a stop, writes, or reaches the network.
+
+    * ``arms`` — paper runs in declared order: the config's insertion order, which is the order
+      ``run.tick`` walks a venue's runs in. ``position`` counts across all of them, ``venue_order``
+      within the venue: earlier runs size first. ``commitment`` is the run's arm-time reservation,
+      ``starting_cash * cap / 100`` (``None`` without a recorded starting cash). It never sizes a
+      buy: the tick buys ``cap`` percent of the free cash left when the run's turn comes.
+      ``next_buy`` says whether the run is counted against its wallet (``can_buy``) or why not
+      (``paused``, ``closed``, ``kill_switch``, ``unresolved_order``, ``ownership_unknown``,
+      ``in_position``). A daily loss limit or a lapsed license can still hold a counted run's buy.
+    * ``reservations`` — the arm-time check: ``reserved`` and ``pool`` are its own totals,
+      ``listed`` adds the commitments above, and ``check`` says whether they agree (``matches``),
+      differ (``mismatch``, both shown) or cannot be added up (``unavailable``, no totals shown).
+      The check spans every venue. ``left_to_reserve`` is how much more a new run starting with at
+      most ``pool`` may reserve (a larger deposit raises the pool for its own arm); ``over_reserved``
+      how far reservations already exceed it. Both are derived, and ``None`` unless ``check`` is
+      ``matches``. ``quotes`` names every quote asset the check adds together as plain numbers.
+    * ``wallets`` — one per venue and quote asset with a paper run: the wallet's free quote cash,
+      ``committed``, what the counted runs reserved (``counted`` lists them; ``positions`` lists every
+      run on the wallet), and ``shortfall``, committed minus free cash and never below
+      zero (derived). An unknown free cash (no wallet yet, unreadable, not a usable amount) leaves
+      both ``None``.
+    * ``skipped`` — config entries not counted, with why. Live runs are not listed or read.
+
+    Open-order quantity and base balances are never part of the answer. Amounts are exact Decimal
+    strings without exponent.
+    """
+    home = Path(home)
+    config_state, loaded, dropped = _capital_config(home)
+    skipped: list[dict] = [{"pack_id": None, "reason": CAPITAL_SKIP_UNREADABLE} for _ in range(dropped)]
+
+    arms: list[dict] = []
+    commitments: list[Decimal] = []
+    venue_counts: dict[str, int] = {}
+    wallet_rows: dict[tuple[str, str], dict] = {}
+    wallet_reads: dict[str, dict | None] = {}
+    # Holds that stop every paper buy the tick would make, read once (both read-only, fail-closed).
+    from krellbot.application import live_gate as kb_live_gate
+    from krellbot.execution.obligations import read_obligations
+
+    kill_engaged = kb_live_gate.kill_state(home).engaged
+    obligations = read_obligations(home)
+    for armed in loaded:
+        reason = _capital_skip_reason(armed)
+        if reason is not None:
+            skipped.append({"pack_id": _capital_skipped_pack_id(armed.pack_id), "reason": reason})
+            continue
+        if armed.mode != "paper":
+            continue
+        quote = base_quote(armed.pair)[1]
+        commitment = _capital_commitment(armed)
+        next_buy = _capital_next_buy(
+            home,
+            armed,
+            _capital_wallet(home, armed.venue, wallet_reads),
+            kill_engaged=kill_engaged,
+            obligations=obligations,
+        )
+        venue_counts[armed.venue] = venue_counts.get(armed.venue, 0) + 1
+        position = len(arms) + 1
+        arms.append(
+            {
+                "position": position,
+                "venue_order": venue_counts[armed.venue],
+                "venue": armed.venue,
+                "pair": armed.pair,
+                "pack_id": armed.pack_id,
+                "quote": quote,
+                "cap_pct": _exact(armed.cap),
+                "starting_cash": _exact(armed.starting_cash),
+                "commitment": _exact(commitment),
+                "next_buy": next_buy,
+            }
+        )
+        row = wallet_rows.setdefault((armed.venue, quote), {"committed": Decimal(0), "positions": [], "counted": []})
+        row["positions"].append(position)
+        if commitment is not None:
+            commitments.append(commitment)
+        # A wallet counts only what the runs that can buy next reserved: a run in a position, or with
+        # new buys held, does not draw on free cash at the next tick.
+        if next_buy == CAPITAL_NEXT_CAN_BUY:
+            row["counted"].append(position)
+            if commitment is not None:
+                row["committed"] += commitment
+
+    wallets: list[dict] = []
+    for (venue, quote), row in wallet_rows.items():
+        state, free = _capital_free_cash(wallet_reads[venue], quote)
+        shortfall = None if free is None else max(row["committed"] - free, Decimal(0))
+        wallets.append(
+            {
+                "venue": venue,
+                "quote": quote,
+                "state": state,
+                "free_cash": _exact(free),
+                "committed": _exact(row["committed"]),
+                "shortfall": _exact(shortfall),
+                "positions": row["positions"],
+                "counted": row["counted"],
+            }
+        )
+
+    listed = sum(commitments, Decimal(0))
+    totals = _capital_reservation_totals(home) if config_state != CAPITAL_CONFIG_UNREADABLE else None
+    if totals is None:
+        check, reserved, pool = CAPITAL_CHECK_UNAVAILABLE, None, None
+    else:
+        reserved, pool = totals
+        check = CAPITAL_CHECK_MATCHES if reserved == listed else CAPITAL_CHECK_MISMATCH
+    # Room to reserve is derived from the check's totals only while they agree with this list.
+    matches = totals is not None and check == CAPITAL_CHECK_MATCHES
+    quotes = sorted({a["quote"] for a in arms if a["commitment"] is not None})
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "mode": "paper",
+        "scope": "spot_paper",
+        "config": config_state,
+        "reservations": {
+            "check": check,
+            "pool": _exact(pool),
+            "reserved": _exact(reserved),
+            "listed": _exact(listed),
+            "left_to_reserve": _exact(max(pool - reserved, Decimal(0))) if matches else None,
+            "over_reserved": _exact(max(reserved - pool, Decimal(0))) if matches else None,
+            "quotes": quotes,
+        },
+        "arms": arms,
+        "wallets": wallets,
+        "skipped": skipped,
+    }
+
+
 # ---- paper command receipts and the stop raise's reads -------------------------
 
 
