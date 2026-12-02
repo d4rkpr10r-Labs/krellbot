@@ -1455,6 +1455,195 @@ export function createForwardPaperLedgerHttpClient(): ForwardPaperLedgerClient {
   return { listForwardLedger };
 }
 
+// ---- committed versus available paper capital (M30.4) ----------------------
+
+/** One spot paper run in declared (config) order, with its arm-time reservation. */
+export type PaperCapitalArm = {
+  /** 1-based place among all listed paper runs, in config order. */
+  position: number;
+  /** 1-based place among this venue's runs: earlier runs size first. */
+  venue_order: number;
+  venue: string;
+  pair: string;
+  pack_id: string;
+  quote: string;
+  cap_pct: string;
+  /** Exact Decimal strings; null when the run records no starting cash. */
+  starting_cash: string | null;
+  commitment: string | null;
+  /**
+   * Whether the run is counted against its wallet's free cash: "can_buy",
+   * or why not ("paused" | "closed" | "kill_switch" | "unresolved_order" |
+   * "ownership_unknown" | "in_position"); any other value is kept as sent
+   * and read as not counted.
+   */
+  next_buy: string;
+};
+
+/** One venue wallet and quote asset: free cash, what its runs committed, and the shortfall. */
+export type PaperCapitalWallet = {
+  venue: string;
+  quote: string;
+  /** "ok" | "no_wallet" | "unreadable" | "no_quote" | "invalid_balance"; any other value is kept as sent. */
+  state: string;
+  free_cash: string | null;
+  committed: string;
+  shortfall: string | null;
+  /** The `position` of each run on this wallet, in declared order. */
+  positions: number[];
+  /** The counted runs: the only ones `committed` and `shortfall` add up. */
+  counted: number[];
+};
+
+/** The arm-time check's own totals and whether the listed commitments agree with them. */
+export type PaperCapitalReservations = {
+  /** "matches" | "mismatch" | "unavailable" */
+  check: string;
+  pool: string | null;
+  reserved: string | null;
+  listed: string;
+  left_to_reserve: string | null;
+  over_reserved: string | null;
+  quotes: string[];
+};
+
+export type PaperCapitalSkipped = { pack_id: string | null; reason: string };
+
+export type PaperCapital = {
+  /** "ok" | "missing" | "unreadable" */
+  config: string;
+  reservations: PaperCapitalReservations;
+  arms: PaperCapitalArm[];
+  wallets: PaperCapitalWallet[];
+  skipped: PaperCapitalSkipped[];
+};
+
+export type CapitalCommitmentsClient = {
+  getCapital(): Promise<PaperCapital>;
+};
+
+// Every amount here is at least zero: a negative one is dropped, never shown as cash.
+const CAPITAL_DECIMAL = /^\d+(?:\.\d+)?$/;
+
+function capitalAmount(value: unknown): string | null {
+  return typeof value === "string" && CAPITAL_DECIMAL.test(value) ? value : null;
+}
+
+function capitalText(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+function capitalCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+/**
+ * Keep only the fields the panel shows, each checked. A malformed row is
+ * dropped, never guessed, and nothing else on the wire (an open order, a
+ * base balance) can reach the screen through it.
+ */
+export function adaptPaperCapital(raw: Record<string, unknown>): PaperCapital {
+  const arms: PaperCapitalArm[] = [];
+  for (const item of Array.isArray(raw.arms) ? raw.arms : []) {
+    if (item === null || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const position = capitalCount(row.position);
+    const venueOrder = capitalCount(row.venue_order);
+    const venue = capitalText(row.venue);
+    const pair = capitalText(row.pair);
+    const packId = capitalText(row.pack_id);
+    const quote = capitalText(row.quote);
+    const cap = capitalAmount(row.cap_pct);
+    if (position === null || venueOrder === null || venue === null || pair === null) continue;
+    if (packId === null || quote === null || cap === null) continue;
+    arms.push({
+      position,
+      venue_order: venueOrder,
+      venue,
+      pair,
+      pack_id: packId,
+      quote,
+      cap_pct: cap,
+      starting_cash: capitalAmount(row.starting_cash),
+      commitment: capitalAmount(row.commitment),
+      next_buy: capitalText(row.next_buy) ?? "",
+    });
+  }
+  const wallets: PaperCapitalWallet[] = [];
+  for (const item of Array.isArray(raw.wallets) ? raw.wallets : []) {
+    if (item === null || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const venue = capitalText(row.venue);
+    const quote = capitalText(row.quote);
+    const state = capitalText(row.state);
+    const committed = capitalAmount(row.committed);
+    if (venue === null || quote === null || state === null || committed === null) continue;
+    const counts = (value: unknown): number[] =>
+      (Array.isArray(value) ? value : []).map(capitalCount).filter((p): p is number => p !== null);
+    wallets.push({
+      venue,
+      quote,
+      state,
+      free_cash: capitalAmount(row.free_cash),
+      committed,
+      shortfall: capitalAmount(row.shortfall),
+      positions: counts(row.positions),
+      counted: counts(row.counted),
+    });
+  }
+  const skipped: PaperCapitalSkipped[] = [];
+  for (const item of Array.isArray(raw.skipped) ? raw.skipped : []) {
+    if (item === null || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const reason = capitalText(row.reason);
+    if (reason === null) continue;
+    skipped.push({ pack_id: capitalText(row.pack_id), reason });
+  }
+  const res = (raw.reservations !== null && typeof raw.reservations === "object"
+    ? raw.reservations
+    : {}) as Record<string, unknown>;
+  return {
+    config: capitalText(raw.config) ?? "unreadable",
+    reservations: {
+      check: capitalText(res.check) ?? "unavailable",
+      pool: capitalAmount(res.pool),
+      reserved: capitalAmount(res.reserved),
+      listed: capitalAmount(res.listed) ?? "0",
+      left_to_reserve: capitalAmount(res.left_to_reserve),
+      over_reserved: capitalAmount(res.over_reserved),
+      quotes: (Array.isArray(res.quotes) ? res.quotes : [])
+        .map(capitalText)
+        .filter((q): q is string => q !== null),
+    },
+    arms,
+    wallets,
+    skipped,
+  };
+}
+
+/**
+ * ``GET /api/v1/paper/capital``: each spot paper run's arm-time reservation
+ * in declared order, the arm-time check's totals, and per venue wallet the
+ * free quote cash and the shortfall. Read-only.
+ */
+async function getPaperCapital(): Promise<PaperCapital> {
+  const response = await fetch("/api/v1/paper/capital", {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`paper capital refused: ${response.status}`);
+  }
+  return adaptPaperCapital((await response.json()) as Record<string, unknown>);
+}
+
+export function createCapitalCommitmentsHttpClient(): CapitalCommitmentsClient {
+  return { getCapital: getPaperCapital };
+}
+
 // ---- M30.5: next-entry size preview ------------------------------------------
 
 /**
