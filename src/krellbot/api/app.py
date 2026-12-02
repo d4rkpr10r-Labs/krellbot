@@ -4696,10 +4696,11 @@ def create_app(
         Same session gate as ``GET /api/v1/paper/status`` (``_gate_get``):
         session cookie + loopback Origin + loopback Host, no CSRF. It takes
         no parameters. The body is ``project_capital_commitments``: each
-        paper run's arm-time reservation in declared (config) order, the
+        paper run's arm-time reservation in declared (config) order and
+        whether it is counted against its wallet's free cash (or why not), the
         arm-time check's own totals and whether the listed commitments agree
-        with them, and per venue wallet the free quote cash, what its runs
-        committed and the shortfall. Live runs are not read. Its own route,
+        with them, and per venue wallet the free quote cash, what the counted
+        runs reserved and the derived shortfall. Live runs are not read. Its own route,
         so ``/api/v1/paper/details`` keeps its pinned shape. A failure answers
         a fixed message, never its text. Read-only: never constructs a venue,
         writes, or reaches the network.

@@ -592,6 +592,44 @@ def test_paused_closed_and_unclear_runs_are_named_and_not_counted(home: Path) ->
     assert body["reservations"]["reserved"] == "850"
 
 
+def test_with_the_kill_switch_on_no_run_is_counted_and_the_tick_buys_nothing(home: Path) -> None:
+    from krellbot.application import live_gate
+
+    _seed_coinbase_rules(home, "BTC-USD")
+    _arm_long(home, "btc-all-in", pair="BTC-USD", cap=100, balance="1000")
+    _seed_wallet(home, "coinbase", {"USD": "500"})
+    live_gate.engage_kill(home, reason="capital panel test", now=1_772_470_800)
+
+    body = _capital(home)
+    assert [a["next_buy"] for a in body["arms"]] == ["kill_switch"]
+    (wallet,) = body["wallets"]
+    # Nothing is counted, so the 500 the wallet lacks against the 1000 reserved is no shortfall here.
+    assert (wallet["counted"], wallet["committed"], wallet["free_cash"], wallet["shortfall"]) == ([], "0", "500", "0")
+
+    state = _tick_coinbase(home)
+
+    # The tick agrees: with the kill switch on it buys nothing, and the wallet keeps its 500.
+    assert [f for f in state["recent_fills"] if f["side"] == "buy"] == []
+    assert Decimal(str(state["balances"]["USD"])) == Decimal(500)
+    assert [a["next_buy"] for a in _capital(home)["arms"]] == ["kill_switch"]
+
+
+def test_an_unsettled_order_holds_every_run_it_covers_and_none_is_counted(home: Path) -> None:
+    from krellbot.storage.database import OperationalStore
+    from krellbot.storage.outbox import audit_needs_reconcile
+
+    _three_runs(home)
+    _seed_wallet(home, "coinbase", {"USD": "412.50"})
+    _seed_wallet(home, "kraken", {"USD": "500"})
+    # An order whose outcome is unknown and names no venue: the tick holds new buys everywhere until it is settled.
+    audit_needs_reconcile(OperationalStore(home / "ops.sqlite"), coid="stuck-coid")
+
+    body = _capital(home)
+
+    assert [a["next_buy"] for a in body["arms"]] == ["unresolved_order"] * 3
+    assert [(w["counted"], w["committed"], w["shortfall"]) for w in body["wallets"]] == [([], "0", "0"), ([], "0", "0")]
+
+
 def test_a_run_whose_journal_holds_more_than_its_wallet_counts_what_the_wallet_holds(home: Path) -> None:
     # The journal says 0.5 ETH was bought; whether the run still holds it is what the wallet holds.
     _write_config(home, _entry("eth-run", venue="coinbase", pair="ETH-USD", cap="30"))

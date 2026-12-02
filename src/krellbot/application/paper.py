@@ -920,6 +920,8 @@ CAPITAL_NEXT_CAN_BUY = "can_buy"
 CAPITAL_NEXT_IN_POSITION = "in_position"
 CAPITAL_NEXT_PAUSED = "paused"
 CAPITAL_NEXT_CLOSED = "closed"
+CAPITAL_NEXT_KILL_SWITCH = "kill_switch"
+CAPITAL_NEXT_UNRESOLVED_ORDER = "unresolved_order"
 CAPITAL_NEXT_OWNERSHIP_UNKNOWN = "ownership_unknown"
 # Longest pack id a skipped entry is named by; a longer one is not a pack id.
 _CAPITAL_PACK_ID_MAX = 128
@@ -1003,14 +1005,19 @@ def _capital_wallet(home: Path, venue: str, wallets: dict[str, dict | None]) -> 
     return wallets[venue]
 
 
-def _capital_next_buy(home: Path, armed: kb_config.ArmedPack, wallet: dict | None) -> str:
-    """Whether this paper run can buy at the next tick, from what its record, journal and wallet tell.
+def _capital_next_buy(
+    home: Path, armed: kb_config.ArmedPack, wallet: dict | None, *, kill_engaged: bool, obligations
+) -> str:
+    """Whether this paper run is counted against its wallet's free cash, or why not.
 
-    The tick buys only for a run whose new buys are on (not paused, not held since an operator close),
-    whose journal can show what it holds, and that holds nothing: the journal-attributed quantity,
-    bounded by the base the wallet holds, as ``run.tick`` bounds it. A wallet that does not exist or
-    cannot be read holds no base, as the tick reads it. Other entry gates (the kill switch, a lapsed
-    license, a daily loss limit, an unresolved order) are not read here.
+    A run is counted (``can_buy``) when none of the holds ``run.tick`` reads here stops its next buy:
+    new buys not paused and not held since an operator close; the kill switch off
+    (``live_gate.kill_state``, fail-closed); no unsettled order on its venue and mode, and a readable
+    order store (``obligations.blocks_entries``); a journal that can show what it holds; and nothing
+    held, the journal-attributed quantity bounded by the base the wallet holds, as the tick bounds it.
+    A wallet that does not exist or cannot be read holds no base, as the tick reads it. A daily loss
+    limit and a lapsed license can still hold a counted run's buy: they need candles or the license
+    cache, are not read here, and the screen says so.
     """
     from krellbot.run.reconcile import OwnershipIdentity, project_ownership
 
@@ -1018,6 +1025,10 @@ def _capital_next_buy(home: Path, armed: kb_config.ArmedPack, wallet: dict | Non
         return CAPITAL_NEXT_PAUSED
     if armed.closed_by_operator_at is not None:
         return CAPITAL_NEXT_CLOSED
+    if kill_engaged:
+        return CAPITAL_NEXT_KILL_SWITCH
+    if obligations.blocks_entries(venue=armed.venue, mode="paper"):
+        return CAPITAL_NEXT_UNRESOLVED_ORDER
     identity = OwnershipIdentity(pack_id=armed.pack_id, venue=armed.venue, pair=armed.pair, mode="paper")
     ownership = project_ownership(home, identity)
     if ownership.ambiguous:
@@ -1060,8 +1071,9 @@ def project_capital_commitments(home: Path) -> dict:
       within the venue: earlier runs size first. ``commitment`` is the run's arm-time reservation,
       ``starting_cash * cap / 100`` (``None`` without a recorded starting cash). It never sizes a
       buy: the tick buys ``cap`` percent of the free cash left when the run's turn comes.
-      ``next_buy`` says whether the run can buy at the next tick (``can_buy``) or why not
-      (``in_position``, ``paused``, ``closed``, ``ownership_unknown``).
+      ``next_buy`` says whether the run is counted against its wallet (``can_buy``) or why not
+      (``paused``, ``closed``, ``kill_switch``, ``unresolved_order``, ``ownership_unknown``,
+      ``in_position``). A daily loss limit or a lapsed license can still hold a counted run's buy.
     * ``reservations`` — the arm-time check: ``reserved`` and ``pool`` are its own totals,
       ``listed`` adds the commitments above, and ``check`` says whether they agree (``matches``),
       differ (``mismatch``, both shown) or cannot be added up (``unavailable``, no totals shown).
@@ -1070,8 +1082,8 @@ def project_capital_commitments(home: Path) -> dict:
       how far reservations already exceed it. Both are derived, and ``None`` unless ``check`` is
       ``matches``. ``quotes`` names every quote asset the check adds together as plain numbers.
     * ``wallets`` — one per venue and quote asset with a paper run: the wallet's free quote cash,
-      ``committed``, what the runs that can buy next reserved (``counted`` lists them; ``positions``
-      lists every run on the wallet), and ``shortfall``, committed minus free cash and never below
+      ``committed``, what the counted runs reserved (``counted`` lists them; ``positions`` lists every
+      run on the wallet), and ``shortfall``, committed minus free cash and never below
       zero (derived). An unknown free cash (no wallet yet, unreadable, not a usable amount) leaves
       both ``None``.
     * ``skipped`` — config entries not counted, with why. Live runs are not listed or read.
@@ -1088,6 +1100,12 @@ def project_capital_commitments(home: Path) -> dict:
     venue_counts: dict[str, int] = {}
     wallet_rows: dict[tuple[str, str], dict] = {}
     wallet_reads: dict[str, dict | None] = {}
+    # Holds that stop every paper buy the tick would make, read once (both read-only, fail-closed).
+    from krellbot.application import live_gate as kb_live_gate
+    from krellbot.execution.obligations import read_obligations
+
+    kill_engaged = kb_live_gate.kill_state(home).engaged
+    obligations = read_obligations(home)
     for armed in loaded:
         reason = _capital_skip_reason(armed)
         if reason is not None:
@@ -1097,7 +1115,13 @@ def project_capital_commitments(home: Path) -> dict:
             continue
         quote = base_quote(armed.pair)[1]
         commitment = _capital_commitment(armed)
-        next_buy = _capital_next_buy(home, armed, _capital_wallet(home, armed.venue, wallet_reads))
+        next_buy = _capital_next_buy(
+            home,
+            armed,
+            _capital_wallet(home, armed.venue, wallet_reads),
+            kill_engaged=kill_engaged,
+            obligations=obligations,
+        )
         venue_counts[armed.venue] = venue_counts.get(armed.venue, 0) + 1
         position = len(arms) + 1
         arms.append(
