@@ -1,8 +1,13 @@
-import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import "./ArmedRecordsList.signal.css";
 import type { PaperArmedClient, PaperArmedRecord, PaperClient, PaperDailyLossLimitClient } from "./client";
 import { entriesStatusText, marketKey, useLossLimitHolds } from "./entriesHold";
 import { PAUSE_NEW_BUYS_DISCLOSURE, STOP_RUN_DISCLOSURE } from "./stopRunDisclosure";
+// M31.1: diff before arming a different revision (block at the end of this file).
+import type { PaperCommandResult, PaperStatusSelect } from "./client";
+import { summarizePaperCommandRefusal } from "./paperCommandRefusalSummary";
+import { diffRevisionPacks, type RevisionCompareChange } from "../strategies/RevisionCompare";
+import { createLibraryClient } from "../strategies/libraryClient";
 
 export type { PaperArmedClient, PaperArmedRecord } from "./client";
 
@@ -653,4 +658,425 @@ export function ArmedRecordsList({
       </div>
     </section>
   );
+}
+
+// ============================================================================
+// M31.1 · Show the diff before arming a different revision.
+//
+// Paper status's start form (StatusPanel's ArmForm) asks what already runs on
+// the venue and pair it is about to arm, read through the existing
+// `paper.export` command, and compares it with the picked revision by value,
+// with RevisionCompare's path-level diff. Only another revision of the
+// strategy running there (the same pack id) gets a diff step: nothing is sent
+// until the person confirms, and the confirm re-reads the armed bytes, stops
+// that run, then starts the picked revision, so one pack per venue and pair
+// still holds. Nothing armed, the same rules, or another strategy keep the
+// plain start the engine already answers. If the armed bytes (or the picked
+// revision) can't be read, the form says so and shows no diff; it may still
+// send the plain start, which never stops anything because the engine refuses
+// a second pack on a venue and pair. No route, engine or `/paper/armed` change.
+// ============================================================================
+
+/** Reads a saved revision's pack (StatusPanel defaults to the strategies library read). */
+export type ArmRevisionReader = {
+  getJson(revisionId: string): Promise<{ bytes: string }>;
+};
+
+/** What runs on a market compared with the revision picked to start there. */
+export type ArmedPackComparison =
+  | { kind: "nothing_armed" }
+  | { kind: "same" }
+  | { kind: "other_strategy" }
+  | {
+      kind: "different";
+      packId: string;
+      /** The armed bytes as `paper.export` returned them, to re-check at confirm. */
+      armedBytes: string;
+      changes: RevisionCompareChange[];
+    }
+  | { kind: "unreadable"; side: "running" | "picked"; detail: string };
+
+const PACK_NOT_JSON = "its pack isn't readable JSON";
+
+function armDiffReason(reason: unknown): string {
+  return reason instanceof Error ? reason.message : String(reason);
+}
+
+function armDiffRefusalCode(reason: unknown): string | null {
+  if (typeof reason !== "object" || reason === null) {
+    return null;
+  }
+  const code = (reason as { code?: unknown }).code;
+  return typeof code === "string" ? code : null;
+}
+
+function armDiffPack(bytes: string): Record<string, unknown> | null {
+  try {
+    const value = JSON.parse(bytes) as unknown;
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compare the pack armed on `market` with the saved revision `revisionId`.
+ * `paper.export`'s `not_armed` refusal means nothing runs there; any other
+ * failure is unreadable, never a guessed diff. A pack id that differs (or is
+ * missing) is another strategy: the start form keeps the engine's refusal.
+ */
+export async function compareWithArmedPack(
+  client: Pick<PaperClient, "exportPaperPack">,
+  reader: ArmRevisionReader,
+  market: PaperStatusSelect,
+  revisionId: string,
+): Promise<ArmedPackComparison> {
+  const exportPack = client.exportPaperPack;
+  if (exportPack === undefined) {
+    return { kind: "unreadable", side: "running", detail: "this workstation can't read it" };
+  }
+  let armedBytes: string;
+  try {
+    armedBytes = (await exportPack.call(client, market.venue, market.pair)).bytes;
+  } catch (reason) {
+    if (armDiffRefusalCode(reason) === "not_armed") {
+      return { kind: "nothing_armed" };
+    }
+    return { kind: "unreadable", side: "running", detail: armDiffReason(reason) };
+  }
+  const armed = armDiffPack(armedBytes);
+  if (armed === null) {
+    return { kind: "unreadable", side: "running", detail: PACK_NOT_JSON };
+  }
+  let pickedBytes: string;
+  try {
+    pickedBytes = (await reader.getJson(revisionId)).bytes;
+  } catch (reason) {
+    return { kind: "unreadable", side: "picked", detail: armDiffReason(reason) };
+  }
+  const picked = armDiffPack(pickedBytes);
+  if (picked === null) {
+    return { kind: "unreadable", side: "picked", detail: PACK_NOT_JSON };
+  }
+  const packId = armed.id;
+  if (typeof packId !== "string" || packId === "" || picked.id !== packId) {
+    return { kind: "other_strategy" };
+  }
+  const changes = diffRevisionPacks(armed, picked);
+  return changes.length === 0
+    ? { kind: "same" }
+    : { kind: "different", packId, armedBytes, changes };
+}
+
+const CHANGE_PATH_SEGMENT = /([^.[\]]+)|\[(\d+)\]/g;
+
+/**
+ * A diff path in plain words: `markets[0].pair` reads "markets › item 1 ›
+ * pair". The exact path stays on the row's `data-path` and `title`.
+ */
+export function plainChangePath(path: string): string {
+  const words: string[] = [];
+  for (const match of path.matchAll(CHANGE_PATH_SEGMENT)) {
+    words.push(match[2] !== undefined ? `item ${Number(match[2]) + 1}` : match[1]);
+  }
+  return words.length === 0 ? "the whole strategy" : words.join(" › ");
+}
+
+/** A shown diff: what its confirm stops and then starts. */
+export type ArmReplacePlan = {
+  market: PaperStatusSelect;
+  revisionId: string;
+  balance: string;
+  packId: string;
+  armedBytes: string;
+  changes: RevisionCompareChange[];
+};
+
+export type ArmDiffState =
+  | { kind: "idle" }
+  | { kind: "comparing" }
+  | { kind: "unreadable"; market: PaperStatusSelect; side: "running" | "picked"; detail: string }
+  | { kind: "confirm"; plan: ArmReplacePlan }
+  | { kind: "outcome"; text: string };
+
+export type ArmDiffTarget = {
+  /** The market the start names; null when the form can't name its pair. */
+  market: PaperStatusSelect | null;
+  revisionId: string;
+  balance: string;
+};
+
+export type ArmDiffBeforeArm = {
+  state: ArmDiffState;
+  /** "hold" while a diff waits for an explicit confirm: send nothing. */
+  checkBeforeArm(target: ArmDiffTarget): Promise<"arm" | "hold">;
+  /**
+   * The confirm's stop: re-read the armed bytes and stop that run only if
+   * they are the ones shown. The plan to start next, or null when nothing
+   * was stopped (the form then shows why).
+   */
+  stopRunning(): Promise<ArmReplacePlan | null>;
+  cancel(): void;
+};
+
+function withoutFinalStop(text: string): string {
+  return text.replace(/\.$/, "");
+}
+
+/**
+ * The start form's comparison. `formKey` names the form's revision, venue,
+ * pair and balance: when it changes, a shown comparison is withdrawn. A
+ * client without `exportPaperPack` or `disarm` compares nothing and the form
+ * starts exactly as before.
+ */
+export function useArmDiffBeforeArm(
+  client: PaperClient,
+  reader: ArmRevisionReader | undefined,
+  formKey: string,
+): ArmDiffBeforeArm {
+  const [state, setState] = useState<ArmDiffState>({ kind: "idle" });
+  const generation = useRef(0);
+  const planRef = useRef<ArmReplacePlan | null>(null);
+  const revisionReader = useMemo(() => reader ?? createLibraryClient(), [reader]);
+  const canCompare =
+    typeof client.exportPaperPack === "function" && typeof client.disarm === "function";
+
+  useEffect(() => {
+    generation.current += 1;
+    planRef.current = null;
+    setState({ kind: "idle" });
+  }, [formKey]);
+
+  const checkBeforeArm = async (target: ArmDiffTarget): Promise<"arm" | "hold"> => {
+    planRef.current = null;
+    const market = target.market;
+    if (!canCompare || market === null) {
+      setState({ kind: "idle" });
+      return "arm";
+    }
+    const current = ++generation.current;
+    setState({ kind: "comparing" });
+    const result = await compareWithArmedPack(client, revisionReader, market, target.revisionId);
+    if (current !== generation.current) {
+      // The form changed while comparing: this answer is for another start.
+      return "hold";
+    }
+    if (result.kind === "different") {
+      const plan: ArmReplacePlan = {
+        market,
+        revisionId: target.revisionId,
+        balance: target.balance,
+        packId: result.packId,
+        armedBytes: result.armedBytes,
+        changes: result.changes,
+      };
+      planRef.current = plan;
+      setState({ kind: "confirm", plan });
+      return "hold";
+    }
+    setState(
+      result.kind === "unreadable"
+        ? { kind: "unreadable", market, side: result.side, detail: result.detail }
+        : { kind: "idle" },
+    );
+    return "arm";
+  };
+
+  const stopRunning = async (): Promise<ArmReplacePlan | null> => {
+    const plan = planRef.current;
+    const exportPack = client.exportPaperPack;
+    if (plan === null || exportPack === undefined) {
+      return null;
+    }
+    const { venue, pair } = plan.market;
+    const where = `${venue} ${pair}`;
+    const nothingStopped = (text: string): null => {
+      planRef.current = null;
+      setState({ kind: "outcome", text });
+      return null;
+    };
+    let current: string | null;
+    try {
+      current = (await exportPack.call(client, venue, pair)).bytes;
+    } catch (reason) {
+      if (armDiffRefusalCode(reason) !== "not_armed") {
+        return nothingStopped(
+          `Couldn't read what runs on ${where} again (${armDiffReason(reason)}), so nothing was stopped.`,
+        );
+      }
+      current = null;
+    }
+    if (current !== plan.armedBytes) {
+      return nothingStopped(
+        `What runs on ${where} changed since this comparison, so nothing was stopped. Press Start paper run to compare again.`,
+      );
+    }
+    let result: PaperCommandResult;
+    try {
+      result = await client.disarm(venue, pair);
+    } catch (reason) {
+      return nothingStopped(
+        `Stop paper run outcome unknown: ${armDiffReason(reason)}. Refresh status to see the server state before retrying. Nothing was started.`,
+      );
+    }
+    if (result?.ok !== true) {
+      return nothingStopped(
+        `${withoutFinalStop(summarizePaperCommandRefusal("Stop paper run", result).label)}. Nothing was started.`,
+      );
+    }
+    planRef.current = null;
+    setState({ kind: "idle" });
+    return plan;
+  };
+
+  const cancel = (): void => {
+    generation.current += 1;
+    planRef.current = null;
+    setState({ kind: "idle" });
+  };
+
+  return { state, checkBeforeArm, stopRunning, cancel };
+}
+
+/**
+ * The sentence Paper status shows when a confirmed stop was followed by a
+ * start that was refused or whose outcome is unknown.
+ */
+export function replaceNotStartedText(
+  market: PaperStatusSelect,
+  start: { kind: "refused"; label: string } | { kind: "unknown"; detail: string },
+): string {
+  const where = `${market.venue} ${market.pair}`;
+  return start.kind === "refused"
+    ? `Stopped the paper run on ${where}, but the revision you picked didn't start: ${withoutFinalStop(start.label)}.`
+    : `Stopped the paper run on ${where}. Start paper run outcome unknown: ${start.detail}. Refresh status to see the server state before retrying.`;
+}
+
+const ARM_DIFF_SUMMARY_KINDS = ["added", "removed", "changed"] as const;
+
+function ArmDiffConfirm({
+  plan,
+  pending,
+  onConfirm,
+  onCancel,
+}: {
+  plan: ArmReplacePlan;
+  pending: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}): JSX.Element {
+  const titleId = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // Start is disabled while the question is open: move focus to it.
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
+  const where = `${plan.market.venue} ${plan.market.pair}`;
+  const total = plan.changes.length;
+  const counts = ARM_DIFF_SUMMARY_KINDS.map(
+    (kind) => `${plan.changes.filter((change) => change.kind === kind).length} ${kind}`,
+  ).join(", ");
+  return (
+    <section
+      className="kbot-arm-diff"
+      role="region"
+      aria-labelledby={titleId}
+      data-testid="paper-arm-diff"
+    >
+      <h4 id={titleId} ref={headingRef} tabIndex={-1} className="kbot-arm-diff__title">
+        {where} already runs another revision of {plan.packId}
+      </h4>
+      <p className="kbot-arm-diff__summary" data-testid="paper-arm-diff-summary">
+        {total} difference{total === 1 ? "" : "s"} from the running revision: {counts}.
+      </p>
+      <ul className="kbot-arm-diff__changes" aria-label={`Differences on ${where}`}>
+        {plan.changes.map((change) => (
+          <li
+            key={`${change.kind}:${change.path}`}
+            className="kbot-arm-diff__change"
+            data-testid="paper-arm-diff-change"
+            data-kind={change.kind}
+            data-path={change.path}
+          >
+            <span className="kbot-arm-diff__path" title={change.path === "" ? undefined : change.path}>
+              {plainChangePath(change.path)}
+            </span>{" "}
+            <span className={`kbot-arm-diff__kind kbot-arm-diff__kind--${change.kind}`}>
+              {change.kind}
+            </span>{" "}
+            <span className="kbot-arm-diff__value">
+              Running now: <code>{change.previous ?? "not set"}</code>
+            </span>{" "}
+            <span className="kbot-arm-diff__value">
+              This revision: <code>{change.next ?? "not set"}</code>
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="kbot-arm-diff__effect" data-testid="paper-arm-diff-effect">
+        Confirming stops the paper run on {where}, then starts this revision there with a{" "}
+        {plan.balance} paper balance. If that start is refused, nothing runs on {where} until you
+        start a run again.
+      </p>
+      <div className="kbot-arm-diff__actions">
+        <button
+          type="button"
+          className="kbot-paper-status__action kbot-paper-status__action--caution kbot-arm-diff__action"
+          data-testid="paper-arm-diff-confirm"
+          disabled={pending}
+          onClick={onConfirm}
+        >
+          {pending ? "Stopping and starting…" : "Stop and start this revision"}
+        </button>
+        <button
+          type="button"
+          className="kbot-paper-status__action kbot-arm-diff__action"
+          data-testid="paper-arm-diff-cancel"
+          disabled={pending}
+          onClick={onCancel}
+        >
+          Cancel
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** What the start form shows for its comparison; nothing while idle or comparing. */
+export function ArmDiffBeforeArmView({
+  state,
+  pending,
+  onConfirm,
+  onCancel,
+}: {
+  state: ArmDiffState;
+  pending: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}): JSX.Element | null {
+  if (state.kind === "confirm") {
+    return (
+      <ArmDiffConfirm plan={state.plan} pending={pending} onConfirm={onConfirm} onCancel={onCancel} />
+    );
+  }
+  if (state.kind === "unreadable") {
+    const where = `${state.market.venue} ${state.market.pair}`;
+    const subject = state.side === "running" ? `what runs on ${where}` : "the revision you picked";
+    return (
+      <p className="kbot-arm-diff__note" role="status" data-testid="paper-arm-diff-unreadable">
+        Couldn't read {subject} ({state.detail}), so no comparison is shown. Starting doesn't stop
+        anything: if a paper run trades {where}, the start is refused.
+      </p>
+    );
+  }
+  if (state.kind === "outcome") {
+    return (
+      <p className="kbot-arm-diff__outcome" role="alert" data-testid="paper-arm-diff-outcome">
+        {state.text}
+      </p>
+    );
+  }
+  return null;
 }
