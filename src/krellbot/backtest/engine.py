@@ -3,6 +3,8 @@
 Public surface:
     * `Backtester` - runs the bar-by-bar loop with Decimal ledger
     * `run` - convenience wrapper for `Backtester(...).run()`
+    * `Backtester.step_bar` / `LoopState` - one pack's bar step, the seam the
+      shared-capital engine (`backtest/portfolio.py`) drives per pack
 
 Locked rules:
     * Signal on the close of bar t -> fill at the open of bar t+1
@@ -70,6 +72,21 @@ class PendingFill:
     is_stop: bool = False
 
 
+@dataclass
+class LoopState:
+    """One pack's bar-loop state besides its ledger, carried from bar to bar.
+
+    ``stop_price`` is the resting stop, ``pending`` the fill queued at the
+    last close, ``trade_count`` the closed round trips and
+    ``round_trip_open_qty`` the quantity of the round trip still open.
+    """
+
+    stop_price: Decimal | None = None
+    pending: PendingFill | None = None
+    trade_count: int = 0
+    round_trip_open_qty: Decimal | None = None
+
+
 class Backtester:
     """Run a single backtest. Decimal throughout, no clock, no IO."""
 
@@ -107,85 +124,16 @@ class Backtester:
                 f"starting_cash {self.starting_cash} exceeds the supported numeric range ({MAX_MONEY})"
             )
         ledger = Ledger(cash=self.starting_cash)
-        stop_price: Decimal | None = None
-        pending: PendingFill | None = None
-        trade_count = 0
-        round_trip_open_qty: Decimal | None = None
+        state = LoopState()
         records: list[BarRecord] = []
-
-        # Precompute every bar's Target once: bit-identical to per-prefix
-        # evaluation because every pack indicator is causal (see run_series).
-        targets = run_series(self.pack, self.candles)
-        self._targets = tuple(targets)
+        targets = self.prepare_targets()
 
         for t, candle in enumerate(self.candles):
-            fill_record = None
-            stop_fired = False
-            # A resting long is stopped on this bar, before a signal fill.
-            if ledger.qty > ZERO and stop_price is not None and candle.low <= stop_price:
-                stop_fired = True
-                pending = None
-                base = min(stop_price, candle.open)
-                fill = self._execute_pending(
-                    PendingFill(side="sell", base_price=base, is_stop=True),
-                    ledger,
-                    candle.open,
-                )
-                fill_record = {
-                    "side": "sell",
-                    "price": fill,
-                    "qty": ledger.last_fill_qty,
-                    "fee": ledger.last_fill_fee,
-                    "is_stop": True,
-                }
-                trade_count += 1
-                round_trip_open_qty = None
-                stop_price = None
-            elif pending is not None:
-                fill = self._execute_pending(pending, ledger, candle.open)
-                fill_record = {
-                    "side": pending.side,
-                    "price": fill,
-                    "qty": ledger.last_fill_qty,
-                    "fee": ledger.last_fill_fee,
-                    "is_stop": pending.is_stop,
-                }
-                if pending.side == "buy" and round_trip_open_qty is None:
-                    round_trip_open_qty = ledger.qty
-                if pending.side == "sell" and round_trip_open_qty is not None:
-                    trade_count += 1
-                    round_trip_open_qty = None
-                # A long filled at this open is protected for this candle too.
-                # The single fill slot records the terminal stop; the ledger
-                # reconciles both entry and exit without widening BarRecord.
-                if pending.side == "buy" and ledger.qty > ZERO and stop_price is not None and candle.low <= stop_price:
-                    stop_fired = True
-                    base = min(stop_price, candle.open)
-                    fill = self._execute_pending(
-                        PendingFill(side="sell", base_price=base, is_stop=True),
-                        ledger,
-                        candle.open,
-                    )
-                    fill_record = {
-                        "side": "sell",
-                        "price": fill,
-                        "qty": ledger.last_fill_qty,
-                        "fee": ledger.last_fill_fee,
-                        "is_stop": True,
-                    }
-                    trade_count += 1
-                    round_trip_open_qty = None
-                    stop_price = None
-                pending = None
-
-            if not stop_fired:
-                target = targets[t]
-                if target.reason == "entry" and ledger.qty == ZERO and t + 1 < len(self.candles):
-                    if target.stop_price is not None:
-                        stop_price = target.stop_price
-                    pending = PendingFill(side="buy", base_price=self.candles[t + 1].open)
-                elif target.reason == "exit" and ledger.qty > ZERO and t + 1 < len(self.candles):
-                    pending = PendingFill(side="sell", base_price=self.candles[t + 1].open, is_stop=False)
+            legs = self.step_bar(t, targets[t], ledger, state)
+            # The single fill slot records the bar's terminal leg: for an
+            # entry stopped on its own candle, the stop. The ledger reconciles
+            # both legs without widening BarRecord.
+            fill_record = legs[-1] if legs else None
 
             equity = ledger.cash + ledger.qty * candle.close
             if equity > MAX_MONEY:
@@ -207,13 +155,104 @@ class Backtester:
                 )
             )
 
-        self.trade_count = trade_count
+        self.trade_count = state.trade_count
         return records
+
+    def prepare_targets(self) -> list[Target]:
+        """Evaluate every bar's Target once and keep them for ``targets``.
+
+        Bit-identical to per-prefix evaluation because every pack indicator
+        is causal (see run_series).
+        """
+        targets = run_series(self.pack, self.candles)
+        self._targets = tuple(targets)
+        return targets
+
+    def step_bar(self, t: int, target: Target, ledger: Ledger, state: LoopState) -> list[dict]:
+        """Run bar ``t`` of this pack against ``ledger``; return its fill legs.
+
+        At the open: a resting long whose stop this bar's low reaches is
+        stopped before any signal fill; otherwise the fill queued at the last
+        close executes, and a long it opens is protected on this candle too.
+        At the close, unless a stop fired, ``target`` queues the next bar's
+        fill. Each leg is ``{side, price, qty, fee, is_stop}`` in execution
+        order; a buy the ledger cannot fund is a leg with ``qty`` 0. The
+        ledger and ``state`` are updated in place; nothing else is read or
+        written, so a caller may hand each pack the ledger in turn.
+        """
+        candle = self.candles[t]
+        legs: list[dict] = []
+        stop_fired = False
+        # A resting long is stopped on this bar, before a signal fill.
+        if ledger.qty > ZERO and state.stop_price is not None and candle.low <= state.stop_price:
+            stop_fired = True
+            state.pending = None
+            legs.append(self._stop_out(state, ledger, candle))
+        elif state.pending is not None:
+            pending = state.pending
+            fill = self._execute_pending(pending, ledger, candle.open)
+            legs.append(
+                {
+                    "side": pending.side,
+                    "price": fill,
+                    "qty": ledger.last_fill_qty,
+                    "fee": ledger.last_fill_fee,
+                    "is_stop": pending.is_stop,
+                }
+            )
+            if pending.side == "buy" and state.round_trip_open_qty is None:
+                state.round_trip_open_qty = ledger.qty
+            if pending.side == "sell" and state.round_trip_open_qty is not None:
+                state.trade_count += 1
+                state.round_trip_open_qty = None
+            # A long filled at this open is protected for this candle too.
+            if (
+                pending.side == "buy"
+                and ledger.qty > ZERO
+                and state.stop_price is not None
+                and candle.low <= state.stop_price
+            ):
+                stop_fired = True
+                legs.append(self._stop_out(state, ledger, candle))
+            state.pending = None
+
+        if not stop_fired:
+            if target.reason == "entry" and ledger.qty == ZERO and t + 1 < len(self.candles):
+                if target.stop_price is not None:
+                    state.stop_price = target.stop_price
+                state.pending = PendingFill(side="buy", base_price=self.candles[t + 1].open)
+            elif target.reason == "exit" and ledger.qty > ZERO and t + 1 < len(self.candles):
+                state.pending = PendingFill(side="sell", base_price=self.candles[t + 1].open, is_stop=False)
+        return legs
+
+    def _stop_out(self, state: LoopState, ledger: Ledger, candle: Candle) -> dict:
+        """Sell the whole long at ``min(stop, open)`` less slippage; return the leg."""
+        assert state.stop_price is not None
+        base = min(state.stop_price, candle.open)
+        fill = self._execute_pending(
+            PendingFill(side="sell", base_price=base, is_stop=True),
+            ledger,
+            candle.open,
+        )
+        state.trade_count += 1
+        state.round_trip_open_qty = None
+        state.stop_price = None
+        return {
+            "side": "sell",
+            "price": fill,
+            "qty": ledger.last_fill_qty,
+            "fee": ledger.last_fill_fee,
+            "is_stop": True,
+        }
+
+    def buy_price(self, base_price: Decimal) -> Decimal:
+        """The price a buy queued at ``base_price`` fills at: plus buy slippage."""
+        return base_price * (ONE + self.slip)
 
     def _execute_pending(self, pending: PendingFill, ledger: Ledger, candle_open: Decimal) -> Decimal:
         """Apply a pending fill at the bar's open. Updates ledger in place."""
         if pending.side == "buy":
-            fill_price = pending.base_price * (ONE + self.slip)
+            fill_price = self.buy_price(pending.base_price)
             equity = ledger.cash  # qty == 0 here
             qty = _buy_qty(
                 cash=ledger.cash,
@@ -249,6 +288,12 @@ class Backtester:
         return fill_price
 
 
+def entry_budget(cash: Decimal, equity: Decimal, max_account_pct: int) -> Decimal:
+    """The most an entry may spend, fee included: min(equity * max_account_pct / 100, cash)."""
+    budget_pct = equity * Decimal(max_account_pct) / Decimal(100)
+    return min(budget_pct, cash)
+
+
 def _buy_qty(
     cash: Decimal,
     fill_price: Decimal,
@@ -264,8 +309,7 @@ def _buy_qty(
     """
     if fill_price <= ZERO or max_account_pct <= 0:
         return ZERO
-    budget_pct = equity * Decimal(max_account_pct) / Decimal(100)
-    budget = min(budget_pct, cash)
+    budget = entry_budget(cash=cash, equity=equity, max_account_pct=max_account_pct)
     if budget <= ZERO:
         return ZERO
     fee_mult = ONE + Decimal(fee_bps) / TEN_THOUSAND
