@@ -270,6 +270,8 @@ function valueUnknown(row: ExposureAsset, missing: string[]): string {
       return "Not known: the runs' fills hold more of this coin than the paper wallet does.";
     case "wallet_unreadable":
       return "Not known: the paper wallet can't be read.";
+    case "balance_unreadable":
+      return "Not known: the paper wallet's balance of this coin can't be read.";
     case "no_fill":
       return `Not known: no paper fill on ${(missing.length > 0 ? missing : row.pairs).join(" or ")} yet.`;
     default:
@@ -312,6 +314,7 @@ const REASON_WORDS: Readonly<Record<string, string>> = {
   fills_skipped: "Some fill records in the paper wallet can't be read.",
   fill_linked_to_two_runs: "A fill is linked to two runs, so neither counts it.",
   wallet_unreadable: "The paper wallet can't be read.",
+  balance_unreadable: "The paper wallet's balance of this coin can't be read.",
   wallet_differs_from_fills:
     "The paper wallet holds coins its fills don't explain, so its value, and each share of it, may be off.",
 };

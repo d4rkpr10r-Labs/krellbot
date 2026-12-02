@@ -1910,7 +1910,7 @@ def _exposure_coin_reasons(row: dict | None) -> set[str]:
     if row["reason"] == "owned_exceeds_wallet":
         return {"owned_exceeds_wallet"}
     if row["status"] == "unchecked" and row["reason"] in ("order_records_unreadable", "balance_unreadable"):
-        return {"order_records_unreadable" if row["reason"] == "order_records_unreadable" else "wallet_unreadable"}
+        return {row["reason"]}  # one coin's balance unreadable is not the whole wallet unreadable
     return set()
 
 
@@ -1971,8 +1971,12 @@ def _exposure_value_reason(
     """Why a row's value can't be known from its quantity and mark, or ``None`` when it can.
 
     * ``wallet_unreadable``: the wallet, and so every fill, can't be read.
-    * ``holding_unknown``: a run's holding isn't certain (an ambiguous journal,
-      or a fill linked to two runs), so the quantity could understate it.
+    * ``balance_unreadable``: the wallet's balance of this coin can't be read,
+      so no run's holding of it can be checked.
+    * ``holding_unknown``: a run's holding isn't certain, so the quantity could
+      understate it: an ambiguous journal, a fill linked to two runs, or a
+      journal that records more than the run's linked fills while the wallet
+      holds coins no run's fills explain (they may be that run's).
     * ``owned_exceeds_wallet``: the runs' fills claim more of the coin than the
       wallet holds (flagged, or left unchecked because the order records can't
       be read); the quantity stays unclamped, but no value is put on coins the
@@ -1981,8 +1985,16 @@ def _exposure_value_reason(
     """
     if "wallet_unreadable" in reasons:
         return "wallet_unreadable"
+    if "balance_unreadable" in reasons:
+        return "balance_unreadable"
     if reasons & set(_EXPOSURE_HOLDING_UNKNOWN):
         return "holding_unknown"
+    if coin_row is not None and coin_row["actual"] is not None and coin_row.get("owned_by_runs") is not None:
+        unexplained = Decimal(coin_row["actual"]) > Decimal(coin_row["owned_by_runs"])
+        for run in runs:
+            journal = run["quantity_check"]["journal_qty"]
+            if unexplained and journal is not None and Decimal(journal) > Decimal(run["owned_qty"]):
+                return "holding_unknown"
     exceeds = "owned_exceeds_wallet" in reasons
     # The coin row totals every run's fills of the coin, so it also catches one run's shortfall that the ledger
     # left unchecked (order records unreadable) and a shortfall only the runs together make.

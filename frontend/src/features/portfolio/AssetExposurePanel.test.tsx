@@ -380,6 +380,7 @@ describe("Exposure by asset in plain words", () => {
       "fills_skipped",
       "fill_linked_to_two_runs",
       "wallet_unreadable",
+      "balance_unreadable",
       "wallet_differs_from_fills",
       "something_new",
     ];
@@ -431,11 +432,37 @@ describe("Exposure by asset in plain words", () => {
     );
   });
 
+  it("never shows a run whose journal records more than its fills as a 0 holding", async () => {
+    // The journal records 100 SUI under a coid no fill carries; the wallet holds 100 SUI no run's fills explain.
+    const differs = asset({
+      owned_qty: "0",
+      value: null,
+      value_reason: "holding_unknown",
+      share: null,
+      share_reason: "value_unknown",
+      figures: "not_exact",
+      reasons: ["journal_differs"],
+      wallet_qty: "100",
+      held_by_all_runs: "0",
+      runs: [{ pack_id: "sui-a", pair: "SUIUSD", owned_qty: "0", journal_qty: "100", wallet_qty: "100", shortfall: "0", reasons: ["journal_differs"] }],
+    });
+    const root = await show(wire({ assets: [differs] }));
+
+    const row = within(root).getByTestId("asset-exposure-row");
+    expect(within(row).getByTestId("asset-exposure-value").textContent).toBe("Not known: a run's holding isn't certain.");
+    expect(within(row).getByTestId("asset-exposure-share").textContent).toBe("Not known without a value.");
+    expect(within(row).getByTestId("asset-exposure-not-exact").textContent).toContain(
+      "A run's fills and its journal disagree on how much it holds.",
+    );
+    expect(row.textContent).not.toMatch(/0\.00 USD|0\.00%/);
+  });
+
   it("says why a value isn't known, for every reason the server sends", async () => {
     const cases: Array<[string, string]> = [
       ["holding_unknown", "Not known: a run's holding isn't certain."],
       ["owned_exceeds_wallet", "Not known: the runs' fills hold more of this coin than the paper wallet does."],
       ["wallet_unreadable", "Not known: the paper wallet can't be read."],
+      ["balance_unreadable", "Not known: the paper wallet's balance of this coin can't be read."],
       ["no_fill", "Not known: no paper fill on SUIUSD yet."],
       ["something_new", "Not known."],
     ];

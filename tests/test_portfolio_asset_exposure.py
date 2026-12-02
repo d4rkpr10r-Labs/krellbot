@@ -566,8 +566,27 @@ def test_a_fill_linked_to_two_runs_leaves_the_holding_unknown_never_a_smaller_va
 
 
 def test_a_journal_that_disagrees_with_the_fills_alone_makes_the_row_not_exact(home: Path) -> None:
+    _usd_and_usdt(home)
+    # The journal says a second entry of 0.1 ETH executed, but no fill exists for it: fills 0.2, journal 0.3.
+    _journal(home, _tick(3, venue="coinbase", pack="eth-usd", pair="ETH-USD", entry_qty="0.1", entry_coid="never"))
+
+    eth = _rows(project_asset_exposure(home) or {"assets": []})[("coinbase", "ETH", "USD")]
+
+    (run,) = eth["runs"]
+    assert (run["owned_qty"], run["journal_qty"], run["reasons"]) == ("0.2", "0.3", ["journal_differs"])
+    assert (eth["figures"], eth["reasons"]) == ("not_exact", ["journal_differs"])
+    # Every ETH in the wallet is some run's own fill, so the extra 0.1 can't be hiding there: the fills' quantity
+    # keeps its value, flagged.
+    assert (eth["wallet_qty"], eth["held_by_all_runs"]) == ("0.5", "0.5")
+    assert (eth["owned_qty"], eth["value"], eth["value_reason"]) == ("0.2", "400", None)
+
+
+def test_a_journal_above_the_fills_while_the_wallet_holds_unexplained_coins_leaves_the_holding_unknown(
+    home: Path,
+) -> None:
     _two_venues(home)
-    # The journal says a second entry of 50 executed, but no fill exists for it: the fills hold 60, the journal 110.
+    # The journal says a second entry of 50 executed, but no fill links to it: fills 60, journal 110. The wallet
+    # holds 70 SUI, 10 of them from a fill no run links, which could be part of that entry.
     _journal(home, _tick(6, venue="kraken", pack="sui-a", pair="SUIUSD", entry_qty="50", entry_coid="never-filled"))
 
     sui = _rows(project_asset_exposure(home, venue="kraken") or {"assets": []})[("kraken", "SUI", "USD")]
@@ -575,8 +594,45 @@ def test_a_journal_that_disagrees_with_the_fills_alone_makes_the_row_not_exact(h
     (run,) = sui["runs"]
     assert (run["owned_qty"], run["journal_qty"], run["reasons"]) == ("60", "110", ["journal_differs"])
     assert (sui["figures"], sui["reasons"]) == ("not_exact", ["journal_differs"])
-    # The fills' quantity, which the wallet holds, keeps its value, flagged.
-    assert (sui["owned_qty"], sui["value"]) == ("60", "150")
+    assert (sui["owned_qty"], sui["wallet_qty"], sui["held_by_all_runs"]) == ("60", "70", "60")
+    assert (sui["value"], sui["value_reason"], sui["share"]) == (None, "holding_unknown", None)
+
+
+def test_a_journal_coid_that_no_fill_carries_never_reads_as_a_zero_holding(home: Path) -> None:
+    _arm(home, _armed("sui-a", "kraken", "SUIUSD", "1000"))
+    _wallet(home, "kraken", {"USD": "799.20", "SUI": "100"}, [_fill("A1", "SUIUSD", "buy", "100", "2.00", "0.80", 1)])
+    # A hand-edited journal: the entry is recorded, but under a coid the fill doesn't carry.
+    _journal(home, _tick(1, venue="kraken", pack="sui-a", pair="SUIUSD", entry_qty="100", entry_coid="A1-other"))
+
+    body = project_asset_exposure(home)
+
+    assert body is not None
+    (sui,) = body["assets"]
+    # The run's linked fills say 0, its journal 100, and the wallet holds 100 SUI no run's fills explain.
+    assert (sui["owned_qty"], sui["wallet_qty"], sui["runs"][0]["journal_qty"]) == ("0", "100", "100")
+    # Never "0.00 USD" or "0.00%": the holding isn't known.
+    assert (sui["value"], sui["value_reason"]) == (None, "holding_unknown")
+    assert (sui["share"], sui["share_reason"]) == (None, "value_unknown")
+    assert sui["figures"] == "not_exact" and "journal_differs" in sui["reasons"]
+    # The wallet's own value is still known: 799.20 + 100 x 2.00.
+    assert _wallets(body)[("kraken", "USD")]["equity"] == "999.2"
+
+
+def test_one_unreadable_coin_balance_is_not_the_whole_wallet_unreadable(home: Path) -> None:
+    _two_venues(home)
+    path = home / "run" / "paper-kraken.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["balances"]["SUI"] = "not a number"
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+    body = project_asset_exposure(home, venue="kraken")
+
+    assert body is not None
+    sui = _rows(body)[("kraken", "SUI", "USD")]
+    assert "balance_unreadable" in sui["reasons"] and "wallet_unreadable" not in sui["reasons"]
+    assert (sui["value"], sui["value_reason"], sui["share"]) == (None, "balance_unreadable", None)
+    # The wallet's cash and fills still read, so its value is known.
+    assert _wallets(body)[("kraken", "USD")]["equity"] == "1041.956"
 
 
 def test_a_wallet_whose_coins_differ_from_its_fills_makes_every_share_there_not_exact(home: Path) -> None:
@@ -645,27 +701,33 @@ def test_the_rows_and_the_wallet_value_come_from_one_read_of_the_wallet(home: Pa
     from krellbot.application import paper
 
     _two_venues(home)
-    real = paper.project_paper_pnl_ledger
+    real = paper._read_paper_wallet
     path = home / "run" / "paper-kraken.json"
+    reads: list[str] = []
 
-    def ledger_then_a_tick(*args, **kwargs):
-        body = real(*args, **kwargs)
-        if kwargs.get("venue") == "kraken":
-            # A tick lands right after the ledger's read: sui-a sells 10 more SUI at 3.00.
-            state = json.loads(path.read_text(encoding="utf-8"))
-            state["recent_fills"].append(_fill("X2", "SUIUSD", "sell", "10", "3.00", "0.12", 6))
-            state["balances"].update({"USD": "896.836", "SUI": "60"})
-            path.write_text(json.dumps(state), encoding="utf-8")
-        return body
+    def read_then_a_tick(home_arg, venue):
+        state = real(home_arg, venue)
+        reads.append(venue)
+        if venue == "kraken" and len(reads) == 1:
+            # A tick lands right after the first read of the wallet: sui-a sells 10 more SUI at 3.00. Any later
+            # read, by the ledger or by the replay, would see it.
+            after = json.loads(path.read_text(encoding="utf-8"))
+            after["recent_fills"].append(_fill("X2", "SUIUSD", "sell", "10", "3.00", "0.12", 6))
+            after["balances"].update({"USD": "896.836", "SUI": "60"})
+            path.write_text(json.dumps(after), encoding="utf-8")
+        return state
 
-    monkeypatch.setattr(paper, "project_paper_pnl_ledger", ledger_then_a_tick)
+    monkeypatch.setattr(paper, "_read_paper_wallet", read_then_a_tick)
 
     body = project_asset_exposure(home, venue="kraken")
 
     assert body is not None
-    # Rows and value are both from before the tick: 60 SUI at 2.50, against 1041.956 (after it: 1076.836).
+    assert reads == ["kraken"]  # one read, whoever needs the wallet
+    # Rows and value are both from before the tick: 60 SUI at 2.50, exact, against 1041.956 (after it: 1076.836,
+    # with the 3.00 sale as the mark and as a sale no run links).
     sui = _rows(body)[("kraken", "SUI", "USD")]
     assert (sui["owned_qty"], sui["marks"][0]["price"], sui["value"]) == ("60", "2.5", "150")
+    assert (sui["figures"], sui["reasons"]) == ("exact", [])
     assert _wallets(body)[("kraken", "USD")]["equity"] == "1041.956"
     # And a fresh read sees the tick in both.
     after = project_asset_exposure(home, venue="kraken")
@@ -775,6 +837,8 @@ def test_a_corrupt_home_never_puts_exception_text_on_the_wire(home: Path, wallet
     assert status == 200
     kraken = [row for row in body["assets"] if row["venue"] == "kraken"]
     assert kraken and all(row["figures"] == "not_exact" and row["share"] is None for row in kraken)
+    # Not "no paper fill yet": the fills just can't be read.
+    assert {row["value_reason"] for row in kraken} == {"wallet_unreadable"}
     assert _wallets(body)[("kraken", "USD")]["equity_reason"] == "wallet_unreadable"
     text = json.dumps(body)
     for leak in ("Traceback", "Error", "Exception", "sqlite", "JSONDecode", str(home)):
