@@ -291,6 +291,9 @@ def test_fee_asset_is_the_only_byte_it_adds_and_a_replay_writes_the_same_bytes(t
         ("ETH-USD", "buy", "market", "USD"),
         ("BTC-USD", "buy", "market", "USD"),
     ]
+    # It is on each fill once and nowhere else: not on a resting order, the journal or the order records.
+    assert state["open_orders"] and current[wallet].count(b'"fee_asset"') == len(state["recent_fills"])
+    assert [name for name, data in current.items() if b"fee_asset" in data] == [wallet]
     for fill in state["recent_fills"]:
         del fill["fee_asset"]
     assert json.dumps(state, sort_keys=True).encode("utf-8") == before[wallet]
