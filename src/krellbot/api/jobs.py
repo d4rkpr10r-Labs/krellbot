@@ -210,6 +210,22 @@ MULTI_RUN_JOB_KINDS = frozenset(
     {JOB_KIND_RESEARCH_BATCH, JOB_KIND_RESEARCH_SWEEP, JOB_KIND_RESEARCH_WALK_FORWARD, JOB_KIND_RESEARCH_PORTFOLIO}
 )
 
+# --- M31.7: data jobs ---------------------------------------------------------
+# Fetch public candle history (``application/history_fetch``), submitted at
+# ``POST /api/v1/data/jobs``; never at the research route, whose kinds stay
+# ``SUPPORTED_JOB_KINDS``. A data job is no research run: it stores no
+# ``{legacy_receipt, trace}`` result and no run record. Its ``result_ref`` is
+# the ``dataset_id`` it named in ``datasets.json``.
+JOB_KIND_DATA_FETCH_HISTORY = "data.fetch_history"
+DATA_JOB_KINDS = frozenset({JOB_KIND_DATA_FETCH_HISTORY})
+DATA_UNSUPPORTED_KIND_MESSAGE = "Krellbot cannot run data jobs of this kind. Submit data.fetch_history."
+JOB_ERROR_DATASET_UNAVAILABLE = "dataset_unavailable"
+DATASET_UNAVAILABLE_MESSAGE = "This job has no stored dataset."
+# A fetch counts its steps: fetch, store, name in datasets.json.
+HISTORY_PROGRESS_UNIT = "step"
+# Kinds whose success stores no single result.
+_NO_SINGLE_RESULT_KINDS = MULTI_RUN_JOB_KINDS | DATA_JOB_KINDS
+
 JOB_STATE_QUEUED = "queued"
 JOB_STATE_RUNNING = "running"
 JOB_STATE_CANCELLING = "cancelling"
@@ -1176,6 +1192,10 @@ class JobManager:
         result is stored, names its ``receipt_canonical_sha256``.
         """
 
+        if internal.kind in DATA_JOB_KINDS:
+            # A data job is no research run: it has no run record to keep.
+            internal.run = None
+            return
         receipt: dict | None = None
         digest: str | None = None
         if isinstance(outcome, dict) and outcome.get("ok") is True and isinstance(outcome.get("legacy_receipt"), dict):
@@ -2498,7 +2518,7 @@ class JobManager:
                         # the runner's output. The result route reads
                         # this object verbatim. A batch or a sweep stores no
                         # single result: its runner already wrote its files.
-                        internal.result = None if internal.kind in MULTI_RUN_JOB_KINDS else _extract_result(outcome)
+                        internal.result = None if internal.kind in _NO_SINGLE_RESULT_KINDS else _extract_result(outcome)
                         # Per-bar fills and costs go to side-cars, written
                         # before the job reads as succeeded so their routes
                         # serve them as soon as the result route does.
@@ -2783,10 +2803,12 @@ class JobManager:
         members (``_run_batch``), a research.sweep its trials
         (``_run_sweep``), a research.walk_forward its folds
         (``_run_walk_forward``), a research.portfolio its packs on one ledger
-        (``_run_portfolio``), and any other kind is refused with
+        (``_run_portfolio``), a data.fetch_history its public candle window
+        (``_run_history_fetch``), and any other kind is refused with
         ``unsupported_kind``; the API refuses those before a job exists. A
         batch, a sweep, a walk-forward or a portfolio leaves ``resolved``
-        empty: its runs have records of their own.
+        empty: its runs have records of their own. A data job resolves no
+        run inputs: it is no research run.
         """
 
         identity = resolved if resolved is not None else {}
@@ -2801,6 +2823,8 @@ class JobManager:
             outcome = self._run_portfolio(request_payload, control)
         elif kind == JOB_KIND_RESEARCH_BACKTEST:
             outcome = self._run_default(request_payload, identity, control)
+        elif kind == JOB_KIND_DATA_FETCH_HISTORY:
+            outcome = self._run_history_fetch(request_payload, control)
         else:
             outcome = {"ok": False, "code": JOB_ERROR_UNSUPPORTED_KIND, "message": UNSUPPORTED_KIND_MESSAGE}
         outcome["run_identity"] = dict(identity)
@@ -4050,3 +4074,59 @@ class JobManager:
             # Side-car only, like costs: ``_extract_result`` never stores it.
             outcome["analytics"] = {**analytics, "receipt_canonical_sha256": receipt_digest}
         return outcome
+
+    # ---- M31.7: fetch public candle history (a data job) -------------------
+
+    def _run_history_fetch(self, request_payload: dict, control: JobControl | None) -> dict:
+        """Run a data.fetch_history job (``application/history_fetch``).
+
+        The request is validated again, without the clock (the API checked
+        the window against it at submit), and only its own fields are read.
+        With ``control``, the fetch checks the cancel flag before every
+        request and before each write, and reports its steps.
+        """
+
+        from krellbot.application import history_fetch
+
+        fields = {key: request_payload[key] for key in history_fetch.REQUEST_FIELDS if key in request_payload}
+        request, refusal = history_fetch.parse_history_request(fields, now=None)
+        if refusal is not None or request is None:
+            return {"ok": False, **(refusal or {"code": JOB_ERROR_JOB_FAILED, "message": "job failed"})}
+
+        def cancelled() -> bool:
+            return control is not None and control.cancel_requested()
+
+        def report(done: int) -> None:
+            if control is not None:
+                control.report(done, history_fetch.FETCH_STEPS, HISTORY_PROGRESS_UNIT)
+
+        return history_fetch.run_history_fetch(
+            self._home,
+            request,
+            catalog_path=self._home / DATASET_CATALOG_FILENAME,
+            cancelled=cancelled,
+            report=report,
+        )
+
+    def dataset_for(self, job_id: str) -> dict | None:
+        """The dataset a succeeded data.fetch_history job stored, or ``None``.
+
+        Read back from the content-addressed store and ``datasets.json`` by
+        the job's own ``result_ref``, never by the caller's text. ``None``
+        covers an unknown job, a job of another kind, one that has not
+        succeeded, and a dataset ``datasets.json`` no longer names.
+        """
+
+        from krellbot.application.history_fetch import describe_dataset
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if (
+                internal is None
+                or internal.kind not in DATA_JOB_KINDS
+                or internal.job.state != JOB_STATE_SUCCEEDED
+                or not isinstance(internal.job.result_ref, str)
+            ):
+                return None
+            dataset_id = internal.job.result_ref
+        return describe_dataset(self._home, self._home / DATASET_CATALOG_FILENAME, dataset_id)

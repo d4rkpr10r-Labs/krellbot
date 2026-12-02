@@ -115,3 +115,28 @@ Studio), and requests to this computer never go through a proxy. An endpoint
 with a user name, password, query, parameters or fragment is refused, and a
 provider redirect is never followed, so the key is not re-sent to another
 host.
+
+## Public candle history
+
+Fetching public candles is not telemetry and does not depend on the telemetry
+flag. The scheduled tick reads public candles for each armed pack from its
+venue's public market-data host. The Research view can also fetch public
+candle history into a dataset, but only when you start it, and only from the
+hosts the tick already uses for the venues research accepts:
+
+| Venue | Host | What is asked |
+| --- | --- | --- |
+| `kraken` | `api.kraken.com` | `GET /0/public/OHLC` with the pair and the interval: the same request the tick sends. Kraken serves only its latest 720 bars. |
+| `coinbase` | `api.coinbase.com` | `GET /api/v3/brokerage/market/products/{product}/candles` with the granularity and the window's start and end, at most 300 bars a request. |
+
+The tick also reads public candles from `data-api.binance.vision` (`binance`)
+and `api.mexc.com` (`mexc`) for packs armed there; the history fetch does not
+offer those venues.
+
+A fetch sends only the pair, the interval and the window, with a
+`krellbot/0.1` user agent. It reads no exchange key, sends no account,
+license, session or telemetry id, and sends nothing to **krellbot.dev**.
+Nothing else leaves the computer: no other venue and no other host is ever
+asked. The closed candles are stored under
+`$KRELLBOT_HOME/datasets/imported/` and named in
+`$KRELLBOT_HOME/datasets.json`, so research can run them by dataset id.
