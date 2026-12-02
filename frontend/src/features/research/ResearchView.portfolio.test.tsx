@@ -163,6 +163,13 @@ function portfolioWire(state: string, overrides: Wire = {}): Wire {
       series: null,
       result: scored ? resultWire() : null,
       refusal_count: scored ? 1 : null,
+      pack_counts: scored
+        ? [
+            { index: 0, attempts: 3, entries_filled: 2, entries_not_funded: 0, exits: 0, stops: 1, fills: 3 },
+            { index: 1, attempts: 2, entries_filled: 0, entries_not_funded: 1, exits: 1, stops: 0, fills: 0 },
+          ]
+        : null,
+      list_cap: 500,
       equity_summary: scored
         ? {
             low: { bar: 0, ts_ms: at(0), equity: "10010.0000015" },
@@ -288,7 +295,10 @@ describe("Research shared-capital backtest: the panel and its states", () => {
     fireEvent.click(within(panel()).getByRole("button", { name: "Move pack 2 up" }));
     addPack("c".repeat(64), "fixtures/c.csv");
     fireEvent.click(within(panel()).getByRole("button", { name: "Remove pack 3" }));
-    fireEvent.change(within(panel()).getByLabelText("Total starting capital"), { target: { value: "10010.0000015" } });
+    // Spaces around the capital are trimmed before it is sent; the server refuses any it is sent.
+    fireEvent.change(within(panel()).getByLabelText("Total starting capital"), {
+      target: { value: "  10010.0000015\t" },
+    });
     fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
     await screen.findByTestId("research-portfolio-result");
     expect(client.submitPortfolio).toHaveBeenCalledWith({
@@ -427,7 +437,7 @@ describe("Research shared-capital backtest: the result", () => {
     expect(labels).toEqual(["Entries filled", "Entries not funded", "Signal exits", "Stops", "Trade count"]);
   });
 
-  it("lists every entry the shared cash could not fund, with its time in local time and unit-precision amounts", async () => {
+  it("lists every entry the shared cash could not fund, with its time in local time and exact amounts", async () => {
     const result = await runPortfolio(makeClient());
     const refusals = within(result).getByTestId("research-portfolio-refusals");
     expect(within(refusals).getByRole("heading").textContent).toBe("Entries the shared cash could not fund (1)");
@@ -436,14 +446,14 @@ describe("Research shared-capital backtest: the result", () => {
     const time = within(row).getByTestId("research-portfolio-refusal-0-time");
     expect(time.textContent).toBe(plainTime(at(3)).text);
     expect(time.querySelector("time")?.getAttribute("dateTime")).toBe(new Date(at(3)).toISOString());
-    for (const [key, shown, exact] of [
-      ["wanted", "0.00000025 USD", "0.0000002495"],
-      ["available", "0.0000005 USD", "0.000000499"],
-      ["minimum", "0.000001 USD", "0.000001001"],
+    for (const [key, exact] of [
+      ["wanted", "0.0000002495"],
+      ["available", "0.000000499"],
+      ["minimum", "0.000001001"],
     ] as const) {
       const amount = within(row).getByTestId(`research-portfolio-refusal-0-${key}`);
-      // Up to 8 places, so wanted, cash free and the smallest cost read apart; the exact text is the title.
-      expect(amount.textContent).toBe(shown);
+      // The exact Decimal text, so wanted, cash free and the smallest cost always read apart; also on hover.
+      expect(amount.textContent).toBe(`${exact} USD`);
       expect(amount.getAttribute("title")).toBe(`${exact} USD`);
     }
     // Plain words on screen; the engine's code only under a closed Details.
@@ -553,6 +563,7 @@ describe("Research shared-capital backtest: long results and misaligned windows"
     }));
     b.refusals = Array.from({ length: 250 }, (_, n) => ({ ...refusal, bar: n, ts_ms: at(n) }));
     (wire.portfolio as Wire).refusal_count = 250;
+    ((wire.portfolio as Wire).pack_counts as Wire[])[1].attempts = 250;
     const shown = await runPortfolio(makeClient({ getPortfolio: vi.fn().mockResolvedValue(portfolioOf(wire)) }));
     const attempts = within(shown).getByTestId("research-portfolio-attempts-1");
     expect(within(attempts).getAllByRole("listitem")).toHaveLength(200);
@@ -572,22 +583,61 @@ describe("Research shared-capital backtest: long results and misaligned windows"
     expect(within(shown).queryByTestId("research-portfolio-attempts-0-more")).toBeNull();
   });
 
-  it("shows a misaligned window refused at submit in local time, with the raw times under Details", async () => {
+  it("counts every entry the server counted, though its route sent fewer", async () => {
+    // The route cut pack B's lists at its cap; its counts name them all.
+    const wire = portfolioWire("succeeded");
+    const counts = (wire.portfolio as Wire).pack_counts as Wire[];
+    counts[1] = { ...counts[1], attempts: 9_000, entries_not_funded: 8_000, exits: 1_000 };
+    (wire.portfolio as Wire).refusal_count = 8_000;
+    const shown = await runPortfolio(makeClient({ getPortfolio: vi.fn().mockResolvedValue(portfolioOf(wire)) }));
+    const cell = (key: string): string => within(shown).getByTestId(`research-portfolio-pack-1-${key}`).textContent ?? "";
+    expect([cell("not-funded"), cell("exits")]).toEqual(["8000", "1000"]);
+    expect(within(shown).getByTestId("research-portfolio-attempts-1-more").textContent).toBe(
+      "Showing the first 2 of 9000 attempts. Every one is in the stored result.",
+    );
+    expect(within(shown).getByTestId("research-portfolio-refusals").querySelector("h3")?.textContent).toBe(
+      "Entries the shared cash could not fund (8000)",
+    );
+    expect(within(shown).getByTestId("research-portfolio-refusals-more").textContent).toBe(
+      "Showing the first 1 of 8000 entries not funded. Every one is in the stored result.",
+    );
+  });
+
+  it("shows a misaligned window refused at submit by its bar numbers only", async () => {
     const client = makeClient({
-      submitPortfolio: vi
-        .fn()
-        .mockRejectedValue(new PortfolioRefused("series_misaligned", MISALIGNED_WORDS, MISALIGNED_SERIES)),
+      submitPortfolio: vi.fn().mockRejectedValue(new PortfolioRefused("series_misaligned", MISALIGNED_WORDS)),
     });
     await renderSetup(client);
     addPack(REV_A, "fixtures/a.csv");
     fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
     const error = await within(panel()).findByTestId("research-portfolio-job-error");
     expect(within(error).getByTestId("research-portfolio-job-error-words").textContent).toBe(MISALIGNED_WORDS);
-    const series = within(error).getByTestId("research-portfolio-job-error-series");
-    expect(within(series).getByTestId("research-portfolio-job-error-series-words").textContent).toBe(
+    // A refusal before any job carries no times: the words name the bars.
+    expect(error.querySelector("time")).toBeNull();
+    expect(visibleText(panel())).not.toContain("series_misaligned");
+  });
+
+  it("shows a misaligned window found at run time with both times in local time, raw times under Details", async () => {
+    const failed = portfolioWire("failed", {
+      status: "refused",
+      code: "series_misaligned",
+      message: MISALIGNED_WORDS,
+      series: MISALIGNED_SERIES,
+    });
+    const client = makeClient({
+      getJob: vi.fn().mockResolvedValue({
+        id: "pf-1",
+        state: "failed",
+        error: { code: "series_misaligned", message: MISALIGNED_WORDS },
+      }),
+      getPortfolio: vi.fn().mockResolvedValue(portfolioOf(failed)),
+    });
+    const result = await runPortfolio(client);
+    const series = within(result).getByTestId("research-portfolio-refused-series");
+    expect(within(series).getByTestId("research-portfolio-refused-series-words").textContent).toBe(
       `Pack 2's bar 4 opens ${plainTime(at(3) + 1).text}; pack 1's bar 4 opens ${plainTime(at(3)).text}.`,
     );
-    const raw = within(series).getByTestId("research-portfolio-job-error-series-details") as HTMLDetailsElement;
+    const raw = within(series).getByTestId("research-portfolio-refused-series-details") as HTMLDetailsElement;
     expect(raw.open).toBe(false);
     expect(raw.textContent).toContain(`${at(3) + 1} ms`);
     // Raw epoch times and the code are never in the visible words.
@@ -713,19 +763,19 @@ describe("Research shared-capital client", () => {
     expect((refused as PortfolioRefused).message).toBe("Pack 2 is quoted in EUR.");
   });
 
-  it("keeps a misaligned window's bars from a 400, and reads none from a malformed one", async () => {
-    const responses = [
-      jsonResponse({ schema_version: "1", code: "series_misaligned", message: "Bar 4 …", series: MISALIGNED_SERIES }, 400),
-      jsonResponse({ schema_version: "1", code: "series_misaligned", message: "Bar 4 …", series: { pack: "2" } }, 400),
-    ];
-    vi.stubGlobal("fetch", vi.fn(async () => responses.shift() as Response));
+  it("reads a refused submit as its code and words alone, the research-job refusal shape", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ schema_version: "1", code: "series_misaligned", message: MISALIGNED_WORDS }, 400)),
+    );
     const client = createHttpClient();
     const request = { packs: [], startingCapital: "1", fromMs: 0, toMs: 0 };
-    const first = (await client.submitPortfolio?.(request).catch((err: unknown) => err)) as PortfolioRefused;
-    expect(first.series).toEqual(MISALIGNED_SERIES);
-    const second = (await client.submitPortfolio?.(request).catch((err: unknown) => err)) as PortfolioRefused;
-    expect(second.code).toBe("series_misaligned");
-    expect(second.series).toBeNull();
+    const refused = (await client.submitPortfolio?.(request).catch((err: unknown) => err)) as PortfolioRefused;
+    expect(refused).toBeInstanceOf(PortfolioRefused);
+    expect({ code: refused.code, message: refused.message }).toEqual({
+      code: "series_misaligned",
+      message: MISALIGNED_WORDS,
+    });
   });
 
   it("reads a malformed body as unavailable, never a guessed figure", () => {
@@ -746,6 +796,20 @@ describe("Research shared-capital client", () => {
     const shortResult = portfolioWire("succeeded");
     ((shortResult.portfolio as Wire).declared_order as Wire[]).pop();
     expect(readResearchPortfolio(shortResult)).toBeNull();
+    // Counts for another number of packs, a negative count or a bad cap are malformed.
+    const shortCounts = portfolioWire("succeeded");
+    ((shortCounts.portfolio as Wire).pack_counts as Wire[]).pop();
+    expect(readResearchPortfolio(shortCounts)).toBeNull();
+    const negative = portfolioWire("succeeded");
+    ((negative.portfolio as Wire).pack_counts as Wire[])[0].stops = -1;
+    expect(readResearchPortfolio(negative)).toBeNull();
+    expect(readResearchPortfolio(portfolioWire("succeeded", { list_cap: 0 }))).toBeNull();
+    // A server from before counts and caps reads as neither.
+    const older = portfolioWire("succeeded");
+    delete (older.portfolio as Wire).pack_counts;
+    delete (older.portfolio as Wire).list_cap;
+    expect(readResearchPortfolio(older)?.pack_counts).toBeNull();
+    expect(readResearchPortfolio(older)?.list_cap).toBeNull();
     // Exponent text is still exact decimal text.
     const exponent = portfolioWire("succeeded");
     ((exponent.portfolio as Wire).result as Wire).final_cash = "4.99E-7";

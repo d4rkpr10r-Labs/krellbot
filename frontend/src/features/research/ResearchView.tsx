@@ -18,6 +18,7 @@ import {
   type ResearchPortfolio,
   type ResearchPortfolioAttempt,
   type ResearchPortfolioPack,
+  type ResearchPortfolioPackCounts,
   type ResearchPortfolioResult,
   RESEARCH_DEFAULT_SLIPPAGE_BPS,
   RESEARCH_FEE_MODEL_LABEL,
@@ -5868,24 +5869,23 @@ function describePortfolioProgress(progress: JobProgress | null): string {
 }
 
 /**
- * A refusal amount at unit precision (up to 8 places): these sit below one
- * lot's cost, so cents would read "under 0.01" for all three. The exact wire
- * value is the title.
+ * A refusal amount as its exact Decimal text, the way exact values show
+ * elsewhere (`formatFillLeg(leg, true)`): these sit below one lot's cost,
+ * where any rounding (cents, or 8 places at low prices) reads the three
+ * columns as equal. The exact text stays the title too.
  */
 function PortfolioAmount({ exact, quote, testId }: { exact: string; quote: string; testId: string }): JSX.Element {
-  const shown = formatPrice(exact, quote) ?? "unavailable";
+  const shown = quote === "" ? exact : `${exact} ${quote}`;
   return (
-    <span data-testid={testId} title={exactTitle(exact, quote, shown)}>
+    <span data-testid={testId} title={shown}>
       {shown}
     </span>
   );
 }
 
-/** How many of a list are drawn, and the words for the rest; `null` when all are drawn. */
-function cappedNote(total: number, noun: string): string | null {
-  return total > PORTFOLIO_LIST_CAP
-    ? `Showing the first ${PORTFOLIO_LIST_CAP} of ${total} ${noun}. Every one is in the stored result.`
-    : null;
+/** Words for a list drawn short of its full count; `null` when every entry is drawn. */
+function cappedNote(drawn: number, total: number, noun: string): string | null {
+  return total > drawn ? `Showing the first ${drawn} of ${total} ${noun}. Every one is in the stored result.` : null;
 }
 
 /**
@@ -6012,17 +6012,35 @@ function PortfolioOrder({ portfolio }: { portfolio: ResearchPortfolio }): JSX.El
   );
 }
 
-/** Each pack's attempts, counted: entries filled and not funded, signal exits and stops. */
-function PortfolioAttemptsTable({ result }: { result: ResearchPortfolioResult }): JSX.Element {
+/**
+ * Each pack's attempts, counted: entries filled and not funded, signal exits
+ * and stops. Counts come from the server's full `pack_counts`, since the
+ * route sends at most `list_cap` of each list; a server without them is
+ * counted from the lists it sent.
+ */
+function PortfolioAttemptsTable({
+  result,
+  counts,
+}: {
+  result: ResearchPortfolioResult;
+  counts: ResearchPortfolioPackCounts[] | null;
+}): JSX.Element {
+  const full = (pack: ResearchPortfolioPack): ResearchPortfolioPackCounts =>
+    counts?.[pack.index] ?? {
+      index: pack.index,
+      attempts: pack.attempts.length,
+      entries_filled: pack.attempts.filter((a) => a.intent === "entry" && a.outcome !== PORTFOLIO_INSUFFICIENT_CASH)
+        .length,
+      entries_not_funded: pack.refusals.length,
+      exits: pack.attempts.filter((a) => a.intent === "exit").length,
+      stops: pack.attempts.filter((a) => a.intent === "stop").length,
+      fills: pack.fills.length,
+    };
   const columns: ReadonlyArray<{ key: string; label: string; count: (pack: ResearchPortfolioPack) => number }> = [
-    {
-      key: "entries",
-      label: "Entries filled",
-      count: (pack) => pack.attempts.filter((a) => a.intent === "entry" && a.outcome !== PORTFOLIO_INSUFFICIENT_CASH).length,
-    },
-    { key: "not-funded", label: "Entries not funded", count: (pack) => pack.refusals.length },
-    { key: "exits", label: "Signal exits", count: (pack) => pack.attempts.filter((a) => a.intent === "exit").length },
-    { key: "stops", label: "Stops", count: (pack) => pack.attempts.filter((a) => a.intent === "stop").length },
+    { key: "entries", label: "Entries filled", count: (pack) => full(pack).entries_filled },
+    { key: "not-funded", label: "Entries not funded", count: (pack) => full(pack).entries_not_funded },
+    { key: "exits", label: "Signal exits", count: (pack) => full(pack).exits },
+    { key: "stops", label: "Stops", count: (pack) => full(pack).stops },
     { key: "trades", label: "Trade count", count: (pack) => pack.trade_count },
   ];
   return (
@@ -6075,7 +6093,7 @@ function PortfolioAttemptsTable({ result }: { result: ResearchPortfolioResult })
           className="kbot-research__portfolio-attempts"
           data-testid={`research-portfolio-attempts-${pack.index}`}
         >
-          <summary>{`Every attempt by ${portfolioPackName(pack.index, pack.pack_id)} (${pack.attempts.length})`}</summary>
+          <summary>{`Every attempt by ${portfolioPackName(pack.index, pack.pack_id)} (${full(pack).attempts})`}</summary>
           {pack.attempts.length === 0 ? (
             <p className="kbot-research__hint">This pack sent no order.</p>
           ) : (
@@ -6087,9 +6105,10 @@ function PortfolioAttemptsTable({ result }: { result: ResearchPortfolioResult })
                   </li>
                 ))}
               </ol>
-              {cappedNote(pack.attempts.length, "attempts") !== null ? (
+              {cappedNote(Math.min(PORTFOLIO_LIST_CAP, pack.attempts.length), full(pack).attempts, "attempts") !==
+              null ? (
                 <p className="kbot-research__hint" data-testid={`research-portfolio-attempts-${pack.index}-more`}>
-                  {cappedNote(pack.attempts.length, "attempts")}
+                  {cappedNote(Math.min(PORTFOLIO_LIST_CAP, pack.attempts.length), full(pack).attempts, "attempts")}
                 </p>
               ) : null}
             </>
@@ -6101,12 +6120,23 @@ function PortfolioAttemptsTable({ result }: { result: ResearchPortfolioResult })
 }
 
 /** Every entry the shared cash could not fund: pack, bar time, the budget wanted, the cash free, one lot's cost. */
-function PortfolioRefusalsTable({ result, quote }: { result: ResearchPortfolioResult; quote: string }): JSX.Element {
+function PortfolioRefusalsTable({
+  result,
+  quote,
+  total: counted,
+}: {
+  result: ResearchPortfolioResult;
+  quote: string;
+  total: number | null;
+}): JSX.Element {
   const refusals = result.packs.flatMap((pack) => pack.refusals);
+  // Counted in full by the server; the lists it sent may be cut at its cap.
+  const total = Math.max(counted ?? 0, refusals.length);
+  const drawn = Math.min(PORTFOLIO_LIST_CAP, refusals.length);
   return (
     <div className="kbot-research__portfolio-group" data-testid="research-portfolio-refusals">
-      <h3 className="kbot-research__portfolio-heading">{`Entries the shared cash could not fund (${refusals.length})`}</h3>
-      {refusals.length === 0 ? (
+      <h3 className="kbot-research__portfolio-heading">{`Entries the shared cash could not fund (${total})`}</h3>
+      {total === 0 ? (
         <p className="kbot-research__hint" data-testid="research-portfolio-refusals-none">
           Every entry was funded.
         </p>
@@ -6171,9 +6201,9 @@ function PortfolioRefusalsTable({ result, quote }: { result: ResearchPortfolioRe
               </tbody>
             </table>
           </div>
-          {cappedNote(refusals.length, "entries not funded") !== null ? (
+          {cappedNote(drawn, total, "entries not funded") !== null ? (
             <p className="kbot-research__hint" data-testid="research-portfolio-refusals-more">
-              {cappedNote(refusals.length, "entries not funded")}
+              {cappedNote(drawn, total, "entries not funded")}
             </p>
           ) : null}
           <SweepCodeDetails code={PORTFOLIO_INSUFFICIENT_CASH} testId="research-portfolio-refusals-details" />
@@ -6278,8 +6308,10 @@ function PortfolioResultView({ portfolio }: { portfolio: ResearchPortfolio }): J
       ) : null}
       {result !== null ? <PortfolioReturn portfolio={portfolio} result={result} /> : null}
       {portfolio.declared_order.length > 0 ? <PortfolioOrder portfolio={portfolio} /> : null}
-      {result !== null ? <PortfolioAttemptsTable result={result} /> : null}
-      {result !== null ? <PortfolioRefusalsTable result={result} quote={portfolio.quote ?? ""} /> : null}
+      {result !== null ? <PortfolioAttemptsTable result={result} counts={portfolio.pack_counts} /> : null}
+      {result !== null ? (
+        <PortfolioRefusalsTable result={result} quote={portfolio.quote ?? ""} total={portfolio.refusal_count} />
+      ) : null}
       {portfolio.run_id !== null ? (
         <p className="kbot-research__panel-note kbot-research__portfolio-run-id" data-testid="research-portfolio-run-id">
           Run id <code>{portfolio.run_id}</code>. The same packs in the same order, capital, costs, window and data
@@ -6335,11 +6367,7 @@ function PortfolioPanel({
   // The portfolio job the panel follows; a newer one or unmount stops the old poll.
   const followed = useRef<string | null>(null);
   const [load, setLoad] = useState<PortfolioLoad | null>(null);
-  const [jobError, setJobError] = useState<{
-    code: string;
-    message: string;
-    series?: PortfolioSeriesMismatch | null;
-  } | null>(null);
+  const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
 
   // The open revision and the setup's dataset fill the pack fields; either can be changed.
@@ -6467,7 +6495,7 @@ function PortfolioPanel({
     } catch (err) {
       setJobError(
         err instanceof PortfolioRefused
-          ? { code: err.code, message: err.message, series: err.series }
+          ? { code: err.code, message: err.message }
           : {
               code: "submit_failed",
               message: `Could not submit the shared-capital backtest (${errorText(err)}). Check the workstation is running.`,
@@ -6646,9 +6674,6 @@ function PortfolioPanel({
       {showJobError && jobError !== null ? (
         <div className="kbot-research__error" role="alert" data-testid="research-portfolio-job-error">
           <span data-testid="research-portfolio-job-error-words">{jobError.message}</span>
-          {jobError.series ? (
-            <PortfolioSeriesTimes series={jobError.series} testId="research-portfolio-job-error-series" />
-          ) : null}
           <SweepCodeDetails code={jobError.code} testId="research-portfolio-job-error-details" />
         </div>
       ) : null}

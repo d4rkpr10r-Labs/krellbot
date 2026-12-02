@@ -1603,16 +1603,17 @@ export function readPortfolioSeries(value: unknown): PortfolioSeriesMismatch | n
   };
 }
 
-/** A portfolio the API refused before any job existed, with its code and the server's fixed words. */
+/**
+ * A portfolio the API refused before any job existed, with its code and the
+ * server's fixed words (the research-job refusal shape: nothing else; a
+ * misaligned window's words name its bar numbers).
+ */
 export class PortfolioRefused extends Error {
   readonly code: string;
-  /** For `series_misaligned`: the first bar that differs, for the screen's local time. */
-  readonly series: PortfolioSeriesMismatch | null;
 
-  constructor(code: string, message: string, series: PortfolioSeriesMismatch | null = null) {
+  constructor(code: string, message: string) {
     super(message);
     this.code = code;
-    this.series = series;
   }
 }
 
@@ -1686,6 +1687,17 @@ export type ResearchPortfolioOrderEntry = {
 
 export type ResearchPortfolioEquityPoint = { bar: number; ts_ms: number; equity: string };
 
+/** One pack's attempts counted in full: the route sends at most `list_cap` of each list. */
+export type ResearchPortfolioPackCounts = {
+  index: number;
+  attempts: number;
+  entries_filled: number;
+  entries_not_funded: number;
+  exits: number;
+  stops: number;
+  fills: number;
+};
+
 /** `GET /api/v1/jobs/{id}/portfolio`: the job's state and run label, and its side-car. */
 export type ResearchPortfolio = {
   state: string;
@@ -1705,6 +1717,10 @@ export type ResearchPortfolio = {
   series: PortfolioSeriesMismatch | null;
   result: ResearchPortfolioResult | null;
   refusal_count: number | null;
+  /** Each pack counted in full once it scored; `null` before, and from a server without them. */
+  pack_counts: ResearchPortfolioPackCounts[] | null;
+  /** The most of each list the route sends; `null` from a server that sends every entry. */
+  list_cap: number | null;
   equity_summary: { low: ResearchPortfolioEquityPoint; high: ResearchPortfolioEquityPoint } | null;
 };
 
@@ -1912,6 +1928,30 @@ function readPortfolioOrderEntry(value: unknown, position: number): ResearchPort
   return { index: position, ...(out as Omit<ResearchPortfolioOrderEntry, "index" | "bar_count">), bar_count: bars };
 }
 
+const PORTFOLIO_COUNT_KEYS = ["attempts", "entries_filled", "entries_not_funded", "exits", "stops", "fills"] as const;
+
+/** Each pack's counts in declared order; `null` when absent; `undefined` when malformed. */
+function readPackCounts(value: unknown, packs: number): ResearchPortfolioPackCounts[] | null | undefined {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (!Array.isArray(value) || value.length !== packs) {
+    return undefined;
+  }
+  const out: ResearchPortfolioPackCounts[] = [];
+  for (const [position, entry] of value.entries()) {
+    if (
+      !isRecord(entry) ||
+      entry.index !== position ||
+      !PORTFOLIO_COUNT_KEYS.every((key) => isWhole(entry[key]) && (entry[key] as number) >= 0)
+    ) {
+      return undefined;
+    }
+    out.push(entry as unknown as ResearchPortfolioPackCounts);
+  }
+  return out;
+}
+
 function readEquityPoint(value: unknown): ResearchPortfolioEquityPoint | null {
   if (!isRecord(value) || !isWhole(value.bar) || !isWhole(value.ts_ms) || !isPortfolioDecimal(value.equity)) {
     return null;
@@ -1967,6 +2007,11 @@ export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
   if (result === undefined || (result !== null && result.packs.length !== order.length)) {
     return null;
   }
+  const packCounts = readPackCounts(p.pack_counts, order.length);
+  const listCap = p.list_cap === undefined || p.list_cap === null ? null : p.list_cap;
+  if (packCounts === undefined || (listCap !== null && (!isWhole(listCap) || listCap < 1))) {
+    return null;
+  }
   let summary: ResearchPortfolio["equity_summary"] = null;
   if (p.equity_summary !== null) {
     const s = isRecord(p.equity_summary) ? p.equity_summary : {};
@@ -1995,6 +2040,8 @@ export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
     series: readPortfolioSeries(p.series),
     result,
     refusal_count: p.refusal_count as number | null,
+    pack_counts: packCounts,
+    list_cap: listCap as number | null,
     equity_summary: summary,
   };
 }
@@ -2034,7 +2081,7 @@ function gridJobBody(kind: string, request: Omit<SweepRunRequest, "costScenarios
 /** Post a research job the API may refuse before it exists; a 400 refusal is thrown as `refused(code, message)`. */
 async function postRefusableJob(
   body: Record<string, unknown>,
-  refused: (code: string, message: string, body: Record<string, unknown>) => Error,
+  refused: (code: string, message: string) => Error,
 ): Promise<ResearchJobSummary> {
   const response = await fetch("/api/v1/research/jobs", {
     method: "POST",
@@ -2055,7 +2102,7 @@ async function postRefusableJob(
         refusal = null;
       }
       if (isRecord(refusal) && typeof refusal.code === "string" && typeof refusal.message === "string") {
-        throw refused(refusal.code, refusal.message, refusal);
+        throw refused(refusal.code, refusal.message);
       }
     }
     throw new Error(`request failed: ${response.status}`);
@@ -2823,10 +2870,7 @@ export function createHttpClient(): ResearchClient {
       if (typeof request.slippageBps === "number") {
         body.slippage_bps = request.slippageBps;
       }
-      return await postRefusableJob(
-        body,
-        (code, message, refusal) => new PortfolioRefused(code, message, readPortfolioSeries(refusal.series)),
-      );
+      return await postRefusableJob(body, (code, message) => new PortfolioRefused(code, message));
     },
     async getPortfolio(jobId: string): Promise<ResearchPortfolio | null> {
       const raw = await getJson(
