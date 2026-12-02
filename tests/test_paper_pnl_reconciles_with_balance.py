@@ -31,6 +31,7 @@ performance.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import shutil
@@ -208,6 +209,25 @@ def _rewrite_wallet(home: Path, venue: str, change) -> None:
     state = json.loads(path.read_text(encoding="utf-8"))
     change(state)
     path.write_text(json.dumps(state), encoding="utf-8")
+
+
+def _fresh_copy(home: Path, name: str) -> Path:
+    """A copy of ``home`` no connection holds open, with a consistent ``ops.sqlite`` and no WAL side files.
+
+    The in-process engine ticks in ``_engine_run`` can keep ``ops.sqlite`` open, so a read there is never
+    the store's last connection. ``ops.sqlite`` is copied through SQLite's backup, which includes any rows
+    still in its write-ahead log.
+    """
+    copy = home.parent / f"{home.name}-{name}"
+    shutil.copytree(home, copy, ignore=shutil.ignore_patterns("ops.sqlite", "ops.sqlite-wal", "ops.sqlite-shm"))
+    source = home / "ops.sqlite"
+    if source.is_file():
+        with (
+            contextlib.closing(sqlite3.connect(source)) as src,
+            contextlib.closing(sqlite3.connect(copy / "ops.sqlite")) as dst,
+        ):
+            src.backup(dst)
+    return copy
 
 
 def _with_garbage_order_records(home: Path) -> Path:
@@ -768,6 +788,23 @@ def test_an_older_wallets_unlinked_stop_fill_never_lets_a_run_claim_coins_the_wa
     assert _row(body, "USD")["status"] == "matches"
 
 
+def test_a_sale_before_a_runs_first_fill_never_makes_its_figures_partial(home: Path) -> None:
+    _arm_sui(home)
+    desk = _SuiDesk(home)
+    desk.close_at("2.0000")
+    # Someone else's 10 SUI, bought and sold under coids no run journaled, before this run's first buy.
+    desk.venue.place_entry_with_stop("outside-buy", Decimal(10), Decimal("1.5"), pair="SUIUSD")
+    desk.venue.place_exit("outside-sell", Decimal(10), pair="SUIUSD")
+    desk.venue.place_entry_with_stop("E1", Decimal(100), Decimal("1.5"), pair="SUIUSD")
+    _journal(home, _tick(T_FILL, entry_qty="100", entry_coid="E1"))
+
+    body = project_paper_pnl_ledger(home, venue="kraken", pair="SUIUSD")
+
+    assert body is not None and body["wallet"]["unlinked_fills"] == 2
+    assert _run(body, "hand-sui")["figures"] == {"status": "complete", "reasons": []}
+    assert body["status"] == "matches"
+
+
 def test_a_skipped_fill_record_never_reads_as_matching(home: Path) -> None:
     _engine_run(home)
     _rewrite_wallet(home, "coinbase", lambda state: state["recent_fills"].append("not a fill"))
@@ -781,6 +818,8 @@ def test_a_skipped_fill_record_never_reads_as_matching(home: Path) -> None:
 
 def test_a_ledger_read_never_writes_the_order_records_even_with_a_dead_writers_log(home: Path) -> None:
     _engine_run(home)
+    # A copy nothing holds open, so this read would be the store's last connection and could checkpoint.
+    home = _fresh_copy(home, "dead-writer")
     # A process committed one more exit intent to ops.sqlite and died without closing: the intent is
     # only in the write-ahead log it left behind.
     intent = {
@@ -796,6 +835,10 @@ def test_a_ledger_read_never_writes_the_order_records_even_with_a_dead_writers_l
         "conn.execute(\"INSERT INTO ledger (kind, payload) VALUES ('outbox', ?)\", (sys.argv[2],))\n"
         "conn.commit()\n"
         "os._exit(0)\n"
+    )
+    child = child.replace(
+        "conn = sqlite3.connect(sys.argv[1])\n",
+        "conn = sqlite3.connect(sys.argv[1])\nconn.execute('PRAGMA journal_mode=WAL')\n",
     )
     subprocess.run([sys.executable, "-c", child, str(home / "ops.sqlite"), json.dumps(intent)], check=True)
     wal = home / "ops.sqlite-wal"
