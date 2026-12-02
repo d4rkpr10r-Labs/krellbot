@@ -70,8 +70,8 @@ each wallet started with.
 | 9 | `price` | number | The fill price, in the quote asset. |
 | 10 | `fee` | number | The fee the fill paid, in `fee_asset`. Empty when it can't be known. |
 | 11 | `fee_source` | text | Where `fee` comes from: `recorded` or `derived_taker_bps`. |
-| 12 | `fee_asset` | text | The asset the fee was paid in. |
-| 13 | `fee_asset_source` | text | `recorded`, or `derived_quote` until the wallet records the fee asset. |
+| 12 | `fee_asset` | text | The asset the fee was taken from: the value the fill recorded, exactly as recorded, when it has one; else the pair's quote asset. |
+| 13 | `fee_asset_source` | text | `recorded` when the fill recorded its fee asset, else `derived_quote`. |
 | 14 | `ts_ms` | number | When the fill happened, Unix milliseconds. |
 | 15 | `time_utc` | text | `ts_ms` as ISO 8601 UTC with a `Z`. Empty for a time past year 9999. |
 | 16 | `fill_id` | text | The wallet's id for the fill. |
@@ -90,9 +90,12 @@ about a fill's fee or the run it belongs to.
 rate on the fill's notional, rounded down to the pair's price step. Every
 fill written since fees were recorded carries that fee (`recorded`). An
 older fill doesn't, so its fee is worked out the same way
-(`derived_taker_bps`). The fee asset is not recorded yet, so it is the quote
-asset (`derived_quote`); once a fill records it, the recorded asset is used
-(`recorded`).
+(`derived_taker_bps`). The fee asset is the one the fill recorded, when it
+recorded one as a non-empty value, used exactly as recorded (`recorded`); an
+older fill that recorded none gets the quote asset (`derived_quote`). The
+ledger's figures are all in the quote asset, so a fee recorded in any other
+asset (a value that is only spaces included) is not counted: that row's `fee`
+and `fee_source` are empty and its `note` is `fee_unknown`.
 
 **Which run a fill belongs to.** A fill belongs to a run only when exactly
 one paper run's journal links it: a buy by its entry order id, a stop fill
@@ -116,14 +119,14 @@ journal and the armed runs prove that run funded the wallet. Otherwise
 | `kind` | `stop` | A resting stop that fired. |
 | `fee_source` | `recorded` | The fee the paper wallet recorded with the fill: exactly what left its cash. |
 | `fee_source` | `derived_taker_bps` | An older fill with no recorded fee: the venue's taker rate on the fill's notional, rounded down to the pair's price step as the venue charged it. |
-| `fee_asset_source` | `recorded` | The fee asset the wallet recorded with the fill. |
-| `fee_asset_source` | `derived_quote` | No fee asset recorded: the pair's quote asset, which is where the paper venue takes every fee. |
+| `fee_asset_source` | `recorded` | The fee asset the wallet recorded with the fill, used exactly as recorded. |
+| `fee_asset_source` | `derived_quote` | No fee asset recorded (none, or an empty value): the pair's quote asset, which is where the paper venue takes every fee. |
 | `attribution` | `run` | Exactly one run's journal links the fill: `pack_id` is that run. |
 | `attribution` | `not_linked` | No run's journal links the fill: inventory from outside any run, or a sale the journal never linked (an older wallet's stop fill can lack its stop's order id). |
 | `attribution` | `linked_to_two_runs` | Two runs' journals both link the fill. It is not given to either. |
 | `attribution` | `order_records_unreadable` | No run's journal links the fill and the order records (the Outbox) could not be read, so a run's exit can't be told apart from an outside sale. |
 | `note` | `fee_step_unknown` | `fee` is derived, but the pair's price step isn't known, so it is not rounded down: it may be above what the venue charged, never below. |
-| `note` | `fee_unknown` | No taker rate is known for the venue, so `fee` is empty. |
+| `note` | `fee_unknown` | `fee` and `fee_source` are empty: the fee was recorded in an asset other than the pair's quote (the P&L ledger counts fees in the quote only), or no taker rate is known for the venue. |
 | `note` | `funded_before_arm` | Starting cash unknown: the wallet existed before the venue's first armed run was armed, so an earlier run funded it. |
 | `note` | `funder_stopped` | Starting cash unknown: a run that may have funded the wallet has stopped. |
 | `note` | `no_paper_arm` | Starting cash unknown: no run is armed on the venue, or the first one armed there is not a paper run. A stopped run's starting cash is not kept. |

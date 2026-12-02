@@ -29,6 +29,7 @@ Prices are fixture data. Nothing here is market performance.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime
 import json
 import re
@@ -130,15 +131,22 @@ def _wallet(home: Path, venue: str = "coinbase") -> dict:
 
 
 def _two_runs_an_outside_fill_and_an_older_fill(home: Path) -> dict:
-    """The engine's two runs on one Coinbase wallet, then an outside buy and the oldest fill's fee taken away.
+    """The engine's two runs on one Coinbase wallet, then an outside buy and the oldest fill made older.
 
-    Returns the wallet as the engine wrote it, before the change.
+    Both fee asset cases are built here, whether or not the engine records one:
+    every engine fill records ``fee_asset`` USD, as fills written since M30.2
+    do, but the oldest, written before the wallet recorded fees or fee assets,
+    and the outside buy, which records none. Returns the wallet as the engine
+    wrote it, before the change.
     """
     wallet = _engine_run(home, btc_too=True)
 
     def change(state: dict) -> None:
-        # Written before the wallet recorded fees.
+        for fill in state["recent_fills"]:
+            fill["fee_asset"] = "USD"
+        # Written before the wallet recorded fees or fee assets.
         state["recent_fills"][0].pop("fee")
+        state["recent_fills"][0].pop("fee_asset")
         newest = max(fill["ts_ms"] for fill in state["recent_fills"])
         state["recent_fills"].append(
             {
@@ -287,7 +295,9 @@ def test_each_fill_row_is_the_wallets_fill_exactly_as_the_paper_venue_recorded_i
         assert (row["qty"], row["price"]) == (item["qty"], item["price"])
         assert (row["ts_ms"], row["time_utc"]) == (str(item["ts_ms"]), _iso(item["ts_ms"]))
         assert row["order_coid"] == item.get("order_coid", "")
-        assert (row["fee_asset"], row["fee_asset_source"], row["mode"]) == ("USD", "derived_quote", "paper")
+        # Recorded when the fill recorded it, else the quote, labelled derived.
+        source = "recorded" if "fee_asset" in item else "derived_quote"
+        assert (row["fee_asset"], row["fee_asset_source"], row["mode"]) == ("USD", source, "paper")
         if "fee" in item:
             assert (row["fee"], row["fee_source"], row["note"]) == (item["fee"], "recorded", "")
         else:
@@ -303,6 +313,7 @@ def test_each_fill_row_is_the_wallets_fill_exactly_as_the_paper_venue_recorded_i
         else:
             assert row["pack_id"] == (ETH if item["pair"] == "ETH-USD" else BTC)
             assert row["attribution"] == "run"
+    assert sorted(row["fee_asset_source"] for row in fills) == ["derived_quote"] * 2 + ["recorded"] * 9
     # Both runs' stop fills, each with the stop that fired and its own run.
     stops = [row for row in fills if row["kind"] == "stop"]
     assert sorted(row["pack_id"] for row in stops) == [BTC, ETH]
@@ -404,7 +415,9 @@ def test_a_fee_derived_without_a_price_step_is_the_ledgers_unrounded_fee_to_the_
 
     def unknown_pair(state: dict) -> None:
         (fill,) = state["recent_fills"]
+        # An older fill: no fee or fee asset recorded.
         fill.pop("fee")
+        fill.pop("fee_asset", None)
         fill.update({"pair": "ABCUSD", "qty": qty, "price": price})
         state["balances"].pop("SUI")
 
@@ -537,22 +550,56 @@ def test_text_cells_reach_the_browsers_formula_guard_exactly_as_stored(home: Pat
 
     assert sorted(row["fill_id"] for row in fills) == sorted(hostile)
     assert all(row["fee_asset"] == row["fill_id"] and row["fee_asset_source"] == "recorded" for row in fills)
+    # Not the quote, so their fees can't be counted: unknown, never a guess.
+    assert all((row["fee"], row["fee_source"], row["note"]) == ("", "", "fee_unknown") for row in fills)
     # Number cells never start with a formula character, so the guard never touches them.
     for row in fills:
         for column in PAPER_FILLS_EXPORT_NUMERIC_COLUMNS:
             assert not row[column].startswith(("=", "+", "-", "@", "\t", "\r")), (column, row[column])
 
 
-def test_a_recorded_fee_asset_is_used_and_the_quote_is_labelled_derived_until_then(home: Path) -> None:
+def test_a_recorded_fee_asset_is_used_as_recorded_and_a_fee_in_another_asset_is_unknown(
+    home: Path, monkeypatch
+) -> None:
     _engine_run(home)
-    _rewrite_wallet(home, "coinbase", lambda state: state["recent_fills"][1].update({"fee_asset": "USDC"}))
+
+    def assets(state: dict) -> None:
+        fills = state["recent_fills"]
+        for fill in fills:
+            fill.pop("fee_asset", None)  # an older wallet: no fee asset recorded
+        fills[1]["fee_asset"] = "USD"  # recorded, the quote: its fee counts
+        fills[2]["fee_asset"] = "USDC"  # recorded in another asset: its fee can't be counted in USD
+        fills[3]["fee_asset"] = "   "  # only spaces: not the quote either
+
+    _rewrite_wallet(home, "coinbase", assets)
     stored = _wallet(home)["recent_fills"]
+    took: dict[str, Decimal | None] = {}
+    real_take = kb_paper._PnlRun.take
+
+    def take(run, fill) -> None:
+        took[fill.fill_id] = fill.fee
+        real_take(run, fill)
+
+    monkeypatch.setattr(kb_paper._PnlRun, "take", take)
+    project_paper_pnl_ledger(home, venue="coinbase")
+    monkeypatch.undo()
 
     by_id = {row["fill_id"]: row for row in _of(project_paper_fills_export(home), "fill")}
 
-    assert (by_id[stored[1]["id"]]["fee_asset"], by_id[stored[1]["id"]]["fee_asset_source"]) == ("USDC", "recorded")
-    for item in stored[:1] + stored[2:]:
-        assert (by_id[item["id"]]["fee_asset"], by_id[item["id"]]["fee_asset_source"]) == ("USD", "derived_quote")
+    def cells(index: int) -> tuple[str, ...]:
+        row = by_id[stored[index]["id"]]
+        return (row["fee_asset"], row["fee_asset_source"], row["fee"], row["fee_source"], row["note"])
+
+    for index in (0, 4):
+        assert cells(index) == ("USD", "derived_quote", stored[index]["fee"], "recorded", "")
+    assert cells(1) == ("USD", "recorded", stored[1]["fee"], "recorded", "")
+    assert cells(2) == ("USDC", "recorded", "", "", "fee_unknown")
+    assert cells(3) == ("   ", "recorded", "", "", "fee_unknown")
+    # The ledger counted the quote fees the export shows; once it reads fee assets (M30.2), it agrees on the rest.
+    for index in (0, 1, 4):
+        assert took[stored[index]["id"]] == Decimal(stored[index]["fee"])
+    if "fee_asset" in {field.name for field in dataclasses.fields(kb_paper._PnlFill)}:
+        assert took[stored[2]["id"]] is None and took[stored[3]["id"]] is None
 
 
 def test_kraken_btc_shows_the_base_asset_paper_runs_shows(home: Path) -> None:

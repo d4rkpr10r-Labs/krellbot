@@ -3097,17 +3097,22 @@ def _export_row(**cells: str) -> list[str]:
     return [cells.get(column, "") for column in PAPER_FILLS_EXPORT_COLUMNS]
 
 
-def _export_fee_asset(item: object, quote: str) -> tuple[str, str]:
-    """The asset a fill's fee was paid in, and whether the wallet recorded it.
+def _export_fee_asset(fill: _PnlFill, item: object) -> tuple[str, str]:
+    """The asset a fill's fee was taken from, and whether the wallet recorded it.
 
-    ``PaperVenue`` takes every fee from the pair's quote balance. A fill
-    that records its ``fee_asset`` (M30.2) gives it; an older one gets the
-    quote, labelled ``derived_quote``.
+    The ledger's rule (M30.2's ``pnl_fill_fee_asset``): the ``fee_asset``
+    the paper venue wrote with the fill, when it is a non-empty string, used
+    exactly as recorded; else the pair's quote (``derived_quote``), where
+    ``PaperVenue`` takes every fee. Once the ledger's own fill carries its fee
+    asset, that value is the export's, so the two can't disagree; until then
+    the same rule is applied to the record here.
     """
     recorded = item.get("fee_asset") if isinstance(item, dict) else None
-    if isinstance(recorded, str) and recorded.strip():
-        return recorded, "recorded"
-    return quote, "derived_quote"
+    source = "recorded" if isinstance(recorded, str) and recorded else "derived_quote"
+    ledgers = getattr(fill, "fee_asset", None)
+    if isinstance(ledgers, str):
+        return ledgers, source
+    return (recorded if isinstance(recorded, str) and recorded else fill.quote), source
 
 
 def _export_venue_rows(
@@ -3146,10 +3151,14 @@ def _export_venue_rows(
                 pack_id, attribution = "", "linked_to_two_runs"
             else:
                 pack_id, attribution = "", "not_linked" if exits is not None else "order_records_unreadable"
-            source = _EXPORT_FEE_SOURCES.get(fill.fee_source, "")
-            note = {"derived_unrounded": "fee_step_unknown", "unknown": "fee_unknown"}.get(fill.fee_source, "")
             item = raw[fill.index] if isinstance(raw, list) else None
-            fee_asset, fee_asset_source = _export_fee_asset(item, fill.quote)
+            fee_asset, fee_asset_source = _export_fee_asset(fill, item)
+            fee, fee_source = fill.fee, fill.fee_source
+            if fee_asset != fill.quote:
+                # As the ledger (M30.2): its figures are in the quote, so a fee taken in another asset is unknown.
+                fee, fee_source = None, "unknown"
+            source = _EXPORT_FEE_SOURCES.get(fee_source, "")
+            note = {"derived_unrounded": "fee_step_unknown", "unknown": "fee_unknown"}.get(fee_source, "")
             # The simulator persists Kraken's historical pair-derived balance key (see project_owned_position).
             base = "BTC" if venue == "kraken" and fill.pair == PAPER_WAVE_KRAKEN_BTC_USD else fill.base
             row = _export_row(
@@ -3162,7 +3171,7 @@ def _export_venue_rows(
                 kind="stop" if fill.stop else "market",
                 qty=_export_number(fill.qty),
                 price=_export_number(fill.price),
-                fee=_export_number(fill.fee),
+                fee=_export_number(fee),
                 fee_source=source,
                 fee_asset=fee_asset,
                 fee_asset_source=fee_asset_source,
