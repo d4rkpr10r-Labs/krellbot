@@ -8,7 +8,9 @@ The rule from M27.3: a connector needs a supported pair, public market
 data, public instrument rules, and a release-fence test. Fees are pinned
 from a public source in the connector task itself.
 
-## Where breadth stands
+## Where breadth stood on 2026-11-25
+
+For the current spot coverage matrix, see [M45](milestones/M45.md).
 
 The paper spot path admits 18 venues (`secrets.VENUES`): Kraken, Coinbase,
 Binance, Gate, Pionex, OKX, Bybit, KuCoin, Ourbit, Toobit, XT, MEXC,

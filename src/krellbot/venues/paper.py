@@ -117,6 +117,8 @@ class InsufficientQuoteCash(ValueError):
 def _fee_bps_for(venue: str) -> int:
     if venue == "kraken":
         return KRAKEN_TAKER_BPS
+    if venue == "binanceus":
+        return 2
     if venue == "binance":
         return BINANCE_TAKER_BPS
     if venue == "gate":

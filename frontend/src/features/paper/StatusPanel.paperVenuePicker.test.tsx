@@ -92,7 +92,7 @@ describe("paper venue picker includes binance", () => {
     const values = Array.from(select.querySelectorAll("option")).map(
       (option) => (option as HTMLOptionElement).value,
     );
-    expect(values).toEqual(["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom"]);
+    expect(values).toEqual(["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom", "binanceus"]);
     expect(VENUES).toContain("binance");
   });
 
@@ -123,12 +123,12 @@ describe("paper market data guidance", () => {
   it("shows replay instructions and prevents selecting a market absent from the draft", async () => {
     const client = makeClient({
       listOwnedDrafts: vi.fn().mockResolvedValue([{
-        revision_id: "rev-okx", strategy_id: "strat", state: "validated", runnable: true,
-        label: "BTC", pair: "BTC-USDT", timeframe: "1h", markets: [{ venue: "okx", pair: "BTC-USDT" }],
+        revision_id: "rev-pionex", strategy_id: "strat", state: "validated", runnable: true,
+        label: "BTC", pair: "BTC-USDT", timeframe: "1h", markets: [{ venue: "pionex", pair: "BTC-USDT" }],
       }]),
     });
     render(<StatusPanel client={client} />);
-    await waitFor(() => expect((screen.getByTestId("paper-arm-venue") as HTMLSelectElement).value).toBe("okx"));
+    await waitFor(() => expect((screen.getByTestId("paper-arm-venue") as HTMLSelectElement).value).toBe("pionex"));
     expect(screen.getByTestId("paper-market-availability").textContent).toMatch(/offline candle replay/i);
     expect(screen.getByRole("link", { name: /offline replay instructions/i })).toBeTruthy();
     fireEvent.change(screen.getByTestId("paper-arm-venue"), {target: {value: "kraken"}});

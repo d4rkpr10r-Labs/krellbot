@@ -65,6 +65,7 @@ const VENUE_NAMES: Readonly<Record<string, string>> = {
   htx: "HTX",
   btcc: "BTCC",
   cryptocom: "Crypto.com",
+  binanceus: "Binance.US",
 };
 
 /** Whether a run counts against its wallet's free cash, and why not, in plain words. */

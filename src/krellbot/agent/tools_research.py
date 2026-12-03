@@ -74,6 +74,7 @@ from krellbot.data import cache as candle_cache
 from krellbot.data.candles import TF_MS, drop_forming
 from krellbot.data.gaps import dedupe
 from krellbot.data.instruments import human_pair, native_pair
+from krellbot.data.spot_public import SPOT_FEEDS, fetch_spot_candles, public_transport_for
 from krellbot.pack.model import Candle
 from krellbot.research import holdout_locks
 
@@ -538,7 +539,7 @@ def research_view(result: dict) -> dict:
 # ---- load_candles ---------------------------------------------------------------
 
 # Venues with a public candle fetcher in ``krellbot.data``, and the engine's timeframes.
-LOAD_VENUES: tuple[str, ...] = ("kraken", "coinbase", "binance", "mexc")
+LOAD_VENUES: tuple[str, ...] = ("kraken", "coinbase", "binance", "mexc", *SPOT_FEEDS)
 LOAD_TIMEFRAMES: tuple[str, ...] = tuple(TF_MS)
 LOAD_MIN_BARS = 50
 LOAD_DEFAULT_BARS = 500
@@ -568,22 +569,6 @@ MESSAGE_LOAD_NO_DATA = (
 )
 
 
-def public_transport_for(venue: str) -> Any:
-    """The real public-data transport of ``venue`` (urllib behind the TLS seam). Tests replace this.
-
-    Coinbase's fetcher sends its query as ``params``, so it needs its own
-    transport; Binance and MEXC take Krellbot's plain ``get(url, headers)``
-    one. Kraken's fetcher talks to its endpoint itself and takes none.
-    """
-    if venue == "coinbase":
-        from krellbot.data.coinbase_public import HttpTransport
-
-        return HttpTransport()
-    from krellbot.venues.kraken import HttpTransport as GetTransport
-
-    return GetTransport()
-
-
 def default_public_fetch(venue: str, pair: str, timeframe: str) -> list[Candle]:
     """Closed public candles for ``venue``'s own symbol ``pair``: one call to the existing public fetcher."""
     from krellbot.data import fetch_coinbase_candles, fetch_kraken_ohlc
@@ -603,6 +588,8 @@ def default_public_fetch(venue: str, pair: str, timeframe: str) -> list[Candle]:
         from krellbot.data.mexc_public import fetch_mexc_candles
 
         return fetch_mexc_candles(pair, timeframe, transport)
+    if venue in SPOT_FEEDS:
+        return fetch_spot_candles(venue, pair, timeframe, transport)
     raise ValueError(f"unsupported venue for fetch: {venue!r}")
 
 
@@ -671,6 +658,9 @@ def _load_candles(ctx: ToolContext, params: dict) -> dict:
     if not isinstance(venue, str) or venue not in LOAD_VENUES:
         return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, MESSAGE_LOAD_VENUE)
     symbol = native_pair(venue, params.get("pair"))
+    feed = SPOT_FEEDS.get(venue)
+    if feed and symbol != feed.pair:
+        return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, f"This public feed currently covers {feed.pair}.")
     if symbol is None:
         return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, MESSAGE_LOAD_PAIR)
     timeframe = params.get("timeframe")

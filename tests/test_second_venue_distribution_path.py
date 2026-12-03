@@ -222,6 +222,7 @@ def test_distribution_qualified_live_venues_are_kraken_and_coinbase():
             "htx",
             "btcc",
             "cryptocom",
+            "binanceus",
         }
     )
     assert is_paper_only_venue("binance")

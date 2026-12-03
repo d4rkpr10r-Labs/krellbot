@@ -1,12 +1,13 @@
 /** Known paper markets with scheduled candles or verified offline replay. */
 const scheduledMarkets: Record<string, readonly string[]> = {
   kraken: ["XXBTZUSD", "SUIUSD", "ETHUSD"], coinbase: ["BTC-USD", "ETH-USD"], binance: ["BTCUSDT"],
+  mexc: ["BTCUSDT"], gate: ["BTC-USDT"], okx: ["BTC-USDT"], bybit: ["BTCUSDT"],
+  kucoin: ["BTC-USDT"], lbank: ["BTC-USDT"], bitget: ["BTCUSDT"], htx: ["BTCUSDT"],
+  cryptocom: ["BTC-USDT"], binanceus: ["BTCUSD"],
 };
 const replayMarkets: Record<string, string> = {
-  gate: "BTC-USDT", pionex: "BTC-USDT", okx: "BTC-USDT", bybit: "BTCUSDT",
-  kucoin: "BTC-USDT", ourbit: "BTCUSDT", toobit: "BTCUSDT", xt: "BTCUSDT",
-  mexc: "BTCUSDT", deepcoin: "BTC-USDT", lbank: "BTC-USDT", bitget: "BTCUSDT",
-  htx: "BTCUSDT", btcc: "BTCUSDT", cryptocom: "BTC-USDT",
+  pionex: "BTC-USDT", ourbit: "BTCUSDT", toobit: "BTCUSDT", xt: "BTCUSDT",
+  deepcoin: "BTC-USDT", btcc: "BTCUSDT",
 };
 export function paperMarketAvailability(venue: string, pair: string, timeframe: string): string {
   if (scheduledMarkets[venue]?.includes(pair) &&

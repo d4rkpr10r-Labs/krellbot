@@ -37,6 +37,7 @@ VENUES = {
     "htx",
     "btcc",
     "cryptocom",
+    "binanceus",
 }
 
 
