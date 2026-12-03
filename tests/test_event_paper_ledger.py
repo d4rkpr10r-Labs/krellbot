@@ -386,3 +386,44 @@ def test_reserve_matches_sizing_and_excludes_unmarketable_tail(tmp_path):
     receipt = execute(wallet, quantity=D(1), limit_price=D("0.41"), fees=fees, book=levels)
     assert receipt["status"] == "filled"
     assert -D(receipt["cash_change"]) == estimate_buy_cost(fees, D("0.41"), D(1))
+
+
+def test_newer_pause_seen_by_other_owner_blocks_stale_open_after_restart(tmp_path):
+    wallet = ledger(tmp_path)
+    wallet.fund(OWNER, D(5))
+    suspended = market(lifecycle=ec.PAUSED, provider_status="inactive", observed_at_ms=NOW + 2)
+    assert wallet.observe(suspended, owner=OTHER)["status"] == "no_position"
+    wallet = ledger(tmp_path)
+    for stamp in (NOW + 1, NOW + 2):
+        with pytest.raises(ValueError, match="market_observation_superseded"):
+            execute(wallet, market=market(observed_at_ms=stamp), book_observed_ms=NOW + 5, now_ms=NOW + 5)
+    assert wallet.snapshot(OWNER)["orders"] == []
+    assert execute(wallet, market=market(observed_at_ms=NOW + 3), book_observed_ms=NOW + 5, now_ms=NOW + 5)["fills"]
+
+
+def test_final_market_cannot_reopen_from_a_later_response_while_flat(tmp_path):
+    wallet = ledger(tmp_path)
+    wallet.fund(OWNER, D(5))
+    final = market(lifecycle=ec.FINALIZED, provider_status="finalized", result="yes", settlement_value=D(1))
+    wallet.observe(final, owner=OTHER)
+    wallet.observe(market(lifecycle=ec.PAUSED, provider_status="inactive", observed_at_ms=NOW + 1), owner=OWNER)
+    with pytest.raises(ValueError, match="market_observation_superseded"):
+        execute(wallet, market=market(observed_at_ms=NOW + 2), book_observed_ms=NOW + 3, now_ms=NOW + 3)
+    assert wallet.snapshot(OWNER)["cash"] == "5"
+
+
+def test_nonopen_observation_between_market_snapshot_and_dispatch_release_cancels_order(tmp_path, monkeypatch):
+    wallet = ledger(tmp_path)
+    wallet.fund(OWNER, D(5))
+    send = Outbox.dispatch
+
+    def market_paused(box, *args, **kwargs):
+        # A second owner observes the pause during dispatch. Its source timestamp
+        # precedes the intent but supersedes the open snapshot used for that intent.
+        wallet.observe(market(lifecycle=ec.PAUSED, provider_status="inactive", observed_at_ms=NOW - 1), owner=OTHER)
+        return send(box, *args, **kwargs)
+
+    monkeypatch.setattr(Outbox, "dispatch", market_paused)
+    result = execute(wallet, market=market(observed_at_ms=NOW - 2))
+    assert result["status"] == "cancelled" and result["fills"] == []
+    assert wallet.snapshot(OWNER)["available"] == "5"
