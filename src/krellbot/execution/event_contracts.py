@@ -93,12 +93,47 @@ class OutcomeBooks:
 
 
 @exact
+def estimate_buy_reserve(
+    fees: FeeSchedule | PaperFeeRate,
+    price: Decimal,
+    quantity: Decimal,
+    max_fills: int,
+) -> Decimal:
+    """Worst cash debit for a buy split over this many marketable depth levels."""
+    if not 0 < require_decimal("price", price) < 1 or require_decimal("quantity", quantity) <= 0:
+        raise ValueError("invalid_buy_estimate")
+    if type(max_fills) is not int or max_fills < 0:
+        raise ValueError("invalid_depth_count")
+    if max_fills == 0:
+        fee = ZERO
+    elif isinstance(fees, FeeSchedule):
+        fee = worst_case_order_fee(
+            fees, limit_price=price, count=quantity, buy=True, max_fills=max_fills, precision=PRECISION
+        )
+    elif isinstance(fees, PaperFeeRate):
+        peak = min(Decimal("0.5"), price)
+        fee = quantity * fees.rate * peak * (1 - peak)
+        if fee:
+            fee += max_fills * Decimal("0.000005")
+    else:
+        raise TypeError("fee_schedule_required")
+    return price * quantity + fee
+
+
+@exact
 def estimate_buy_cost(fees: FeeSchedule | PaperFeeRate, price: Decimal, quantity: Decimal) -> Decimal:
-    """Upper bound for a single paper buy fill at the given leg price."""
+    """Estimated cash debit for exactly one fill at the given leg price."""
     if not 0 < require_decimal("price", price) < 1 or require_decimal("quantity", quantity) <= 0:
         raise ValueError("invalid_buy_estimate")
     if isinstance(fees, FeeSchedule):
-        fee = worst_case_order_fee(fees, limit_price=price, count=quantity, buy=True, max_fills=1, precision=PRECISION)
+        fee = estimate_fill(
+            fees,
+            OrderFeeState(precision=PRECISION),
+            price=Decimal(_text(price)),
+            count=Decimal(_text(quantity)),
+            liquidity=TAKER,
+            buy=True,
+        ).charge.net_fee
     elif isinstance(fees, PaperFeeRate):
         fee = fees.charge(price, quantity)
     else:
@@ -126,9 +161,8 @@ class _State:
         if "order" in row:
             order = row["order"]
             self.orders[order["coid"]] = order
-            for fill in order["fills"]:
-                key = (order["depth_key"], fill["native_price"])
-                self.used_depth[key] = self.used_depth.get(key, ZERO) + Decimal(fill["quantity"])
+            if "depth_after" in order:
+                self.used_depth[order["depth_key"]] = order
 
     def pending(self, owner: str) -> list[dict]:
         return [o for o in self.orders.values() if o["owner"] == owner and o["status"] == "reserved"]
@@ -152,7 +186,7 @@ def _position(market: str, leg: str) -> dict:
 
 
 def _public(obj: dict) -> dict:
-    return {k: v for k, v in obj.items() if k not in {"lots", "request_key", "depth_key"}}
+    return {k: v for k, v in obj.items() if k not in {"lots", "request_key", "depth_key", "depth_after"}}
 
 
 def _take_cost(lots: list, quantity: Decimal) -> Decimal:
@@ -314,7 +348,9 @@ class PredictionPaperLedger:
             checked = limit_order(grid_intent, limit_price, market.price_grid)
             if isinstance(checked, PriceRefusal):
                 raise ValueError(checked.code + "_limit")  # noqa: TRY004 - grid refusal is a value error
-            levels, depth_key = self._levels(market, intent, book, fees)
+            levels, canonical, depth_key = self._levels(market, intent, book, fees)
+            book_digest = _hash([(_text(level.price), _text(level.qty)) for level in canonical])
+            consumed = self._consumed(state, depth_key, canonical, book_digest, book_observed_ms, intent)
             pending = [o for o in state.orders.values() if o["status"] == "reserved"]
             if any(o["market"] == market_id for o in pending):
                 raise ValueError("market_has_reserved_order")
@@ -339,26 +375,17 @@ class PredictionPaperLedger:
                 raise ValueError("other_leg_held")
             if not buy and quantity > held:
                 raise ValueError("insufficient_owned_contracts")
-            if isinstance(fees, FeeSchedule):
-                fee_bound = worst_case_order_fee(
-                    fees,
-                    limit_price=limit_price,
-                    count=quantity,
-                    buy=buy,
-                    max_fills=max(len(levels), 1),
-                    precision=PRECISION,
-                )
-                fee_model = FEE_MODEL_VERSION
-            else:
-                fee_bound = quantity * fees.rate / 4 + len(levels) * Decimal("0.00001")
-                fee_model = "polymarket-usdc-taker-v1"
-            reserve = limit_price * quantity + fee_bound if buy else max(ZERO, fee_bound - limit_price * quantity)
-            fills = self._match(state, levels, market, fees, intent, quantity, limit_price, depth_key)
+            marketable = tuple(l for l in levels if (l.price <= limit_price if buy else l.price >= limit_price))
+            fills = self._match(consumed, marketable, market, fees, intent, quantity)
             cost = sum((Decimal(f["quantity"]) * Decimal(f["price"]) for f in fills), ZERO)
             total_fee = sum((Decimal(f["fee"]) for f in fills), ZERO)
             filled = sum((Decimal(f["quantity"]) for f in fills), ZERO)
             cash_change = (-cost if buy else cost) - total_fee
-            reserve = max(reserve, -cash_change)
+            reserve = (
+                estimate_buy_reserve(fees, limit_price, quantity, len(marketable)) if buy else max(ZERO, -cash_change)
+            )
+            if reserve < -cash_change:
+                raise ValueError("reservation_invariant")
             available = state.cash[owner] - sum((Decimal(o["reservation"]) for o in state.pending(owner)), ZERO)
             if reserve > available:
                 raise ValueError("insufficient_available_cash")
@@ -378,11 +405,12 @@ class PredictionPaperLedger:
                 "fee": "0",
                 "cash_change": "0",
                 "reservation": _text(reserve),
-                "fee_model": fee_model,
+                "fee_model": FEE_MODEL_VERSION if isinstance(fees, FeeSchedule) else "polymarket-usdc-taker-v1",
                 "fee_schedule": {k: str(v) for k, v in asdict(fees).items()},
                 "created_ms": created_ms,
                 "book_observed_ms": book_observed_ms,
                 "depth_key": depth_key,
+                "book_digest": book_digest,
             }
             self._append(conn, owner, order=order)
 
@@ -408,6 +436,10 @@ class PredictionPaperLedger:
                 if blocked or (cash_change < 0 and state.cash[owner] - other_reserves + cash_change < 0):
                     self._cancel(conn, order)
                     return
+                for fill in fills:
+                    price = fill["native_price"]
+                    consumed[price] = consumed.get(price, ZERO) + Decimal(fill["quantity"])
+                order["depth_after"] = {price: _text(q) for price, q in consumed.items() if q}
                 self._post_fill(conn, p, order, market, fills, cost, total_fee, filled, cash_change)
 
         Outbox(self.store).dispatch(coid, _json(order), simulate, mode=LOCAL_PAPER, venue=self.account.provider)
@@ -432,11 +464,35 @@ class PredictionPaperLedger:
             raise ValueError("native_book_and_fee_schedule_required")
         if native.crossed or native.payout != market.payoff.notional:
             raise ValueError("invalid_book")
-        # Receipt time alone never replenishes a previously consumed ladder.
-        depth_key = _hash([market.id.instrument_id, side, [(_text(l.price), _text(l.qty)) for l in canonical]])
-        return levels, depth_key
+        return levels, canonical, market.id.instrument_id + "|" + side
 
-    def _match(self, state, levels, market, fees, intent, quantity, limit, depth_key):
+    def _consumed(self, state, depth_key, canonical, book_digest, stamp, intent):
+        """Carry spent quantity across snapshots for each native price.
+
+        A changed distant price never replenishes the best quote. Falling
+        displayed size caps the spent quantity, so subsequent increases count
+        as new liquidity. Absence beyond a truncated book proves nothing.
+        """
+        prior = state.used_depth.get(depth_key)
+        if not prior:
+            return {}
+        if stamp < prior["book_observed_ms"] or (
+            stamp == prior["book_observed_ms"] and book_digest != prior["book_digest"]
+        ):
+            raise ValueError("book_observation_superseded")
+        visible = {_text(level.price): level.qty for level in canonical}
+        ascending = book_side(intent) == "bid" if self.account.provider == "kalshi" else intent_is_buy(intent)
+        used = {}
+        for price, consumed in prior["depth_after"].items():
+            if price in visible:
+                used[price] = min(Decimal(consumed), visible[price])
+            elif canonical and (
+                Decimal(price) > canonical[-1].price if ascending else Decimal(price) < canonical[-1].price
+            ):
+                used[price] = Decimal(consumed)
+        return used
+
+    def _match(self, consumed, levels, market, fees, intent, quantity):
         """Validate and price the match before recording the reservation."""
         fills = []
         buy = intent_is_buy(intent)
@@ -444,11 +500,11 @@ class PredictionPaperLedger:
         left = quantity
         charge_state = OrderFeeState(precision=PRECISION)
         for level in levels:
-            if not left or (buy and level.price > limit) or (not buy and level.price < limit):
+            if not left:
                 break
             # Shared Kalshi ladder coordinates must also match across complementary intents.
             native_price = 1 - level.price if self.account.provider == "kalshi" and leg == NO else level.price
-            available = level.qty - state.used_depth.get((depth_key, _text(native_price)), ZERO)
+            available = level.qty - consumed.get(_text(native_price), ZERO)
             size = market.quantity_rule.floor(min(left, available))
             if not size:
                 continue

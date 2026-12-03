@@ -339,3 +339,50 @@ def test_getting_a_snapshot_of_checkpointed_data_creates_no_files(tmp_path):
     before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
     assert ledger(tmp_path).snapshot(OWNER)["available"] == "3"
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+def test_a_distant_quote_change_does_not_replenish_consumed_best_depth(tmp_path):
+    wallet = ledger(tmp_path)
+    wallet.fund(OWNER, D(5))
+    initial = book(asks=(("0.41", "2"), ("0.80", "1")))
+    p = {"quantity": D("2"), "book": initial}
+    assert execute(wallet, **p)["filled"] == "2"
+
+    def new_book(i, rows):
+        return execute(wallet, str(i), book=book(asks=rows), book_observed_ms=NOW + i, now_ms=NOW + i, quantity=D(2))
+
+    assert new_book(2, (("0.41", "2"), ("0.80", "9")))["filled"] == "0"
+    assert new_book(3, (("0.41", "1.50"), ("0.80", "9")))["filled"] == "0"
+    assert new_book(4, (("0.41", "2"), ("0.80", "9")))["filled"] == "0.5"
+    with pytest.raises(ValueError, match="observation_superseded"):
+        execute(wallet, "stale", book=initial, book_observed_ms=NOW + 2, now_ms=NOW + 5)
+    assert wallet.snapshot(OWNER)["positions"][0]["quantity"] == "2.5"
+
+
+def test_complementary_kalshi_intents_share_consumed_native_depth(tmp_path):
+    wallet = ledger(tmp_path)
+    wallet.fund(OWNER, D(10))
+    levels = book(bids=(("0.36", "1"),), asks=(("0.60", "1"),))
+    assert (
+        execute(wallet, "buy-no", intent=ep.BUY_NO, book=levels, limit_price=D("0.70"), quantity=D(1))["filled"] == "1"
+    )
+    assert (
+        execute(wallet, "sell-no", intent=ep.SELL_NO, book=levels, limit_price=D("0.40"), quantity=D(1))["filled"]
+        == "1"
+    )
+    assert (
+        execute(wallet, "buy-yes", intent=ep.BUY_YES, book=levels, limit_price=D("0.60"), quantity=D(1))["filled"]
+        == "0"
+    )
+
+
+def test_reserve_matches_sizing_and_excludes_unmarketable_tail(tmp_path):
+    from krellbot.execution.event_contracts import estimate_buy_reserve
+
+    wallet = ledger(tmp_path)
+    fees = FeeSchedule("quadratic", D(1))
+    levels = book(asks=(("0.41", "1"), ("0.51", "1"), ("0.53", "1")))
+    wallet.fund(OWNER, estimate_buy_reserve(fees, D("0.41"), D("1"), 1))
+    receipt = execute(wallet, quantity=D(1), limit_price=D("0.41"), fees=fees, book=levels)
+    assert receipt["status"] == "filled"
+    assert -D(receipt["cash_change"]) == estimate_buy_cost(fees, D("0.41"), D(1))
