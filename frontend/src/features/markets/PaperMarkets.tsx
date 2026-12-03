@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
@@ -191,7 +191,9 @@ function Runs() {
 
 export function PredictionRunsPanel({ initiallyOpen = false }: { initiallyOpen?: boolean }) {
   const [open, setOpen] = useState(initiallyOpen);
-  return <section className="market-panel market-paper" aria-label="Prediction paper runs">
+  const region = useRef<HTMLElement>(null);
+  useEffect(() => { if (initiallyOpen) region.current?.focus(); }, [initiallyOpen]);
+  return <section className="market-panel market-paper" aria-label="Prediction paper runs" ref={region} tabIndex={-1}>
     <h2><button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>Prediction paper runs</button></h2>
     {open && <Runs />}
   </section>;
