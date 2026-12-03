@@ -1202,11 +1202,31 @@ def _default_fetch(venue: str, pair: str, tf: str, transport, *, include_forming
     The scheduled tick's venue set and its dispatch live in
     `krellbot.data.scheduled_venues` (`fetch_public_candles`); this name stays
     the tick's seam, so tests and the scheduler keep injecting or reaching it
-    here. Behaviour is unchanged.
+    here. Coinbase given the default transport gets its own public transport
+    (`_public_candle_transport`); every other call passes through unchanged.
     """
     from krellbot.data import scheduled_venues
 
+    transport = _public_candle_transport(venue, transport)
     return scheduled_venues.fetch_public_candles(venue, pair, tf, transport, include_forming=include_forming)
+
+
+def _public_candle_transport(venue: str, transport):
+    """The transport `venue`'s public candle fetch should use, given the caller's.
+
+    Coinbase's candle fetch calls `get(url, params)` and needs the params in
+    the query string. The default execution transport (`_default_transport()`,
+    Kraken's `get(url, headers)`) would send them as headers, so for Coinbase
+    that one transport becomes `coinbase_public.HttpTransport`. Every other
+    venue, and any injected transport, is returned unchanged.
+    """
+    from krellbot.venues.kraken import HttpTransport as KrakenHttpTransport
+
+    if venue == "coinbase" and isinstance(transport, KrakenHttpTransport):
+        from krellbot.data.coinbase_public import HttpTransport
+
+        return HttpTransport()
+    return transport
 
 
 class _PaperPriceFetch:
