@@ -273,12 +273,44 @@ def test_a_third_stop_on_one_pair_and_bar_takes_the_next_free_suffix(tmp_path: P
     assert venue.balances()["ETH"] == 0
 
 
+def test_a_double_stop_on_a_later_bar_takes_the_lowest_free_suffix_for_that_bar(tmp_path: Path) -> None:
+    """An earlier bar's stop fill does not count toward a later bar's suffix: that bar's second fill is ``-2``."""
+    clock = {"now": (_bar(1) + HOUR_MS // 2) / 1000}
+    feed = {"candles": [_Candle(_bar(0), "99.5"), _Candle(_bar(1), "50")]}
+    rules = PairRules(ordermin=Decimal("0.0001"), costmin=Decimal(1), lot_decimals=5, price_decimals=2)
+    venue = PaperVenue(
+        "coinbase",
+        rules_provider=lambda _pair: rules,
+        candle_reader=lambda _venue, _pair: feed["candles"],
+        home=tmp_path,
+        starting_cash=Decimal(10_000),
+        clock=lambda: clock["now"],
+        timeframe_for_pair=lambda _pair: "1h",
+    )
+    venue.place_entry_with_stop("entry-0", Decimal(1), Decimal(95), pair="ETH-USD")
+    venue.snapshot()  # forming bar 1 fills it
+
+    clock["now"] = (_bar(2) + HOUR_MS // 2) / 1000
+    feed["candles"] = [*feed["candles"], _Candle(_bar(2), "50")]
+    for n in (1, 2):
+        venue.place_entry_with_stop(f"entry-{n}", Decimal(1), Decimal(95), pair="ETH-USD")
+        venue.snapshot()  # forming bar 2 fills it
+
+    stops = [(f.id, f.order_coid) for f in venue.snapshot().recent_fills if f.coid.startswith("stop-")]
+    assert stops == [
+        (f"stop-ETH-USD-{_bar(1)}", "entry-0"),
+        (f"stop-ETH-USD-{_bar(2)}", "entry-1"),
+        (f"stop-ETH-USD-{_bar(2)}-2", "entry-2"),
+    ]
+
+
 def test_the_replay_comparison_reads_the_bar_of_a_suffixed_stop_fill_id() -> None:
-    """M31.8 reads the trigger bar from the fill id; a second stop on that bar names the same bar."""
-    first, second = f"stop-ETH-USD-{_bar(6)}", f"stop-ETH-USD-{_bar(6)}-2"
+    """M31.8 reads the trigger bar from the fill id; a second or third stop on that bar names the same bar."""
+    first, second, third = (f"stop-ETH-USD-{_bar(6)}{suffix}" for suffix in ("", "-2", "-3"))
     stops = {
         first: {"price": "94.52", "qty": "4.0", "stop_price": "95.00"},
         second: {"price": "94.52", "qty": "3.9", "stop_price": "95.04"},
+        third: {"price": "94.50", "qty": "3.8", "stop_price": "95.06"},
     }
-    out = _paper_stops({"stop_fill_ids": [first, second]}, Decimal("7.9"), "ETH-USD", stops)
-    assert [(s["trigger_bar_ts"], s["qty"]) for s in out] == [(_bar(6), "4.0"), (_bar(6), "3.9")]
+    out = _paper_stops({"stop_fill_ids": [first, second, third]}, Decimal("11.7"), "ETH-USD", stops)
+    assert [(s["trigger_bar_ts"], s["qty"]) for s in out] == [(_bar(6), "4.0"), (_bar(6), "3.9"), (_bar(6), "3.8")]
