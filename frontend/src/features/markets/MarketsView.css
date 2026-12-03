@@ -26,3 +26,15 @@
   .market-view button, .market-view select, .market-view input, .market-list a, .market-heading a { min-height: 44px; }
   .market-list a, .market-heading a { display: flex; align-items: center; }
 }
+.market-arm, .market-arm fieldset { display: grid; gap: 1rem; }
+.market-arm { margin-top: 1rem; }
+.market-arm fieldset { border: 0; border-block-start: 1px solid var(--line); padding: 1rem 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+.market-arm legend { padding: .3rem .5rem .3rem 0; font-weight: 700; }
+.market-arm label { display: grid; gap: .4rem; }
+.market-arm input { min-width: 0; }
+.market-arm button[type=submit] { justify-self: start; background: var(--action-primary-bg); color: var(--action-primary-text); }
+.market-run { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
+.market-run summary { cursor: pointer; padding: .6rem 0; }
+.market-paper button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-control); padding: .5rem .8rem; min-height: 44px; }
+.market-paper h2 button { background: transparent; border: 0; padding-left: 0; }
+.market-paper [role="alert"] { color: var(--caution-text); }
