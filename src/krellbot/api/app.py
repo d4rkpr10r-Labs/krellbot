@@ -158,6 +158,7 @@ class _AppState:
     # Test hook for ``positions.close``: ``armed_list -> (venue_obj, reader)``;
     # None builds the scheduler's own venue (``cli.venue_for_tick``).
     close_venue_opener: object = field(default=None)
+    prediction_transport: object = None  # injectable public GET transport for prediction markets
     keys_transport: object = field(default=None)  # injectable venue transport for keys routes
     catalogue_transport: object = field(default=None)  # injectable signed-catalogue fetch
     checkout_transport: object = field(default=None)  # injectable payment transport (fake in CI)
@@ -1634,7 +1635,10 @@ def create_app(
     )
     app.state.krellbot = state
 
+    from krellbot.api import predictions as _predictions
     from krellbot.api import static as _static
+
+    _predictions.register(app)
 
     _static.register(
         app,
