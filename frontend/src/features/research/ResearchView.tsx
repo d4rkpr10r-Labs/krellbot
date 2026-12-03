@@ -40,6 +40,7 @@ import {
   type ResearchAnalytics,
   type ResearchBatch,
   type ResearchBatchMember,
+  readResearchCoverage,
   researchCoverageLine,
   researchCoverageMissingBars,
   researchCoverageMissingTitle,
@@ -62,6 +63,7 @@ import {
   type StoredResult,
 } from "./client";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { getCsrf } from "../../session";
 import { plainTime } from "../../components/format/timeFormat";
 import {
   EquityCurveChart,
@@ -1938,6 +1940,9 @@ export function ResearchView({
           </label>
         </section>
       </div>
+
+      {/* M31.7: fetch public candle history into a dataset (its own block at the end of this file). */}
+      <HistoryFetchPanel onUseDataset={setDatasetPath} />
 
       <div
         className="kbot-research__inuse"
@@ -6734,3 +6739,463 @@ function PortfolioPanel({
     </section>
   );
 }
+
+// ---- M31.7 · Fetch public candle history -----------------------------------
+//
+// Decision 19: a web job the user starts, limited to the public candle hosts
+// the scheduled tick already contacts and research accepts, disclosed in
+// docs/telemetry.md. The form posts one `data.fetch_history` job, waits for
+// it, and offers the stored content-addressed dataset as the research data.
+// Nothing is asked of the workstation until Fetch is pressed.
+
+const HISTORY_TITLE = "Fetch public candles";
+const HISTORY_SUMMARY = "Public market data · only when you press Fetch";
+const HISTORY_NOTE =
+  "Store the closed candles of one market and window on this computer, then use them as research data. " +
+  "Only closed bars are stored, never the bar still forming.";
+const HISTORY_POLL_MS = 250;
+const HISTORY_JOB_KIND = "data.fetch_history";
+const HISTORY_CORRELATION_ID = "research-history";
+const HISTORY_TERMINAL_STATES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
+const HISTORY_TIMEFRAMES: readonly string[] = ["1h", "4h", "1d"];
+
+type HistoryVenue = { venue: string; label: string; host: string; example: string; reach: string };
+
+/** The venues the tick already fetches and research accepts, with the public host each request goes to. */
+const HISTORY_VENUES: ReadonlyArray<HistoryVenue> = [
+  {
+    venue: "kraken",
+    label: "Kraken",
+    host: "api.kraken.com",
+    example: "XBTUSD",
+    reach: "Kraken serves only its latest 720 bars.",
+  },
+  {
+    venue: "coinbase",
+    label: "Coinbase",
+    host: "api.coinbase.com",
+    example: "BTC-USD",
+    reach: "Coinbase is asked for at most 300 bars a request.",
+  },
+];
+
+const HISTORY_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const HISTORY_DAY_MS = 86_400_000;
+
+/** Midnight UTC of a `YYYY-MM-DD` field, or `null`. */
+function historyDayStartMs(text: string): number | null {
+  const match = HISTORY_DAY_RE.exec(text);
+  if (!match) {
+    return null;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const ms = Date.UTC(year, month - 1, day);
+  const check = new Date(ms);
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+    return null;
+  }
+  return ms;
+}
+
+type HistoryDataset = {
+  datasetId: string;
+  datasetCsv: string;
+  host: string;
+  rows: number | null;
+};
+
+type HistoryFailure = { message: string; code: string | null };
+
+type HistoryState =
+  | { status: "idle" }
+  | { status: "submitting" }
+  | { status: "waiting"; jobId: string; host: string }
+  | { status: "reading"; jobId: string }
+  | { status: "stored"; jobId: string; dataset: HistoryDataset; coverage: ResearchCoverage | null }
+  | { status: "cancelled" }
+  | { status: "failed"; failure: HistoryFailure };
+
+async function historyCall(path: string, init?: RequestInit): Promise<{ status: number; body: unknown }> {
+  const response = await fetch(path, { credentials: "include", ...init });
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  return { status: response.status, body };
+}
+
+function historyPost(path: string, body: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+  return historyCall(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Krellbot-CSRF": getCsrf() },
+    body: JSON.stringify(body),
+  });
+}
+
+function historyRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** A refusal or job error in the server's own words; the code goes under Details. */
+function historyFailure(value: unknown, fallback: string): HistoryFailure {
+  const record = historyRecord(value);
+  const message = record !== null && typeof record.message === "string" && record.message ? record.message : fallback;
+  const code = record !== null && typeof record.code === "string" && record.code ? record.code : null;
+  return { message, code };
+}
+
+function readHistoryDataset(value: unknown): HistoryDataset | null {
+  const record = historyRecord(value);
+  if (
+    record === null ||
+    typeof record.dataset_id !== "string" ||
+    typeof record.dataset_csv !== "string" ||
+    typeof record.host !== "string" ||
+    record.dataset_id === "" ||
+    record.dataset_csv === ""
+  ) {
+    return null;
+  }
+  const rows = typeof record.rows === "number" && Number.isSafeInteger(record.rows) ? record.rows : null;
+  return { datasetId: record.dataset_id, datasetCsv: record.dataset_csv, host: record.host, rows };
+}
+
+/** What was stored, in words: the bar count when the store names it. */
+function historyStoredWords(dataset: HistoryDataset): string {
+  if (dataset.rows === null) {
+    return `Stored the closed bars from ${dataset.host}.`;
+  }
+  return `Stored ${dataset.rows} closed ${dataset.rows === 1 ? "bar" : "bars"} from ${dataset.host}.`;
+}
+
+function historyWait(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function HistoryFetchPanel({ onUseDataset }: { onUseDataset: (path: string) => void }): JSX.Element {
+  const [venue, setVenue] = useState(HISTORY_VENUES[0].venue);
+  const [pair, setPair] = useState("");
+  const [timeframe, setTimeframe] = useState(HISTORY_TIMEFRAMES[0]);
+  const [firstDay, setFirstDay] = useState("");
+  const [lastDay, setLastDay] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [state, setState] = useState<HistoryState>({ status: "idle" });
+  const [used, setUsed] = useState(false);
+  // Each fetch gets a token; a newer fetch or an unmount ends an older one's polling.
+  const runRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      runRef.current += 1;
+    };
+  }, []);
+
+  const chosen = HISTORY_VENUES.find((v) => v.venue === venue) ?? HISTORY_VENUES[0];
+  const busy = state.status === "submitting" || state.status === "waiting" || state.status === "reading";
+
+  const follow = async (run: number, jobId: string, host: string): Promise<void> => {
+    setState({ status: "waiting", jobId, host });
+    for (;;) {
+      if (runRef.current !== run) {
+        return;
+      }
+      let snap: { status: number; body: unknown };
+      try {
+        snap = await historyCall(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
+      } catch {
+        snap = { status: 0, body: null };
+      }
+      if (runRef.current !== run) {
+        return;
+      }
+      const job = historyRecord(snap.body);
+      const jobState = snap.status === 200 && job !== null && typeof job.state === "string" ? job.state : null;
+      if (jobState === null) {
+        setState({ status: "failed", failure: { message: "Reading the fetch job failed. Try again.", code: null } });
+        return;
+      }
+      if (HISTORY_TERMINAL_STATES.has(jobState)) {
+        if (jobState === "cancelled") {
+          setState({ status: "cancelled" });
+          return;
+        }
+        if (jobState !== "succeeded") {
+          setState({
+            status: "failed",
+            failure: historyFailure(job?.error, "The fetch did not finish. Nothing was added to your datasets."),
+          });
+          return;
+        }
+        break;
+      }
+      await historyWait(HISTORY_POLL_MS);
+    }
+    setState({ status: "reading", jobId });
+    const base = `/api/v1/jobs/${encodeURIComponent(jobId)}`;
+    let dataset: HistoryDataset | null = null;
+    let coverage: ResearchCoverage | null = null;
+    try {
+      const [datasetRead, coverageRead] = await Promise.all([
+        historyCall(`${base}/dataset`),
+        historyCall(`${base}/coverage`),
+      ]);
+      dataset = datasetRead.status === 200 ? readHistoryDataset(datasetRead.body) : null;
+      coverage = coverageRead.status === 200 ? readResearchCoverage(coverageRead.body) : null;
+    } catch {
+      dataset = null;
+    }
+    if (runRef.current !== run) {
+      return;
+    }
+    if (dataset === null) {
+      setState({
+        status: "failed",
+        failure: { message: "The fetch finished, but its dataset could not be read. Try again.", code: null },
+      });
+      return;
+    }
+    setState({ status: "stored", jobId, dataset, coverage });
+  };
+
+  const handleFetch = async (): Promise<void> => {
+    const symbol = pair.trim().toUpperCase();
+    if (symbol === "") {
+      setFormError(`Enter the market symbol, like ${chosen.example}.`);
+      return;
+    }
+    const first = historyDayStartMs(firstDay);
+    const last = historyDayStartMs(lastDay);
+    if (first === null || last === null || first > last) {
+      setFormError("Pick a first and a last day, the first on or before the last.");
+      return;
+    }
+    setFormError(null);
+    setUsed(false);
+    runRef.current += 1;
+    const run = runRef.current;
+    setState({ status: "submitting" });
+    let posted: { status: number; body: unknown };
+    try {
+      posted = await historyPost("/api/v1/data/jobs", {
+        kind: HISTORY_JOB_KIND,
+        correlation_id: HISTORY_CORRELATION_ID,
+        venue: chosen.venue,
+        pair: symbol,
+        timeframe,
+        from_ms: first,
+        to_ms: last + HISTORY_DAY_MS - 1,
+      });
+    } catch {
+      posted = { status: 0, body: null };
+    }
+    if (runRef.current !== run) {
+      return;
+    }
+    const job = historyRecord(posted.body);
+    if (posted.status !== 200 || job === null || typeof job.id !== "string" || job.id === "") {
+      setState({
+        status: "failed",
+        failure:
+          posted.status === 0
+            ? { message: "The workstation did not answer. Nothing was fetched.", code: null }
+            : historyFailure(posted.body, `The fetch was refused (${posted.status}). Nothing was fetched.`),
+      });
+      return;
+    }
+    await follow(run, job.id, chosen.host);
+  };
+
+  const handleCancel = async (jobId: string): Promise<void> => {
+    try {
+      await historyPost(`/api/v1/jobs/${encodeURIComponent(jobId)}/cancel`, {});
+    } catch {
+      // The job's own state says whether the cancel landed; polling reads it.
+    }
+  };
+
+  return (
+    <section className="kbot-research__panel kbot-research__history" data-testid="research-history-fetch">
+      <DisclosureSection
+        bare
+        title={HISTORY_TITLE}
+        summary={HISTORY_SUMMARY}
+        forceOpen={state.status !== "idle" || formError !== null}
+        data-testid="research-history-fetch-disclosure"
+      >
+        <p className="kbot-research__panel-note">{HISTORY_NOTE}</p>
+        <div className="kbot-research__window-ms">
+          <label className="kbot-research__field" htmlFor="kbot-research-history-venue">
+            <span className="kbot-research__field-label">Exchange</span>
+            <select
+              id="kbot-research-history-venue"
+              className="kbot-research__input"
+              value={venue}
+              disabled={busy}
+              onChange={(event: ChangeEvent<HTMLSelectElement>) => setVenue(event.target.value)}
+            >
+              {HISTORY_VENUES.map((option) => (
+                <option key={option.venue} value={option.venue}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="kbot-research__field" htmlFor="kbot-research-history-pair">
+            <span className="kbot-research__field-label">Market symbol</span>
+            <input
+              id="kbot-research-history-pair"
+              className="kbot-research__input"
+              type="text"
+              value={pair}
+              placeholder={chosen.example}
+              disabled={busy}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => setPair(event.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+        </div>
+        <label className="kbot-research__field" htmlFor="kbot-research-history-timeframe">
+          <span className="kbot-research__field-label">Bar interval</span>
+          <select
+            id="kbot-research-history-timeframe"
+            className="kbot-research__input"
+            value={timeframe}
+            disabled={busy}
+            onChange={(event: ChangeEvent<HTMLSelectElement>) => setTimeframe(event.target.value)}
+          >
+            {HISTORY_TIMEFRAMES.map((tf) => (
+              <option key={tf} value={tf}>
+                {tf}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="kbot-research__window-ms">
+          <label className="kbot-research__field" htmlFor="kbot-research-history-first">
+            <span className="kbot-research__field-label">First day (UTC)</span>
+            <input
+              id="kbot-research-history-first"
+              className="kbot-research__input"
+              type="date"
+              value={firstDay}
+              disabled={busy}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => setFirstDay(event.target.value)}
+            />
+          </label>
+          <label className="kbot-research__field" htmlFor="kbot-research-history-last">
+            <span className="kbot-research__field-label">Last day (UTC)</span>
+            <input
+              id="kbot-research-history-last"
+              className="kbot-research__input"
+              type="date"
+              value={lastDay}
+              disabled={busy}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => setLastDay(event.target.value)}
+            />
+          </label>
+        </div>
+        <p className="kbot-research__hint" data-testid="research-history-host">
+          {`Fetch asks ${chosen.host} for public ${chosen.label} candles. ${chosen.reach} `}
+          No keys or account details are sent.
+        </p>
+        <div className="kbot-research__runbar">
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-history-fetch-start"
+            aria-busy={busy}
+            disabled={busy}
+            onClick={() => {
+              void handleFetch();
+            }}
+          >
+            {busy ? "Fetching…" : "Fetch candles"}
+          </button>
+          {state.status === "waiting" ? (
+            <button
+              type="button"
+              className="kbot-research__action"
+              data-testid="research-history-cancel"
+              onClick={() => {
+                void handleCancel(state.jobId);
+              }}
+            >
+              Cancel fetch
+            </button>
+          ) : null}
+        </div>
+        {formError !== null ? (
+          <p className="kbot-research__error" role="alert" data-testid="research-history-form-error">
+            {formError}
+          </p>
+        ) : null}
+        {state.status === "waiting" || state.status === "reading" ? (
+          <p className="kbot-research__status" data-testid="research-history-status" aria-live="polite">
+            <span className="kbot-research__status-dot" aria-hidden="true" />
+            {state.status === "waiting" ? `Fetching from ${state.host}…` : "Reading the stored dataset…"}
+          </p>
+        ) : null}
+        {state.status === "cancelled" ? (
+          <p className="kbot-research__status" data-testid="research-history-cancelled">
+            Fetch cancelled. Nothing was added to your datasets.
+          </p>
+        ) : null}
+        {state.status === "failed" ? (
+          <>
+            <p className="kbot-research__error" role="alert" data-testid="research-history-error">
+              {state.failure.message}
+            </p>
+            {state.failure.code !== null ? (
+              <SweepCodeDetails code={state.failure.code} testId="research-history-error-code" />
+            ) : null}
+          </>
+        ) : null}
+        {state.status === "stored" ? (
+          <div className="kbot-research__sweep-result" data-testid="research-history-result">
+            <p className="kbot-research__sweep-best" data-testid="research-history-stored">
+              {historyStoredWords(state.dataset)}
+            </p>
+            <p className="kbot-research__hint">
+              Dataset id{" "}
+              <code className="kbot-research__result-context-value" data-testid="research-history-dataset-id">
+                {state.dataset.datasetId}
+              </code>
+            </p>
+            <p className="kbot-research__hint" data-testid="research-history-coverage">
+              {state.coverage === null ? "Coverage unavailable." : researchCoverageLine(state.coverage)}
+            </p>
+            <div className="kbot-research__runbar">
+              <button
+                type="button"
+                className="kbot-research__action"
+                data-testid="research-history-use"
+                onClick={() => {
+                  onUseDataset(state.dataset.datasetCsv);
+                  setUsed(true);
+                }}
+              >
+                Use as research data
+              </button>
+              {used ? (
+                <span className="kbot-research__hint" data-testid="research-history-used" aria-live="polite">
+                  Set as the dataset for the next run.
+                </span>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+      </DisclosureSection>
+    </section>
+  );
+}
+
+// ---- end M31.7 ---------------------------------------------------------------

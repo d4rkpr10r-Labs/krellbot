@@ -2861,6 +2861,105 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    # --- M31.7: fetch public candle history (a data job) ----------------------
+    # Decision 19: a web job the user starts, limited to the public candle
+    # hosts the scheduled tick already contacts (kraken, coinbase) and
+    # disclosed in docs/telemetry.md. No CLI command. The job layer and the
+    # fetch live in api/jobs.py (``data.fetch_history``) and
+    # application/history_fetch.py.
+
+    def _history_refusal(code: str, message: str) -> JSONResponse:
+        return JSONResponse({"schema_version": SCHEMA_VERSION, "code": code, "message": message}, status_code=400)
+
+    @app.post("/api/v1/data/jobs")
+    async def data_jobs(request: Request) -> Response:
+        """Start a data.fetch_history job: one bounded window of public closed candles.
+
+        Behind the state-change gate (session, CSRF, loopback origin). A body
+        that is not a JSON object, a kind other than ``data.fetch_history``,
+        a venue the tick does not fetch or research does not take, a symbol
+        or timeframe it cannot serve, or an unbounded or absurd window is a
+        400 in the house shape, in fixed words, before a job exists: nothing
+        is fetched. The job stores only the validated fields.
+        """
+
+        from krellbot.api import jobs as kb_jobs
+        from krellbot.application import history_fetch
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+        try:
+            payload = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            payload = None
+        if not isinstance(payload, dict):
+            return _history_refusal(history_fetch.CODE_INVALID_REQUEST, history_fetch.INVALID_REQUEST_MESSAGE)
+        kind = payload.get("kind", kb_jobs.JOB_KIND_DATA_FETCH_HISTORY)
+        if not isinstance(kind, str):
+            return _history_refusal(history_fetch.CODE_INVALID_REQUEST, history_fetch.INVALID_REQUEST_MESSAGE)
+        if kind not in kb_jobs.DATA_JOB_KINDS:
+            return _history_refusal(JOB_ERROR_UNSUPPORTED_KIND, kb_jobs.DATA_UNSUPPORTED_KIND_MESSAGE)
+        fetch, refusal = history_fetch.parse_history_request(payload, now=history_fetch.now_ms())
+        if refusal is not None or fetch is None:
+            refusal = refusal or {
+                "code": history_fetch.CODE_INVALID_REQUEST,
+                "message": history_fetch.INVALID_REQUEST_MESSAGE,
+            }
+            return _history_refusal(refusal["code"], refusal["message"])
+        correlation_id = payload.get("correlation_id")
+        try:
+            job = s.jobs.submit(
+                kind=kind,
+                correlation_id=correlation_id if isinstance(correlation_id, str) else "",
+                request=fetch.to_payload(),
+            )
+        except QueueFull as qf:
+            return JSONResponse(
+                {"code": qf.code, "message": qf.message, "schema_version": SCHEMA_VERSION},
+                status_code=429,
+            )
+        return JSONResponse(job.to_dict(), status_code=200)
+
+    @app.get("/api/v1/jobs/{job_id}/dataset")
+    async def get_job_dataset(request: Request, job_id: str) -> Response:
+        """Serve the dataset a succeeded data.fetch_history job stored, read-only.
+
+        Same session gate as the result route (``_gate_get``). Names the
+        ``dataset_id``, the content-addressed CSV ``datasets.json`` maps it
+        to, the market, the public host it came from and the stored row
+        count; the coverage is at ``/coverage``. An unknown job is 404
+        ``not_found``; any other job, or a dataset no longer on record, is
+        404 ``dataset_unavailable``.
+        """
+
+        from krellbot.api import jobs as kb_jobs
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        if s.jobs.get(job_id) is None:
+            return JSONResponse({"code": JOB_ERROR_NOT_FOUND, "message": "job not found"}, status_code=404)
+        dataset = await asyncio.to_thread(s.jobs.dataset_for, job_id)
+        if dataset is None:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": kb_jobs.JOB_ERROR_DATASET_UNAVAILABLE,
+                    "message": kb_jobs.DATASET_UNAVAILABLE_MESSAGE,
+                },
+                status_code=404,
+            )
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, "job_id": job_id, **dataset},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # --- end M31.7 -----------------------------------------------------------
+
     @app.get("/api/v1/jobs/{job_id}/batch")
     async def get_job_batch(request: Request, job_id: str) -> Response:
         """Serve a research.batch job's members, read-only.

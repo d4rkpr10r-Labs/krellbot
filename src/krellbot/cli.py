@@ -1199,49 +1199,14 @@ PAPER_ONLY_TICK_REFUSED = "This is a paper-only release. The live tick was refus
 def _default_fetch(venue: str, pair: str, tf: str, transport, *, include_forming: bool = False):
     """Dispatch to the real public fetch for `venue`.
 
-    `transport` is unused for Kraken (its public fetch talks urllib directly);
-    it is required for Coinbase, Binance, and MEXC. Tests inject their own `fetch` so the real
-    HTTP functions are never called from the test suite.
-
-    ``include_forming`` keeps the in-progress bar for paper fill pricing; the
-    default closed-only path stays for research / signal evaluation.
+    The scheduled tick's venue set and its dispatch live in
+    `krellbot.data.scheduled_venues` (`fetch_public_candles`); this name stays
+    the tick's seam, so tests and the scheduler keep injecting or reaching it
+    here. Behaviour is unchanged.
     """
-    from krellbot.data import drop_future, fetch_coinbase_candles, fetch_kraken_ohlc
+    from krellbot.data import scheduled_venues
 
-    if venue == "kraken":
-        return fetch_kraken_ohlc(pair, tf, include_forming=include_forming)
-    if venue == "coinbase":
-        candles = fetch_coinbase_candles(pair, tf, transport)
-        if include_forming:
-            import time
-
-            return drop_future(candles, time.time_ns() // 1_000_000)
-        return candles
-    if venue == "binance":
-        from krellbot.data.binance_public import fetch_binance_candles
-
-        return fetch_binance_candles(pair, tf, transport, include_forming=include_forming)
-    if venue == "mexc":
-        from krellbot.data.mexc_public import fetch_mexc_candles
-
-        return fetch_mexc_candles(pair, tf, transport, include_forming=include_forming)
-    from krellbot.data.spot_public import SPOT_FEEDS, fetch_spot_candles
-
-    if venue in SPOT_FEEDS and venue in kb_secrets.VENUES:
-        candles = fetch_spot_candles(venue, pair, tf, transport, include_forming=include_forming)
-        if include_forming:
-            import time
-
-            from krellbot.data.candles import TF_MS
-
-            # A paper tick must have a completed signal bar from the most
-            # recently finished interval. Historical research has no such gate.
-            now_ms = time.time_ns() // 1_000_000
-            period = TF_MS[tf]
-            if not any(period <= now_ms - candle.ts_ms < 2 * period for candle in candles):
-                raise ValueError("stale public signal candles")
-        return candles
-    raise ValueError(f"unsupported venue for fetch: {venue!r}")
+    return scheduled_venues.fetch_public_candles(venue, pair, tf, transport, include_forming=include_forming)
 
 
 class _PaperPriceFetch:
