@@ -29,7 +29,7 @@ Required keys: `schema_version`, `id`, `version`, `label`, `author`, `timeframe`
   nest with `{all: [...]}` or `{any: [...]}` up to depth 3.
 - `risk.max_account_pct` is an integer 1 to 100. `risk.stop` is either
   `{type: pct, pct: number}` or `{type: atr, len: int, mult: number}`.
-- `markets` is 1 to 4 items of `{venue: kraken|coinbase|binance|gate|pionex|okx|bybit|kucoin|ourbit|toobit|xt|mexc|deepcoin|lbank|bitget|htx|btcc|cryptocom|binanceus, pair: ...}`.
+- `markets` is 1 to 4 items of `{venue: kraken|coinbase|binance|gate|pionex|okx|bybit|kucoin|ourbit|toobit|xt|mexc|deepcoin|lbank|bitget|htx|btcc|cryptocom|binanceus|phemex, pair: ...}`.
 - `parameters` is optional. It declares the numbers a sweep may vary; see
   [Sweep parameters](#sweep-parameters).
 
@@ -44,6 +44,7 @@ enum). Do not admit a new id in the schema without updating this section.
 | `kraken`   | Kraken spot       | Venue asset-pair alt/name | `SUIUSD`, `XXBTZUSD` |
 | `coinbase` | Coinbase Advanced | `BASE-QUOTE` product id   | `BTC-USD` |
 | `binance`  | Binance-class spot| Concatenated `BASEQUOTE` (no hyphen); uppercase alphanumerics | `BTCUSDT` |
+| `phemex` | Phemex spot | BTC/USDT spot product `sBTCUSDT` | `BTCUSDT` |
 | `binanceus` | Binance.US spot | Concatenated USD pair on the US venue | `BTCUSD` |
 | `gate`     | Gate spot         | Pack `BASE-QUOTE`; venue `BASE_QUOTE` | `BTC-USDT` |
 | `pionex`   | Pionex spot       | Pack `BASE-QUOTE`; venue `BASE_QUOTE` | `BTC-USDT` |

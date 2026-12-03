@@ -105,6 +105,14 @@ SPOT_FEEDS = {
     "binanceus": SpotFeed(
         "BTCUSD", "https://api.binance.us/api/v3/klines", ("symbol", "BTCUSD"), "interval", _HOURS, 1000
     ),
+    "phemex": SpotFeed(
+        "BTCUSDT",
+        "https://api.phemex.com/exchange/public/md/v2/kline",
+        ("symbol", "sBTCUSDT"),
+        "resolution",
+        {"1h": "3600", "4h": "14400", "1d": "86400"},
+        1000,
+    ),
     "bingx": SpotFeed(
         "BTC-USDT",
         "https://open-api.bingx.com/openApi/spot/v1/market/kline",
@@ -183,6 +191,9 @@ def _rows(venue: str, payload: Any, feed: SpotFeed, interval: str) -> Any:
             and result.get("symbol") == symbol
         ):
             return result["list"]
+    elif venue == "phemex":
+        if type(payload.get("code")) is int and payload["code"] == 0:
+            return payload["data"]["rows"]
     elif venue == "cryptocom":
         result = payload.get("result", {})
         if (
@@ -205,7 +216,7 @@ def _rows(venue: str, payload: Any, feed: SpotFeed, interval: str) -> Any:
     raise ValueError("spot candles: exchange refused request or returned another market")
 
 
-def _values(venue: str, row: Any) -> tuple[Candle, bool]:
+def _values(venue: str, row: Any, interval: str) -> tuple[Candle, bool]:
     """Opening timestamp (milliseconds), OHLC, base volume and provider confirmation."""
     confirmed = True
     if venue in {"cryptocom", "htx", "coinex"}:
@@ -229,6 +240,10 @@ def _values(venue: str, row: Any) -> tuple[Candle, bool]:
                 if row[7] not in ("true", "false"):
                     raise ValueError("spot candles: invalid close flag")
                 confirmed = row[7] == "true"
+        elif venue == "phemex":
+            from krellbot.data.phemex import decode_kline
+
+            ts, op, high, low, close, volume = decode_kline(row, int(interval))
         elif venue == "kucoin":
             ts, op, close, high, low, volume = row[:6]
         else:
@@ -239,7 +254,7 @@ def _values(venue: str, row: Any) -> tuple[Candle, bool]:
             confirmed = row[8] == "1"
     if type(ts) not in (int, str) or not str(ts).isascii() or not str(ts).isdigit():
         raise ValueError("spot candles: invalid opening timestamp")
-    ts_ms = int(ts) * (1000 if venue in {"gate", "htx", "kucoin", "lbank", "bitmart"} else 1)
+    ts_ms = int(ts) * (1000 if venue in {"gate", "htx", "kucoin", "lbank", "bitmart", "phemex"} else 1)
     op, high, low, close, volume = (Decimal(str(value)) for value in (op, high, low, close, volume))
     if not all(x.is_finite() for x in (op, high, low, close, volume)):
         raise ValueError("spot candles: non-finite value")
@@ -270,7 +285,7 @@ def fetch_spot_candles(
             raise ValueError("spot candles: invalid response length")
         candles = {}
         for row in rows:
-            candle, confirmed = _values(venue, row)
+            candle, confirmed = _values(venue, row, interval)
             forming = is_forming(candle, timeframe, now)
             if candle.ts_ms > now or (forming and not include_forming) or (not forming and not confirmed):
                 continue

@@ -103,7 +103,9 @@ _HUMAN_PAIR = re.compile(r"([A-Z0-9]{2,12})[/-]([A-Z0-9]{2,12})")
 # A venue's own spot symbol, accepted as is where the venue writes one without a separator.
 _BARE_SYMBOL = re.compile(r"[A-Z0-9]{4,20}")
 _KRAKEN_BASES = {"BTC": "XBT", "DOGE": "XDG"}
-_BARE_SYMBOL_VENUES = frozenset({"kraken", "binance", "mexc", "binanceus", "bitget", "bybit", "coinex", "htx", "weex"})
+_BARE_SYMBOL_VENUES = frozenset(
+    {"kraken", "binance", "mexc", "binanceus", "bitget", "bybit", "coinex", "htx", "phemex", "weex"}
+)
 _DASHED_SPOT_VENUES = frozenset({"coinbase", "okx", "kucoin", "gate", "cryptocom", "lbank", "bingx", "bitmart"})
 
 
@@ -282,6 +284,7 @@ class InstrumentRulesV1:
             "btcc",
             "cryptocom",
             "binanceus",
+            "phemex",
         ):
             raise ValueError(f"instrument: unsupported venue {self.venue!r}")
 
@@ -338,6 +341,10 @@ class InstrumentMetadataClient:
             return self._fetch_kraken(canonical_pair)
         if venue == "coinbase":
             return self._fetch_coinbase(canonical_pair)
+        if venue == "phemex":
+            from krellbot.data.phemex import fetch_rules
+
+            return fetch_rules(canonical_pair, self._transport, self._clock(), self._ttl_seconds)
         if venue in {"binance", "binanceus"}:
             return self._fetch_binance(venue, canonical_pair)
         if venue == "gate":

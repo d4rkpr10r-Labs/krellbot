@@ -39,6 +39,7 @@ PAPER_ONLY_VENUES: Final[frozenset[str]] = frozenset(
         "btcc",
         "cryptocom",
         "binanceus",
+        "phemex",
     }
 )
 

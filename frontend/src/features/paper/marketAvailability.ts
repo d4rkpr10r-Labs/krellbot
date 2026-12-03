@@ -3,7 +3,7 @@ const scheduledMarkets: Record<string, readonly string[]> = {
   kraken: ["XXBTZUSD", "SUIUSD", "ETHUSD"], coinbase: ["BTC-USD", "ETH-USD"], binance: ["BTCUSDT"],
   mexc: ["BTCUSDT"], gate: ["BTC-USDT"], okx: ["BTC-USDT"], bybit: ["BTCUSDT"],
   kucoin: ["BTC-USDT"], lbank: ["BTC-USDT"], bitget: ["BTCUSDT"], htx: ["BTCUSDT"],
-  cryptocom: ["BTC-USDT"], binanceus: ["BTCUSD"],
+  cryptocom: ["BTC-USDT"], binanceus: ["BTCUSD"], phemex: ["BTCUSDT"],
 };
 const replayMarkets: Record<string, string> = {
   pionex: "BTC-USDT", ourbit: "BTCUSDT", toobit: "BTCUSDT", xt: "BTCUSDT",
