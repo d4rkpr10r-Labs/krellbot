@@ -31,8 +31,16 @@ with the workstation CSRF token. The simple strategy form still accepts its exis
 To export, read `pack` and `pack_revision` from `GET /api/v1/prediction-paper/runs/{run_id}`.
 This local read also works offline. An expired pack remains available for inspection.
 
+## Share a strategy or replay observations
+
+A version 2 event-contract pack pins one provider and one immutable market ID. It carries the forecast, input version, timestamps, minimum edge, quantity limit and separate capital and loss limits. The tightest capital or loss limit caps the simulated account. Import the pack on its contract page, review it and explicitly arm it. The Run view exports the strategy that actually funded a run. Its SHA-256 identifies the version recorded on decisions and orders. [Prediction pack format](pack-format.md)
+
+On the contract page, capture successive observations and download the recording. Import the recording to replay it locally. Use at least two observations with increasing timestamps. A fill requires sufficient executable depth in a later observation. A later final result can settle the simulated position. The report identifies the source, model versions, recording and strategy hashes, and gaps over 60 seconds. The replay uses a separate temporary ledger. It cannot change the cash in an armed run.
+
 ## Data and simulation limits
 
 The application reads public market data. It does not need an account, private key or funded wallet. Fees are estimates. Unknown schedules prevent entries. Depth observations support a local immediate-or-cancel model without queue position, hidden liquidity or an execution guarantee. Supported Polymarket settlement requires a resolved binary condition and a single identified winning token. An unsupported or ambiguous resolution remains visible for reconciliation.
+
+The workstation polls public REST endpoints. It supports ordinary binary markets, and its paper matcher simulates immediate-or-cancel orders. Scalar payouts, combination markets, streaming, resting orders and funded exchange execution are outside this workflow. Historical trade prices and candles cannot reconstruct historical executable depth.
 
 The versioned [Kalshi fee model](../src/krellbot/predictions/fees.py) and [Polymarket taker model](../src/krellbot/predictions/polymarket_fees.py) document the pricing inputs. The [prediction roadmap](milestones/M43.md) tracks the broader provider-account, export and owner-validation work.

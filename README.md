@@ -1,6 +1,6 @@
 # Krellbot
 
-Krellbot is a free, open-source workstation for testing crypto trading rules on your computer. Load a strategy pack, replay candles to inspect its decisions, or arm the strategy with a simulated balance. The public release is paper-only. You can start with an included strategy and no exchange account.
+Krellbot is a free, open-source workstation for testing spot crypto strategies and binary prediction markets on your computer. Load a strategy pack, replay candles to inspect its decisions, or arm the strategy with a simulated balance. The public release is paper-only. You can start with an included strategy and no exchange account.
 
 Site: https://krellbot.dev
 Docs: https://krellbot.dev/docs/

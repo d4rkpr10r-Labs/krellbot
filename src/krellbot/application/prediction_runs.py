@@ -24,13 +24,12 @@ from krellbot.domain.event_contract import (
 from krellbot.domain.event_prices import EventContractBook
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
 from krellbot.pack.event_contract import RUN_FIELDS, pack_from_run
-from krellbot.predictions.edge import choose_entry, prepare_arm, require_current_forecast
+from krellbot.predictions.edge import MAX_AGE_MS, decide, prepare_arm, require_current_forecast
 from krellbot.predictions.fees import FeeUnavailable
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.run.lock import TickLock
 from krellbot.storage.database import OperationalStore, StoreError
 
-MAX_AGE_MS = 60_000
 _REQUEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
 
@@ -287,7 +286,15 @@ class PredictionRuns:
         if account["orders"] and any(o["status"] in ("reserved", "needs_reconcile") for o in account["orders"]):
             return {"status": "refused", "reason": "previous_order_needs_reconciliation"}
         if signal is None:
-            choice = choose_entry(run, market, book, fees, Decimal(account["available"]), self.now())
+            choice = decide(
+                run["pack"],
+                market,
+                book,
+                fees,
+                self.now(),
+                book_observed_ms=stamp,
+                available=Decimal(account["available"]),
+            )
             choice.update(decision_book_ms=stamp, market_observed_ms=market.observed_at_ms, fee_schedule=fee_key)
             if choice["status"] != "trade":
                 return choice
