@@ -27,6 +27,22 @@
 [data-theme="signal-night"] body {
   margin: 0;
   background-color: var(--navy);
+  /* Without this, text outside a styled root falls back to the browser's
+     serif (M41.4). */
+  font-family: var(--font-ui);
+}
+
+/* Programmatic focus targets (a heading, region or sentence with
+   tabindex="-1" that takes focus so a screen reader announces it) show no
+   ring to a pointer user, and the Signal ring when focus is visible
+   (M41.4). */
+[data-theme="signal-night"] [tabindex="-1"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
+[data-theme="signal-night"] [tabindex="-1"]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 [data-theme="signal-night"] .kbot-first-run-wizard {

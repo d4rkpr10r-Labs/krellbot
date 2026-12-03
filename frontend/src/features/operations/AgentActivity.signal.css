@@ -21,7 +21,7 @@
 .kbot-ops__agent-activity-error {
   margin: 0;
   font-size: 12px;
-  color: var(--caution, #cc9689);
+  color: var(--danger-text, #e0a296);
 }
 
 .kbot-ops__agent-activity-filters {
@@ -96,7 +96,7 @@
 
 .kbot-ops__agent-outcome--refused,
 .kbot-ops__agent-outcome--error {
-  color: var(--caution, #cc9689);
+  color: var(--danger-text, #e0a296);
 }
 
 .kbot-ops__agent-outcome--ok {
