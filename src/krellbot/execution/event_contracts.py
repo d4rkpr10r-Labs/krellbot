@@ -17,7 +17,9 @@ from decimal import Decimal
 
 from krellbot.domain.event_contract import (
     EXTERNAL_OWNER,
+    FINALIZED,
     LOCAL_PAPER,
+    OPEN,
     AccountRef,
     EventContractMarket,
     OrderProvenance,
@@ -148,16 +150,33 @@ class _State:
     positions: dict = field(default_factory=dict)
     orders: dict = field(default_factory=dict)
     used_depth: dict = field(default_factory=dict)
+    nonopen_at: dict[str, int] = field(default_factory=dict)
+    final_markets: set[str] = field(default_factory=set)
+
+    def track_lifecycle(self, market: str, lifecycle: str | None, observed_ms: int) -> None:
+        if lifecycle is not None and lifecycle != OPEN:
+            self.nonopen_at[market] = max(self.nonopen_at.get(market, -1), observed_ms)
+            if lifecycle == FINALIZED:
+                self.final_markets.add(market)
+
+    def blocks_open(self, market: str, observed_ms: int) -> bool:
+        return market in self.final_markets or observed_ms <= self.nonopen_at.get(market, -1)
 
     def apply(self, row: dict) -> None:
         owner = row["owner"]
         self.cash[owner] = self.cash.get(owner, ZERO) + Decimal(row.get("cash_change", "0"))
         if "funding" in row:
             self.funding[owner] = row["funding"]
+        if "market_state" in row:
+            event = row["market_state"]
+            self.track_lifecycle(event["market"], event["lifecycle"], event["observed_ms"])
         if "position" in row:
             p = row["position"]
             key = p["market"] if owner != EXTERNAL_OWNER else (p["market"], p["leg"])
             self.positions[(owner, key)] = p
+            # Positions from ledgers written before standalone lifecycle events
+            # still carry provider observations for their market.
+            self.track_lifecycle(p["market"], p["lifecycle"], p["observed_ms"])
         if "order" in row:
             order = row["order"]
             self.orders[order["coid"]] = order
@@ -332,6 +351,8 @@ class PredictionPaperLedger:
                 if previous["request_key"] != request_key:
                     raise ValueError("intent_id_conflict")
                 return self._receipt(previous)
+            if state.blocks_open(market_id, market.observed_at_ms):
+                raise ValueError("market_observation_superseded")
             eligible = trading_eligibility(market, now_ms=now_ms)
             if not eligible.eligible:
                 raise ValueError(eligible.reasons[0])
@@ -409,6 +430,7 @@ class PredictionPaperLedger:
                 "fee_schedule": {k: str(v) for k, v in asdict(fees).items()},
                 "created_ms": created_ms,
                 "book_observed_ms": book_observed_ms,
+                "market_observed_ms": market.observed_at_ms,
                 "depth_key": depth_key,
                 "book_digest": book_digest,
             }
@@ -420,8 +442,10 @@ class PredictionPaperLedger:
                 if state.orders[coid]["status"] != "reserved":
                     return
                 p = state.positions.get((owner, market_id), _position(market_id, leg))
-                if p["status"] in {"unresolved", "settled"} or (
-                    p["observed_ms"] >= market.observed_at_ms and p["lifecycle"] not in (None, "open")
+                if (
+                    state.blocks_open(market_id, market.observed_at_ms)
+                    or p["status"] in {"unresolved", "settled"}
+                    or (p["observed_ms"] >= market.observed_at_ms and p["lifecycle"] not in (None, "open"))
                 ):
                     self._cancel(conn, order)
                     return
@@ -601,13 +625,33 @@ class PredictionPaperLedger:
         with self.store.transaction() as conn:
             state = self._read(conn)
             p = state.positions.get((owner, market_id))
-            # A reserved simulation must never fill after a close observation.
-            for o in state.pending(owner):
-                if o["market"] == market_id and market.lifecycle != "open" and market.observed_at_ms >= o["created_ms"]:
-                    self._cancel(conn, o)
+            # Market eligibility is shared across strategy allocations, even
+            # before the first fill. Compare provider timestamps, not the time
+            # at which a local reservation was written.
+            stamp = market.observed_at_ms
+            if market.lifecycle != OPEN:
+                if stamp > state.nonopen_at.get(market_id, -1) or (
+                    market.lifecycle == FINALIZED and market_id not in state.final_markets
+                ):
+                    self._append(
+                        conn,
+                        owner,
+                        market_state={
+                            "market": market_id,
+                            "lifecycle": market.lifecycle,
+                            "observed_ms": stamp,
+                        },
+                    )
+                state.track_lifecycle(market_id, market.lifecycle, stamp)
+                for order in state.orders.values():
+                    if (
+                        order["market"] == market_id
+                        and order["status"] == "reserved"
+                        and state.blocks_open(market_id, order.get("market_observed_ms", 0))
+                    ):
+                        self._cancel(conn, order)
             if p is None or not (Decimal(p["quantity"]) or Decimal(p["settled_quantity"])):
                 return {"status": "no_position", "market": market_id}
-            stamp = market.observed_at_ms
             result = settlement_payout(market.payoff, market.settlement_observation())
             evidence = {
                 "result": market.result,
