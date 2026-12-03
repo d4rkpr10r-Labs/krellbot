@@ -60,13 +60,48 @@
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
     monospace;
 
-  /* --- shape/spacing --- */
-  --radius-panel: 11px;
-  --radius-control: 7px;
-  /* Progressive disclosure / composition density (UI redesign) */
-  --space-section: 16px;
-  --space-stack: 12px;
-  --space-tight: 8px;
+  /* --- type scale (M41 owner decision 1, amending KRELL-SIGNAL-20261010) ---
+   * A calmer Operate version of krellbot.dev's scale. These names avoid
+   * --text-*, which names colours. Nothing renders below --font-size-xs. */
+  --font-size-xs: 12px; /* meta and labels only, never body */
+  --font-size-sm: 14px;
+  --font-size-md: 16px; /* body */
+  --font-size-lg: 20px;
+  --font-size-xl: 28px;
+  --font-size-2xl: 40px; /* page titles */
+  --font-weight-body: 400;
+  --font-weight-title: 600; /* titles and labels */
+  --font-weight-label: 600;
+  --font-weight-action: 700; /* primary buttons */
+
+  /* --- spacing scale --- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  /* --- controls ---
+   * One filled primary pill per view, secondary ghost pills of the same
+   * height, compact pills only in tables and toolbars on power views. */
+  --control-height: 44px;
+  --control-height-compact: 36px;
+  --control-font-size: 15px; /* primary pill label, with --font-weight-action */
+
+  /* --- shape --- */
+  --radius-pill: 999px; /* buttons */
+  --radius-field: 7px; /* inputs, selects, textareas */
+  --radius-panel: 14px;
+  --radius-control: var(--radius-field); /* alias for existing consumers */
+
+  /* Existing spacing names, kept as aliases onto the scale. */
+  --space-section: var(--space-4);
+  --space-stack: var(--space-3);
+  --space-tight: var(--space-2);
+  /* Page inset. Not a scale step; kept at its shipped value. */
   --space-page-x: 22px;
   /* Workspace home and Settings share one centred column, edges aligned. */
   --page-column-max: 1080px;

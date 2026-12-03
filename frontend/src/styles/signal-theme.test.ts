@@ -15,6 +15,41 @@ const stylesDir = dirname(fileURLToPath(import.meta.url));
 const tokens = readFileSync(join(stylesDir, "tokens.css"), "utf8");
 const shell = readFileSync(join(stylesDir, "shell.css"), "utf8");
 const fonts = readFileSync(join(stylesDir, "fonts.css"), "utf8");
+const night = readFileSync(join(stylesDir, "signal-night.css"), "utf8");
+
+/** The value a stylesheet declares for a custom property, or undefined. */
+function declared(css: string, name: string): string | undefined {
+  const match = css.match(new RegExp(`${name}\\s*:\\s*([^;]+);`));
+  return match?.[1].trim();
+}
+
+/** Owner decision 1 (M41), recorded in docs/design-system.md. */
+const OPERATE_SCALE: ReadonlyArray<[string, string]> = [
+  ["--font-size-xs", "12px"],
+  ["--font-size-sm", "14px"],
+  ["--font-size-md", "16px"],
+  ["--font-size-lg", "20px"],
+  ["--font-size-xl", "28px"],
+  ["--font-size-2xl", "40px"],
+  ["--font-weight-body", "400"],
+  ["--font-weight-title", "600"],
+  ["--font-weight-label", "600"],
+  ["--font-weight-action", "700"],
+  ["--space-1", "4px"],
+  ["--space-2", "8px"],
+  ["--space-3", "12px"],
+  ["--space-4", "16px"],
+  ["--space-5", "24px"],
+  ["--space-6", "32px"],
+  ["--space-7", "48px"],
+  ["--space-8", "64px"],
+  ["--control-height", "44px"],
+  ["--control-height-compact", "36px"],
+  ["--control-font-size", "15px"],
+  ["--radius-pill", "999px"],
+  ["--radius-field", "7px"],
+  ["--radius-panel", "14px"],
+];
 
 const APPROVED: ReadonlyArray<[string, string]> = [
   ["--navy", "#0e1c29"],
@@ -75,5 +110,31 @@ describe("Signal tokens (KRELL-SIGNAL-20261010)", () => {
     expect(tokens).toMatch(
       /--motion-ease-standard\s*:\s*cubic-bezier\(0\.2,\s*0,\s*0,\s*1\)/,
     );
+  });
+
+  it("declares the Operate type, spacing, control and radius scales", () => {
+    for (const [name, value] of OPERATE_SCALE) {
+      expect(declared(tokens, name), name).toBe(value);
+    }
+  });
+
+  it("sets no type size below 12px", () => {
+    const sizes = [...tokens.matchAll(/--font-size-[\w-]+\s*:\s*(\d+(?:\.\d+)?)px/g)];
+    expect(sizes.length).toBeGreaterThanOrEqual(6);
+    for (const [, px] of sizes) expect(Number(px)).toBeGreaterThanOrEqual(12);
+  });
+
+  it("keeps the existing spacing and radius names as aliases onto the scale", () => {
+    expect(declared(tokens, "--space-tight")).toBe("var(--space-2)");
+    expect(declared(tokens, "--space-stack")).toBe("var(--space-3)");
+    expect(declared(tokens, "--space-section")).toBe("var(--space-4)");
+    expect(declared(tokens, "--radius-control")).toBe("var(--radius-field)");
+  });
+
+  it("ships the same scale under signal-night", () => {
+    for (const [name, value] of OPERATE_SCALE) {
+      const override = declared(night, name);
+      if (override !== undefined) expect(override, name).toBe(value);
+    }
   });
 });

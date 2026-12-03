@@ -8,18 +8,25 @@ task must name `KRELL-SIGNAL-20261010` and follow this document.
 ## Where the tokens live
 
 `frontend/src/styles/tokens.css` is the single source of the approved palette.
+The HTML entry point applies `signal-night` (`frontend/src/styles/signal-night.css`)
+to the workstation and the first-run wizard, and it overrides most of the
+palette. The table shows what ships, with the `tokens.css` base beside it.
 
-| Token | Value | Use |
-| --- | --- | --- |
-| `--navy` | `#0E1C29` | page canvas |
-| `--surface` | `#14222E` | resting panels |
-| `--panel` | `#18354A` | raised/emphasis panels, controls |
-| `--line` | `#22465D` | restrained borders and dividers |
-| `--text` | `#E9F0F5` | primary text |
-| `--muted` | `#ABC4D8` | secondary text |
-| `--seafoam` | `#A8D8D1` | selection, focus ring, links, "on" state |
-| `--sage` | `#B3DDA8` | affirmative primary action only |
-| `--coral` | `#CC9689` | caution/attention base — never success |
+| Token | Ships (`signal-night`) | Base (`tokens.css`) | Use |
+| --- | --- | --- | --- |
+| `--navy` | `#05070A` | `#0E1C29` | page canvas |
+| `--surface` | `#10171D` | `#14222E` | resting panels |
+| `--panel` | `#1B2A32` | `#18354A` | raised/emphasis panels, controls |
+| `--line` | `#36474E` | `#22465D` | restrained borders and dividers |
+| `--text` | `#E6EDF0` | `#E9F0F5` | primary text |
+| `--muted` | `#AFBEC6` | `#ABC4D8` | secondary text |
+| `--seafoam` | `#5EEAD4` (aqua) | `#A8D8D1` | selection, focus ring, links, "on" state |
+| `--sage` | `#2DD4BF` (teal) | `#B3DDA8` | the one primary action's fill, nothing else |
+| `--coral` | `#CC9689` | `#CC9689` | caution/attention base — never success |
+| `--action-primary-text` | `#04110F` | `#172A1D` | label on the primary fill |
+| `--ambient-violet` | `#8B5CF6` | — | depth in the page field and page heading |
+| `--ambient-lilac` | `#C4B5FD` | — | depth in the page field and page heading |
+| `--radius-panel` | `14px` | `14px` | panels |
 
 Semantic roles (`--accent`, `--focus-ring`, `--action-primary-bg`,
 `--caution-*`, `--danger-*`, `--panel-bg-translucent`, `--font-ui`,
@@ -56,7 +63,8 @@ entrance transitions run locally using CSS, including on the paper-only path.
 
 ## Color semantics
 
-- **Sage** is the affirmative primary action (the one "go" button per view).
+- **Sage** (`--sage`, teal in `signal-night`) is the affirmative primary
+  action (the one "go" button per view).
 - **Seafoam** supports selection, focus, links, and active navigation.
 - **Caution** (coral-derived `--caution-*`) and **danger** (`--danger-*`)
   stay unmistakable and distinct from both. Live activation, refusal and
@@ -136,12 +144,78 @@ Rules:
 
 ## Controls
 
+The 2026-11-30 amendment below sets the target for buttons. M41.6 moves the
+shared button rule onto it. Until then, buttons ship as follows:
+
 - Buttons: `--panel`-tinted background, `--line` border, 7px radius, ≥34px
   height (≥44px on touch). `aria-pressed`/active states use seafoam.
 - Inputs/selects/textareas: `--navy` field on `--surface` panel, `--line`
   border, same radius. Textareas (rule JSON) use the mono font.
 - Focus: 2px seafoam `--focus-ring` outline with 2px offset, everywhere,
   keyboard-visible only.
+
+## Amendment 2026-11-30: the app matches the site
+
+M41 owner decision 1 ("match the site") amends `KRELL-SIGNAL-20261010`.
+krellbot.dev measures body 16px, a lede of about 19.5px, and pill buttons
+48–49px tall with 15.2px/740 labels. The app adopts a calmer Operate version
+of that scale. The tokens live in `frontend/src/styles/tokens.css`, and
+`frontend/src/styles/signal-theme.test.ts` pins them. M41.5 added the
+tokens. The tasks after it move feature CSS onto them.
+
+### Type
+
+| Token | Size | Use |
+| --- | --- | --- |
+| `--font-size-xs` | 12px | meta and labels only, never body |
+| `--font-size-sm` | 14px | secondary text, dense rows |
+| `--font-size-md` | 16px | body |
+| `--font-size-lg` | 20px | section titles, ledes |
+| `--font-size-xl` | 28px | large titles |
+| `--font-size-2xl` | 40px | page titles |
+
+- The names avoid `--text-*`, which already names colours.
+- Weights: `--font-weight-body` 400, `--font-weight-title` and
+  `--font-weight-label` 600, `--font-weight-action` 700 (primary buttons).
+- Nothing renders below 12px.
+
+### Spacing
+
+`--space-1` … `--space-8` are 4, 8, 12, 16, 24, 32, 48 and 64px. The
+existing names stay as aliases: `--space-tight` is `--space-2`,
+`--space-stack` is `--space-3` and `--space-section` is `--space-4`.
+`--space-page-x` keeps its shipped 22px, which is not a scale step.
+
+### Controls
+
+- The primary action is a filled pill (`--radius-pill`, 999px),
+  `--control-height` (44px) tall, with a `--control-font-size` (15px)
+  label at `--font-weight-action` (700). A view has one.
+- Secondary actions are ghost pills of the same height.
+- Compact pills, `--control-height-compact` (36px) tall, are allowed only
+  inside tables and toolbars on Research, Studio, Operations and Deploy.
+- Inputs, selects and textareas keep `--radius-field` (7px).
+  `--radius-control` stays as its alias. Text-style actions are links.
+- Panels use `--radius-panel` (14px).
+
+### Colour
+
+The teal fill (`--sage` in `signal-night`) marks the one primary action on a
+screen. Tabs, links, chips and selection use teal for text, underline,
+border or ring, never as a fill. This makes the one-go-button rule visible
+without new hues.
+
+### Gradient text
+
+Gradient text appears only on the wizard and on Home's title, the way the
+site uses it once in its hero. Other page titles use `--text`.
+
+### Width
+
+- Calm views (Home, Run, Strategies, Packs, Settings, Krell) share one
+  content column, `--page-column-max`.
+- Power views (Research, Studio, Operations, Deploy) may use the full width.
+- Every view uses the same page header.
 
 ## Motion
 
