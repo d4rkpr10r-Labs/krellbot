@@ -41,3 +41,8 @@
 .market-history table { table-layout: fixed; margin-block: 1rem; }
 .market-history th:first-child { width: 27%; }
 .market-history :is(td, th) { overflow-wrap: anywhere; }
+.market-controls label, .market-arm label { min-width: 0; max-width: 100%; }
+.market-panel input[type="file"] { box-sizing: border-box; min-width: 0; max-width: 100%; width: 100%; }
+@media (max-width: 640px) {
+  .market-panel summary { min-height: 44px; align-content: center; }
+}

@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { plainTime } from "../../components/format/timeFormat";
@@ -65,7 +65,7 @@ function Browse({ provider, navigate }: { provider: Provider; navigate: Navigate
       .some(text => text?.toLowerCase().includes(needle)) && (!group || groupNames(market).includes(group)),
   );
   return <section className="market-panel" aria-label="Market browser">
-    <div className="market-heading"><h2>Browse contracts</h2>
+    <div className="market-heading"><h2 data-market-destination tabIndex={-1}>Browse contracts</h2>
       <button type="button" onClick={() => setRevision(n => n + 1)}>Refresh list</button>
     </div>
     <label className="market-field">Search this page
@@ -132,7 +132,7 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
       <MarketLink to={{ provider, market: null }} navigate={navigate}>Back to {PROVIDERS[provider]} contracts</MarketLink>
       <button type="button" onClick={() => setRevision(n => n + 1)}>Refresh market</button>
     </div>
-    <section className="market-panel" aria-label="Contract details">
+    <section className="market-panel" aria-label="Contract details" data-market-destination tabIndex={-1}>
       {detail.loading ? <p role="status">Loading market details…</p> : "error" in detail ? <p role="alert">{detail.error}</p> : <>
         <h2>{detail.value.title}</h2>
         <Source snapshot={detail.value} />
@@ -171,21 +171,30 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
 export function MarketsView() {
   const [started, setStarted] = useState(0);
   const [location, setLocation] = useState(locationFromUrl);
+  const view = useRef<HTMLDivElement>(null);
+  const focusDestination = useRef(false);
   useEffect(() => {
-    const sync = () => setLocation(locationFromUrl());
+    if (focusDestination.current) {
+      focusDestination.current = false;
+      view.current?.querySelector<HTMLElement>("[data-market-destination]")?.focus();
+    }
+  }, [location]);
+  useEffect(() => {
+    const sync = () => { focusDestination.current = true; setLocation(locationFromUrl()); };
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
   }, []);
-  const navigate = (next: Location) => {
+  const navigate = (next: Location, moveFocus = true) => {
+    focusDestination.current = moveFocus;
     window.history.pushState(window.history.state, "", marketUrl(next));
     setLocation(next);
   };
-  return <div className="market-view">
+  return <div className="market-view" ref={view}>
     <div className="kbot-shell__pagehead">
       <div><h1 className="kbot-shell__heading">Markets</h1>
-        <p className="kbot-shell__pagesub">Prediction markets · Public data · Read-only</p></div>
+        <p className="kbot-shell__pagesub">Prediction markets · Read-only public feeds · Paper trading</p></div>
       <label className="market-field">Provider
-        <select value={location.provider} onChange={e => navigate({ provider: e.target.value as Provider, market: null })}>
+        <select value={location.provider} onChange={e => navigate({ provider: e.target.value as Provider, market: null }, false)}>
           {Object.entries(PROVIDERS).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
       </label>

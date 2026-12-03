@@ -25,13 +25,17 @@ test("browse a provider, inspect its contract, and restore the market on reload"
   await page.getByLabel("Provider").selectOption("polymarket");
   await page.getByRole("link", { name: "polymarket weather fixture" }).click();
   await expect(page).toHaveURL(/view=markets.*provider=polymarket.*market=12345/);
+  await expect(page.getByRole("region", { name: "Contract details" })).toBeFocused();
   await expect(page.getByRole("row", { name: /Buy YES/ })).toContainText("0.42");
   await page.reload();
   await expect(page.getByRole("heading", { name: "polymarket weather fixture" })).toBeVisible();
   await page.getByRole("button", { name: /Resolution rules/ }).click();
   await expect(page.getByText("Resolves from the fixture station's daily reading.")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.setViewportSize({ width: 320, height: 740 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.goBack();
+  await expect(page.getByRole("heading", { name: "Browse contracts" })).toBeFocused();
   await expect(page.getByRole("link", { name: "polymarket weather fixture" })).toBeVisible();
   journey.assertGuards();
 });

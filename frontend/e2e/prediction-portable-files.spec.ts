@@ -33,6 +33,7 @@ for (const provider of ["kalshi", "polymarket"] as const) {
     await expect(page.getByRole("heading", { name: pack.id })).toBeVisible();
     await page.getByRole("button", { name: "Start paper run from pack" }).click();
     const run = page.getByRole("article", { name: pack.id });
+    await expect(page.getByRole("region", { name: "Prediction paper runs" })).toBeFocused();
     await expect(run).toContainText("8.25");
     await run.getByText("Strategy and estimate").click();
     const downloadingPack = page.waitForEvent("download");
@@ -95,6 +96,8 @@ for (const provider of ["kalshi", "polymarket"] as const) {
     const result = page.getByRole("region", { name: "Replay result" });
     await expect(result).toContainText("filled 5");
     await expect(result).toContainText("settled");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.setViewportSize({ width: 320, height: 740 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     journey.assertGuards();
   });
