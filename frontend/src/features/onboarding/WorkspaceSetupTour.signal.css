@@ -160,3 +160,32 @@
     animation: none;
   }
 }
+
+/*
+ * M41.2: at 640px and below, or when no spot is free, the card docks as a
+ * bottom sheet with no leader line. The shell becomes the scroller and ends
+ * above the sheet, so no heading or control sits underneath it.
+ */
+.kbot-setup-tour__card--sheet {
+  border-bottom: 0;
+  border-radius: var(--radius-panel, 11px) var(--radius-panel, 11px) 0 0;
+  max-height: 50vh;
+  padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+}
+
+/* The tour sets the sheet's measured height on <html> while docked. */
+:root {
+  --kbot-tour-sheet-h: 0px;
+}
+
+html.kbot-tour-docked,
+html.kbot-tour-docked body {
+  height: 100%;
+  overflow: hidden;
+}
+
+html.kbot-tour-docked .kbot-shell {
+  height: calc(100dvh - var(--kbot-tour-sheet-h, 0px));
+  min-height: 0;
+  overflow-y: auto;
+}
