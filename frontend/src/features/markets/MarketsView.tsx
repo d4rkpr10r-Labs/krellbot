@@ -6,6 +6,7 @@ import { marketPath, PROVIDERS, type Book, type Level, type MarketDetail, type M
 import { useSnapshot } from "./useSnapshot";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import { PredictionReplay } from "./PredictionReplay";
+import { KalshiHistory } from "./KalshiHistory";
 import "./MarketsView.css";
 
 type Location = { provider: Provider; market: string | null; invalid?: boolean };
@@ -196,6 +197,7 @@ export function MarketsView() {
       : location.market
       ? <Contract key={location.provider + ":" + location.market} {...location} market={location.market} navigate={navigate} onStarted={() => setStarted(n => n + 1)} />
       : <Browse key={location.provider} provider={location.provider} navigate={navigate} />}
+    {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
   </div>;
 }
