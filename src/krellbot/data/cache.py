@@ -94,14 +94,7 @@ def write_cache(
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     body = _render_csv(candles)
     digest = sha256_bytes(body)
-    manifest = {
-        "sha256": digest,
-        "rows": len(candles),
-        "venue": venue,
-        "pair": pair,
-        "tf": tf,
-    }
-    manifest_body = json.dumps(manifest, sort_keys=True).encode("utf-8")
+    manifest_body = _render_manifest(digest, len(candles), venue, pair, tf)
     _store_dataset_version(home, venue, pair, tf, digest, body, manifest_body)
     kb_paths.atomic_write(csv_path, body, mode=0o600)
     kb_paths.atomic_write(
@@ -110,6 +103,29 @@ def write_cache(
         mode=0o600,
     )
     return csv_path, digest
+
+
+def store_dataset_version(
+    home: Path,
+    venue: str,
+    pair: str,
+    tf: str,
+    candles: list[Candle],
+) -> tuple[Path, str]:
+    """Store `candles` only in the immutable version store. Returns (csv_path, sha256).
+
+    The CSV and manifest bytes are exactly the ones `write_cache` stores for
+    the same candles, so either writer reuses the other's version, but the
+    stable cache pair (`cache_path`, `manifest_path`) is never touched: a
+    caller that wants a dataset by its digest does not replace the series
+    the CLI backtest and the agent read. Identical input reuses the stored
+    bytes; conflicting bytes raise and change nothing.
+    """
+    body = _render_csv(candles)
+    digest = sha256_bytes(body)
+    manifest_body = _render_manifest(digest, len(candles), venue, pair, tf)
+    _store_dataset_version(home, venue, pair, tf, digest, body, manifest_body)
+    return dataset_version_path(home, venue, pair, tf, digest), digest
 
 
 def read_cache(
@@ -200,6 +216,18 @@ def _verify_exclusive(path: Path, data: bytes, digest: str) -> None:
         raise ValueError(
             f"immutable dataset version {path} has conflicting bytes for digest {digest}; refusing to overwrite"
         )
+
+
+def _render_manifest(digest: str, rows: int, venue: str, pair: str, tf: str) -> bytes:
+    """The manifest bytes stored beside a CSV: `{sha256, rows, venue, pair, tf}`, sorted keys."""
+    manifest = {
+        "sha256": digest,
+        "rows": rows,
+        "venue": venue,
+        "pair": pair,
+        "tf": tf,
+    }
+    return json.dumps(manifest, sort_keys=True).encode("utf-8")
 
 
 def _render_csv(candles: list[Candle]) -> bytes:
