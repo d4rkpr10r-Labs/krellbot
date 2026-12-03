@@ -12,7 +12,7 @@ describe("paper market availability", () => {
   it.each([
     ["gate", "BTC-USDT"], ["okx", "BTC-USDT"], ["bybit", "BTCUSDT"], ["kucoin", "BTC-USDT"],
     ["bitget", "BTCUSDT"], ["htx", "BTCUSDT"], ["lbank", "BTC-USDT"], ["cryptocom", "BTC-USDT"],
-    ["binanceus", "BTCUSD"], ["mexc", "BTCUSDT"],
+    ["binanceus", "BTCUSD"], ["phemex", "BTCUSDT"], ["mexc", "BTCUSDT"],
   ])("offers each scheduled interval for %s %s", (venue, pair) => {
     for (const timeframe of ["1h", "4h", "1d"]) {
       expect(paperMarketAvailability(venue, pair, timeframe)).toMatch(/scheduled public prices/i);

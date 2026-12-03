@@ -41,6 +41,7 @@ DOCUMENTED_PACK_MARKET_VENUES = frozenset(
         "btcc",
         "cryptocom",
         "binanceus",
+        "phemex",
     }
 )
 

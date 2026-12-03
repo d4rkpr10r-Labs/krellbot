@@ -39,6 +39,7 @@ WAVE_MARKETS = {
     "btcc": ("BTCUSDT", "USDT"),
     "cryptocom": ("BTC-USDT", "USDT"),
     "binanceus": ("BTCUSD", "USD"),
+    "phemex": ("BTCUSDT", "USDT"),
 }
 
 

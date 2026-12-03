@@ -92,6 +92,7 @@ const VENUE_LABELS: Record<Venue, string> = {
   btcc: "BTCC (paper)",
   cryptocom: "Crypto.com (paper)",
   binanceus: "Binance.US (paper)",
+  phemex: "Phemex (paper)",
 };
 
 const STOP_KIND_LABELS: Record<StopKind, string> = {

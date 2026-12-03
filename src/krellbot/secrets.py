@@ -38,6 +38,7 @@ VENUES = {
     "btcc",
     "cryptocom",
     "binanceus",
+    "phemex",
 }
 
 

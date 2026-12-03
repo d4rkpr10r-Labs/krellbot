@@ -2455,7 +2455,7 @@ def _fee_bps_for_venue(venue: str) -> int:
         return 20
     if venue == "mexc":
         return 5
-    if venue in {"deepcoin", "lbank", "bitget"}:
+    if venue in {"deepcoin", "lbank", "bitget", "phemex"}:
         return 10
     if venue == "htx":
         return 20

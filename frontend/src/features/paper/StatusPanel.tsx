@@ -93,7 +93,7 @@ type EntriesSentence = "Entries active" | "Entries paused";
 type CommandName = "pause" | "resume" | "disarm" | "raise_stop" | "close";
 
 /** Arm venues offered by the paper surface (paper mode only). */
-const ARM_VENUES: readonly string[] = ["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom", "binanceus"];
+const ARM_VENUES: readonly string[] = ["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom", "binanceus", "phemex"];
 
 const DEFAULT_PAPER_BALANCE = "1000";
 

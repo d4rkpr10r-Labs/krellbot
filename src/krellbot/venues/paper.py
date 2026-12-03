@@ -117,6 +117,8 @@ class InsufficientQuoteCash(ValueError):
 def _fee_bps_for(venue: str) -> int:
     if venue == "kraken":
         return KRAKEN_TAKER_BPS
+    if venue == "phemex":
+        return 10  # Published sBTCUSDT default spot taker fee, as a fixed paper assumption.
     if venue == "binanceus":
         return 2
     if venue == "binance":
@@ -178,6 +180,7 @@ def _seed_quote_asset(venue: str) -> str:
         "htx",
         "btcc",
         "cryptocom",
+        "phemex",
     }:
         return "USDT"
     return "USD"

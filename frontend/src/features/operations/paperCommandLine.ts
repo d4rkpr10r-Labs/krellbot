@@ -33,6 +33,7 @@ const VENUE_NAMES: ReadonlyMap<string, string> = new Map([
   ["btcc", "BTCC"],
   ["cryptocom", "Crypto.com"],
   ["binanceus", "Binance.US"],
+  ["phemex", "Phemex"],
 ]);
 
 /** What each command is called when it is refused, changed nothing, or its outcome is unknown. */

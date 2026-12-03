@@ -299,6 +299,7 @@ const VENUE_NAMES: Readonly<Record<string, string>> = {
   btcc: "BTCC",
   cryptocom: "Crypto.com",
   binanceus: "Binance.US",
+  phemex: "Phemex",
 };
 
 /** Why a row's figures may be off, in plain words. */

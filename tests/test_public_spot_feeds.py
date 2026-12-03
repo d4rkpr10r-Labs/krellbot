@@ -35,6 +35,12 @@ ROUTES = {
     ),
     "lbank": ("api.lbank.info/v2/kline.do", "symbol=btc_usdt", "type", ("hour1", "hour4", "day1")),
     "binanceus": ("api.binance.us/api/v3/klines", "symbol=BTCUSD", "interval", ("1h", "4h", "1d")),
+    "phemex": (
+        "api.phemex.com/exchange/public/md/v2/kline",
+        "symbol=sBTCUSDT",
+        "resolution",
+        ("3600", "14400", "86400"),
+    ),
     "bingx": ("open-api.bingx.com/openApi/spot/v1/market/kline", "symbol=BTC-USDT", "interval", ("1h", "4h", "1d")),
     "coinex": ("api.coinex.com/v2/spot/kline", "market=BTCUSDT", "period", ("1hour", "4hour", "1day")),
     "bitmart": (
@@ -48,7 +54,7 @@ ROUTES = {
 NOW = 1_728_000_000_000
 
 
-def row(venue, ts, *, close="11", forming=False):
+def row(venue, ts, *, close="11", forming=False, step=3_600_000):
     op, high, low, volume, quote_volume = "10", "14", "9", "5.001", "56"
     if venue == "hollaex":
         time = datetime.fromtimestamp(ts / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
@@ -61,6 +67,9 @@ def row(venue, ts, *, close="11", forming=False):
             "volume": volume,
             "symbol": "btc-usdt",
         }
+    if venue == "phemex":
+        close_ep = int(Decimal(close).scaleb(8)) if Decimal(close).is_finite() else close
+        return [ts // 1000, step // 1000, 800000000, 1000000000, 1400000000, 900000000, close_ep, 500100000, 5600000000]
     if venue == "gate":
         return [str(ts // 1000), quote_volume, close, high, low, op, volume, "false" if forming else "true"]
     if venue == "kucoin":
@@ -100,6 +109,8 @@ def row(venue, ts, *, close="11", forming=False):
 def envelope(venue, rows, interval="1h"):
     if venue in {"weex", "binanceus", "gate", "hollaex"}:
         return rows
+    if venue == "phemex":
+        return {"code": 0, "msg": "OK", "data": {"total": -1, "rows": rows}}
     if venue == "bybit":
         return {"retCode": 0, "result": {"symbol": "BTCUSDT", "category": "spot", "list": rows}}
     if venue == "cryptocom":
@@ -124,7 +135,7 @@ def test_native_request_and_base_volume_on_closed_forming_and_future_bars(monkey
     interval = intervals[("1h", "4h", "1d").index(timeframe)]
     step = TF_MS[timeframe]
     first, second = NOW - 2 * step, NOW - step
-    rows = [row(venue, t, forming=t >= NOW) for t in [NOW + step, NOW, second, first, first]]
+    rows = [row(venue, t, forming=t >= NOW, step=step) for t in [NOW + step, NOW, second, first, first]]
     transport = FakeGetTransport(envelope(venue, rows, interval))
     candles = fetch_spot_candles(venue, SPOT_FEEDS[venue].pair, timeframe, transport)
     assert candles == [
