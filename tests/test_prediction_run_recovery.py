@@ -151,3 +151,30 @@ def test_exact_numeric_provider_id_and_limits(fixture):
     with pytest.raises(ValueError):
         parse_run({**config, "provider": "polymarket"}, clock())
     assert parse_run({**config, "market_id": "101", "provider": "polymarket"}, clock())["capital"] == "10"
+
+
+def test_status_reads_checkpointed_storage_without_creating_sqlite_sidecars(fixture, tmp_path):
+    svc, _, _, config = fixture
+    svc.command("arm", config)
+    before = {path.name: path.read_bytes() for path in tmp_path.glob("ops.sqlite*")}
+    assert set(before) == {"ops.sqlite"}
+    [run] = svc.status()["runs"]
+    assert run["account"]["funding"] == "10"
+    assert {path.name: path.read_bytes() for path in tmp_path.glob("ops.sqlite*")} == before
+
+
+def test_status_includes_changes_committed_only_to_a_live_wal(fixture, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    svc, _, _, config = fixture
+    svc.command("arm", config)
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite", isolation_level=None)) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("UPDATE prediction_runs SET payload=json_set(payload,'$.state','paused')")
+        wal = tmp_path / "ops.sqlite-wal"
+        before = wal.read_bytes()
+        assert before
+        [row] = svc.status()["runs"]
+        assert row["state"] == "paused" and row["account"]["cash"] == "10"
+        assert wal.read_bytes() == before

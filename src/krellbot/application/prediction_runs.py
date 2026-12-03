@@ -29,6 +29,7 @@ from krellbot.predictions.fees import FeeUnavailable
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.run.lock import TickLock
 from krellbot.storage.database import OperationalStore, StoreError
+from krellbot.storage.read_only import read_sqlite_snapshot
 
 _REQUEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
@@ -65,17 +66,7 @@ def _restore_run(payload):
 
 
 def _read_runs(path, run_id=None):
-    if not path.is_file():
-        return []
-    # An immutable read avoids creating empty WAL sidecars on a checkpointed
-    # database. With pending WAL frames, use ordinary read-only snapshot mode.
-    try:
-        logged = path.with_name(path.name + "-wal").stat().st_size > 0
-    except FileNotFoundError:
-        logged = False
-    uri = path.resolve().as_uri() + ("?mode=ro" if logged else "?immutable=1")
-    with closing(sqlite3.connect(uri, uri=True)) as db:
-        db.execute("PRAGMA query_only=ON")
+    def select(db):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='prediction_runs'").fetchone():
             return []
         if run_id is None:
@@ -83,6 +74,8 @@ def _read_runs(path, run_id=None):
         else:
             rows = db.execute("SELECT payload FROM prediction_runs WHERE id=?", (run_id,))
         return [_restore_run(row[0]) for row in rows]
+
+    return read_sqlite_snapshot(path, select, missing=[])
 
 
 def _book(provider, run, now):
