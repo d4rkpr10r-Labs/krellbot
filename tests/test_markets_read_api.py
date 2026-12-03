@@ -214,3 +214,15 @@ def test_response_size_and_finite_json_only(monkeypatch):
         with pytest.raises(PredictionReadError) as caught:
             PublicPredictionTransport("kalshi").get_json(URL)
         assert caught.value.status == 502
+
+
+def test_api_does_not_include_internal_exception_text_in_errors():
+    from krellbot.api.predictions import _error
+    from krellbot.predictions.public_http import PredictionReadError
+
+    response = _error(PredictionReadError(502, "prediction_bad_response", "database details and raw provider payload"))
+    assert response.status_code == 502
+    assert json.loads(response.body)["error"] == {
+        "code": "prediction_bad_response",
+        "message": "The provider returned unusable market data.",
+    }

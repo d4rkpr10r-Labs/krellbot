@@ -16,11 +16,55 @@ _PAPER = "/api/v1/prediction-paper"
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
+# Only these operator-facing strings may leave the application boundary. JSON,
+# database and provider exceptions can contain parts of the submitted data.
+_PUBLIC_MESSAGES = (
+    "The submitted data is too large.",
+    "Expected a JSON object.",
+    "Unknown or repeated query parameter.",
+    "Choose Kalshi or Polymarket.",
+    "Choose a valid prediction market.",
+    "Supply a recording and strategy.",
+    "Supply 2 to 100 observations.",
+    "Order observations by strictly increasing capture time.",
+    "Invalid recording or replay strategy.",
+    "Unknown paper action.",
+    "Paper commands require public provider data.",
+    "Supply a bounded, unique request_id for this tick.",
+    "Another prediction command is still running.",
+    "This run ID already has a different strategy.",
+    "Unknown prediction run.",
+    "A stopped run cannot resume.",
+    "Use a current forecast with an expiry within 30 days of its observation.",
+    "Use the numeric Polymarket market ID.",
+    "Supply a short, printable forecast source.",
+    "Capital and order quantity must be positive and at most 1,000,000.",
+    "Use at most two decimal places for the order quantity.",
+    "The forecast and minimum edge must be probabilities; the minimum edge must be below one.",
+    "Public market data is unavailable.",
+    "The provider is busy. Try again shortly.",
+    "The offline market fixture is unavailable.",
+    "The offline fixture has no data for this request.",
+)
+_FALLBACK_MESSAGES = {
+    400: "Check the market, strategy and request fields.",
+    403: "This prediction operation is unavailable.",
+    404: "The requested market or run could not be found.",
+    409: "Refresh the run and try again.",
+    502: "The provider returned unusable market data.",
+    503: "Public market data is unavailable.",
+}
+
+
 def _error(exc: PredictionReadError) -> JSONResponse:
     headers = _NO_STORE.copy()
     if exc.retry_after is not None:
         headers["Retry-After"] = str(exc.retry_after)
-    return JSONResponse({"error": {"code": exc.code, "message": str(exc)}}, status_code=exc.status, headers=headers)
+    message = next(
+        (text for text in _PUBLIC_MESSAGES if text == str(exc)),
+        _FALLBACK_MESSAGES.get(exc.status, "The prediction request could not be completed."),
+    )
+    return JSONResponse({"error": {"code": exc.code, "message": message}}, status_code=exc.status, headers=headers)
 
 
 async def _payload(request: Request, limit: int):
@@ -109,19 +153,7 @@ def register(app: FastAPI) -> None:
         try:
             result = await run_in_threadpool(replay, body["recording"], body["strategy"])
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
-            # Imported files and deep domain validators may embed untrusted values in exceptions.
-            message = (
-                str(exc)
-                if type(exc) is ValueError
-                and str(exc)
-                in (
-                    "Supply 2 to 100 observations.",
-                    "Order observations by strictly increasing capture time.",
-                    "Use a current forecast with an expiry within 30 days of its observation.",
-                )
-                else "Invalid recording or replay strategy."
-            )
-            return _error(PredictionReadError(400, "invalid_replay", message))
+            return _error(PredictionReadError(400, "invalid_replay", str(exc)))
         return JSONResponse(result, headers=_NO_STORE)
 
     @app.get(_PAPER + "/runs")
