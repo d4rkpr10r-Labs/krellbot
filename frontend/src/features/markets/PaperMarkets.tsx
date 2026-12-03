@@ -4,6 +4,7 @@ import { getCsrf } from "../../session";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { PROVIDERS, type Provider } from "./client";
 import { useSnapshot } from "./useSnapshot";
+import { ImportPredictionPack, ExportPredictionPack } from "./PredictionPack";
 
 type Fill = { price: string; quantity: string; fee: string };
 type Order = { coid: string; status: string; requested: string; filled: string; unfilled: string; fee: string; fee_model: string; intent: string; cash_change: string; fills: Fill[] };
@@ -17,7 +18,7 @@ type Run = {
 type Command = "arm" | "tick" | "pause" | "resume" | "stop";
 const BASE = "/api/v1/prediction-paper";
 
-async function sendCommand(action: Command, body: Record<string, string | number>): Promise<Run> {
+async function sendCommand(action: Command, body: Record<string, unknown>): Promise<Run> {
   const response = await fetch(BASE + "/" + action, {
     credentials: "same-origin", method: "POST", redirect: "error",
     headers: { "Content-Type": "application/json", "X-Krellbot-CSRF": getCsrf() },
@@ -34,6 +35,7 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm }: { prov
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [show, setShow] = useState(false);
+  const [setup, setSetup] = useState("manual");
   const pending = useRef(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -68,7 +70,17 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm }: { prov
     <h2>Paper trading</h2>
     <p>Test your own probability estimate against the order book using simulated funds.</p>
     <button type="button" aria-expanded={show} disabled={busy} onClick={() => setShow(!show)}>Paper trade this market</button>
-    {show && <form className="market-arm" onSubmit={submit}>
+    {show && <label className="market-field">Strategy setup
+      <select value={setup} disabled={busy} onChange={event => setSetup(event.target.value)}>
+        <option value="manual">Enter a forecast</option><option value="pack">Import a strategy pack</option>
+      </select>
+    </label>}
+    {show && setup === "pack" && <ImportPredictionPack provider={provider} market={market} canArm={canArm} arm={async pack => {
+      setBusy(true);
+      try { await sendCommand("arm", { pack }); setShow(false); onStarted(); }
+      finally { setBusy(false); }
+    }} />}
+    {show && setup === "manual" && <form className="market-arm" onSubmit={submit}>
       <fieldset disabled={busy}><legend>Simulated account and risk limits</legend>
         <label>Run ID<input name="run_id" required maxLength={64} pattern={"[a-z0-9][a-z0-9._\\-]{0,63}"} title="Up to 64 lowercase letters, numbers, dots, hyphens or underscores. Start with a letter or number." placeholder="weather-paper-1" /></label>
         <label>Paper capital (maximum run loss)<input name="capital" required type="number" inputMode="decimal" min="0.000001" max="1000000" step="0.000001" /></label>
@@ -128,6 +140,7 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
       <p>Probability edge · YES estimate {run.probability_yes} · Minimum edge {run.minimum_edge} · Capital cap {run.capital}</p>
       <p>Source · {run.source}</p>
       <p>Observed {plainTime(run.as_of_ms).text} · Expires {plainTime(run.expires_at_ms).text}</p>
+      <ExportPredictionPack runId={run.run_id} />
     </details>
     {run.last_check_ms > 0 && <p>Last checked {plainTime(run.last_check_ms).text}</p>}
     <dl className="market-facts">
