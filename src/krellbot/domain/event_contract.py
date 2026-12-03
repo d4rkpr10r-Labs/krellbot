@@ -54,6 +54,7 @@ EVENT_CONTRACT = "event_contract"
 # ---- providers and environments ----------------------------------------------------
 
 KALSHI = "kalshi"
+POLYMARKET = "polymarket"
 PRODUCTION = "production"
 DEMO = "demo"
 ENVIRONMENTS = frozenset({PRODUCTION, DEMO})
@@ -355,7 +356,21 @@ def lifecycle_from_kalshi(status: Any) -> str:
 # How each provider's raw market status maps to the domain lifecycle. A market
 # record must agree with it, so a stored lifecycle can never claim more than
 # the provider said.
-_STATUS_MAPPERS = {KALSHI: lifecycle_from_kalshi}
+def lifecycle_from_polymarket(status: Any) -> str:
+    """Normalized Gamma/CLOB signal from the Polymarket public-data adapter."""
+    if not isinstance(status, str):
+        return UNKNOWN
+    return {
+        "accepting_orders": OPEN,
+        "not_accepting_orders": PAUSED,
+        "proposed": DETERMINED,
+        "disputed": DISPUTED,
+        "closed": CLOSED,
+        "resolved_winner": FINALIZED,
+    }.get(status, UNKNOWN)
+
+
+_STATUS_MAPPERS = {KALSHI: lifecycle_from_kalshi, POLYMARKET: lifecycle_from_polymarket}
 
 
 def _require_lifecycle(state: Any) -> str:
