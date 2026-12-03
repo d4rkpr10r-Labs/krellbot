@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Single-market probability-edge paper strategy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "asset_class", "id", "market", "forecast", "minimum_edge", "leg_policy", "risk"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 2},
+    "asset_class": {"const": "event_contract"},
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+    "market": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "market_id"],
+      "if": {"properties": {"provider": {"const": "polymarket"}}},
+      "then": {"properties": {"market_id": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}}},
+      "properties": {
+        "provider": {"enum": ["kalshi", "polymarket"]},
+        "market_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"}
+      }
+    },
+    "forecast": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["probability_yes", "source", "input_version", "as_of_ms", "expires_at_ms"],
+      "properties": {
+        "probability_yes": {"$ref": "#/$defs/decimal"},
+        "source": {"type": "string", "minLength": 1, "maxLength": 200},
+        "input_version": {"type": "string", "minLength": 1, "maxLength": 64},
+        "as_of_ms": {"type": "integer", "minimum": 0},
+        "expires_at_ms": {"type": "integer", "minimum": 0}
+      }
+    },
+    "minimum_edge": {"$ref": "#/$defs/decimal"},
+    "leg_policy": {"const": "best_edge"},
+    "risk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["per_order_contracts", "per_market_capital", "per_run_capital", "max_loss", "max_open_markets"],
+      "properties": {
+        "per_order_contracts": {"$ref": "#/$defs/decimal"},
+        "per_market_capital": {"$ref": "#/$defs/decimal"},
+        "per_run_capital": {"$ref": "#/$defs/decimal"},
+        "max_loss": {"$ref": "#/$defs/decimal"},
+        "max_open_markets": {"type": "integer", "const": 1}
+      }
+    }
+  },
+  "$defs": {
+    "decimal": {"type": "string", "maxLength": 14, "pattern": "^(0|[1-9][0-9]{0,6})(\\.[0-9]{1,6})?$"}
+  }
+}
