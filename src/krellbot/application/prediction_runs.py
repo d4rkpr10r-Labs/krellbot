@@ -28,6 +28,7 @@ from krellbot.predictions.fees import FeeUnavailable
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.run.lock import TickLock
 from krellbot.storage.database import OperationalStore, StoreError
+from krellbot.storage.read_only import read_sqlite_snapshot
 
 MAX_AGE_MS = 60_000
 _REQUEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
@@ -43,13 +44,12 @@ def _ledger(store, run):
 
 
 def _read_runs(path):
-    if not path.is_file():
-        return []
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        db.execute("PRAGMA query_only=ON")
+    def select(db):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='prediction_runs'").fetchone():
             return []
         return [json.loads(row[0]) for row in db.execute("SELECT payload FROM prediction_runs ORDER BY id")]
+
+    return read_sqlite_snapshot(path, select, missing=[])
 
 
 def _book(provider, run, now):

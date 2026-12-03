@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 
@@ -56,6 +55,7 @@ from krellbot.predictions.fees import (
 from krellbot.predictions.polymarket_fees import PaperFeeRate
 from krellbot.storage.database import OperationalStore
 from krellbot.storage.outbox import Outbox
+from krellbot.storage.read_only import read_sqlite_snapshot
 
 ZERO = Decimal(0)
 PRECISION = Decimal("0.0001")
@@ -260,29 +260,7 @@ class PredictionPaperLedger:
     @exact
     def snapshot(self, owner: str) -> dict:
         _owner(owner)
-        path = self.store.path
-        state = _State()
-        if path.is_file():
-            # mode=ro sees committed WAL frames; query_only and explicit close
-            # prevent a GET from creating/migrating the operational ledger.
-            wal = path.with_name(path.name + "-wal")
-            try:
-                has_wal = wal.stat().st_size > 0
-            except FileNotFoundError:
-                has_wal = False
-            # Reading a checkpointed DB as immutable also avoids creating
-            # empty WAL/SHM files. A concurrent checkpoint may require retry.
-            uri = path.resolve().as_uri()
-            for mode in ("mode=ro",) if has_wal else ("immutable=1", "mode=ro"):
-                try:
-                    with closing(sqlite3.connect(uri + "?" + mode, uri=True)) as conn:
-                        conn.execute("PRAGMA query_only=ON")
-                        state = self._read(conn)
-                except sqlite3.DatabaseError:
-                    if mode == "mode=ro":
-                        raise
-                else:
-                    break
+        state = read_sqlite_snapshot(self.store.path, self._read, missing=_State())
         positions = [_public(p) for (who, _), p in state.positions.items() if who == owner]
         cash = state.cash.get(owner, ZERO)
         reserved = sum((Decimal(o["reservation"]) for o in state.pending(owner)), ZERO)
