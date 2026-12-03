@@ -84,6 +84,8 @@ A research run is optional before arming. If you want an offline demonstration,
 [paper trading](docs/paper.md) documents the public repository pack/candle
 fixtures; demonstration fixture results are not market performance.
 
+You can also browse Kalshi and Polymarket from **More → Markets**, inspect executable YES and NO prices, and test a forecast with simulated capital. See [prediction markets](docs/prediction-markets.md).
+
 ## Private access from your Tailscale devices
 
 For an always-on workstation, keep the backend on loopback and let
