@@ -95,10 +95,14 @@ backtests in-process; `change` acts on **paper** strategies only.
 | `alerts` | read | none | Kill switch, reconcile, stale feeds and refusals | _(none)_ |
 | `unresolved_orders` | read | none | Orders awaiting reconcile (read only) | _(none)_ |
 | `market_snapshot` | read | none | Cached candles and paper feed freshness; no network call | `venue`, `pair`, `timeframe`, optional `bars` |
+| `prediction_markets` | read | none | Page through public binary markets | `provider`, optional `limit` (1–10), `cursor` |
+| `prediction_market` | read | none | Inspect public rules and freshness for one market | `provider`, `market_id` |
+| `prediction_paper_status` | read | `paper` | Read local prediction run state and simulated funds | _(none)_ |
+| `prediction_pack_schema` | read | none | Get the JSON schema for prediction drafts | _(none)_ |
 | `catalogue` | read | `not_advice` | Installed packs and the cached catalogue with disclosures | _(none)_ |
 | `explain_bar` | read | `simulated` | Why one bar decided what it did | `bar_ts`, and `job_id` **or** `venue`, `pair` |
 | `tour_step` | read | none | One step of Krell's tour, or the step list | optional `step_id` |
-| `draft` | research | none | Create or edit a strategy draft | `pack`, optional `parent_revision_id` |
+| `draft` | research | none | Create or edit a strategy draft | `pack` or `prediction_pack`, optional `parent_revision_id` |
 | `validate` | research | none | Lint a draft revision | `revision_id` |
 | `backtest` | research | `simulated` | Offline research; returns the receipt and the run identity (`run_id`, receipt digest) the workstation records for the same inputs | `revision_id` **or** `pack_path`, `dataset_csv`, optional `venue`, `pair`, `timeframe`, costs and window |
 | `compare` | research | `simulated` | Backtest 2 to 4 draft revisions on one dataset, side by side | `revision_ids`, `dataset_csv` |

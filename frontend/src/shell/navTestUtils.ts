@@ -2,6 +2,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 
 const MORE_LABELS = new Set([
   "Research",
+  "Markets",
   "Strategy studio",
   "Operations",
   "Deploy",

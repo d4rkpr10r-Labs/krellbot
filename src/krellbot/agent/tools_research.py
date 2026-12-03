@@ -74,6 +74,15 @@ from krellbot.data import cache as candle_cache
 from krellbot.data.candles import TF_MS, drop_forming
 from krellbot.data.gaps import dedupe
 from krellbot.data.instruments import human_pair, native_pair
+from krellbot.data.spot_public import (
+    MAX_HISTORY_BARS,
+    PAGED_SPOT_VENUES,
+    SPOT_FEEDS,
+    fetch_spot_candles,
+    fetch_spot_history,
+    public_transport_for,
+    supported_spot_pairs,
+)
 from krellbot.pack.model import Candle
 from krellbot.research import holdout_locks
 
@@ -115,7 +124,7 @@ _REFUSAL_MESSAGES: dict[str, str] = {
     research.CODE_INVALID_PACK: "the pack failed validation; save it as a draft and run validate to see why",
     research.CODE_LEGACY_PACK_NOT_RUNNABLE: "legacy packs are not runnable",
     research.CODE_PACK_HAS_NO_MARKET: "the pack has no market for this venue and pair",
-    research.CODE_UNKNOWN_VENUE: "unknown venue; use kraken or coinbase",
+    research.CODE_UNKNOWN_VENUE: "Choose a registered paper venue for this backtest.",
     research.CODE_UNSUPPORTED_TIMEFRAME: "unsupported timeframe",
     research.CODE_GAPPED_DATA: (
         "the dataset has out-of-order or missing candles; allow_gaps true accepts missing ones"
@@ -538,11 +547,11 @@ def research_view(result: dict) -> dict:
 # ---- load_candles ---------------------------------------------------------------
 
 # Venues with a public candle fetcher in ``krellbot.data``, and the engine's timeframes.
-LOAD_VENUES: tuple[str, ...] = ("kraken", "coinbase", "binance", "mexc")
+LOAD_VENUES: tuple[str, ...] = ("kraken", "coinbase", "binance", "mexc", "hyperliquid", *SPOT_FEEDS)
 LOAD_TIMEFRAMES: tuple[str, ...] = tuple(TF_MS)
 LOAD_MIN_BARS = 50
 LOAD_DEFAULT_BARS = 500
-LOAD_MAX_BARS = 1500
+LOAD_MAX_BARS = MAX_HISTORY_BARS
 
 CODE_LOAD_CANDLES_UNSUPPORTED = "load_candles_unsupported"
 CODE_LOAD_CANDLES_UNAVAILABLE = "load_candles_unavailable"
@@ -568,22 +577,6 @@ MESSAGE_LOAD_NO_DATA = (
 )
 
 
-def public_transport_for(venue: str) -> Any:
-    """The real public-data transport of ``venue`` (urllib behind the TLS seam). Tests replace this.
-
-    Coinbase's fetcher sends its query as ``params``, so it needs its own
-    transport; Binance and MEXC take Krellbot's plain ``get(url, headers)``
-    one. Kraken's fetcher talks to its endpoint itself and takes none.
-    """
-    if venue == "coinbase":
-        from krellbot.data.coinbase_public import HttpTransport
-
-        return HttpTransport()
-    from krellbot.venues.kraken import HttpTransport as GetTransport
-
-    return GetTransport()
-
-
 def default_public_fetch(venue: str, pair: str, timeframe: str) -> list[Candle]:
     """Closed public candles for ``venue``'s own symbol ``pair``: one call to the existing public fetcher."""
     from krellbot.data import fetch_coinbase_candles, fetch_kraken_ohlc
@@ -591,6 +584,10 @@ def default_public_fetch(venue: str, pair: str, timeframe: str) -> list[Candle]:
     if venue == "kraken":
         return fetch_kraken_ohlc(pair, timeframe)
     transport = public_transport_for(venue)
+    if venue == "hyperliquid":
+        from krellbot.data.hyperliquid_public import fetch_ubtc_usdc
+
+        return fetch_ubtc_usdc(pair, timeframe, transport)
     if venue == "coinbase":
         # Coinbase pages include the bar still forming; the other fetchers already drop it.
         candles = fetch_coinbase_candles(pair, timeframe, transport)
@@ -603,6 +600,8 @@ def default_public_fetch(venue: str, pair: str, timeframe: str) -> list[Candle]:
         from krellbot.data.mexc_public import fetch_mexc_candles
 
         return fetch_mexc_candles(pair, timeframe, transport)
+    if venue in SPOT_FEEDS:
+        return fetch_spot_candles(venue, pair, timeframe, transport)
     raise ValueError(f"unsupported venue for fetch: {venue!r}")
 
 
@@ -671,6 +670,9 @@ def _load_candles(ctx: ToolContext, params: dict) -> dict:
     if not isinstance(venue, str) or venue not in LOAD_VENUES:
         return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, MESSAGE_LOAD_VENUE)
     symbol = native_pair(venue, params.get("pair"))
+    pairs = ("UBTC-USDC",) if venue == "hyperliquid" else supported_spot_pairs(venue)
+    if pairs and symbol not in pairs:
+        return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, f"This public feed currently covers {', '.join(pairs)}.")
     if symbol is None:
         return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, MESSAGE_LOAD_PAIR)
     timeframe = params.get("timeframe")
@@ -687,10 +689,19 @@ def _load_candles(ctx: ToolContext, params: dict) -> dict:
     if type(replace_disjoint) is not bool:
         return invalid_request(TOOL_LOAD_CANDLES, MESSAGE_LOAD_REPLACE_FLAG).to_dict()
 
-    # One public call: no keys, no retry.
-    fetch = ctx.fetch or default_public_fetch
+    history = None
     try:
-        fresh = dedupe(list(fetch(venue, symbol, timeframe) or []))[-bars:]
+        if ctx.fetch is None and venue in PAGED_SPOT_VENUES:
+            try:
+                history = fetch_spot_history(venue, symbol, timeframe, public_transport_for(venue), bars=bars)
+            except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError):
+                return _load_refusal(
+                    CODE_LOAD_CANDLES_UNAVAILABLE, "The venue returned inconsistent candle history. Nothing was cached."
+                )
+            fresh = history.candles
+        else:
+            fetch = ctx.fetch or default_public_fetch
+            fresh = dedupe(list(fetch(venue, symbol, timeframe) or []))[-bars:]
     except Exception as exc:  # noqa: BLE001 - only a fixed message leaves; the text may quote the venue.
         return _fetch_refusal(exc)
     if not fresh:
@@ -722,13 +733,17 @@ def _load_candles(ctx: ToolContext, params: dict) -> dict:
         "pair": human_pair(str(params["pair"])),
         "symbol": symbol,
         "timeframe": timeframe,
+        "bars_requested": bars,
         "bars_loaded": len(fresh),
+        "bars_shortfall": bars - len(fresh),
         "first_ts": fresh[0].ts_ms,
         "last_ts": fresh[-1].ts_ms,
         "gaps": _missing_bars(fresh, timeframe),
         "bars_cached": len(keep),
         "dataset_csv": path.relative_to(ctx.home).as_posix(),
     }
+    if history is not None:
+        result.update(pages_read=history.pages, history_end=history.end_reason)
     if replaced is not None:
         result["replaced"] = replaced
     return result
@@ -828,7 +843,10 @@ def load_candles_spec() -> ToolSpec:
             "type": "object",
             "properties": {
                 "venue": {"type": "string", "enum": list(LOAD_VENUES), "description": "Where to load from."},
-                "pair": {"type": "string", "description": "A pair written like BTC/USD."},
+                "pair": {
+                    "type": "string",
+                    "description": "A pair written like BTC/USD. OKX, Bybit, Gate and KuCoin support BTC/USDT, ETH/USDT and SOL/USDT.",
+                },
                 "timeframe": {"type": "string", "enum": list(LOAD_TIMEFRAMES), "description": "Bar size."},
                 "bars": {
                     "type": "integer",
@@ -850,8 +868,8 @@ def load_candles_spec() -> ToolSpec:
         description=(
             "Load public price candles for a venue, pair and timeframe into the local cache, using no keys. "
             "Do this first when market_snapshot or backtest finds no cached candles. Returns what loaded "
-            "(bars_loaded, first_ts, last_ts, gaps) and dataset_csv, the cache file to pass to backtest. "
-            "Kraken serves at most 720 recent bars, MEXC 500 and Binance 1000. It will not replace a longer "
+            "(bars_requested, bars_loaded, bars_shortfall, first_ts, last_ts, gaps) and dataset_csv, the cache file to pass to backtest. "
+            "OKX and Bybit page backwards for up to 1,500 closed bars. Kraken serves at most 720 recent bars, MEXC 500 and Binance 1000. It will not replace a longer "
             "cached series unless replace_disjoint is true. Market data, not a simulation."
         ),
         handler=_load_candles,

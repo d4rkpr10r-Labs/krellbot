@@ -1,9 +1,8 @@
 """Pack discovery under `$KRELLBOT_HOME/packs/`.
 
 The CLI's `arm` and `disarm` operate on a pack path or id. `catalog.discover`
-returns every DSL pack file under `<home>/packs/` plus `<home>/packs/community/`.
-Legacy packs (`id` + `public_label`, no `schema_version`) are intentionally
-NOT armable and are excluded here.
+returns every spot DSL pack file under `<home>/packs/` plus `<home>/packs/community/`.
+Prediction and legacy packs are listed separately by `pack.discover`.
 """
 
 from __future__ import annotations
@@ -11,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from krellbot.pack import lint as pack_lint
+from krellbot.pack.formats import pack_format
 
 
 def discover(home: Path) -> list[Path]:
@@ -26,11 +25,7 @@ def discover(home: Path) -> list[Path]:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 continue
-            if not isinstance(data, dict):
-                continue
-            if pack_lint.is_legacy(data):
-                continue
-            if "schema_version" not in data:
+            if pack_format(data) != "spot":
                 continue
             out.append(path)
     return out

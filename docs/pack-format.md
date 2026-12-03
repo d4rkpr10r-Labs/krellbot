@@ -29,7 +29,7 @@ Required keys: `schema_version`, `id`, `version`, `label`, `author`, `timeframe`
   nest with `{all: [...]}` or `{any: [...]}` up to depth 3.
 - `risk.max_account_pct` is an integer 1 to 100. `risk.stop` is either
   `{type: pct, pct: number}` or `{type: atr, len: int, mult: number}`.
-- `markets` is 1 to 4 items of `{venue: kraken|coinbase|binance|gate|pionex|okx|bybit|kucoin|ourbit|toobit|xt|mexc|deepcoin|lbank|bitget|htx|btcc|cryptocom, pair: ...}`.
+- `markets` is 1 to 4 items of `{venue: kraken|coinbase|binance|gate|pionex|okx|bybit|kucoin|ourbit|toobit|xt|mexc|deepcoin|lbank|bitget|htx|btcc|cryptocom|binanceus|phemex|bingx|coinex|bitmart|weex, pair: ...}`.
 - `parameters` is optional. It declares the numbers a sweep may vary; see
   [Sweep parameters](#sweep-parameters).
 
@@ -44,6 +44,10 @@ enum). Do not admit a new id in the schema without updating this section.
 | `kraken`   | Kraken spot       | Venue asset-pair alt/name | `SUIUSD`, `XXBTZUSD` |
 | `coinbase` | Coinbase Advanced | `BASE-QUOTE` product id   | `BTC-USD` |
 | `binance`  | Binance-class spot| Concatenated `BASEQUOTE` (no hyphen); uppercase alphanumerics | `BTCUSDT` |
+| `phemex` | Phemex spot | BTC/USDT spot product `sBTCUSDT` | `BTCUSDT` |
+| `bingx`, `bitmart` | BingX and BitMart spot paper | Dash-separated pack pair | `BTC-USDT` |
+| `coinex`, `weex` | CoinEx and WEEX spot paper | Concatenated pair | `BTCUSDT` |
+| `binanceus` | Binance.US spot | Concatenated USD pair on the US venue | `BTCUSD` |
 | `gate`     | Gate spot         | Pack `BASE-QUOTE`; venue `BASE_QUOTE` | `BTC-USDT` |
 | `pionex`   | Pionex spot       | Pack `BASE-QUOTE`; venue `BASE_QUOTE` | `BTC-USDT` |
 | `okx`      | OKX spot          | `BASE-QUOTE` instId           | `BTC-USDT` |
@@ -84,6 +88,9 @@ paper+preflight path relies on:
 Adapters live under `src/krellbot/venues/` (`kraken.py`, `coinbase.py`,
 `binance.py`, `gate.py`, `pionex.py`, `okx.py`, `bybit.py`, `kucoin.py`, `ourbit.py`, `toobit.py`, `xt.py`, `mexc.py`, `deepcoin.py`, `lbank.py`, `bitget.py`, `htx.py`, `cryptocom.py`). Qualified live venues for the distribution product path are
 `kraken` and `coinbase` (see `docs/live.md`). `binance`, `gate`, `pionex`, `okx`, `bybit`, `kucoin`, `ourbit`, `toobit`, `xt`, `mexc`, `deepcoin`, `lbank`, `bitget`, `htx`, `btcc`, and `cryptocom` stay paper-only.
+BingX, BitMart, CoinEx and WEEX use public spot instrument metadata and local USDT wallets. Simulated taker fees are deducted in quote currency at 10 basis points for BingX, BitMart and WEEX, and 20 for CoinEx. These are fixed paper assumptions. CoinEx and WEEX publish a base minimum and Krellbot also enforces a local 1 USDT dust floor. BitMart uses the larger of its buy and sell minimums. WEEX must supply its explicit price and size increments. CoinEx and WEEX refuse a published standard taker rate that differs from the modeled rate. [Venue rules and fee sources](milestones/M45.md)
+
+Binance.US uses a separate USD wallet and US public endpoints. See [exchange coverage](milestones/M45.md) for scheduled and research-only markets.
 BTCC paper trading uses public instrument rules and the local simulator.
 Qualified live remains owner-gated behind `PAPER_ONLY_RELEASE`; agents keep
 that flag True.
@@ -381,3 +388,51 @@ never executes pack JSON. Packs remain tools, **not personalized advice**.
 
 Contract, rev-share fields, and verify-before-install seam:
 [creator-packs.md](creator-packs.md).
+
+## Prediction market paper packs
+
+A prediction pack uses `schema_version: 2` and `asset_class: "event_contract"`.
+Its `market` selects one provider (`kalshi` or `polymarket`) and its exact
+provider-native `market_id`. For Polymarket this is the Gamma market ID.
+The synthetic example below illustrates the format.
+
+```json
+{
+  "schema_version": 2,
+  "asset_class": "event_contract",
+  "id": "forecast-demo",
+  "market": {"provider": "kalshi", "market_id": "EXAMPLE-26DEC-YES"},
+  "forecast": {
+    "probability_yes": "0.61",
+    "source": "Synthetic test forecast",
+    "input_version": "manual-v1",
+    "as_of_ms": 1796256000000,
+    "expires_at_ms": 1796342400000
+  },
+  "minimum_edge": "0.04",
+  "leg_policy": "best_edge",
+  "risk": {
+    "per_order_contracts": "2.5",
+    "per_market_capital": "12",
+    "per_run_capital": "12",
+    "max_loss": "12",
+    "max_open_markets": 1
+  }
+}
+```
+
+The forecast dates are UTC Unix milliseconds. The forecast must be current
+when starting a run and may span at most 30 days. Static lint also accepts
+expired forecasts for inspection. The source identifies who or what produced
+the estimate. The input version identifies its revision. The workstation
+form uses `manual-v1` and applies the entered capital to all three caps.
+
+Monetary amounts, quantities, probabilities and edge use unsigned decimal
+strings. The supported leg policy chooses the better qualifying buy of YES
+or NO after estimated fees. Each run can hold one market. The paper budget
+is the smallest of per-market capital, per-run capital and maximum loss;
+all include fees. Order size is additionally capped in hundredths of a
+contract. Risk caps and order size must be positive and at most 1,000,000.
+
+Use `krellbot lint <file>` to validate this format. `krellbot list` labels
+these packs as prediction strategies. Start prediction paper runs in Markets.

@@ -1,0 +1,65 @@
+{
+  "market": {
+    "ticker": "KXMVECROSSCATEGORY-S2026RSHSA6LXL774A5WL-C267RNIGH",
+    "event_ticker": "KXMVECROSSCATEGORY-S2026RSHSA6LXL774A5WL",
+    "yes_sub_title": "yes Martin Van Der Meerschen,yes Juan Bautista Otegui,yes Thilo Behrmann,yes Gabriele Pennaforti,yes Masa Jankovic",
+    "can_close_early": true,
+    "close_time": "2026-12-17T07:00:00Z",
+    "open_time": "2026-12-03T07:43:32Z",
+    "latest_expiration_time": "2026-12-17T07:00:00Z",
+    "expected_expiration_time": "2026-12-03T13:18:38Z",
+    "result": "",
+    "exchange_index": 1,
+    "market_type": "binary",
+    "mve_collection_ticker": "KXMVECROSSCATEGORY-R",
+    "mve_selected_legs": [
+      {
+        "event_ticker": "KXITFMATCH-26DEC03MIKVAN",
+        "market_ticker": "KXITFMATCH-26DEC03MIKVAN-VAN",
+        "side": "yes"
+      },
+      {
+        "event_ticker": "KXITFMATCH-26DEC03MISOTE",
+        "market_ticker": "KXITFMATCH-26DEC03MISOTE-OTE",
+        "side": "yes"
+      },
+      {
+        "event_ticker": "KXITFMATCH-26DEC03MUJBEH",
+        "market_ticker": "KXITFMATCH-26DEC03MUJBEH-BEH",
+        "side": "yes"
+      },
+      {
+        "event_ticker": "KXITFMATCH-26DEC03TODPEN",
+        "market_ticker": "KXITFMATCH-26DEC03TODPEN-PEN",
+        "side": "yes"
+      },
+      {
+        "event_ticker": "KXITFWMATCH-26DEC03TODJAN",
+        "market_ticker": "KXITFWMATCH-26DEC03TODJAN-JAN",
+        "side": "yes"
+      }
+    ],
+    "settlement_bounds_type": "default",
+    "rules_primary": "",
+    "status": "active",
+    "price_ranges": [
+      {
+        "end": "0.0100",
+        "start": "0.0000",
+        "step": "0.0001"
+      },
+      {
+        "end": "0.9900",
+        "start": "0.0100",
+        "step": "0.0010"
+      },
+      {
+        "end": "1.0000",
+        "start": "0.9900",
+        "step": "0.0001"
+      }
+    ],
+    "notional_value_dollars": "1.0000",
+    "rules_secondary": ""
+  }
+}

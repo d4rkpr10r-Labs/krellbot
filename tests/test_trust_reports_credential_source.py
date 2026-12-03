@@ -47,7 +47,7 @@ _SENTINELS = (ENV_KEY, ENV_SECRET, FILE_KEY, FILE_SECRET, RING_KEY, RING_SECRET,
 
 @pytest.fixture(autouse=True)
 def _no_credential_env(monkeypatch):
-    for venue in kb_secrets.VENUES:
+    for venue in kb_secrets.CREDENTIAL_VENUES:
         ven = venue.upper()
         for suffix in ("KEY", "SECRET", "KEYFILE"):
             monkeypatch.delenv(f"KRELLBOT_{ven}_{suffix}", raising=False)
@@ -74,8 +74,8 @@ def _write_keyfile(tmp_path: Path) -> Path:
 def test_every_venue_reads_the_keychain_when_no_override_is_set(home: Path, fresh_keyring) -> None:
     del fresh_keyring
     snap = trust_snapshot(home)
-    assert snap["credential_source"] == {venue: "keychain" for venue in sorted(kb_secrets.VENUES)}
-    assert list(snap["credential_source"]) == sorted(kb_secrets.VENUES)
+    assert snap["credential_source"] == {venue: "keychain" for venue in sorted(kb_secrets.CREDENTIAL_VENUES)}
+    assert list(snap["credential_source"]) == sorted(kb_secrets.CREDENTIAL_VENUES)
 
 
 def test_env_key_and_secret_report_env_override_and_win_over_the_keychain(

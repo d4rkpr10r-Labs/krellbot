@@ -400,12 +400,19 @@ def _no_secret_sent(fake: FakeHosts) -> None:
 
 
 def test_the_scheduled_tick_venue_set_lives_in_a_data_module() -> None:
-    assert scheduled_venues.SCHEDULED_FETCH_VENUES == ("kraken", "coinbase", "binance", "mexc")
+    from krellbot import secrets as kb_secrets
+    from krellbot.data.spot_public import SPOT_FEEDS
+
+    # The venues with their own fetcher, then the public spot feeds that are paper or live venues.
+    spot = tuple(v for v in SPOT_FEEDS if v in kb_secrets.VENUES)
+    assert spot and "hollaex" not in spot
+    assert scheduled_venues.SCHEDULED_FETCH_VENUES == ("kraken", "coinbase", "binance", "mexc", *spot)
     assert scheduled_venues.PUBLIC_CANDLE_HOSTS == {
         "kraken": "api.kraken.com",
         "coinbase": "api.coinbase.com",
         "binance": "data-api.binance.vision",
         "mexc": "api.mexc.com",
+        **{venue: urlsplit(SPOT_FEEDS[venue].url).hostname for venue in spot},
     }
 
 
@@ -440,9 +447,17 @@ def test_the_cli_tick_fetch_still_dispatches_through_the_moved_venue_set(hosts: 
     # The forming-bar flag the paper tick passes reaches the same dispatch.
     cli._default_fetch("kraken", KRAKEN_PAIR, "1h", transport, include_forming=True)
     assert seen[-1] == ("kraken", KRAKEN_PAIR, "1h", True)
+    # A public spot feed venue goes to the spot fetcher, as on main; one outside the venues does not.
+    from krellbot.data import spot_public
+
+    spot_calls: list[tuple] = []
+    monkeypatch.setattr(spot_public, "fetch_spot_candles", lambda *a, **k: spot_calls.append(a) or [])
+    assert cli._default_fetch("okx", "BTC-USDT", "1h", transport) == []
+    assert spot_calls == [("okx", "BTC-USDT", "1h", transport)]
     # An unknown venue still raises the same words.
-    with pytest.raises(ValueError, match=r"^unsupported venue for fetch: 'gate'$"):
-        cli._default_fetch("gate", "BTCUSD", "1h", transport)
+    for venue in ("hollaex", "not-a-venue"):
+        with pytest.raises(ValueError, match=rf"^unsupported venue for fetch: '{venue}'$"):
+            cli._default_fetch(venue, "BTCUSD", "1h", transport)
 
 
 def test_the_store_only_writer_keeps_write_cache_bytes_and_leaves_the_stable_cache(tmp_path: Path) -> None:

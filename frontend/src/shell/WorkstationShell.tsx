@@ -34,6 +34,8 @@ import { PortfolioHistoryPanel } from "../features/portfolio/PortfolioHistoryPan
 import { AssetExposurePanel } from "../features/portfolio/AssetExposurePanel";
 import { createPortfolioHttpClient } from "../features/portfolio/client";
 import type { PortfolioClient } from "../features/portfolio/client";
+import { PredictionRunsPanel } from "../features/markets/PaperMarkets";
+import { MarketsView } from "../features/markets/MarketsView";
 import { ResearchView } from "../features/research/ResearchView";
 import { createHttpClient as createResearchHttpClient } from "../features/research/client";
 import type { ResearchClient } from "../features/research/client";
@@ -1649,6 +1651,7 @@ export function WorkstationShell({
               ) : null}
             </div>
             )}
+            {bootstrapDone && !bootstrapFailed ? <PredictionRunsPanel /> : null}
           </>
         ) : null}
         {active === "strategies" ? (
@@ -1710,6 +1713,7 @@ export function WorkstationShell({
             onOpenSettings={(section) => navigateTo("settings", section)}
           />
         ) : null}
+        {active === "markets" ? (bootstrapDone && !bootstrapFailed ? <MarketsView /> : <p role="status">{bootstrapFailed ? "Reconnect to open Markets." : "Connecting…"}</p>) : null}
         {active === "research" ? (
           <div
             ref={researchHostRef}
