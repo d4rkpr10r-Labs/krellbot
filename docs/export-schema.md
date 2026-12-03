@@ -89,13 +89,12 @@ each wallet started with.
 | 22 | `note` | text | A code that qualifies the row, or empty. |
 
 `fee`, `fee_source` and `pack_id` are the paper P&L ledger's own figures
-(`GET /api/v1/paper/pnl-ledger`): for every wallet Krellbot writes, the
-export and the ledger agree on a fill's fee and the run it belongs to. One
-exception until M30.2 lands (the ledger reading each fill's fee asset): a
-`fee_asset` someone edited into a wallet by hand in an asset other than the
-quote (`USDC`, `usd`, or only spaces) reads as `fee_unknown` in the export,
-while the ledger still counts that fee. Krellbot itself writes no
-`fee_asset` before M30.2.
+(`GET /api/v1/paper/pnl-ledger`), so the export and the ledger agree on a
+fill's fee and the run it belongs to. The paper venue records the pair's
+quote as every fill's `fee_asset`. A `fee_asset` in any other asset, edited
+into a wallet by hand (`USDC`, `usd`, or only spaces), can't be counted in
+the quote: the export reads it as `fee_unknown` and the ledger leaves that
+fee unknown too.
 
 **Fees.** `PaperVenue` charges every fee in the pair's quote asset: its taker
 rate on the fill's notional, rounded down to the pair's price step. Every
