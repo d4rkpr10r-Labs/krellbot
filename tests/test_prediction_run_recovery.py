@@ -178,3 +178,17 @@ def test_status_includes_changes_committed_only_to_a_live_wal(fixture, tmp_path)
         [row] = svc.status()["runs"]
         assert row["state"] == "paused" and row["account"]["cash"] == "10"
         assert wal.read_bytes() == before
+
+
+def test_busy_runs_do_not_spend_the_two_run_scheduler_budget(fixture, tmp_path):
+    from krellbot.run.lock import TickLock
+
+    service, clock, client, config = fixture
+    for identifier in ["a", "b", "c", "d", "e"]:
+        service.command("arm", {**config, "run_id": identifier, "market_id": identifier.upper()})
+    client.frozen = True
+    with TickLock(tmp_path, "prediction-a") as first, TickLock(tmp_path, "prediction-b") as second:
+        assert first and second
+        assert tick_scheduled_predictions(tmp_path, providers=service.providers, clock_ms=clock) == 0
+    checked = [r["run_id"] for r in service.status()["runs"] if r["last_decision"] is not None]
+    assert checked == ["c", "d"]
