@@ -71,7 +71,7 @@ def choose_entry(config, market, book, fees, available: Decimal, now_ms: int) ->
     Use a single observed price level per intent. The next book may fill less
     at that limit. Limit size to both observed depth and available cash.
     """
-    from krellbot.execution.event_contracts import estimate_buy_cost
+    from krellbot.execution.event_contracts import estimate_buy_cost, estimate_buy_reserve
 
     if not config["as_of_ms"] <= now_ms < config["expires_at_ms"]:
         return {"status": "refused", "reason": "forecast_expired"}
@@ -95,7 +95,7 @@ def choose_entry(config, market, book, fees, available: Decimal, now_ms: int) ->
         lo, hi = 0, max(0, int(upper // rule.step))
         while lo < hi:
             mid = (lo + hi + 1) // 2
-            if estimate_buy_cost(fees, top.price, mid * rule.step) <= available:
+            if estimate_buy_reserve(fees, top.price, mid * rule.step, 1) <= available:
                 lo = mid
             else:
                 hi = mid - 1

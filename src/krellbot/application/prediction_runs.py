@@ -71,9 +71,10 @@ def _book(provider, run, now):
 
 
 class PredictionRuns:
-    def __init__(self, home, providers, *, clock_ms=None):
+    def __init__(self, home, providers, *, clock_ms=None, wait=time.sleep):
         self.home = Path(home)
         self.path = self.home / "ops.sqlite"
+        self.wait = wait
         self.providers = providers
         self.now = clock_ms or (lambda: time.time_ns() // 1_000_000)
 
@@ -241,7 +242,7 @@ class PredictionRuns:
             # Kalshi's public HTTP Date is rounded to whole seconds.
             # Wait until its next possible timestamp before the post-intent read.
             if run["provider"] == "kalshi" and not stamp % 1000:
-                time.sleep((1000 - created % 1000) / 1000)
+                self.wait((1000 - created % 1000) / 1000)
             fresh, when = _book(client, run, self.now)
         else:
             choice, created = signal["choice"], signal["created_ms"]
