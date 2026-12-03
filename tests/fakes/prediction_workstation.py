@@ -5,10 +5,12 @@ import sys
 import time
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from krellbot.api import app as workstation
 from krellbot.cli import main
 from krellbot.predictions.public_http import PredictionReadError
+from tests.test_kalshi_market_history import CUTOFF, START, TICKER, candle, candles, cut, page, trade
 from tests.test_prediction_market_workflow import VenueFixtures
 
 
@@ -20,6 +22,19 @@ class BrowserVenueFixtures(VenueFixtures):
     def get_json(self, url):
         if (self.home / "provider-unavailable").is_file():
             raise PredictionReadError(503, "fixture_unavailable", "The fixture venue is unavailable.")
+        path = urlsplit(url).path.removeprefix("/trade-api/v2")
+        if path == "/historical/cutoff":
+            return cut()
+        if path == "/markets/trades":
+            return page(trade("after-cutoff", CUTOFF + 60))
+        if path == "/historical/trades":
+            return page(trade("before-cutoff", START))
+        if path == "/markets/" + TICKER:
+            raise PredictionReadError(404, "market_missing", "Market is archived.")
+        if path == "/historical/markets/" + TICKER:
+            return {"market": {"ticker": TICKER}}
+        if path == "/historical/markets/" + TICKER + "/candlesticks":
+            return candles(candle(START + 60, historical=True))
         if (self.home / "market-final").is_file():
             self.kalshi.update(status="finalized", result="yes", settlement_value_dollars="1.0000")
             self.poly.row.update(closed=True, outcomePrices='["1","0"]', umaResolutionStatus="resolved")

@@ -30,7 +30,7 @@ function HistoryResult({ history }: { history: History }) {
     <h3>{history.market_id} · {history.resource === "trades" ? "Historical trades" : history.period_minutes + "-minute candles"}</h3>
     <p>{history.origin} · {history.sources.length ? history.sources.join(" + ") : "No source rows"} · {history.complete ? "Complete request" : "Partial history"}</p>
     <p>Requested {stamp(history.start_ts * 1000)} – {stamp(history.end_ts * 1000)}.</p>
-    <p>{history.rows.length} rows returned.{history.first_ms !== null && history.last_ms !== null && <> First {stamp(history.first_ms)} · Last {stamp(history.last_ms)}.</>}</p>
+    <p>{history.rows.length} {history.rows.length === 1 ? "row" : "rows"} returned.{history.first_ms !== null && history.last_ms !== null && <> First {stamp(history.first_ms)} · Last {stamp(history.last_ms)}.</>}</p>
     {history.gaps.length > 0 && <details><summary>Coverage gaps ({history.gaps.length})</summary>
       <ul>{history.gaps.map((gap, i) => <li key={i}>{stamp(gap.start_ts * 1000)} – {stamp(gap.end_ts * 1000)} · {gap.reason.replaceAll("_", " ")}</li>)}</ul>
     </details>}
