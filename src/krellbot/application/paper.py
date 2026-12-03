@@ -307,6 +307,12 @@ _PAPER_TAKER_BPS = {
     "htx": 20,
     "btcc": 30,
     "cryptocom": 50,
+    "binanceus": 2,
+    "phemex": 10,
+    "bingx": 10,
+    "coinex": 20,
+    "bitmart": 10,
+    "weex": 10,
 }
 
 # Slippage the paper venue moves every simulated fill by: a buy fills above

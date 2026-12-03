@@ -1,13 +1,19 @@
 /** Known paper markets with scheduled candles or verified offline replay. */
 const scheduledMarkets: Record<string, readonly string[]> = {
   kraken: ["XXBTZUSD", "SUIUSD", "ETHUSD"], coinbase: ["BTC-USD", "ETH-USD"], binance: ["BTCUSDT"],
+  mexc: ["BTCUSDT"], gate: ["BTC-USDT", "ETH-USDT", "SOL-USDT"], okx: ["BTC-USDT", "ETH-USDT", "SOL-USDT"], bybit: ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+  kucoin: ["BTC-USDT", "ETH-USDT", "SOL-USDT"], lbank: ["BTC-USDT"], bitget: ["BTCUSDT"], htx: ["BTCUSDT"],
+  cryptocom: ["BTC-USDT"], binanceus: ["BTCUSD"], phemex: ["BTCUSDT"],
+  bingx: ["BTC-USDT"], coinex: ["BTCUSDT"], bitmart: ["BTC-USDT"], weex: ["BTCUSDT"],
 };
 const replayMarkets: Record<string, string> = {
-  gate: "BTC-USDT", pionex: "BTC-USDT", okx: "BTC-USDT", bybit: "BTCUSDT",
-  kucoin: "BTC-USDT", ourbit: "BTCUSDT", toobit: "BTCUSDT", xt: "BTCUSDT",
-  mexc: "BTCUSDT", deepcoin: "BTC-USDT", lbank: "BTC-USDT", bitget: "BTCUSDT",
-  htx: "BTCUSDT", btcc: "BTCUSDT", cryptocom: "BTC-USDT",
+  pionex: "BTC-USDT", ourbit: "BTCUSDT", toobit: "BTCUSDT", xt: "BTCUSDT",
+  deepcoin: "BTC-USDT", btcc: "BTCUSDT",
 };
+export function paperPairOptions(venue: string): readonly string[] {
+  return scheduledMarkets[venue] ?? (replayMarkets[venue] ? [replayMarkets[venue]] : []);
+}
+
 export function paperMarketAvailability(venue: string, pair: string, timeframe: string): string {
   if (scheduledMarkets[venue]?.includes(pair) &&
       ((pair === "ETHUSD" || pair === "ETH-USD") ? timeframe === "1h" : ["1h", "4h", "1d"].includes(timeframe))) {

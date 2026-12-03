@@ -74,6 +74,10 @@ const VENUE_NAMES = new Map<string, string>([
   ["coinbase", "Coinbase"],
   ["binance", "Binance"],
   ["mexc", "MEXC"],
+  ["okx", "OKX"], ["bybit", "Bybit"], ["gate", "Gate.io"], ["kucoin", "KuCoin"],
+  ["bitget", "Bitget"], ["htx", "HTX"], ["cryptocom", "Crypto.com"], ["lbank", "LBank"],
+  ["binanceus", "Binance.US"], ["bingx", "BingX"], ["coinex", "CoinEx"], ["bitmart", "BitMart"],
+  ["weex", "WEEX"], ["phemex", "Phemex"], ["hollaex", "HollaEx"], ["hyperliquid", "Hyperliquid"],
 ]);
 
 const PAIR_SHAPE = /^[A-Za-z0-9]{2,12}([/:_-][A-Za-z0-9]{2,12})?$/;

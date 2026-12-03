@@ -29,7 +29,7 @@ Required keys: `schema_version`, `id`, `version`, `label`, `author`, `timeframe`
   nest with `{all: [...]}` or `{any: [...]}` up to depth 3.
 - `risk.max_account_pct` is an integer 1 to 100. `risk.stop` is either
   `{type: pct, pct: number}` or `{type: atr, len: int, mult: number}`.
-- `markets` is 1 to 4 items of `{venue: kraken|coinbase|binance|gate|pionex|okx|bybit|kucoin|ourbit|toobit|xt|mexc|deepcoin|lbank|bitget|htx|btcc|cryptocom, pair: ...}`.
+- `markets` is 1 to 4 items of `{venue: kraken|coinbase|binance|gate|pionex|okx|bybit|kucoin|ourbit|toobit|xt|mexc|deepcoin|lbank|bitget|htx|btcc|cryptocom|binanceus|phemex|bingx|coinex|bitmart|weex, pair: ...}`.
 - `parameters` is optional. It declares the numbers a sweep may vary; see
   [Sweep parameters](#sweep-parameters).
 
@@ -44,6 +44,10 @@ enum). Do not admit a new id in the schema without updating this section.
 | `kraken`   | Kraken spot       | Venue asset-pair alt/name | `SUIUSD`, `XXBTZUSD` |
 | `coinbase` | Coinbase Advanced | `BASE-QUOTE` product id   | `BTC-USD` |
 | `binance`  | Binance-class spot| Concatenated `BASEQUOTE` (no hyphen); uppercase alphanumerics | `BTCUSDT` |
+| `phemex` | Phemex spot | BTC/USDT spot product `sBTCUSDT` | `BTCUSDT` |
+| `bingx`, `bitmart` | BingX and BitMart spot paper | Dash-separated pack pair | `BTC-USDT` |
+| `coinex`, `weex` | CoinEx and WEEX spot paper | Concatenated pair | `BTCUSDT` |
+| `binanceus` | Binance.US spot | Concatenated USD pair on the US venue | `BTCUSD` |
 | `gate`     | Gate spot         | Pack `BASE-QUOTE`; venue `BASE_QUOTE` | `BTC-USDT` |
 | `pionex`   | Pionex spot       | Pack `BASE-QUOTE`; venue `BASE_QUOTE` | `BTC-USDT` |
 | `okx`      | OKX spot          | `BASE-QUOTE` instId           | `BTC-USDT` |
@@ -84,6 +88,9 @@ paper+preflight path relies on:
 Adapters live under `src/krellbot/venues/` (`kraken.py`, `coinbase.py`,
 `binance.py`, `gate.py`, `pionex.py`, `okx.py`, `bybit.py`, `kucoin.py`, `ourbit.py`, `toobit.py`, `xt.py`, `mexc.py`, `deepcoin.py`, `lbank.py`, `bitget.py`, `htx.py`, `cryptocom.py`). Qualified live venues for the distribution product path are
 `kraken` and `coinbase` (see `docs/live.md`). `binance`, `gate`, `pionex`, `okx`, `bybit`, `kucoin`, `ourbit`, `toobit`, `xt`, `mexc`, `deepcoin`, `lbank`, `bitget`, `htx`, `btcc`, and `cryptocom` stay paper-only.
+BingX, BitMart, CoinEx and WEEX use public spot instrument metadata and local USDT wallets. Simulated taker fees are deducted in quote currency at 10 basis points for BingX, BitMart and WEEX, and 20 for CoinEx. These are fixed paper assumptions. CoinEx and WEEX publish a base minimum and Krellbot also enforces a local 1 USDT dust floor. BitMart uses the larger of its buy and sell minimums. WEEX must supply its explicit price and size increments. CoinEx and WEEX refuse a published standard taker rate that differs from the modeled rate. [Venue rules and fee sources](milestones/M45.md)
+
+Binance.US uses a separate USD wallet and US public endpoints. See [exchange coverage](milestones/M45.md) for scheduled and research-only markets.
 BTCC paper trading uses public instrument rules and the local simulator.
 Qualified live remains owner-gated behind `PAPER_ONLY_RELEASE`; agents keep
 that flag True.
