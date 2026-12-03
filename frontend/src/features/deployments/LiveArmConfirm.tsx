@@ -49,7 +49,7 @@ export type LiveArmConfirmClient = {
 const PANEL_TITLE = "Kraken live arm";
 const PAPER_ONLY_HEADING = "Live arm is disabled in this paper-only release.";
 const HELPER_TEXT =
-  "Arms one Kraken pack after typed LIVE confirm. Grant live authorization on Operations first. No CLI Type LIVE prompt.";
+  "Arms one strategy on Kraken after you type LIVE below. Grant live authorization on Operations first. You confirm here; nothing asks again in a terminal.";
 const CONFIRM_LABEL = "Type LIVE to confirm";
 const DEFAULT_VENUE = "kraken";
 const REQUIRED_CONFIRM = "LIVE";

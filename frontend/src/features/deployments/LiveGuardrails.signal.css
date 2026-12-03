@@ -211,6 +211,43 @@
   color: var(--muted, #abc4d8);
 }
 
+/* Refusals as sentences, and the exact codes behind a Details disclosure
+   (M41.16). */
+.kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__sentences {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+}
+
+.kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__details {
+  font-size: 12px;
+  color: var(--muted, #abc4d8);
+}
+
+.kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__details > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__details-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 8px 0 0;
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__details-rail {
+  display: contents;
+}
+
+.kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__details-list dd {
+  margin: 0;
+}
+
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__error {
   margin: 0;
   padding: 12px 14px;
