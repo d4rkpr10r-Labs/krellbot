@@ -50,7 +50,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from krellbot import paths as kb_paths
+from krellbot.domain.event_contract import strategy_owner
+from krellbot.pack import check_event, pack_format
 from krellbot.pack import lint as kb_pack_lint
+from krellbot.pack.formats import EVENT_ARM_REFUSAL, UNKNOWN_REFUSAL
 
 SCHEMA_VERSION = "1"
 
@@ -274,6 +277,11 @@ class StrategyDraftService:
         strategy_id = str(pack.get("id") or "")
         if not strategy_id:
             raise ValueError("pack must have a non-empty id")
+        if pack_format(pack) == "event_contract":
+            try:
+                strategy_owner(pack.get("id"))
+            except ValueError:
+                raise ValueError("invalid prediction pack id") from None
         rev_id = _revision_id(pack)
         self._ensure_strategy_dir(strategy_id)
 
@@ -290,6 +298,7 @@ class StrategyDraftService:
         self._write_rev(strategy_id, rev_id, canonical)
         meta = {
             "schema_version": SCHEMA_VERSION,
+            "pack_format": pack_format(pack),
             "strategy_id": strategy_id,
             "revision_id": rev_id,
             "parent_revision_id": None,
@@ -361,6 +370,7 @@ class StrategyDraftService:
         self._write_rev(strategy_id, rev_id, canonical)
         meta = {
             "schema_version": SCHEMA_VERSION,
+            "pack_format": pack_format(pack),
             "strategy_id": pack_strategy_id,
             "revision_id": rev_id,
             "parent_revision_id": parent_revision_id,
@@ -380,9 +390,9 @@ class StrategyDraftService:
     def validate(self, revision_id: str) -> dict:
         """Run ``krellbot.pack.lint.check`` against this revision's pack.
 
-        A clean non-legacy pack becomes ``state == validated``,
+        A clean spot pack becomes ``state == validated``,
         ``runnable is True``. Errors carry the lint-provided field
-        path. A legacy pack stays at ``state == draft`` and
+        path. Prediction packs can validate but cannot arm here. A legacy pack stays at ``state == draft`` and
         ``runnable is False`` — it can be stored but never armed.
         """
 
@@ -392,21 +402,13 @@ class StrategyDraftService:
         assert strategy_id is not None
 
         pack = self._read_pack(strategy_id, revision_id)
-        legacy = kb_pack_lint.is_legacy(pack)
-        if legacy:
-            errors: list[dict] = []
-            state = STATE_DRAFT
-            runnable = False
-        else:
-            errors = [dict(e) for e in kb_pack_lint.check(pack)]
-            if errors:
-                state = STATE_DRAFT
-                runnable = False
-            else:
-                state = STATE_VALIDATED
-                runnable = True
+        kind = pack_format(pack)
+        errors = check_event(pack) if kind == "event_contract" else kb_pack_lint.check(pack)
+        state = STATE_VALIDATED if not errors and kind in ("spot", "event_contract") else STATE_DRAFT
+        runnable = kind == "spot" and state == STATE_VALIDATED
 
         meta = self._read_meta(strategy_id, revision_id)
+        meta["pack_format"] = kind
         meta["state"] = state
         meta["runnable"] = runnable
         meta["errors"] = errors
@@ -428,6 +430,11 @@ class StrategyDraftService:
         strategy_id = self._strategy_for_revision(revision_id)
         assert strategy_id is not None
         meta = self._read_meta(strategy_id, revision_id)
+        kind = pack_format(self._read_pack(strategy_id, revision_id))
+        if kind != "spot":
+            raise DraftNotRunnable(
+                revision_id, reason=EVENT_ARM_REFUSAL if kind == "event_contract" else UNKNOWN_REFUSAL
+            )
         if meta.get("state") not in (STATE_VALIDATED, STATE_DEPLOYED):
             raise DraftNotRunnable(revision_id, reason="state is not validated or deployed")
         meta["state"] = STATE_DEPLOYED
@@ -546,6 +553,7 @@ class StrategyDraftService:
                     continue
                 if not isinstance(meta, dict) or not isinstance(pack, dict):
                     continue
+                kind = pack_format(pack)
                 markets = pack.get("markets")
                 pair = ""
                 if (
@@ -562,7 +570,8 @@ class StrategyDraftService:
                         "revision_id": revision_id,
                         "parent_revision_id": meta.get("parent_revision_id"),
                         "state": str(meta.get("state", STATE_DRAFT)),
-                        "runnable": _as_runnable(meta.get("runnable")),
+                        "pack_format": kind,
+                        "runnable": kind == "spot" and _as_runnable(meta.get("runnable")),
                         "created_at": str(meta.get("created_at", "")),
                         "origin": _meta_origin(meta),
                         "id": pack.get("id") if isinstance(pack.get("id"), str) else "",
@@ -599,6 +608,8 @@ class StrategyDraftService:
         snap = self.get(revision_id)
         if snap is None:
             raise RevisionNotFound(revision_id)
+        if snap["pack_format"] == "event_contract":
+            raise DraftNotRunnable(revision_id, reason=EVENT_ARM_REFUSAL)
         if snap.get("runnable") is not True:
             raise DraftNotRunnable(revision_id, reason="state is not validated")
         return self.revision_path(revision_id), snap["pack"]
@@ -626,13 +637,15 @@ class StrategyDraftService:
     def _summary(self, strategy_id: str, revision_id: str) -> dict:
         meta = self._read_meta(strategy_id, revision_id)
         pack = self._read_pack(strategy_id, revision_id)
+        kind = pack_format(pack)
         summary = {
             "schema_version": SCHEMA_VERSION,
+            "pack_format": kind,
             "strategy_id": str(meta.get("strategy_id", strategy_id)),
             "revision_id": revision_id,
             "parent_revision_id": meta.get("parent_revision_id"),
             "state": str(meta.get("state", STATE_DRAFT)),
-            "runnable": _as_runnable(meta.get("runnable")),
+            "runnable": kind == "spot" and _as_runnable(meta.get("runnable")),
             "created_at": str(meta.get("created_at", "")),
             "errors": list(meta.get("errors") or []),
             "origin": _meta_origin(meta),

@@ -13,6 +13,12 @@ from typing import Any
 from krellbot import paths as kb_paths
 from krellbot import sanitize as kb_sanitize
 from krellbot import secrets as kb_secrets
+
+# The paper tick's rules provider lives in the application layer, where the
+# workstation's size preview reads it too (M30.5); this name stays importable.
+from krellbot.application.paper import build_paper_rules_provider as _build_paper_rules_provider
+from krellbot.journal import _EXPORT_SECRET_FIELDS
+from krellbot.pack import check_event, pack_format
 from krellbot.pack import lint as kb_pack_lint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -214,6 +220,12 @@ def _is_community_path(path) -> bool:
         return False
 
 
+def _print_prediction_pack(pack):
+    name = pack.get("id")
+    print(" ".join(kb_sanitize.text(name).split()) if isinstance(name, str) else "pack")
+    print("  Prediction market paper strategy. Start from Markets.")
+
+
 def _print_legacy_pack(pack, paid):
     """Print a legacy pack: same shape as before, plus the runnable marker."""
     print_pack(pack, paid)
@@ -224,8 +236,8 @@ def _list_user_packs():
     """Yield (path, kind, data) for every pack file under ~/.krellbot/packs
     and ~/.krellbot/packs/community/.
 
-    `kind` is 'dsl' (new Pack DSL schema_version=1) or 'legacy' (id+public_label
-    with no schema_version). Skips files that fail IO or JSON parsing, and
+    `kind` is 'dsl' (spot), 'event_contract' (prediction), or 'legacy'.
+    Skips files that fail IO or JSON parsing, and
     skips non-dict roots.
     """
     from krellbot.pack import discover
@@ -244,6 +256,11 @@ def cmd_list():
         for path, kind, pack in user:
             if kind == "dsl":
                 _print_dsl_pack(pack)
+                if _is_community_path(path):
+                    print(f"  {COMMUNITY_BANNER}")
+                print()
+            elif kind == "event_contract":
+                _print_prediction_pack(pack)
                 if _is_community_path(path):
                     print(f"  {COMMUNITY_BANNER}")
                 print()
@@ -275,7 +292,7 @@ def cmd_show(key):
     found_path = None
     for path, kind, data in discover(kb_paths.home()):
         ident = data.get("id") or data.get("label") or ""
-        if ident.lower() == key.lower():
+        if isinstance(ident, str) and ident.lower() == key.lower():
             found = (path, data)
             found_kind = kind
             found_path = path
@@ -288,6 +305,10 @@ def cmd_show(key):
                 print(f"  {COMMUNITY_BANNER}")
             print()
             print("No order sent. A pack file is not an order.")
+        elif found_kind == "event_contract":
+            _print_prediction_pack(pack)
+            if _is_community_path(found_path):
+                print(f"  {COMMUNITY_BANNER}")
         else:
             _print_legacy_pack(pack, True)
             print()
@@ -324,7 +345,7 @@ def cmd_lint(path_arg):
     if kb_pack_lint.is_legacy(data):
         print("legacy: not runnable")
         return 0
-    errors = kb_pack_lint.check(data)
+    errors = check_event(data) if pack_format(data) == "event_contract" else kb_pack_lint.check(data)
     if errors:
         for err in errors:
             print(f"{err['field']}: {err['message']}", file=sys.stderr)
@@ -421,7 +442,7 @@ def cmd_keys_add(args):
             continue
         print(f"Unknown argument: {a}", file=sys.stderr)
         return 2
-    if venue not in kb_secrets.VENUES:
+    if venue not in kb_secrets.CREDENTIAL_VENUES:
         print(f"Unknown venue: {venue}", file=sys.stderr)
         return 2
     if file_path is None:
@@ -1178,33 +1199,34 @@ PAPER_ONLY_TICK_REFUSED = "This is a paper-only release. The live tick was refus
 def _default_fetch(venue: str, pair: str, tf: str, transport, *, include_forming: bool = False):
     """Dispatch to the real public fetch for `venue`.
 
-    `transport` is unused for Kraken (its public fetch talks urllib directly);
-    it is required for Coinbase, Binance, and MEXC. Tests inject their own `fetch` so the real
-    HTTP functions are never called from the test suite.
-
-    ``include_forming`` keeps the in-progress bar for paper fill pricing; the
-    default closed-only path stays for research / signal evaluation.
+    The scheduled tick's venue set and its dispatch live in
+    `krellbot.data.scheduled_venues` (`fetch_public_candles`); this name stays
+    the tick's seam, so tests and the scheduler keep injecting or reaching it
+    here. Coinbase given the default transport gets its own public transport
+    (`_public_candle_transport`); every other call passes through unchanged.
     """
-    from krellbot.data import drop_future, fetch_coinbase_candles, fetch_kraken_ohlc
+    from krellbot.data import scheduled_venues
 
-    if venue == "kraken":
-        return fetch_kraken_ohlc(pair, tf, include_forming=include_forming)
-    if venue == "coinbase":
-        candles = fetch_coinbase_candles(pair, tf, transport)
-        if include_forming:
-            import time
+    transport = _public_candle_transport(venue, transport)
+    return scheduled_venues.fetch_public_candles(venue, pair, tf, transport, include_forming=include_forming)
 
-            return drop_future(candles, time.time_ns() // 1_000_000)
-        return candles
-    if venue == "binance":
-        from krellbot.data.binance_public import fetch_binance_candles
 
-        return fetch_binance_candles(pair, tf, transport, include_forming=include_forming)
-    if venue == "mexc":
-        from krellbot.data.mexc_public import fetch_mexc_candles
+def _public_candle_transport(venue: str, transport):
+    """The transport `venue`'s public candle fetch should use, given the caller's.
 
-        return fetch_mexc_candles(pair, tf, transport, include_forming=include_forming)
-    raise ValueError(f"unsupported venue for fetch: {venue!r}")
+    Coinbase's candle fetch calls `get(url, params)` and needs the params in
+    the query string. The default execution transport (`_default_transport()`,
+    Kraken's `get(url, headers)`) would send them as headers, so for Coinbase
+    that one transport becomes `coinbase_public.HttpTransport`. Every other
+    venue, and any injected transport, is returned unchanged.
+    """
+    from krellbot.venues.kraken import HttpTransport as KrakenHttpTransport
+
+    if venue == "coinbase" and isinstance(transport, KrakenHttpTransport):
+        from krellbot.data.coinbase_public import HttpTransport
+
+        return HttpTransport()
+    return transport
 
 
 class _PaperPriceFetch:
@@ -1229,6 +1251,12 @@ class _PaperPriceFetch:
             return self._fetch(venue, pair, tf, transport)
 
 
+def _public_tick_fetch(venue: str, pair: str, tf: str, _execution_transport, **options):
+    from krellbot.data.spot_public import public_transport_for
+
+    return _default_fetch(venue, pair, tf, public_transport_for(venue), **options)
+
+
 def _default_transport():
     """Build the default Kraken-shaped transport (urllib-backed).
 
@@ -1237,48 +1265,6 @@ def _default_transport():
     from krellbot.venues.kraken import HttpTransport
 
     return HttpTransport()
-
-
-def _build_paper_rules_provider(home, venue: str):
-    """Build the rules provider for `PaperVenue` so a verified snapshot wins.
-
-    Precedence:
-      1. A fresh persisted snapshot record for `(venue, pair)` →
-         derive `PairRules` from the `InstrumentRulesV1` via
-         `pairrules_from_instrument`.
-      2. Pair is `SUIUSD` → return the labeled `default_rules('SUIUSD')`
-         fixture so the existing engine tests keep passing.
-      3. Any other pair without a snapshot → raise
-         `InstrumentMetadataError(METADATA_UNAVAILABLE)`. `run.tick`
-         catches it and skips the new entry while letting ownership
-         protection run, so a non-SUI pair never silently inherits the
-         SUIUSD minima.
-
-    Paper ticks call `_ensure_paper_instrument_rules` first so wave
-    Kraken ``XXBTZUSD`` / Coinbase ``BTC-USD`` / Binance ``BTCUSDT``
-    (and any other armed pair) are written into
-    `$KRELLBOT_HOME/run/instrument-rules.json` from public metadata
-    before this provider runs.
-    """
-    from krellbot.data.instruments import (
-        InstrumentMetadataError,
-        InstrumentRulesSnapshot,
-        pairrules_from_instrument,
-    )
-    from krellbot.venues.paper import default_rules
-
-    snap = InstrumentRulesSnapshot(home=home)
-
-    def provider(pair: str):
-        try:
-            record = snap.read_pair(venue, pair, offline=True)
-        except InstrumentMetadataError as exc:
-            if pair == "SUIUSD" and exc.code == "metadata_unavailable":
-                return default_rules(pair)
-            raise
-        return pairrules_from_instrument(record)
-
-    return provider
 
 
 def _ensure_paper_instrument_rules(home, armed_list, *, transport) -> None:
@@ -1598,7 +1584,7 @@ def cmd_tick(args, *, fetch=None, transport=None):
     operator without a workstation tab open. The exit code is the tick's.
     """
     if fetch is None:
-        fetch = _default_fetch
+        fetch = _public_tick_fetch if transport is None else _default_fetch
     if transport is None:
         transport = _default_transport()
 
@@ -1623,6 +1609,11 @@ def cmd_tick(args, *, fetch=None, transport=None):
 
     home = kb_paths.home()
     rc = _tick_venues(home, venue=venue, offline=offline, fetch=fetch, transport=transport)
+    if venue is None and (home / "run" / "prediction-runs.enabled").is_file():
+        from krellbot.application.prediction_runs import tick_scheduled_predictions
+
+        prediction_rc = tick_scheduled_predictions(home)
+        rc = rc or prediction_rc
     _deliver_alerts_after_tick(home)
     return rc
 
@@ -1842,11 +1833,13 @@ def cmd_status(args):
 
 
 _JOURNAL_WINDOW_SECONDS = {"24h": 24 * 3600, "14d": 14 * 86400}
-_JOURNAL_SECRET_FIELDS = ("key", "secret", "license", "balance")
+# The journal's own export list, so ``--json`` drops what web browse, the agent
+# and the forward ledger drop (``cash_for_cap`` included).
+_JOURNAL_SECRET_FIELDS = _EXPORT_SECRET_FIELDS
 
 
 def _drop_secret_fields(record: Any) -> Any:
-    """Recursively drop `key`, `secret`, `license`, `balance` from a record."""
+    """Recursively drop the journal's export fields (`key`, `secret`, `license`, `balance`, `cash_for_cap`)."""
 
     if isinstance(record, dict):
         return {k: _drop_secret_fields(v) for k, v in record.items() if k not in _JOURNAL_SECRET_FIELDS}
@@ -1898,7 +1891,7 @@ def cmd_journal(args, *, now: float | None = None):
     `--tail` must be a positive integer; zero, negative, and non-numeric
     values exit 2. `--since` accepts `24h` or `14d` only; unknown values
     exit 2. `--json` emits one JSON object per line and drops `key`,
-    `secret`, `license`, and `balance` fields at any depth. `now` is
+    `secret`, `license`, `balance` and `cash_for_cap` fields at any depth. `now` is
     injected for tests so the since-window math does not depend on
     wall-clock time.
     """

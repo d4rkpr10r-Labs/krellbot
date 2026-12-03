@@ -29,9 +29,9 @@ import jsonschema
 
 from . import indicators as ind
 from . import parameters as sweep
+from .formats import EVENT_ARM_REFUSAL, UNKNOWN_REFUSAL, pack_format
 from .modes import check_mode_contract
 
-_LEGACY_KEYS = ("id", "public_label")
 _MAX_DEPTH = 3
 _MAX_LOOKBACK = 600
 
@@ -48,12 +48,7 @@ def _schema() -> dict:
 
 def is_legacy(pack: dict) -> bool:
     """True iff the dict has id+public_label and no schema_version."""
-    if not isinstance(pack, dict):
-        return False
-    has_id = isinstance(pack.get("id"), str) and bool(pack["id"])
-    has_label = isinstance(pack.get("public_label"), str) and bool(pack["public_label"])
-    has_schema = "schema_version" in pack
-    return has_id and has_label and not has_schema
+    return pack_format(pack) == "legacy"
 
 
 def check(pack: Any, *, expand_parameters: bool = True) -> list[dict]:
@@ -72,8 +67,13 @@ def check(pack: Any, *, expand_parameters: bool = True) -> list[dict]:
     errors: list[dict] = []
     if not isinstance(pack, dict):
         return [{"field": "<root>", "message": "pack must be a JSON object"}]
-    if is_legacy(pack):
+    kind = pack_format(pack)
+    if kind == "legacy":
         return []
+    if kind == "event_contract":
+        return [{"field": "asset_class", "message": EVENT_ARM_REFUSAL}]
+    if kind == "unknown" and "schema_version" in pack:
+        return [{"field": "schema_version", "message": UNKNOWN_REFUSAL}]
     schema = _schema()
     validator = jsonschema.Draft202012Validator(schema)
     seen: set[tuple] = set()

@@ -38,16 +38,31 @@ from krellbot.api.jobs import (
     JOB_ERROR_FILLS_UNAVAILABLE,
     JOB_ERROR_LABEL_UNAVAILABLE,
     JOB_ERROR_NOT_A_BATCH,
+    JOB_ERROR_NOT_A_PORTFOLIO,
+    JOB_ERROR_NOT_A_SWEEP,
+    JOB_ERROR_NOT_A_WALK_FORWARD,
     JOB_ERROR_NOT_FOUND,
+    JOB_ERROR_PORTFOLIO_UNAVAILABLE,
     JOB_ERROR_RESULT_UNAVAILABLE,
     JOB_ERROR_RUN_UNAVAILABLE,
+    JOB_ERROR_SWEEP_UNAVAILABLE,
     JOB_ERROR_UNSUPPORTED_KIND,
+    JOB_ERROR_WALK_FORWARD_UNAVAILABLE,
     JOB_KIND_RESEARCH_BACKTEST,
     JOB_KIND_RESEARCH_BATCH,
+    JOB_KIND_RESEARCH_PORTFOLIO,
+    JOB_KIND_RESEARCH_SWEEP,
+    JOB_KIND_RESEARCH_WALK_FORWARD,
     LABEL_UNAVAILABLE_MESSAGE,
     NOT_A_BATCH_MESSAGE,
+    NOT_A_PORTFOLIO_MESSAGE,
+    NOT_A_SWEEP_MESSAGE,
+    NOT_A_WALK_FORWARD_MESSAGE,
+    PORTFOLIO_UNAVAILABLE_MESSAGE,
     SUPPORTED_JOB_KINDS,
+    SWEEP_UNAVAILABLE_MESSAGE,
     UNSUPPORTED_KIND_MESSAGE,
+    WALK_FORWARD_UNAVAILABLE_MESSAGE,
     JobManager,
     QueueFull,
 )
@@ -72,6 +87,7 @@ from krellbot.application.live_preflight import evaluate as live_preflight_evalu
 from krellbot.application.paper import (
     PaperChartMarketError,
     paper_run_stop_times,
+    project_capital_commitments,
     project_forward_paper_ledger,
     project_left_in_place,
     project_owned_position,
@@ -81,6 +97,9 @@ from krellbot.application.paper import (
     project_portfolio_history,
 )
 from krellbot.application.research_batch import batch_request_refusal
+from krellbot.application.research_portfolio import portfolio_request_refusal
+from krellbot.application.research_sweep import sweep_request_refusal
+from krellbot.application.research_walk_forward import walk_forward_request_refusal
 from krellbot.application.strategy import (
     DraftNotRunnable,
     RevisionNotFound,
@@ -139,6 +158,7 @@ class _AppState:
     # Test hook for ``positions.close``: ``armed_list -> (venue_obj, reader)``;
     # None builds the scheduler's own venue (``cli.venue_for_tick``).
     close_venue_opener: object = field(default=None)
+    prediction_transport: object = None  # injectable public GET transport for prediction markets
     keys_transport: object = field(default=None)  # injectable venue transport for keys routes
     catalogue_transport: object = field(default=None)  # injectable signed-catalogue fetch
     checkout_transport: object = field(default=None)  # injectable payment transport (fake in CI)
@@ -786,6 +806,16 @@ PAPER_HISTORY_MAX_FILLS = 50
 # A pair id the paper fills read accepts: 3 to 24 upper-case letters, digits or
 # hyphens, starting with a letter or digit (ETH-USD, BTCUSDT, XXBTZUSD).
 _PAPER_FILLS_PAIR = re.compile(r"[A-Z0-9][A-Z0-9-]{2,23}")
+
+# ---- M30.5: ``GET /api/v1/paper/size-preview`` request checks ----------------
+# A strategy revision id is the sha256 of its canonical pack (application/strategy.py).
+_SIZE_PREVIEW_REVISION = re.compile(r"[0-9a-f]{64}")
+# A paper balance as the arm form sends it: a plain decimal, no sign or exponent.
+_SIZE_PREVIEW_BALANCE = re.compile(r"(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,18})?")
+_SIZE_PREVIEW_BAD_SHAPE = "invalid_request"
+_SIZE_PREVIEW_SHAPE_DETAIL = (
+    "send venue and pair for an armed run, or venue, revision_id and paper_balance for a strategy not armed yet"
+)
 
 
 def _read_journal_records(home: Path) -> list[dict]:
@@ -1605,7 +1635,10 @@ def create_app(
     )
     app.state.krellbot = state
 
+    from krellbot.api import predictions as _predictions
     from krellbot.api import static as _static
+
+    _predictions.register(app)
 
     _static.register(
         app,
@@ -2548,6 +2581,47 @@ def create_app(
             if batch_refusal is not None:
                 return JSONResponse({"schema_version": SCHEMA_VERSION, **batch_refusal}, status_code=400)
 
+        # A malformed sweep (no strategy or two, no selection metric or one that
+        # is not a receipt metric, bad cost scenarios), one whose pack cannot be
+        # read as a JSON object, or one whose pack's grid times its cost
+        # scenarios makes more than 64 trials, is refused before a job exists,
+        # in fixed words. The pack is read off the event loop.
+        if kind == JOB_KIND_RESEARCH_SWEEP:
+            sweep_refusal = sweep_request_refusal(payload)
+            if sweep_refusal is None:
+                sweep_refusal = await asyncio.to_thread(s.jobs.sweep_submit_refusal, payload)
+            if sweep_refusal is not None:
+                return JSONResponse({"schema_version": SCHEMA_VERSION, **sweep_refusal}, status_code=400)
+
+        # A malformed walk-forward (a sweep's checks, plus fold lengths that are
+        # not whole bars from 1 up), one whose pack cannot be read, one whose
+        # fold grid passes 64 trials, one whose window holds no fold or more
+        # than eight, and one with a fold window over the locked holdout or the
+        # declared bounds, is refused before a job exists, in fixed words. The
+        # pack and the dataset are read off the event loop.
+        if kind == JOB_KIND_RESEARCH_WALK_FORWARD:
+            walk_forward_refusal = walk_forward_request_refusal(payload)
+            if walk_forward_refusal is None:
+                walk_forward_refusal = await asyncio.to_thread(s.jobs.walk_forward_submit_refusal, payload)
+            if walk_forward_refusal is not None:
+                return JSONResponse({"schema_version": SCHEMA_VERSION, **walk_forward_refusal}, status_code=400)
+
+        # --- research.portfolio (M30.8) ---------------------------------------
+        # A malformed portfolio (a field it does not take, no packs or more than
+        # eight, a capital outside its range, a window that is not two whole
+        # milliseconds in order, costs outside their ranges) is refused before a
+        # job exists, and so is one whose packs cannot share one ledger: another
+        # venue or quote asset, one market twice however it is spelled, another
+        # timeframe, a venue outside the research whitelist, or series whose bars
+        # differ inside the window. The revisions and datasets are read off the
+        # event loop; every refusal is fixed words chosen by code.
+        if kind == JOB_KIND_RESEARCH_PORTFOLIO:
+            portfolio_refusal = portfolio_request_refusal(payload)
+            if portfolio_refusal is None:
+                portfolio_refusal = await asyncio.to_thread(s.jobs.portfolio_submit_refusal, payload)
+            if portfolio_refusal is not None:
+                return JSONResponse({"schema_version": SCHEMA_VERSION, **portfolio_refusal}, status_code=400)
+
         try:
             job = s.jobs.submit(kind=kind, correlation_id=correlation_id, request=payload)
         except QueueFull as qf:
@@ -2787,6 +2861,105 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    # --- M31.7: fetch public candle history (a data job) ----------------------
+    # Decision 19: a web job the user starts, limited to the public candle
+    # hosts the scheduled tick already contacts (kraken, coinbase) and
+    # disclosed in docs/telemetry.md. No CLI command. The job layer and the
+    # fetch live in api/jobs.py (``data.fetch_history``) and
+    # application/history_fetch.py.
+
+    def _history_refusal(code: str, message: str) -> JSONResponse:
+        return JSONResponse({"schema_version": SCHEMA_VERSION, "code": code, "message": message}, status_code=400)
+
+    @app.post("/api/v1/data/jobs")
+    async def data_jobs(request: Request) -> Response:
+        """Start a data.fetch_history job: one bounded window of public closed candles.
+
+        Behind the state-change gate (session, CSRF, loopback origin). A body
+        that is not a JSON object, a kind other than ``data.fetch_history``,
+        a venue the tick does not fetch or research does not take, a symbol
+        or timeframe it cannot serve, or an unbounded or absurd window is a
+        400 in the house shape, in fixed words, before a job exists: nothing
+        is fetched. The job stores only the validated fields.
+        """
+
+        from krellbot.api import jobs as kb_jobs
+        from krellbot.application import history_fetch
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+        try:
+            payload = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            payload = None
+        if not isinstance(payload, dict):
+            return _history_refusal(history_fetch.CODE_INVALID_REQUEST, history_fetch.INVALID_REQUEST_MESSAGE)
+        kind = payload.get("kind", kb_jobs.JOB_KIND_DATA_FETCH_HISTORY)
+        if not isinstance(kind, str):
+            return _history_refusal(history_fetch.CODE_INVALID_REQUEST, history_fetch.INVALID_REQUEST_MESSAGE)
+        if kind not in kb_jobs.DATA_JOB_KINDS:
+            return _history_refusal(JOB_ERROR_UNSUPPORTED_KIND, kb_jobs.DATA_UNSUPPORTED_KIND_MESSAGE)
+        fetch, refusal = history_fetch.parse_history_request(payload, now=history_fetch.now_ms())
+        if refusal is not None or fetch is None:
+            refusal = refusal or {
+                "code": history_fetch.CODE_INVALID_REQUEST,
+                "message": history_fetch.INVALID_REQUEST_MESSAGE,
+            }
+            return _history_refusal(refusal["code"], refusal["message"])
+        correlation_id = payload.get("correlation_id")
+        try:
+            job = s.jobs.submit(
+                kind=kind,
+                correlation_id=correlation_id if isinstance(correlation_id, str) else "",
+                request=fetch.to_payload(),
+            )
+        except QueueFull as qf:
+            return JSONResponse(
+                {"code": qf.code, "message": qf.message, "schema_version": SCHEMA_VERSION},
+                status_code=429,
+            )
+        return JSONResponse(job.to_dict(), status_code=200)
+
+    @app.get("/api/v1/jobs/{job_id}/dataset")
+    async def get_job_dataset(request: Request, job_id: str) -> Response:
+        """Serve the dataset a succeeded data.fetch_history job stored, read-only.
+
+        Same session gate as the result route (``_gate_get``). Names the
+        ``dataset_id``, the content-addressed CSV ``datasets.json`` maps it
+        to, the market, the public host it came from and the stored row
+        count; the coverage is at ``/coverage``. An unknown job is 404
+        ``not_found``; any other job, or a dataset no longer on record, is
+        404 ``dataset_unavailable``.
+        """
+
+        from krellbot.api import jobs as kb_jobs
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        if s.jobs.get(job_id) is None:
+            return JSONResponse({"code": JOB_ERROR_NOT_FOUND, "message": "job not found"}, status_code=404)
+        dataset = await asyncio.to_thread(s.jobs.dataset_for, job_id)
+        if dataset is None:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": kb_jobs.JOB_ERROR_DATASET_UNAVAILABLE,
+                    "message": kb_jobs.DATASET_UNAVAILABLE_MESSAGE,
+                },
+                status_code=404,
+            )
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, "job_id": job_id, **dataset},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # --- end M31.7 -----------------------------------------------------------
+
     @app.get("/api/v1/jobs/{job_id}/batch")
     async def get_job_batch(request: Request, job_id: str) -> Response:
         """Serve a research.batch job's members, read-only.
@@ -2825,6 +2998,152 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/v1/jobs/{job_id}/sweep")
+    async def get_job_sweep(request: Request, job_id: str) -> Response:
+        """Serve a research.sweep job's trials, read-only.
+
+        Same session gate as the result route (``_gate_get``). Every trial is
+        listed in run order, ``succeeded`` with its receipt metrics,
+        ``failed`` with its code or ``cancelled``, each with its run record and
+        label; then the total trial count beside the best trial, the trials
+        one declared step away from the best on each parameter, the best
+        parameters under each cost scenario, the holdout scored once for the
+        best trial (or why not), and the trial ledger's records. ``state`` is
+        the job's own state now. Nothing here names a path, and refusals
+        carry fixed words chosen by code. These are backtest figures,
+        simulated, never market performance. An unknown job is 404
+        ``not_found``, a job of another kind 404 ``not_a_sweep``.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        snap = s.jobs.get(job_id)
+        if snap is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
+                status_code=404,
+            )
+        if snap.kind != JOB_KIND_RESEARCH_SWEEP:
+            return JSONResponse({"code": JOB_ERROR_NOT_A_SWEEP, "message": NOT_A_SWEEP_MESSAGE}, status_code=404)
+        sweep = await asyncio.to_thread(s.jobs.sweep_for, snap.id)
+        if sweep is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_SWEEP_UNAVAILABLE, "message": SWEEP_UNAVAILABLE_MESSAGE},
+                status_code=404,
+            )
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, "job_id": snap.id, "state": sweep["state"], "sweep": sweep["sweep"]},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/jobs/{job_id}/walk-forward")
+    async def get_job_walk_forward(request: Request, job_id: str) -> Response:
+        """Serve a research.walk_forward job's folds, read-only.
+
+        Same session gate as the result route (``_gate_get``). Every fold is
+        listed in order with its in-sample and out-of-sample windows, the
+        variant its in-sample sweep chose, that variant's in-sample metrics,
+        its walk-forward out-of-sample run (simulated, labelled, never a
+        holdout confirmation), the gap between them and the fold's whole
+        in-sample sweep; then the aggregate over every fold and the trial
+        ledger. ``state`` is the job's own state now. Nothing here names a
+        path, refusals carry fixed words chosen by code, and the gap and
+        aggregate are exact decimal text. These are backtest figures,
+        simulated, never market performance. An unknown job is 404
+        ``not_found``, a job of another kind 404 ``not_a_walk_forward``.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        snap = s.jobs.get(job_id)
+        if snap is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
+                status_code=404,
+            )
+        if snap.kind != JOB_KIND_RESEARCH_WALK_FORWARD:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_A_WALK_FORWARD, "message": NOT_A_WALK_FORWARD_MESSAGE}, status_code=404
+            )
+        walk_forward = await asyncio.to_thread(s.jobs.walk_forward_for, snap.id)
+        if walk_forward is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_WALK_FORWARD_UNAVAILABLE, "message": WALK_FORWARD_UNAVAILABLE_MESSAGE},
+                status_code=404,
+            )
+        return JSONResponse(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "job_id": snap.id,
+                "state": walk_forward["state"],
+                "walk_forward": walk_forward["walk_forward"],
+            },
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # --- research.portfolio (M30.8) -------------------------------------------
+
+    @app.get("/api/v1/jobs/{job_id}/portfolio")
+    async def get_job_portfolio(request: Request, job_id: str) -> Response:
+        """Serve a research.portfolio job's shared-capital result, read-only.
+
+        Same session gate as the result route (``_gate_get``). The body names
+        the declared order (each pack's revision, what it resolved to and the
+        bytes it read), the run id over that order, the starting capital,
+        costs, window and engine version, and, once the job succeeded, every
+        pack's attempts, fills and ``insufficient_cash`` refusals, the equity
+        line in brief (lowest and highest close) and the return against total
+        starting capital, all exact plain decimal text. The per-bar equity
+        curve stays in the side-car and is not served; each pack's attempts,
+        fills and refusals are cut to their first ``list_cap`` entries, and
+        ``pack_counts`` and ``refusal_count`` count them all. ``state`` is the job's own state now and ``label`` its
+        run label (development). Nothing here names a path, and refusals
+        carry fixed words chosen by code. These are backtest figures,
+        simulated, never market performance. An unknown job is 404
+        ``not_found``, a job of another kind 404 ``not_a_portfolio``.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        snap = s.jobs.get(job_id)
+        if snap is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
+                status_code=404,
+            )
+        if snap.kind != JOB_KIND_RESEARCH_PORTFOLIO:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_A_PORTFOLIO, "message": NOT_A_PORTFOLIO_MESSAGE}, status_code=404
+            )
+        portfolio = await asyncio.to_thread(s.jobs.portfolio_for, snap.id)
+        if portfolio is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_PORTFOLIO_UNAVAILABLE, "message": PORTFOLIO_UNAVAILABLE_MESSAGE},
+                status_code=404,
+            )
+        return JSONResponse(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "job_id": snap.id,
+                "state": portfolio["state"],
+                "label": portfolio["label"],
+                "portfolio": portfolio["portfolio"],
+            },
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/api/v1/jobs/{job_id}/label")
     async def get_job_label(request: Request, job_id: str) -> Response:
         """Serve whether a finished research job is development or a recorded confirmation.
@@ -2833,7 +3152,9 @@ def create_app(
         label is derived from the job's stored run record on every read
         (``research.run_label``) and never written: the run record, its
         ``run_id`` and the stored result are untouched. A research.batch job
-        also lists each member's label. An unknown job is 404 ``not_found``;
+        also lists each member's label; a research.sweep job reads its holdout
+        run's label, or ``development`` when it made no holdout run. An
+        unknown job is 404 ``not_found``;
         one that has not ended, or was stored before run records were kept,
         is 404 ``label_unavailable``.
         """
@@ -4556,6 +4877,44 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    # ---- committed versus available paper capital (M30.4) ----------------------
+
+    @app.get("/api/v1/paper/capital")
+    async def paper_capital(request: Request) -> Response:
+        """Return committed versus available spot paper capital, in the order runs size from cash.
+
+        Same session gate as ``GET /api/v1/paper/status`` (``_gate_get``):
+        session cookie + loopback Origin + loopback Host, no CSRF. It takes
+        no parameters. The body is ``project_capital_commitments``: each
+        paper run's arm-time reservation in declared (config) order and
+        whether it is counted against its wallet's free cash (or why not), the
+        arm-time check's own totals and whether the listed commitments agree
+        with them, and per venue wallet the free quote cash, what the counted
+        runs reserved and the derived shortfall. Live runs are not read. Its own route,
+        so ``/api/v1/paper/details`` keeps its pinned shape. A failure answers
+        a fixed message, never its text. Read-only: never constructs a venue,
+        writes, or reaches the network.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        try:
+            body = project_capital_commitments(s.home)
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "capital_unavailable",
+                    "message": "Krellbot could not read paper capital.",
+                },
+                status_code=500,
+                headers={"Cache-Control": "no-store"},
+            )
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/v1/paper/ledger")
     async def paper_ledger(request: Request) -> Response:
         """Return the forward chronological paper evidence ledger.
@@ -4625,6 +4984,241 @@ def create_app(
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
+
+    # ---- M30.1: paper P&L ledger per ownership identity (read-only) ----
+
+    @app.get("/api/v1/paper/pnl-ledger")
+    async def paper_pnl_ledger(request: Request) -> Response:
+        """Return paper P&L per run on one venue, reconciled to its paper wallet.
+
+        Same session gate as ``GET /api/v1/paper/status`` (``_gate_get``):
+        session cookie + loopback Origin + loopback Host, no CSRF. ``venue``
+        (a known venue id) is required; ``pair`` (a plain pair id) is
+        optional and narrows ``runs`` to that market's paper runs. A bad value
+        is a 400 with a typed ``code`` before any file is read. A selection
+        that names no paper run is a 404 (``no_paper_run``).
+
+        The body (``project_paper_pnl_ledger``) gives each run's realized P&L
+        at average cost, fees ('recorded' by the wallet or 'derived' as the
+        venue charges them), unrealized P&L marked at the last paper fill,
+        and owned against external quantity, plus a row per wallet asset that
+        reconciles to the paper wallet's balance and shows any difference.
+        Exact Decimal strings, labelled paper and simulated: never live P&L.
+        Read-only: never constructs a venue, writes, or reaches the network;
+        the read runs in a worker thread, off the event loop.
+        """
+
+        from krellbot import secrets as kb_secrets
+        from krellbot.application.paper import project_paper_pnl_ledger
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(status_code: int, code: str, detail: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "detail": detail},
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        venue = request.query_params.get("venue") or ""
+        pair = request.query_params.get("pair")
+        # The venue names a file under <home>/run, so only a known venue id passes.
+        if venue not in kb_secrets.VENUES:
+            return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
+        if pair is not None and _PAPER_FILLS_PAIR.fullmatch(pair) is None:
+            return refused(400, "invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
+        # It reads the whole journal, wallet and Outbox: off the event loop, as other heavy reads are.
+        body = await asyncio.to_thread(project_paper_pnl_ledger, s.home, venue=venue, pair=pair)
+        if body is None:
+            return refused(404, "no_paper_run", "No paper run on this venue and pair.")
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
+    # ---- M30.3: paper fills export (documented schema) ------------------------
+
+    @app.post("/api/v1/paper/fills/export")
+    async def paper_fills_export(request: Request) -> Response:
+        """Return every paper fill as export rows; the browser writes the CSV file.
+
+        Same state-change gate as ``POST /api/v1/home/export``
+        (``_gate_state_change``: session cookie + CSRF + loopback Origin,
+        and the loopback Host middleware). Like it, the request body is not
+        read, so no file path or filter comes from the request.
+
+        The body (``project_paper_fills_export``) carries the documented
+        ``columns`` (``docs/export-schema.md``) and ``rows`` of exact strings:
+        a starting cash row per paper wallet and one row per fill, whose fee,
+        fee source and pack are the M30.1 ledger's. Labelled paper and
+        simulated, with no tax figures. Read-only: never constructs a venue,
+        writes, or reaches the network; the read runs in a worker thread,
+        off the event loop. As the home export does, a body holding a private
+        key or a ``kb_live_`` token is refused (``secret_detected``), never
+        sent; no exception text is.
+        """
+
+        from krellbot.application.paper import project_paper_fills_export
+        from krellbot.storage.home_backup import _detect_secret
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+
+        def failed(status_code: int, code: str, message: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "ok": False, "code": code, "message": message},
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        try:
+            body = await asyncio.to_thread(project_paper_fills_export, s.home)
+        except OSError:
+            return failed(500, "export_failed", "paper fills export failed")
+        # The home export's own secret check, over every cell that would reach the file.
+        if _detect_secret("\n".join(cell for row in body["rows"] for cell in row).encode("utf-8")):
+            return failed(400, "secret_detected", "paper fills export refused")
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
+    # ---- M30.5: next-entry size preview ---------------------------------------
+
+    @app.get("/api/v1/paper/size-preview")
+    async def paper_size_preview(request: Request) -> Response:
+        """What the next paper tick would size for one run, before it runs.
+
+        Same gate as the other paper reads (``_gate_get``). Two request shapes,
+        both query parameters:
+
+        * ``venue`` + ``pair``: the paper run armed on that market (one per
+          venue and pair). A market with no paper arm answers
+          ``state: not_armed``; a live arm is never read.
+        * ``venue`` + ``revision_id`` + ``paper_balance``: a saved, runnable
+          strategy that is not armed yet, as the arm form would arm it. The
+          pair and cap come from the strategy, as ``paper.arm`` reads them.
+          Nothing is armed.
+
+        ``venue`` is a known venue id, ``pair`` a plain pair id,
+        ``revision_id`` a 64-character revision id and ``paper_balance`` a
+        plain decimal above 0. Anything else, a revision that is not saved
+        or not runnable, or a strategy with no market on the venue is a 400
+        ``{"schema_version", "code", "detail"}``; no exception text is sent.
+
+        The body sizes the entry exactly as the tick does
+        (``run._fundable_entry_qty`` and its two gates) from the free paper
+        cash times the cap, the pair rules from the tick's own offline
+        provider and the newest closed bar in the local candle cache:
+        ``budget``, ``qty``, ``notional`` (qty x close, what the tick checks
+        against ``min_notional``), ``min_quantity``, ``min_notional``,
+        ``quantity_increment``, ``price_increment`` and ``would_skip``
+        (``insufficient_cash``, ``minimum_not_met`` or null), all exact
+        Decimal strings. ``state`` says when it cannot size: ``holding`` (the
+        run holds a position, and the tick buys only for a run that owns
+        nothing), ``no_price`` (no cached close), ``no_rules``,
+        ``rules_stale``, ``wallet_unreadable``, ``not_armed`` or
+        ``already_armed``.
+
+        Runs armed earlier on the venue size first on each bar (decision 21):
+        ``earlier_runs`` lists them in arm order, each with how it was counted
+        and what it spends, and ``if_earlier_runs_buy`` sizes this run as if
+        every one of them bought first. A new strategy goes last, so every
+        paper run already on the venue is earlier. The arm form's preview is a
+        size preview, not an arm check. Paper, derived; never market
+        performance. Never arms, constructs a venue, fetches or writes a file.
+        """
+
+        from krellbot import secrets as kb_secrets
+        from krellbot.application import paper as paper_app
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(code: str, detail: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "detail": detail},
+                status_code=400,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        params = request.query_params
+        venue = params.get("venue") or ""
+        pair = params.get("pair")
+        revision_id = params.get("revision_id")
+        raw_balance = params.get("paper_balance")
+        if venue not in kb_secrets.VENUES:
+            return refused("invalid_venue", "venue must be a known venue id, e.g. kraken")
+        if pair is not None:
+            if revision_id is not None or raw_balance is not None:
+                return refused(_SIZE_PREVIEW_BAD_SHAPE, _SIZE_PREVIEW_SHAPE_DETAIL)
+            if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
+                return refused("invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
+            body = paper_app.project_armed_size_preview(s.home, venue=venue, pair=pair, now=_app_now(s))
+            return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
+        if revision_id is None or raw_balance is None:
+            return refused(_SIZE_PREVIEW_BAD_SHAPE, _SIZE_PREVIEW_SHAPE_DETAIL)
+        if _SIZE_PREVIEW_REVISION.fullmatch(revision_id) is None:
+            return refused("invalid_revision", "revision_id must be a saved revision id")
+        if _SIZE_PREVIEW_BALANCE.fullmatch(raw_balance) is None or Decimal(raw_balance) <= 0:
+            return refused("invalid_balance", "paper_balance must be a plain decimal above 0, e.g. 1000")
+        try:
+            _path, pack = _draft_service(s).pack_for_arm(revision_id)
+        except RevisionNotFound:
+            return refused("draft_not_found", "no saved strategy has this revision id")
+        except DraftNotRunnable:
+            return refused("draft_not_runnable", "this revision is not validated yet")
+        try:
+            body = paper_app.project_pack_size_preview(
+                s.home, venue=venue, pack=pack, paper_balance=Decimal(raw_balance), now=_app_now(s)
+            )
+        except paper_app.SizePreviewRefused as err:
+            return refused(err.code, err.detail)
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
+    # ---- M31.12: how long the paper position has been held -------------------
+
+    @app.get("/api/v1/paper/position-age")
+    async def paper_position_age(request: Request) -> Response:
+        """How long the paper run armed on ``venue`` + ``pair`` has held its position.
+
+        Same gate as the other paper reads (``_gate_get``). ``venue`` is a
+        known venue id and ``pair`` a plain pair id; anything else is a 400
+        ``{"schema_version", "code", "message"}`` and nothing is read. The
+        body is ``application.paper.project_position_age``: ``state``
+        (``held``, ``flat``, ``unknown`` with a ``reason``, or ``not_armed``),
+        ``opened_bar_ts`` (the bar of the first buy after the strategy-owned
+        quantity was last zero), ``latest_bar_ts``, the pack's ``timeframe``
+        and ``age_bars``, counted in closed bars of that timeframe from the
+        journal, never from a clock. Paper evidence, not market performance.
+        A live arm is never read. Never writes a file.
+        """
+
+        from krellbot import secrets as kb_secrets
+        from krellbot.application import paper as paper_app
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(code: str, message: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "message": message},
+                status_code=400,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        venue = request.query_params.get("venue") or ""
+        pair = request.query_params.get("pair") or ""
+        if venue not in kb_secrets.VENUES:
+            return refused("invalid_venue", "venue must be a known venue id, e.g. kraken")
+        if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
+            return refused("invalid_pair", "pair must be a pair id such as SUIUSD or ETH-USD")
+        body = await asyncio.to_thread(paper_app.project_position_age, s.home, venue=venue, pair=pair)
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/v1/journal")
     async def journal_browse(request: Request) -> Response:
@@ -4733,6 +5327,117 @@ def create_app(
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
+
+    # ---- M30.9: account-wide exposure by asset (read-only) ----
+
+    @app.get("/api/v1/portfolio/exposure")
+    async def portfolio_exposure(request: Request) -> Response:
+        """Return what armed paper runs hold, per venue and coin, at the last paper fill price.
+
+        Same session gate as ``GET /api/v1/portfolio/history`` (``_gate_get``):
+        session cookie + loopback Origin + loopback Host, no CSRF. ``venue``
+        (a known venue id) is optional and narrows the answer to that venue; a
+        bad value is a 400 with a typed ``code`` before any file is read, and
+        a venue with no armed paper run is a 404 (``no_paper_run``).
+
+        The body (``project_asset_exposure``) sums each armed run's owned
+        quantity from the M30.1 paper ledger per venue, coin and quote, values
+        it at the ledger's mark (the last paper fill on the pair) and sets it
+        against the venue's paper wallet value as Portfolio history replays
+        it, in the same quote. Exact Decimal strings, labelled 'paper, last
+        fill mark': never live P&L. Read-only: never constructs a venue,
+        writes, or reaches the network; the read runs in a worker thread, off
+        the event loop. A failure answers a fixed message, never its text.
+        """
+
+        from krellbot import secrets as kb_secrets
+        from krellbot.application.paper import project_asset_exposure
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(status_code: int, code: str, detail: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "detail": detail},
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        venue = request.query_params.get("venue")
+        # The venue names a file under <home>/run, so only a known venue id passes.
+        if venue is not None and venue not in kb_secrets.VENUES:
+            return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
+        try:
+            # It reads the journal, wallets and Outbox per venue: off the event loop, as the ledger does.
+            body = await asyncio.to_thread(project_asset_exposure, s.home, venue=venue)
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
+            return refused(500, "exposure_unavailable", "Krellbot could not read paper exposure.")
+        if body is None:
+            return refused(404, "no_paper_run", "No paper run armed on this venue.")
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
+    # ---- M31.8: why a paper run differed from its backtest (read-only) ----
+
+    @app.get("/api/v1/paper/replay-compare")
+    async def paper_replay_compare(request: Request) -> Response:
+        """Classify every bar a paper run evaluated since arm against a backtest replay of it.
+
+        Same session gate as the other paper reads (``_gate_get``): session
+        cookie + loopback Origin + loopback Host, no CSRF. ``venue`` (a known
+        venue id) and ``pair`` (a plain pair id) are required; a bad value is
+        a 400 in the house shape ``{schema_version, code, message}`` before
+        any file is read, and a market with no paper arm (or a live one,
+        which is never read) is a 404 (``no_paper_arm``).
+
+        The body (``application.paper_replay_compare.project_replay_compare``)
+        replays the armed pack's own bytes through the research path on a
+        dataset that covers the run's bars, and classifies each bar as a
+        match, signal gated, signal without fill, bar missing, decision
+        differs or unknown, with paper and modelled fill prices as exact
+        Decimal strings and the declared model differences. A venue other
+        than Kraken or Coinbase, no covering dataset and changed pack bytes
+        are typed reasons in the body. Labelled paper evidence and backtest:
+        never live results or market performance. Read-only: never
+        constructs a venue, writes, or reaches the network; the read runs in
+        a worker thread, off the event loop. A failure answers a fixed
+        message, never its text.
+        """
+
+        from krellbot import secrets as kb_secrets
+        from krellbot.application.paper_replay_compare import project_replay_compare
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(status_code: int, code: str, message: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "message": message},
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        venue = request.query_params.get("venue") or ""
+        pair = request.query_params.get("pair") or ""
+        if venue not in kb_secrets.VENUES:
+            return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
+        if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
+            return refused(400, "invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
+        jobs = getattr(s, "jobs", None)
+        read_runs = jobs.run_evidence if jobs is not None else None
+        try:
+            # It reads the journal, the wallet, datasets and stored research runs, and replays a backtest.
+            body = await asyncio.to_thread(project_replay_compare, s.home, venue=venue, pair=pair, read_runs=read_runs)
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
+            return refused(500, "replay_compare_unavailable", "Krellbot could not compare this paper run.")
+        if body is None:
+            return refused(404, "no_paper_arm", "No paper run is armed on this market.")
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
+    # ---- end M31.8 ----
 
     @app.get("/api/v1/agents/activity")
     async def agents_activity(request: Request) -> Response:

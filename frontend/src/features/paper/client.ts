@@ -177,6 +177,12 @@ export type PaperClient = {
   createRehearsalClient?(): RehearsalClient;
   /** What the stopped runs on one market left in place; a client without it shows none. */
   getLeftInPlace?(select: PaperStatusSelect): Promise<PaperLeftInPlaceRun[]>;
+  /** One market's paper P&L ledger (M30.1); a client without it shows no ledger. */
+  getPnlLedger?(select: PaperStatusSelect): Promise<PaperPnlLedger>;
+  /** M30.5: the next entry's size; a client without it shows no size preview. */
+  getSizePreview?(request: PaperSizePreviewRequest): Promise<PaperSizePreview>;
+  /** M31.12: how long the armed run has held its position; a client without it shows no age. */
+  getPositionAge?(select: PaperStatusSelect): Promise<PaperPositionAge>;
 };
 
 export type PaperRunFill = {
@@ -240,6 +246,135 @@ export type PaperRunsClient = {
   /** What each stopped paper run left in place; a client without it shows none. */
   listLeftInPlace?(): Promise<PaperLeftInPlaceRun[]>;
 };
+
+// ---- M30.3: paper fills export (docs/export-schema.md) ----------------------
+
+/** The paper fills CSV's columns, in file order, as docs/export-schema.md documents them. */
+export const PAPER_FILLS_CSV_COLUMNS = [
+  "row_type",
+  "venue",
+  "pair",
+  "base_asset",
+  "quote_asset",
+  "side",
+  "kind",
+  "qty",
+  "price",
+  "fee",
+  "fee_source",
+  "fee_asset",
+  "fee_asset_source",
+  "ts_ms",
+  "time_utc",
+  "fill_id",
+  "order_coid",
+  "pack_id",
+  "attribution",
+  "mode",
+  "amount",
+  "note",
+] as const;
+
+/** Columns that hold a number: plain, non-negative decimal text, or empty. */
+export const PAPER_FILLS_CSV_NUMBER_COLUMNS: ReadonlySet<string> = new Set([
+  "qty",
+  "price",
+  "fee",
+  "ts_ms",
+  "amount",
+]);
+
+/** ``POST /api/v1/paper/fills/export``: the rows of exact strings the CSV is written from. */
+export type PaperFillsExport = {
+  columns: string[];
+  rows: string[][];
+  /** How many rows are fills. */
+  fills: number;
+  /** Fill records the engine couldn't read; they are not in the rows. */
+  skippedFills: number;
+};
+
+/** M30.3: the paper fills export, its own client beside the Paper runs reads. */
+export type PaperFillsExportClient = {
+  /** Every paper fill as export rows (``POST /api/v1/paper/fills/export``). */
+  exportPaperFills(): Promise<PaperFillsExport>;
+};
+
+/** Why the paper fills export failed: the engine's ``code``, or ``http_<status>``, ``network``, ``unexpected_format``. */
+export class PaperFillsExportError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "PaperFillsExportError";
+    this.code = code;
+  }
+}
+
+/** The export's rows, only in the documented shape: anything else is refused, never written. */
+export function adaptPaperFillsExport(raw: unknown): PaperFillsExport {
+  const body = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const columns = body.columns;
+  const documented =
+    Array.isArray(columns) &&
+    columns.length === PAPER_FILLS_CSV_COLUMNS.length &&
+    columns.every((column, index) => column === PAPER_FILLS_CSV_COLUMNS[index]);
+  const rows = body.rows;
+  const rowsOk =
+    Array.isArray(rows) &&
+    rows.every(
+      (row) =>
+        Array.isArray(row) &&
+        row.length === PAPER_FILLS_CSV_COLUMNS.length &&
+        row.every((cell) => typeof cell === "string"),
+    );
+  if (body.mode !== "paper" || !documented || !rowsOk) {
+    throw new PaperFillsExportError("unexpected_format", "paper fills export: not the documented format");
+  }
+  const typedRows = (rows as unknown[][]).map((row) => row.map((cell) => cell as string));
+  const skipped = body.skipped_fills;
+  return {
+    columns: [...PAPER_FILLS_CSV_COLUMNS],
+    rows: typedRows,
+    fills: typedRows.filter((row) => row[0] === "fill").length,
+    skippedFills: typeof skipped === "number" && Number.isInteger(skipped) && skipped > 0 ? skipped : 0,
+  };
+}
+
+/** ``POST /api/v1/paper/fills/export``, with the state-change gate's CSRF header, as the home export posts. */
+async function exportPaperFills(): Promise<PaperFillsExport> {
+  let response: Response;
+  try {
+    response = await fetch("/api/v1/paper/fills/export", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Krellbot-CSRF": getCsrf(),
+      },
+      body: "{}",
+    });
+  } catch {
+    throw new PaperFillsExportError("network", "paper fills export: no answer");
+  }
+  if (!response.ok) {
+    let code = "";
+    try {
+      const refusal = (await response.json()) as Record<string, unknown>;
+      code = typeof refusal.code === "string" ? refusal.code : "";
+    } catch {
+      code = "";
+    }
+    throw new PaperFillsExportError(code || `http_${response.status}`, `paper fills export failed: ${response.status}`);
+  }
+  let raw: unknown;
+  try {
+    raw = await response.json();
+  } catch {
+    throw new PaperFillsExportError("unexpected_format", "paper fills export: not JSON");
+  }
+  return adaptPaperFillsExport(raw);
+}
 
 /** One projected event from ``GET /api/v1/paper/ledger``. */
 export type ForwardPaperLedgerEvent = {
@@ -1358,6 +1493,290 @@ async function getPaperChart(select?: PaperStatusSelect): Promise<PaperChart> {
   return adaptChart(raw);
 }
 
+// ---- M30.1: paper P&L ledger (read-only) ------------------------------------
+
+/** Where a run's unrealized P&L is marked, as the ledger names it. */
+export type PaperPnlLedgerMark = {
+  source: string;
+  price: string | null;
+  ts_ms: number | null;
+  /** ``buy`` or ``sell``: the side of the fill that is the mark. */
+  side: string;
+  /** The mark is this run's own fill (an open buy marks at its own price). */
+  own_fill: boolean;
+};
+
+/** A run's own fills against what the paper wallet holds of the coin; a shortfall is never clamped. */
+export type PaperPnlLedgerWalletCheck = {
+  /** ``matches``, ``mismatch`` or ``unchecked``. */
+  status: string;
+  owned_qty: string | null;
+  wallet_qty: string | null;
+  shortfall: string | null;
+};
+
+/** Whether a run's figures are ``complete`` or ``partial`` (a sale on its pair is linked to no run). */
+export type PaperPnlLedgerFigures = {
+  status: string;
+  reasons: string[];
+};
+
+/** A run's fills against what its journal records it executed. */
+export type PaperPnlLedgerQuantityCheck = {
+  /** ``matches``, ``mismatch``, ``ambiguous`` or ``unchecked``. */
+  status: string;
+  journal_qty: string | null;
+  fills_qty: string | null;
+  difference: string | null;
+};
+
+/**
+ * One paper run (ownership identity) in ``GET /api/v1/paper/pnl-ledger``.
+ * Every amount is the server's exact Decimal string, or ``null`` when it is
+ * not one; the screen only rounds it.
+ */
+export type PaperPnlLedgerRun = {
+  pack_id: string;
+  pair: string;
+  armed: boolean;
+  base: string;
+  quote: string;
+  starting_cash: string | null;
+  /** Whether this run funded the shared paper wallet: ``null`` when that can't be told. */
+  funded_wallet: boolean | null;
+  fills: number;
+  stop_fills: number;
+  owned_qty: string | null;
+  average_cost: string | null;
+  cost_basis: string | null;
+  realized_pnl: string | null;
+  fees: string | null;
+  fees_on_buys: string | null;
+  fees_on_sells: string | null;
+  /** ``recorded``, ``derived``, ``mixed`` or ``none``. */
+  fee_source: string;
+  mark: PaperPnlLedgerMark | null;
+  unrealized_pnl: string | null;
+  net_pnl: string | null;
+  wallet_qty: string | null;
+  external_qty: string | null;
+  quantity_check: PaperPnlLedgerQuantityCheck;
+  wallet_check: PaperPnlLedgerWalletCheck;
+  figures: PaperPnlLedgerFigures;
+};
+
+/** One wallet asset: what the fills say it should hold against what it holds. */
+export type PaperPnlLedgerWalletRow = {
+  asset: string;
+  /** ``cash`` (a quote), ``coin`` (a base) or ``other``. */
+  kind: string;
+  expected: string | null;
+  actual: string | null;
+  difference: string | null;
+  /** ``matches``, ``mismatch`` or ``unchecked``. */
+  status: string;
+  reason: string | null;
+  starting_cash: string | null;
+  /** A coin row: how much more the runs' own fills say they own than the wallet holds. */
+  shortfall: string | null;
+};
+
+export type PaperPnlLedger = {
+  schema_version: string;
+  mode: string;
+  disclaimer: string;
+  venue: string;
+  pair: string | null;
+  mark_source: string;
+  /** ``matches``, ``mismatch`` or ``unchecked``. */
+  status: string;
+  runs: PaperPnlLedgerRun[];
+  wallet: {
+    exists: boolean;
+    starting_cash: string | null;
+    starting_cash_quote: string;
+    /** Why the starting cash is unknown, when it is. */
+    starting_cash_reason: string | null;
+    /** The run that funded this shared wallet, when that is known. */
+    funded_by: { pack_id: string; pair: string } | null;
+    fills: number;
+    unlinked_fills: number;
+    rows: PaperPnlLedgerWalletRow[];
+  };
+  skipped_fills: number;
+  notes: string[];
+};
+
+/** Reads one market's paper P&L ledger; a client without it shows no ledger. */
+export type PaperPnlLedgerClient = {
+  getPnlLedger(select: PaperStatusSelect): Promise<PaperPnlLedger>;
+};
+
+function ledgerText(raw: unknown): string {
+  return typeof raw === "string" ? raw : "";
+}
+
+function ledgerCount(raw: unknown): number {
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 0;
+}
+
+function ledgerRecord(raw: unknown, what: string): Record<string, unknown> {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`paper ledger ${what} malformed`);
+  }
+  return raw as Record<string, unknown>;
+}
+
+function adaptLedgerRun(raw: unknown): PaperPnlLedgerRun {
+  const row = ledgerRecord(raw, "run");
+  const check = ledgerRecord(row.quantity_check, "quantity check");
+  const held = ledgerRecord(row.wallet_check, "wallet check");
+  const figures = ledgerRecord(row.figures, "figures");
+  const mark = row.mark === null || row.mark === undefined ? null : ledgerRecord(row.mark, "mark");
+  return {
+    pack_id: ledgerText(row.pack_id),
+    pair: ledgerText(row.pair),
+    armed: row.armed === true,
+    base: ledgerText(row.base),
+    quote: ledgerText(row.quote),
+    starting_cash: detailsDecimal(row.starting_cash),
+    funded_wallet: typeof row.funded_wallet === "boolean" ? row.funded_wallet : null,
+    fills: ledgerCount(row.fills),
+    stop_fills: ledgerCount(row.stop_fills),
+    owned_qty: detailsDecimal(row.owned_qty),
+    average_cost: detailsDecimal(row.average_cost),
+    cost_basis: detailsDecimal(row.cost_basis),
+    realized_pnl: detailsDecimal(row.realized_pnl),
+    fees: detailsDecimal(row.fees),
+    fees_on_buys: detailsDecimal(row.fees_on_buys),
+    fees_on_sells: detailsDecimal(row.fees_on_sells),
+    fee_source: ledgerText(row.fee_source),
+    mark:
+      mark === null
+        ? null
+        : {
+            source: ledgerText(mark.source),
+            price: detailsDecimal(mark.price),
+            ts_ms: typeof mark.ts_ms === "number" && Number.isFinite(mark.ts_ms) ? mark.ts_ms : null,
+            side: ledgerText(mark.side),
+            own_fill: mark.own_fill === true,
+          },
+    unrealized_pnl: detailsDecimal(row.unrealized_pnl),
+    net_pnl: detailsDecimal(row.net_pnl),
+    wallet_qty: detailsDecimal(row.wallet_qty),
+    external_qty: detailsDecimal(row.external_qty),
+    quantity_check: {
+      status: ledgerText(check.status),
+      journal_qty: detailsDecimal(check.journal_qty),
+      fills_qty: detailsDecimal(check.fills_qty),
+      difference: detailsDecimal(check.difference),
+    },
+    wallet_check: {
+      status: ledgerText(held.status),
+      owned_qty: detailsDecimal(held.owned_qty),
+      wallet_qty: detailsDecimal(held.wallet_qty),
+      shortfall: detailsDecimal(held.shortfall),
+    },
+    figures: {
+      status: ledgerText(figures.status),
+      reasons: Array.isArray(figures.reasons)
+        ? figures.reasons.filter((reason): reason is string => typeof reason === "string")
+        : [],
+    },
+  };
+}
+
+function adaptLedgerWalletRow(raw: unknown): PaperPnlLedgerWalletRow {
+  const row = ledgerRecord(raw, "wallet row");
+  return {
+    asset: ledgerText(row.asset),
+    kind: ledgerText(row.kind),
+    expected: detailsDecimal(row.expected),
+    actual: detailsDecimal(row.actual),
+    difference: detailsDecimal(row.difference),
+    status: ledgerText(row.status),
+    reason: stringOrNull(row.reason),
+    starting_cash: detailsDecimal(row.starting_cash),
+    shortfall: detailsDecimal(row.shortfall),
+  };
+}
+
+function adaptFundedBy(raw: unknown): { pack_id: string; pair: string } | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const row = raw as Record<string, unknown>;
+  return typeof row.pack_id === "string" && typeof row.pair === "string"
+    ? { pack_id: row.pack_id, pair: row.pair }
+    : null;
+}
+
+/**
+ * Decode the ``GET /api/v1/paper/pnl-ledger`` body for ``select``. Amounts
+ * are quoted as served (anything not a plain decimal becomes ``null``); a
+ * body for another market, or without its runs and wallet rows, is refused.
+ */
+export function adaptPnlLedger(raw: Record<string, unknown>, select: PaperStatusSelect): PaperPnlLedger {
+  if (raw.venue !== select.venue || raw.pair !== select.pair) {
+    throw new Error("paper ledger answered for another market");
+  }
+  const wallet = ledgerRecord(raw.wallet, "wallet");
+  if (!Array.isArray(raw.runs) || !Array.isArray(wallet.rows)) {
+    throw new Error("paper ledger body missing runs or wallet rows");
+  }
+  return {
+    schema_version: typeof raw.schema_version === "string" ? raw.schema_version : "1",
+    mode: ledgerText(raw.mode),
+    disclaimer: ledgerText(raw.disclaimer),
+    venue: select.venue,
+    pair: select.pair,
+    mark_source: ledgerText(raw.mark_source),
+    status: ledgerText(raw.status),
+    runs: raw.runs.map(adaptLedgerRun),
+    wallet: {
+      exists: wallet.exists === true,
+      starting_cash: detailsDecimal(wallet.starting_cash),
+      starting_cash_quote: ledgerText(wallet.starting_cash_quote),
+      starting_cash_reason: stringOrNull(wallet.starting_cash_reason),
+      funded_by: adaptFundedBy(wallet.funded_by),
+      fills: ledgerCount(wallet.fills),
+      unlinked_fills: ledgerCount(wallet.unlinked_fills),
+      rows: wallet.rows.map(adaptLedgerWalletRow),
+    },
+    skipped_fills: ledgerCount(raw.skipped_fills),
+    notes: Array.isArray(raw.notes) ? raw.notes.filter((note): note is string => typeof note === "string") : [],
+  };
+}
+
+/**
+ * GET ``/api/v1/paper/pnl-ledger?venue=&pair=``: one market's paper runs'
+ * P&L and the paper wallet's reconciliation. Same authenticated GET
+ * envelope as the other paper reads; no retry. A refusal throws its
+ * ``detail``, never a guessed ledger.
+ */
+async function getPaperPnlLedger(select: PaperStatusSelect): Promise<PaperPnlLedger> {
+  const query = new URLSearchParams({ venue: select.venue, pair: select.pair }).toString();
+  const response = await fetch(`/api/v1/paper/pnl-ledger?${query}`, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+  });
+  if (!response.ok) {
+    let detail: unknown = null;
+    try {
+      detail = ((await response.json()) as Record<string, unknown> | null)?.detail;
+    } catch {
+      detail = null;
+    }
+    throw new Error(
+      typeof detail === "string" && detail !== "" ? detail : `paper ledger read failed: ${response.status}`,
+    );
+  }
+  return adaptPnlLedger((await response.json()) as Record<string, unknown>, select);
+}
+
 export function createHttpClient(): PaperClient &
   PaperRunsClient &
   PaperArmedClient &
@@ -1367,10 +1786,16 @@ export function createHttpClient(): PaperClient &
   FleetArmedClient &
   FleetFreshnessClient &
   ForwardPaperLedgerClient &
+  PaperPnlLedgerClient &
+  PaperSizePreviewClient &
+  PaperPositionAgeClient &
   Required<Pick<PaperClient, "raiseStop" | "getLeftInPlace">> {
   return {
     getStatus(select?: PaperStatusSelect): Promise<PaperStatus> {
       return getJson(paperStatusUrl(select));
+    },
+    getPnlLedger(select: PaperStatusSelect): Promise<PaperPnlLedger> {
+      return getPaperPnlLedger(select);
     },
     async getHealth(select?: PaperStatusSelect): Promise<PaperHealth> {
       const params = select ? `?venue=${encodeURIComponent(select.venue)}&pair=${encodeURIComponent(select.pair)}` : "";
@@ -1435,6 +1860,10 @@ export function createHttpClient(): PaperClient &
     createRehearsalClient(): RehearsalClient {
       return createRehearsalHttpClient();
     },
+    // M30.5: next-entry size preview.
+    getSizePreview: getPaperSizePreview,
+    // M31.12: how long the paper position has been held.
+    getPositionAge: getPaperPositionAge,
   };
 }
 
@@ -1446,6 +1875,521 @@ export function createLastRunsHttpClient(): Required<PaperRunsClient> {
   return { listRuns, listLeftInPlace, listRunFills };
 }
 
+/** M30.3: the paper fills export over HTTP, as the Workstation wires it to Paper runs. */
+export function createPaperFillsExportHttpClient(): PaperFillsExportClient {
+  return { exportPaperFills };
+}
+
 export function createForwardPaperLedgerHttpClient(): ForwardPaperLedgerClient {
   return { listForwardLedger };
+}
+
+// ---- committed versus available paper capital (M30.4) ----------------------
+
+/** One spot paper run in declared (config) order, with its arm-time reservation. */
+export type PaperCapitalArm = {
+  /** 1-based place among all listed paper runs, in config order. */
+  position: number;
+  /** 1-based place among this venue's runs: earlier runs size first. */
+  venue_order: number;
+  venue: string;
+  pair: string;
+  pack_id: string;
+  quote: string;
+  cap_pct: string;
+  /** Exact Decimal strings; null when the run records no starting cash. */
+  starting_cash: string | null;
+  commitment: string | null;
+  /**
+   * Whether the run is counted against its wallet's free cash: "can_buy",
+   * or why not ("paused" | "closed" | "kill_switch" | "unresolved_order" |
+   * "ownership_unknown" | "in_position"); any other value is kept as sent
+   * and read as not counted.
+   */
+  next_buy: string;
+};
+
+/** One venue wallet and quote asset: free cash, what its runs committed, and the shortfall. */
+export type PaperCapitalWallet = {
+  venue: string;
+  quote: string;
+  /** "ok" | "no_wallet" | "unreadable" | "no_quote" | "invalid_balance"; any other value is kept as sent. */
+  state: string;
+  free_cash: string | null;
+  committed: string;
+  shortfall: string | null;
+  /** The `position` of each run on this wallet, in declared order. */
+  positions: number[];
+  /** The counted runs: the only ones `committed` and `shortfall` add up. */
+  counted: number[];
+};
+
+/** The arm-time check's own totals and whether the listed commitments agree with them. */
+export type PaperCapitalReservations = {
+  /** "matches" | "mismatch" | "unavailable" */
+  check: string;
+  pool: string | null;
+  reserved: string | null;
+  listed: string;
+  left_to_reserve: string | null;
+  over_reserved: string | null;
+  quotes: string[];
+};
+
+export type PaperCapitalSkipped = { pack_id: string | null; reason: string };
+
+export type PaperCapital = {
+  /** "ok" | "missing" | "unreadable" */
+  config: string;
+  reservations: PaperCapitalReservations;
+  arms: PaperCapitalArm[];
+  wallets: PaperCapitalWallet[];
+  skipped: PaperCapitalSkipped[];
+};
+
+export type CapitalCommitmentsClient = {
+  getCapital(): Promise<PaperCapital>;
+};
+
+// Every amount here is at least zero: a negative one is dropped, never shown as cash.
+const CAPITAL_DECIMAL = /^\d+(?:\.\d+)?$/;
+
+function capitalAmount(value: unknown): string | null {
+  return typeof value === "string" && CAPITAL_DECIMAL.test(value) ? value : null;
+}
+
+function capitalText(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+function capitalCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+/**
+ * Keep only the fields the panel shows, each checked. A malformed row is
+ * dropped, never guessed, and nothing else on the wire (an open order, a
+ * base balance) can reach the screen through it.
+ */
+export function adaptPaperCapital(raw: Record<string, unknown>): PaperCapital {
+  const arms: PaperCapitalArm[] = [];
+  for (const item of Array.isArray(raw.arms) ? raw.arms : []) {
+    if (item === null || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const position = capitalCount(row.position);
+    const venueOrder = capitalCount(row.venue_order);
+    const venue = capitalText(row.venue);
+    const pair = capitalText(row.pair);
+    const packId = capitalText(row.pack_id);
+    const quote = capitalText(row.quote);
+    const cap = capitalAmount(row.cap_pct);
+    if (position === null || venueOrder === null || venue === null || pair === null) continue;
+    if (packId === null || quote === null || cap === null) continue;
+    arms.push({
+      position,
+      venue_order: venueOrder,
+      venue,
+      pair,
+      pack_id: packId,
+      quote,
+      cap_pct: cap,
+      starting_cash: capitalAmount(row.starting_cash),
+      commitment: capitalAmount(row.commitment),
+      next_buy: capitalText(row.next_buy) ?? "",
+    });
+  }
+  const wallets: PaperCapitalWallet[] = [];
+  for (const item of Array.isArray(raw.wallets) ? raw.wallets : []) {
+    if (item === null || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const venue = capitalText(row.venue);
+    const quote = capitalText(row.quote);
+    const state = capitalText(row.state);
+    const committed = capitalAmount(row.committed);
+    if (venue === null || quote === null || state === null || committed === null) continue;
+    const counts = (value: unknown): number[] =>
+      (Array.isArray(value) ? value : []).map(capitalCount).filter((p): p is number => p !== null);
+    wallets.push({
+      venue,
+      quote,
+      state,
+      free_cash: capitalAmount(row.free_cash),
+      committed,
+      shortfall: capitalAmount(row.shortfall),
+      positions: counts(row.positions),
+      counted: counts(row.counted),
+    });
+  }
+  const skipped: PaperCapitalSkipped[] = [];
+  for (const item of Array.isArray(raw.skipped) ? raw.skipped : []) {
+    if (item === null || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const reason = capitalText(row.reason);
+    if (reason === null) continue;
+    skipped.push({ pack_id: capitalText(row.pack_id), reason });
+  }
+  const res = (raw.reservations !== null && typeof raw.reservations === "object"
+    ? raw.reservations
+    : {}) as Record<string, unknown>;
+  return {
+    config: capitalText(raw.config) ?? "unreadable",
+    reservations: {
+      check: capitalText(res.check) ?? "unavailable",
+      pool: capitalAmount(res.pool),
+      reserved: capitalAmount(res.reserved),
+      listed: capitalAmount(res.listed) ?? "0",
+      left_to_reserve: capitalAmount(res.left_to_reserve),
+      over_reserved: capitalAmount(res.over_reserved),
+      quotes: (Array.isArray(res.quotes) ? res.quotes : [])
+        .map(capitalText)
+        .filter((q): q is string => q !== null),
+    },
+    arms,
+    wallets,
+    skipped,
+  };
+}
+
+/**
+ * ``GET /api/v1/paper/capital``: each spot paper run's arm-time reservation
+ * in declared order, the arm-time check's totals, and per venue wallet the
+ * free quote cash and the shortfall. Read-only.
+ */
+async function getPaperCapital(): Promise<PaperCapital> {
+  const response = await fetch("/api/v1/paper/capital", {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`paper capital refused: ${response.status}`);
+  }
+  return adaptPaperCapital((await response.json()) as Record<string, unknown>);
+}
+
+export function createCapitalCommitmentsHttpClient(): CapitalCommitmentsClient {
+  return { getCapital: getPaperCapital };
+}
+
+// ---- M30.5: next-entry size preview ------------------------------------------
+
+/**
+ * Which entry ``GET /api/v1/paper/size-preview`` sizes: the paper run armed
+ * on ``venue`` + ``pair``, or a saved strategy revision that is not armed
+ * yet, as the arm form would arm it with ``paper_balance``.
+ */
+export type PaperSizePreviewRequest =
+  | { venue: string; pair: string }
+  | { venue: string; revision_id: string; paper_balance: string };
+
+/**
+ * ``sized`` carries a size (or a skip); the others say why nothing is sized.
+ * ``holding``: the run holds a position, and the tick buys only for a run
+ * that owns nothing. ``rules_stale``: the saved order minimums are out of date.
+ */
+export type PaperSizePreviewState =
+  | "sized"
+  | "holding"
+  | "no_price"
+  | "no_rules"
+  | "rules_stale"
+  | "not_armed"
+  | "already_armed"
+  | "wallet_unreadable";
+
+/** The tick's two entry gates: the budget, then the sized quantity and notional. */
+export type PaperSizePreviewSkip = "insufficient_cash" | "minimum_not_met";
+
+/**
+ * A paper run armed earlier on the same exchange that takes this run's quote
+ * cash first if it buys on the same bar: ``buys`` (sized as the tick sizes
+ * it) or ``unpriced`` (no usable saved close or rules, so it counts at its
+ * whole budget). ``spend`` is what it takes. The engine names no other
+ * earlier run; ``skips``, ``holds`` and ``paused`` are still decoded, and
+ * the screen leaves them out.
+ */
+export type PaperSizePreviewEarlierRun = {
+  pack_id: string | null;
+  pair: string;
+  sizing: "buys" | "unpriced" | "skips" | "holds" | "paused";
+  spend: string | null;
+};
+
+/** This run's size if every earlier run on the exchange buys first on the same bar. */
+export type PaperSizePreviewAfterEarlier = {
+  free_cash: string | null;
+  budget: string | null;
+  qty: string | null;
+  notional: string | null;
+  would_skip: PaperSizePreviewSkip | null;
+};
+
+/**
+ * What the next paper tick would size, derived by the engine from free paper
+ * cash x cap, the tick's pair rules and the last saved close. Decimal values
+ * are the server's exact strings (anything else becomes null); only the
+ * screen rounds them.
+ */
+export type PaperSizePreview = {
+  schema_version: string;
+  mode: "paper";
+  venue: string;
+  pair: string;
+  pack_id: string | null;
+  base: string;
+  quote: string;
+  state: PaperSizePreviewState;
+  cap_pct: string | null;
+  free_cash: string | null;
+  budget: string | null;
+  close: string | null;
+  close_ts_ms: number | null;
+  qty: string | null;
+  notional: string | null;
+  min_quantity: string | null;
+  min_notional: string | null;
+  quantity_increment: string | null;
+  price_increment: string | null;
+  would_skip: PaperSizePreviewSkip | null;
+  /** Paper runs armed earlier on the exchange, in arm order: they size first on each bar. */
+  earlier_runs: PaperSizePreviewEarlierRun[];
+  /** Null when no run is earlier, or nothing is sized. */
+  if_earlier_runs_buy: PaperSizePreviewAfterEarlier | null;
+};
+
+export type PaperSizePreviewClient = {
+  getSizePreview(request: PaperSizePreviewRequest): Promise<PaperSizePreview>;
+};
+
+const SIZE_PREVIEW_STATES: readonly PaperSizePreviewState[] = [
+  "sized",
+  "holding",
+  "no_price",
+  "no_rules",
+  "rules_stale",
+  "not_armed",
+  "already_armed",
+  "wallet_unreadable",
+];
+const EARLIER_RUN_SIZINGS: readonly PaperSizePreviewEarlierRun["sizing"][] = [
+  "buys",
+  "unpriced",
+  "skips",
+  "holds",
+  "paused",
+];
+// More earlier runs than any exchange holds in practice; the list stays bounded.
+const MAX_EARLIER_RUNS = 64;
+const SIZE_PREVIEW_SKIPS: readonly PaperSizePreviewSkip[] = ["insufficient_cash", "minimum_not_met"];
+const SIZE_PREVIEW_DECIMAL = /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
+
+function sizePreviewDecimal(raw: unknown): string | null {
+  return typeof raw === "string" && SIZE_PREVIEW_DECIMAL.test(raw) ? raw : null;
+}
+
+function sizePreviewSkip(raw: unknown): PaperSizePreviewSkip | null {
+  return SIZE_PREVIEW_SKIPS.find((known) => known === raw) ?? null;
+}
+
+function adaptEarlierRuns(raw: unknown): PaperSizePreviewEarlierRun[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const runs: PaperSizePreviewEarlierRun[] = [];
+  for (const row of raw.slice(0, MAX_EARLIER_RUNS)) {
+    if (typeof row !== "object" || row === null) {
+      continue;
+    }
+    const item = row as Record<string, unknown>;
+    const sizing = EARLIER_RUN_SIZINGS.find((known) => known === item.sizing);
+    if (typeof item.pair !== "string" || item.pair === "" || sizing === undefined) {
+      continue;
+    }
+    runs.push({
+      pack_id: typeof item.pack_id === "string" && item.pack_id !== "" ? item.pack_id : null,
+      pair: item.pair,
+      sizing,
+      spend: sizePreviewDecimal(item.spend),
+    });
+  }
+  return runs;
+}
+
+function adaptAfterEarlier(raw: unknown): PaperSizePreviewAfterEarlier | null {
+  if (typeof raw !== "object" || raw === null) {
+    return null;
+  }
+  const item = raw as Record<string, unknown>;
+  return {
+    free_cash: sizePreviewDecimal(item.free_cash),
+    budget: sizePreviewDecimal(item.budget),
+    qty: sizePreviewDecimal(item.qty),
+    notional: sizePreviewDecimal(item.notional),
+    would_skip: sizePreviewSkip(item.would_skip),
+  };
+}
+
+/**
+ * Decode a size preview body for ``request``. A body for another market, a
+ * non-paper body or an unknown state is refused, never shown under this one.
+ */
+export function adaptSizePreview(raw: Record<string, unknown>, request: PaperSizePreviewRequest): PaperSizePreview {
+  const state = SIZE_PREVIEW_STATES.find((known) => known === raw.state);
+  if (raw.mode !== "paper" || state === undefined) {
+    throw new Error("size preview body is not a paper preview");
+  }
+  if (raw.venue !== request.venue || typeof raw.pair !== "string" || ("pair" in request && raw.pair !== request.pair)) {
+    throw new Error("size preview answered for another market");
+  }
+  const closeTs = raw.close_ts_ms;
+  return {
+    schema_version: typeof raw.schema_version === "string" ? raw.schema_version : "1",
+    mode: "paper",
+    venue: raw.venue,
+    pair: raw.pair,
+    pack_id: typeof raw.pack_id === "string" && raw.pack_id !== "" ? raw.pack_id : null,
+    base: typeof raw.base === "string" ? raw.base : "",
+    quote: typeof raw.quote === "string" ? raw.quote : "",
+    state,
+    cap_pct: sizePreviewDecimal(raw.cap_pct),
+    free_cash: sizePreviewDecimal(raw.free_cash),
+    budget: sizePreviewDecimal(raw.budget),
+    close: sizePreviewDecimal(raw.close),
+    close_ts_ms: typeof closeTs === "number" && Number.isSafeInteger(closeTs) && closeTs > 0 ? closeTs : null,
+    qty: sizePreviewDecimal(raw.qty),
+    notional: sizePreviewDecimal(raw.notional),
+    min_quantity: sizePreviewDecimal(raw.min_quantity),
+    min_notional: sizePreviewDecimal(raw.min_notional),
+    quantity_increment: sizePreviewDecimal(raw.quantity_increment),
+    price_increment: sizePreviewDecimal(raw.price_increment),
+    would_skip: sizePreviewSkip(raw.would_skip),
+    earlier_runs: adaptEarlierRuns(raw.earlier_runs),
+    if_earlier_runs_buy: adaptAfterEarlier(raw.if_earlier_runs_buy),
+  };
+}
+
+/**
+ * GET ``/api/v1/paper/size-preview``: the next entry's size for one run or
+ * one unarmed strategy. Same authenticated GET envelope as the other paper
+ * reads; no retry. The read never arms anything.
+ */
+export async function getPaperSizePreview(request: PaperSizePreviewRequest): Promise<PaperSizePreview> {
+  const params: Record<string, string> =
+    "pair" in request
+      ? { venue: request.venue, pair: request.pair }
+      : { venue: request.venue, revision_id: request.revision_id, paper_balance: request.paper_balance };
+  const response = await fetch(`/api/v1/paper/size-preview?${new URLSearchParams(params).toString()}`, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`size preview failed: ${response.status}`);
+  }
+  const raw = (await response.json()) as Record<string, unknown>;
+  return adaptSizePreview(raw, request);
+}
+
+// ---- M31.12: how long the paper position has been held -----------------------
+
+/**
+ * ``state`` of ``GET /api/v1/paper/position-age``: ``held`` with its age,
+ * ``flat`` (the run owns nothing), ``unknown`` with a ``reason``, or
+ * ``not_armed`` (no paper run on the market).
+ */
+export type PaperPositionAgeState = "held" | "flat" | "unknown" | "not_armed";
+
+/**
+ * How long the armed paper run has held its position, from its journal.
+ * ``opened_bar_ts`` is the bar the position opened on (the first buy after
+ * the strategy owned nothing) and ``age_bars`` the closed bars of
+ * ``timeframe`` from it to ``latest_bar_ts``, the newest bar the run's
+ * journal saw. Bar times are epoch milliseconds. Unknown values are null,
+ * never 0; ``reason`` says why an age is not known.
+ */
+export type PaperPositionAge = {
+  schema_version: string;
+  mode: "paper";
+  venue: string;
+  pair: string;
+  pack_id: string | null;
+  state: PaperPositionAgeState;
+  opened_bar_ts: number | null;
+  latest_bar_ts: number | null;
+  timeframe: string | null;
+  age_bars: number | null;
+  reason: string | null;
+};
+
+export type PaperPositionAgeClient = {
+  getPositionAge(select: PaperStatusSelect): Promise<PaperPositionAge>;
+};
+
+const POSITION_AGE_STATES: readonly PaperPositionAgeState[] = ["held", "flat", "unknown", "not_armed"];
+
+/** A bar time: a positive whole number of milliseconds. */
+function positionAgeBar(raw: unknown): number | null {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+}
+
+/**
+ * Decode a position age body for ``select``. A body for another market, a
+ * non-paper body, an unknown state, or ``held`` without its bar and count is
+ * refused, never shown as an age.
+ */
+export function adaptPositionAge(raw: unknown, select: PaperStatusSelect): PaperPositionAge {
+  if (typeof raw !== "object" || raw === null) {
+    throw new Error("position age body is not an object");
+  }
+  const body = raw as Record<string, unknown>;
+  const state = POSITION_AGE_STATES.find((known) => known === body.state);
+  if (body.mode !== "paper" || state === undefined) {
+    throw new Error("position age body is not a paper position age");
+  }
+  if (body.venue !== select.venue || body.pair !== select.pair) {
+    throw new Error("position age answered for another market");
+  }
+  const opened = positionAgeBar(body.opened_bar_ts);
+  const bars = body.age_bars;
+  const ageBars = typeof bars === "number" && Number.isSafeInteger(bars) && bars >= 0 ? bars : null;
+  if (state === "held" && (opened === null || ageBars === null)) {
+    throw new Error("position age says held without its bar and count");
+  }
+  return {
+    schema_version: typeof body.schema_version === "string" ? body.schema_version : "1",
+    mode: "paper",
+    venue: select.venue,
+    pair: select.pair,
+    pack_id: typeof body.pack_id === "string" && body.pack_id !== "" ? body.pack_id : null,
+    state,
+    opened_bar_ts: opened,
+    latest_bar_ts: positionAgeBar(body.latest_bar_ts),
+    timeframe: typeof body.timeframe === "string" && body.timeframe !== "" ? body.timeframe : null,
+    age_bars: state === "held" ? ageBars : null,
+    reason: typeof body.reason === "string" && body.reason !== "" ? body.reason : null,
+  };
+}
+
+/**
+ * GET ``/api/v1/paper/position-age``: how long the paper run armed on one
+ * market has held its position. Same authenticated GET envelope as the other
+ * paper reads; no retry.
+ */
+export async function getPaperPositionAge(select: PaperStatusSelect): Promise<PaperPositionAge> {
+  const params = new URLSearchParams({ venue: select.venue, pair: select.pair });
+  const response = await fetch(`/api/v1/paper/position-age?${params.toString()}`, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`position age read failed: ${response.status}`);
+  }
+  return adaptPositionAge(await response.json(), select);
 }

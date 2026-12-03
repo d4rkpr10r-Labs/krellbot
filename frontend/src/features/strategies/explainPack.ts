@@ -16,7 +16,12 @@ export type OperandExplanation =
   | { kind: "unknown"; text: string };
 
 export type ConditionExplanation =
-  | { kind: "leaf"; text: string }
+  | {
+      kind: "leaf";
+      text: string;
+      /** Event (`crosses_*`) or state (a comparison): see `operatorTrigger`. */
+      trigger: OperatorTrigger;
+    }
   | { kind: "group"; text: string; joiner: "all" | "any"; children: ConditionExplanation[] }
   | { kind: "unknown"; text: string };
 
@@ -93,7 +98,15 @@ export type ExplainResult = {
 };
 
 const PRICE_FIELDS = ["open", "high", "low", "close", "volume"] as const;
-const KNOWN_OPERATORS = [">", "<", ">=", "<=", "crosses_above", "crosses_below"] as const;
+// Every operator a leaf may have is one `operatorTrigger` classifies (M31.10).
+const KNOWN_OPERATORS = [
+  ">",
+  "<",
+  ">=",
+  "<=",
+  "crosses_above",
+  "crosses_below",
+] as const satisfies readonly ClassifiedOperator[];
 const KNOWN_SOURCE_FNS = [
   "sma",
   "ema",
@@ -113,7 +126,7 @@ const KNOWN_FNS = [
   ...KNOWN_OPTIONAL_SOURCE_FNS,
   "roofing_filter",
 ] as const;
-const KNOWN_VENUES = ["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom"] as const;
+const KNOWN_VENUES = ["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom", "binanceus", "phemex", "bingx", "coinex", "bitmart", "weex"] as const;
 const KNOWN_TIMEFRAMES = ["1h", "4h", "1d"] as const;
 
 const OPERATOR_TEXT: Record<(typeof KNOWN_OPERATORS)[number], string> = {
@@ -193,6 +206,7 @@ function describeCondition(value: Json, depth: number): ConditionExplanation {
     return {
       kind: "leaf",
       text: `${leftText} ${OPERATOR_TEXT[operator]} ${rightText}`,
+      trigger: leafTrigger(operator),
     };
   }
   if (isRecord(value)) {
@@ -555,6 +569,9 @@ const FIRING_NOTES: readonly OperatorFiringNote[] = [
   },
 ];
 
+/** The operators `operatorTrigger` classifies: the comparisons and `crosses_*`. */
+type ClassifiedOperator = (typeof COMPARISON_OPERATORS)[number] | "crosses_above" | "crosses_below";
+
 /** "event" for `crosses_*`, "state" for a comparison, null otherwise. */
 export function operatorTrigger(op: unknown): OperatorTrigger | null {
   if (op === "crosses_above" || op === "crosses_below") {
@@ -611,6 +628,43 @@ export function operatorFiringNotes(pack: unknown): OperatorFiringNote[] {
   return FIRING_NOTES.filter((note) =>
     note.key === "comparison" ? usesComparison : used.has(note.key),
   ).map((note) => ({ ...note }));
+}
+
+/*
+ * M31.10 · Trigger kinds. Each condition leaf is an event or a state, from
+ * M28.12's `operatorTrigger` above (one operator table, not two), true of
+ * `pack/evaluate._eval_leaf` today: a `crosses_*` leaf is true only on the
+ * closed bar where its left side moves across its right side, a comparison
+ * on every closed bar while it holds. The kind is a field of its own on the
+ * leaf; `conditionSentence` and the leaf's `text` do not change.
+ */
+
+/** A leaf's kind. `KNOWN_OPERATORS` satisfies `ClassifiedOperator`, so this is never null. */
+function leafTrigger(op: ClassifiedOperator): OperatorTrigger {
+  return operatorTrigger(op) as OperatorTrigger;
+}
+
+/** The kinds in plain words, shown beside each rule and in the Research trace. */
+export const TRIGGER_KIND_WORDS: Readonly<Record<OperatorTrigger, string>> = {
+  event: "Event: true only on the bar where it crosses",
+  state: "State: true while it holds",
+};
+
+/** One explained leaf and its kind. */
+export type LeafTrigger = { text: string; trigger: OperatorTrigger };
+
+/**
+ * Every leaf of an explained condition with its kind, in rule order, through
+ * `all`/`any` groups. A construct reported as unknown contributes nothing.
+ */
+export function conditionLeafTriggers(condition: ConditionExplanation): LeafTrigger[] {
+  if (condition.kind === "leaf") {
+    return [{ text: condition.text, trigger: condition.trigger }];
+  }
+  if (condition.kind === "group") {
+    return condition.children.flatMap((child) => conditionLeafTriggers(child));
+  }
+  return [];
 }
 
 function readMetadataString(pack: Record<string, Json>, key: string): string | null {

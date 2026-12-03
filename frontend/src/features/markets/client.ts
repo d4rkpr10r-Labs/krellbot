@@ -1,0 +1,64 @@
+export const PROVIDERS = {
+  kalshi: "Kalshi",
+  polymarket: "Polymarket",
+} as const;
+
+export type Provider = keyof typeof PROVIDERS;
+export type Market = {
+  provider: Provider;
+  market_id: string;
+  title: string;
+  status: string;
+  close_time: string | null;
+  category?: string;
+  series_ticker?: string;
+  event_ticker?: string;
+};
+
+export type Snapshot = {
+  origin: string;
+  observed_at_ms: number;
+  stale: boolean;
+};
+export type MarketPage = Snapshot & { markets: Market[]; next_cursor: string | null };
+export type MarketDetail = Market & Snapshot & {
+  rules: string;
+  yes_label?: string;
+  eligible?: boolean;
+  eligibility_reasons?: string[];
+  settlement_sources?: { name: string; url: string }[];
+  resolution_source?: string;
+  open_time?: string | null;
+  expected_expiration_time?: string | null;
+};
+export type Level = { price: string; quantity: string };
+export type Book = Snapshot & {
+  yes_bids: Level[];
+  yes_asks: Level[];
+  no_bids: Level[];
+  no_asks: Level[];
+};
+
+export function marketPath(provider: Provider, market?: string, book = false, cursor?: string): string {
+  const query = new URLSearchParams({ provider });
+  let path = "/api/v1/markets/prediction";
+  if (market !== undefined) {
+    path += "/" + encodeURIComponent(market);
+    if (book) path += "/book";
+  } else {
+    query.set("limit", "20");
+    if (cursor) query.set("cursor", cursor);
+  }
+  return path + "?" + query.toString();
+}
+
+export async function readJson<T>(path: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(path, { credentials: "same-origin", cache: "no-store", signal });
+  if (!response.ok) {
+    if (response.status === 429) throw new Error("The provider is receiving too many requests. Try again shortly.");
+    if (response.status === 404) throw new Error("This market or data source is unavailable.");
+    if (response.status === 401 || response.status === 403) throw new Error("Reconnect to the workstation and try again.");
+    throw new Error("The data source is unavailable. Try again shortly.");
+  }
+  return response.json() as Promise<T>;
+}

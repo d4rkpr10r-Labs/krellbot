@@ -21,6 +21,7 @@ import type {
 } from "./client";
 import { PaperStatusCsvExport } from "./PaperStatusCsvExport";
 import { PaperPnlPositionChart } from "./PaperPnlPositionChart";
+import { PaperPnlLedger, hasPnlLedger } from "./PaperPnlLedger";
 import { RehearsalPanel } from "./RehearsalPanel";
 import { TradingViewAlertPreview } from "./TradingViewAlertPreview";
 import { PaperHealthDetails, usePaperHealth } from "./paperHealth";
@@ -36,6 +37,23 @@ import {
 } from "./stopRunDisclosure";
 import "./StatusPanel.position.css";
 import "./StatusPanel.signal.css";
+// M30.5: next-entry size preview.
+import { plainTime } from "../../components/format/timeFormat";
+import type { PaperSizePreview, PaperSizePreviewRequest } from "./client";
+import "./StatusPanel.sizePreview.css";
+// M31.1: show the diff before arming a different revision.
+import {
+  ArmDiffBeforeArmView,
+  ArmDiffNoticeView,
+  replaceNotStartedNotice,
+  useArmDiffBeforeArm,
+  type ArmCapitalReader,
+  type ArmDiffNotice,
+  type ArmRevisionReader,
+} from "./ArmedRecordsList";
+// M31.12: how long the paper position has been held.
+import type { PlainTime, TimeOptions } from "../../components/format/timeFormat";
+import type { PaperPositionAge } from "./client";
 
 export type {
   PaperArmDraftSummary,
@@ -78,6 +96,18 @@ export type StatusPanelProps = {
    * its own read.
    */
   refreshKey?: number;
+  /**
+   * M31.1: reads the picked revision's pack, to compare it with the one
+   * already running on its market before a start. Defaults to the
+   * strategies library read.
+   */
+  armRevisionReader?: ArmRevisionReader;
+  /**
+   * M31.1: the paper capital read, for the running run's holds and starting
+   * cash before a stop and start is offered. Defaults to the capital
+   * commitments read.
+   */
+  armCapitalReader?: ArmCapitalReader;
 };
 
 type EntriesSentence = "Entries active" | "Entries paused";
@@ -85,7 +115,7 @@ type EntriesSentence = "Entries active" | "Entries paused";
 type CommandName = "pause" | "resume" | "disarm" | "raise_stop" | "close";
 
 /** Arm venues offered by the paper surface (paper mode only). */
-const ARM_VENUES: readonly string[] = ["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom"];
+const ARM_VENUES: readonly string[] = ["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom", "binanceus", "phemex", "bingx", "coinex", "bitmart", "weex"];
 
 const DEFAULT_PAPER_BALANCE = "1000";
 
@@ -956,6 +986,466 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
   }
 }
 
+// ---- M30.5: next-entry size preview ------------------------------------------
+//
+// What the next paper tick would buy, read from `GET /api/v1/paper/size-preview`
+// for the armed run (Paper status) or for the strategy and balance in the arm
+// form. The engine sizes it exactly as the tick does; the screen only rounds,
+// through the shared format helpers, and keeps the exact values in a `title`.
+// Paper and derived: never a market result. The read never arms anything.
+
+type SizePreviewRead =
+  | { kind: "reading" }
+  | { kind: "read"; preview: PaperSizePreview }
+  | { kind: "unavailable" };
+
+const SIZE_PREVIEW_LABEL = "Next paper buy (derived)";
+const SIZE_PREVIEW_UNAVAILABLE = "Next paper buy size unavailable.";
+// Typing a balance reads once the person pauses, not on every key.
+const ARM_FORM_SIZE_PREVIEW_DELAY_MS = 250;
+// A balance the preview route takes: a plain decimal, at most 18 digits each side.
+const PREVIEW_BALANCE = /^(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,18})?$/;
+
+function previewMoney(value: string, quote: string, exact: boolean): string {
+  const unit = quote !== "" ? ` ${quote}` : "";
+  return exact ? `${value}${unit}` : (formatMoney(value, quote) ?? `${value}${unit}`);
+}
+
+function previewQuantity(value: string, base: string, exact: boolean): string {
+  const unit = base !== "" ? ` ${base}` : "";
+  return exact ? `${value}${unit}` : (formatQuantity(value, base) ?? `${value}${unit}`);
+}
+
+function previewPrice(value: string, quote: string, exact: boolean): string {
+  const unit = quote !== "" ? ` ${quote}` : "";
+  return exact ? `${value}${unit}` : (formatPrice(value, quote) ?? `${value}${unit}`);
+}
+
+/** The run's risk cap, a typed percent: cents, without ".00" when whole. */
+function previewPercent(value: string, exact: boolean): string {
+  return exact ? `${value}%` : `${formatWholeOrCents(value) ?? value}%`;
+}
+
+/** Shown under the arm form's preview: it sizes the buy, it doesn't check the arm. */
+export const SIZE_PREVIEW_NOT_AN_ARM_CHECK =
+  "This is a size preview, not an arm check: starting the run can still be refused.";
+
+/**
+ * The preview's main sentence in plain words. With `exact` it quotes the
+ * engine's strings digit for digit, for the `title`.
+ */
+export function sizePreviewSentence(preview: PaperSizePreview, exact = false, armForm = false): string {
+  const { base, quote } = preview;
+  switch (preview.state) {
+    case "sized": {
+      if (preview.would_skip === "insufficient_cash" && preview.budget !== null) {
+        return `${SIZE_PREVIEW_LABEL}: skipped. The ${previewMoney(preview.budget, quote, exact)} budget is under this exchange's minimum order.`;
+      }
+      if (preview.qty === null || preview.notional === null) {
+        return SIZE_PREVIEW_UNAVAILABLE;
+      }
+      const size = `${previewQuantity(preview.qty, base, exact)}, about ${previewMoney(preview.notional, quote, exact)}`;
+      if (preview.would_skip === "minimum_not_met") {
+        return `${SIZE_PREVIEW_LABEL}: skipped. ${size}, is under this exchange's minimum order.`;
+      }
+      return `${SIZE_PREVIEW_LABEL}: ${size} at the last saved close.`;
+    }
+    case "holding":
+      return armForm
+        ? "This strategy's stopped run left a position on this market. Armed again, it holds that and buys nothing until it sells."
+        : "No paper buy is sized while this run holds a position. Its next buy is sized after it sells, from the cash free then.";
+    case "no_price":
+      return "No price yet: no price is saved for this market. A backtest or a price import of this market saves one; paper runs don't save prices.";
+    case "no_rules":
+      return "Next paper buy size not known yet: this exchange's order minimums are not saved on this computer.";
+    case "rules_stale":
+      return "Next paper buy size not known yet: this exchange's saved order minimums are out of date. The next scheduled check refreshes them.";
+    case "not_armed":
+      return `${SIZE_PREVIEW_UNAVAILABLE.slice(0, -1)}: this run is no longer armed.`;
+    case "already_armed":
+      return "A paper run already trades this market. Start compares this revision with it first; another strategy can't start here.";
+    case "wallet_unreadable":
+      return `${SIZE_PREVIEW_UNAVAILABLE.slice(0, -1)}: the paper wallet couldn't be read.`;
+  }
+}
+
+/**
+ * What the size rests on: the budget, the exchange's minimums and steps, and
+ * the close it was priced at. Null when nothing is known.
+ */
+export function sizePreviewTerms(preview: PaperSizePreview, exact = false): string | null {
+  const { base, quote } = preview;
+  const parts: string[] = [];
+  if (preview.budget !== null) {
+    const of =
+      preview.cap_pct !== null && preview.free_cash !== null
+        ? `: ${previewPercent(preview.cap_pct, exact)} of ${previewMoney(preview.free_cash, quote, exact)} free paper cash`
+        : "";
+    parts.push(`Budget ${previewMoney(preview.budget, quote, exact)}${of}.`);
+  }
+  if (preview.min_quantity !== null && preview.min_notional !== null) {
+    parts.push(
+      `Exchange minimum ${previewQuantity(preview.min_quantity, base, exact)} and ${previewMoney(preview.min_notional, quote, exact)}.`,
+    );
+  }
+  if (preview.quantity_increment !== null && preview.price_increment !== null) {
+    parts.push(
+      `Sizes step by ${previewQuantity(preview.quantity_increment, base, exact)}, prices by ${previewPrice(preview.price_increment, quote, exact)}.`,
+    );
+  }
+  if (preview.close !== null) {
+    const bar = plainTime(preview.close_ts_ms);
+    const opened = bar.iso !== null ? `, from the bar that opened ${bar.text}` : "";
+    parts.push(`Last saved close ${previewPrice(preview.close, quote, exact)}${opened}.`);
+  }
+  return parts.length > 0 ? parts.join(" ") : null;
+}
+
+/** An earlier run that takes this run's cash first: it buys, or counts at its whole budget, and spends. */
+function takesCashFirst(run: PaperSizePreview["earlier_runs"][number]): boolean {
+  return (run.sizing === "buys" || run.sizing === "unpriced") && run.spend !== null && /[1-9]/.test(run.spend);
+}
+
+/**
+ * Runs armed earlier on the exchange size first on each bar, so this run's
+ * buy can be smaller: the ones that take its cash first, and this run's size
+ * if they all buy first. Null when none takes its cash or nothing is sized.
+ */
+export function sizePreviewEarlier(preview: PaperSizePreview, exact = false): string | null {
+  const runs = preview.earlier_runs.filter(takesCashFirst);
+  const sizing = ["sized", "no_price", "no_rules", "rules_stale"].includes(preview.state);
+  if (runs.length === 0 || !sizing) {
+    return null;
+  }
+  const { base, quote } = preview;
+  const names = runs.map((run) => `${run.pack_id ?? "a paper run"} on ${run.pair}`).join(", ");
+  const parts = [`Runs armed earlier on this exchange size first (${names}), so this buy can be smaller.`];
+  const after = preview.if_earlier_runs_buy;
+  if (after !== null && after.would_skip === "insufficient_cash" && after.budget !== null) {
+    parts.push(
+      `If they all buy first, its ${previewMoney(after.budget, quote, exact)} budget is under this exchange's minimum order, so it's skipped.`,
+    );
+  } else if (after !== null && after.qty !== null && after.notional !== null) {
+    const size = `${previewQuantity(after.qty, base, exact)}, about ${previewMoney(after.notional, quote, exact)}`;
+    if (after.would_skip === "minimum_not_met") {
+      parts.push(`If they all buy first, ${size} is under this exchange's minimum order, so it's skipped.`);
+    } else {
+      const from = after.budget !== null ? `, from a ${previewMoney(after.budget, quote, exact)} budget` : "";
+      parts.push(`If they all buy first: ${size}${from}.`);
+    }
+  }
+  if (runs.some((run) => run.sizing === "unpriced")) {
+    parts.push("An earlier run with no saved price or order minimums counts at its whole budget.");
+  }
+  return parts.join(" ");
+}
+
+/**
+ * One size preview read per `request` and `refresh` change; a late answer for
+ * an earlier request never lands. Null when there is nothing to read or the
+ * client has no size preview.
+ */
+function useSizePreview(
+  client: PaperClient,
+  request: PaperSizePreviewRequest | null,
+  refresh: unknown,
+  delayMs = 0,
+): SizePreviewRead | null {
+  const [read, setRead] = useState<SizePreviewRead | null>(null);
+  const requestKey = request === null ? "" : JSON.stringify(request);
+  const requestRef = useRef(request);
+  requestRef.current = request;
+  // The request the shown read answers: a re-read of the same one keeps it
+  // in view until the new answer lands; another request hides it at once.
+  const shownKeyRef = useRef("");
+  useEffect(() => {
+    const current = requestRef.current;
+    const fetchPreview = client.getSizePreview;
+    if (current === null || typeof fetchPreview !== "function") {
+      shownKeyRef.current = "";
+      setRead(null);
+      return;
+    }
+    let cancelled = false;
+    if (shownKeyRef.current !== requestKey) {
+      shownKeyRef.current = requestKey;
+      setRead({ kind: "reading" });
+    }
+    const start = (): void => {
+      fetchPreview
+        .call(client, current)
+        .then((preview) => {
+          if (!cancelled) {
+            setRead({ kind: "read", preview });
+          }
+        })
+        .catch(() => {
+          // A failed or refused read says so; it never shows a guessed size.
+          if (!cancelled) {
+            setRead({ kind: "unavailable" });
+          }
+        });
+    };
+    const timer = delayMs > 0 ? setTimeout(start, delayMs) : null;
+    if (timer === null) {
+      start();
+    }
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    };
+  }, [client, requestKey, refresh, delayMs]);
+  return read;
+}
+
+/** The size preview as one plain sentence and its terms; nothing while it reads. */
+function SizePreviewNote({
+  read,
+  testId,
+  armForm = false,
+}: {
+  read: SizePreviewRead | null;
+  testId: string;
+  /** In the arm form, say this sizes the buy and doesn't check the arm. */
+  armForm?: boolean;
+}): JSX.Element | null {
+  if (read === null || read.kind === "reading") {
+    return null;
+  }
+  if (read.kind === "unavailable") {
+    return (
+      <div className="kbot-paper-size-preview" data-testid={testId} data-state="unavailable">
+        <p className="kbot-paper-size-preview__line" data-testid={`${testId}-sentence`}>
+          {SIZE_PREVIEW_UNAVAILABLE}
+        </p>
+      </div>
+    );
+  }
+  const { preview } = read;
+  const sentence = sizePreviewSentence(preview, false, armForm);
+  const exactSentence = sizePreviewSentence(preview, true, armForm);
+  const terms = sizePreviewTerms(preview);
+  const exactTerms = sizePreviewTerms(preview, true);
+  const earlier = sizePreviewEarlier(preview);
+  const exactEarlier = sizePreviewEarlier(preview, true);
+  const skipped = preview.state === "sized" && preview.would_skip !== null;
+  return (
+    <div
+      className={`kbot-paper-size-preview${skipped ? " kbot-paper-size-preview--skip" : ""}`}
+      data-testid={testId}
+      data-state={preview.state}
+    >
+      <p
+        className="kbot-paper-size-preview__line"
+        data-testid={`${testId}-sentence`}
+        title={exactSentence !== sentence ? exactSentence : undefined}
+      >
+        {sentence}
+      </p>
+      {terms !== null ? (
+        <p
+          className="kbot-paper-size-preview__terms"
+          data-testid={`${testId}-terms`}
+          title={exactTerms !== null && exactTerms !== terms ? exactTerms : undefined}
+        >
+          {terms}
+        </p>
+      ) : null}
+      {earlier !== null ? (
+        <p
+          className="kbot-paper-size-preview__terms"
+          data-testid={`${testId}-earlier`}
+          title={exactEarlier !== null && exactEarlier !== earlier ? exactEarlier : undefined}
+        >
+          {earlier}
+        </p>
+      ) : null}
+      {armForm && preview.state !== "already_armed" ? (
+        <p className="kbot-paper-size-preview__terms" data-testid={`${testId}-not-an-arm-check`}>
+          {SIZE_PREVIEW_NOT_AN_ARM_CHECK}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+// ---- M31.12: how long the paper position has been held -----------------------
+//
+// From `GET /api/v1/paper/position-age` for the armed paper run, read once per
+// confirmed status like the size preview, never polling. The engine counts the
+// age in closed bars of the pack's timeframe from the run's journal, and the
+// time shown is the opening bar's own, so the line changes only with a new
+// tick, never with the clock. A run that holds nothing shows no line; an age
+// the journal can't give says "not known" and why. A paused run still holds,
+// so it still shows its age.
+
+type PositionAgeRead =
+  | { kind: "read"; key: string; age: PaperPositionAge }
+  | { kind: "unavailable"; key: string };
+
+const POSITION_AGE_UNAVAILABLE = "Position age unavailable";
+
+/** Why an age is not known, in plain words; never the engine's code. */
+const POSITION_AGE_REASONS: ReadonlyMap<string, string> = new Map([
+  ["ownership_ambiguous", "the journal can't show exactly what this strategy owns"],
+  ["history_unclear", "the journal's buys and sells don't add up to what this strategy owns"],
+  ["entry_bar_unknown", "the journal doesn't say which bar the position was bought on"],
+  ["timeframe_unknown", "this strategy's timeframe can't be read"],
+  ["bars_off_timeframe", "the journal's bar times don't line up with this strategy's timeframe"],
+]);
+
+function barsWord(count: number): string {
+  return count === 1 ? "bar" : "bars";
+}
+
+/** A bar's length by timeframe, as the engine counts it (`krellbot.data.TF_MS`). */
+const POSITION_AGE_BAR_MS: ReadonlyMap<string, number> = new Map([
+  ["1h", 3_600_000],
+  ["4h", 14_400_000],
+  ["1d", 86_400_000],
+]);
+
+function positionAgeBarMs(age: PaperPositionAge): number | undefined {
+  return age.timeframe !== null ? POSITION_AGE_BAR_MS.get(age.timeframe) : undefined;
+}
+
+/**
+ * A held age as the words before a time. `opened_bar_ts` is the open of the
+ * bar the buy was decided on, and the buy fills as that bar closes, so the
+ * position is held "since" that close, and N counts the bars closed after it
+ * (0 on the bar it was bought). A timeframe this screen doesn't know the
+ * length of reads "bought on the bar that opened" its open instead. Null when
+ * the age isn't held or has no bar time to show.
+ */
+function heldWords(age: PaperPositionAge, options: TimeOptions = {}): { lead: string; time: PlainTime } | null {
+  if (age.state !== "held" || age.age_bars === null || age.opened_bar_ts === null) {
+    return null;
+  }
+  const held = `Position held ${age.age_bars} ${barsWord(age.age_bars)}`;
+  const barMs = positionAgeBarMs(age);
+  const time = plainTime(barMs !== undefined ? age.opened_bar_ts + barMs : age.opened_bar_ts, options);
+  if (time.iso === null) {
+    return null;
+  }
+  return { lead: barMs !== undefined ? `${held} since` : `${held}, bought on the bar that opened`, time };
+}
+
+/**
+ * The position age in plain words: "Position held N bars since <when the
+ * buy's bar closed>", or "not known" with why. Null when there is nothing to
+ * say: the run holds nothing, or no paper run is armed.
+ */
+export function positionAgeSentence(age: PaperPositionAge, options: TimeOptions = {}): string | null {
+  if (age.state === "held") {
+    const words = heldWords(age, options);
+    return words !== null ? `${words.lead} ${words.time.text}` : POSITION_AGE_UNAVAILABLE;
+  }
+  if (age.state === "unknown") {
+    const why = (age.reason !== null ? POSITION_AGE_REASONS.get(age.reason) : undefined) ?? "the journal can't say";
+    return `Position age not known: ${why}`;
+  }
+  return null;
+}
+
+/** The exact bars behind a held age, for a `title`: the timeframe and the bar times in UTC. */
+function positionAgeTitle(age: PaperPositionAge): string | undefined {
+  const opened = plainTime(age.opened_bar_ts).iso;
+  if (age.state !== "held" || age.age_bars === null || age.opened_bar_ts === null || opened === null) {
+    return undefined;
+  }
+  const closedBars = `${age.age_bars} closed ${barsWord(age.age_bars)} since`;
+  const barMs = positionAgeBarMs(age);
+  if (barMs === undefined) {
+    return `Bought on the bar that opened ${opened}; ${closedBars}. Paper, from the run's journal.`;
+  }
+  const bought = plainTime(age.opened_bar_ts + barMs).iso;
+  const latest = age.latest_bar_ts !== null ? plainTime(age.latest_bar_ts + barMs).iso : null;
+  const to = latest !== null ? `, to the latest bar the run's journal saw, which closed at ${latest}` : "";
+  return `Bought as the ${age.timeframe} bar that opened ${opened} closed, at ${bought}. ${closedBars}${to}. Paper, from the run's journal.`;
+}
+
+/**
+ * One position age read per confirmed armed paper status (each status read
+ * is a new object), never on a timer. A late answer for an earlier market
+ * never lands, and another run's answer is never shown under this one.
+ */
+function usePositionAge(client: PaperClient, status: PaperStatus | null): PositionAgeRead | null {
+  const paper = status?.armed === true && status.mode === "paper";
+  const venue = paper ? status.venue : undefined;
+  const pair = paper ? status.pair : undefined;
+  const packId = paper ? status.pack_id : undefined;
+  const key = venue && pair ? `${venue}\0${pair}\0${packId ?? ""}` : "";
+  const [read, setRead] = useState<PositionAgeRead | null>(null);
+  useEffect(() => {
+    const fetchAge = client.getPositionAge;
+    if (!venue || !pair || typeof fetchAge !== "function") {
+      setRead(null);
+      return;
+    }
+    let cancelled = false;
+    fetchAge
+      .call(client, { venue, pair })
+      .then((age) => {
+        if (cancelled) {
+          return;
+        }
+        const sameRun =
+          age.venue === venue && age.pair === pair && (age.pack_id === null || packId === undefined || age.pack_id === packId);
+        setRead(sameRun ? { kind: "read", key, age } : { kind: "unavailable", key });
+      })
+      .catch(() => {
+        // A failed or refused read says so; it never shows a guessed age.
+        if (!cancelled) {
+          setRead({ kind: "unavailable", key });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, key, venue, pair, packId, status]);
+  // A re-read of the same run keeps its line until the answer lands; another run's is hidden at once.
+  return read !== null && read.key === key ? read : null;
+}
+
+/** The position age line beside the Owned position sentence; nothing while it reads or when nothing is held. */
+function PositionAgeLine({ read }: { read: PositionAgeRead | null }): JSX.Element | null {
+  if (read === null) {
+    return null;
+  }
+  if (read.kind === "unavailable") {
+    return (
+      <p className="kbot-paper-status__empty" data-testid="paper-position-age" data-state="unavailable">
+        {POSITION_AGE_UNAVAILABLE}
+      </p>
+    );
+  }
+  const { age } = read;
+  const sentence = positionAgeSentence(age);
+  if (sentence === null) {
+    return null;
+  }
+  const words = heldWords(age);
+  if (words !== null && words.time.iso !== null) {
+    return (
+      <p
+        className="kbot-paper-status__pack"
+        data-testid="paper-position-age"
+        data-state="held"
+        title={positionAgeTitle(age)}
+      >
+        {words.lead} <time dateTime={words.time.iso}>{words.time.text}</time>
+      </p>
+    );
+  }
+  return (
+    <p className="kbot-paper-status__empty" data-testid="paper-position-age" data-state={age.state === "held" ? "unavailable" : age.state}>
+      {sentence}
+    </p>
+  );
+}
+
 const SHORT_REVISION_MAX = 16;
 
 function formatRevisionOptionLabel(row: PaperArmDraftSummary): string {
@@ -981,6 +1471,9 @@ function ArmForm({
   onArmConfirmed,
   onPendingChange,
   preferredRevisionId = null,
+  revisionReader,
+  capitalReader,
+  onReplaceNotStarted,
 }: {
   client: PaperClient;
   /**
@@ -993,6 +1486,16 @@ function ArmForm({
   /** Reports whether an arm is in flight, so the panel holds its automatic re-reads. */
   onPendingChange?: (pending: boolean) => void;
   preferredRevisionId?: string | null;
+  /** M31.1: reads the picked revision's pack for the diff before a start. */
+  revisionReader?: ArmRevisionReader;
+  /** M31.1: the paper capital read, for the running run's holds and starting cash. */
+  capitalReader?: ArmCapitalReader;
+  /**
+   * M31.1: a confirmed stop was followed by a start that was refused or
+   * whose outcome is unknown. Paper status shows the notice and reads the
+   * market again; without it the form shows the sentence itself.
+   */
+  onReplaceNotStarted?: (notice: ArmDiffNotice) => void;
 }): JSX.Element | null {
   const canArm =
     typeof client === "object" &&
@@ -1071,6 +1574,36 @@ function ArmForm({
     };
   }, [client, canArm, preferredRevisionId]);
 
+  // M30.5: what this strategy's first paper buy would take at the typed
+  // balance, read without arming once the form names a strategy, a market
+  // on the venue and a balance above zero.
+  const previewDraft = drafts?.find((row) => row.revision_id === revisionId) ?? null;
+  const previewHasMarket =
+    previewDraft !== null &&
+    (previewDraft.markets === undefined || previewDraft.markets.some((market) => market.venue === venue));
+  const sizePreviewRequest: PaperSizePreviewRequest | null =
+    canArm && previewHasMarket && PREVIEW_BALANCE.test(balance) && !/^0(?:\.0+)?$/.test(balance)
+      ? { venue, revision_id: revisionId, paper_balance: balance }
+      : null;
+  const sizePreview = useSizePreview(client, sizePreviewRequest, 0, ARM_FORM_SIZE_PREVIEW_DELAY_MS);
+
+  // M31.1: compare with what already runs on the market before a start. A
+  // shown diff belongs to this revision, venue and balance.
+  const armDiff = useArmDiffBeforeArm(
+    client,
+    { revisions: revisionReader, capital: capitalReader },
+    `${revisionId}\0${venue}\0${balance}`,
+  );
+  const submitRef = useRef<HTMLButtonElement>(null);
+  const refocusSubmitRef = useRef(false);
+  useEffect(() => {
+    const submit = submitRef.current;
+    if (refocusSubmitRef.current && armDiff.state.kind !== "confirm" && submit !== null && !submit.disabled) {
+      refocusSubmitRef.current = false;
+      submit.focus();
+    }
+  });
+
   if (!canArm) {
     // A legacy injected client without the arm surface: say so instead
     // of pretending arming is possible.
@@ -1108,6 +1641,17 @@ function ArmForm({
     setErrorMessage(null);
     setUnknownOutcome(null);
     try {
+      // M31.1: another revision of the strategy running on this market
+      // waits for the diff's explicit confirm (handleReplace), and the same
+      // rules or another strategy there are said plainly: send nothing.
+      const check = await armDiff.checkBeforeArm({ market: armedMarket, revisionId, balance });
+      if (check.kind === "hold") {
+        return;
+      }
+      if (check.kind === "refuse") {
+        setErrorMessage(check.message);
+        return;
+      }
       let result: PaperCommandResult;
       try {
         result = await arm.call(client, {
@@ -1143,6 +1687,69 @@ function ArmForm({
       inFlightRef.current = false;
       onPendingChange?.(false);
     }
+  };
+
+  // ---- M31.1: the diff's confirm and cancel ---------------------------------
+  // Confirm stops the run the diff compared (only while its bytes are still
+  // the ones shown), then starts the picked revision on the same market.
+  const reportNotStarted = (notice: ArmDiffNotice): void => {
+    if (onReplaceNotStarted !== undefined) {
+      onReplaceNotStarted(notice);
+    } else {
+      setErrorMessage(notice.text);
+    }
+  };
+  const handleReplace = async (): Promise<void> => {
+    const arm = client.arm;
+    if (arm === undefined || inFlightRef.current) {
+      return;
+    }
+    inFlightRef.current = true;
+    setPending(true);
+    onPendingChange?.(true);
+    setErrorMessage(null);
+    setUnknownOutcome(null);
+    try {
+      const plan = await armDiff.stopRunning();
+      if (plan === null) {
+        // Nothing was stopped; the diff gives way to why. Start is next.
+        refocusSubmitRef.current = true;
+        return;
+      }
+      let result: PaperCommandResult;
+      try {
+        result = await arm.call(client, {
+          revision_id: plan.revisionId,
+          venue: plan.market.venue,
+          mode: "paper",
+          paper_balance: plan.balance,
+        });
+      } catch (reason) {
+        reportNotStarted(
+          await replaceNotStartedNotice(client, plan, {
+            kind: "unknown",
+            detail: reason instanceof Error ? reason.message : String(reason),
+          }),
+        );
+        return;
+      }
+      if (!isConfirmedOk(result)) {
+        reportNotStarted(
+          await replaceNotStartedNotice(client, plan, { kind: "refused", label: refusalMessage("arm", result) }),
+        );
+        return;
+      }
+      writeLastArmedBalance(plan.balance);
+      onArmConfirmed(plan.market);
+    } finally {
+      setPending(false);
+      inFlightRef.current = false;
+      onPendingChange?.(false);
+    }
+  };
+  const handleCancelReplace = (): void => {
+    armDiff.cancel();
+    refocusSubmitRef.current = true;
   };
 
   return (
@@ -1296,6 +1903,7 @@ function ArmForm({
               ) : null}
             </p>
           ) : null}
+          <SizePreviewNote read={sizePreview} testId="paper-arm-size-preview" armForm />
           {!balanceValid ? (
             <p
               className="kbot-paper-status__error"
@@ -1305,16 +1913,26 @@ function ArmForm({
             </p>
           ) : null}
           <button
+            ref={submitRef}
             type="button"
             className="kbot-paper-status__action"
             data-testid="paper-arm-submit"
-            disabled={armDisabled}
+            disabled={armDisabled || armDiff.state.kind === "confirm"}
             onClick={() => {
               void handleArm();
             }}
           >
-            {pending ? "Starting…" : "Start paper run"}
+            {pending ? (armDiff.state.kind === "comparing" ? "Comparing…" : "Starting…") : "Start paper run"}
           </button>
+          {/* M31.1: the diff before arming a different revision. */}
+          <ArmDiffBeforeArmView
+            state={armDiff.state}
+            pending={pending}
+            onConfirm={() => {
+              void handleReplace();
+            }}
+            onCancel={handleCancelReplace}
+          />
           {unknownOutcome !== null ? (
             <p
               className="kbot-paper-status__unknown"
@@ -1351,6 +1969,8 @@ export function StatusPanel({
   onStatusMutated,
   onArmedChange,
   refreshKey = 0,
+  armRevisionReader,
+  armCapitalReader,
 }: StatusPanelProps): JSX.Element {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
   // Synchronous guard so a rapid double click cannot dispatch a duplicate
@@ -1630,6 +2250,16 @@ export function StatusPanel({
       detailsEpochRef.current += 1;
     };
   }, [client, detailsReadable, state.status]);
+  // M30.5: the armed paper run's next entry size, read once per confirmed
+  // armed status like the resting stop, never polling.
+  const sizePreviewRequest: PaperSizePreviewRequest | null =
+    state.status?.armed === true && state.status.mode === "paper" && state.status.venue && state.status.pair
+      ? { venue: state.status.venue, pair: state.status.pair }
+      : null;
+  const sizePreview = useSizePreview(client, sizePreviewRequest, state.status);
+  // M31.12: how long the armed run has held its position, read once per
+  // confirmed armed status like the size preview, never polling.
+  const positionAge = usePositionAge(client, state.status);
   // An automatic re-read (a `refreshKey` bump) must never swallow the
   // operator's own Refresh: a click that lands while one is in flight runs
   // its own read as soon as that one ends. A second click during a manual
@@ -1731,6 +2361,20 @@ export function StatusPanel({
         void refreshStatus("manual");
       }
     }
+  };
+
+  // ---- M31.1: a confirmed stop whose new revision then didn't start ---------
+  // The start form may give way when the market is read again, so the
+  // sentence lives here until the next confirmed arm or market request.
+  const [replaceNotice, setReplaceNotice] = useState<ArmDiffNotice | null>(null);
+  useEffect(() => {
+    setReplaceNotice(null);
+  }, [propKey, armsConfirmed]);
+  const handleReplaceNotStarted = (notice: ArmDiffNotice): void => {
+    setReplaceNotice(notice);
+    onStatusMutated?.();
+    // The stopped run may be the one shown: read again, as after a stop made elsewhere.
+    void refreshStatus("auto");
   };
 
   // A tick (scheduler or offline CLI) changes the persisted position out of
@@ -2001,6 +2645,10 @@ export function StatusPanel({
       {stoppedNote !== null ? (
         <StoppedNote text={stoppedNote.text} title={stoppedNote.title} focus={stoppedNote.focus} />
       ) : null}
+      {/* M31.1: a confirmed stop whose new revision then didn't start. */}
+      {replaceNotice !== null ? (
+        <ArmDiffNoticeView notice={replaceNotice} testId="paper-arm-replace-not-started" />
+      ) : null}
       <div className="kbot-paper-status__body">
         <div
           className="kbot-paper-status__first-viewport"
@@ -2089,6 +2737,10 @@ export function StatusPanel({
                 Owned position unavailable
               </p>
             )}
+            {/* M31.12: how long the position has been held, in closed bars,
+                beside (never inside) the Owned position sentence, from
+                `GET /api/v1/paper/position-age`. */}
+            <PositionAgeLine read={positionAge} />
             {/* The resting stop in force, beside (never inside) the Owned
                 position sentence, read from `GET /api/v1/paper/details`. */}
             <RestingStopLine
@@ -2096,6 +2748,25 @@ export function StatusPanel({
               readable={detailsReadable}
               pair={state.status?.pair}
             />
+            {/* M30.5: the next entry's size, beside (never inside) the Owned
+                position sentence, from `GET /api/v1/paper/size-preview`. */}
+            <SizePreviewNote read={sizePreview} testId="paper-size-preview" />
+            {/* M30.1: the paper P&L ledger for this market, beside (never
+                inside) the Owned position sentence, which stays as it is.
+                Read through the client's `getPnlLedger`; a client without it
+                shows no ledger. Re-read with the chart's counters. Its key
+                is its own: a sibling key shared with the loss-limit control
+                would make React duplicate it. */}
+            {hasPnlLedger(client) && chartMarket !== undefined ? (
+              <PaperPnlLedger
+                key={`ledger ${chartMarket.venue} ${chartMarket.pair}`}
+                client={client}
+                venue={chartMarket.venue}
+                pair={chartMarket.pair}
+                packId={state.status?.pack_id}
+                refreshKey={armEpoch + runRereads}
+              />
+            ) : null}
             {/* P&L + position (or mark) series from journal/export APIs,
                 for the strategy this status shows. One read per armed
                 mount / armEpoch bump / refreshKey bump / market change
@@ -2319,6 +2990,9 @@ export function StatusPanel({
                 onArmConfirmed={handleArmConfirmed}
                 onPendingChange={handleArmPending}
                 preferredRevisionId={preferredRevisionId}
+                revisionReader={armRevisionReader}
+                capitalReader={armCapitalReader}
+                onReplaceNotStarted={handleReplaceNotStarted}
               />
             </DisclosureSection>
           </>
@@ -2372,6 +3046,9 @@ export function StatusPanel({
               onArmConfirmed={handleArmConfirmed}
               onPendingChange={handleArmPending}
               preferredRevisionId={preferredRevisionId}
+              revisionReader={armRevisionReader}
+              capitalReader={armCapitalReader}
+              onReplaceNotStarted={handleReplaceNotStarted}
             />
             <DisclosureSection
               title="Paper chart"

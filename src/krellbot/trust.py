@@ -33,7 +33,7 @@ import sys
 from pathlib import Path
 
 from krellbot.doctor import _keychain_backend
-from krellbot.secrets import VENUES as _CREDENTIAL_VENUES
+from krellbot.secrets import CREDENTIAL_VENUES as _CREDENTIAL_VENUES
 
 _IS_WINDOWS = sys.platform == "win32"
 

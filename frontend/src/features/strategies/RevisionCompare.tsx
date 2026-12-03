@@ -180,7 +180,12 @@ function diffValue(
   });
 }
 
-function diffRevisionPacks(
+/**
+ * The path-level differences between two parsed packs, in sorted path
+ * order. Also used by the paper start form to compare the revision it is
+ * about to arm with the one already running (M31.1).
+ */
+export function diffRevisionPacks(
   previous: unknown,
   next: unknown,
 ): RevisionCompareChange[] {

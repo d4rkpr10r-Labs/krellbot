@@ -99,12 +99,15 @@ async function waitPortBindable(port: number): Promise<void> {
   }
   throw new Error(`Same port ${port} never became bindable; no fallback allowed`);
 }
-export async function startJourneyWorkstation(): Promise<JourneyWorkstationHandle> {
+export async function startJourneyWorkstation(predictionVenueFixtures = false): Promise<JourneyWorkstationHandle> {
   let commandLog: SharedCommandLog | undefined;
   const spawnProcess = (home: string, port: number, dist: string) => {
     mkdirSync(join(home, "support"), {recursive: true});
     commandLog ??= createSharedCommandLog(home);
-    return spawnGuardedPython(["-m", "krellbot", "workstation", "--port", String(port), "--dist", dist], {home, commandLog});
+    const launch = predictionVenueFixtures
+      ? [join(REPO_ROOT, "tests", "fakes", "prediction_workstation.py")]
+      : ["-m", "krellbot"];
+    return spawnGuardedPython([...launch, "workstation", "--port", String(port), "--dist", dist], {home, commandLog});
   };
   // Reuse its build, temp-home, CSV generation, launch and readiness logic.
   const initial = await startWorkstationForSpec({spawnProcess});

@@ -366,11 +366,11 @@ describe("the market step says how the run gets prices", () => {
   it("says a replay market needs an offline candle replay and links the instructions", async () => {
     const paperClient = {
       listOwnedDrafts: vi.fn().mockResolvedValue([
-        draft({ revision_id: "rev-gate", markets: [{ venue: "gate", pair: "BTC-USDT" }] }),
+        draft({ revision_id: "rev-pionex", markets: [{ venue: "pionex", pair: "BTC-USDT" }] }),
       ]),
     };
     render(<GuidedRun {...props({ paperClient })} />);
-    await pickStrategy("rev-gate");
+    await pickStrategy("rev-pionex");
     next();
     const availability = screen.getByTestId("run-guided-market-availability");
     expect(availability.textContent).toContain("needs an offline candle replay");

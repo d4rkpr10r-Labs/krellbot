@@ -369,6 +369,18 @@ export type ResearchClient = {
   submitBatch?(request: BatchRunRequest): Promise<ResearchJobSummary>;
   /** `null` when the job is not a batch, has no batch file (404) or the body is malformed. */
   getBatch?(jobId: string): Promise<ResearchBatch | null>;
+  /** Submit a research.sweep job: the pack's declared grid crossed with cost scenarios. */
+  submitSweep?(request: SweepRunRequest): Promise<ResearchJobSummary>;
+  /** `null` when the job is not a sweep, has no trials on record (404) or the body is malformed. */
+  getSweep?(jobId: string): Promise<ResearchSweep | null>;
+  /** Submit a research.walk_forward job: rolling in-sample / out-of-sample folds over the sweep's grid. */
+  submitWalkForward?(request: WalkForwardRunRequest): Promise<ResearchJobSummary>;
+  /** `null` when the job is not a walk-forward, has no folds on record (404) or the body is malformed. */
+  getWalkForward?(jobId: string): Promise<ResearchWalkForward | null>;
+  /** Submit a research.portfolio job: saved revisions in declared order on one shared balance. */
+  submitPortfolio?(request: PortfolioRunRequest): Promise<ResearchJobSummary>;
+  /** `null` when the job is not a portfolio, has no record (404) or the body is malformed. */
+  getPortfolio?(jobId: string): Promise<ResearchPortfolio | null>;
   /** The markets of a saved revision's pack; `null` when they cannot be read. */
   getPackMarkets?(revisionId: string): Promise<PackMarket[] | null>;
   /** A saved revision's strategy id (its pack's `id`); `null` when it cannot be read. */
@@ -831,6 +843,1272 @@ export function readResearchBatch(raw: unknown): ResearchBatch | null {
     members.push(member);
   }
   return { state: obj.state, basis: b.basis, labels: b.labels as string[], members };
+}
+
+// ---------------------------------------------------------------------------
+// Parameter and cost sweep (F24)
+// ---------------------------------------------------------------------------
+
+/** At most this many trials (declared variants times cost scenarios) run in one sweep. */
+export const RESEARCH_SWEEP_MAX_TRIALS = 64;
+/** At most this many cost scenarios cross a sweep's grid. */
+export const RESEARCH_SWEEP_MAX_COST_SCENARIOS = 9;
+/** A cost scenario's fee and slippage, each in whole basis points, at most this. */
+export const RESEARCH_SWEEP_MAX_SCENARIO_BPS = 1000;
+/** The receipt metrics a sweep can pick its best trial by, and which way is better. */
+export const RESEARCH_SWEEP_SELECTION_METRICS: ReadonlyArray<{
+  key: string;
+  label: string;
+  direction: "higher" | "lower";
+  percent: boolean;
+}> = [
+  { key: "total_return_pct", label: "Total return", direction: "higher", percent: true },
+  { key: "cagr_pct", label: "CAGR", direction: "higher", percent: true },
+  { key: "max_drawdown_pct", label: "Max drawdown", direction: "lower", percent: true },
+  { key: "return_to_dd", label: "Return to drawdown", direction: "higher", percent: false },
+];
+
+/** One `{fee_bps, slippage_bps}` pair the sweep's grid is crossed with. */
+export type SweepCostScenario = { feeBps: number; slippageBps: number };
+
+/** A research.sweep request: the setup's strategy, data, window and holdout, and the sweep's own fields. */
+export type SweepRunRequest = {
+  selectionMetric: string;
+  datasetPath: string;
+  /** Without scenarios the sweep runs at these costs (the engine's default slippage when unset). */
+  feeBps?: number;
+  slippageBps?: number;
+  costScenarios?: SweepCostScenario[];
+  packPath?: string;
+  revisionId?: string;
+  venue?: string;
+  pair?: string;
+  fromMs?: number;
+  toMs?: number;
+  holdoutFromMs?: number;
+  holdoutToMs?: number;
+};
+
+export type ResearchSweepTrialState = "succeeded" | "failed" | "cancelled" | "not_run";
+
+/** A trial as the sweep's selection views name it. */
+export type ResearchSweepRef = {
+  trial_id: string;
+  parameters: Record<string, number>;
+  cost_scenario: number;
+  state: string;
+  /** The trial's value of the selection metric; `null` when it has none. */
+  metric_value: number | null;
+  run_id: string | null;
+};
+
+export type ResearchSweepTrial = {
+  trial_id: string;
+  index: number;
+  parameters: Record<string, number>;
+  cost_scenario: number;
+  fee_bps: number | null;
+  slippage_bps: number | null;
+  state: ResearchSweepTrialState;
+  code: string | null;
+  message: string | null;
+  run_id: string | null;
+  /** Development or confirmation, as the server derived it from the trial's run record. */
+  label: string | null;
+  /** The trial's value of the selection metric, from its receipt metrics; `null` when it has none. */
+  metric_value: number | null;
+};
+
+export type ResearchSweepParameter = { path: string; type: string; values: number[] };
+export type ResearchSweepScenario = { index: number; fee_bps: number | null; slippage_bps: number | null };
+export type ResearchSweepNeighbour = {
+  path: string;
+  best_value: number;
+  lower: (ResearchSweepRef & { value: number }) | null;
+  higher: (ResearchSweepRef & { value: number }) | null;
+};
+export type ResearchSweepHoldout = {
+  status: string;
+  code: string | null;
+  message: string | null;
+  trial_id: string | null;
+  window: { from_ms: number; to_ms: number } | null;
+  run_id: string | null;
+  label: string | null;
+  /** The holdout run's value of the selection metric; `null` unless it was scored. */
+  metric_value: number | null;
+};
+
+/** A research sweep: the job's state now, every trial, and what the sweep chose. */
+export type ResearchSweep = {
+  state: string;
+  basis: string;
+  /** Honesty labels the engine sent, e.g. "simulated". */
+  labels: string[];
+  selection: { metric: string; direction: "higher" | "lower"; cost_scenario: number; rule: string };
+  parameters: ResearchSweepParameter[];
+  cost_scenarios: ResearchSweepScenario[];
+  complete: boolean;
+  trial_count: number;
+  best: ResearchSweepRef | null;
+  neighbours: ResearchSweepNeighbour[];
+  best_by_cost_scenario: Array<ResearchSweepScenario & { best: ResearchSweepRef | null }>;
+  holdout: ResearchSweepHoldout | null;
+  trials: ResearchSweepTrial[];
+  /**
+   * Plain words for a job state the record would otherwise contradict (a
+   * cancel that came after the holdout was scored); `null` otherwise.
+   */
+  note: string | null;
+};
+
+/** A sweep the API refused before any job existed, with its code and the server's fixed words. */
+export class SweepRefused extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const SWEEP_TRIAL_STATES: readonly string[] = ["succeeded", "failed", "cancelled", "not_run"];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function readSweepRunId(value: unknown): string | null {
+  // A run id that is not a sha256 reads unavailable, never shown as one.
+  return typeof value === "string" && SHA256_HEX.test(value) ? value : null;
+}
+
+function readSweepParameters(value: unknown): Record<string, number> | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const out: Record<string, number> = {};
+  for (const [path, number] of Object.entries(value)) {
+    if (typeof number !== "number" || !Number.isFinite(number)) {
+      return null;
+    }
+    out[path] = number;
+  }
+  return out;
+}
+
+function readOptionalBps(value: unknown): number | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function readSweepRef(value: unknown): ResearchSweepRef | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const parameters = readSweepParameters(value.parameters);
+  if (
+    typeof value.trial_id !== "string" ||
+    parameters === null ||
+    typeof value.cost_scenario !== "number" ||
+    !Number.isSafeInteger(value.cost_scenario) ||
+    typeof value.state !== "string" ||
+    (value.metric_value !== null && readFiniteNumber(value.metric_value) === null)
+  ) {
+    return undefined;
+  }
+  return {
+    trial_id: value.trial_id,
+    parameters,
+    cost_scenario: value.cost_scenario,
+    state: value.state,
+    metric_value: value.metric_value as number | null,
+    run_id: readSweepRunId(value.run_id),
+  };
+}
+
+function readSweepNeighbourSide(value: unknown): (ResearchSweepRef & { value: number }) | null | undefined {
+  const ref = readSweepRef(value);
+  if (ref === null || ref === undefined) {
+    return ref;
+  }
+  const stepValue = (value as Record<string, unknown>).value;
+  return typeof stepValue === "number" && Number.isFinite(stepValue) ? { ...ref, value: stepValue } : undefined;
+}
+
+function readSweepScenario(value: unknown, position: number): ResearchSweepScenario | null {
+  if (!isRecord(value) || value.index !== position) {
+    return null;
+  }
+  const fee = readOptionalBps(value.fee_bps);
+  const slippage = readOptionalBps(value.slippage_bps);
+  if (fee === undefined || slippage === undefined) {
+    return null;
+  }
+  return { index: position, fee_bps: fee, slippage_bps: slippage };
+}
+
+function readSweepTrial(value: unknown, position: number, metric: string): ResearchSweepTrial | null {
+  if (!isRecord(value) || value.index !== position) {
+    return null;
+  }
+  const parameters = readSweepParameters(value.parameters);
+  const fee = readOptionalBps(value.fee_bps);
+  const slippage = readOptionalBps(value.slippage_bps);
+  const state = value.state;
+  const metrics = value.metrics;
+  const run = value.run;
+  if (
+    typeof value.trial_id !== "string" ||
+    parameters === null ||
+    typeof value.cost_scenario !== "number" ||
+    !Number.isSafeInteger(value.cost_scenario) ||
+    fee === undefined ||
+    slippage === undefined ||
+    typeof state !== "string" ||
+    !SWEEP_TRIAL_STATES.includes(state) ||
+    (value.code !== null && typeof value.code !== "string") ||
+    (value.message !== null && typeof value.message !== "string") ||
+    (value.label !== null && typeof value.label !== "string") ||
+    (metrics !== null && !isRecord(metrics)) ||
+    (state === "succeeded") !== (metrics !== null) ||
+    (run !== null && !isRecord(run))
+  ) {
+    return null;
+  }
+  return {
+    trial_id: value.trial_id,
+    index: position,
+    parameters,
+    cost_scenario: value.cost_scenario,
+    fee_bps: fee,
+    slippage_bps: slippage,
+    state: state as ResearchSweepTrialState,
+    code: value.code as string | null,
+    message: value.message as string | null,
+    run_id: readSweepRunId(value.run_id),
+    label: value.label as string | null,
+    metric_value: metrics === null ? null : readFiniteNumber((metrics as Record<string, unknown>)[metric]),
+  };
+}
+
+function readSweepHoldout(value: unknown, metric: string): ResearchSweepHoldout | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value) || typeof value.status !== "string") {
+    return undefined;
+  }
+  const window = value.window;
+  let readWindow: { from_ms: number; to_ms: number } | null = null;
+  if (window !== null) {
+    if (
+      !isRecord(window) ||
+      typeof window.from_ms !== "number" ||
+      !Number.isSafeInteger(window.from_ms) ||
+      typeof window.to_ms !== "number" ||
+      !Number.isSafeInteger(window.to_ms)
+    ) {
+      return undefined;
+    }
+    readWindow = { from_ms: window.from_ms, to_ms: window.to_ms };
+  }
+  if (
+    (value.code !== null && typeof value.code !== "string") ||
+    (value.message !== null && typeof value.message !== "string") ||
+    (value.trial_id !== null && typeof value.trial_id !== "string") ||
+    (value.label !== null && typeof value.label !== "string") ||
+    (value.metrics !== null && !isRecord(value.metrics))
+  ) {
+    return undefined;
+  }
+  return {
+    status: value.status,
+    code: value.code as string | null,
+    message: value.message as string | null,
+    trial_id: value.trial_id as string | null,
+    window: readWindow,
+    run_id: readSweepRunId(value.run_id),
+    label: value.label as string | null,
+    metric_value: isRecord(value.metrics) ? readFiniteNumber(value.metrics[metric]) : null,
+  };
+}
+
+/**
+ * Validate a sweep body (`GET /api/v1/jobs/{id}/sweep`). A malformed trial,
+ * scenario or view makes the whole sweep unavailable rather than a table
+ * that invents or drops a trial.
+ */
+export function readResearchSweep(raw: unknown): ResearchSweep | null {
+  if (!isRecord(raw) || typeof raw.state !== "string" || !isRecord(raw.sweep)) {
+    return null;
+  }
+  const s = raw.sweep;
+  const selection = s.selection;
+  if (
+    typeof s.basis !== "string" ||
+    !Array.isArray(s.labels) ||
+    !s.labels.every((label) => typeof label === "string") ||
+    !isRecord(selection) ||
+    typeof selection.metric !== "string" ||
+    (selection.direction !== "higher" && selection.direction !== "lower") ||
+    typeof selection.cost_scenario !== "number" ||
+    typeof selection.rule !== "string" ||
+    !Array.isArray(s.parameters) ||
+    !Array.isArray(s.cost_scenarios) ||
+    s.cost_scenarios.length === 0 ||
+    s.cost_scenarios.length > RESEARCH_SWEEP_MAX_COST_SCENARIOS ||
+    typeof s.complete !== "boolean" ||
+    typeof s.trial_count !== "number" ||
+    !Array.isArray(s.trials) ||
+    s.trials.length !== s.trial_count ||
+    s.trials.length === 0 ||
+    s.trials.length > RESEARCH_SWEEP_MAX_TRIALS ||
+    !Array.isArray(s.neighbours) ||
+    !Array.isArray(s.best_by_cost_scenario)
+  ) {
+    return null;
+  }
+  const metric = selection.metric;
+  const parameters: ResearchSweepParameter[] = [];
+  for (const entry of s.parameters) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.path !== "string" ||
+      typeof entry.type !== "string" ||
+      !Array.isArray(entry.values) ||
+      !entry.values.every((v) => typeof v === "number" && Number.isFinite(v))
+    ) {
+      return null;
+    }
+    parameters.push({ path: entry.path, type: entry.type, values: entry.values as number[] });
+  }
+  const scenarios: ResearchSweepScenario[] = [];
+  for (const [position, entry] of s.cost_scenarios.entries()) {
+    const scenario = readSweepScenario(entry, position);
+    if (scenario === null) {
+      return null;
+    }
+    scenarios.push(scenario);
+  }
+  const trials: ResearchSweepTrial[] = [];
+  for (const [position, entry] of s.trials.entries()) {
+    const trial = readSweepTrial(entry, position, metric);
+    if (trial === null) {
+      return null;
+    }
+    trials.push(trial);
+  }
+  const best = readSweepRef(s.best);
+  if (best === undefined) {
+    return null;
+  }
+  const neighbours: ResearchSweepNeighbour[] = [];
+  for (const entry of s.neighbours) {
+    if (!isRecord(entry) || typeof entry.path !== "string" || typeof entry.best_value !== "number") {
+      return null;
+    }
+    const lower = readSweepNeighbourSide(entry.lower);
+    const higher = readSweepNeighbourSide(entry.higher);
+    if (lower === undefined || higher === undefined) {
+      return null;
+    }
+    neighbours.push({ path: entry.path, best_value: entry.best_value, lower, higher });
+  }
+  const bestByScenario: Array<ResearchSweepScenario & { best: ResearchSweepRef | null }> = [];
+  for (const [position, entry] of s.best_by_cost_scenario.entries()) {
+    const scenario = readSweepScenario(entry, position);
+    const scenarioBest = isRecord(entry) ? readSweepRef(entry.best) : undefined;
+    if (scenario === null || scenarioBest === undefined) {
+      return null;
+    }
+    bestByScenario.push({ ...scenario, best: scenarioBest });
+  }
+  const holdout = readSweepHoldout(s.holdout, metric);
+  if (holdout === undefined) {
+    return null;
+  }
+  // A server from before notes existed sends none: that reads as no note.
+  const note = s.note === undefined || s.note === null ? null : s.note;
+  if (note !== null && typeof note !== "string") {
+    return null;
+  }
+  return {
+    state: raw.state,
+    basis: s.basis,
+    labels: s.labels as string[],
+    selection: {
+      metric,
+      direction: selection.direction,
+      cost_scenario: selection.cost_scenario,
+      rule: selection.rule,
+    },
+    parameters,
+    cost_scenarios: scenarios,
+    complete: s.complete,
+    trial_count: s.trial_count,
+    best,
+    neighbours,
+    best_by_cost_scenario: bestByScenario,
+    holdout,
+    trials,
+    note,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Walk-forward evaluation (M29.10)
+// ---------------------------------------------------------------------------
+
+/** At most this many folds run in one walk-forward. */
+export const RESEARCH_WALK_FORWARD_MAX_FOLDS = 8;
+
+/** A research.walk_forward request: a sweep's setup, at the setup's costs, and the fold lengths in bars. */
+export type WalkForwardRunRequest = Omit<SweepRunRequest, "costScenarios"> & {
+  inSampleBars: number;
+  outOfSampleBars: number;
+};
+
+/** A fold window: its first and last bar (epoch ms) and how many bars it holds. */
+export type ResearchWalkForwardWindow = { from_ms: number; to_ms: number; bars: number };
+
+export type ResearchWalkForwardFold = {
+  fold: number;
+  in_sample: ResearchWalkForwardWindow;
+  out_of_sample: ResearchWalkForwardWindow;
+  /** The variant the fold's in-sample sweep chose; `null` when it chose none. */
+  chosen: ResearchSweepRef | null;
+  /** The chosen trial's in-sample value of the selection metric; `null` when it has none. */
+  in_sample_value: number | null;
+  /** The chosen variant's walk-forward out-of-sample run: scored, refused, not scored or not run yet. */
+  out_of_sample_result: {
+    status: string;
+    code: string | null;
+    message: string | null;
+    run_id: string | null;
+    label: string | null;
+    value: number | null;
+  };
+  /** In-sample less out-of-sample for the selection metric, exact decimal text; `null` when unknown. */
+  gap: string | null;
+  /** The fold's in-sample trials and how many are on record (not `not_run`). */
+  trial_count: number;
+  trials_recorded: number;
+};
+
+/** The walk-forward's figures over every fold, for the selection metric, as exact decimal text. */
+export type ResearchWalkForwardAggregate = {
+  folds: number;
+  folds_scored: number;
+  /** How many folds had both an in-sample and an out-of-sample value for the selection metric. */
+  folds_paired: number;
+  in_sample_mean: string | null;
+  out_of_sample_mean: string | null;
+  gap_mean: string | null;
+};
+
+/** A walk-forward: the job's state now, its plan, every fold, and the aggregate once every fold ran. */
+export type ResearchWalkForward = {
+  state: string;
+  basis: string;
+  /** Honesty labels the engine sent, e.g. "simulated". */
+  labels: string[];
+  /** What a fold's out-of-sample figures are, in the engine's words. */
+  out_of_sample_label: string;
+  out_of_sample_note: string;
+  plan: {
+    in_sample_bars: number;
+    out_of_sample_bars: number;
+    step_bars: number;
+    window_bars: number;
+    fold_count: number;
+    unused_bars: number;
+  };
+  selection: { metric: string; direction: "higher" | "lower" };
+  trial_count: number;
+  complete: boolean;
+  /** Why it stopped before every fold ran, in the engine's fixed words; `null` otherwise. */
+  stopped: { code: string; message: string } | null;
+  folds: ResearchWalkForwardFold[];
+  aggregate: ResearchWalkForwardAggregate | null;
+  /**
+   * Plain words for a job state the record would otherwise contradict (a
+   * cancel that came after every fold ran); `null` otherwise.
+   */
+  note: string | null;
+};
+
+/** A walk-forward the API refused before any job existed, with its code and the server's fixed words. */
+export class WalkForwardRefused extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function readWalkForwardWindow(value: unknown): ResearchWalkForwardWindow | null {
+  if (
+    !isRecord(value) ||
+    typeof value.from_ms !== "number" ||
+    !Number.isSafeInteger(value.from_ms) ||
+    typeof value.to_ms !== "number" ||
+    !Number.isSafeInteger(value.to_ms) ||
+    value.from_ms > value.to_ms ||
+    typeof value.bars !== "number" ||
+    !Number.isSafeInteger(value.bars) ||
+    value.bars < 1
+  ) {
+    return null;
+  }
+  return { from_ms: value.from_ms, to_ms: value.to_ms, bars: value.bars };
+}
+
+function readWalkForwardFold(
+  value: unknown,
+  position: number,
+  state: string,
+  metric: string,
+): ResearchWalkForwardFold | null {
+  if (!isRecord(value) || value.fold !== position + 1) {
+    return null;
+  }
+  const inSample = readWalkForwardWindow(value.in_sample);
+  const outOfSample = readWalkForwardWindow(value.out_of_sample);
+  const chosen = readSweepRef(value.chosen);
+  const result = value.out_of_sample_result;
+  // The fold's in-sample sweep reads exactly as a sweep body does: a malformed trial makes it unavailable.
+  const sweep = readResearchSweep({ state, sweep: value.sweep });
+  const gap = value.gap;
+  if (
+    inSample === null ||
+    outOfSample === null ||
+    inSample.to_ms >= outOfSample.from_ms ||
+    chosen === undefined ||
+    sweep === null ||
+    !isRecord(result) ||
+    typeof result.status !== "string" ||
+    (result.code !== null && typeof result.code !== "string") ||
+    (result.message !== null && typeof result.message !== "string") ||
+    (result.label !== null && typeof result.label !== "string") ||
+    (result.metrics !== null && !isRecord(result.metrics)) ||
+    (result.status === "scored") !== isRecord(result.metrics) ||
+    (value.in_sample_metrics !== null && !isRecord(value.in_sample_metrics)) ||
+    (gap !== null && !isRecord(gap))
+  ) {
+    return null;
+  }
+  const gapText = isRecord(gap) ? readDecimalText(gap[metric] ?? null) : null;
+  if (gapText === undefined) {
+    return null;
+  }
+  return {
+    fold: position + 1,
+    in_sample: inSample,
+    out_of_sample: outOfSample,
+    chosen,
+    in_sample_value: isRecord(value.in_sample_metrics) ? readFiniteNumber(value.in_sample_metrics[metric]) : null,
+    out_of_sample_result: {
+      status: result.status,
+      code: result.code as string | null,
+      message: result.message as string | null,
+      run_id: readSweepRunId(result.run_id),
+      label: result.label as string | null,
+      value: isRecord(result.metrics) ? readFiniteNumber(result.metrics[metric]) : null,
+    },
+    gap: gapText,
+    trial_count: sweep.trial_count,
+    trials_recorded: sweep.trials.filter((trial) => trial.state !== "not_run").length,
+  };
+}
+
+function readWalkForwardAggregate(value: unknown, metric: string): ResearchWalkForwardAggregate | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (
+    !isRecord(value) ||
+    typeof value.folds !== "number" ||
+    typeof value.folds_scored !== "number" ||
+    !isRecord(value.metrics)
+  ) {
+    return undefined;
+  }
+  const row = value.metrics[metric];
+  if (!isRecord(row) || typeof row.folds !== "number" || !Number.isSafeInteger(row.folds)) {
+    return undefined;
+  }
+  const inMean = readDecimalText(row.in_sample_mean);
+  const outMean = readDecimalText(row.out_of_sample_mean);
+  const gapMean = readDecimalText(row.gap_mean);
+  if (inMean === undefined || outMean === undefined || gapMean === undefined) {
+    return undefined;
+  }
+  return {
+    folds: value.folds,
+    folds_scored: value.folds_scored,
+    folds_paired: row.folds,
+    in_sample_mean: inMean,
+    out_of_sample_mean: outMean,
+    gap_mean: gapMean,
+  };
+}
+
+/**
+ * Validate a walk-forward body (`GET /api/v1/jobs/{id}/walk-forward`). A
+ * malformed fold, window, number or trial makes the whole walk-forward
+ * unavailable rather than a table that invents or drops a fold.
+ */
+export function readResearchWalkForward(raw: unknown): ResearchWalkForward | null {
+  if (!isRecord(raw) || typeof raw.state !== "string" || !isRecord(raw.walk_forward)) {
+    return null;
+  }
+  const w = raw.walk_forward;
+  const outOfSample = w.out_of_sample;
+  const plan = w.plan;
+  const selection = w.selection;
+  const stopped = w.stopped;
+  const planNumbers = ["in_sample_bars", "out_of_sample_bars", "step_bars", "window_bars", "fold_count", "unused_bars"];
+  if (
+    typeof w.basis !== "string" ||
+    !Array.isArray(w.labels) ||
+    !w.labels.every((label) => typeof label === "string") ||
+    !isRecord(outOfSample) ||
+    typeof outOfSample.label !== "string" ||
+    typeof outOfSample.note !== "string" ||
+    !isRecord(plan) ||
+    !planNumbers.every((key) => typeof plan[key] === "number" && Number.isSafeInteger(plan[key])) ||
+    !isRecord(selection) ||
+    typeof selection.metric !== "string" ||
+    (selection.direction !== "higher" && selection.direction !== "lower") ||
+    typeof w.trial_count !== "number" ||
+    typeof w.complete !== "boolean" ||
+    (stopped !== null &&
+      (!isRecord(stopped) || typeof stopped.code !== "string" || typeof stopped.message !== "string")) ||
+    !Array.isArray(w.folds) ||
+    w.folds.length === 0 ||
+    w.folds.length > RESEARCH_WALK_FORWARD_MAX_FOLDS ||
+    w.folds.length !== plan.fold_count
+  ) {
+    return null;
+  }
+  const metric = selection.metric;
+  const folds: ResearchWalkForwardFold[] = [];
+  for (const [position, entry] of w.folds.entries()) {
+    const fold = readWalkForwardFold(entry, position, raw.state, metric);
+    if (fold === null) {
+      return null;
+    }
+    folds.push(fold);
+  }
+  if (folds.reduce((sum, fold) => sum + fold.trial_count, 0) !== w.trial_count) {
+    return null;
+  }
+  const aggregate = readWalkForwardAggregate(w.aggregate, metric);
+  if (aggregate === undefined) {
+    return null;
+  }
+  // A server from before notes existed sends none: that reads as no note.
+  const note = w.note === undefined || w.note === null ? null : w.note;
+  if (note !== null && typeof note !== "string") {
+    return null;
+  }
+  return {
+    state: raw.state,
+    basis: w.basis,
+    labels: w.labels as string[],
+    out_of_sample_label: outOfSample.label,
+    out_of_sample_note: outOfSample.note,
+    plan: {
+      in_sample_bars: plan.in_sample_bars as number,
+      out_of_sample_bars: plan.out_of_sample_bars as number,
+      step_bars: plan.step_bars as number,
+      window_bars: plan.window_bars as number,
+      fold_count: plan.fold_count as number,
+      unused_bars: plan.unused_bars as number,
+    },
+    selection: { metric, direction: selection.direction },
+    trial_count: w.trial_count,
+    complete: w.complete,
+    stopped: isRecord(stopped) ? { code: stopped.code as string, message: stopped.message as string } : null,
+    folds,
+    aggregate,
+    note,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Shared-capital research job (M30.8)
+// ---------------------------------------------------------------------------
+
+/** At most this many saved revisions share one ledger in one research.portfolio job. */
+export const RESEARCH_PORTFOLIO_MAX_PACKS = 8;
+/** The largest starting capital a portfolio takes, as the server's plain decimal text. */
+export const RESEARCH_PORTFOLIO_MAX_CAPITAL = "1000000000";
+
+/** One pack of a portfolio: a saved revision and the dataset it runs over. */
+export type PortfolioPackRequest = { revisionId: string; datasetPath: string };
+
+/** A research.portfolio request: packs in declared order on one balance, over one window. */
+export type PortfolioRunRequest = {
+  packs: PortfolioPackRequest[];
+  /** Plain decimal text, sent exactly as typed. */
+  startingCapital: string;
+  fromMs: number;
+  toMs: number;
+  feeBps?: number;
+  slippageBps?: number;
+};
+
+/**
+ * The first bar that differs between two packs' data inside the window
+ * (`series_misaligned` only). Times are epoch milliseconds for the screen to
+ * show in local time; `null` where that pack has no bar there.
+ */
+export type PortfolioSeriesMismatch = {
+  pack: number;
+  bar: number;
+  ts_ms: number | null;
+  expected_ts_ms: number | null;
+  bars: number;
+  expected_bars: number;
+};
+
+/** A misaligned-window detail, or `null` when absent or malformed. */
+export function readPortfolioSeries(value: unknown): PortfolioSeriesMismatch | null {
+  if (
+    !isRecord(value) ||
+    !isWhole(value.pack) ||
+    !isWhole(value.bar) ||
+    !isWhole(value.bars) ||
+    !isWhole(value.expected_bars) ||
+    (value.ts_ms !== null && !isWhole(value.ts_ms)) ||
+    (value.expected_ts_ms !== null && !isWhole(value.expected_ts_ms))
+  ) {
+    return null;
+  }
+  return {
+    pack: value.pack,
+    bar: value.bar,
+    ts_ms: value.ts_ms as number | null,
+    expected_ts_ms: value.expected_ts_ms as number | null,
+    bars: value.bars,
+    expected_bars: value.expected_bars,
+  };
+}
+
+/**
+ * A portfolio the API refused before any job existed, with its code and the
+ * server's fixed words (the research-job refusal shape: nothing else; a
+ * misaligned window's words name its bar numbers).
+ */
+export class PortfolioRefused extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export type ResearchPortfolioAttempt = {
+  bar: number;
+  ts_ms: number;
+  intent: "entry" | "exit" | "stop";
+  /** `filled`, or `insufficient_cash` for an entry the shared cash could not fund. */
+  outcome: string;
+};
+
+export type ResearchPortfolioFill = {
+  bar: number;
+  ts_ms: number;
+  side: "buy" | "sell";
+  price: string;
+  qty: string;
+  fee: string;
+  is_stop: boolean;
+};
+
+/** An entry the shared cash could not fund. Money is exact decimal text. */
+export type ResearchPortfolioRefusal = {
+  code: string;
+  pack_index: number;
+  pack_id: string;
+  pair: string;
+  bar: number;
+  ts_ms: number;
+  fill_price: string;
+  wanted_notional: string;
+  available_cash: string;
+  cost_minimum: string;
+};
+
+export type ResearchPortfolioPack = {
+  index: number;
+  pack_id: string;
+  pair: string;
+  attempts: ResearchPortfolioAttempt[];
+  fills: ResearchPortfolioFill[];
+  refusals: ResearchPortfolioRefusal[];
+  trade_count: number;
+  final_qty: string;
+};
+
+export type ResearchPortfolioResult = {
+  timeframe: string;
+  starting_capital: string;
+  bar_count: number;
+  packs: ResearchPortfolioPack[];
+  final_cash: string;
+  final_equity: string;
+  total_return_pct: string;
+};
+
+/** One pack in declared order, as the request named it and as far as the run resolved it. */
+export type ResearchPortfolioOrderEntry = {
+  index: number;
+  revision_id: string | null;
+  dataset_id: string | null;
+  pack_id: string | null;
+  pack_sha256: string | null;
+  venue: string | null;
+  pair: string | null;
+  market: string | null;
+  timeframe: string | null;
+  data_manifest_sha256: string | null;
+  bar_count: number | null;
+};
+
+export type ResearchPortfolioEquityPoint = { bar: number; ts_ms: number; equity: string };
+
+/** One pack's attempts counted in full: the route sends at most `list_cap` of each list. */
+export type ResearchPortfolioPackCounts = {
+  index: number;
+  attempts: number;
+  entries_filled: number;
+  entries_not_funded: number;
+  exits: number;
+  stops: number;
+  fills: number;
+};
+
+/** `GET /api/v1/jobs/{id}/portfolio`: the job's state and run label, and its side-car. */
+export type ResearchPortfolio = {
+  state: string;
+  label: string | null;
+  basis: string;
+  labels: string[];
+  status: "not_run" | "scored" | "refused" | "cancelled";
+  code: string | null;
+  message: string | null;
+  run_id: string | null;
+  starting_capital: string | null;
+  from_ms: number | null;
+  to_ms: number | null;
+  quote: string | null;
+  declared_order: ResearchPortfolioOrderEntry[];
+  /** For a `series_misaligned` refusal: the first bar that differs; `null` otherwise. */
+  series: PortfolioSeriesMismatch | null;
+  result: ResearchPortfolioResult | null;
+  refusal_count: number | null;
+  /** Each pack counted in full once it scored; `null` before, and from a server without them. */
+  pack_counts: ResearchPortfolioPackCounts[] | null;
+  /** The most of each list the route sends; `null` from a server that sends every entry. */
+  list_cap: number | null;
+  equity_summary: { low: ResearchPortfolioEquityPoint; high: ResearchPortfolioEquityPoint } | null;
+};
+
+const PORTFOLIO_STATUSES: readonly string[] = ["not_run", "scored", "refused", "cancelled"];
+const PORTFOLIO_INTENTS: readonly string[] = ["entry", "exit", "stop"];
+/** Exact decimal text as the engine writes it, exponent included ("4.99E-7"). */
+const PORTFOLIO_DECIMAL = /^-?\d+(\.\d+)?(E[+-]\d+)?$/;
+
+function isWhole(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value);
+}
+
+function isPortfolioDecimal(value: unknown): value is string {
+  return typeof value === "string" && PORTFOLIO_DECIMAL.test(value);
+}
+
+function readNullableText(value: unknown): string | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  return typeof value === "string" ? value : undefined;
+}
+
+function readPortfolioAttempt(value: unknown): ResearchPortfolioAttempt | null {
+  if (
+    !isRecord(value) ||
+    !isWhole(value.bar) ||
+    !isWhole(value.ts_ms) ||
+    typeof value.intent !== "string" ||
+    !PORTFOLIO_INTENTS.includes(value.intent) ||
+    typeof value.outcome !== "string"
+  ) {
+    return null;
+  }
+  return {
+    bar: value.bar,
+    ts_ms: value.ts_ms,
+    intent: value.intent as ResearchPortfolioAttempt["intent"],
+    outcome: value.outcome,
+  };
+}
+
+function readPortfolioFill(value: unknown): ResearchPortfolioFill | null {
+  if (
+    !isRecord(value) ||
+    !isWhole(value.bar) ||
+    !isWhole(value.ts_ms) ||
+    (value.side !== "buy" && value.side !== "sell") ||
+    !isPortfolioDecimal(value.price) ||
+    !isPortfolioDecimal(value.qty) ||
+    !isPortfolioDecimal(value.fee) ||
+    typeof value.is_stop !== "boolean"
+  ) {
+    return null;
+  }
+  return {
+    bar: value.bar,
+    ts_ms: value.ts_ms,
+    side: value.side,
+    price: value.price,
+    qty: value.qty,
+    fee: value.fee,
+    is_stop: value.is_stop,
+  };
+}
+
+function readPortfolioRefusal(value: unknown): ResearchPortfolioRefusal | null {
+  if (
+    !isRecord(value) ||
+    typeof value.code !== "string" ||
+    !isWhole(value.pack_index) ||
+    typeof value.pack_id !== "string" ||
+    typeof value.pair !== "string" ||
+    !isWhole(value.bar) ||
+    !isWhole(value.ts_ms) ||
+    !isPortfolioDecimal(value.fill_price) ||
+    !isPortfolioDecimal(value.wanted_notional) ||
+    !isPortfolioDecimal(value.available_cash) ||
+    !isPortfolioDecimal(value.cost_minimum)
+  ) {
+    return null;
+  }
+  return {
+    code: value.code,
+    pack_index: value.pack_index,
+    pack_id: value.pack_id,
+    pair: value.pair,
+    bar: value.bar,
+    ts_ms: value.ts_ms,
+    fill_price: value.fill_price,
+    wanted_notional: value.wanted_notional,
+    available_cash: value.available_cash,
+    cost_minimum: value.cost_minimum,
+  };
+}
+
+function readPortfolioList<T>(value: unknown, read: (entry: unknown) => T | null): T[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const out: T[] = [];
+  for (const entry of value) {
+    const item = read(entry);
+    if (item === null) {
+      return null;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function readPortfolioPack(value: unknown, position: number): ResearchPortfolioPack | null {
+  if (
+    !isRecord(value) ||
+    value.index !== position ||
+    typeof value.pack_id !== "string" ||
+    typeof value.pair !== "string" ||
+    !isWhole(value.trade_count) ||
+    !isPortfolioDecimal(value.final_qty)
+  ) {
+    return null;
+  }
+  const attempts = readPortfolioList(value.attempts, readPortfolioAttempt);
+  const fills = readPortfolioList(value.fills, readPortfolioFill);
+  const refusals = readPortfolioList(value.refusals, readPortfolioRefusal);
+  if (attempts === null || fills === null || refusals === null) {
+    return null;
+  }
+  return {
+    index: position,
+    pack_id: value.pack_id,
+    pair: value.pair,
+    attempts,
+    fills,
+    refusals,
+    trade_count: value.trade_count,
+    final_qty: value.final_qty,
+  };
+}
+
+function readPortfolioResult(value: unknown): ResearchPortfolioResult | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (
+    !isRecord(value) ||
+    value.kind !== "portfolio_backtest" ||
+    typeof value.timeframe !== "string" ||
+    !isPortfolioDecimal(value.starting_capital) ||
+    !isWhole(value.bar_count) ||
+    !isPortfolioDecimal(value.final_cash) ||
+    !isPortfolioDecimal(value.final_equity) ||
+    !isPortfolioDecimal(value.total_return_pct) ||
+    !Array.isArray(value.packs) ||
+    value.packs.length === 0
+  ) {
+    return undefined;
+  }
+  const packs: ResearchPortfolioPack[] = [];
+  for (const [position, entry] of value.packs.entries()) {
+    const pack = readPortfolioPack(entry, position);
+    if (pack === null) {
+      return undefined;
+    }
+    packs.push(pack);
+  }
+  return {
+    timeframe: value.timeframe,
+    starting_capital: value.starting_capital,
+    bar_count: value.bar_count,
+    packs,
+    final_cash: value.final_cash,
+    final_equity: value.final_equity,
+    total_return_pct: value.total_return_pct,
+  };
+}
+
+function readPortfolioOrderEntry(value: unknown, position: number): ResearchPortfolioOrderEntry | null {
+  if (!isRecord(value) || value.index !== position) {
+    return null;
+  }
+  const texts = [
+    "revision_id",
+    "dataset_id",
+    "pack_id",
+    "pack_sha256",
+    "venue",
+    "pair",
+    "market",
+    "timeframe",
+    "data_manifest_sha256",
+  ] as const;
+  const out: Record<string, string | null> = {};
+  for (const key of texts) {
+    const text = readNullableText(value[key]);
+    if (text === undefined) {
+      return null;
+    }
+    out[key] = text;
+  }
+  const bars = value.bar_count;
+  if (bars !== null && !isWhole(bars)) {
+    return null;
+  }
+  return { index: position, ...(out as Omit<ResearchPortfolioOrderEntry, "index" | "bar_count">), bar_count: bars };
+}
+
+const PORTFOLIO_COUNT_KEYS = ["attempts", "entries_filled", "entries_not_funded", "exits", "stops", "fills"] as const;
+
+/** Each pack's counts in declared order; `null` when absent; `undefined` when malformed. */
+function readPackCounts(value: unknown, packs: number): ResearchPortfolioPackCounts[] | null | undefined {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (!Array.isArray(value) || value.length !== packs) {
+    return undefined;
+  }
+  const out: ResearchPortfolioPackCounts[] = [];
+  for (const [position, entry] of value.entries()) {
+    if (
+      !isRecord(entry) ||
+      entry.index !== position ||
+      !PORTFOLIO_COUNT_KEYS.every((key) => isWhole(entry[key]) && (entry[key] as number) >= 0)
+    ) {
+      return undefined;
+    }
+    out.push(entry as unknown as ResearchPortfolioPackCounts);
+  }
+  return out;
+}
+
+function readEquityPoint(value: unknown): ResearchPortfolioEquityPoint | null {
+  if (!isRecord(value) || !isWhole(value.bar) || !isWhole(value.ts_ms) || !isPortfolioDecimal(value.equity)) {
+    return null;
+  }
+  return { bar: value.bar, ts_ms: value.ts_ms, equity: value.equity };
+}
+
+/**
+ * Validate `GET /api/v1/jobs/{id}/portfolio`. A missing or wrong-typed field
+ * makes the whole body unreadable (`null`) rather than showing a guessed figure.
+ */
+export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
+  if (!isRecord(raw) || typeof raw.state !== "string" || !isRecord(raw.portfolio)) {
+    return null;
+  }
+  const p = raw.portfolio;
+  const label = readNullableText(raw.label);
+  const code = readNullableText(p.code);
+  const message = readNullableText(p.message);
+  const runId = readNullableText(p.run_id);
+  const capital = readNullableText(p.starting_capital);
+  const quote = readNullableText(p.quote);
+  if (
+    label === undefined ||
+    typeof p.basis !== "string" ||
+    !Array.isArray(p.labels) ||
+    !p.labels.every((entry) => typeof entry === "string") ||
+    typeof p.status !== "string" ||
+    !PORTFOLIO_STATUSES.includes(p.status) ||
+    code === undefined ||
+    message === undefined ||
+    runId === undefined ||
+    (runId !== null && !SHA256_HEX.test(runId)) ||
+    capital === undefined ||
+    quote === undefined ||
+    (p.from_ms !== null && !isWhole(p.from_ms)) ||
+    (p.to_ms !== null && !isWhole(p.to_ms)) ||
+    !Array.isArray(p.declared_order) ||
+    p.declared_order.length > RESEARCH_PORTFOLIO_MAX_PACKS ||
+    (p.refusal_count !== null && !isWhole(p.refusal_count))
+  ) {
+    return null;
+  }
+  const order: ResearchPortfolioOrderEntry[] = [];
+  for (const [position, entry] of p.declared_order.entries()) {
+    const read = readPortfolioOrderEntry(entry, position);
+    if (read === null) {
+      return null;
+    }
+    order.push(read);
+  }
+  const result = readPortfolioResult(p.result);
+  if (result === undefined || (result !== null && result.packs.length !== order.length)) {
+    return null;
+  }
+  const packCounts = readPackCounts(p.pack_counts, order.length);
+  const listCap = p.list_cap === undefined || p.list_cap === null ? null : p.list_cap;
+  if (packCounts === undefined || (listCap !== null && (!isWhole(listCap) || listCap < 1))) {
+    return null;
+  }
+  let summary: ResearchPortfolio["equity_summary"] = null;
+  if (p.equity_summary !== null) {
+    const s = isRecord(p.equity_summary) ? p.equity_summary : {};
+    const low = readEquityPoint(s.low);
+    const high = readEquityPoint(s.high);
+    if (low === null || high === null) {
+      return null;
+    }
+    summary = { low, high };
+  }
+  return {
+    state: raw.state,
+    label,
+    basis: p.basis,
+    labels: p.labels as string[],
+    status: p.status as ResearchPortfolio["status"],
+    code,
+    message,
+    run_id: runId,
+    starting_capital: capital,
+    from_ms: p.from_ms as number | null,
+    to_ms: p.to_ms as number | null,
+    quote,
+    declared_order: order,
+    // A server from before series existed sends none: that reads as no detail.
+    series: readPortfolioSeries(p.series),
+    result,
+    refusal_count: p.refusal_count as number | null,
+    pack_counts: packCounts,
+    list_cap: listCap as number | null,
+    equity_summary: summary,
+  };
+}
+
+/** The body a sweep or a walk-forward posts for the setup they share: strategy, data, market, window and holdout. */
+function gridJobBody(kind: string, request: Omit<SweepRunRequest, "costScenarios">): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    kind,
+    correlation_id: "research-ui",
+    dataset_csv: request.datasetPath,
+    selection_metric: request.selectionMetric,
+  };
+  if (request.revisionId) {
+    body.revision_id = request.revisionId;
+  } else if (request.packPath) {
+    body.pack_path = request.packPath;
+  }
+  if (request.venue) {
+    body.venue = request.venue;
+  }
+  if (request.pair) {
+    body.pair = request.pair;
+  }
+  for (const [key, value] of [
+    ["from_ms", request.fromMs],
+    ["to_ms", request.toMs],
+    ["holdout_from_ms", request.holdoutFromMs],
+    ["holdout_to_ms", request.holdoutToMs],
+  ] as const) {
+    if (typeof value === "number") {
+      body[key] = value;
+    }
+  }
+  return body;
+}
+
+/** Post a research job the API may refuse before it exists; a 400 refusal is thrown as `refused(code, message)`. */
+async function postRefusableJob(
+  body: Record<string, unknown>,
+  refused: (code: string, message: string) => Error,
+): Promise<ResearchJobSummary> {
+  const response = await fetch("/api/v1/research/jobs", {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    // A refused job (400) names why in the house error shape, in the server's fixed words.
+    if (response.status === 400) {
+      let refusal: unknown = null;
+      try {
+        refusal = await response.json();
+      } catch {
+        refusal = null;
+      }
+      if (isRecord(refusal) && typeof refusal.code === "string" && typeof refusal.message === "string") {
+        throw refused(refusal.code, refusal.message);
+      }
+    }
+    throw new Error(`request failed: ${response.status}`);
+  }
+  const raw = (await response.json()) as { id?: string; state?: string };
+  return { id: String(raw.id ?? ""), state: String(raw.state ?? "") };
 }
 
 function readFiniteNumber(value: unknown): number | null {
@@ -1535,6 +2813,70 @@ export function createHttpClient(): ResearchClient {
         `/api/v1/jobs/${encodeURIComponent(jobId)}/batch`,
       );
       return readResearchBatch(raw);
+    },
+    async submitSweep(request: SweepRunRequest): Promise<ResearchJobSummary> {
+      const body = gridJobBody("research.sweep", request);
+      if (request.costScenarios !== undefined && request.costScenarios.length > 0) {
+        body.cost_scenarios = request.costScenarios.map((scenario) => ({
+          fee_bps: scenario.feeBps,
+          slippage_bps: scenario.slippageBps,
+        }));
+      } else {
+        if (typeof request.feeBps === "number") {
+          body.fee_bps = request.feeBps;
+        }
+        if (typeof request.slippageBps === "number") {
+          body.slippage_bps = request.slippageBps;
+        }
+      }
+      return await postRefusableJob(body, (code, message) => new SweepRefused(code, message));
+    },
+    async getSweep(jobId: string): Promise<ResearchSweep | null> {
+      const raw = await getJson(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/sweep`,
+      );
+      return readResearchSweep(raw);
+    },
+    async submitWalkForward(request: WalkForwardRunRequest): Promise<ResearchJobSummary> {
+      const body = gridJobBody("research.walk_forward", request);
+      body.in_sample_bars = request.inSampleBars;
+      body.out_of_sample_bars = request.outOfSampleBars;
+      if (typeof request.feeBps === "number") {
+        body.fee_bps = request.feeBps;
+      }
+      if (typeof request.slippageBps === "number") {
+        body.slippage_bps = request.slippageBps;
+      }
+      return await postRefusableJob(body, (code, message) => new WalkForwardRefused(code, message));
+    },
+    async getWalkForward(jobId: string): Promise<ResearchWalkForward | null> {
+      const raw = await getJson(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/walk-forward`,
+      );
+      return readResearchWalkForward(raw);
+    },
+    async submitPortfolio(request: PortfolioRunRequest): Promise<ResearchJobSummary> {
+      const body: Record<string, unknown> = {
+        kind: "research.portfolio",
+        correlation_id: "research-ui",
+        packs: request.packs.map((pack) => ({ revision_id: pack.revisionId, dataset_csv: pack.datasetPath })),
+        starting_capital: request.startingCapital,
+        from_ms: request.fromMs,
+        to_ms: request.toMs,
+      };
+      if (typeof request.feeBps === "number") {
+        body.fee_bps = request.feeBps;
+      }
+      if (typeof request.slippageBps === "number") {
+        body.slippage_bps = request.slippageBps;
+      }
+      return await postRefusableJob(body, (code, message) => new PortfolioRefused(code, message));
+    },
+    async getPortfolio(jobId: string): Promise<ResearchPortfolio | null> {
+      const raw = await getJson(
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/portfolio`,
+      );
+      return readResearchPortfolio(raw);
     },
     async getResultDownload(jobId: string): Promise<Response> {
       const response = await fetch(

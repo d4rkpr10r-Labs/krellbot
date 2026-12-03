@@ -74,6 +74,10 @@ const VENUE_NAMES = new Map<string, string>([
   ["coinbase", "Coinbase"],
   ["binance", "Binance"],
   ["mexc", "MEXC"],
+  ["okx", "OKX"], ["bybit", "Bybit"], ["gate", "Gate.io"], ["kucoin", "KuCoin"],
+  ["bitget", "Bitget"], ["htx", "HTX"], ["cryptocom", "Crypto.com"], ["lbank", "LBank"],
+  ["binanceus", "Binance.US"], ["bingx", "BingX"], ["coinex", "CoinEx"], ["bitmart", "BitMart"],
+  ["weex", "WEEX"], ["phemex", "Phemex"], ["hollaex", "HollaEx"], ["hyperliquid", "Hyperliquid"],
 ]);
 
 const PAIR_SHAPE = /^[A-Za-z0-9]{2,12}([/:_-][A-Za-z0-9]{2,12})?$/;
@@ -231,6 +235,42 @@ const PHRASES = new Map<string, Phrase>([
     },
   ],
   [
+    "prediction_markets",
+    {
+      doing: "reading prediction markets",
+      ask: always("Read prediction markets"),
+      done: () => "Read prediction markets",
+      refused: "Couldn't read prediction markets",
+    },
+  ],
+  [
+    "prediction_market",
+    {
+      doing: "reading the prediction market",
+      ask: always("Read the prediction market"),
+      done: () => "Read the prediction market",
+      refused: "Couldn't read the prediction market",
+    },
+  ],
+  [
+    "prediction_paper_status",
+    {
+      doing: "reading prediction paper runs",
+      ask: always("Read prediction paper runs"),
+      done: () => "Read prediction paper runs",
+      refused: "Couldn't read prediction paper runs",
+    },
+  ],
+  [
+    "prediction_pack_schema",
+    {
+      doing: "reading the prediction strategy format",
+      ask: always("Read the prediction strategy format"),
+      done: () => "Read the prediction strategy format",
+      refused: "Couldn't read the prediction strategy format",
+    },
+  ],
+  [
     "positions",
     {
       doing: "checking paper positions",
@@ -345,6 +385,11 @@ const PARAM_LABELS = new Map<string, string>([
   ["revision_ids", "Strategies"],
   ["pack_path", "Strategy file"],
   ["pack", "Strategy pack"],
+  ["limit", "Page size"],
+  ["cursor", "Next page"],
+  ["market_id", "Market ID"],
+  ["provider", "Market provider"],
+  ["prediction_pack", "Prediction strategy"],
   ["parent_revision_id", "Draft to edit"],
   ["dataset_csv", "Price data file"],
   ["venue", "Venue"],

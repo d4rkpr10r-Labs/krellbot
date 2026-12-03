@@ -16,6 +16,7 @@ export type View =
   | "strategies"
   | "packs"
   | "settings"
+  | "markets"
   | "research"
   | "studio"
   | "operations"
@@ -39,6 +40,7 @@ export const PRIMARY_VIEWS: ReadonlyArray<NavItem> = [
 /** Overflow under More — power destinations; route ids unchanged. */
 export const MORE_VIEWS: ReadonlyArray<NavItem> = [
   { id: "research", label: "Research" },
+  { id: "markets", label: "Markets" },
   { id: "studio", label: "Strategy studio" },
   { id: "operations", label: "Operations" },
   { id: "deployments", label: "Deploy" },

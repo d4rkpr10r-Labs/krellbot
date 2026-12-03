@@ -10,7 +10,7 @@ Coming next: a calmer, clearer app that looks and feels like krellbot.dev.
 
 ## Unreleased
 
-## 0.9.9 — 2026-12-01
+## 0.9.9 — 2026-12-03
 
 An unsigned, paper-only preview for Windows x86-64, macOS arm64 and Linux x86-64.
 
@@ -48,6 +48,20 @@ Paper commands
 - Stop, pause, resume, raise stop and loss-limit changes each leave one receipt in the journal: who, what, the market and the outcome.
 - Raising a stop moves the paper wallet's resting stop.
 
+Paper money and positions
+- Read a paper P&L ledger that reconciles to the paper balance: average cost, fees (recorded or derived) and a plain reason whenever a figure can't be checked.
+- See committed and available paper capital across runs, and the order in which runs take cash.
+- Preview the size of a run's next entry before it happens.
+- Download every paper fill as a CSV. The columns are documented in `docs/export-schema.md`.
+- See why a paper entry was skipped: not enough paper cash, or below the market's minimum order.
+- See exposure by asset across all paper runs. A holding Krellbot can't be sure of reads "Not known", never 0.
+- See the differences before you start a different revision of a running strategy, and stop and start it in one confirmed step when nothing would be lost.
+- See how long a paper position has been held, counted in closed bars.
+
+Exchanges and prediction markets (paper)
+- Paper runs on 24 venues. Public candle research now covers 19 of the 20 exchanges on OctoBot's official list, and scheduled paper runs with native instrument rules cover 17.
+- Explore Kalshi and Polymarket under More → Markets: inspect a binary contract and its order book, and paper trade it with local settlement. It uses public data only and needs no venue account.
+
 Research
 - Every research result keeps a run record: what was run, on which data, with which settings.
 - Each result shows its data coverage, and a window can be pinned so a rerun refuses changed data.
@@ -57,6 +71,12 @@ Research
 - Lock a holdout window per strategy. Every look at it is recorded, and each run is labelled development or confirmation.
 - A pack can declare sweepable parameters (`parameters`, up to 64 variants). Lint checks every variant. No sweep runs from it yet.
 - Each pack has an evidence record bound to its exact bytes: in-sample and out-of-sample results, a forward-paper summary and its validation status. Read it at `GET /api/v1/packs/{pack_id}/evidence`.
+- Sweep a strategy's parameters and trading costs. Every trial is recorded, the best one is picked on in-sample data, and the locked holdout is scored once for it.
+- Run a walk-forward evaluation over the same grid. Each fold picks on its own in-sample window and is scored once on the window after it.
+- Open the evidence for any strategy in the Packs library, under Advanced.
+- Backtest several strategies together on one shared cash balance, in the order you choose. A strategy that can't be funded is refused and says why.
+- Fetch public candle history for Kraken and Coinbase from Research. The request goes only to the public hosts the scheduled tick already uses, and only when you start it.
+- See whether each rule is an event ("true only on the bar where it crosses") or a state ("true while it holds"), in the strategy explanation and the Research trace. `docs/pack-format.md` has a new "Trigger semantics" section.
 - All research numbers are simulations, never market performance.
 
 Licenses and packs
@@ -78,6 +98,8 @@ Always-on cloud lane
 - Krell now writes a summary when a long turn hits its tool-call limit, and offers "Keep going".
 - Krell's cards no longer show tool names such as `paper_arm` or raw field names.
 - Krell's profile changes now appear in Agent activity.
+- Close position on a Coinbase paper run, and `krellbot backtest --venue coinbase` without `--data`, now send Coinbase's candle request parameters correctly.
+- The paper P&L ledger shows when it was read only when a refresh fails.
 
 ### Engineering notes
 
@@ -86,4 +108,8 @@ Always-on cloud lane
 - M40 added the container image, the container scheduler, the Compose and DigitalOcean recipes, and the cloud docs.
 - M29.1 to M29.7 added the research run record, coverage and pinned windows, the trade list and risk measures, cooperative cancel and progress, batch research, the holdout lock and the development or confirmation label.
 - M29.8 added declared pack parameters, M29.11 the evidence record bound to pack bytes, and M29.13 the single entitlement read facade.
+- M29.9, M29.10 and M29.12 added the parameter and cost sweep, walk-forward evaluation and the pack evidence view.
+- M30 added the paper P&L ledger, committed capital, the next-entry size preview, the fills CSV, skipped-entry journaling, the recorded fee asset, exposure by asset and shared-capital backtests.
+- M31.1, M31.7, M31.8, M31.10 and M31.12 added the diff before re-arming, the web history fetch, the backtest-to-paper comparison (read-only API), trigger semantics and position age.
+- M43 began prediction markets (Kalshi first), and exchange coverage grew to 24 paper venues.
 - Paper-engine invariants now run under random price paths in the test suite.

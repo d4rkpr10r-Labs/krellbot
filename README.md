@@ -1,6 +1,6 @@
 # Krellbot
 
-Krellbot is a free, open-source workstation for testing crypto trading rules on your computer. Load a strategy pack, replay candles to inspect its decisions, or arm the strategy with a simulated balance. The public release is paper-only. You can start with an included strategy and no exchange account.
+Krellbot is a free, open-source workstation for testing spot crypto strategies and binary prediction markets on your computer. Load a strategy pack, replay candles to inspect its decisions, or arm the strategy with a simulated balance. The public release is paper-only. You can start with an included strategy and no exchange account.
 
 Site: https://krellbot.dev
 Docs: https://krellbot.dev/docs/
@@ -83,6 +83,8 @@ Run `krellbot` to open the local workstation. Follow the [first paper strategy w
 A research run is optional before arming. If you want an offline demonstration,
 [paper trading](docs/paper.md) documents the public repository pack/candle
 fixtures; demonstration fixture results are not market performance.
+
+You can also browse Kalshi and Polymarket from **More → Markets**, inspect executable YES and NO prices, and test a forecast with simulated capital. See [prediction markets](docs/prediction-markets.md).
 
 ## Private access from your Tailscale devices
 
