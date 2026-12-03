@@ -129,6 +129,25 @@ def register(app: FastAPI) -> None:
     def book(request: Request, market_id: str):
         return read(request, market_id, book=True)
 
+    @app.get(_BASE + "/{market_id}/history")
+    def market_history(request: Request, market_id: str):
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        from krellbot.data.kalshi_history import read_history
+
+        query = request.query_params
+        if any(len(query.getlist(key)) != 1 for key in query):
+            return _error(PredictionReadError(400, "invalid_history_request", "Use each history parameter once."))
+        try:
+            result = read_history(
+                state.home, market_id, dict(query), offline=prediction_offline(), transport=state.prediction_transport
+            )
+        except PredictionReadError as exc:
+            return _error(exc)
+        return JSONResponse(result, headers=_NO_STORE)
+
     @app.get(_BASE + "/{market_id}/observation")
     def observation(request: Request, market_id: str):
         state = request.app.state.krellbot
