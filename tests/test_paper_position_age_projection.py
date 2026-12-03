@@ -47,6 +47,7 @@ import pytest
 from krellbot import config as kb_config
 from krellbot.application.paper import PaperService, project_position_age
 from krellbot.run.reconcile import OwnershipIdentity, project_ownership
+from krellbot.venues.paper import PaperVenue
 from tests.test_ns06_api import TEST_PORT, _bootstrap_and_get_csrf, _build_app, asgi_call
 from tests.test_paper_run_fills_route import ETH_BREAKOUT, J10_ETH_CANDLES, _seed_rules
 
@@ -691,10 +692,10 @@ def test_two_stops_on_one_forming_bar_never_show_a_number_for_a_sale_the_journal
 ) -> None:
     """A stop fills on a forming bar, the same tick buys again, and the new stop fills on that bar too.
 
-    The paper venue names both stop fills ``stop-ETH-USD-<forming bar>``, so the
-    tick takes the second as already counted and never journals that sale
-    (parked: the engine's duplicate stop fill id). The journal then credits ETH
-    the wallet sold. From that tick on, the age is not known, never a number.
+    A home written before the paper venue gave each stop fill its own id names
+    both ``stop-ETH-USD-<forming bar>``, so the tick takes the second as already
+    counted and never journals that sale. The journal then credits ETH the
+    wallet sold. From that tick on, the age is not known, never a number.
     """
     desk = _EthDesk(home, monkeypatch, bars=12)
     desk.arm()
@@ -706,10 +707,12 @@ def test_two_stops_on_one_forming_bar_never_show_a_number_for_a_sale_the_journal
         desk.tick(closed)
     assert _short(desk.age()) == ("held", _bar(3), _bar(4), 1, None)
 
-    desk.tick(5, forming=6)
+    with monkeypatch.context() as older_engine:  # the venue before stop fill ids were unique
+        older_engine.setattr(PaperVenue, "_unique_stop_fill_id", lambda _venue, bar_id: bar_id)
+        desk.tick(5, forming=6)
 
     stops = [f for f in desk.wallet()["recent_fills"] if f.get("kind") == "stop"]
-    assert len(stops) == 2 and stops[0]["id"] == stops[1]["id"], stops  # the engine's duplicate id
+    assert len(stops) == 2 and stops[0]["id"] == stops[1]["id"], stops  # the older engine's duplicate id
     identity = OwnershipIdentity("age-eth", "coinbase", "ETH-USD", "paper")
     assert Decimal(desk.wallet()["balances"]["ETH"]) == 0 < project_ownership(home, identity).attributable_qty
     assert _short(desk.age()) == ("unknown", None, None, None, "history_unclear")
