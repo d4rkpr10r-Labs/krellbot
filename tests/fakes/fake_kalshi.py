@@ -13,6 +13,9 @@ class FakeKalshi:
         self.date = date
         self.calls = []
 
+    def get_json(self, url):
+        return self.get_json_with_metadata(url)[0]
+
     def get_json_with_metadata(self, url):
         assert url.startswith(BASE_URL + "/")
         parts = urlsplit(url)
