@@ -5,6 +5,7 @@ import { plainTime } from "../../components/format/timeFormat";
 import { marketPath, PROVIDERS, type Book, type Level, type MarketDetail, type MarketPage, type Provider, type Snapshot } from "./client";
 import { useSnapshot } from "./useSnapshot";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
+import { PredictionReplay } from "./PredictionReplay";
 import "./MarketsView.css";
 
 type Location = { provider: Provider; market: string | null; invalid?: boolean };
@@ -162,6 +163,7 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
     <ArmPredictionRun provider={provider} market={market} onStarted={onStarted}
       canArm={!detail.loading && "value" in detail && !detail.value.stale && detail.value.origin !== "Fixture"
         && detail.value.status === "open" && detail.value.eligible !== false} />
+    <PredictionReplay provider={provider} market_id={market} />
   </>;
 }
 

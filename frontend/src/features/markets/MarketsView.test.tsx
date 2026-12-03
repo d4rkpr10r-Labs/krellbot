@@ -103,3 +103,12 @@ it("ages an on-screen snapshot and preserves the run form through a refresh", as
   expect((screen.getByText("Start paper run") as HTMLButtonElement).disabled).toBe(false);
   expect((screen.getByLabelText("Run ID") as HTMLInputElement).value).toBe("test-one");
 });
+
+it("keeps recording import available when the provider cannot be reached", async () => {
+  window.history.replaceState({}, "", "/?view=markets&provider=polymarket&market=123");
+  vi.stubGlobal("fetch", vi.fn(async () => response({}, 503)));
+  render(<MarketsView />);
+  expect((await screen.findAllByRole("alert")).length).toBe(2);
+  fireEvent.click(screen.getByText("Record and replay observations"));
+  expect(screen.getByLabelText("Import recording")).toBeDefined();
+});
