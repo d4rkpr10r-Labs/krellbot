@@ -104,7 +104,9 @@ _HUMAN_PAIR = re.compile(r"([A-Z0-9]{2,12})[/-]([A-Z0-9]{2,12})")
 _BARE_SYMBOL = re.compile(r"[A-Z0-9]{4,20}")
 _KRAKEN_BASES = {"BTC": "XBT", "DOGE": "XDG"}
 _BARE_SYMBOL_VENUES = frozenset({"kraken", "binance", "mexc", "binanceus", "bitget", "bybit", "coinex", "htx", "weex"})
-_DASHED_SPOT_VENUES = frozenset({"coinbase", "okx", "kucoin", "gate", "cryptocom", "lbank", "bingx", "bitmart"})
+_DASHED_SPOT_VENUES = frozenset(
+    {"coinbase", "okx", "kucoin", "gate", "cryptocom", "lbank", "bingx", "bitmart", "hollaex", "hyperliquid"}
+)
 
 
 def native_pair(venue: str, pair: object) -> str | None:

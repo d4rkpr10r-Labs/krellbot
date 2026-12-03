@@ -539,7 +539,7 @@ def research_view(result: dict) -> dict:
 # ---- load_candles ---------------------------------------------------------------
 
 # Venues with a public candle fetcher in ``krellbot.data``, and the engine's timeframes.
-LOAD_VENUES: tuple[str, ...] = ("kraken", "coinbase", "binance", "mexc", *SPOT_FEEDS)
+LOAD_VENUES: tuple[str, ...] = ("kraken", "coinbase", "binance", "mexc", "hyperliquid", *SPOT_FEEDS)
 LOAD_TIMEFRAMES: tuple[str, ...] = tuple(TF_MS)
 LOAD_MIN_BARS = 50
 LOAD_DEFAULT_BARS = 500
@@ -576,6 +576,10 @@ def default_public_fetch(venue: str, pair: str, timeframe: str) -> list[Candle]:
     if venue == "kraken":
         return fetch_kraken_ohlc(pair, timeframe)
     transport = public_transport_for(venue)
+    if venue == "hyperliquid":
+        from krellbot.data.hyperliquid_public import fetch_ubtc_usdc
+
+        return fetch_ubtc_usdc(pair, timeframe, transport)
     if venue == "coinbase":
         # Coinbase pages include the bar still forming; the other fetchers already drop it.
         candles = fetch_coinbase_candles(pair, timeframe, transport)
@@ -659,8 +663,9 @@ def _load_candles(ctx: ToolContext, params: dict) -> dict:
         return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, MESSAGE_LOAD_VENUE)
     symbol = native_pair(venue, params.get("pair"))
     feed = SPOT_FEEDS.get(venue)
-    if feed and symbol != feed.pair:
-        return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, f"This public feed currently covers {feed.pair}.")
+    supported_pair = feed.pair if feed else ("UBTC-USDC" if venue == "hyperliquid" else None)
+    if supported_pair is not None and symbol != supported_pair:
+        return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, f"This public feed currently covers {supported_pair}.")
     if symbol is None:
         return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, MESSAGE_LOAD_PAIR)
     timeframe = params.get("timeframe")

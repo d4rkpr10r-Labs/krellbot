@@ -1,6 +1,7 @@
 """Venue-native contracts using synthetic data at the public HTTP boundary."""
 
 import io
+from datetime import datetime, timezone
 from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
 
@@ -19,6 +20,7 @@ from tests.test_paper_venue_acceptance import _arm, _read_position_and_run, _val
 # Scheme, host, route, symbol, and all three native interval strings are
 # independent of the production registry so a cross-venue routing error fails.
 ROUTES = {
+    "hollaex": ("api.hollaex.com/v2/chart", "symbol=btc-usdt", "resolution", ("60", "240", "1D")),
     "okx": ("www.okx.com/api/v5/market/candles", "instId=BTC-USDT", "bar", ("1H", "4H", "1Dutc")),
     "bybit": ("api.bybit.com/v5/market/kline", "symbol=BTCUSDT", "interval", ("60", "240", "D")),
     "gate": ("api.gateio.ws/api/v4/spot/candlesticks", "currency_pair=BTC_USDT", "interval", ("1h", "4h", "1d")),
@@ -48,6 +50,17 @@ NOW = 1_728_000_000_000
 
 def row(venue, ts, *, close="11", forming=False):
     op, high, low, volume, quote_volume = "10", "14", "9", "5.001", "56"
+    if venue == "hollaex":
+        time = datetime.fromtimestamp(ts / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+        return {
+            "time": time,
+            "open": op,
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": volume,
+            "symbol": "btc-usdt",
+        }
     if venue == "gate":
         return [str(ts // 1000), quote_volume, close, high, low, op, volume, "false" if forming else "true"]
     if venue == "kucoin":
@@ -85,7 +98,7 @@ def row(venue, ts, *, close="11", forming=False):
 
 
 def envelope(venue, rows, interval="1h"):
-    if venue in {"weex", "binanceus", "gate"}:
+    if venue in {"weex", "binanceus", "gate", "hollaex"}:
         return rows
     if venue == "bybit":
         return {"retCode": 0, "result": {"symbol": "BTCUSDT", "category": "spot", "list": rows}}
@@ -128,6 +141,9 @@ def test_native_request_and_base_volume_on_closed_forming_and_future_bars(monkey
         assert query["category"] == ["spot"]
     if venue in {"weex", "kucoin"}:
         assert "limit" not in query
+    if venue == "hollaex":
+        assert query["from"] == [str((NOW - 499 * step) // 1000)]
+        assert query["to"] == [str(NOW // 1000)]
     if venue == "lbank":
         assert query["time"] == [str((NOW - 999 * step) // 1000)]
     forming = fetch_spot_candles(venue, SPOT_FEEDS[venue].pair, timeframe, transport, include_forming=True)

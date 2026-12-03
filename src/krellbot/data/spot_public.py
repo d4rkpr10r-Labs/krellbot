@@ -10,6 +10,7 @@ import json
 import time
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 from urllib.parse import urlencode
@@ -34,6 +35,15 @@ _LONG_HOURS = {"1h": "1hour", "4h": "4hour", "1d": "1day"}
 _MINUTES = {"1h": "60", "4h": "240", "1d": "1440"}
 
 SPOT_FEEDS = {
+    "hollaex": SpotFeed(
+        "BTC-USDT",
+        "https://api.hollaex.com/v2/chart",
+        ("symbol", "btc-usdt"),
+        "resolution",
+        {**_MINUTES, "1d": "1D"},
+        500,
+        None,
+    ),
     "okx": SpotFeed(
         "BTC-USDT",
         "https://www.okx.com/api/v5/market/candles",
@@ -144,19 +154,27 @@ class PublicCandleTransport:
     """Read one bounded response, preserving JSON decimal prices and volumes."""
 
     def get(self, url: str, headers: dict[str, str]) -> Any:
-        from krellbot.tls import urlopen
-
-        max_bytes = 2 * 1024 * 1024
         request = urllib.request.Request(url, headers={"user-agent": "krellbot/0.1", **headers})
-        with urlopen(request, timeout=20) as response:
-            body = response.read(max_bytes + 1)
-        if len(body) > max_bytes:
-            raise ValueError("spot candles: response exceeds byte limit")
-        return json.loads(body, parse_float=Decimal)
+        return read_public_json(request)
+
+
+def read_public_json(request: urllib.request.Request) -> Any:
+    from krellbot.tls import urlopen
+
+    max_bytes = 2 * 1024 * 1024
+    with urlopen(request, timeout=20) as response:
+        body = response.read(max_bytes + 1)
+    if len(body) > max_bytes:
+        raise ValueError("spot candles: response exceeds byte limit")
+    return json.loads(body, parse_float=Decimal)
 
 
 def public_transport_for(venue: str):
     """Choose the GET interface expected by the venue's public candle endpoint."""
+    if venue == "hyperliquid":
+        from krellbot.data.hyperliquid_public import SpotInfoTransport
+
+        return SpotInfoTransport()
     if venue in SPOT_FEEDS:
         return PublicCandleTransport()
     if venue == "coinbase":
@@ -170,7 +188,7 @@ def public_transport_for(venue: str):
 
 def _rows(venue: str, payload: Any, feed: SpotFeed, interval: str) -> Any:
     symbol = feed.symbol[1]
-    if venue in {"gate", "binanceus", "weex"}:
+    if venue in {"gate", "binanceus", "weex", "hollaex"}:
         return payload
     if not isinstance(payload, dict):
         raise TypeError("spot candles: expected an exchange response")
@@ -208,10 +226,18 @@ def _rows(venue: str, payload: Any, feed: SpotFeed, interval: str) -> Any:
 def _values(venue: str, row: Any) -> tuple[Candle, bool]:
     """Opening timestamp (milliseconds), OHLC, base volume and provider confirmation."""
     confirmed = True
-    if venue in {"cryptocom", "htx", "coinex"}:
+    if venue in {"cryptocom", "htx", "coinex", "hollaex"}:
         if not isinstance(row, dict):
             raise ValueError("spot candles: expected a candle object")
-        if venue == "coinex":
+        if venue == "hollaex":
+            if row["symbol"] != "btc-usdt":
+                raise ValueError("spot candles: wrong market")
+            stamp = datetime.fromisoformat(row["time"].replace("Z", "+00:00"))
+            if stamp.utcoffset() != timedelta(0):
+                raise ValueError("spot candles: expected UTC time")
+            row = {**row, "ts_ms": int(stamp.timestamp()) * 1000 + stamp.microsecond // 1000}
+            keys = ("ts_ms", "open", "high", "low", "close", "volume")
+        elif venue == "coinex":
             if row["market"] != SPOT_FEEDS[venue].symbol[1]:
                 raise ValueError("spot candles: wrong market")
             keys = ("created_at", "open", "high", "low", "close", "volume")
@@ -240,12 +266,16 @@ def _values(venue: str, row: Any) -> tuple[Candle, bool]:
     if type(ts) not in (int, str) or not str(ts).isascii() or not str(ts).isdigit():
         raise ValueError("spot candles: invalid opening timestamp")
     ts_ms = int(ts) * (1000 if venue in {"gate", "htx", "kucoin", "lbank", "bitmart"} else 1)
+    return validated_candle(ts_ms, op, high, low, close, volume), confirmed
+
+
+def validated_candle(ts_ms: int, op: Any, high: Any, low: Any, close: Any, volume: Any) -> Candle:
     op, high, low, close, volume = (Decimal(str(value)) for value in (op, high, low, close, volume))
     if not all(x.is_finite() for x in (op, high, low, close, volume)):
         raise ValueError("spot candles: non-finite value")
     if not (0 < low <= min(op, close) <= max(op, close) <= high and volume >= 0):
         raise ValueError("spot candles: inconsistent price or volume")
-    return Candle(ts_ms, op, high, low, close, volume), confirmed
+    return Candle(ts_ms, op, high, low, close, volume)
 
 
 def fetch_spot_candles(
@@ -261,6 +291,9 @@ def fetch_spot_candles(
         query[feed.limit_key] = str(feed.max_rows)
     if venue == "bybit":
         query["category"] = "spot"
+    elif venue == "hollaex":
+        query["from"] = str((now // TF_MS[timeframe] - feed.max_rows + 1) * TF_MS[timeframe] // 1000)
+        query["to"] = str(now // 1000)
     elif venue == "lbank":
         query["time"] = str((now // TF_MS[timeframe] - feed.max_rows + 1) * TF_MS[timeframe] // 1000)
     payload = transport.get(f"{feed.url}?{urlencode(query)}", {})
