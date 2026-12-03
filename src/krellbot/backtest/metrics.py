@@ -6,9 +6,10 @@ metrics are computed by reusing the same building blocks on a synthetic
 equity curve, so the per-year / CAGR / drawdown semantics match.
 
 The risk metrics at the end of this module (volatility, Sharpe, Sortino,
-longest drawdown duration, and win rate, profit factor and expectancy from
-the trade list) stay outside ``compute_metrics``: they never enter
-``receipt.metrics``. Definitions are in ``docs/metrics.md``.
+longest drawdown duration, win rate, profit factor and expectancy from the
+trade list, and the uncertainty of the per-round-trip return) stay outside
+``compute_metrics``: they never enter ``receipt.metrics``. Definitions are
+in ``docs/metrics.md``.
 """
 
 from __future__ import annotations
@@ -338,3 +339,73 @@ def trade_stats(trips: Sequence[RoundTrip]) -> TradeStats:
             profit_factor=gross_profit / gross_loss if gross_loss > ZERO else None,
             expectancy=sum(nets, ZERO) / count,
         )
+
+
+# ---------------------------------------------------------------------------
+# Uncertainty of the per-round-trip return (docs/metrics.md)
+# ---------------------------------------------------------------------------
+
+# A 95% interval for the mean needs at least this many closed round trips:
+# below it the normal approximation is not trusted, and no interval is given.
+INTERVAL_MIN_ROUND_TRIPS = 30
+INTERVAL_CONFIDENCE_PCT = 95
+# The two-sided 95% quantile of the standard normal, 1.959963985..., to two places.
+INTERVAL_Z = Decimal("1.96")
+
+
+def too_few_round_trips_note(count: int) -> str:
+    """What stands in place of the interval when ``count`` is under ``INTERVAL_MIN_ROUND_TRIPS``."""
+    return f"too few round trips for an interval ({count})"
+
+
+@dataclass(frozen=True)
+class ReturnUncertainty:
+    """Mean, spread and a 95% interval of the closed round trips' ``return_pct``.
+
+    ``None`` where a figure is undefined, never 0: the mean needs one round
+    trip, the standard deviation and error two, and the interval
+    ``INTERVAL_MIN_ROUND_TRIPS``. Without an interval, ``interval_note``
+    says why in fixed words.
+    """
+
+    round_trips: int
+    mean_return_pct: Decimal | None
+    stdev_return_pct: Decimal | None
+    stderr_return_pct: Decimal | None
+    interval_low_pct: Decimal | None
+    interval_high_pct: Decimal | None
+    interval_note: str | None
+
+
+def round_trip_return_uncertainty(trips: Sequence[RoundTrip]) -> ReturnUncertainty:
+    """Uncertainty of the mean per-round-trip return, from the trade list.
+
+    With the ``n`` closed round trips' returns ``r`` (``RoundTrip.return_pct``,
+    in percent): ``mean = sum(r) / n``; the sample standard deviation
+    ``s = sqrt(sum((r - mean)^2) / (n - 1))``; the standard error
+    ``se = s / sqrt(n)``; and, from ``INTERVAL_MIN_ROUND_TRIPS`` round trips
+    on, the normal-approximation 95% interval ``mean -/+ 1.96 * se``. An
+    open position and a missed entry are not round trips and are never
+    counted.
+
+    Every step, square roots included, runs under ``RISK_CONTEXT``: 28
+    significant digits, half to even (``Decimal.sqrt`` is correctly rounded
+    to the context's precision), so the same trips give the same digits
+    whatever context the caller runs in.
+    """
+    with localcontext(RISK_CONTEXT):
+        returns = [trip.return_pct for trip in trips]
+        count = len(returns)
+        note = None if count >= INTERVAL_MIN_ROUND_TRIPS else too_few_round_trips_note(count)
+        if count == 0:
+            return ReturnUncertainty(0, None, None, None, None, None, note)
+        n = Decimal(count)
+        mean = sum(returns, ZERO) / n
+        if count < 2:
+            return ReturnUncertainty(count, mean, None, None, None, None, note)
+        stdev = (sum(((r - mean) ** 2 for r in returns), ZERO) / (n - ONE)).sqrt()
+        stderr = stdev / n.sqrt()
+        if note is not None:
+            return ReturnUncertainty(count, mean, stdev, stderr, None, None, note)
+        half = INTERVAL_Z * stderr
+        return ReturnUncertainty(count, mean, stdev, stderr, mean - half, mean + half, None)

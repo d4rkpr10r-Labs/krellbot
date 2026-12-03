@@ -8,11 +8,38 @@ import {
   type JSX,
 } from "react";
 import {
+  RESEARCH_BATCH_MAX_MEMBERS,
+  RESEARCH_BATCH_VENUES,
+  RESEARCH_PORTFOLIO_MAX_PACKS,
+  PortfolioRefused,
+  type PortfolioPackRequest,
+  type PortfolioSeriesMismatch,
+  type PortfolioRunRequest,
+  type ResearchPortfolio,
+  type ResearchPortfolioAttempt,
+  type ResearchPortfolioPack,
+  type ResearchPortfolioPackCounts,
+  type ResearchPortfolioResult,
   RESEARCH_DEFAULT_SLIPPAGE_BPS,
   RESEARCH_FEE_MODEL_LABEL,
+  RESEARCH_SWEEP_MAX_COST_SCENARIOS,
+  RESEARCH_SWEEP_MAX_SCENARIO_BPS,
+  RESEARCH_SWEEP_MAX_TRIALS,
+  RESEARCH_SWEEP_SELECTION_METRICS,
+  RESEARCH_WALK_FORWARD_MAX_FOLDS,
+  SweepRefused,
+  WalkForwardRefused,
+  HOLDOUT_LOCKS_UNREADABLE,
+  holdoutRevealWords,
+  type BatchMemberRequest,
+  type BatchRunRequest,
   type FillLeg,
+  type HoldoutLock,
+  type HoldoutLocks,
   type PackMarket,
   type ResearchAnalytics,
+  type ResearchBatch,
+  type ResearchBatchMember,
   researchCoverageLine,
   researchCoverageMissingBars,
   researchCoverageMissingTitle,
@@ -20,7 +47,18 @@ import {
   type ResearchCosts,
   type ResearchCoverage,
   type ResearchRunIdentity,
+  type ResearchSweep,
+  type ResearchSweepRef,
+  type ResearchSweepScenario,
+  type ResearchSweepTrial,
   type ResearchTrade,
+  type SweepCostScenario,
+  type SweepRunRequest,
+  type ResearchWalkForward,
+  type ResearchWalkForwardFold,
+  type ResearchWalkForwardWindow,
+  type WalkForwardRunRequest,
+  type ResearchUncertainty,
   type StoredResult,
 } from "./client";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
@@ -45,8 +83,14 @@ import {
 import { ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
 import { TraceCsvExport } from "./TraceCsvExport";
 import { summarizeResearchJobError } from "./researchJobErrorLabel";
+import { operatorTrigger, TRIGGER_KIND_WORDS } from "../strategies/explainPack";
 import "./ResearchView.signal.css";
 import "./ResearchView.local-preview.signal.css";
+import "./ResearchView.batch.signal.css";
+import "./ResearchView.resultLabel.signal.css";
+import "./ResearchView.sweep.signal.css";
+import "./ResearchView.walkForward.signal.css";
+import "./ResearchView.portfolio.signal.css";
 
 export type { ResearchClient, StoredResult } from "./client";
 
@@ -110,6 +154,16 @@ type CostsLoad =
 type RunIdentityLoad =
   | { status: "loading" }
   | { status: "loaded"; identity: ResearchRunIdentity }
+  | { status: "unavailable" }
+  | { status: "failed"; message: string };
+
+/**
+ * Whether the result on screen is development or a recorded confirmation
+ * (GET /api/v1/jobs/{id}/label): the server's words, read with the run id.
+ */
+type RunLabelLoad =
+  | { status: "loading" }
+  | { status: "loaded"; label: string }
   | { status: "unavailable" }
   | { status: "failed"; message: string };
 
@@ -655,6 +709,32 @@ function formatFillLeg(leg: FillLeg, exact = false): string {
   return `${leg.side} ${qty} @ ${price} · fee ${fee}${leg.is_stop ? " · stop" : ""}`;
 }
 
+/** The strategy's holdout locks, as read for the revision on screen. */
+type HoldoutLocksLoad =
+  | { status: "loading" }
+  | { status: "loaded"; locks: HoldoutLocks }
+  | { status: "unreadable" }
+  | { status: "unavailable" };
+
+const CONFIRMATION_NOTE =
+  "Scores the locked holdout. Krellbot records every confirmation run as a reveal.";
+const NO_LOCK_TO_CONFIRM = "No holdout locked yet, so there is nothing to confirm.";
+const LOCKS_UNREADABLE_CAUTION =
+  "The holdout lock file can't be read, so every research run is refused until it is restored.";
+// What the job-record cross-check shows, and what it does not do.
+const REVEALS_MISSING_CAUTION =
+  "The lock file shows fewer reveals than this strategy's confirmation runs recorded. It may have been edited or deleted. This is a warning only: runs are not refused, and a lock with no reveals leaves no record to compare.";
+
+/** "Locked holdout · kraken SUIUSD 1h: Mar 2, 8:00 AM → Mar 2, 11:00 AM", with the exact stamps for a title. */
+function holdoutLockLine(lock: HoldoutLock): { text: string; title: string } {
+  const from = plainTime(lock.holdout_from_ms);
+  const to = plainTime(lock.holdout_to_ms);
+  return {
+    text: `Locked holdout · ${lock.venue} ${lock.pair} ${lock.tf}: ${from.text} → ${to.text}`,
+    title: `${from.iso ?? lock.holdout_from_ms} → ${to.iso ?? lock.holdout_to_ms}`,
+  };
+}
+
 export function ResearchView({
   client,
   revisionId,
@@ -685,6 +765,39 @@ export function ResearchView({
   const [toEditedUtcLast, setToEditedUtcLast] = useState(false);
   const [holdoutFromEditedUtcLast, setHoldoutFromEditedUtcLast] = useState(false);
   const [holdoutToEditedUtcLast, setHoldoutToEditedUtcLast] = useState(false);
+  // A confirmation run scores the locked holdout and is recorded as a reveal.
+  // It is asked for one run at a time: Run clears it.
+  const [confirmation, setConfirmation] = useState(false);
+  // The saved revision's strategy id, which names its holdout locks.
+  const [strategyRead, setStrategyRead] = useState<
+    { revisionId: string; id: string | null } | null
+  >(null);
+  const strategyId =
+    revisionId && strategyRead !== null && strategyRead.revisionId === revisionId
+      ? strategyRead.id
+      : null;
+  // The strategy's locks, read again whenever a job ends (a run can lock or reveal).
+  const [locksRead, setLocksRead] = useState<
+    { strategyId: string; load: HoldoutLocksLoad } | null
+  >(null);
+  const [locksVersion, setLocksVersion] = useState(0);
+  // The strategy's locks for the market the next run uses (every market when none is read).
+  const locksLoad =
+    strategyId !== null && locksRead !== null && locksRead.strategyId === strategyId
+      ? locksRead.load
+      : null;
+  const holdoutMarket = markets[marketIndex] ?? markets[0];
+  const marketLocks =
+    locksLoad !== null && locksLoad.status === "loaded"
+      ? locksLoad.locks.locks.filter(
+          (lock) =>
+            holdoutMarket === undefined ||
+            (lock.venue === holdoutMarket.venue && lock.pair === holdoutMarket.pair),
+        )
+      : null;
+  // With the market's locks read and none there, a confirmation run has nothing to confirm.
+  const confirmationUnavailable = marketLocks !== null && marketLocks.length === 0;
+  const confirming = confirmation && !confirmationUnavailable;
   const [jobId, setJobId] = useState<string | null>(null);
   const jobIdRef = useRef<string | null>(null);
   // issue282 D-cancel-late-503: jobIdRef tracks the poll loop's identity
@@ -748,6 +861,16 @@ export function ResearchView({
     setRunResult(storedResult);
     setRunLoad(null);
   }
+  // The run's development or confirmation label: read with the run identity
+  // and dropped with the result it names.
+  const [labelLoad, setLabelLoad] = useState<
+    { token: object; load: RunLabelLoad } | null
+  >(null);
+  const [labelResult, setLabelResult] = useState<StoredResult | null>(null);
+  if (labelResult !== storedResult) {
+    setLabelResult(storedResult);
+    setLabelLoad(null);
+  }
   // Trades and risk metrics, like the cost figures: read on request for the
   // result on screen, and dropped with it.
   const [analyticsLoad, setAnalyticsLoad] = useState<
@@ -789,6 +912,60 @@ export function ResearchView({
       current = false;
     };
   }, [client, revisionId]);
+
+  useEffect(() => {
+    const readStrategyId = client.getStrategyId;
+    if (!revisionId || readStrategyId === undefined) {
+      return;
+    }
+    let current = true;
+    readStrategyId.call(client, revisionId).then(
+      (id) => {
+        if (current) setStrategyRead({ revisionId, id });
+      },
+      () => {
+        if (current) setStrategyRead({ revisionId, id: null });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [client, revisionId]);
+
+  useEffect(() => {
+    const readLocks = client.getHoldoutLocks;
+    if (strategyId === null || readLocks === undefined) {
+      return;
+    }
+    let current = true;
+    // A reread keeps the lock on screen until the new answer arrives.
+    setLocksRead((prev) =>
+      prev !== null && prev.strategyId === strategyId
+        ? prev
+        : { strategyId, load: { status: "loading" } },
+    );
+    readLocks.call(client, strategyId).then(
+      (locks) => {
+        if (current) {
+          setLocksRead({
+            strategyId,
+            load:
+              locks === HOLDOUT_LOCKS_UNREADABLE
+                ? { status: "unreadable" }
+                : locks === null
+                  ? { status: "unavailable" }
+                  : { status: "loaded", locks },
+          });
+        }
+      },
+      () => {
+        if (current) setLocksRead({ strategyId, load: { status: "unavailable" } });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [client, strategyId, locksVersion]);
 
   // Fills are only shown in the selected-bar detail, so they are read once
   // per loaded result, when a bar is first selected. A run never selected
@@ -987,6 +1164,11 @@ export function ResearchView({
         return;
       }
       holdoutToValue = holdoutToField.value;
+      // Swapped bounds would lock a holdout that guards nothing.
+      if (holdoutFromValue > holdoutToValue) {
+        setSubmitError("Holdout from must be on or before holdout to");
+        return;
+      }
     }
     setSubmitError(null);
     setJobError(null);
@@ -1024,11 +1206,16 @@ export function ResearchView({
       if (holdoutToValue !== null) {
         request.holdoutToMs = holdoutToValue;
       }
+      if (confirming) {
+        request.confirmation = true;
+      }
       runInFlight.current = true;
       setSubmitting(true);
       setSubmitFailed(false);
       try {
         const summary = await client.submitRun(request);
+        // One confirmation run per check: the next run is a development run.
+        setConfirmation(false);
         setJobId(summary.id);
         jobIdRef.current = summary.id;
         liveJobIdRef.current = summary.id;
@@ -1065,6 +1252,14 @@ export function ResearchView({
       if (snap === null) {
         await new Promise((resolve) => setTimeout(resolve, intervalMs));
         continue;
+      }
+      if (
+        snap.state === "succeeded" ||
+        snap.state === "failed" ||
+        snap.state === "cancelled"
+      ) {
+        // A finished run may have locked a holdout or revealed one.
+        setLocksVersion((version) => version + 1);
       }
       if (snap.state === "succeeded") {
         if (jobIdRef.current !== targetJobId) {
@@ -1218,6 +1413,28 @@ export function ResearchView({
     setRunLoad((prev) => (prev !== null && prev.token === token ? { token, load } : prev));
   };
 
+  const handleLoadLabel = async (): Promise<void> => {
+    // Same job identity as the run record: jobIdRef names this result's job.
+    const id = jobIdRef.current;
+    const getRunLabel = client.getRunLabel;
+    if (storedResult === null || id === null || getRunLabel === undefined) {
+      return;
+    }
+    const token = {};
+    setLabelLoad({ token, load: { status: "loading" } });
+    let load: RunLabelLoad;
+    try {
+      const read = await getRunLabel.call(client, id);
+      load = read === null ? { status: "unavailable" } : { status: "loaded", label: read.label };
+    } catch (err) {
+      load = {
+        status: "failed",
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+    setLabelLoad((prev) => (prev !== null && prev.token === token ? { token, load } : prev));
+  };
+
   const handleLoadAnalytics = async (): Promise<void> => {
     // Same job identity as the cost figures: jobIdRef names this result's job.
     const id = jobIdRef.current;
@@ -1327,6 +1544,82 @@ export function ResearchView({
     holdoutFrom.trim() === "" && holdoutTo.trim() === ""
       ? NOT_SET
       : `${holdoutFrom.trim() || "…"} → ${holdoutTo.trim() || "…"}`;
+  const inUseConfirmation = confirming ? "yes, scores the locked holdout" : "no";
+
+  const renderHoldoutLock = (): JSX.Element => {
+    if (!revisionId) {
+      return (
+        <p className="kbot-research__hint">
+          Holdout locks show here for a saved revision.
+        </p>
+      );
+    }
+    const reading =
+      client.getStrategyId !== undefined &&
+      client.getHoldoutLocks !== undefined &&
+      (strategyRead === null ||
+        strategyRead.revisionId !== revisionId ||
+        (strategyId !== null && (locksLoad === null || locksLoad.status === "loading")));
+    if (reading) {
+      return <p className="kbot-research__hint">Checking the holdout lock…</p>;
+    }
+    if (locksLoad !== null && locksLoad.status === "unreadable") {
+      return (
+        <p
+          className="kbot-research__holdout-tamper"
+          data-testid="research-holdout-lock-unreadable"
+          role="status"
+        >
+          {LOCKS_UNREADABLE_CAUTION}
+        </p>
+      );
+    }
+    if (locksLoad === null || locksLoad.status !== "loaded" || marketLocks === null) {
+      return <p className="kbot-research__hint">Holdout lock unavailable.</p>;
+    }
+    const shown = marketLocks;
+    return (
+      <>
+        {shown.length === 0 ? (
+          <p className="kbot-research__hint" data-testid="research-holdout-lock-none">
+            No holdout locked yet. A run that succeeds with holdout dates locks them.
+          </p>
+        ) : (
+          <ul className="kbot-research__holdout-locks">
+            {shown.map((lock) => {
+              const line = holdoutLockLine(lock);
+              return (
+                <li key={`${lock.venue} ${lock.pair} ${lock.tf}`}>
+                  <span
+                    className="kbot-research__holdout-bounds"
+                    data-testid="research-holdout-lock-bounds"
+                    title={line.title}
+                  >
+                    {line.text}
+                  </span>
+                  <span
+                    className="kbot-research__holdout-reveals"
+                    data-testid="research-holdout-reveals"
+                  >
+                    {holdoutRevealWords(lock.reveal_count)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {locksLoad.locks.reveals_missing ? (
+          <p
+            className="kbot-research__holdout-tamper"
+            data-testid="research-holdout-lock-tamper"
+            role="status"
+          >
+            {REVEALS_MISSING_CAUTION}
+          </p>
+        ) : null}
+      </>
+    );
+  };
 
   return (
     <section
@@ -1461,7 +1754,8 @@ export function ResearchView({
           </h2>
           <p className="kbot-research__panel-note">
             Exact epoch-millisecond bounds submitted to the engine. Holdout
-            bounds are optional but must be set as a pair.
+            bounds are optional but must be set as a pair. The first run that
+            succeeds with them locks them for this strategy and market.
           </p>
           <div className="kbot-research__window-grid">
             <div className="kbot-research__window-ms">
@@ -1551,6 +1845,43 @@ export function ResearchView({
               onHoldoutToUtcChange={handleHoldoutToUtcChange}
             />
           </div>
+          <div
+            className="kbot-research__holdout-lock"
+            data-testid="research-holdout-lock"
+            aria-live="polite"
+          >
+            {renderHoldoutLock()}
+          </div>
+          <label
+            className={
+              confirmationUnavailable
+                ? "kbot-research__confirm kbot-research__confirm--unavailable"
+                : "kbot-research__confirm"
+            }
+            htmlFor="kbot-research-confirmation"
+          >
+            <input
+              id="kbot-research-confirmation"
+              type="checkbox"
+              data-testid="research-confirmation"
+              aria-describedby="kbot-research-confirmation-note"
+              checked={confirming}
+              disabled={confirmationUnavailable}
+              onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                setConfirmation(event.target.checked)
+              }
+            />
+            <span className="kbot-research__confirm-copy">
+              <span className="kbot-research__confirm-title">Confirmation run</span>
+              <span
+                className="kbot-research__hint"
+                id="kbot-research-confirmation-note"
+                data-testid="research-confirmation-note"
+              >
+                {confirmationUnavailable ? NO_LOCK_TO_CONFIRM : CONFIRMATION_NOTE}
+              </span>
+            </span>
+          </label>
         </section>
 
         <section
@@ -1635,6 +1966,15 @@ export function ResearchView({
           <span className="kbot-research__inuse-label">Holdout (ms)</span>
           <span className="kbot-research__inuse-value" data-testid="research-inuse-holdout">
             {inUseHoldout}
+          </span>
+        </div>
+        <div className="kbot-research__inuse-item">
+          <span className="kbot-research__inuse-label">Confirmation</span>
+          <span
+            className="kbot-research__inuse-value"
+            data-testid="research-inuse-confirmation"
+          >
+            {inUseConfirmation}
           </span>
         </div>
         <div className="kbot-research__inuse-item">
@@ -1789,8 +2129,17 @@ export function ResearchView({
           runLoad={runLoad?.load ?? null}
           canLoadRun={client.getRun !== undefined}
           onLoadRun={() => {
-            void handleLoadRun();
+            // One control reads the run id and its label; a part already
+            // read is not read again.
+            if (runLoad?.load.status !== "loaded") {
+              void handleLoadRun();
+            }
+            if (labelLoad?.load.status !== "loaded") {
+              void handleLoadLabel();
+            }
           }}
+          labelLoad={labelLoad?.load ?? null}
+          canLoadLabel={client.getRunLabel !== undefined}
           coverageLoad={coverageLoad?.load ?? null}
           canLoadCoverage={client.getCoverage !== undefined}
           onLoadCoverage={() => {
@@ -1878,6 +2227,63 @@ export function ResearchView({
           </pre>
         </details>
       ) : null}
+
+      {client.submitBatch !== undefined && client.getBatch !== undefined ? (
+        <BatchPanel
+          client={client}
+          revisionId={revisionId ?? null}
+          packPath={packPath}
+          datasetPath={datasetPath}
+          fromMs={fromMs}
+          toMs={toMs}
+          feeBps={feeBps}
+          slippageBps={slippageBps}
+          holdoutFrom={holdoutFrom}
+          holdoutTo={holdoutTo}
+          market={markets[marketIndex] ?? markets[0]}
+        />
+      ) : null}
+      {client.submitSweep !== undefined && client.getSweep !== undefined ? (
+        <SweepPanel
+          client={client}
+          revisionId={revisionId ?? null}
+          packPath={packPath}
+          datasetPath={datasetPath}
+          fromMs={fromMs}
+          toMs={toMs}
+          feeBps={feeBps}
+          slippageBps={slippageBps}
+          holdoutFrom={holdoutFrom}
+          holdoutTo={holdoutTo}
+          market={markets[marketIndex] ?? markets[0]}
+        />
+      ) : null}
+      {client.submitWalkForward !== undefined && client.getWalkForward !== undefined ? (
+        <WalkForwardPanel
+          client={client}
+          revisionId={revisionId ?? null}
+          packPath={packPath}
+          datasetPath={datasetPath}
+          fromMs={fromMs}
+          toMs={toMs}
+          feeBps={feeBps}
+          slippageBps={slippageBps}
+          holdoutFrom={holdoutFrom}
+          holdoutTo={holdoutTo}
+          market={markets[marketIndex] ?? markets[0]}
+        />
+      ) : null}
+      {client.submitPortfolio !== undefined && client.getPortfolio !== undefined ? (
+        <PortfolioPanel
+          client={client}
+          revisionId={revisionId ?? null}
+          datasetPath={datasetPath}
+          fromMs={fromMs}
+          toMs={toMs}
+          feeBps={feeBps}
+          slippageBps={slippageBps}
+        />
+      ) : null}
     </section>
   );
 }
@@ -1894,6 +2300,8 @@ type ResultPanelProps = {
   runLoad: RunIdentityLoad | null;
   canLoadRun: boolean;
   onLoadRun: () => void;
+  labelLoad: RunLabelLoad | null;
+  canLoadLabel: boolean;
   coverageLoad: CoverageLoad | null;
   canLoadCoverage: boolean;
   onLoadCoverage: () => void;
@@ -1917,6 +2325,8 @@ function ResultPanel({
   runLoad,
   canLoadRun,
   onLoadRun,
+  labelLoad,
+  canLoadLabel,
   coverageLoad,
   canLoadCoverage,
   onLoadCoverage,
@@ -1976,9 +2386,33 @@ function ResultPanel({
         return read(runLoad.identity) ?? "unavailable";
     }
   };
+  const labelValue = (): string => {
+    if (!canLoadLabel) {
+      return "unavailable";
+    }
+    if (labelLoad === null) {
+      return "not loaded";
+    }
+    switch (labelLoad.status) {
+      case "loading":
+        return "loading";
+      case "failed":
+        return "read failed";
+      case "unavailable":
+        return "unavailable";
+      case "loaded":
+        return labelLoad.label;
+    }
+  };
+  // Show run identity reads the run id and the label together, and stays
+  // on offer until both are read (or one is retried after a failure).
   const showRunButton =
-    canLoadRun &&
-    (runLoad === null || runLoad.status === "loading" || runLoad.status === "failed");
+    (canLoadRun &&
+      (runLoad === null || runLoad.status === "loading" || runLoad.status === "failed")) ||
+    (canLoadLabel &&
+      (labelLoad === null || labelLoad.status === "loading" || labelLoad.status === "failed"));
+  const runButtonBusy =
+    runLoad?.status === "loading" || labelLoad?.status === "loading";
   const coverageValue = (): string => {
     if (!canLoadCoverage) {
       return "unavailable";
@@ -2021,6 +2455,12 @@ function ResultPanel({
       label: "Run id",
       value: runValue((identity) => identity.run_id),
       testId: "research-result-context-run-id",
+    },
+    {
+      // development, or a confirmation run M29.6 recorded as a reveal.
+      label: "Development or confirmation",
+      value: labelValue(),
+      testId: "research-result-context-label",
     },
     {
       label: "Fee (bps)",
@@ -2108,16 +2548,26 @@ function ResultPanel({
           identity to retry
         </p>
       ) : null}
+      {labelLoad?.status === "failed" ? (
+        <p
+          className="kbot-research__error"
+          role="alert"
+          data-testid="research-result-context-label-error"
+        >
+          Reading the run label failed ({labelLoad.message}) — use Show run
+          identity to retry
+        </p>
+      ) : null}
       {showRunButton ? (
         <button
           type="button"
           className="kbot-research__action"
           data-testid="research-result-context-run-load"
-          aria-busy={runLoad?.status === "loading"}
-          disabled={runLoad?.status === "loading"}
+          aria-busy={runButtonBusy}
+          disabled={runButtonBusy}
           onClick={onLoadRun}
         >
-          {runLoad?.status === "loading" ? RUN_LOADING_LABEL : "Show run identity"}
+          {runButtonBusy ? RUN_LOADING_LABEL : "Show run identity"}
         </button>
       ) : null}
       {coverageLoad?.status === "failed" ? (
@@ -2192,6 +2642,11 @@ function ResultPanel({
       >
         {describeSample(receipt)}
       </p>
+      <UncertaintyLine
+        load={analytics}
+        canLoad={canLoadAnalytics}
+        onLoad={onLoadAnalytics}
+      />
       <PerYearPanel rows={readPerYearRows(receipt)} />
       <CostsPanel
         receipt={receipt}
@@ -2296,6 +2751,7 @@ function SelectedBarDetail({
                 {operands !== null ? (
                   <span className="kbot-research__condition-operands">{operands}</span>
                 ) : null}
+                <TraceConditionKind condition={condition} />
               </span>
               <span
                 className={
@@ -2341,6 +2797,27 @@ function SelectedBarDetail({
     </div>
   );
 }
+
+// --- M31.10 · Trigger kind in the trace ---------------------------------
+// Each condition row of the selected bar names its rule's kind, event or
+// state, from the operator the trace recorded (`operands.op`), classified by
+// `strategies/explainPack` (M28.12's `operatorTrigger`). A row whose operator
+// cannot be classified shows no kind. The kind is its own element: the path,
+// operands and outcome text stay as they were (J4.1 reads the outcomes).
+
+function TraceConditionKind({ condition }: { condition: TraceCondition }): JSX.Element | null {
+  const trigger = operatorTrigger(condition.operands?.op);
+  if (trigger === null) {
+    return null;
+  }
+  return (
+    <span className="kbot-research__condition-kind" data-trigger={trigger}>
+      {TRIGGER_KIND_WORDS[trigger]}
+    </span>
+  );
+}
+
+// --- end M31.10 ------------------------------------------------------------
 
 const PER_YEAR_NOTE =
   "Each value compares equity at the end of a UTC calendar year with equity " +
@@ -2824,6 +3301,112 @@ function AnalyticsBody({ analytics }: { analytics: ResearchAnalytics }): JSX.Ele
   );
 }
 
+const UNCERTAINTY_PREFIX = "Simulated return per round trip";
+const UNCERTAINTY_LOAD_LABEL = "Show uncertainty";
+const UNCERTAINTY_LOADING_LABEL = "Loading uncertainty…";
+
+function roundTripsText(count: number): string {
+  return `${count} round trip${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * The uncertainty block in plain words, labelled simulated, each figure
+ * rounded through `components/format` (two places for a percent):
+ * "Simulated return per round trip, 64 round trips: mean 0.50%, standard
+ * deviation 2.00%, standard error 0.25%; 95% interval for the mean 0.01% to
+ * 0.99% (normal approximation)". Below 30 round trips the server's
+ * "too few round trips for an interval (N)" stands in for the interval.
+ */
+function describeUncertainty(u: ResearchUncertainty): string {
+  const head = `${UNCERTAINTY_PREFIX}, ${roundTripsText(u.round_trips)}`;
+  const interval =
+    u.interval === null
+      ? (u.interval_note ?? "no interval")
+      : `${u.interval.confidence_pct}% interval for the mean ` +
+        `${formatDecimalPercent(u.interval.low_return_pct)} to ` +
+        `${formatDecimalPercent(u.interval.high_return_pct)} (normal approximation)`;
+  if (u.mean_return_pct === null) {
+    return `${head}: no mean without a closed round trip; ${interval}`;
+  }
+  const mean = `mean ${formatDecimalPercent(u.mean_return_pct)}`;
+  const spread =
+    u.stdev_return_pct === null || u.stderr_return_pct === null
+      ? "standard deviation and standard error need 2 round trips"
+      : `standard deviation ${formatDecimalPercent(u.stdev_return_pct)}, ` +
+        `standard error ${formatDecimalPercent(u.stderr_return_pct)}`;
+  return `${head}: ${mean}, ${spread}; ${interval}`;
+}
+
+/** The exact wire values behind the rounded uncertainty line, for its title. */
+function uncertaintyTitle(u: ResearchUncertainty): string {
+  const parts: string[] = [];
+  if (u.mean_return_pct !== null) parts.push(`mean ${u.mean_return_pct}`);
+  if (u.stdev_return_pct !== null) parts.push(`sample standard deviation ${u.stdev_return_pct}`);
+  if (u.stderr_return_pct !== null) parts.push(`standard error ${u.stderr_return_pct}`);
+  if (u.interval !== null) {
+    parts.push(
+      `interval ${u.interval.low_return_pct} to ${u.interval.high_return_pct} (z = ${u.interval.z})`,
+    );
+  }
+  return parts.join("; ");
+}
+
+type UncertaintyLineProps = {
+  load: AnalyticsLoad | null;
+  canLoad: boolean;
+  onLoad: () => void;
+};
+
+/**
+ * The uncertainty of the per-round-trip return, beside the round-trip sample
+ * line (F20). It reads the job's analytics side-car on request, the same
+ * read as Trades and risk; a side-car written before the block existed, or
+ * none at all, reads unavailable.
+ */
+function UncertaintyLine({ load, canLoad, onLoad }: UncertaintyLineProps): JSX.Element {
+  let text: string;
+  let title: string | undefined;
+  if (!canLoad || load?.status === "unavailable") {
+    text = `${UNCERTAINTY_PREFIX}: uncertainty unavailable`;
+  } else if (load === null) {
+    text = `${UNCERTAINTY_PREFIX}: uncertainty not loaded`;
+  } else if (load.status === "loading") {
+    text = `${UNCERTAINTY_PREFIX}: uncertainty loading`;
+  } else if (load.status === "failed") {
+    text = `${UNCERTAINTY_PREFIX}: uncertainty read failed`;
+  } else if (load.analytics.uncertainty == null) {
+    text = `${UNCERTAINTY_PREFIX}: uncertainty unavailable`;
+  } else {
+    text = describeUncertainty(load.analytics.uncertainty);
+    title = uncertaintyTitle(load.analytics.uncertainty) || undefined;
+  }
+  const showButton =
+    canLoad && (load === null || load.status === "loading" || load.status === "failed");
+  return (
+    <div className="kbot-research__uncertainty" data-testid="research-result-uncertainty">
+      <p
+        className="kbot-research__panel-note kbot-research__uncertainty-text"
+        data-testid="research-result-uncertainty-text"
+        title={title}
+      >
+        {text}
+      </p>
+      {showButton ? (
+        <button
+          type="button"
+          className="kbot-research__action"
+          data-testid="research-result-uncertainty-load"
+          aria-busy={load?.status === "loading"}
+          disabled={load?.status === "loading"}
+          onClick={onLoad}
+        >
+          {load?.status === "loading" ? UNCERTAINTY_LOADING_LABEL : UNCERTAINTY_LOAD_LABEL}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 type AnalyticsPanelProps = {
   load: AnalyticsLoad | null;
   canLoad: boolean;
@@ -3075,5 +3658,3079 @@ function TraceList({
         </div>
       </div>
     </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Batch over fixed dates (F21)
+// ---------------------------------------------------------------------------
+
+const BATCH_TITLE = "Batch over fixed dates";
+const BATCH_NOTE =
+  "Run this strategy over up to 8 fixed windows, one after another. Each window " +
+  "takes the dataset path, From and To set above, and the venue, pair and " +
+  "timeframe set here. Fee, slippage and holdout come from the setup. Every " +
+  "window is recorded, refused ones included.";
+const BATCH_NO_STRATEGY_ERROR = "Enter a pack path above, or open a saved revision, to run a batch.";
+const BATCH_EMPTY_COPY = "No windows yet. Set a dataset and window above, then add it.";
+const BATCH_SUBMIT_BUSY_LABEL = "Submitting batch…";
+const BATCH_LOADING_LABEL = "Loading batch…";
+const BATCH_POLL_MS = 250;
+/**
+ * Reads of the batch job that may fail in a row (about ten seconds) before
+ * the panel stops following it. A job that answers is followed for as long
+ * as it runs, however long that is.
+ */
+const BATCH_UNREADABLE_LIMIT = 40;
+const BATCH_TERMINAL_STATES: ReadonlySet<string> = new Set([
+  "succeeded",
+  "failed",
+  "cancelled",
+  "interrupted",
+]);
+/** The engine's honesty labels, in words; an unknown label is not shown. */
+const BATCH_LABEL_WORDS: Readonly<Record<string, string>> = { simulated: "Simulated" };
+const BATCH_STATE_WORDS: Readonly<Record<string, string>> = {
+  queued: "Batch queued",
+  running: "Batch running",
+  cancelling: "Batch cancelling",
+  succeeded: "Batch finished",
+  failed: "Batch failed",
+  cancelled: "Batch cancelled",
+  interrupted: "Batch stopped by a restart",
+};
+/**
+ * The four M28.10 result cells a batch row shows (`buildMetricCells`), each
+ * under its own per-row test id.
+ */
+const BATCH_METRIC_CELLS: ReadonlyArray<{ testId: string; key: string }> = [
+  { testId: "research-result-total-return-pct", key: "total-return-pct" },
+  { testId: "research-result-max-drawdown", key: "max-drawdown" },
+  { testId: "research-result-trade-count", key: "trade-count" },
+  { testId: "research-result-buy-and-hold-return-pct", key: "buy-and-hold-return-pct" },
+];
+
+/** A member's four result cells, read from its receipt by the single result's own readers. */
+function batchMetricCells(receipt: Record<string, unknown> | null): MetricCell[] {
+  const cells = buildMetricCells(receipt ?? {});
+  return BATCH_METRIC_CELLS.map(
+    ({ testId }) => cells.find((cell) => cell.testId === testId) as MetricCell,
+  );
+}
+
+/** The engine's code for a member whose run ended after the batch was cancelled. */
+const BATCH_MEMBER_CANCELLED = "cancelled";
+
+function isCancelledMember(member: ResearchBatchMember): boolean {
+  return member.status === "refused" && member.code === BATCH_MEMBER_CANCELLED;
+}
+
+function batchMemberResult(member: ResearchBatchMember): string {
+  if (member.status === "ok") {
+    return "Scored";
+  }
+  if (member.status === "not_run") {
+    return "Not run";
+  }
+  if (isCancelledMember(member)) {
+    return `Cancelled: ${member.message ?? "The batch was cancelled before this member's result was kept."}`;
+  }
+  const code = member.code ?? "refused";
+  return `Refused (${code}): ${member.message ?? "This member was refused."}`;
+}
+
+function describeBatch(batch: ResearchBatch): string {
+  const count = (status: ResearchBatchMember["status"]): number =>
+    batch.members.filter((member) => member.status === status).length;
+  const cancelled = batch.members.filter(isCancelledMember).length;
+  const state = BATCH_STATE_WORDS[batch.state] ?? `Batch ${batch.state}`;
+  const parts = [`${count("ok")} of ${batch.members.length} scored`, `${count("refused") - cancelled} refused`];
+  if (cancelled > 0) {
+    parts.push(`${cancelled} cancelled`);
+  }
+  parts.push(`${count("not_run")} not run`);
+  return `${state}: ${parts.join(", ")}.`;
+}
+
+function describeBatchProgress(
+  progress: { done: number; total: number; unit: string } | null,
+): string {
+  if (progress === null || progress.unit !== "member") {
+    return "Waiting for the batch…";
+  }
+  return `Running the batch: ${progress.done} of ${progress.total} windows done…`;
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+const BATCH_RESULT_COLUMN = "Result";
+const BATCH_COVERAGE_COLUMN = "Data coverage";
+const BATCH_RUN_ID_COLUMN = "Run id";
+
+/** The batch members' run labels (GET /api/v1/jobs/{id}/label), read once the batch is shown. */
+type MemberLabelsLoad =
+  | { status: "loading" }
+  | { status: "loaded"; labels: Array<string | null> }
+  | { status: "unavailable" }
+  | { status: "failed" };
+
+/**
+ * A member's development or confirmation label, as the server derived it
+ * from the member's own run record; `null` for a member that never ran
+ * (it has no record, so no label).
+ */
+function batchMemberLabel(labels: MemberLabelsLoad | null, index: number): string | null {
+  if (labels === null || labels.status === "unavailable") {
+    return "label unavailable";
+  }
+  switch (labels.status) {
+    case "loading":
+      return "label loading";
+    case "failed":
+      return "label read failed";
+    case "loaded":
+      return index < labels.labels.length ? labels.labels[index] : "label unavailable";
+  }
+}
+
+/**
+ * One member's row: its window, result, the four result cells, coverage and
+ * run id. Each cell carries its column's name in `data-label`, which the
+ * phone layout shows beside the value; the explicit table roles keep the
+ * row a table row when that layout stops drawing it as one. The member's
+ * development or confirmation label sits in its row header, under the
+ * window, so the table keeps its columns.
+ */
+function BatchMemberRow({
+  member,
+  label,
+}: {
+  member: ResearchBatchMember;
+  label: string | null;
+}): JSX.Element {
+  const id = `research-batch-member-${member.index}`;
+  const coverage = member.coverage === null ? "unavailable" : researchCoverageLine(member.coverage);
+  return (
+    <tr
+      role="row"
+      data-testid={id}
+      className={`kbot-research__batch-row kbot-research__batch-row--${member.status}`}
+    >
+      <th scope="row" role="rowheader" data-testid={`${id}-window`}>
+        <span className="kbot-research__batch-member-market">
+          {`${member.index + 1}. ${member.venue} ${member.pair} ${member.timeframe}`}
+        </span>
+        <span className="kbot-research__batch-member-window">
+          <TradeTime ms={member.from_ms} /> to <TradeTime ms={member.to_ms} />
+        </span>
+        {label !== null ? (
+          <span className="kbot-research__batch-member-run-label" data-testid={`${id}-label`}>
+            {label}
+          </span>
+        ) : null}
+      </th>
+      <td
+        role="cell"
+        data-testid={`${id}-result`}
+        data-label={BATCH_RESULT_COLUMN}
+        className="kbot-research__batch-wrap kbot-research__batch-result-cell"
+      >
+        {batchMemberResult(member)}
+      </td>
+      {batchMetricCells(member.receipt).map((cell, position) => (
+        <td
+          role="cell"
+          key={BATCH_METRIC_CELLS[position].key}
+          data-testid={`${id}-${BATCH_METRIC_CELLS[position].key}`}
+          data-label={cell.label}
+          title={cell.title}
+          className={cell.value === "unavailable" ? "kbot-research__per-year-value--unavailable" : undefined}
+        >
+          {cell.value}
+        </td>
+      ))}
+      <td
+        role="cell"
+        data-testid={`${id}-coverage`}
+        data-label={BATCH_COVERAGE_COLUMN}
+        className="kbot-research__batch-wrap"
+        title={member.coverage === null ? undefined : researchCoverageMissingTitle(member.coverage)}
+      >
+        {coverage}
+      </td>
+      <td
+        role="cell"
+        data-testid={`${id}-run-id`}
+        data-label={BATCH_RUN_ID_COLUMN}
+        className="kbot-research__batch-run-id"
+      >
+        {member.run_id ?? "unavailable"}
+      </td>
+    </tr>
+  );
+}
+
+/** Every member of a batch, one row each, labelled simulated (KRELL-SIGNAL-20261010). */
+function BatchTable({
+  batch,
+  memberLabels,
+}: {
+  batch: ResearchBatch;
+  memberLabels: MemberLabelsLoad | null;
+}): JSX.Element {
+  const labels = batch.labels
+    .map((label) => BATCH_LABEL_WORDS[label])
+    .filter((label): label is string => label !== undefined);
+  const headers = batchMetricCells(null);
+  return (
+    <div className="kbot-research__batch-result" data-testid="research-batch-result">
+      {labels.length > 0 ? (
+        <ul className="kbot-research__batch-labels" aria-label="Result labels">
+          {labels.map((label) => (
+            <li key={label} className="kbot-research__batch-label" data-testid="research-batch-label">
+              {label}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <p className="kbot-research__result-honesty" data-testid="research-batch-honesty">
+        {RESULT_HONESTY_COPY}
+      </p>
+      <p className="kbot-research__status" data-testid="research-batch-summary">
+        {describeBatch(batch)}
+      </p>
+      <div className="kbot-research__per-year-scroll kbot-research__batch-scroll">
+        <table
+          role="table"
+          className="kbot-research__per-year-table kbot-research__batch-table"
+          data-testid="research-batch-table"
+          aria-label="Batch members"
+        >
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">Window</th>
+              <th scope="col" role="columnheader">{BATCH_RESULT_COLUMN}</th>
+              {headers.map((cell) => (
+                <th scope="col" role="columnheader" key={cell.testId} title={cell.source}>
+                  {cell.label}
+                </th>
+              ))}
+              <th scope="col" role="columnheader">{BATCH_COVERAGE_COLUMN}</th>
+              <th scope="col" role="columnheader">{BATCH_RUN_ID_COLUMN}</th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            {batch.members.map((member) => (
+              <BatchMemberRow
+                key={member.index}
+                member={member}
+                label={batchMemberLabel(memberLabels, member.index)}
+              />
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+type BatchLoad =
+  | { status: "waiting"; progress: { done: number; total: number; unit: string } | null }
+  | { status: "loading" }
+  | { status: "loaded"; batch: ResearchBatch }
+  | { status: "unavailable" }
+  | { status: "failed"; message: string };
+
+type BatchPanelProps = {
+  client: ResearchClient;
+  revisionId: string | null;
+  packPath: string;
+  datasetPath: string;
+  fromMs: string;
+  toMs: string;
+  feeBps: string;
+  slippageBps: string;
+  holdoutFrom: string;
+  holdoutTo: string;
+  market: PackMarket | undefined;
+};
+
+/**
+ * Batch research over fixed dates (F21, KRELL-SIGNAL-20261010). Each window
+ * added here is one member of a research.batch job: the setup's dataset path
+ * and window, with this panel's venue, pair and timeframe. The batch runs the
+ * members one after another on this machine and records every one, refused
+ * ones included; the table shows each from its own receipt.
+ */
+function BatchPanel({
+  client,
+  revisionId,
+  packPath,
+  datasetPath,
+  fromMs,
+  toMs,
+  feeBps,
+  slippageBps,
+  holdoutFrom,
+  holdoutTo,
+  market,
+}: BatchPanelProps): JSX.Element {
+  const [venue, setVenue] = useState("");
+  const [pair, setPair] = useState("");
+  const [timeframe, setTimeframe] = useState("");
+  const [members, setMembers] = useState<BatchMemberRequest[]>([]);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  // The batch job the panel follows; a newer batch or unmount stops the old poll.
+  const followed = useRef<string | null>(null);
+  const [load, setLoad] = useState<BatchLoad | null>(null);
+  const [memberLabels, setMemberLabels] = useState<MemberLabelsLoad | null>(null);
+  const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  // The strategy's own market fills the venue and pair; either can be changed.
+  const marketVenue = market?.venue;
+  const marketPair = market?.pair;
+  useEffect(() => {
+    if (marketVenue === undefined || marketPair === undefined) {
+      return;
+    }
+    setVenue(RESEARCH_BATCH_VENUES.includes(marketVenue) ? marketVenue : "");
+    setPair(marketPair);
+  }, [marketVenue, marketPair]);
+
+  useEffect(
+    () => () => {
+      followed.current = null;
+    },
+    [],
+  );
+
+  const handleAdd = (): void => {
+    if (members.length >= RESEARCH_BATCH_MAX_MEMBERS) {
+      setFormError(`A batch holds at most ${RESEARCH_BATCH_MAX_MEMBERS} windows.`);
+      return;
+    }
+    if (datasetPath.trim() === "") {
+      setFormError("Enter a dataset path above to add this window.");
+      return;
+    }
+    const from = parseRequiredIntegerField(fromMs, "From must be an integer timestamp");
+    if (!from.ok) {
+      setFormError(from.error);
+      return;
+    }
+    const to = parseRequiredIntegerField(toMs, "To must be an integer timestamp");
+    if (!to.ok) {
+      setFormError(to.error);
+      return;
+    }
+    if (from.value < 0 || to.value < 0) {
+      setFormError("From and To must be 0 or later for a batch window.");
+      return;
+    }
+    if (from.value > to.value) {
+      setFormError("From must be less than or equal to To for the inclusive scored window");
+      return;
+    }
+    if (!RESEARCH_BATCH_VENUES.includes(venue)) {
+      setFormError(`Pick the window's venue: ${RESEARCH_BATCH_VENUES.join(" or ")}.`);
+      return;
+    }
+    if (pair.trim() === "") {
+      setFormError("Enter the window's pair, for example SUIUSD.");
+      return;
+    }
+    if (timeframe.trim() === "") {
+      setFormError("Enter the window's timeframe, for example 1h.");
+      return;
+    }
+    setFormError(null);
+    setMembers((previous) => [
+      ...previous,
+      {
+        datasetPath,
+        fromMs: from.value,
+        toMs: to.value,
+        venue,
+        pair: pair.trim(),
+        timeframe: timeframe.trim(),
+      },
+    ]);
+  };
+
+  // Each member's development or confirmation label, from the server.
+  const readMemberLabels = async (id: string): Promise<void> => {
+    const getRunLabel = client.getRunLabel;
+    if (getRunLabel === undefined) {
+      setMemberLabels({ status: "unavailable" });
+      return;
+    }
+    setMemberLabels({ status: "loading" });
+    try {
+      const read = await getRunLabel.call(client, id);
+      if (followed.current === id) {
+        setMemberLabels(
+          read === null || read.members === null
+            ? { status: "unavailable" }
+            : { status: "loaded", labels: read.members },
+        );
+      }
+    } catch {
+      if (followed.current === id) {
+        setMemberLabels({ status: "failed" });
+      }
+    }
+  };
+
+  const readBatch = async (id: string): Promise<void> => {
+    const getBatch = client.getBatch;
+    if (getBatch === undefined) {
+      return;
+    }
+    setLoad({ status: "loading" });
+    try {
+      const batch = await getBatch.call(client, id);
+      if (followed.current === id) {
+        setLoad(batch === null ? { status: "unavailable" } : { status: "loaded", batch });
+        if (batch !== null) {
+          void readMemberLabels(id);
+        }
+      }
+    } catch (err) {
+      if (followed.current === id) {
+        setLoad({ status: "failed", message: errorText(err) });
+      }
+    }
+  };
+
+  const follow = async (id: string): Promise<void> => {
+    let unreadable = 0;
+    for (;;) {
+      if (followed.current !== id) {
+        return;
+      }
+      let snap: Awaited<ReturnType<ResearchClient["getJob"]>> = null;
+      try {
+        snap = await client.getJob(id);
+      } catch {
+        snap = null;
+      }
+      if (followed.current !== id) {
+        return;
+      }
+      if (snap !== null && BATCH_TERMINAL_STATES.has(snap.state)) {
+        if (snap.state === "failed") {
+          setJobError(snap.error ?? { code: "job_failed", message: "job failed" });
+        }
+        // Members already done stay recorded, whatever state the batch ended in.
+        await readBatch(id);
+        return;
+      }
+      if (snap === null) {
+        unreadable += 1;
+        if (unreadable >= BATCH_UNREADABLE_LIMIT) {
+          setLoad({ status: "failed", message: "the batch job could not be read" });
+          return;
+        }
+      } else {
+        unreadable = 0;
+        // Still running: keep following it, with Cancel batch on offer.
+        setLoad({ status: "waiting", progress: snap.progress ?? null });
+      }
+      await new Promise((resolve) => setTimeout(resolve, BATCH_POLL_MS));
+    }
+  };
+
+  const handleRun = async (): Promise<void> => {
+    const submitBatch = client.submitBatch;
+    if (submitInFlight.current || submitBatch === undefined) {
+      return;
+    }
+    if (members.length === 0) {
+      setFormError("Add at least one window to run a batch.");
+      return;
+    }
+    // A batch runs one strategy: the saved revision, or else the typed pack path.
+    if (!revisionId && packPath.trim() === "") {
+      setFormError(BATCH_NO_STRATEGY_ERROR);
+      return;
+    }
+    const fee = parseRequiredIntegerField(feeBps, "Fee basis points must be a nonnegative integer");
+    if (!fee.ok || fee.value < 0) {
+      setFormError("Fee basis points must be a nonnegative integer");
+      return;
+    }
+    const request: BatchRunRequest = { feeBps: fee.value, members };
+    if (slippageBps.trim() !== "") {
+      const slippage = parseRequiredIntegerField(slippageBps, SLIPPAGE_ERROR);
+      if (!slippage.ok || slippage.value < 0) {
+        setFormError(SLIPPAGE_ERROR);
+        return;
+      }
+      request.slippageBps = slippage.value;
+    }
+    const holdoutFromText = holdoutFrom.trim();
+    const holdoutToText = holdoutTo.trim();
+    if ((holdoutFromText === "") !== (holdoutToText === "")) {
+      setFormError("holdout bounds must both be set");
+      return;
+    }
+    if (holdoutFromText !== "") {
+      const fromField = parseRequiredIntegerField(holdoutFromText, "Holdout from must be a finite safe integer");
+      if (!fromField.ok) {
+        setFormError(fromField.error);
+        return;
+      }
+      const toField = parseRequiredIntegerField(holdoutToText, "Holdout to must be a finite safe integer");
+      if (!toField.ok) {
+        setFormError(toField.error);
+        return;
+      }
+      request.holdoutFromMs = fromField.value;
+      request.holdoutToMs = toField.value;
+    }
+    if (revisionId) {
+      request.revisionId = revisionId;
+    } else {
+      request.packPath = packPath;
+    }
+    setFormError(null);
+    setJobError(null);
+    setCancelError(null);
+    setMemberLabels(null);
+    submitInFlight.current = true;
+    setSubmitting(true);
+    try {
+      const summary = await submitBatch.call(client, request);
+      followed.current = summary.id;
+      setJobId(summary.id);
+      setLoad({ status: "waiting", progress: null });
+      void follow(summary.id);
+    } catch (err) {
+      setJobError({
+        code: "submit_failed",
+        message: `Could not submit the batch (${errorText(err)}) — check the workstation is running.`,
+      });
+    } finally {
+      submitInFlight.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async (): Promise<void> => {
+    if (jobId === null) {
+      return;
+    }
+    setCancelError(null);
+    try {
+      await client.cancelJob(jobId);
+    } catch (err) {
+      setCancelError(
+        `Cancel batch failed: ${errorText(err)} — the batch may still be running; check its state before retrying`,
+      );
+    }
+  };
+
+  const waiting = load?.status === "waiting";
+  return (
+    <section
+      className="kbot-research__panel kbot-research__batch"
+      data-testid="research-batch"
+      aria-labelledby="kbot-research-batch-title"
+    >
+      <h2 className="kbot-research__panel-title" id="kbot-research-batch-title">
+        {BATCH_TITLE}
+      </h2>
+      <p className="kbot-research__panel-note">{BATCH_NOTE}</p>
+      <div className="kbot-research__batch-market">
+        <label className="kbot-research__field" htmlFor="kbot-research-batch-venue">
+          <span className="kbot-research__field-label">Venue</span>
+          <select
+            id="kbot-research-batch-venue"
+            className="kbot-research__input"
+            value={venue}
+            onChange={(event: ChangeEvent<HTMLSelectElement>) => setVenue(event.target.value)}
+          >
+            <option value="">Choose a venue</option>
+            {RESEARCH_BATCH_VENUES.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="kbot-research__field" htmlFor="kbot-research-batch-pair">
+          <span className="kbot-research__field-label">Pair</span>
+          <input
+            id="kbot-research-batch-pair"
+            className="kbot-research__input"
+            type="text"
+            value={pair}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setPair(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className="kbot-research__field" htmlFor="kbot-research-batch-timeframe">
+          <span className="kbot-research__field-label">Timeframe</span>
+          <input
+            id="kbot-research-batch-timeframe"
+            className="kbot-research__input"
+            type="text"
+            placeholder="1h"
+            value={timeframe}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setTimeframe(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+      </div>
+      {members.length === 0 ? (
+        <p className="kbot-research__hint" data-testid="research-batch-empty">
+          {BATCH_EMPTY_COPY}
+        </p>
+      ) : (
+        <ol
+          className="kbot-research__batch-draft"
+          data-testid="research-batch-draft"
+          aria-label="Windows in this batch"
+        >
+          {members.map((member, index) => (
+            <li
+              key={`${index}-${member.fromMs}-${member.toMs}`}
+              className="kbot-research__batch-draft-item"
+              data-testid={`research-batch-draft-${index}`}
+            >
+              <span className="kbot-research__batch-draft-text">
+                <span>{`${index + 1}. ${member.venue} ${member.pair} ${member.timeframe}`}</span>
+                <span>
+                  <TradeTime ms={member.fromMs} /> to <TradeTime ms={member.toMs} />
+                </span>
+                <span className="kbot-research__batch-draft-dataset">{member.datasetPath}</span>
+              </span>
+              <button
+                type="button"
+                className="kbot-research__action"
+                aria-label={`Remove window ${index + 1}`}
+                onClick={() => setMembers((previous) => previous.filter((_, at) => at !== index))}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ol>
+      )}
+      <div className="kbot-research__runbar kbot-research__batch-actions">
+        <button
+          type="button"
+          className="kbot-research__action"
+          data-testid="research-batch-add"
+          onClick={handleAdd}
+        >
+          Add this window
+        </button>
+        <button
+          type="button"
+          className="kbot-research__action"
+          data-testid="research-batch-run"
+          aria-busy={submitting}
+          disabled={submitting}
+          onClick={() => {
+            void handleRun();
+          }}
+        >
+          {submitting
+            ? BATCH_SUBMIT_BUSY_LABEL
+            : `Run batch (${members.length} of ${RESEARCH_BATCH_MAX_MEMBERS} windows)`}
+        </button>
+        {jobId !== null && waiting ? (
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-batch-cancel"
+            onClick={() => {
+              void handleCancel();
+            }}
+          >
+            Cancel batch
+          </button>
+        ) : null}
+        {jobId !== null ? (
+          <p className="kbot-research__job" data-testid="research-batch-job-id">
+            <b>batch job</b> {jobId}
+          </p>
+        ) : null}
+      </div>
+      {formError !== null ? (
+        <p className="kbot-research__error" role="alert" data-testid="research-batch-error">
+          {formError}
+        </p>
+      ) : null}
+      {cancelError !== null ? (
+        <p className="kbot-research__error" role="alert" data-testid="research-batch-cancel-error">
+          {cancelError}
+        </p>
+      ) : null}
+      {jobError !== null ? (
+        <p className="kbot-research__error" role="alert" data-testid="research-batch-job-error">
+          {summarizeResearchJobError(jobError).label}: {jobError.message}
+        </p>
+      ) : null}
+      {load?.status === "waiting" || load?.status === "loading" ? (
+        <p className="kbot-research__status" data-testid="research-batch-status" aria-live="polite">
+          <span className="kbot-research__status-dot" aria-hidden="true" />
+          {load.status === "waiting" ? describeBatchProgress(load.progress) : BATCH_LOADING_LABEL}
+        </p>
+      ) : null}
+      {load?.status === "unavailable" ? (
+        <p className="kbot-research__status" data-testid="research-batch-unavailable">
+          This batch has no recorded members.
+        </p>
+      ) : null}
+      {load?.status === "failed" ? (
+        <>
+          <p className="kbot-research__error" role="alert" data-testid="research-batch-read-error">
+            Reading the batch failed ({load.message}) — use Load batch to retry
+          </p>
+          {jobId !== null ? (
+            <button
+              type="button"
+              className="kbot-research__action"
+              data-testid="research-batch-load"
+              onClick={() => {
+                void readBatch(jobId);
+              }}
+            >
+              Load batch
+            </button>
+          ) : null}
+        </>
+      ) : null}
+      {load?.status === "loaded" ? <BatchTable batch={load.batch} memberLabels={memberLabels} /> : null}
+    </section>
+  );
+}
+// ---------------------------------------------------------------------------
+// Parameter and cost sweep (F24)
+// ---------------------------------------------------------------------------
+
+const SWEEP_TITLE = "Parameter and cost sweep";
+const SWEEP_SUMMARY = "Backtest · simulated · every trial on record";
+const SWEEP_NOTE =
+  "Runs every value the strategy's pack declares under parameters, at each cost scenario, " +
+  `one trial at a time: at most ${RESEARCH_SWEEP_MAX_TRIALS} trials and 15 minutes. The dataset, window, ` +
+  "market and holdout come from the setup. The best trial is picked on the setup's window only; " +
+  "a locked holdout is then scored once, for that trial, and recorded as a reveal.";
+const SWEEP_BASIS = "Backtest, simulated: never market performance.";
+const SWEEP_COSTS_NOTE =
+  "Without cost scenarios the sweep runs at the setup's fee and slippage. The best trial is picked " +
+  "under the first scenario; the others show which parameters win under them.";
+const SWEEP_NO_STRATEGY_ERROR = "Enter a pack path above, or open a saved revision, to run a sweep.";
+const SWEEP_NO_DATASET_ERROR = "Enter a dataset path above to run a sweep.";
+const SWEEP_SUBMIT_BUSY_LABEL = "Submitting sweep…";
+const SWEEP_LOADING_LABEL = "Loading sweep…";
+const SWEEP_POLL_MS = 250;
+/** Reads of the sweep job that may fail in a row (about ten seconds) before the panel stops following it. */
+const SWEEP_UNREADABLE_LIMIT = 40;
+const SWEEP_LABEL_WORDS: Readonly<Record<string, string>> = { simulated: "Simulated" };
+const SWEEP_STATE_WORDS: Readonly<Record<string, string>> = {
+  queued: "Sweep queued",
+  running: "Sweep running",
+  cancelling: "Sweep cancelling",
+  succeeded: "Sweep finished",
+  failed: "Sweep failed",
+  cancelled: "Sweep cancelled",
+  interrupted: "Sweep stopped by a restart",
+};
+const SWEEP_TRIAL_STATE_WORDS: Readonly<Record<string, string>> = {
+  succeeded: "Scored",
+  failed: "Failed",
+  cancelled: "Cancelled",
+  not_run: "Not run",
+};
+const SWEEP_SCENARIO_BPS_ERROR = `Scenario fee and slippage must be whole basis points from 0 to ${RESEARCH_SWEEP_MAX_SCENARIO_BPS}.`;
+
+function sweepMetric(key: string): (typeof RESEARCH_SWEEP_SELECTION_METRICS)[number] | undefined {
+  return RESEARCH_SWEEP_SELECTION_METRICS.find((metric) => metric.key === key);
+}
+
+/** A selection metric's value on screen, rounded through the shared format helpers; its exact value is the title. */
+function sweepMetricText(metricKey: string, value: number | null): { text: string; title: string | undefined } {
+  if (value === null) {
+    return { text: "unavailable", title: undefined };
+  }
+  const percent = sweepMetric(metricKey)?.percent ?? false;
+  const shown = percent ? formatPercent(value) : roundHalfEven(String(value), 2);
+  return { text: shown ?? "unavailable", title: String(value) };
+}
+
+function sweepParametersText(parameters: Record<string, number>): string {
+  const entries = Object.entries(parameters);
+  return entries.length === 0 ? "the pack as written" : entries.map(([path, value]) => `${path} ${value}`).join(", ");
+}
+
+function sweepCostsText(fee: number | null, slippage: number | null): string {
+  const feeText = fee === null ? "the default fee" : `fee ${fee} bps`;
+  const slippageText = slippage === null ? "the default slippage" : `slippage ${slippage} bps`;
+  return `${feeText}, ${slippageText}`;
+}
+
+function sweepScenarioText(scenario: ResearchSweepScenario): string {
+  return `Scenario ${scenario.index + 1} (${sweepCostsText(scenario.fee_bps, scenario.slippage_bps)})`;
+}
+
+/** A trial's result in plain words; its code stays under Details (`SweepCodeDetails`). */
+function sweepTrialResult(trial: ResearchSweepTrial): string {
+  const state = SWEEP_TRIAL_STATE_WORDS[trial.state] ?? trial.state;
+  if (trial.state === "succeeded" || trial.state === "not_run") {
+    return state;
+  }
+  return `${state}: ${trial.message ?? "This trial did not score."}`;
+}
+
+/** The engine's code for a result, one click away under Details, never in the words themselves. */
+function SweepCodeDetails({ code, testId }: { code: string | null; testId: string }): JSX.Element | null {
+  if (code === null) {
+    return null;
+  }
+  return (
+    <details className="kbot-research__sweep-code" data-testid={testId}>
+      <summary>Details</summary>
+      <span>
+        Code <code>{code}</code>
+      </span>
+    </details>
+  );
+}
+
+function describeSweepProgress(progress: { done: number; total: number; unit: string } | null): string {
+  if (progress === null || progress.unit !== "trial") {
+    return "Waiting for the sweep…";
+  }
+  return `Running the sweep: ${progress.done} of ${progress.total} trials done…`;
+}
+
+function SweepRefText({
+  metricKey,
+  reference,
+  testId,
+}: {
+  metricKey: string;
+  reference: ResearchSweepRef;
+  testId: string;
+}): JSX.Element {
+  const metric = sweepMetricText(metricKey, reference.metric_value);
+  return (
+    <span data-testid={testId}>
+      {`${reference.trial_id} · ${sweepParametersText(reference.parameters)} · `}
+      <span title={metric.title} data-testid={`${testId}-value`}>
+        {metric.text}
+      </span>
+    </span>
+  );
+}
+
+/** The sweep's result: labels, the best beside the trial count, the holdout, the neighbours, the best per scenario and every trial. */
+function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
+  const labels = sweep.labels
+    .map((label) => SWEEP_LABEL_WORDS[label])
+    .filter((label): label is string => label !== undefined);
+  const metric = sweepMetric(sweep.selection.metric);
+  const metricLabel = metric?.label ?? sweep.selection.metric;
+  const direction = sweep.selection.direction === "lower" ? "lower is better" : "higher is better";
+  const ran = sweep.trials.filter((trial) => trial.state !== "not_run").length;
+  const state = SWEEP_STATE_WORDS[sweep.state] ?? `Sweep ${sweep.state}`;
+  const holdout = sweep.holdout;
+  const holdoutMetric = holdout === null ? null : sweepMetricText(sweep.selection.metric, holdout.metric_value);
+  return (
+    <div className="kbot-research__sweep-result" data-testid="research-sweep-result">
+      <ul className="kbot-research__batch-labels" aria-label="Result labels">
+        {labels.map((label) => (
+          <li key={label} className="kbot-research__batch-label" data-testid="research-sweep-label">
+            {label}
+          </li>
+        ))}
+        <li className="kbot-research__batch-label" data-testid="research-sweep-basis">
+          {sweep.basis === "backtest" ? "Backtest" : sweep.basis}
+        </li>
+      </ul>
+      <p className="kbot-research__result-honesty" data-testid="research-sweep-honesty">
+        {RESULT_HONESTY_COPY}
+      </p>
+      <p className="kbot-research__status" data-testid="research-sweep-summary">
+        {`${state}: ${ran} of ${sweep.trial_count} trials on record.`}
+      </p>
+      {sweep.note !== null ? (
+        <p className="kbot-research__sweep-note" data-testid="research-sweep-note">
+          {sweep.note}
+        </p>
+      ) : null}
+      <p className="kbot-research__sweep-best" data-testid="research-sweep-best-line">
+        <span className="kbot-research__sweep-count" data-testid="research-sweep-trial-count">
+          {`${sweep.trial_count} trials`}
+        </span>
+        <span aria-hidden="true"> · </span>
+        {sweep.best !== null ? (
+          <span>
+            {"Best: "}
+            <SweepRefText metricKey={sweep.selection.metric} reference={sweep.best} testId="research-sweep-best" />
+          </span>
+        ) : (
+          <span data-testid="research-sweep-best">
+            {sweep.complete
+              ? `No trial has a ${metricLabel} to rank, so none is best.`
+              : "No best trial: the sweep did not run every trial."}
+          </span>
+        )}
+      </p>
+      <p className="kbot-research__panel-note" data-testid="research-sweep-selection">
+        {`Picked by ${metricLabel} (${direction}) under scenario ${sweep.selection.cost_scenario + 1}, on the setup's window only. A tie goes to the earliest trial.`}
+      </p>
+      {holdout !== null ? (
+        <div className="kbot-research__sweep-holdout" data-testid="research-sweep-holdout">
+          {holdout.status === "scored" && holdoutMetric !== null ? (
+            <>
+              {`Holdout scored once, for ${holdout.trial_id ?? "the best trial"}: ${metricLabel} `}
+              <span title={holdoutMetric.title} data-testid="research-sweep-holdout-value">
+                {holdoutMetric.text}
+              </span>
+              {holdout.label !== null ? (
+                <span className="kbot-research__batch-member-run-label" data-testid="research-sweep-holdout-label">
+                  {holdout.label}
+                </span>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <span data-testid="research-sweep-holdout-words">
+                {holdout.message ?? "The holdout was not scored."}
+              </span>
+              <SweepCodeDetails code={holdout.code} testId="research-sweep-holdout-details" />
+            </>
+          )}
+        </div>
+      ) : null}
+      {sweep.neighbours.length > 0 ? (
+        <div className="kbot-research__sweep-group" role="group" aria-labelledby="kbot-research-sweep-neighbours-title">
+          <p className="kbot-research__sweep-heading" id="kbot-research-sweep-neighbours-title">
+            One declared step from the best
+          </p>
+          <ul className="kbot-research__sweep-list" data-testid="research-sweep-neighbours">
+            {sweep.neighbours.map((neighbour) => (
+              <li key={neighbour.path} data-testid={`research-sweep-neighbour-${neighbour.path}`}>
+                <span className="kbot-research__sweep-path">{`${neighbour.path} (best ${neighbour.best_value})`}</span>
+                {(["lower", "higher"] as const).map((side) => {
+                  const step = neighbour[side];
+                  const testId = `research-sweep-neighbour-${neighbour.path}-${side}`;
+                  return (
+                    <span key={side} className="kbot-research__sweep-step">
+                      {`${side === "lower" ? "One step lower" : "One step higher"}: `}
+                      {step === null ? (
+                        <span data-testid={testId}>none declared</span>
+                      ) : (
+                        <SweepRefText metricKey={sweep.selection.metric} reference={step} testId={testId} />
+                      )}
+                    </span>
+                  );
+                })}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {sweep.best_by_cost_scenario.length > 0 ? (
+        <div className="kbot-research__sweep-group" role="group" aria-labelledby="kbot-research-sweep-cost-title">
+          <p className="kbot-research__sweep-heading" id="kbot-research-sweep-cost-title">
+            Best under each cost scenario
+          </p>
+          <ul className="kbot-research__sweep-list" data-testid="research-sweep-cost-best">
+            {sweep.best_by_cost_scenario.map((row) => (
+              <li key={row.index} data-testid={`research-sweep-cost-best-${row.index}`}>
+                <span className="kbot-research__sweep-path">{sweepScenarioText(row)}</span>
+                {row.best === null ? (
+                  <span data-testid={`research-sweep-cost-best-${row.index}-trial`}>no trial to rank</span>
+                ) : (
+                  <SweepRefText
+                    metricKey={sweep.selection.metric}
+                    reference={row.best}
+                    testId={`research-sweep-cost-best-${row.index}-trial`}
+                  />
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      <div className="kbot-research__per-year-scroll kbot-research__batch-scroll">
+        <table
+          role="table"
+          className="kbot-research__per-year-table kbot-research__batch-table kbot-research__sweep-table"
+          data-testid="research-sweep-trials"
+          aria-label="Sweep trials"
+        >
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">Trial</th>
+              <th scope="col" role="columnheader">Parameters</th>
+              <th scope="col" role="columnheader">Costs</th>
+              <th scope="col" role="columnheader">Result</th>
+              <th scope="col" role="columnheader">{metricLabel}</th>
+              <th scope="col" role="columnheader">Run id</th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            {sweep.trials.map((trial) => {
+              const id = `research-sweep-trial-${trial.trial_id}`;
+              const value = sweepMetricText(sweep.selection.metric, trial.metric_value);
+              return (
+                <tr
+                  role="row"
+                  key={trial.trial_id}
+                  data-testid={id}
+                  className={`kbot-research__batch-row kbot-research__sweep-row--${trial.state}`}
+                >
+                  <th scope="row" role="rowheader" data-testid={`${id}-id`}>
+                    <span className="kbot-research__batch-member-market">{trial.trial_id}</span>
+                    {trial.label !== null ? (
+                      <span className="kbot-research__batch-member-run-label" data-testid={`${id}-label`}>
+                        {trial.label}
+                      </span>
+                    ) : null}
+                  </th>
+                  <td
+                    role="cell"
+                    data-testid={`${id}-parameters`}
+                    data-label="Parameters"
+                    className="kbot-research__batch-wrap"
+                  >
+                    {sweepParametersText(trial.parameters)}
+                  </td>
+                  <td role="cell" data-testid={`${id}-costs`} data-label="Costs" className="kbot-research__batch-wrap">
+                    {sweepCostsText(trial.fee_bps, trial.slippage_bps)}
+                  </td>
+                  <td
+                    role="cell"
+                    data-testid={`${id}-result`}
+                    data-label="Result"
+                    className="kbot-research__batch-wrap kbot-research__batch-result-cell"
+                  >
+                    <span data-testid={`${id}-result-words`}>{sweepTrialResult(trial)}</span>
+                    {trial.state === "failed" || trial.state === "cancelled" ? (
+                      <SweepCodeDetails code={trial.code} testId={`${id}-details`} />
+                    ) : null}
+                  </td>
+                  <td
+                    role="cell"
+                    data-testid={`${id}-metric`}
+                    data-label={metricLabel}
+                    title={value.title}
+                    className={value.text === "unavailable" ? "kbot-research__per-year-value--unavailable" : undefined}
+                  >
+                    {value.text}
+                  </td>
+                  <td
+                    role="cell"
+                    data-testid={`${id}-run-id`}
+                    data-label="Run id"
+                    className="kbot-research__batch-run-id"
+                  >
+                    {trial.run_id ?? "unavailable"}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+type JobProgress = { done: number; total: number; unit: string };
+
+/**
+ * Follow a sweep or walk-forward job until it ends: `onWaiting` with its
+ * progress while it runs, `onEnded` once it reaches a terminal state, and
+ * `onUnreadable` after `SWEEP_UNREADABLE_LIMIT` failed reads in a row. It
+ * stops as soon as `isFollowed` reads false (a newer job, or unmount).
+ */
+async function followMultiRunJob(
+  client: ResearchClient,
+  id: string,
+  handlers: {
+    isFollowed: () => boolean;
+    onWaiting: (progress: JobProgress | null) => void;
+    onEnded: (snap: NonNullable<Awaited<ReturnType<ResearchClient["getJob"]>>>) => Promise<void>;
+    onUnreadable: () => void;
+  },
+): Promise<void> {
+  let unreadable = 0;
+  for (;;) {
+    if (!handlers.isFollowed()) {
+      return;
+    }
+    let snap: Awaited<ReturnType<ResearchClient["getJob"]>> = null;
+    try {
+      snap = await client.getJob(id);
+    } catch {
+      snap = null;
+    }
+    if (!handlers.isFollowed()) {
+      return;
+    }
+    if (snap !== null && BATCH_TERMINAL_STATES.has(snap.state)) {
+      await handlers.onEnded(snap);
+      return;
+    }
+    if (snap === null) {
+      unreadable += 1;
+      if (unreadable >= SWEEP_UNREADABLE_LIMIT) {
+        handlers.onUnreadable();
+        return;
+      }
+    } else {
+      unreadable = 0;
+      handlers.onWaiting(snap.progress ?? null);
+    }
+    await new Promise((resolve) => setTimeout(resolve, SWEEP_POLL_MS));
+  }
+}
+
+type SweepLoad =
+  | { status: "waiting"; progress: { done: number; total: number; unit: string } | null }
+  | { status: "loading" }
+  | { status: "loaded"; sweep: ResearchSweep }
+  | { status: "unavailable" }
+  | { status: "failed"; message: string };
+
+type SweepPanelProps = {
+  client: ResearchClient;
+  revisionId: string | null;
+  packPath: string;
+  datasetPath: string;
+  fromMs: string;
+  toMs: string;
+  feeBps: string;
+  slippageBps: string;
+  holdoutFrom: string;
+  holdoutTo: string;
+  market: PackMarket | undefined;
+};
+
+type OptionalInteger = { ok: true; value: number | undefined } | { ok: false; error: string };
+
+/** A blank field is unset; anything else must be a safe integer. */
+function parseOptionalIntegerField(raw: string, errorText: string): OptionalInteger {
+  if (raw.trim() === "") {
+    return { ok: true, value: undefined };
+  }
+  const parsed = parseRequiredIntegerField(raw, errorText);
+  return parsed.ok ? { ok: true, value: parsed.value } : parsed;
+}
+
+/**
+ * Parameter and cost sweep (F24, KRELL-SIGNAL-20261010), behind Advanced. One
+ * research.sweep job runs every variant of the pack's declared parameters at
+ * each cost scenario, one trial at a time, records every trial, picks the
+ * best by the chosen receipt metric on the setup's window only, and scores a
+ * locked holdout once for it. Every figure is a simulated backtest.
+ */
+function SweepPanel({
+  client,
+  revisionId,
+  packPath,
+  datasetPath,
+  fromMs,
+  toMs,
+  feeBps,
+  slippageBps,
+  holdoutFrom,
+  holdoutTo,
+  market,
+}: SweepPanelProps): JSX.Element {
+  const [metric, setMetric] = useState(RESEARCH_SWEEP_SELECTION_METRICS[0].key);
+  const [scenarioFee, setScenarioFee] = useState("");
+  const [scenarioSlippage, setScenarioSlippage] = useState("");
+  const [scenarios, setScenarios] = useState<SweepCostScenario[]>([]);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  // The sweep job the panel follows; a newer sweep or unmount stops the old poll.
+  const followed = useRef<string | null>(null);
+  const [load, setLoad] = useState<SweepLoad | null>(null);
+  const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  useEffect(
+    () => () => {
+      followed.current = null;
+    },
+    [],
+  );
+
+  const handleAddScenario = (): void => {
+    if (scenarios.length >= RESEARCH_SWEEP_MAX_COST_SCENARIOS) {
+      setFormError(`A sweep takes at most ${RESEARCH_SWEEP_MAX_COST_SCENARIOS} cost scenarios.`);
+      return;
+    }
+    const fee = parseRequiredIntegerField(scenarioFee, SWEEP_SCENARIO_BPS_ERROR);
+    const slippage = parseRequiredIntegerField(scenarioSlippage, SWEEP_SCENARIO_BPS_ERROR);
+    if (
+      !fee.ok ||
+      !slippage.ok ||
+      fee.value < 0 ||
+      slippage.value < 0 ||
+      fee.value > RESEARCH_SWEEP_MAX_SCENARIO_BPS ||
+      slippage.value > RESEARCH_SWEEP_MAX_SCENARIO_BPS
+    ) {
+      setFormError(SWEEP_SCENARIO_BPS_ERROR);
+      return;
+    }
+    if (scenarios.some((s) => s.feeBps === fee.value && s.slippageBps === slippage.value)) {
+      setFormError("This cost scenario is already in the list.");
+      return;
+    }
+    setFormError(null);
+    setScenarios((previous) => [...previous, { feeBps: fee.value, slippageBps: slippage.value }]);
+  };
+
+  const readSweep = async (id: string): Promise<void> => {
+    const getSweep = client.getSweep;
+    if (getSweep === undefined) {
+      return;
+    }
+    setLoad({ status: "loading" });
+    try {
+      const sweep = await getSweep.call(client, id);
+      if (followed.current === id) {
+        setLoad(sweep === null ? { status: "unavailable" } : { status: "loaded", sweep });
+      }
+    } catch (err) {
+      if (followed.current === id) {
+        setLoad({ status: "failed", message: errorText(err) });
+      }
+    }
+  };
+
+  const follow = (id: string): Promise<void> =>
+    followMultiRunJob(client, id, {
+      isFollowed: () => followed.current === id,
+      // Still running: keep following it, with Cancel sweep on offer.
+      onWaiting: (progress) => setLoad({ status: "waiting", progress }),
+      onEnded: async (snap) => {
+        if (snap.state === "failed") {
+          setJobError(snap.error ?? { code: "job_failed", message: "job failed" });
+        }
+        // Trials already done stay recorded, whatever state the sweep ended in.
+        await readSweep(id);
+      },
+      onUnreadable: () => setLoad({ status: "failed", message: "the sweep job could not be read" }),
+    });
+
+  const handleRun = async (): Promise<void> => {
+    const submitSweep = client.submitSweep;
+    if (submitInFlight.current || submitSweep === undefined) {
+      return;
+    }
+    if (!revisionId && packPath.trim() === "") {
+      setFormError(SWEEP_NO_STRATEGY_ERROR);
+      return;
+    }
+    if (datasetPath.trim() === "") {
+      setFormError(SWEEP_NO_DATASET_ERROR);
+      return;
+    }
+    const request: SweepRunRequest = { selectionMetric: metric, datasetPath };
+    const fields: Array<[OptionalInteger, (value: number | undefined) => void]> = [
+      [parseOptionalIntegerField(fromMs, "From must be an integer timestamp"), (v) => (request.fromMs = v)],
+      [parseOptionalIntegerField(toMs, "To must be an integer timestamp"), (v) => (request.toMs = v)],
+    ];
+    if (scenarios.length > 0) {
+      request.costScenarios = scenarios;
+    } else {
+      fields.push(
+        [
+          parseOptionalIntegerField(feeBps, "Fee basis points must be a nonnegative integer"),
+          (v) => (request.feeBps = v),
+        ],
+        [parseOptionalIntegerField(slippageBps, SLIPPAGE_ERROR), (v) => (request.slippageBps = v)],
+      );
+    }
+    const holdoutFromText = holdoutFrom.trim();
+    const holdoutToText = holdoutTo.trim();
+    if ((holdoutFromText === "") !== (holdoutToText === "")) {
+      setFormError("holdout bounds must both be set");
+      return;
+    }
+    fields.push(
+      [
+        parseOptionalIntegerField(holdoutFromText, "Holdout from must be a finite safe integer"),
+        (v) => (request.holdoutFromMs = v),
+      ],
+      [
+        parseOptionalIntegerField(holdoutToText, "Holdout to must be a finite safe integer"),
+        (v) => (request.holdoutToMs = v),
+      ],
+    );
+    for (const [field, assign] of fields) {
+      if (!field.ok) {
+        setFormError(field.error);
+        return;
+      }
+      assign(field.value);
+    }
+    if (revisionId) {
+      request.revisionId = revisionId;
+    } else {
+      request.packPath = packPath;
+    }
+    if (market !== undefined) {
+      request.venue = market.venue;
+      request.pair = market.pair;
+    }
+    setFormError(null);
+    setJobError(null);
+    setCancelError(null);
+    submitInFlight.current = true;
+    setSubmitting(true);
+    try {
+      const summary = await submitSweep.call(client, request);
+      followed.current = summary.id;
+      setJobId(summary.id);
+      setLoad({ status: "waiting", progress: null });
+      void follow(summary.id);
+    } catch (err) {
+      setJobError(
+        err instanceof SweepRefused
+          ? { code: err.code, message: err.message }
+          : {
+              code: "submit_failed",
+              message: `Could not submit the sweep (${errorText(err)}) — check the workstation is running.`,
+            },
+      );
+    } finally {
+      submitInFlight.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async (): Promise<void> => {
+    if (jobId === null) {
+      return;
+    }
+    setCancelError(null);
+    try {
+      await client.cancelJob(jobId);
+    } catch (err) {
+      setCancelError(
+        `Cancel sweep failed: ${errorText(err)} — the sweep may still be running; check its state before retrying`,
+      );
+    }
+  };
+
+  const waiting = load?.status === "waiting";
+  return (
+    <section className="kbot-research__panel kbot-research__sweep" data-testid="research-sweep">
+      <DisclosureSection
+        bare
+        title={SWEEP_TITLE}
+        summary={SWEEP_SUMMARY}
+        badge="Advanced"
+        badgeTone="advanced"
+        forceOpen={load !== null || jobError !== null || formError !== null}
+        data-testid="research-sweep-disclosure"
+      >
+        <p className="kbot-research__panel-note">{SWEEP_NOTE}</p>
+        <p className="kbot-research__panel-note" data-testid="research-sweep-basis-note">
+          {SWEEP_BASIS}
+        </p>
+        <label className="kbot-research__field" htmlFor="kbot-research-sweep-metric">
+          <span className="kbot-research__field-label">Pick the best by</span>
+          <select
+            id="kbot-research-sweep-metric"
+            className="kbot-research__input"
+            value={metric}
+            onChange={(event: ChangeEvent<HTMLSelectElement>) => setMetric(event.target.value)}
+          >
+            {RESEARCH_SWEEP_SELECTION_METRICS.map((option) => (
+              <option key={option.key} value={option.key}>
+                {`${option.label} (${option.direction} is better)`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="kbot-research__panel-note">{SWEEP_COSTS_NOTE}</p>
+        <div className="kbot-research__sweep-scenario">
+          <label className="kbot-research__field" htmlFor="kbot-research-sweep-fee">
+            <span className="kbot-research__field-label">Scenario fee (bps)</span>
+            <input
+              id="kbot-research-sweep-fee"
+              className="kbot-research__input"
+              type="text"
+              inputMode="numeric"
+              value={scenarioFee}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => setScenarioFee(event.target.value)}
+              autoComplete="off"
+            />
+          </label>
+          <label className="kbot-research__field" htmlFor="kbot-research-sweep-slippage">
+            <span className="kbot-research__field-label">Scenario slippage (bps)</span>
+            <input
+              id="kbot-research-sweep-slippage"
+              className="kbot-research__input"
+              type="text"
+              inputMode="numeric"
+              value={scenarioSlippage}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => setScenarioSlippage(event.target.value)}
+              autoComplete="off"
+            />
+          </label>
+        </div>
+        {scenarios.length > 0 ? (
+          <ol className="kbot-research__batch-draft" data-testid="research-sweep-scenarios" aria-label="Cost scenarios">
+            {scenarios.map((scenario, index) => (
+              <li
+                key={`${scenario.feeBps}-${scenario.slippageBps}`}
+                className="kbot-research__batch-draft-item"
+                data-testid={`research-sweep-scenario-${index}`}
+              >
+                <span className="kbot-research__batch-draft-text">
+                  {`Scenario ${index + 1}: ${sweepCostsText(scenario.feeBps, scenario.slippageBps)}`}
+                </span>
+                <button
+                  type="button"
+                  className="kbot-research__action"
+                  aria-label={`Remove cost scenario ${index + 1}`}
+                  onClick={() => setScenarios((previous) => previous.filter((_, at) => at !== index))}
+                >
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ol>
+        ) : null}
+        <div className="kbot-research__runbar kbot-research__batch-actions">
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-sweep-add-scenario"
+            onClick={handleAddScenario}
+          >
+            Add cost scenario
+          </button>
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-sweep-run"
+            aria-busy={submitting}
+            disabled={submitting}
+            onClick={() => {
+              void handleRun();
+            }}
+          >
+            {submitting ? SWEEP_SUBMIT_BUSY_LABEL : "Run sweep"}
+          </button>
+          {jobId !== null && waiting ? (
+            <button
+              type="button"
+              className="kbot-research__action"
+              data-testid="research-sweep-cancel"
+              onClick={() => {
+                void handleCancel();
+              }}
+            >
+              Cancel sweep
+            </button>
+          ) : null}
+          {jobId !== null ? (
+            <p className="kbot-research__job" data-testid="research-sweep-job-id">
+              <b>sweep job</b> {jobId}
+            </p>
+          ) : null}
+        </div>
+        {formError !== null ? (
+          <p className="kbot-research__error" role="alert" data-testid="research-sweep-error">
+            {formError}
+          </p>
+        ) : null}
+        {cancelError !== null ? (
+          <p className="kbot-research__error" role="alert" data-testid="research-sweep-cancel-error">
+            {cancelError}
+          </p>
+        ) : null}
+        {jobError !== null ? (
+          <p className="kbot-research__error" role="alert" data-testid="research-sweep-job-error">
+            {summarizeResearchJobError(jobError).label}: {jobError.message}
+          </p>
+        ) : null}
+        {load?.status === "waiting" || load?.status === "loading" ? (
+          <p className="kbot-research__status" data-testid="research-sweep-status" aria-live="polite">
+            <span className="kbot-research__status-dot" aria-hidden="true" />
+            {load.status === "waiting" ? describeSweepProgress(load.progress) : SWEEP_LOADING_LABEL}
+          </p>
+        ) : null}
+        {load?.status === "unavailable" ? (
+          <p className="kbot-research__status" data-testid="research-sweep-unavailable">
+            This sweep has no recorded trials.
+          </p>
+        ) : null}
+        {load?.status === "failed" ? (
+          <>
+            <p className="kbot-research__error" role="alert" data-testid="research-sweep-read-error">
+              Reading the sweep failed ({load.message}) — use Load sweep to retry
+            </p>
+            {jobId !== null ? (
+              <button
+                type="button"
+                className="kbot-research__action"
+                data-testid="research-sweep-load"
+                onClick={() => {
+                  void readSweep(jobId);
+                }}
+              >
+                Load sweep
+              </button>
+            ) : null}
+          </>
+        ) : null}
+        {load?.status === "loaded" ? <SweepResult sweep={load.sweep} /> : null}
+      </DisclosureSection>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Walk-forward evaluation (M29.10)
+// ---------------------------------------------------------------------------
+
+const WALK_FORWARD_TITLE = "Walk-forward";
+const WALK_FORWARD_SUMMARY = "Backtest · simulated · folds roll forward";
+const WALK_FORWARD_NOTE =
+  "Splits the setup's window into folds. Each fold runs every value the pack declares on its in-sample bars, " +
+  "picks the best, then scores that pick once on the out-of-sample bars right after them. " +
+  `At most ${RESEARCH_WALK_FORWARD_MAX_FOLDS} folds, ${RESEARCH_SWEEP_MAX_TRIALS} trials a fold and 15 minutes in all. ` +
+  "The dataset, window, market, costs and holdout come from the setup. No fold may touch a locked holdout.";
+const WALK_FORWARD_BASIS = "Backtest, simulated: never market performance, and never a holdout confirmation.";
+const WALK_FORWARD_NO_STRATEGY_ERROR = "Enter a pack path above, or open a saved revision, to run a walk-forward.";
+const WALK_FORWARD_NO_DATASET_ERROR = "Enter a dataset path above to run a walk-forward.";
+const WALK_FORWARD_BARS_ERROR = "Fold lengths must be whole numbers of bars, 1 or more.";
+const WALK_FORWARD_SUBMIT_BUSY_LABEL = "Submitting walk-forward…";
+const WALK_FORWARD_LOADING_LABEL = "Loading walk-forward…";
+const WALK_FORWARD_STATE_WORDS: Readonly<Record<string, string>> = {
+  queued: "Walk-forward queued",
+  running: "Walk-forward running",
+  cancelling: "Walk-forward cancelling",
+  succeeded: "Walk-forward finished",
+  failed: "Walk-forward failed",
+  cancelled: "Walk-forward cancelled",
+  interrupted: "Walk-forward stopped by a restart",
+};
+/** A fold's out-of-sample run that did not score, in words; its message follows. */
+const WALK_FORWARD_RESULT_WORDS: Readonly<Record<string, string>> = {
+  refused: "Refused",
+  not_scored: "Not scored",
+  not_run: "Not run yet",
+};
+const NO_VALUE = "—";
+
+function sentenceCase(text: string): string {
+  return text === "" ? text : `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}
+
+/** A fold window as plain local times and its bar count; the exact UTC stamps are the title. */
+function walkForwardWindowText(window: ResearchWalkForwardWindow): { text: string; title: string } {
+  const from = plainTime(window.from_ms);
+  const to = plainTime(window.to_ms);
+  return {
+    text: `${from.text} – ${to.text} · ${window.bars} bars`,
+    title: `${from.iso ?? NO_VALUE} to ${to.iso ?? NO_VALUE}`,
+  };
+}
+
+/** Exact decimal text from the engine, rounded only for the screen; the exact text is the title. */
+function walkForwardDecimalText(metricKey: string, value: string | null): { text: string; title: string | undefined } {
+  if (value === null) {
+    return { text: "unavailable", title: undefined };
+  }
+  const percent = sweepMetric(metricKey)?.percent ?? false;
+  const shown = percent ? formatPercent(value) : roundHalfEven(value, 2);
+  return { text: shown ?? "unavailable", title: value };
+}
+
+function describeWalkForwardProgress(progress: JobProgress | null): string {
+  if (progress === null || progress.unit !== "trial") {
+    return "Waiting for the walk-forward…";
+  }
+  return `Running the walk-forward: ${progress.done} of ${progress.total} trials done…`;
+}
+
+/** One fold row of the table: its windows, its choice, both values and the gap. */
+function WalkForwardFoldRow({ fold, metricKey }: { fold: ResearchWalkForwardFold; metricKey: string }): JSX.Element {
+  const id = `research-walk-forward-fold-${fold.fold}`;
+  const inWindow = walkForwardWindowText(fold.in_sample);
+  const outWindow = walkForwardWindowText(fold.out_of_sample);
+  const inValue = sweepMetricText(metricKey, fold.in_sample_value);
+  const result = fold.out_of_sample_result;
+  const scored = result.status === "scored";
+  const outValue = sweepMetricText(metricKey, result.value);
+  const gap = walkForwardDecimalText(metricKey, fold.gap);
+  return (
+    <tr
+      role="row"
+      data-testid={id}
+      className={`kbot-research__batch-row kbot-research__walk-forward-row--${result.status}`}
+    >
+      <th scope="row" role="rowheader" data-testid={`${id}-name`}>
+        <span className="kbot-research__batch-member-market">{`Fold ${fold.fold}`}</span>
+        <span className="kbot-research__walk-forward-trials" data-testid={`${id}-trials`}>
+          {`${fold.trials_recorded} of ${fold.trial_count} trials on record`}
+        </span>
+      </th>
+      <td
+        role="cell"
+        data-testid={`${id}-in-window`}
+        data-label="In-sample"
+        title={inWindow.title}
+        className="kbot-research__batch-wrap"
+      >
+        {inWindow.text}
+      </td>
+      <td
+        role="cell"
+        data-testid={`${id}-out-window`}
+        data-label="Out-of-sample"
+        title={outWindow.title}
+        className="kbot-research__batch-wrap"
+      >
+        {outWindow.text}
+      </td>
+      <td role="cell" data-testid={`${id}-chosen`} data-label="Chosen" className="kbot-research__batch-wrap">
+        {fold.chosen === null
+          ? "None chosen"
+          : `${fold.chosen.trial_id} · ${sweepParametersText(fold.chosen.parameters)}`}
+      </td>
+      <td
+        role="cell"
+        data-testid={`${id}-in-value`}
+        data-label="In-sample value"
+        title={inValue.title}
+        className={inValue.text === "unavailable" ? "kbot-research__per-year-value--unavailable" : undefined}
+      >
+        {inValue.text}
+      </td>
+      <td
+        role="cell"
+        data-testid={`${id}-out-value`}
+        data-label="Out-of-sample value (simulated)"
+        className="kbot-research__batch-wrap kbot-research__batch-result-cell"
+      >
+        {scored ? (
+          <>
+            <span title={outValue.title} data-testid={`${id}-out-value-number`}>
+              {outValue.text}
+            </span>
+            {result.label !== null ? (
+              <span className="kbot-research__batch-member-run-label" data-testid={`${id}-label`}>
+                {result.label}
+              </span>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <span data-testid={`${id}-out-words`}>
+              {`${WALK_FORWARD_RESULT_WORDS[result.status] ?? sentenceCase(result.status)}${
+                result.message !== null ? `: ${result.message}` : "."
+              }`}
+            </span>
+            <SweepCodeDetails code={result.code} testId={`${id}-details`} />
+          </>
+        )}
+      </td>
+      <td
+        role="cell"
+        data-testid={`${id}-gap`}
+        data-label="Gap"
+        title={gap.title}
+        className={gap.text === "unavailable" ? "kbot-research__per-year-value--unavailable" : undefined}
+      >
+        {gap.text}
+      </td>
+    </tr>
+  );
+}
+
+/** The walk-forward's result: labels, the plan, the fold table and its aggregate row. */
+function WalkForwardResult({ walkForward }: { walkForward: ResearchWalkForward }): JSX.Element {
+  const labels = walkForward.labels
+    .map((label) => SWEEP_LABEL_WORDS[label])
+    .filter((label): label is string => label !== undefined);
+  const metricKey = walkForward.selection.metric;
+  const metricLabel = sweepMetric(metricKey)?.label ?? metricKey;
+  const direction = walkForward.selection.direction === "lower" ? "lower is better" : "higher is better";
+  const state = WALK_FORWARD_STATE_WORDS[walkForward.state] ?? `Walk-forward ${walkForward.state}`;
+  const scored = walkForward.folds.filter((fold) => fold.out_of_sample_result.status === "scored").length;
+  const recorded = walkForward.folds.reduce((sum, fold) => sum + fold.trials_recorded, 0);
+  const plan = walkForward.plan;
+  const aggregate = walkForward.aggregate;
+  return (
+    <div className="kbot-research__sweep-result" data-testid="research-walk-forward-result">
+      <ul className="kbot-research__batch-labels" aria-label="Result labels">
+        {labels.map((label) => (
+          <li key={label} className="kbot-research__batch-label" data-testid="research-walk-forward-label">
+            {label}
+          </li>
+        ))}
+        <li className="kbot-research__batch-label" data-testid="research-walk-forward-basis">
+          {walkForward.basis === "backtest" ? "Backtest" : walkForward.basis}
+        </li>
+        <li className="kbot-research__batch-label" data-testid="research-walk-forward-out-of-sample-label">
+          {sentenceCase(walkForward.out_of_sample_label)}
+        </li>
+      </ul>
+      <p className="kbot-research__result-honesty" data-testid="research-walk-forward-honesty">
+        {RESULT_HONESTY_COPY}
+      </p>
+      <p className="kbot-research__panel-note" data-testid="research-walk-forward-note">
+        {walkForward.out_of_sample_note}
+      </p>
+      <p className="kbot-research__status" data-testid="research-walk-forward-summary">
+        {`${state}: ${scored} of ${plan.fold_count} folds scored out-of-sample; ${recorded} of ${walkForward.trial_count} trials on record.`}
+      </p>
+      <p className="kbot-research__panel-note" data-testid="research-walk-forward-plan">
+        {`Each fold has ${plan.in_sample_bars} in-sample bars, then ${plan.out_of_sample_bars} out-of-sample bars that start right after them. Each fold starts ${plan.step_bars} bars after the one before.`}
+        {plan.unused_bars === 1 ? " The last bar of the window fills no whole fold, so it was not used." : ""}
+        {plan.unused_bars > 1
+          ? ` The last ${plan.unused_bars} bars of the window fill no whole fold, so they were not used.`
+          : ""}
+      </p>
+      <p className="kbot-research__panel-note" data-testid="research-walk-forward-selection">
+        {`Each fold picks by ${metricLabel} (${direction}) on its in-sample bars only. A tie goes to the earliest trial. The gap is in-sample less out-of-sample.`}
+      </p>
+      {plan.in_sample_bars !== plan.out_of_sample_bars ? (
+        <p className="kbot-research__panel-note" data-testid="research-walk-forward-length-note">
+          {`In-sample and out-of-sample windows differ in length (${plan.in_sample_bars} vs ${plan.out_of_sample_bars} bars), so their figures are not like for like.`}
+        </p>
+      ) : null}
+      {walkForward.note !== null ? (
+        <p className="kbot-research__sweep-note" data-testid="research-walk-forward-cancel-note">
+          {walkForward.note}
+        </p>
+      ) : null}
+      {walkForward.stopped !== null ? (
+        <div className="kbot-research__sweep-note" data-testid="research-walk-forward-stopped">
+          <span data-testid="research-walk-forward-stopped-words">{walkForward.stopped.message}</span>
+          <SweepCodeDetails code={walkForward.stopped.code} testId="research-walk-forward-stopped-details" />
+        </div>
+      ) : null}
+      <div className="kbot-research__per-year-scroll kbot-research__batch-scroll">
+        <table
+          role="table"
+          className="kbot-research__per-year-table kbot-research__batch-table kbot-research__sweep-table kbot-research__walk-forward-table"
+          data-testid="research-walk-forward-folds"
+          aria-label="Walk-forward folds"
+        >
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">
+                Fold
+              </th>
+              <th scope="col" role="columnheader">
+                In-sample
+              </th>
+              <th scope="col" role="columnheader">
+                Out-of-sample
+              </th>
+              <th scope="col" role="columnheader">
+                Chosen
+              </th>
+              <th scope="col" role="columnheader">{`In-sample ${metricLabel}`}</th>
+              <th scope="col" role="columnheader">{`Out-of-sample ${metricLabel} (simulated)`}</th>
+              <th scope="col" role="columnheader">
+                Gap
+              </th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            {walkForward.folds.map((fold) => (
+              <WalkForwardFoldRow key={fold.fold} fold={fold} metricKey={metricKey} />
+            ))}
+            <tr
+              role="row"
+              data-testid="research-walk-forward-aggregate"
+              className="kbot-research__batch-row kbot-research__walk-forward-aggregate"
+            >
+              <th scope="row" role="rowheader">
+                <span className="kbot-research__batch-member-market">All folds (mean)</span>
+              </th>
+              {aggregate === null ? (
+                <td
+                  role="cell"
+                  colSpan={6}
+                  data-label="All folds"
+                  data-testid="research-walk-forward-aggregate-words"
+                  className="kbot-research__batch-wrap"
+                >
+                  No aggregate: the walk-forward did not run every fold.
+                </td>
+              ) : (
+                <>
+                  <td role="cell" data-label="In-sample" data-testid="research-walk-forward-aggregate-folds">
+                    {`Mean of ${aggregate.folds_paired} of ${aggregate.folds} folds`}
+                  </td>
+                  <td role="cell" data-label="Out-of-sample" data-testid="research-walk-forward-aggregate-scored">
+                    {`${aggregate.folds_scored} of ${aggregate.folds} folds scored`}
+                  </td>
+                  <td role="cell" data-label="Chosen">
+                    {NO_VALUE}
+                  </td>
+                  {(
+                    [
+                      ["in-value", "In-sample value", aggregate.in_sample_mean],
+                      ["out-value", "Out-of-sample value (simulated)", aggregate.out_of_sample_mean],
+                      ["gap", "Gap", aggregate.gap_mean],
+                    ] as const
+                  ).map(([key, label, value]) => {
+                    const shown = walkForwardDecimalText(metricKey, value);
+                    return (
+                      <td
+                        key={key}
+                        role="cell"
+                        data-label={label}
+                        data-testid={`research-walk-forward-aggregate-${key}`}
+                        title={shown.title}
+                        className={
+                          shown.text === "unavailable" ? "kbot-research__per-year-value--unavailable" : undefined
+                        }
+                      >
+                        {shown.text}
+                      </td>
+                    );
+                  })}
+                </>
+              )}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+type WalkForwardLoad =
+  | { status: "waiting"; progress: JobProgress | null }
+  | { status: "loading" }
+  | { status: "loaded"; walkForward: ResearchWalkForward }
+  | { status: "unavailable" }
+  | { status: "failed"; message: string };
+
+/**
+ * Walk-forward evaluation (M29.10, KRELL-SIGNAL-20261010), behind Advanced,
+ * beside the sweep. One research.walk_forward job rolls in-sample /
+ * out-of-sample folds over the setup's window: each fold runs the sweep's
+ * grid on its in-sample bars, picks by the chosen receipt metric, and scores
+ * that pick once on the bars right after. Every figure is a simulated
+ * backtest; the out-of-sample figures are never a holdout confirmation.
+ */
+function WalkForwardPanel({
+  client,
+  revisionId,
+  packPath,
+  datasetPath,
+  fromMs,
+  toMs,
+  feeBps,
+  slippageBps,
+  holdoutFrom,
+  holdoutTo,
+  market,
+}: SweepPanelProps): JSX.Element {
+  const [metric, setMetric] = useState(RESEARCH_SWEEP_SELECTION_METRICS[0].key);
+  const [inSampleBars, setInSampleBars] = useState("");
+  const [outOfSampleBars, setOutOfSampleBars] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  // The walk-forward job the panel follows; a newer one or unmount stops the old poll.
+  const followed = useRef<string | null>(null);
+  const [load, setLoad] = useState<WalkForwardLoad | null>(null);
+  const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  useEffect(
+    () => () => {
+      followed.current = null;
+    },
+    [],
+  );
+
+  const readWalkForward = async (id: string): Promise<void> => {
+    const getWalkForward = client.getWalkForward;
+    if (getWalkForward === undefined) {
+      return;
+    }
+    setLoad({ status: "loading" });
+    try {
+      const walkForward = await getWalkForward.call(client, id);
+      if (followed.current === id) {
+        setLoad(walkForward === null ? { status: "unavailable" } : { status: "loaded", walkForward });
+      }
+    } catch (err) {
+      if (followed.current === id) {
+        setLoad({ status: "failed", message: errorText(err) });
+      }
+    }
+  };
+
+  const follow = (id: string): Promise<void> =>
+    followMultiRunJob(client, id, {
+      isFollowed: () => followed.current === id,
+      // Still running: keep following it, with Cancel walk-forward on offer.
+      onWaiting: (progress) => setLoad({ status: "waiting", progress }),
+      onEnded: async (snap) => {
+        if (snap.state === "failed") {
+          setJobError(snap.error ?? { code: "job_failed", message: "job failed" });
+        }
+        // The folds already run stay on record, whatever state the walk-forward ended in.
+        await readWalkForward(id);
+      },
+      onUnreadable: () => setLoad({ status: "failed", message: "the walk-forward job could not be read" }),
+    });
+
+  const handleRun = async (): Promise<void> => {
+    const submitWalkForward = client.submitWalkForward;
+    if (submitInFlight.current || submitWalkForward === undefined) {
+      return;
+    }
+    if (!revisionId && packPath.trim() === "") {
+      setFormError(WALK_FORWARD_NO_STRATEGY_ERROR);
+      return;
+    }
+    if (datasetPath.trim() === "") {
+      setFormError(WALK_FORWARD_NO_DATASET_ERROR);
+      return;
+    }
+    const inBars = parseRequiredIntegerField(inSampleBars, WALK_FORWARD_BARS_ERROR);
+    const outBars = parseRequiredIntegerField(outOfSampleBars, WALK_FORWARD_BARS_ERROR);
+    if (!inBars.ok || !outBars.ok || inBars.value < 1 || outBars.value < 1) {
+      setFormError(WALK_FORWARD_BARS_ERROR);
+      return;
+    }
+    const request: WalkForwardRunRequest = {
+      selectionMetric: metric,
+      datasetPath,
+      inSampleBars: inBars.value,
+      outOfSampleBars: outBars.value,
+    };
+    const holdoutFromText = holdoutFrom.trim();
+    const holdoutToText = holdoutTo.trim();
+    if ((holdoutFromText === "") !== (holdoutToText === "")) {
+      setFormError("holdout bounds must both be set");
+      return;
+    }
+    const fields: Array<[OptionalInteger, (value: number | undefined) => void]> = [
+      [parseOptionalIntegerField(fromMs, "From must be an integer timestamp"), (v) => (request.fromMs = v)],
+      [parseOptionalIntegerField(toMs, "To must be an integer timestamp"), (v) => (request.toMs = v)],
+      [
+        parseOptionalIntegerField(feeBps, "Fee basis points must be a nonnegative integer"),
+        (v) => (request.feeBps = v),
+      ],
+      [parseOptionalIntegerField(slippageBps, SLIPPAGE_ERROR), (v) => (request.slippageBps = v)],
+      [
+        parseOptionalIntegerField(holdoutFromText, "Holdout from must be a finite safe integer"),
+        (v) => (request.holdoutFromMs = v),
+      ],
+      [
+        parseOptionalIntegerField(holdoutToText, "Holdout to must be a finite safe integer"),
+        (v) => (request.holdoutToMs = v),
+      ],
+    ];
+    for (const [field, assign] of fields) {
+      if (!field.ok) {
+        setFormError(field.error);
+        return;
+      }
+      assign(field.value);
+    }
+    if (revisionId) {
+      request.revisionId = revisionId;
+    } else {
+      request.packPath = packPath;
+    }
+    if (market !== undefined) {
+      request.venue = market.venue;
+      request.pair = market.pair;
+    }
+    setFormError(null);
+    setJobError(null);
+    setCancelError(null);
+    submitInFlight.current = true;
+    setSubmitting(true);
+    try {
+      const summary = await submitWalkForward.call(client, request);
+      followed.current = summary.id;
+      setJobId(summary.id);
+      setLoad({ status: "waiting", progress: null });
+      void follow(summary.id);
+    } catch (err) {
+      setJobError(
+        err instanceof WalkForwardRefused
+          ? { code: err.code, message: err.message }
+          : {
+              code: "submit_failed",
+              message: `Could not submit the walk-forward (${errorText(err)}). Check the workstation is running.`,
+            },
+      );
+    } finally {
+      submitInFlight.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async (): Promise<void> => {
+    if (jobId === null) {
+      return;
+    }
+    setCancelError(null);
+    try {
+      await client.cancelJob(jobId);
+    } catch (err) {
+      setCancelError(
+        `Cancel walk-forward failed: ${errorText(err)}. It may still be running; check its state before you try again.`,
+      );
+    }
+  };
+
+  const waiting = load?.status === "waiting";
+  return (
+    <section
+      className="kbot-research__panel kbot-research__sweep kbot-research__walk-forward"
+      data-testid="research-walk-forward"
+    >
+      <DisclosureSection
+        bare
+        title={WALK_FORWARD_TITLE}
+        summary={WALK_FORWARD_SUMMARY}
+        badge="Advanced"
+        badgeTone="advanced"
+        forceOpen={load !== null || jobError !== null || formError !== null}
+        data-testid="research-walk-forward-disclosure"
+      >
+        <p className="kbot-research__panel-note">{WALK_FORWARD_NOTE}</p>
+        <p className="kbot-research__panel-note" data-testid="research-walk-forward-basis-note">
+          {WALK_FORWARD_BASIS}
+        </p>
+        <div className="kbot-research__sweep-scenario">
+          <label className="kbot-research__field" htmlFor="kbot-research-walk-forward-in">
+            <span className="kbot-research__field-label">In-sample bars</span>
+            <input
+              id="kbot-research-walk-forward-in"
+              className="kbot-research__input"
+              type="text"
+              inputMode="numeric"
+              value={inSampleBars}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => setInSampleBars(event.target.value)}
+              autoComplete="off"
+            />
+          </label>
+          <label className="kbot-research__field" htmlFor="kbot-research-walk-forward-out">
+            <span className="kbot-research__field-label">Out-of-sample bars</span>
+            <input
+              id="kbot-research-walk-forward-out"
+              className="kbot-research__input"
+              type="text"
+              inputMode="numeric"
+              value={outOfSampleBars}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => setOutOfSampleBars(event.target.value)}
+              autoComplete="off"
+            />
+          </label>
+        </div>
+        <label className="kbot-research__field" htmlFor="kbot-research-walk-forward-metric">
+          <span className="kbot-research__field-label">Each fold picks the best by</span>
+          <select
+            id="kbot-research-walk-forward-metric"
+            className="kbot-research__input"
+            value={metric}
+            onChange={(event: ChangeEvent<HTMLSelectElement>) => setMetric(event.target.value)}
+          >
+            {RESEARCH_SWEEP_SELECTION_METRICS.map((option) => (
+              <option key={option.key} value={option.key}>
+                {`${option.label} (${option.direction} is better)`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="kbot-research__runbar kbot-research__batch-actions">
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-walk-forward-run"
+            aria-busy={submitting}
+            disabled={submitting}
+            onClick={() => {
+              void handleRun();
+            }}
+          >
+            {submitting ? WALK_FORWARD_SUBMIT_BUSY_LABEL : "Run walk-forward"}
+          </button>
+          {jobId !== null && waiting ? (
+            <button
+              type="button"
+              className="kbot-research__action"
+              data-testid="research-walk-forward-cancel"
+              onClick={() => {
+                void handleCancel();
+              }}
+            >
+              Cancel walk-forward
+            </button>
+          ) : null}
+          {jobId !== null ? (
+            <p className="kbot-research__job" data-testid="research-walk-forward-job-id">
+              <b>walk-forward job</b> {jobId}
+            </p>
+          ) : null}
+        </div>
+        {formError !== null ? (
+          <p className="kbot-research__error" role="alert" data-testid="research-walk-forward-error">
+            {formError}
+          </p>
+        ) : null}
+        {cancelError !== null ? (
+          <p className="kbot-research__error" role="alert" data-testid="research-walk-forward-cancel-error">
+            {cancelError}
+          </p>
+        ) : null}
+        {jobError !== null ? (
+          <div className="kbot-research__error" role="alert" data-testid="research-walk-forward-job-error">
+            <span data-testid="research-walk-forward-job-error-words">{jobError.message}</span>
+            <SweepCodeDetails code={jobError.code} testId="research-walk-forward-job-error-details" />
+          </div>
+        ) : null}
+        {load?.status === "waiting" || load?.status === "loading" ? (
+          <p className="kbot-research__status" data-testid="research-walk-forward-status" aria-live="polite">
+            <span className="kbot-research__status-dot" aria-hidden="true" />
+            {load.status === "waiting" ? describeWalkForwardProgress(load.progress) : WALK_FORWARD_LOADING_LABEL}
+          </p>
+        ) : null}
+        {load?.status === "unavailable" ? (
+          <p className="kbot-research__status" data-testid="research-walk-forward-unavailable">
+            This walk-forward has no recorded folds.
+          </p>
+        ) : null}
+        {load?.status === "failed" ? (
+          <>
+            <p className="kbot-research__error" role="alert" data-testid="research-walk-forward-read-error">
+              Reading the walk-forward failed ({load.message}). Use Load walk-forward to try again.
+            </p>
+            {jobId !== null ? (
+              <button
+                type="button"
+                className="kbot-research__action"
+                data-testid="research-walk-forward-load"
+                onClick={() => {
+                  void readWalkForward(jobId);
+                }}
+              >
+                Load walk-forward
+              </button>
+            ) : null}
+          </>
+        ) : null}
+        {load?.status === "loaded" ? <WalkForwardResult walkForward={load.walkForward} /> : null}
+      </DisclosureSection>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Shared-capital backtest (M30.8)
+// ---------------------------------------------------------------------------
+
+const PORTFOLIO_TITLE = "Shared-capital backtest";
+const PORTFOLIO_NOTE =
+  `Run up to ${RESEARCH_PORTFOLIO_MAX_PACKS} saved revisions against one starting balance, bar by bar. ` +
+  "Each pack runs over its own dataset, and every dataset needs the same bars between From and To above. " +
+  "The packs share one venue and one quote currency, each on its own pair. Fee and slippage come from the setup.";
+const PORTFOLIO_BASIS = "Backtest, simulated: not live P&L and never market performance.";
+const PORTFOLIO_ORDER_RULE =
+  "Packs act in this order, one after another on every bar, so an earlier pack's entry is funded first. " +
+  "An earlier pack's exit or stop frees cash for a later pack's entry on the same bar, even a stop that " +
+  "filled after the bar opened: a simplification. A later pack's exit never funds an earlier pack's entry.";
+const PORTFOLIO_EMPTY_COPY = "No packs yet. Enter a saved revision and the CSV path of its data, then add it.";
+const PORTFOLIO_REVISION_ERROR = "Enter a saved revision id: 64 characters, 0 to 9 and a to f.";
+const PORTFOLIO_DATASET_ERROR = "Enter the CSV path of the data this pack runs over.";
+const PORTFOLIO_CAPITAL_ERROR =
+  "Starting capital must be a plain number with no leading zero, such as 10000 or 2500.50.";
+const PORTFOLIO_WINDOW_ERROR = "Set From and To above: every pack runs over the same bars between them.";
+const PORTFOLIO_SUBMIT_BUSY_LABEL = "Submitting…";
+const PORTFOLIO_LOADING_LABEL = "Loading the shared-capital result…";
+const PORTFOLIO_REVISION_ID = /^[0-9a-f]{64}$/;
+// The server's canonical capital text: no sign, no exponent, no leading zero.
+const PORTFOLIO_CAPITAL = /^(0|[1-9]\d*)(\.\d+)?$/;
+/**
+ * At most this many attempts per pack, and refusals in all, are drawn; the
+ * rest are counted. Every one stays in the stored result.
+ */
+const PORTFOLIO_LIST_CAP = 200;
+const PORTFOLIO_LABEL_WORDS: Readonly<Record<string, string>> = { simulated: "Simulated" };
+/** The engine's code for an entry the shared cash could not fund; shown only under Details. */
+const PORTFOLIO_INSUFFICIENT_CASH = "insufficient_cash";
+
+function describePortfolioProgress(progress: JobProgress | null): string {
+  if (progress === null || progress.unit !== "step") {
+    return "Waiting for the shared-capital backtest…";
+  }
+  return `Running the shared-capital backtest: ${progress.done} of ${progress.total} steps done…`;
+}
+
+/**
+ * A refusal amount as its exact Decimal text, the way exact values show
+ * elsewhere (`formatFillLeg(leg, true)`): these sit below one lot's cost,
+ * where any rounding (cents, or 8 places at low prices) reads the three
+ * columns as equal. The exact text stays the title too.
+ */
+function PortfolioAmount({ exact, quote, testId }: { exact: string; quote: string; testId: string }): JSX.Element {
+  const shown = quote === "" ? exact : `${exact} ${quote}`;
+  return (
+    <span data-testid={testId} title={shown}>
+      {shown}
+    </span>
+  );
+}
+
+/** Words for a list drawn short of its full count; `null` when every entry is drawn. */
+function cappedNote(drawn: number, total: number, noun: string): string | null {
+  return total > drawn ? `Showing the first ${drawn} of ${total} ${noun}. Every one is in the stored result.` : null;
+}
+
+/**
+ * The bars a misaligned window differs at, in local time; the raw epoch
+ * milliseconds stay under a closed Details.
+ */
+function PortfolioSeriesTimes({ series, testId }: { series: PortfolioSeriesMismatch; testId: string }): JSX.Element {
+  const words =
+    series.ts_ms !== null && series.expected_ts_ms !== null ? (
+      <>
+        {`Pack ${series.pack}'s bar ${series.bar} opens `}
+        <TradeTime ms={series.ts_ms} />
+        {`; pack 1's bar ${series.bar} opens `}
+        <TradeTime ms={series.expected_ts_ms} />.
+      </>
+    ) : series.ts_ms !== null ? (
+      <>
+        {`Pack ${series.pack} has a bar at `}
+        <TradeTime ms={series.ts_ms} />
+        {" that pack 1 does not have."}
+      </>
+    ) : series.expected_ts_ms !== null ? (
+      <>
+        {"Pack 1 has a bar at "}
+        <TradeTime ms={series.expected_ts_ms} />
+        {` that pack ${series.pack} does not have.`}
+      </>
+    ) : null;
+  return (
+    <div className="kbot-research__portfolio-series" data-testid={testId}>
+      {words !== null ? <span data-testid={`${testId}-words`}>{words}</span> : null}
+      <details className="kbot-research__sweep-code" data-testid={`${testId}-details`}>
+        <summary>Details</summary>
+        <span>
+          {`Pack ${series.pack}, bar ${series.bar}: `}
+          <code>{series.ts_ms === null ? "no bar" : `${series.ts_ms} ms`}</code>
+          {"; pack 1: "}
+          <code>{series.expected_ts_ms === null ? "no bar" : `${series.expected_ts_ms} ms`}</code>
+          {`. Bars inside the window: ${series.bars} and ${series.expected_bars}.`}
+        </span>
+      </details>
+    </div>
+  );
+}
+
+/** Money in the portfolio's quote, rounded on screen; the exact wire value is the title. */
+function PortfolioMoney({ exact, quote, testId }: { exact: string; quote: string; testId?: string }): JSX.Element {
+  const shown = formatMoney(exact, quote) ?? "unavailable";
+  return (
+    <span data-testid={testId} title={exactTitle(exact, quote, shown)}>
+      {shown}
+    </span>
+  );
+}
+
+function portfolioPackName(index: number, packId: string | null): string {
+  return `${index + 1}. ${packId ?? "pack not read"}`;
+}
+
+function attemptWords(attempt: ResearchPortfolioAttempt): string {
+  if (attempt.intent === "stop") {
+    return "Stop";
+  }
+  if (attempt.intent === "exit") {
+    return "Signal exit";
+  }
+  return attempt.outcome === PORTFOLIO_INSUFFICIENT_CASH ? "Entry not funded: not enough free cash" : "Entry filled";
+}
+
+function portfolioStateWords(portfolio: ResearchPortfolio): string {
+  switch (portfolio.state) {
+    case "succeeded": {
+      const refused = portfolio.refusal_count ?? 0;
+      const packs = portfolio.declared_order.length;
+      const entries =
+        refused === 0
+          ? "every entry was funded"
+          : `${refused} ${refused === 1 ? "entry" : "entries"} the shared cash could not fund`;
+      return `Finished: ${packs} ${packs === 1 ? "pack" : "packs"} on one balance, ${entries}.`;
+    }
+    case "cancelled":
+      return "Cancelled. No result was kept.";
+    case "interrupted":
+      return "The workstation stopped before this backtest finished. No result was kept.";
+    case "failed":
+      return "Did not run. No result was kept.";
+    default:
+      return "Not finished yet.";
+  }
+}
+
+/** The declared order: each pack as the run resolved it, in the order the packs act. */
+function PortfolioOrder({ portfolio }: { portfolio: ResearchPortfolio }): JSX.Element {
+  return (
+    <div className="kbot-research__portfolio-group" data-testid="research-portfolio-order">
+      <h3 className="kbot-research__portfolio-heading">Declared order</h3>
+      <p className="kbot-research__panel-note" data-testid="research-portfolio-order-rule">
+        {PORTFOLIO_ORDER_RULE}
+      </p>
+      <ol className="kbot-research__batch-draft" aria-label="Declared order">
+        {portfolio.declared_order.map((entry) => (
+          <li
+            key={entry.index}
+            className="kbot-research__batch-draft-item"
+            data-testid={`research-portfolio-order-${entry.index}`}
+          >
+            <span className="kbot-research__batch-draft-text">
+              <span className="kbot-research__portfolio-pack-name">{portfolioPackName(entry.index, entry.pack_id)}</span>
+              <span>
+                {entry.venue !== null && entry.pair !== null
+                  ? `${entry.venue} ${entry.pair}${entry.timeframe !== null ? ` · ${entry.timeframe}` : ""}${
+                      entry.bar_count !== null ? ` · ${entry.bar_count} bars` : ""
+                    }`
+                  : "market not read"}
+              </span>
+              <span className="kbot-research__batch-draft-dataset" title={entry.revision_id ?? undefined}>
+                {entry.revision_id !== null ? `revision ${entry.revision_id.slice(0, 12)}…` : "revision unavailable"}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+/**
+ * Each pack's attempts, counted: entries filled and not funded, signal exits
+ * and stops. Counts come from the server's full `pack_counts`, since the
+ * route sends at most `list_cap` of each list; a server without them is
+ * counted from the lists it sent.
+ */
+function PortfolioAttemptsTable({
+  result,
+  counts,
+}: {
+  result: ResearchPortfolioResult;
+  counts: ResearchPortfolioPackCounts[] | null;
+}): JSX.Element {
+  const full = (pack: ResearchPortfolioPack): ResearchPortfolioPackCounts =>
+    counts?.[pack.index] ?? {
+      index: pack.index,
+      attempts: pack.attempts.length,
+      entries_filled: pack.attempts.filter((a) => a.intent === "entry" && a.outcome !== PORTFOLIO_INSUFFICIENT_CASH)
+        .length,
+      entries_not_funded: pack.refusals.length,
+      exits: pack.attempts.filter((a) => a.intent === "exit").length,
+      stops: pack.attempts.filter((a) => a.intent === "stop").length,
+      fills: pack.fills.length,
+    };
+  const columns: ReadonlyArray<{ key: string; label: string; count: (pack: ResearchPortfolioPack) => number }> = [
+    { key: "entries", label: "Entries filled", count: (pack) => full(pack).entries_filled },
+    { key: "not-funded", label: "Entries not funded", count: (pack) => full(pack).entries_not_funded },
+    { key: "exits", label: "Signal exits", count: (pack) => full(pack).exits },
+    { key: "stops", label: "Stops", count: (pack) => full(pack).stops },
+    { key: "trades", label: "Trade count", count: (pack) => pack.trade_count },
+  ];
+  return (
+    <div className="kbot-research__portfolio-group">
+      <h3 className="kbot-research__portfolio-heading">Attempts by pack</h3>
+      <div className="kbot-research__per-year-scroll kbot-research__batch-scroll">
+        <table
+          role="table"
+          className="kbot-research__per-year-table kbot-research__batch-table"
+          data-testid="research-portfolio-packs"
+          aria-label="Attempts by pack"
+        >
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">
+                Pack
+              </th>
+              {columns.map((column) => (
+                <th scope="col" role="columnheader" key={column.key}>
+                  {column.label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+            {result.packs.map((pack) => (
+              <tr role="row" key={pack.index} data-testid={`research-portfolio-pack-${pack.index}`}>
+                <th scope="row" role="rowheader">
+                  <span className="kbot-research__batch-member-market">{portfolioPackName(pack.index, pack.pack_id)}</span>
+                  <span className="kbot-research__batch-member-window">{pack.pair}</span>
+                </th>
+                {columns.map((column) => (
+                  <td
+                    role="cell"
+                    key={column.key}
+                    data-label={column.label}
+                    data-testid={`research-portfolio-pack-${pack.index}-${column.key}`}
+                  >
+                    {column.count(pack)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {result.packs.map((pack) => (
+        <details
+          key={pack.index}
+          className="kbot-research__portfolio-attempts"
+          data-testid={`research-portfolio-attempts-${pack.index}`}
+        >
+          <summary>{`Every attempt by ${portfolioPackName(pack.index, pack.pack_id)} (${full(pack).attempts})`}</summary>
+          {pack.attempts.length === 0 ? (
+            <p className="kbot-research__hint">This pack sent no order.</p>
+          ) : (
+            <>
+              <ol className="kbot-research__portfolio-attempt-list">
+                {pack.attempts.slice(0, PORTFOLIO_LIST_CAP).map((attempt, position) => (
+                  <li key={`${attempt.bar}-${position}`}>
+                    {attemptWords(attempt)} · <TradeTime ms={attempt.ts_ms} />
+                  </li>
+                ))}
+              </ol>
+              {cappedNote(Math.min(PORTFOLIO_LIST_CAP, pack.attempts.length), full(pack).attempts, "attempts") !==
+              null ? (
+                <p className="kbot-research__hint" data-testid={`research-portfolio-attempts-${pack.index}-more`}>
+                  {cappedNote(Math.min(PORTFOLIO_LIST_CAP, pack.attempts.length), full(pack).attempts, "attempts")}
+                </p>
+              ) : null}
+            </>
+          )}
+        </details>
+      ))}
+    </div>
+  );
+}
+
+/** Every entry the shared cash could not fund: pack, bar time, the budget wanted, the cash free, one lot's cost. */
+function PortfolioRefusalsTable({
+  result,
+  quote,
+  total: counted,
+}: {
+  result: ResearchPortfolioResult;
+  quote: string;
+  total: number | null;
+}): JSX.Element {
+  const refusals = result.packs.flatMap((pack) => pack.refusals);
+  // Counted in full by the server; the lists it sent may be cut at its cap.
+  const total = Math.max(counted ?? 0, refusals.length);
+  const drawn = Math.min(PORTFOLIO_LIST_CAP, refusals.length);
+  return (
+    <div className="kbot-research__portfolio-group" data-testid="research-portfolio-refusals">
+      <h3 className="kbot-research__portfolio-heading">{`Entries the shared cash could not fund (${total})`}</h3>
+      {total === 0 ? (
+        <p className="kbot-research__hint" data-testid="research-portfolio-refusals-none">
+          Every entry was funded.
+        </p>
+      ) : (
+        <>
+          <p className="kbot-research__panel-note">
+            Each entry wanted its pack&apos;s share of the cash free at that moment, and that share could not buy the
+            smallest lot, fee included. It was refused, never filled at zero.
+          </p>
+          <div className="kbot-research__per-year-scroll kbot-research__batch-scroll">
+            <table
+              role="table"
+              className="kbot-research__per-year-table kbot-research__batch-table"
+              data-testid="research-portfolio-refusals-table"
+              aria-label="Entries the shared cash could not fund"
+            >
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th scope="col" role="columnheader">
+                    Pack
+                  </th>
+                  <th scope="col" role="columnheader">
+                    Bar time
+                  </th>
+                  <th scope="col" role="columnheader">
+                    Wanted
+                  </th>
+                  <th scope="col" role="columnheader">
+                    Cash free
+                  </th>
+                  <th scope="col" role="columnheader">
+                    Smallest entry cost
+                  </th>
+                </tr>
+              </thead>
+              <tbody role="rowgroup">
+                {refusals.slice(0, PORTFOLIO_LIST_CAP).map((refusal, position) => {
+                  const id = `research-portfolio-refusal-${position}`;
+                  return (
+                    <tr role="row" key={`${refusal.pack_index}-${refusal.bar}`} data-testid={id}>
+                      <th scope="row" role="rowheader" data-testid={`${id}-pack`}>
+                        <span className="kbot-research__batch-member-market">
+                          {portfolioPackName(refusal.pack_index, refusal.pack_id)}
+                        </span>
+                        <span className="kbot-research__batch-member-window">{refusal.pair}</span>
+                      </th>
+                      <td role="cell" data-label="Bar time" data-testid={`${id}-time`}>
+                        <TradeTime ms={refusal.ts_ms} />
+                      </td>
+                      <td role="cell" data-label="Wanted">
+                        <PortfolioAmount exact={refusal.wanted_notional} quote={quote} testId={`${id}-wanted`} />
+                      </td>
+                      <td role="cell" data-label="Cash free">
+                        <PortfolioAmount exact={refusal.available_cash} quote={quote} testId={`${id}-available`} />
+                      </td>
+                      <td role="cell" data-label="Smallest entry cost">
+                        <PortfolioAmount exact={refusal.cost_minimum} quote={quote} testId={`${id}-minimum`} />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {cappedNote(drawn, total, "entries not funded") !== null ? (
+            <p className="kbot-research__hint" data-testid="research-portfolio-refusals-more">
+              {cappedNote(drawn, total, "entries not funded")}
+            </p>
+          ) : null}
+          <SweepCodeDetails code={PORTFOLIO_INSUFFICIENT_CASH} testId="research-portfolio-refusals-details" />
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Return against total starting capital, and the equity line in brief. Simulated, never live P&L. */
+function PortfolioReturn({ portfolio, result }: { portfolio: ResearchPortfolio; result: ResearchPortfolioResult }): JSX.Element {
+  const quote = portfolio.quote ?? "";
+  const percent = formatPercent(result.total_return_pct) ?? "unavailable";
+  const summary = portfolio.equity_summary;
+  return (
+    <dl className="kbot-research__portfolio-figures" data-testid="research-portfolio-return">
+      <div>
+        <dt>Simulated return on total starting capital</dt>
+        <dd data-testid="research-portfolio-return-pct" title={percent === `${result.total_return_pct}%` ? undefined : result.total_return_pct}>
+          {percent}
+        </dd>
+      </div>
+      <div>
+        <dt>Total starting capital</dt>
+        <dd>
+          <PortfolioMoney exact={result.starting_capital} quote={quote} testId="research-portfolio-capital" />
+        </dd>
+      </div>
+      <div>
+        <dt>Simulated final equity (backtest, not live P&amp;L)</dt>
+        <dd>
+          <PortfolioMoney exact={result.final_equity} quote={quote} testId="research-portfolio-final-equity" />
+        </dd>
+      </div>
+      <div>
+        <dt>Simulated cash left</dt>
+        <dd>
+          <PortfolioMoney exact={result.final_cash} quote={quote} testId="research-portfolio-final-cash" />
+        </dd>
+      </div>
+      {summary !== null ? (
+        <>
+          <div>
+            <dt>Lowest simulated equity (not live P&amp;L)</dt>
+            <dd data-testid="research-portfolio-equity-low">
+              <PortfolioMoney exact={summary.low.equity} quote={quote} /> at <TradeTime ms={summary.low.ts_ms} />
+            </dd>
+          </div>
+          <div>
+            <dt>Highest simulated equity (not live P&amp;L)</dt>
+            <dd data-testid="research-portfolio-equity-high">
+              <PortfolioMoney exact={summary.high.equity} quote={quote} /> at <TradeTime ms={summary.high.ts_ms} />
+            </dd>
+          </div>
+        </>
+      ) : null}
+      <div>
+        <dt>Bars</dt>
+        <dd>{`${result.bar_count} ${result.timeframe} bars`}</dd>
+      </div>
+    </dl>
+  );
+}
+
+/** The shared-capital result: labels, honesty, return, declared order, attempts and every refusal. */
+function PortfolioResultView({ portfolio }: { portfolio: ResearchPortfolio }): JSX.Element {
+  const labels = portfolio.labels
+    .map((label) => PORTFOLIO_LABEL_WORDS[label])
+    .filter((label): label is string => label !== undefined);
+  const result = portfolio.state === "succeeded" ? portfolio.result : null;
+  return (
+    <div className="kbot-research__portfolio-result" data-testid="research-portfolio-result">
+      <ul className="kbot-research__batch-labels" aria-label="Result labels">
+        {labels.map((label) => (
+          <li key={label} className="kbot-research__batch-label" data-testid="research-portfolio-label">
+            {label}
+          </li>
+        ))}
+        <li className="kbot-research__batch-label" data-testid="research-portfolio-basis">
+          {portfolio.basis === "backtest" ? "Backtest" : portfolio.basis}
+        </li>
+        {portfolio.label !== null ? (
+          <li className="kbot-research__batch-label" data-testid="research-portfolio-run-label">
+            {sentenceCase(portfolio.label)}
+          </li>
+        ) : null}
+      </ul>
+      <p className="kbot-research__result-honesty" data-testid="research-portfolio-honesty">
+        {RESULT_HONESTY_COPY}
+      </p>
+      <p className="kbot-research__status" data-testid="research-portfolio-summary">
+        {portfolioStateWords(portfolio)}
+      </p>
+      {portfolio.state === "failed" && portfolio.message !== null ? (
+        <div className="kbot-research__sweep-note" data-testid="research-portfolio-refused">
+          <span data-testid="research-portfolio-refused-words">{portfolio.message}</span>
+          {portfolio.series !== null ? (
+            <PortfolioSeriesTimes series={portfolio.series} testId="research-portfolio-refused-series" />
+          ) : null}
+          <SweepCodeDetails code={portfolio.code} testId="research-portfolio-refused-details" />
+        </div>
+      ) : null}
+      {result !== null ? <PortfolioReturn portfolio={portfolio} result={result} /> : null}
+      {portfolio.declared_order.length > 0 ? <PortfolioOrder portfolio={portfolio} /> : null}
+      {result !== null ? <PortfolioAttemptsTable result={result} counts={portfolio.pack_counts} /> : null}
+      {result !== null ? (
+        <PortfolioRefusalsTable result={result} quote={portfolio.quote ?? ""} total={portfolio.refusal_count} />
+      ) : null}
+      {portfolio.run_id !== null ? (
+        <p className="kbot-research__panel-note kbot-research__portfolio-run-id" data-testid="research-portfolio-run-id">
+          Run id <code>{portfolio.run_id}</code>. The same packs in the same order, capital, costs, window and data
+          give the same id.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+type PortfolioLoad =
+  | { status: "waiting"; progress: JobProgress | null }
+  | { status: "loading" }
+  | { status: "loaded"; portfolio: ResearchPortfolio }
+  | { status: "unavailable" }
+  | { status: "failed"; message: string };
+
+type PortfolioPanelProps = {
+  client: ResearchClient;
+  revisionId: string | null;
+  datasetPath: string;
+  fromMs: string;
+  toMs: string;
+  feeBps: string;
+  slippageBps: string;
+};
+
+/**
+ * Shared-capital backtest (M30.8, KRELL-SIGNAL-20261010). Saved revisions,
+ * each with its own dataset, run as one research.portfolio job against one
+ * starting balance in the order listed here (decision 21). The result lists
+ * the declared order, each pack's attempts, every entry the shared cash
+ * could not fund, and the return against total starting capital. Every
+ * figure is a simulated backtest, never market performance or live P&L.
+ */
+function PortfolioPanel({
+  client,
+  revisionId,
+  datasetPath,
+  fromMs,
+  toMs,
+  feeBps,
+  slippageBps,
+}: PortfolioPanelProps): JSX.Element {
+  const [revision, setRevision] = useState(revisionId ?? "");
+  const [dataset, setDataset] = useState(datasetPath);
+  const [packs, setPacks] = useState<PortfolioPackRequest[]>([]);
+  const [capital, setCapital] = useState("10000");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  // The portfolio job the panel follows; a newer one or unmount stops the old poll.
+  const followed = useRef<string | null>(null);
+  const [load, setLoad] = useState<PortfolioLoad | null>(null);
+  const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  // The open revision and the setup's dataset fill the pack fields; either can be changed.
+  useEffect(() => {
+    if (revisionId) {
+      setRevision(revisionId);
+    }
+  }, [revisionId]);
+  useEffect(() => {
+    setDataset(datasetPath);
+  }, [datasetPath]);
+  useEffect(
+    () => () => {
+      followed.current = null;
+    },
+    [],
+  );
+
+  const handleAdd = (): void => {
+    if (packs.length >= RESEARCH_PORTFOLIO_MAX_PACKS) {
+      setFormError(`A shared-capital backtest holds at most ${RESEARCH_PORTFOLIO_MAX_PACKS} packs.`);
+      return;
+    }
+    const revisionText = revision.trim();
+    if (!PORTFOLIO_REVISION_ID.test(revisionText)) {
+      setFormError(PORTFOLIO_REVISION_ERROR);
+      return;
+    }
+    if (dataset.trim() === "") {
+      setFormError(PORTFOLIO_DATASET_ERROR);
+      return;
+    }
+    setFormError(null);
+    setPacks((previous) => [...previous, { revisionId: revisionText, datasetPath: dataset.trim() }]);
+  };
+
+  const moveUp = (index: number): void => {
+    setPacks((previous) => {
+      const next = [...previous];
+      [next[index - 1], next[index]] = [next[index], next[index - 1]];
+      return next;
+    });
+  };
+
+  const readPortfolio = async (id: string): Promise<void> => {
+    const getPortfolio = client.getPortfolio;
+    if (getPortfolio === undefined) {
+      return;
+    }
+    setLoad({ status: "loading" });
+    try {
+      const portfolio = await getPortfolio.call(client, id);
+      if (followed.current === id) {
+        setLoad(portfolio === null ? { status: "unavailable" } : { status: "loaded", portfolio });
+      }
+    } catch (err) {
+      if (followed.current === id) {
+        setLoad({ status: "failed", message: errorText(err) });
+      }
+    }
+  };
+
+  const follow = (id: string): Promise<void> =>
+    followMultiRunJob(client, id, {
+      isFollowed: () => followed.current === id,
+      // Still running: keep following it, with Cancel on offer.
+      onWaiting: (progress) => setLoad({ status: "waiting", progress }),
+      onEnded: async (snap) => {
+        if (snap.state === "failed") {
+          setJobError(snap.error ?? { code: "job_failed", message: "job failed" });
+        }
+        await readPortfolio(id);
+      },
+      onUnreadable: () => setLoad({ status: "failed", message: "the shared-capital job could not be read" }),
+    });
+
+  const handleRun = async (): Promise<void> => {
+    const submitPortfolio = client.submitPortfolio;
+    if (submitInFlight.current || submitPortfolio === undefined) {
+      return;
+    }
+    if (packs.length === 0) {
+      setFormError("Add at least one pack to run a shared-capital backtest.");
+      return;
+    }
+    const capitalText = capital.trim();
+    if (!PORTFOLIO_CAPITAL.test(capitalText)) {
+      setFormError(PORTFOLIO_CAPITAL_ERROR);
+      return;
+    }
+    const from = parseRequiredIntegerField(fromMs, PORTFOLIO_WINDOW_ERROR);
+    const to = parseRequiredIntegerField(toMs, PORTFOLIO_WINDOW_ERROR);
+    if (!from.ok || !to.ok || from.value < 0 || from.value > to.value) {
+      setFormError(PORTFOLIO_WINDOW_ERROR);
+      return;
+    }
+    const request: PortfolioRunRequest = { packs, startingCapital: capitalText, fromMs: from.value, toMs: to.value };
+    const fee = parseOptionalIntegerField(feeBps, "Fee basis points must be a nonnegative integer");
+    if (!fee.ok || (fee.value !== undefined && fee.value < 0)) {
+      setFormError("Fee basis points must be a nonnegative integer");
+      return;
+    }
+    const slippage = parseOptionalIntegerField(slippageBps, SLIPPAGE_ERROR);
+    if (!slippage.ok || (slippage.value !== undefined && slippage.value < 0)) {
+      setFormError(SLIPPAGE_ERROR);
+      return;
+    }
+    if (fee.value !== undefined) {
+      request.feeBps = fee.value;
+    }
+    if (slippage.value !== undefined) {
+      request.slippageBps = slippage.value;
+    }
+    setFormError(null);
+    setJobError(null);
+    setCancelError(null);
+    submitInFlight.current = true;
+    setSubmitting(true);
+    try {
+      const summary = await submitPortfolio.call(client, request);
+      followed.current = summary.id;
+      setJobId(summary.id);
+      setLoad({ status: "waiting", progress: null });
+      void follow(summary.id);
+    } catch (err) {
+      setJobError(
+        err instanceof PortfolioRefused
+          ? { code: err.code, message: err.message }
+          : {
+              code: "submit_failed",
+              message: `Could not submit the shared-capital backtest (${errorText(err)}). Check the workstation is running.`,
+            },
+      );
+    } finally {
+      submitInFlight.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async (): Promise<void> => {
+    if (jobId === null) {
+      return;
+    }
+    setCancelError(null);
+    try {
+      await client.cancelJob(jobId);
+    } catch (err) {
+      setCancelError(
+        `Cancel failed: ${errorText(err)}. The backtest may still be running; check its state before you try again.`,
+      );
+    }
+  };
+
+  const waiting = load?.status === "waiting";
+  // A failed job's words show once, in the result when it was read, else here.
+  const showJobError = jobError !== null && !(load?.status === "loaded" && load.portfolio.state === "failed");
+  return (
+    <section
+      className="kbot-research__panel kbot-research__portfolio"
+      data-testid="research-portfolio"
+      aria-labelledby="kbot-research-portfolio-title"
+    >
+      <h2 className="kbot-research__panel-title" id="kbot-research-portfolio-title">
+        {PORTFOLIO_TITLE}
+      </h2>
+      <p className="kbot-research__panel-note">{PORTFOLIO_NOTE}</p>
+      <p className="kbot-research__panel-note" data-testid="research-portfolio-basis-note">
+        {PORTFOLIO_BASIS}
+      </p>
+      <div className="kbot-research__portfolio-fields">
+        <label className="kbot-research__field" htmlFor="kbot-research-portfolio-revision">
+          <span className="kbot-research__field-label">Saved revision</span>
+          <input
+            id="kbot-research-portfolio-revision"
+            className="kbot-research__input"
+            type="text"
+            value={revision}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setRevision(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className="kbot-research__field" htmlFor="kbot-research-portfolio-dataset">
+          <span className="kbot-research__field-label">This pack&apos;s data (CSV path)</span>
+          <input
+            id="kbot-research-portfolio-dataset"
+            className="kbot-research__input"
+            type="text"
+            value={dataset}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setDataset(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+      </div>
+      {packs.length === 0 ? (
+        <p className="kbot-research__hint" data-testid="research-portfolio-empty">
+          {PORTFOLIO_EMPTY_COPY}
+        </p>
+      ) : (
+        <>
+          <p className="kbot-research__panel-note" data-testid="research-portfolio-draft-rule">
+            {PORTFOLIO_ORDER_RULE}
+          </p>
+          <ol className="kbot-research__batch-draft" data-testid="research-portfolio-draft" aria-label="Packs in order">
+            {packs.map((pack, index) => (
+              <li
+                key={`${index}-${pack.revisionId}-${pack.datasetPath}`}
+                className="kbot-research__batch-draft-item"
+                data-testid={`research-portfolio-draft-${index}`}
+              >
+                <span className="kbot-research__batch-draft-text">
+                  <span title={pack.revisionId}>{`${index + 1}. revision ${pack.revisionId.slice(0, 12)}…`}</span>
+                  <span className="kbot-research__batch-draft-dataset">{pack.datasetPath}</span>
+                </span>
+                <span className="kbot-research__portfolio-draft-actions">
+                  {index > 0 ? (
+                    <button
+                      type="button"
+                      className="kbot-research__action"
+                      aria-label={`Move pack ${index + 1} up`}
+                      onClick={() => moveUp(index)}
+                    >
+                      Move up
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="kbot-research__action"
+                    aria-label={`Remove pack ${index + 1}`}
+                    onClick={() => setPacks((previous) => previous.filter((_, at) => at !== index))}
+                  >
+                    Remove
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+      <label className="kbot-research__field" htmlFor="kbot-research-portfolio-capital">
+        <span className="kbot-research__field-label">Total starting capital</span>
+        <input
+          id="kbot-research-portfolio-capital"
+          className="kbot-research__input"
+          type="text"
+          inputMode="decimal"
+          value={capital}
+          onChange={(event: ChangeEvent<HTMLInputElement>) => setCapital(event.target.value)}
+          autoComplete="off"
+        />
+      </label>
+      <div className="kbot-research__runbar kbot-research__batch-actions">
+        <button
+          type="button"
+          className="kbot-research__action"
+          data-testid="research-portfolio-add"
+          onClick={handleAdd}
+        >
+          Add this pack
+        </button>
+        <button
+          type="button"
+          className="kbot-research__action"
+          data-testid="research-portfolio-run"
+          aria-busy={submitting}
+          disabled={submitting}
+          onClick={() => {
+            void handleRun();
+          }}
+        >
+          {submitting
+            ? PORTFOLIO_SUBMIT_BUSY_LABEL
+            : `Run shared-capital backtest (${packs.length} of ${RESEARCH_PORTFOLIO_MAX_PACKS} packs)`}
+        </button>
+        {jobId !== null && waiting ? (
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-portfolio-cancel"
+            onClick={() => {
+              void handleCancel();
+            }}
+          >
+            Cancel shared-capital backtest
+          </button>
+        ) : null}
+        {jobId !== null ? (
+          <p className="kbot-research__job" data-testid="research-portfolio-job-id">
+            <b>shared-capital job</b> {jobId}
+          </p>
+        ) : null}
+      </div>
+      {formError !== null ? (
+        <p className="kbot-research__error" role="alert" data-testid="research-portfolio-error">
+          {formError}
+        </p>
+      ) : null}
+      {cancelError !== null ? (
+        <p className="kbot-research__error" role="alert" data-testid="research-portfolio-cancel-error">
+          {cancelError}
+        </p>
+      ) : null}
+      {showJobError && jobError !== null ? (
+        <div className="kbot-research__error" role="alert" data-testid="research-portfolio-job-error">
+          <span data-testid="research-portfolio-job-error-words">{jobError.message}</span>
+          <SweepCodeDetails code={jobError.code} testId="research-portfolio-job-error-details" />
+        </div>
+      ) : null}
+      {load?.status === "waiting" || load?.status === "loading" ? (
+        <p className="kbot-research__status" data-testid="research-portfolio-status" aria-live="polite">
+          <span className="kbot-research__status-dot" aria-hidden="true" />
+          {load.status === "waiting" ? describePortfolioProgress(load.progress) : PORTFOLIO_LOADING_LABEL}
+        </p>
+      ) : null}
+      {load?.status === "unavailable" ? (
+        <p className="kbot-research__status" data-testid="research-portfolio-unavailable">
+          This shared-capital backtest has no record.
+        </p>
+      ) : null}
+      {load?.status === "failed" ? (
+        <>
+          <p className="kbot-research__error" role="alert" data-testid="research-portfolio-read-error">
+            Reading the shared-capital result failed ({load.message}). Use Load shared-capital result to try again.
+          </p>
+          {jobId !== null ? (
+            <button
+              type="button"
+              className="kbot-research__action"
+              data-testid="research-portfolio-load"
+              onClick={() => {
+                void readPortfolio(jobId);
+              }}
+            >
+              Load shared-capital result
+            </button>
+          ) : null}
+        </>
+      ) : null}
+      {load?.status === "loaded" ? <PortfolioResultView portfolio={load.portfolio} /> : null}
+    </section>
   );
 }

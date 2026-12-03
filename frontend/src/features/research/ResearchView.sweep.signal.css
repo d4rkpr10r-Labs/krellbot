@@ -1,0 +1,156 @@
+/*
+ * Parameter and cost sweep (F24) — KRELL-SIGNAL-20261010.
+ *
+ * One panel behind the Advanced disclosure: the selection metric, the cost
+ * scenarios, and once the sweep ends its result. Inside the panel, grouping
+ * is by spacing, headings and hairline dividers only (no nested surfaces).
+ * The trial table reuses the batch table's classes, so on a wide screen it
+ * scrolls inside its own box and at phone width each trial becomes a block
+ * of labelled values: nothing scrolls sideways, and every control keeps a
+ * >= 44px target.
+ */
+
+.kbot-research__sweep-scenario {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.kbot-research__sweep-result {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.kbot-research__sweep-best {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-research__sweep-count {
+  font-weight: 600;
+}
+
+/* A callout inside the panel: a coloured rule on the left, never a box. */
+.kbot-research__sweep-holdout {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-research__sweep-holdout .kbot-research__batch-member-run-label {
+  display: block;
+  margin-top: 2px;
+}
+
+/* Why a cancelled job still holds a scored holdout: a caution rule, never a box. */
+.kbot-research__sweep-note {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--caution-text);
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* The engine's code, one click away under plain words. */
+.kbot-research__sweep-code {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.kbot-research__sweep-code > summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.kbot-research__sweep-code code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.kbot-research__sweep-group {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.kbot-research__sweep-heading {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.kbot-research__sweep-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.kbot-research__sweep-list li {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-research__sweep-path {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.kbot-research__sweep-step {
+  display: block;
+}
+
+.kbot-research__sweep-row--failed td.kbot-research__batch-result-cell,
+.kbot-research__sweep-row--cancelled td.kbot-research__batch-result-cell {
+  color: var(--caution-text);
+}
+
+.kbot-research__sweep-row--not_run th[scope="row"],
+.kbot-research__sweep-row--not_run td {
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .kbot-research__sweep-scenario {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Outranks the shell's 34px field rule (.kbot-shell input:not(...)). */
+  .kbot-research__sweep input.kbot-research__input:not([type="checkbox"]):not([type="radio"]),
+  .kbot-research__sweep select.kbot-research__input,
+  .kbot-research__sweep .kbot-research__action,
+  .kbot-research__sweep .kbot-disclosure__summary {
+    min-height: 44px;
+  }
+
+  .kbot-research__sweep-code > summary {
+    display: flex;
+    align-items: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* A phone row is "label | value": Details belongs under the value, never under the label. */
+  .kbot-research__sweep-table tbody td .kbot-research__sweep-code {
+    grid-column: 2;
+  }
+}

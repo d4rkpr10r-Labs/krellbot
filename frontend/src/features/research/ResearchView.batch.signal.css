@@ -1,0 +1,256 @@
+/*
+ * Batch over fixed dates (F21) — KRELL-SIGNAL-20261010.
+ *
+ * One panel: the member's market fields, the windows added so far, and the
+ * members' table once the batch ends. Inside the panel, grouping is by
+ * spacing and hairline dividers only (no nested surfaces). On a wide screen
+ * the table scrolls inside its own box, never the page. At phone width each
+ * member becomes a block of labelled values, so nothing scrolls sideways,
+ * and every control keeps a >= 44px target.
+ */
+
+.kbot-research__batch-market {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.kbot-research__batch-draft {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.kbot-research__batch-draft-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.kbot-research__batch-draft-item:last-child {
+  border-bottom: 0;
+}
+
+.kbot-research__batch-draft-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-research__batch-draft-dataset {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.kbot-research__batch-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A status pill, not a surface. */
+.kbot-research__batch-label {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.kbot-research__batch-result {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+/*
+ * Wide screens: keep table layout and let this box scroll it both ways, as
+ * the trade list does (the shell's phone rule would otherwise make the
+ * table its own scroller).
+ */
+.kbot-research__batch-scroll {
+  max-height: 480px;
+  overflow: auto;
+}
+
+.kbot-research__batch-scroll .kbot-research__batch-table {
+  display: table;
+  max-width: none;
+  overflow: visible;
+}
+
+.kbot-research__batch-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: color-mix(in srgb, var(--navy) 45%, var(--surface));
+  box-shadow: inset 0 -1px 0 var(--line);
+}
+
+/* A row header reads as its market and window, not as a column caption. */
+.kbot-research__batch-table th[scope="row"] {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: normal;
+  min-width: 11rem;
+}
+
+.kbot-research__batch-member-market,
+.kbot-research__batch-member-window {
+  display: block;
+}
+
+.kbot-research__batch-member-market {
+  font-weight: 600;
+}
+
+.kbot-research__batch-member-window {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.kbot-research__batch-table td.kbot-research__batch-wrap {
+  min-width: 14rem;
+  max-width: 22rem;
+  font-family: var(--font-ui);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.kbot-research__batch-table td.kbot-research__batch-run-id {
+  min-width: 10rem;
+  max-width: 12rem;
+  font-size: 11px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.kbot-research__batch-row--refused td.kbot-research__batch-result-cell {
+  color: var(--caution-text);
+}
+
+.kbot-research__batch-row--not_run th[scope="row"],
+.kbot-research__batch-row--not_run td {
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .kbot-research__batch-market {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Outranks the shell's 34px field rule (.kbot-shell input:not(...)). */
+  .kbot-research__batch input.kbot-research__input:not([type="checkbox"]):not([type="radio"]),
+  .kbot-research__batch select.kbot-research__input {
+    min-height: 44px;
+  }
+
+  .kbot-research__batch-draft-item {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .kbot-research__batch-label {
+    min-height: 28px;
+  }
+
+  /*
+   * Phones: each member is a block of labelled values, one per line, so the
+   * table never scrolls sideways. The rows keep their table roles in the
+   * markup, so a screen reader still reads a table.
+   */
+  .kbot-research__batch-scroll {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .kbot-research__batch-scroll .kbot-research__batch-table,
+  .kbot-research__batch-table tbody,
+  .kbot-research__batch-table tbody tr,
+  .kbot-research__batch-table tbody th[scope="row"] {
+    display: block;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    overflow: visible;
+  }
+
+  .kbot-research__batch-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .kbot-research__batch-table tbody tr {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .kbot-research__batch-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  /*
+   * `tbody` lifts these over the shell's equal-weight `.kbot-shell td` rule,
+   * which loads later; the class forms lift them over the wide-screen widths.
+   */
+  .kbot-research__batch-table tbody th[scope="row"],
+  .kbot-research__batch-table tbody td,
+  .kbot-research__batch-table tbody td.kbot-research__batch-wrap,
+  .kbot-research__batch-table tbody td.kbot-research__batch-run-id {
+    display: grid;
+    grid-template-columns: minmax(0, 8.5rem) minmax(0, 1fr);
+    gap: 10px;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding: 3px 0;
+    border-bottom: 0;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .kbot-research__batch-table tbody th[scope="row"] {
+    display: block;
+    padding-bottom: 6px;
+  }
+
+  .kbot-research__batch-table tbody td::before {
+    content: attr(data-label);
+    font-family: var(--font-ui);
+    font-size: 11px;
+    color: var(--muted);
+  }
+}

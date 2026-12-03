@@ -7,13 +7,16 @@ import {
   useState,
   type JSX,
 } from "react";
+import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import type {
+  PackEvidenceRecord,
   PackLibraryClient,
   PackRow,
   RefundResult,
 } from "./client";
 import { PackLibraryHttpError } from "./client";
 import { PackBillingForms } from "./PackBillingForms";
+import { PackEvidencePanel } from "./PackEvidencePanel";
 import "./PackLibrary.signal.css";
 
 export type {
@@ -29,6 +32,8 @@ export type PackLibraryProps = {
   /** Library client; refund form appears when billing forms are shown and ``requestRefund`` is present. */
   client: PackLibraryClient & {
     requestRefund?(sku: string): Promise<RefundResult>;
+    /** Evidence read for a row's Advanced "Evidence" disclosure; rows show none without it. */
+    getPackEvidence?(pack_id: string): Promise<PackEvidenceRecord>;
   };
   /**
    * Show inline activation redeem and refund forms inside PackLibrary.
@@ -89,6 +94,8 @@ export function PackLibrary({
   const copySeq = useRef(0);
   const [query, setQuery] = useState("");
   const [bucketFilter, setBucketFilter] = useState<string>(ALL_BUCKETS);
+  // Bumped by Refresh so each row's evidence panel drops a record read before it.
+  const [evidenceEpoch, setEvidenceEpoch] = useState(0);
   const requestSeq = useRef(0);
   const copyTimer = useRef<number | null>(null);
 
@@ -126,6 +133,7 @@ export function PackLibrary({
     const seq = (requestSeq.current += 1);
     setRefreshing(true);
     setError(null);
+    setEvidenceEpoch((epoch) => epoch + 1);
     client
       .listInstalled()
       .then((next) => {
@@ -218,6 +226,13 @@ export function PackLibrary({
     setQuery("");
     setBucketFilter(ALL_BUCKETS);
   }, []);
+
+  const loadEvidence = useMemo(() => {
+    const getPackEvidence = client.getPackEvidence;
+    return getPackEvidence === undefined
+      ? null
+      : (pack_id: string): Promise<PackEvidenceRecord> => getPackEvidence.call(client, pack_id);
+  }, [client]);
 
   return (
     <section
@@ -354,6 +369,8 @@ export function PackLibrary({
                 onCopy={() => {
                   handleCopy(row.pack_id);
                 }}
+                loadEvidence={loadEvidence}
+                evidenceEpoch={evidenceEpoch}
               />
             ))}
           </ul>
@@ -377,9 +394,89 @@ type PackRowItemProps = {
   copied: boolean;
   copyFailed: boolean;
   onCopy: () => void;
+  /** Reads the row's evidence record; `null` shows no evidence disclosure. */
+  loadEvidence: ((pack_id: string) => Promise<PackEvidenceRecord>) | null;
+  /** The library's refresh count; a change resets the row's evidence panel. */
+  evidenceEpoch: number;
 };
 
-function PackRowItem({ row, copied, copyFailed, onCopy }: PackRowItemProps): JSX.Element {
+/**
+ * Scroll whatever scrolls (the list, then the page) so `element` is back at
+ * viewport `top`. Opening a row's evidence lifts the list's height cap, which
+ * resets the list's own scroll; without this the clicked row jumps by that
+ * much, often off screen.
+ */
+function restoreViewportTop(element: HTMLElement, top: number): void {
+  let node: HTMLElement | null = element.parentElement;
+  while (node !== null) {
+    const delta = element.getBoundingClientRect().top - top;
+    if (Math.abs(delta) < 1) {
+      return;
+    }
+    if (isScroller(node)) {
+      node.scrollTop += delta;
+    }
+    node = node.parentElement;
+  }
+  const delta = element.getBoundingClientRect().top - top;
+  if (Math.abs(delta) >= 1) {
+    window.scrollBy(0, delta);
+  }
+}
+
+/** An element that scrolls its own content vertically right now. */
+function isScroller(node: HTMLElement): boolean {
+  const overflowY = window.getComputedStyle(node).overflowY;
+  return (overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight;
+}
+
+/** True when a scrolling ancestor's visible box cuts `element` off, even in part. */
+function clippedByScroller(element: HTMLElement): boolean {
+  const rect = element.getBoundingClientRect();
+  for (let node = element.parentElement; node !== null; node = node.parentElement) {
+    if (!isScroller(node)) {
+      continue;
+    }
+    const visibleTop = node.getBoundingClientRect().top + node.clientTop;
+    if (rect.top < visibleTop || rect.bottom > visibleTop + node.clientHeight) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Keep an evidence toggle where it was clicked once the disclosure has opened
+ * or closed. Closing the last open row caps the list again, and the clicked
+ * point can then lie outside the list's visible box: only then is the toggle
+ * scrolled into view, the least distance.
+ */
+function keepToggleInPlace(toggle: HTMLElement): void {
+  const top = toggle.getBoundingClientRect().top;
+  const afterLayout =
+    typeof window.requestAnimationFrame === "function"
+      ? (callback: () => void) => window.requestAnimationFrame(callback)
+      : (callback: () => void) => window.setTimeout(callback, 0);
+  afterLayout(() => {
+    // The row went away between the click and this frame: nothing to keep in place.
+    if (!toggle.isConnected) {
+      return;
+    }
+    restoreViewportTop(toggle, top);
+    if (clippedByScroller(toggle) && typeof toggle.scrollIntoView === "function") {
+      toggle.scrollIntoView({ block: "nearest" });
+    }
+  });
+}
+
+function PackRowItem({
+  row,
+  copied,
+  copyFailed,
+  onCopy,
+  loadEvidence,
+  evidenceEpoch,
+}: PackRowItemProps): JSX.Element {
   const copyErrorId = useId();
   const priorRevision =
     row.rollback_ref !== null ? row.rollback_ref.prior_revision_id : "—";
@@ -457,6 +554,37 @@ function PackRowItem({ row, copied, copyFailed, onCopy }: PackRowItemProps): JSX
           </dd>
         </div>
       </dl>
+      {loadEvidence !== null ? (
+        // Advanced: a row's evidence stays collapsed and reads nothing until asked.
+        // The wrapper only watches its toggle's clicks (capture) to keep the row in place.
+        <div
+          className="kbot-pack-library__evidence-slot"
+          onClickCapture={(event) => {
+            const toggle = (event.target as Element).closest(
+              `[data-testid="pack-evidence-disclosure-${row.pack_id}-toggle"]`,
+            );
+            if (toggle instanceof HTMLElement) {
+              keepToggleInPlace(toggle);
+            }
+          }}
+        >
+          <DisclosureSection
+            bare
+            title={`Evidence for ${row.pack_id}`}
+            summary="Simulated results recorded for this pack, not market performance"
+            badge="Advanced"
+            badgeTone="advanced"
+            className="kbot-pack-library__evidence"
+            data-testid={`pack-evidence-disclosure-${row.pack_id}`}
+          >
+            <PackEvidencePanel
+              packId={row.pack_id}
+              loadEvidence={loadEvidence}
+              refreshToken={evidenceEpoch}
+            />
+          </DisclosureSection>
+        </div>
+      ) : null}
     </li>
   );
 }

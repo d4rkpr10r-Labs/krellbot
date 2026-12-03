@@ -1,6 +1,6 @@
 # 0005 — Event contracts as a separate instrument class
 
-- Status: Proposed 2026-11-30 with [M41](../milestones/M41.md).
+- Status: Proposed 2026-11-30 with [M43](../milestones/M43.md).
 - Owners: domain, data, pack, execution, workstation.
 - Replaces: nothing. Spot behaviour is unchanged.
 
@@ -57,7 +57,7 @@ is YES-ward and an `ask` NO-ward. The mapping is applied once, in
 | --- | --- | --- |
 | Offline replay | Recorded datasets or fixtures | Local simulation |
 | Local paper | Kalshi public data | Local simulation; no provider writes |
-| Provider demo | Kalshi demo, with a demo key | Demo account (after the M41.15 decision) |
+| Provider demo | Kalshi demo, with a demo key | Demo account (after the M43.15 decision) |
 | Production read-only | Kalshi production, with a key | Reads only |
 | Production execution | — | Refused: `PAPER_ONLY_RELEASE`, not qualified |
 
@@ -69,7 +69,7 @@ market.
 
 - A position is keyed by account, market and a stable owner: `external` or `strategy:<id>`.
 - A pack revision is order provenance, never an owner. Editing or upgrading a pack does not move inventory, reservations or obligations to a new owner.
-- In M41, one strategy owns a market in an account, and holds one leg at a time. A second owner is refused until shared netting is designed.
+- In M43, one strategy owns a market in an account, and holds one leg at a time. A second owner is refused until shared netting is designed.
 
 ### Settlement only from the provider's final result
 
@@ -99,13 +99,13 @@ market.
 
 ## Capability matrix
 
-What Kalshi documents (spec 3.38.0), and what M41 uses:
+What Kalshi documents (spec 3.38.0), and what M43 uses:
 
-| Capability | Kalshi | M41 local paper | M41 provider |
+| Capability | Kalshi | M43 local paper | M43 provider |
 | --- | --- | --- | --- |
 | Public REST market data, no key | Yes | Used, polled within a budget | — |
 | WebSocket order book | Signed handshake required | Not used | Later |
-| Limit orders (V2, YES-price coordinate) | Yes | Immediate-or-cancel, marketable only | Demo only, after M41.15 |
+| Limit orders (V2, YES-price coordinate) | Yes | Immediate-or-cancel, marketable only | Demo only, after M43.15 |
 | Good-till-canceled, expiring, fill-or-kill | Yes | No | Demo only |
 | Amend and cancel | Yes | Nothing rests | Demo only |
 | Reduce-only | Immediate-or-cancel only | Ownership enforced locally | Demo only |
@@ -140,5 +140,5 @@ Official Kalshi documentation, retrieved 2026-11-30 (OpenAPI `info.version`
 - Historical data
 - SDK overview and changelog
 
-Each M41 task rechecks the facts it depends on against the specification
+Each M43 task rechecks the facts it depends on against the specification
 current at implementation time.

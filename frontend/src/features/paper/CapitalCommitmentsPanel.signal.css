@@ -1,0 +1,241 @@
+/*
+ * Committed and free paper cash — Signal (KRELL-SIGNAL-20261010).
+ *
+ * Scoped under `.kbot-paper-capital`. Tokens only. The panel is the
+ * Advanced disclosure around it: inside, groups use spacing, headings and
+ * hairline dividers, never another bordered and backgrounded box. Callouts
+ * use a coloured rule on the left.
+ */
+
+.kbot-paper-capital {
+  font-family: var(--font-ui);
+  color: var(--text);
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.kbot-paper-capital *,
+.kbot-paper-capital *::before,
+.kbot-paper-capital *::after {
+  box-sizing: border-box;
+}
+
+.kbot-paper-capital .kbot-paper-capital__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.kbot-paper-capital .kbot-paper-capital__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--seafoam);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.kbot-paper-capital .kbot-paper-capital__button {
+  margin: 0;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kbot-paper-capital .kbot-paper-capital__button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.kbot-paper-capital .kbot-paper-capital__button:focus-visible,
+.kbot-paper-capital .kbot-paper-capital__details-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.kbot-paper-capital .kbot-paper-capital__notes {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.kbot-paper-capital .kbot-paper-capital__section {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+/* The shell sizes a feature's h3 as a section heading (15px, bold, --text). */
+.kbot-paper-capital .kbot-paper-capital__heading {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.kbot-paper-capital .kbot-paper-capital__text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.kbot-paper-capital .kbot-paper-capital__callout {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--caution-border);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--caution-text);
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: 6px;
+}
+
+.kbot-paper-capital .kbot-paper-capital__callout .kbot-paper-capital__text {
+  color: inherit;
+}
+
+.kbot-paper-capital .kbot-paper-capital__figures {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px 16px;
+  min-width: 0;
+}
+
+.kbot-paper-capital .kbot-paper-capital__figure {
+  min-width: 0;
+}
+
+.kbot-paper-capital .kbot-paper-capital__figure dt {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.kbot-paper-capital .kbot-paper-capital__figure dd {
+  margin: 2px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.kbot-paper-capital .kbot-paper-capital__figure--caution dd {
+  color: var(--caution-text);
+}
+
+.kbot-paper-capital .kbot-paper-capital__amount {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kbot-paper-capital .kbot-paper-capital__wallet {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.kbot-paper-capital .kbot-paper-capital__wallet-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-paper-capital .kbot-paper-capital__order,
+.kbot-paper-capital .kbot-paper-capital__skipped {
+  margin: 0;
+  padding-left: 22px;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  min-width: 0;
+}
+
+.kbot-paper-capital .kbot-paper-capital__run {
+  overflow-wrap: anywhere;
+}
+
+.kbot-paper-capital .kbot-paper-capital__pack {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.kbot-paper-capital .kbot-paper-capital__pair {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.kbot-paper-capital .kbot-paper-capital__reserve {
+  color: var(--muted);
+}
+
+/* Whether the run counts against free cash, and why not, on its own line. */
+.kbot-paper-capital .kbot-paper-capital__next {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.kbot-paper-capital .kbot-paper-capital__details {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.kbot-paper-capital .kbot-paper-capital__details-toggle {
+  cursor: pointer;
+}
+
+.kbot-paper-capital .kbot-paper-capital__codes {
+  margin: 6px 0 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .kbot-paper-capital .kbot-paper-capital__button,
+  .kbot-paper-capital .kbot-paper-capital__details-toggle {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .kbot-paper-capital .kbot-paper-capital__details-toggle {
+    display: flex;
+    align-items: center;
+  }
+
+  .kbot-paper-capital .kbot-paper-capital__figures {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

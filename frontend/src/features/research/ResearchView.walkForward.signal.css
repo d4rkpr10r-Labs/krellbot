@@ -1,0 +1,48 @@
+/*
+ * Walk-forward evaluation (M29.10) — KRELL-SIGNAL-20261010.
+ *
+ * One panel behind the Advanced disclosure, beside the sweep. It reuses the
+ * sweep panel's classes (`kbot-research__sweep`) for its fields, controls and
+ * >= 44px phone targets, and the batch table's classes for the fold table:
+ * on a wide screen the table scrolls inside its own box, and at phone width
+ * each fold becomes a block of labelled values, so nothing scrolls sideways.
+ * Inside the panel, grouping is by spacing and hairline dividers only (no
+ * nested surfaces).
+ */
+
+.kbot-research__walk-forward-trials {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.kbot-research__walk-forward-row--refused td.kbot-research__batch-result-cell,
+.kbot-research__walk-forward-row--not_scored td.kbot-research__batch-result-cell {
+  color: var(--caution-text);
+}
+
+.kbot-research__walk-forward-row--not_run th[scope="row"],
+.kbot-research__walk-forward-row--not_run td {
+  color: var(--muted);
+}
+
+.kbot-research__walk-forward-row--scored .kbot-research__batch-member-run-label {
+  display: block;
+  margin-top: 2px;
+}
+
+/* The aggregate row closes the table with a hairline, never a box. */
+.kbot-research__walk-forward-aggregate th[scope="row"],
+.kbot-research__walk-forward-aggregate td {
+  border-top: 1px solid var(--line);
+  font-weight: 600;
+}
+
+@media (max-width: 640px) {
+  /* A phone row is "label | value": Details belongs under the value, never under the label. */
+  .kbot-research__walk-forward-table tbody td .kbot-research__sweep-code {
+    grid-column: 2;
+  }
+}
