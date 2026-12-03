@@ -177,6 +177,29 @@ def test_no_request_for_unverified_pairs_or_intervals(venue):
     assert transport.urls == []
 
 
+@pytest.mark.parametrize("timeframe,interval", [("1h", "H1"), ("4h", "H4"), ("1d", "D1")])
+def test_cryptocom_documented_response_spelling_and_history_window(monkeypatch, timeframe, interval):
+    monkeypatch.setattr(spot_public.time, "time_ns", lambda: NOW * 1_000_000)
+    old = NOW - TF_MS[timeframe]
+    payload = envelope("cryptocom", [row("cryptocom", old)], interval)
+    payload["code"] = "0"
+    transport = FakeGetTransport(payload)
+    assert fetch_spot_candles("cryptocom", "BTC-USDT", timeframe, transport)[0].ts_ms == old
+    query = parse_qs(urlsplit(transport.urls[0]).query)
+    assert query["start_ts"] == [str(NOW - 299 * TF_MS[timeframe])]
+    assert query["end_ts"] == [str(NOW)]
+
+
+@pytest.mark.parametrize("venue", set(ROUTES) - {"hollaex"})
+def test_scheduled_public_feed_requires_a_recent_closed_signal_bar(monkeypatch, venue):
+    monkeypatch.setattr(spot_public.time, "time_ns", lambda: NOW * 1_000_000)
+    stale = NOW - 4 * TF_MS["1h"]
+    payload = envelope(venue, [row(venue, stale)], ROUTES[venue][3][0])
+    transport = FakeGetTransport(payload)
+    with pytest.raises(ValueError, match="stale public signal"):
+        cli._default_fetch(venue, SPOT_FEEDS[venue].pair, "1h", transport, include_forming=True)
+
+
 def test_refuses_exchange_error_and_mismatched_market():
     wrong = envelope("bybit", [])
     wrong["result"]["category"] = "linear"

@@ -236,11 +236,14 @@ def _rows(venue: str, payload: Any, feed: SpotFeed, interval: str) -> Any:
             return payload["data"]["rows"]
     elif venue == "cryptocom":
         result = payload.get("result", {})
+        # The published v1 schema uses an integer status and the example
+        # serializes it as text with the period in quantity-suffix order.
+        alternate = {"1h": "H1", "4h": "H4", "1D": "D1"}[interval]
         if (
-            type(payload.get("code")) is int
-            and payload["code"] == 0
+            type(payload.get("code")) in (int, str)
+            and payload["code"] in (0, "0")
             and result.get("instrument_name") == symbol
-            and result.get("interval") == interval
+            and result.get("interval") in (interval, alternate)
         ):
             return result["data"]
     elif venue == "htx":
@@ -328,6 +331,9 @@ def fetch_spot_candles(
         query[feed.limit_key] = str(feed.max_rows)
     if venue == "bybit":
         query["category"] = "spot"
+    elif venue == "cryptocom":
+        query["start_ts"] = str((now // TF_MS[timeframe] - feed.max_rows + 1) * TF_MS[timeframe])
+        query["end_ts"] = str(now)
     elif venue == "hollaex":
         query["from"] = str((now // TF_MS[timeframe] - feed.max_rows + 1) * TF_MS[timeframe] // 1000)
         query["to"] = str(now // 1000)

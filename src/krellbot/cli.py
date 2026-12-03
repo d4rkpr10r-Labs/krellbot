@@ -1213,7 +1213,7 @@ def _default_fetch(venue: str, pair: str, tf: str, transport, *, include_forming
 
     if venue in SPOT_FEEDS and venue in kb_secrets.VENUES:
         candles = fetch_spot_candles(venue, pair, tf, transport, include_forming=include_forming)
-        if include_forming and venue in {"bingx", "coinex", "bitmart", "weex"}:
+        if include_forming:
             import time
 
             from krellbot.data.candles import TF_MS
