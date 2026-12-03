@@ -27,9 +27,9 @@ from krellbot import secrets as kb_secrets
 
 
 def cmd_keys_check(argv: list[str]) -> int:
-    if len(argv) != 1 or argv[0] not in kb_secrets.VENUES:
+    if len(argv) != 1 or argv[0] not in kb_secrets.CREDENTIAL_VENUES:
         print(
-            f"usage: krellbot keys check <{'|'.join(sorted(kb_secrets.VENUES))}>",
+            f"usage: krellbot keys check <{'|'.join(sorted(kb_secrets.CREDENTIAL_VENUES))}>",
             file=sys.stderr,
         )
         return 2

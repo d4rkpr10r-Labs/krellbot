@@ -32,13 +32,15 @@ function viewTabIndexes(): number[] {
 describe("Navigation — roving tabindex", () => {
   it("keeps only the active view button in the tab order among view items", () => {
     const { rerender } = render(<Navigation active="krell" onChange={() => {}} />);
-    // More destinations stay mounted while collapsed (`hidden`), so ten
+    // More destinations stay mounted while collapsed (`hidden`), so eleven
     // view buttons remain in the tree; only the active page is tabbable.
-    expect(viewTabIndexes()).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1, -1]);
+    expect(viewTabIndexes()).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]);
     rerender(<Navigation active="home" onChange={() => {}} />);
-    expect(viewTabIndexes()).toEqual([-1, 0, -1, -1, -1, -1, -1, -1, -1, -1]);
+    expect(viewTabIndexes()).toEqual([-1, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1]);
+    rerender(<Navigation active="markets" onChange={() => {}} />);
+    expect(viewTabIndexes()).toEqual([-1, -1, -1, -1, -1, -1, -1, 0, -1, -1, -1]);
     rerender(<Navigation active="deployments" onChange={() => {}} />);
-    expect(viewTabIndexes()).toEqual([-1, -1, -1, -1, -1, -1, -1, -1, -1, 0]);
+    expect(viewTabIndexes()).toEqual([-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0]);
   });
 });
 

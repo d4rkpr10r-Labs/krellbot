@@ -133,7 +133,7 @@ def _keys_status(permission_probe: Callable[[str], Any] | None) -> dict[str, dic
         KeyringError = RuntimeError  # type: ignore[misc,assignment]
 
     out: dict[str, dict[str, Any]] = {}
-    for venue in sorted(kb_secrets.VENUES):
+    for venue in sorted(kb_secrets.CREDENTIAL_VENUES):
         info: dict[str, Any] = {"present": False}
         try:
             kb_secrets.get(venue)

@@ -29,20 +29,14 @@ krellbot tick --venue kraken \
     --offline-candles tests/fixtures/candles/kraken_SUIUSD_1h_sample.csv
 ```
 
-The scheduler can fetch public candles for Kraken, Coinbase, Binance, and
-MEXC spot. Binance and MEXC use their credential-free public klines endpoints
-and fetch instrument rules separately. MEXC requests the `60m` interval for
-`1h` packs and returns at most 500 bars per tick. Order simulation remains local. For paper
-venues without a scheduled candle reader, the pinned CSV path is the
-verified end-to-end tick path.
+The scheduler reads public, venue-native candles and instrument rules for the markets in the [exchange coverage table](milestones/M45.md#coverage-by-market). The same table lists the exact market symbol for each pack. Orders and balances are simulated locally. Other registered paper venues can run using an offline candle CSV.
 
 The first-run wizard can save a BTC/USD strategy for Kraken (`XXBTZUSD`)
 or Coinbase (`BTC-USD`). It shows the exchange, market, one-hour timeframe,
 and simulated USD starting balance before the run is armed. Existing saved
 SUI/USD strategies remain available. The Run form indicates whether the
 selected market has scheduled candles, needs offline replay, or has not yet
-been verified. Scheduled coverage in this interface currently names Kraken
-BTC/USD and SUI/USD, Coinbase BTC/USD, and Binance BTC/USDT at 1h, 4h, and 1d.
+been verified. The BTC paper markets in the exchange table support 1h, 4h and 1d. Gate, OKX, Bybit and KuCoin also cover ETH and SOL against USDT on those intervals.
 Kraken ETH/USD (`ETHUSD`) and Coinbase ETH/USD (`ETH-USD`) have fixture
 coverage at 1h, including public response parsing, instrument minimums and
 increments, the venue fee model, simulated fills, and metadata refusals.

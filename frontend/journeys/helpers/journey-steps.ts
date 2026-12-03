@@ -29,6 +29,7 @@ export const COMMITTED_CANDLE_CSV = join(
 /** Labels that live under the More overflow (M24 primary + More nav). */
 const MORE_NAV_LABELS = new Set([
   "Research",
+  "Markets",
   "Strategy studio",
   "Operations",
   "Deploy",

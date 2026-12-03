@@ -103,7 +103,12 @@ _HUMAN_PAIR = re.compile(r"([A-Z0-9]{2,12})[/-]([A-Z0-9]{2,12})")
 # A venue's own spot symbol, accepted as is where the venue writes one without a separator.
 _BARE_SYMBOL = re.compile(r"[A-Z0-9]{4,20}")
 _KRAKEN_BASES = {"BTC": "XBT", "DOGE": "XDG"}
-_BARE_SYMBOL_VENUES = frozenset({"kraken", "binance", "mexc"})
+_BARE_SYMBOL_VENUES = frozenset(
+    {"kraken", "binance", "mexc", "binanceus", "bitget", "bybit", "coinex", "htx", "phemex", "weex"}
+)
+_DASHED_SPOT_VENUES = frozenset(
+    {"coinbase", "okx", "kucoin", "gate", "cryptocom", "lbank", "bingx", "bitmart", "hollaex", "hyperliquid"}
+)
 
 
 def native_pair(venue: str, pair: object) -> str | None:
@@ -122,7 +127,7 @@ def native_pair(venue: str, pair: object) -> str | None:
     if match is None:
         return text if venue in _BARE_SYMBOL_VENUES and _BARE_SYMBOL.fullmatch(text) else None
     base, quote = match.groups()
-    if venue == "coinbase":
+    if venue in _DASHED_SPOT_VENUES:
         return f"{base}-{quote}"
     if venue == "kraken":
         if (base, quote) == ("BTC", "USD"):
@@ -280,6 +285,12 @@ class InstrumentRulesV1:
             "htx",
             "btcc",
             "cryptocom",
+            "binanceus",
+            "phemex",
+            "bingx",
+            "coinex",
+            "bitmart",
+            "weex",
         ):
             raise ValueError(f"instrument: unsupported venue {self.venue!r}")
 
@@ -336,8 +347,16 @@ class InstrumentMetadataClient:
             return self._fetch_kraken(canonical_pair)
         if venue == "coinbase":
             return self._fetch_coinbase(canonical_pair)
-        if venue == "binance":
-            return self._fetch_binance(canonical_pair)
+        if venue == "phemex":
+            from krellbot.data.phemex import fetch_rules
+
+            return fetch_rules(canonical_pair, self._transport, self._clock(), self._ttl_seconds)
+        if venue in {"binance", "binanceus"}:
+            return self._fetch_binance(venue, canonical_pair)
+        if venue in {"bingx", "coinex", "bitmart", "weex"}:
+            from krellbot.data.btc_spot_rules import fetch_btc_rules
+
+            return fetch_btc_rules(venue, canonical_pair, self._transport, self._clock(), self._ttl_seconds)
         if venue == "gate":
             return self._fetch_gate(canonical_pair)
         if venue == "pionex":
@@ -556,42 +575,56 @@ class InstrumentMetadataClient:
 
     # ---- internal: Binance ---------------------------------------------
 
-    def _fetch_binance(self, canonical_pair: str) -> InstrumentRulesV1:
-        url = f"{BINANCE_EXCHANGE_INFO_URL}?symbol={urllib.parse.quote(canonical_pair)}"
+    def _fetch_binance(self, venue: str, canonical_pair: str) -> InstrumentRulesV1:
+        endpoint = BINANCE_EXCHANGE_INFO_URL if venue == "binance" else "https://api.binance.us/api/v3/exchangeInfo"
+        if venue == "binanceus" and canonical_pair != "BTCUSD":
+            raise InstrumentMetadataError(
+                METADATA_UNAVAILABLE, venue, canonical_pair, "unsupported Binance.US paper pair"
+            )
+        url = f"{endpoint}?symbol={urllib.parse.quote(canonical_pair)}"
         payload = self._transport.get(url, {}) or {}
         if not isinstance(payload, dict):
             raise InstrumentMetadataError(
                 METADATA_INVALID,
-                "binance",
+                venue,
                 canonical_pair,
-                "instrument: binance exchangeInfo body is not a JSON object",
+                f"instrument: {venue} exchangeInfo body is not a JSON object",
             )
         # Binance error bodies use numeric ``code`` plus ``msg``.
         if payload.get("code") not in (None, 0, "0"):
             raise InstrumentMetadataError(
                 METADATA_UNAVAILABLE,
-                "binance",
+                venue,
                 canonical_pair,
-                "instrument: binance exchangeInfo refused the request",
+                f"instrument: {venue} exchangeInfo refused the request",
             )
 
         symbol_row = _find_binance_symbol(payload, canonical_pair)
         if symbol_row is None:
             raise InstrumentMetadataError(
                 METADATA_SYMBOL_MISMATCH,
-                "binance",
+                venue,
                 canonical_pair,
-                "instrument: binance exchangeInfo response did not contain the requested symbol",
+                f"instrument: {venue} exchangeInfo response did not contain the requested symbol",
             )
         venue_symbol = str(symbol_row.get("symbol") or "")
         if venue_symbol != canonical_pair:
             raise InstrumentMetadataError(
                 METADATA_SYMBOL_MISMATCH,
-                "binance",
+                venue,
                 canonical_pair,
-                "instrument: binance exchangeInfo returned a different symbol than requested",
+                f"instrument: {venue} exchangeInfo returned a different symbol than requested",
             )
 
+        if venue == "binanceus" and (
+            symbol_row.get("status") != "TRADING"
+            or symbol_row.get("isSpotTradingAllowed") is not True
+            or symbol_row.get("baseAsset") != "BTC"
+            or symbol_row.get("quoteAsset") != "USD"
+        ):
+            raise InstrumentMetadataError(
+                METADATA_INVALID, venue, canonical_pair, "inactive or mismatched Binance.US spot market"
+            )
         filters = symbol_row.get("filters") if isinstance(symbol_row.get("filters"), list) else []
         lot = _binance_filter(filters, "LOT_SIZE")
         price = _binance_filter(filters, "PRICE_FILTER")
@@ -599,9 +632,9 @@ class InstrumentMetadataClient:
         if lot is None or price is None:
             raise InstrumentMetadataError(
                 METADATA_INVALID,
-                "binance",
+                venue,
                 canonical_pair,
-                "instrument: binance exchangeInfo missing LOT_SIZE or PRICE_FILTER",
+                f"instrument: {venue} exchangeInfo missing LOT_SIZE or PRICE_FILTER",
             )
         try:
             min_quantity = _required_decimal_string(lot, "minQty")
@@ -613,9 +646,9 @@ class InstrumentMetadataClient:
         except (KeyError, ValueError) as exc:
             raise InstrumentMetadataError(
                 METADATA_INVALID,
-                "binance",
+                venue,
                 canonical_pair,
-                "instrument: binance exchangeInfo payload missing required fields",
+                f"instrument: {venue} exchangeInfo payload missing required fields",
             ) from exc
 
         if (
@@ -626,7 +659,7 @@ class InstrumentMetadataClient:
         ):
             raise InstrumentMetadataError(
                 METADATA_INVALID,
-                "binance",
+                venue,
                 canonical_pair,
                 "instrument: binance minima and increments must be positive",
             )
@@ -641,7 +674,7 @@ class InstrumentMetadataClient:
 
         return InstrumentRulesV1(
             schema_version=SCHEMA_VERSION,
-            venue="binance",
+            venue=venue,
             canonical_pair=canonical_pair,
             venue_symbol=venue_symbol,
             base_asset=base_asset,
@@ -651,7 +684,7 @@ class InstrumentMetadataClient:
             quantity_increment=quantity_increment,
             price_increment=price_increment,
             source={
-                "endpoint": BINANCE_EXCHANGE_INFO_URL,
+                "endpoint": endpoint,
                 "retrieved_at": retrieved_at,
                 "source_version": payload_sha256[:16],
                 "payload_sha256": payload_sha256,
@@ -721,6 +754,17 @@ class InstrumentMetadataClient:
                 "gate",
                 canonical_pair,
                 "instrument: gate currency pair missing base or quote",
+            )
+        if payload.get("trade_status", "tradable") != "tradable":
+            raise InstrumentMetadataError(
+                METADATA_UNAVAILABLE,
+                "gate",
+                canonical_pair,
+                "instrument: Gate spot market is not open for buying and selling",
+            )
+        if f"{base_asset}_{quote_asset}" != venue_symbol:
+            raise InstrumentMetadataError(
+                METADATA_SYMBOL_MISMATCH, "gate", canonical_pair, "instrument: Gate assets disagree with currency pair"
             )
         retrieved_at = _unix_to_iso(self._clock())
         usable_until = _unix_to_iso(self._clock() + self._ttl_seconds)
@@ -903,6 +947,14 @@ class InstrumentMetadataClient:
                 canonical_pair,
                 "instrument: okx minima and increments must be positive",
             )
+        if row.get("instType", "SPOT") != "SPOT" or row.get("state", "live") != "live":
+            raise InstrumentMetadataError(
+                METADATA_UNAVAILABLE, "okx", canonical_pair, "instrument: OKX spot market is not active"
+            )
+        if f"{row.get('baseCcy')}-{row.get('quoteCcy')}" != canonical_pair:
+            raise InstrumentMetadataError(
+                METADATA_SYMBOL_MISMATCH, "okx", canonical_pair, "instrument: OKX assets disagree with instId"
+            )
         retrieved_at = _unix_to_iso(self._clock())
         usable_until = _unix_to_iso(self._clock() + self._ttl_seconds)
         payload_bytes = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
@@ -998,6 +1050,14 @@ class InstrumentMetadataClient:
                 "bybit",
                 canonical_pair,
                 "instrument: bybit instruments-info missing base or quote coin",
+            )
+        if row.get("status", "Trading") != "Trading" or (payload.get("result") or {}).get("category", "spot") != "spot":
+            raise InstrumentMetadataError(
+                METADATA_UNAVAILABLE, "bybit", canonical_pair, "instrument: Bybit spot market is not active"
+            )
+        if base_asset + quote_asset != canonical_pair or (canonical_pair.endswith("USDT") and quote_asset != "USDT"):
+            raise InstrumentMetadataError(
+                METADATA_SYMBOL_MISMATCH, "bybit", canonical_pair, "instrument: Bybit assets disagree with symbol"
             )
         retrieved_at = _unix_to_iso(self._clock())
         usable_until = _unix_to_iso(self._clock() + self._ttl_seconds)
@@ -1097,6 +1157,10 @@ class InstrumentMetadataClient:
                 "kucoin",
                 canonical_pair,
                 "instrument: kucoin symbol missing base or quote",
+            )
+        if f"{base_asset}-{quote_asset}" != canonical_pair:
+            raise InstrumentMetadataError(
+                METADATA_SYMBOL_MISMATCH, "kucoin", canonical_pair, "instrument: KuCoin assets disagree with symbol"
             )
         retrieved_at = _unix_to_iso(self._clock())
         usable_until = _unix_to_iso(self._clock() + self._ttl_seconds)

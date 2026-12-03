@@ -75,6 +75,7 @@ const KNOWN_VIEWS: ReadonlySet<string> = new Set([
   "packs",
   "settings",
   "research",
+  "markets",
   "studio",
   "operations",
   "deployments",
@@ -124,6 +125,10 @@ export function buildLocationForView(
     ? currentSearch.slice(1)
     : currentSearch;
   const params = new URLSearchParams(raw);
+  if (params.get(VIEW_QUERY) === "markets" && view !== "markets") {
+    params.delete("market");
+    params.delete("provider");
+  }
   params.set(VIEW_QUERY, view);
   if (view === "settings") {
     if (settingsSection) {

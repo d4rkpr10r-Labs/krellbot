@@ -13,6 +13,8 @@ import json
 from pathlib import Path
 
 from . import evaluate, indicators, modes
+from .event_contract import check_event
+from .formats import pack_format
 from .lint import check, is_legacy, lint_pack
 from .model import Candle, Target
 
@@ -22,31 +24,34 @@ __all__ = [
     "Candle",
     "Target",
     "check",
+    "check_event",
     "evaluate",
     "indicators",
     "is_legacy",
     "lint_pack",
     "load_pack",
     "modes",
+    "pack_format",
     "run",
 ]
 
 
 def load_pack(path: Path) -> tuple[str, dict]:
-    """Load a pack JSON file. Returns ('dsl', dict) or ('legacy', dict).
+    """Load a pack JSON file. Returns its discovery kind and document.
 
     Raises FileNotFoundError or json.JSONDecodeError on IO/parse failure.
     Raises ValueError if the file looks like it tries to be DSL but is broken.
     """
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    if is_legacy(data):
+    kind = pack_format(data)
+    if kind == "legacy":
         return "legacy", data
-    if "schema_version" in data:
-        errors = check(data)
+    if isinstance(data, dict) and "schema_version" in data:
+        errors = check_event(data) if kind == "event_contract" else check(data)
         if errors:
             msg = "; ".join(f"{e['field']}: {e['message']}" for e in errors)
-            raise ValueError(f"invalid DSL pack: {msg}")
-        return "dsl", data
+            raise ValueError(f"invalid {'prediction' if kind == 'event_contract' else 'DSL'} pack: {msg}")
+        return ("event_contract" if kind == "event_contract" else "dsl"), data
     return "unknown", data
 
 
@@ -72,11 +77,10 @@ def discover(home) -> list[tuple[Path, str, dict]]:
                 continue
             if not isinstance(data, dict):
                 continue
-            if is_legacy(data):
-                kind = "legacy"
-            elif "schema_version" in data:
+            kind = pack_format(data)
+            if kind == "spot":
                 kind = "dsl"
-            else:
+            elif kind == "unknown":
                 continue
             out.append((path, kind, data))
     return out

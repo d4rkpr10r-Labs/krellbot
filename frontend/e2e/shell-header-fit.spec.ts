@@ -15,7 +15,7 @@ import { test, expect } from "./journey-harness/journey-harness";
 import { clickNav } from "../journeys/helpers/journey-steps";
 
 const PRIMARY = ["Krell", "Workspace", "Run", "Strategies", "Packs", "Settings"] as const;
-const MORE = ["Research", "Strategy studio", "Operations", "Deploy"] as const;
+const MORE = ["Research", "Markets", "Strategy studio", "Operations", "Deploy"] as const;
 
 type Box = { label: string; top: number; bottom: number; centre: number };
 
