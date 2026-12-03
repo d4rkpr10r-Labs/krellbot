@@ -1586,6 +1586,11 @@ def cmd_tick(args, *, fetch=None, transport=None):
 
     home = kb_paths.home()
     rc = _tick_venues(home, venue=venue, offline=offline, fetch=fetch, transport=transport)
+    if venue is None and (home / "run" / "prediction-runs.enabled").is_file():
+        from krellbot.application.prediction_runs import tick_scheduled_predictions
+
+        prediction_rc = tick_scheduled_predictions(home)
+        rc = rc or prediction_rc
     _deliver_alerts_after_tick(home)
     return rc
 
