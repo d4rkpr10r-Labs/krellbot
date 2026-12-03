@@ -777,6 +777,12 @@
   overflow-wrap: anywhere;
 }
 
+/* M31.10: the rule's kind, event or state, under its operands. */
+.kbot-research__condition-kind {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .kbot-research__bar-fills {
   display: grid;
   gap: 6px;

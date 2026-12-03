@@ -1,9 +1,11 @@
 import { useId, useMemo, type JSX } from "react";
 import {
   CLOSED_BARS_NOTE,
+  conditionLeafTriggers,
   explainPack,
   FORMAT_LIMITS_NOTE,
   NOT_SUPPLIED,
+  TRIGGER_KIND_WORDS,
   type ConditionExplanation,
   type ExplainResult,
   type OperatorFiringNote,
@@ -38,11 +40,73 @@ function ConditionList({ condition }: { condition: ConditionExplanation }): JSX.
   return <li>{condition.text}</li>;
 }
 
+/*
+ * M31.10 · Trigger kinds: each entry and exit leaf with its kind, event or
+ * state, as a list of its own. The "When it enters" and "When it exits"
+ * lists above keep their text; the kind is never written into them.
+ */
+const TRIGGER_SIDES = [
+  { side: "entry", label: "Entry" },
+  { side: "exit", label: "Exit" },
+] as const;
+
+function TriggerKindList({
+  entry,
+  exit,
+}: {
+  entry: ConditionExplanation;
+  exit: ConditionExplanation;
+}): JSX.Element | null {
+  const labelId = useId();
+  const rows = TRIGGER_SIDES.flatMap(({ side, label }) =>
+    conditionLeafTriggers(side === "entry" ? entry : exit).map((leaf) => ({ side, label, ...leaf })),
+  );
+  if (rows.length === 0) {
+    return null;
+  }
+  return (
+    <div className="kbot-feature__strategy-explanation-triggers">
+      <span id={labelId} className="kbot-feature__strategy-explanation-triggers-label">
+        Each rule is an event or a state:
+      </span>
+      <ul
+        aria-labelledby={labelId}
+        className="kbot-feature__strategy-explanation-list kbot-feature__strategy-explanation-list--conditions"
+        data-testid="strategy-explanation-trigger-kinds"
+      >
+        {rows.map((row, index) => (
+          <li
+            key={`${row.side}-${index}`}
+            className="kbot-feature__strategy-explanation-trigger"
+            data-side={row.side}
+            data-trigger={row.trigger}
+          >
+            <span className="kbot-feature__strategy-explanation-trigger-rule">
+              {`${row.label}: ${row.text}`}
+            </span>{" "}
+            <span className="kbot-feature__strategy-explanation-trigger-kind">
+              {TRIGGER_KIND_WORDS[row.trigger]}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /**
  * When the rules fire and what the format cannot do: a block of its own,
  * apart from the entry and exit sentences, which stay as they are.
  */
-function FiringBlock({ notes }: { notes: OperatorFiringNote[] }): JSX.Element {
+function FiringBlock({
+  notes,
+  entry,
+  exit,
+}: {
+  notes: OperatorFiringNote[];
+  entry: ConditionExplanation;
+  exit: ConditionExplanation;
+}): JSX.Element {
   const headingId = useId();
   return (
     <div
@@ -54,6 +118,7 @@ function FiringBlock({ notes }: { notes: OperatorFiringNote[] }): JSX.Element {
       <h4 id={headingId} className="kbot-feature__strategy-explanation-section">
         When the rules fire
       </h4>
+      <TriggerKindList entry={entry} exit={exit} />
       {notes.length > 0 ? (
         <ul
           className="kbot-feature__strategy-explanation-list kbot-feature__strategy-explanation-list--conditions"
@@ -196,7 +261,11 @@ export function StrategyExplanation({
             <ConditionList condition={explanation.exit} />
           </ul>
 
-          <FiringBlock notes={explanation.firing ?? []} />
+          <FiringBlock
+            notes={explanation.firing ?? []}
+            entry={explanation.entry}
+            exit={explanation.exit}
+          />
 
           <h4 className="kbot-feature__strategy-explanation-section">
             Markets
