@@ -1,8 +1,15 @@
-import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import "./ArmedRecordsList.signal.css";
 import type { PaperArmedClient, PaperArmedRecord, PaperClient, PaperDailyLossLimitClient } from "./client";
 import { entriesStatusText, marketKey, useLossLimitHolds } from "./entriesHold";
 import { PAUSE_NEW_BUYS_DISCLOSURE, STOP_RUN_DISCLOSURE } from "./stopRunDisclosure";
+// M31.1: diff before arming a different revision (block at the end of this file).
+import { createCapitalCommitmentsHttpClient } from "./client";
+import type { CapitalCommitmentsClient, PaperCommandResult, PaperStatusSelect } from "./client";
+import { leftInPlaceSentence } from "./leftInPlace";
+import { summarizePaperCommandRefusal } from "./paperCommandRefusalSummary";
+import { diffRevisionPacks, type RevisionCompareChange } from "../strategies/RevisionCompare";
+import { createLibraryClient } from "../strategies/libraryClient";
 
 export type { PaperArmedClient, PaperArmedRecord } from "./client";
 
@@ -653,4 +660,698 @@ export function ArmedRecordsList({
       </div>
     </section>
   );
+}
+
+// ============================================================================
+// M31.1 · Show the diff before arming a different revision.
+//
+// Paper status's start form (StatusPanel's ArmForm) asks what already runs on
+// the venue and pair it is about to arm, read through the existing
+// `paper.export` command, and compares it with the picked revision by value,
+// with RevisionCompare's path-level diff.
+//
+// - Nothing armed there: the plain start, as before.
+// - The same rules, or another strategy (another pack id): the form says so
+//   and sends nothing; one pack per venue and pair is unchanged.
+// - Another revision of the strategy running there: the diff, and nothing is
+//   sent until the person confirms. "Stop and start this revision" is offered
+//   only when starting would lift no hold: a new run starts with new buys on
+//   and no daily loss limit, and the kill switch refuses the start after the
+//   stop. While new buys are paused or held after Close position, a daily
+//   loss limit is set, the kill switch is on, or any of that can't be read,
+//   the form says why instead. The confirm re-reads the armed bytes and the
+//   holds, stops that run, then starts the picked revision with the form's
+//   balance; a start that fails after the stop says what was left in place.
+// - The armed bytes or the picked revision can't be read: the form says so
+//   and shows no diff. The plain start may still go out; it never stops
+//   anything, because the engine refuses a second pack on a venue and pair.
+//
+// No route, engine or `/paper/armed` change.
+// ============================================================================
+
+/** Reads a saved revision's pack (StatusPanel defaults to the strategies library read). */
+export type ArmRevisionReader = {
+  getJson(revisionId: string): Promise<{ bytes: string }>;
+};
+
+/**
+ * The paper capital read (`GET /api/v1/paper/capital`, M30.4): each run's
+ * starting cash and whether its next buy is held (StatusPanel defaults to the
+ * capital commitments read).
+ */
+export type ArmCapitalReader = Pick<CapitalCommitmentsClient, "getCapital">;
+
+/** What runs on a market compared with the revision picked to start there. */
+export type ArmedPackComparison =
+  | { kind: "nothing_armed" }
+  | { kind: "same" }
+  | { kind: "other_strategy"; armedPackId: string | null }
+  | {
+      kind: "different";
+      packId: string;
+      /** The armed bytes as `paper.export` returned them, to re-check at confirm. */
+      armedBytes: string;
+      changes: RevisionCompareChange[];
+    }
+  | { kind: "unreadable"; side: "running" | "picked"; detail: string };
+
+const PACK_NOT_JSON = "its pack isn't readable JSON";
+
+function armDiffReason(reason: unknown): string {
+  return reason instanceof Error ? reason.message : String(reason);
+}
+
+function armDiffRefusalCode(reason: unknown): string | null {
+  if (typeof reason !== "object" || reason === null) {
+    return null;
+  }
+  const code = (reason as { code?: unknown }).code;
+  return typeof code === "string" ? code : null;
+}
+
+function armDiffPack(bytes: string): Record<string, unknown> | null {
+  try {
+    const value = JSON.parse(bytes) as unknown;
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function marketWords(market: PaperStatusSelect): string {
+  return `${market.venue} ${market.pair}`;
+}
+
+/**
+ * Compare the pack armed on `market` with the saved revision `revisionId`.
+ * `paper.export`'s `not_armed` refusal means nothing runs there; any other
+ * failure is unreadable, never a guessed diff. A pack id that differs, or is
+ * missing, is another strategy.
+ */
+export async function compareWithArmedPack(
+  client: Pick<PaperClient, "exportPaperPack">,
+  reader: ArmRevisionReader,
+  market: PaperStatusSelect,
+  revisionId: string,
+): Promise<ArmedPackComparison> {
+  const exportPack = client.exportPaperPack;
+  if (exportPack === undefined) {
+    return { kind: "unreadable", side: "running", detail: "this workstation can't read it" };
+  }
+  let armedBytes: string;
+  try {
+    armedBytes = (await exportPack.call(client, market.venue, market.pair)).bytes;
+  } catch (reason) {
+    if (armDiffRefusalCode(reason) === "not_armed") {
+      return { kind: "nothing_armed" };
+    }
+    return { kind: "unreadable", side: "running", detail: armDiffReason(reason) };
+  }
+  const armed = armDiffPack(armedBytes);
+  if (armed === null) {
+    return { kind: "unreadable", side: "running", detail: PACK_NOT_JSON };
+  }
+  let pickedBytes: string;
+  try {
+    pickedBytes = (await reader.getJson(revisionId)).bytes;
+  } catch (reason) {
+    return { kind: "unreadable", side: "picked", detail: armDiffReason(reason) };
+  }
+  const picked = armDiffPack(pickedBytes);
+  if (picked === null) {
+    return { kind: "unreadable", side: "picked", detail: PACK_NOT_JSON };
+  }
+  const packId = typeof armed.id === "string" && armed.id !== "" ? armed.id : null;
+  if (packId === null || picked.id !== packId) {
+    return { kind: "other_strategy", armedPackId: packId };
+  }
+  const changes = diffRevisionPacks(armed, picked);
+  return changes.length === 0
+    ? { kind: "same" }
+    : { kind: "different", packId, armedBytes, changes };
+}
+
+const CHANGE_PATH_SEGMENT = /([^.[\]]+)|\[(\d+)\]/g;
+
+/**
+ * A diff path in plain words: `markets[0].pair` reads "markets › item 1 ›
+ * pair". The exact path stays on the row's `data-path` and `title`.
+ */
+export function plainChangePath(path: string): string {
+  const words: string[] = [];
+  for (const match of path.matchAll(CHANGE_PATH_SEGMENT)) {
+    words.push(match[2] !== undefined ? `item ${Number(match[2]) + 1}` : match[1]);
+  }
+  return words.length === 0 ? "the whole strategy" : words.join(" › ");
+}
+
+/** Why "Stop and start this revision" isn't offered: the start would lift a hold, or can't start. */
+export type ArmReplaceHold =
+  | { kind: "kill_switch" }
+  | { kind: "paused" }
+  | { kind: "closed" }
+  | { kind: "loss_limit"; pct: string }
+  | { kind: "unchecked"; detail: string };
+
+export type ArmReplaceChecks = {
+  holds: ArmReplaceHold[];
+  /** The running run's starting cash as the capital read quotes it; null when unknown. */
+  runningBalance: string | null;
+};
+
+/**
+ * Read what a stop and a new start would change beyond the rules: the
+ * running run's next-buy hold and starting cash (the capital read), and its
+ * daily loss limit. A read that fails or doesn't list the run is a hold too:
+ * nothing is offered that can't be checked.
+ */
+export async function readReplaceChecks(
+  client: Pick<PaperClient, "getDailyLossLimit">,
+  capital: ArmCapitalReader,
+  market: PaperStatusSelect,
+  packId: string,
+): Promise<ArmReplaceChecks> {
+  const readLimit = client.getDailyLossLimit;
+  const [capitalRead, limitRead] = await Promise.allSettled([
+    capital.getCapital(),
+    readLimit === undefined
+      ? Promise.reject(new Error("this workstation can't read the daily loss limit"))
+      : readLimit.call(client, market),
+  ]);
+  const holds: ArmReplaceHold[] = [];
+  let runningBalance: string | null = null;
+  if (capitalRead.status === "fulfilled") {
+    const run = capitalRead.value.arms.find(
+      (row) => row.venue === market.venue && row.pair === market.pair && row.pack_id === packId,
+    );
+    if (run === undefined) {
+      holds.push({ kind: "unchecked", detail: "the paper capital read doesn't list this run" });
+    } else {
+      runningBalance = run.starting_cash;
+      if (run.next_buy === "kill_switch") {
+        holds.push({ kind: "kill_switch" });
+      } else if (run.next_buy === "paused") {
+        holds.push({ kind: "paused" });
+      } else if (run.next_buy === "closed") {
+        holds.push({ kind: "closed" });
+      }
+    }
+  } else {
+    holds.push({ kind: "unchecked", detail: armDiffReason(capitalRead.reason) });
+  }
+  if (limitRead.status === "fulfilled") {
+    if (limitRead.value.armed !== true) {
+      holds.push({ kind: "unchecked", detail: "the daily loss limit read found no run there" });
+    } else if (typeof limitRead.value.daily_loss_limit_pct === "string") {
+      holds.push({ kind: "loss_limit", pct: limitRead.value.daily_loss_limit_pct });
+    }
+  } else {
+    holds.push({ kind: "unchecked", detail: armDiffReason(limitRead.reason) });
+  }
+  return { holds, runningBalance };
+}
+
+/** One plain sentence per hold, the checks that failed folded into one. */
+function holdSentences(holds: ArmReplaceHold[], where: string): string {
+  const sentences: string[] = [];
+  for (const hold of holds) {
+    if (hold.kind === "kill_switch") {
+      sentences.push("The kill switch is on, so a new run can't start: stopping this one would leave nothing armed there.");
+    } else if (hold.kind === "paused") {
+      sentences.push(`New buys are paused on ${where}, and starting this revision would turn them back on.`);
+    } else if (hold.kind === "closed") {
+      sentences.push(
+        `New buys on ${where} are held since you closed its position, and starting this revision would lift that hold.`,
+      );
+    } else if (hold.kind === "loss_limit") {
+      sentences.push(`${where} has a ${hold.pct}% daily loss limit, and starting this revision would remove it.`);
+    }
+  }
+  if (holds.some((hold) => hold.kind === "unchecked")) {
+    sentences.push(`Couldn't check ${where} for paused buys, a daily loss limit or the kill switch.`);
+  }
+  return sentences.join(" ");
+}
+
+function holdGuidance(holds: ArmReplaceHold[]): string {
+  return holds.some((hold) => hold.kind === "kill_switch")
+    ? "Release the kill switch first."
+    : "To start this revision there, stop that run yourself first.";
+}
+
+function uncheckedDetail(holds: ArmReplaceHold[]): string | null {
+  const details = holds.flatMap((hold) => (hold.kind === "unchecked" ? [hold.detail] : []));
+  return details.length === 0 ? null : details.join("; ");
+}
+
+/** Exact decimal text compared as a number, without floats: "1000" equals "1000.00". */
+function sameDecimal(left: string, right: string): boolean {
+  const norm = (text: string): string => {
+    const [whole, fraction = ""] = text.trim().split(".");
+    const digits = whole.replace(/^0+(?=\d)/, "");
+    const rest = fraction.replace(/0+$/, "");
+    return rest === "" ? digits : `${digits}.${rest}`;
+  };
+  return norm(left) === norm(right);
+}
+
+/** A shown diff: what its confirm stops and then starts, and what it would change beyond the rules. */
+export type ArmReplacePlan = {
+  market: PaperStatusSelect;
+  revisionId: string;
+  balance: string;
+  packId: string;
+  armedBytes: string;
+  changes: RevisionCompareChange[];
+  runningBalance: string | null;
+  /** Non-empty: the stop and start is not offered, and the form says why. */
+  holds: ArmReplaceHold[];
+};
+
+/** A sentence for the person, with any raw transport text kept for a closed Details. */
+export type ArmDiffNotice = { text: string; detail: string | null };
+
+export type ArmDiffState =
+  | { kind: "idle" }
+  | { kind: "comparing" }
+  | { kind: "unreadable"; market: PaperStatusSelect; side: "running" | "picked"; detail: string }
+  | { kind: "confirm"; plan: ArmReplacePlan }
+  | { kind: "outcome"; notice: ArmDiffNotice };
+
+export type ArmDiffTarget = {
+  /** The market the start names; null when the form can't name its pair. */
+  market: PaperStatusSelect | null;
+  revisionId: string;
+  balance: string;
+};
+
+/**
+ * What the start form does next: send the plain start, hold it (a diff waits
+ * for a decision, or the form changed meanwhile), or refuse it in plain words.
+ */
+export type ArmDiffCheck = { kind: "arm" } | { kind: "hold" } | { kind: "refuse"; message: string };
+
+export type ArmDiffBeforeArm = {
+  state: ArmDiffState;
+  checkBeforeArm(target: ArmDiffTarget): Promise<ArmDiffCheck>;
+  /**
+   * The confirm's stop: re-read the armed bytes and the holds, and stop that
+   * run only if both are as shown. The plan to start next, or null when
+   * nothing was stopped (the form then shows why).
+   */
+  stopRunning(): Promise<ArmReplacePlan | null>;
+  cancel(): void;
+};
+
+export type ArmDiffReaders = {
+  revisions?: ArmRevisionReader;
+  capital?: ArmCapitalReader;
+};
+
+function withoutFinalStop(text: string): string {
+  return text.replace(/\.$/, "");
+}
+
+/**
+ * The start form's comparison. `formKey` names the form's revision, venue
+ * and balance: when it changes, a shown or pending comparison is withdrawn.
+ * A client without `exportPaperPack` compares nothing and the form starts
+ * exactly as before.
+ */
+export function useArmDiffBeforeArm(
+  client: PaperClient,
+  readers: ArmDiffReaders,
+  formKey: string,
+): ArmDiffBeforeArm {
+  const [state, setState] = useState<ArmDiffState>({ kind: "idle" });
+  const generation = useRef(0);
+  const planRef = useRef<ArmReplacePlan | null>(null);
+  const revisionReader = useMemo(() => readers.revisions ?? createLibraryClient(), [readers.revisions]);
+  const capitalReader = useMemo(
+    () => readers.capital ?? createCapitalCommitmentsHttpClient(),
+    [readers.capital],
+  );
+  const canCompare = typeof client.exportPaperPack === "function";
+
+  useEffect(() => {
+    generation.current += 1;
+    planRef.current = null;
+    setState({ kind: "idle" });
+  }, [formKey]);
+
+  const checkBeforeArm = async (target: ArmDiffTarget): Promise<ArmDiffCheck> => {
+    planRef.current = null;
+    const market = target.market;
+    if (!canCompare || market === null) {
+      setState({ kind: "idle" });
+      return { kind: "arm" };
+    }
+    const where = marketWords(market);
+    const current = ++generation.current;
+    setState({ kind: "comparing" });
+    const result = await compareWithArmedPack(client, revisionReader, market, target.revisionId);
+    if (current !== generation.current) {
+      // The form changed while comparing: this answer is for another start.
+      return { kind: "hold" };
+    }
+    if (result.kind === "different") {
+      const checks = await readReplaceChecks(client, capitalReader, market, result.packId);
+      if (current !== generation.current) {
+        return { kind: "hold" };
+      }
+      const plan: ArmReplacePlan = {
+        market,
+        revisionId: target.revisionId,
+        balance: target.balance,
+        packId: result.packId,
+        armedBytes: result.armedBytes,
+        changes: result.changes,
+        runningBalance: checks.runningBalance,
+        holds: checks.holds,
+      };
+      planRef.current = plan;
+      setState({ kind: "confirm", plan });
+      return { kind: "hold" };
+    }
+    if (result.kind === "unreadable") {
+      setState({ kind: "unreadable", market, side: result.side, detail: result.detail });
+      return { kind: "arm" };
+    }
+    setState({ kind: "idle" });
+    if (result.kind === "same") {
+      return { kind: "refuse", message: `This revision is already armed on ${where}, so there is nothing to start.` };
+    }
+    if (result.kind === "other_strategy") {
+      const which = result.armedPackId === null ? "Another strategy" : `Another strategy (${result.armedPackId})`;
+      return { kind: "refuse", message: `${which} is already armed on ${where}. Stop it first to start this one there.` };
+    }
+    return { kind: "arm" };
+  };
+
+  const stopRunning = async (): Promise<ArmReplacePlan | null> => {
+    const plan = planRef.current;
+    const exportPack = client.exportPaperPack;
+    if (plan === null || exportPack === undefined || plan.holds.length > 0) {
+      return null;
+    }
+    const { venue, pair } = plan.market;
+    const where = marketWords(plan.market);
+    const nothingStopped = (notice: ArmDiffNotice): null => {
+      planRef.current = null;
+      setState({ kind: "outcome", notice });
+      return null;
+    };
+    const changed: ArmDiffNotice = {
+      text: `What runs on ${where} changed since this comparison, so nothing was stopped. Press Start paper run to compare again.`,
+      detail: null,
+    };
+    const [reread, checks] = await Promise.all([
+      exportPack.call(client, venue, pair).then(
+        (read) => ({ ok: true as const, bytes: read.bytes }),
+        (reason: unknown) => ({ ok: false as const, reason }),
+      ),
+      readReplaceChecks(client, capitalReader, plan.market, plan.packId),
+    ]);
+    if (!reread.ok) {
+      if (armDiffRefusalCode(reread.reason) === "not_armed") {
+        return nothingStopped(changed);
+      }
+      return nothingStopped({
+        text: `Couldn't read what runs on ${where} again, so nothing was stopped.`,
+        detail: armDiffReason(reread.reason),
+      });
+    }
+    if (reread.bytes !== plan.armedBytes) {
+      return nothingStopped(changed);
+    }
+    if (checks.holds.length > 0) {
+      return nothingStopped({
+        text: `${holdSentences(checks.holds, where)} Nothing was stopped. ${holdGuidance(checks.holds)}`,
+        detail: uncheckedDetail(checks.holds),
+      });
+    }
+    let result: PaperCommandResult;
+    try {
+      result = await client.disarm(venue, pair);
+    } catch (reason) {
+      return nothingStopped({
+        text: "Stop paper run outcome unknown, and nothing was started. Refresh status to see the server state before retrying.",
+        detail: armDiffReason(reason),
+      });
+    }
+    if (result?.ok !== true) {
+      return nothingStopped({
+        text: `${withoutFinalStop(summarizePaperCommandRefusal("Stop paper run", result).label)}. Nothing was started.`,
+        detail: null,
+      });
+    }
+    planRef.current = null;
+    setState({ kind: "idle" });
+    return plan;
+  };
+
+  const cancel = (): void => {
+    generation.current += 1;
+    planRef.current = null;
+    setState({ kind: "idle" });
+  };
+
+  return { state, checkBeforeArm, stopRunning, cancel };
+}
+
+/**
+ * What Paper status says when a confirmed stop was followed by a start that
+ * was refused or whose outcome is unknown, whichever market it shows: what
+ * the stop left in place on that market (read for it), that nothing manages
+ * it, and how to manage it again. Never throws.
+ */
+export async function replaceNotStartedNotice(
+  client: Pick<PaperClient, "getLeftInPlace">,
+  plan: Pick<ArmReplacePlan, "market" | "packId">,
+  start: { kind: "refused"; label: string } | { kind: "unknown"; detail: string },
+): Promise<ArmDiffNotice> {
+  const where = marketWords(plan.market);
+  const general = `any open paper position on ${where} and its resting stop stay in place, and nothing manages them now.`;
+  const next = `To manage it again, start a revision on ${where}; Close position on that run sells it.`;
+  if (start.kind === "unknown") {
+    return {
+      text:
+        `Stopped the paper run on ${where}, but whether the revision you picked started is unknown. ` +
+        `Refresh status to see the server state before retrying. If it didn't start, ${general} ${next}`,
+      detail: start.detail,
+    };
+  }
+  let left = `${general.charAt(0).toUpperCase()}${general.slice(1)}`;
+  const read = client.getLeftInPlace;
+  if (typeof read === "function") {
+    try {
+      const runs = await read.call(client, plan.market);
+      const run = runs.find(
+        (row) => row.venue === plan.market.venue && row.pair === plan.market.pair && row.pack_id === plan.packId,
+      );
+      if (run !== undefined) {
+        left = leftInPlaceSentence(run.left_in_place);
+      }
+    } catch {
+      // Keep the general sentence: it holds whatever the stop left.
+    }
+  }
+  return {
+    text: `Stopped the paper run on ${where}, but the revision you picked didn't start: ${withoutFinalStop(start.label)}. ${left} ${next}`,
+    detail: null,
+  };
+}
+
+/** Raw transport text, only ever under a closed Details. */
+function ArmDiffDetail({ detail }: { detail: string | null }): JSX.Element | null {
+  if (detail === null || detail === "") {
+    return null;
+  }
+  return (
+    <details className="kbot-arm-diff__details" data-testid="paper-arm-diff-detail">
+      <summary>Details</summary>
+      <code>{detail}</code>
+    </details>
+  );
+}
+
+/** A caution notice: the sentence, then any raw text under a closed Details. */
+export function ArmDiffNoticeView({
+  notice,
+  testId,
+}: {
+  notice: ArmDiffNotice;
+  testId: string;
+}): JSX.Element {
+  return (
+    <div className="kbot-arm-diff__outcome" role="alert" data-testid={testId}>
+      <p className="kbot-arm-diff__outcome-text" data-testid={`${testId}-text`}>
+        {notice.text}
+      </p>
+      <ArmDiffDetail detail={notice.detail} />
+    </div>
+  );
+}
+
+const ARM_DIFF_SUMMARY_KINDS = ["added", "removed", "changed"] as const;
+
+function ArmDiffConfirm({
+  plan,
+  pending,
+  onConfirm,
+  onCancel,
+}: {
+  plan: ArmReplacePlan;
+  pending: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}): JSX.Element {
+  const titleId = useId();
+  const effectId = useId();
+  const stopId = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // Start is disabled while the question is open: move focus to it.
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
+  const where = marketWords(plan.market);
+  const total = plan.changes.length;
+  const counts = ARM_DIFF_SUMMARY_KINDS.map(
+    (kind) => `${plan.changes.filter((change) => change.kind === kind).length} ${kind}`,
+  ).join(", ");
+  const balanceChanges = plan.runningBalance === null || !sameDecimal(plan.runningBalance, plan.balance);
+  const blocked = plan.holds.length > 0;
+  return (
+    <div
+      className="kbot-arm-diff"
+      role="region"
+      aria-labelledby={titleId}
+      data-testid="paper-arm-diff"
+    >
+      <h4 id={titleId} ref={headingRef} tabIndex={-1} className="kbot-arm-diff__title">
+        {where} already runs another revision of {plan.packId}
+      </h4>
+      <p className="kbot-arm-diff__summary" data-testid="paper-arm-diff-summary">
+        {total} difference{total === 1 ? "" : "s"} from the running revision: {counts}.
+        {balanceChanges ? " The paper balance changes too." : ""}
+      </p>
+      <ul className="kbot-arm-diff__changes" aria-label={`Differences on ${where}`}>
+        {plan.changes.map((change) => (
+          <li
+            key={`${change.kind}:${change.path}`}
+            className="kbot-arm-diff__change"
+            data-testid="paper-arm-diff-change"
+            data-kind={change.kind}
+            data-path={change.path}
+          >
+            <span className="kbot-arm-diff__path" title={change.path === "" ? undefined : change.path}>
+              {plainChangePath(change.path)}
+            </span>{" "}
+            <span className={`kbot-arm-diff__kind kbot-arm-diff__kind--${change.kind}`}>
+              {change.kind}
+            </span>{" "}
+            <span className="kbot-arm-diff__value">
+              Running now: <code>{change.previous ?? "not set"}</code>
+            </span>{" "}
+            <span className="kbot-arm-diff__value">
+              This revision: <code>{change.next ?? "not set"}</code>
+            </span>
+          </li>
+        ))}
+        {balanceChanges ? (
+          <li className="kbot-arm-diff__change" data-testid="paper-arm-diff-balance" data-kind="changed">
+            <span className="kbot-arm-diff__path">paper balance</span>{" "}
+            <span className="kbot-arm-diff__kind kbot-arm-diff__kind--changed">changed</span>{" "}
+            <span className="kbot-arm-diff__value">
+              Running now: <code>{plan.runningBalance ?? "not recorded"}</code>
+            </span>{" "}
+            <span className="kbot-arm-diff__value">
+              This start: <code>{plan.balance}</code>
+            </span>
+          </li>
+        ) : null}
+      </ul>
+      {blocked ? (
+        <>
+          <p className="kbot-arm-diff__hold" data-testid="paper-arm-diff-hold">
+            {holdSentences(plan.holds, where)} So Stop and start isn't offered here.{" "}
+            {holdGuidance(plan.holds)}
+          </p>
+          <ArmDiffDetail detail={uncheckedDetail(plan.holds)} />
+        </>
+      ) : (
+        <>
+          <p className="kbot-arm-diff__effect" id={effectId} data-testid="paper-arm-diff-effect">
+            Confirming stops the paper run on {where}, then starts this revision there with a{" "}
+            {plan.balance} paper balance. If that start is refused, the open paper position and its
+            resting stop stay in place, unmanaged, until you start a run there again.
+          </p>
+          <p className="kbot-arm-diff__stop-note" id={stopId} data-testid="paper-arm-diff-stop-disclosure">
+            {STOP_RUN_DISCLOSURE}
+          </p>
+        </>
+      )}
+      <div className="kbot-arm-diff__actions">
+        {blocked ? null : (
+          <button
+            type="button"
+            className="kbot-paper-status__action kbot-paper-status__action--caution kbot-arm-diff__action"
+            data-testid="paper-arm-diff-confirm"
+            aria-describedby={`${effectId} ${stopId}`}
+            disabled={pending}
+            onClick={onConfirm}
+          >
+            {pending ? "Stopping and starting…" : "Stop and start this revision"}
+          </button>
+        )}
+        <button
+          type="button"
+          className="kbot-paper-status__action kbot-arm-diff__action"
+          data-testid="paper-arm-diff-cancel"
+          disabled={pending}
+          onClick={onCancel}
+        >
+          {blocked ? "Close" : "Cancel"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** What the start form shows for its comparison; nothing while idle or comparing. */
+export function ArmDiffBeforeArmView({
+  state,
+  pending,
+  onConfirm,
+  onCancel,
+}: {
+  state: ArmDiffState;
+  pending: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}): JSX.Element | null {
+  if (state.kind === "confirm") {
+    return (
+      <ArmDiffConfirm plan={state.plan} pending={pending} onConfirm={onConfirm} onCancel={onCancel} />
+    );
+  }
+  if (state.kind === "unreadable") {
+    const where = marketWords(state.market);
+    const subject = state.side === "running" ? `what runs on ${where}` : "the revision you picked";
+    return (
+      <div className="kbot-arm-diff__note" role="status" data-testid="paper-arm-diff-unreadable">
+        <p data-testid="paper-arm-diff-unreadable-text">
+          Couldn't read {subject}, so no comparison is shown. Starting doesn't stop anything: if a
+          paper run trades {where}, the start is refused.
+        </p>
+        <ArmDiffDetail detail={state.detail} />
+      </div>
+    );
+  }
+  if (state.kind === "outcome") {
+    return <ArmDiffNoticeView notice={state.notice} testId="paper-arm-diff-outcome" />;
+  }
+  return null;
 }
