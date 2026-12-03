@@ -86,6 +86,7 @@ def test_pagination_detail_and_book_use_provider_identity_and_exact_levels(app, 
     status, response_headers, body = call(app, BASE + "?provider=kalshi&limit=1", hdr)
     assert status == 200 and body["origin"] == "Kalshi public data"
     assert body["age_ms"] >= 0 and not body["stale"]
+    assert body["stale_after_ms"] == markets.STALE_AFTER_MS
     assert body["markets"][0]["title"] == "Fixture question?" and body["next_cursor"] == "p2"
     assert any(k.lower() == "cache-control" and v == "no-store" for k, v in response_headers.items())
     assert call(app, BASE + "/42?provider=polymarket", hdr)[2]["rules"] == "Publicrules"

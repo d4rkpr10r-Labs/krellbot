@@ -23,6 +23,21 @@ def _error(exc: PredictionReadError) -> JSONResponse:
     return JSONResponse({"error": {"code": exc.code, "message": str(exc)}}, status_code=exc.status, headers=headers)
 
 
+async def _payload(request: Request, limit: int):
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > limit:
+            return _error(PredictionReadError(413, "payload_too_large", "The submitted data is too large."))
+        raw.extend(chunk)
+    try:
+        body = json.loads(raw)
+        if not isinstance(body, dict):
+            raise TypeError
+        return body
+    except (TypeError, ValueError, RecursionError):
+        return _error(PredictionReadError(400, "invalid_request", "Expected a JSON object."))
+
+
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _gate_get, _gate_state_change
 
@@ -61,6 +76,54 @@ def register(app: FastAPI) -> None:
     def book(request: Request, market_id: str):
         return read(request, market_id, book=True)
 
+    @app.get(_BASE + "/{market_id}/observation")
+    def observation(request: Request, market_id: str):
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        from krellbot.predictions.replay import capture
+
+        if set(request.query_params) - {"provider"} or len(request.query_params.getlist("provider")) > 1:
+            return _error(PredictionReadError(400, "invalid_market_request", "Unknown or repeated query parameter."))
+        try:
+            recording = capture(
+                state.home, request.query_params.get("provider", "kalshi"), market_id, state.prediction_transport
+            )
+        except PredictionReadError as exc:
+            return _error(exc)
+        return JSONResponse(recording, headers=_NO_STORE)
+
+    @app.post("/api/v1/prediction-replay")
+    async def prediction_replay(request: Request):
+        denied = _gate_state_change(request, request.app.state.krellbot)
+        if denied is not None:
+            return denied
+        from krellbot.predictions.replay import MAX_BYTES, replay
+
+        body = await _payload(request, MAX_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
+        if set(body) != {"recording", "strategy"}:
+            return _error(PredictionReadError(400, "invalid_replay", "Supply a recording and strategy."))
+        try:
+            result = await run_in_threadpool(replay, body["recording"], body["strategy"])
+        except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
+            # Imported files and deep domain validators may embed untrusted values in exceptions.
+            message = (
+                str(exc)
+                if type(exc) is ValueError
+                and str(exc)
+                in (
+                    "Supply 2 to 100 observations.",
+                    "Order observations by strictly increasing capture time.",
+                    "Use a current forecast with an expiry within 30 days of its observation.",
+                )
+                else "Invalid recording or replay strategy."
+            )
+            return _error(PredictionReadError(400, "invalid_replay", message))
+        return JSONResponse(result, headers=_NO_STORE)
+
     @app.get(_PAPER + "/runs")
     def paper_status(request: Request):
         state = request.app.state.krellbot
@@ -81,26 +144,21 @@ def register(app: FastAPI) -> None:
             return denied
         if action not in ("arm", "pause", "resume", "tick", "stop"):
             return _error(PredictionReadError(404, "unknown_prediction_action", "Unknown paper action."))
-        if prediction_offline():
+        if prediction_offline() and action not in ("pause", "stop"):
             return _error(
                 PredictionReadError(403, "prediction_offline", "Paper commands require public provider data.")
             )
-        raw = bytearray()
-        async for chunk in request.stream():
-            if len(raw) + len(chunk) > 16384:
-                return _error(PredictionReadError(413, "invalid_paper_command", "Paper command is too large."))
-            raw.extend(chunk)
-        try:
-            body = json.loads(raw)
-            if not isinstance(body, dict):
-                raise TypeError
-        except (TypeError, ValueError, RecursionError):
-            return _error(PredictionReadError(400, "invalid_paper_command", "Expected a JSON object."))
+        body = await _payload(request, 16384)
+        if isinstance(body, JSONResponse):
+            return body
 
         from krellbot.application.prediction_runs import PredictionRuns
 
         try:
-            service = PredictionRuns(state.home, prediction_providers(transport=state.prediction_transport))
+            providers = (
+                {} if action in ("pause", "stop") else prediction_providers(transport=state.prediction_transport)
+            )
+            service = PredictionRuns(state.home, providers)
             reply = await run_in_threadpool(service.command, action, body)
         except PredictionReadError as exc:
             return _error(exc)
