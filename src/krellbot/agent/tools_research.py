@@ -116,7 +116,7 @@ _REFUSAL_MESSAGES: dict[str, str] = {
     research.CODE_INVALID_PACK: "the pack failed validation; save it as a draft and run validate to see why",
     research.CODE_LEGACY_PACK_NOT_RUNNABLE: "legacy packs are not runnable",
     research.CODE_PACK_HAS_NO_MARKET: "the pack has no market for this venue and pair",
-    research.CODE_UNKNOWN_VENUE: "unknown venue; use kraken or coinbase",
+    research.CODE_UNKNOWN_VENUE: "Choose a registered paper venue for this backtest.",
     research.CODE_UNSUPPORTED_TIMEFRAME: "unsupported timeframe",
     research.CODE_GAPPED_DATA: (
         "the dataset has out-of-order or missing candles; allow_gaps true accepts missing ones"
