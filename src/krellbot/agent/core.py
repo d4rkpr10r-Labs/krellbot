@@ -1059,9 +1059,9 @@ DRAFT_EXAMPLE_PACK: dict = {
 }
 
 DRAFT_DESCRIPTION = (
-    "Save and validate one pack or prediction_pack. Edit with parent_revision_id. A draft never trades. "
-    "Spot id: your own short slug, or leave it out and one is made from the label. "
-    "Example pack: " + json.dumps(DRAFT_EXAMPLE_PACK, separators=(",", ":"))
+    "Save and validate a strategy draft. Supply parent_revision_id to edit it. The result includes runnable "
+    "and errors. A draft never trades. id: your own short slug, or leave it out and one is made from the "
+    "label. Example pack: " + json.dumps(DRAFT_EXAMPLE_PACK)
 )
 
 
@@ -1521,7 +1521,7 @@ def _builtin_specs() -> tuple[ToolSpec, ...]:
                 "type": "object",
                 "properties": {
                     "pack": copy.deepcopy(DRAFT_PACK_SCHEMA),
-                    "prediction_pack": {"type": "object", "description": "Use prediction_pack_schema for the format."},
+                    "prediction_pack": {"type": "object", "description": "See prediction_pack_schema."},
                     "parent_revision_id": {"type": "string", "description": "Revision to edit; keeps its strategy id."},
                 },
             },
