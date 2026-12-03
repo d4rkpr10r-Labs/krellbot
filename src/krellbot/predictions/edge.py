@@ -7,7 +7,7 @@ from decimal import Decimal, Inexact, localcontext
 from fractions import Fraction
 from typing import Any
 
-from krellbot.domain.event_contract import EventContractId, PRODUCTION, strategy_owner
+from krellbot.domain.event_contract import PRODUCTION, EventContractId, strategy_owner
 from krellbot.domain.event_prices import BUY_NO, BUY_YES, EventContractBook, exact
 
 MAX_FORECAST_MS = 30 * 86400 * 1000
@@ -32,6 +32,10 @@ def parse_run(body: dict, now_ms: int) -> dict:
         raise ValueError("Supply exactly the required prediction run fields.")
     if body["provider"] not in ("kalshi", "polymarket"):
         raise ValueError("Choose Kalshi or Polymarket.")
+    if body["provider"] == "polymarket" and (
+        not isinstance(body["market_id"], str) or not re.fullmatch(r"[1-9][0-9]{0,19}", body["market_id"])
+    ):
+        raise ValueError("Use the numeric Polymarket market ID.")
     EventContractId(body["provider"], PRODUCTION, body["market_id"])
     strategy_owner(body["run_id"])
     source = body["source"]
