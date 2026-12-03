@@ -100,6 +100,7 @@ Always-on cloud lane
 - Krell's profile changes now appear in Agent activity.
 - Close position on a Coinbase paper run, and `krellbot backtest --venue coinbase` without `--data`, now send Coinbase's candle request parameters correctly.
 - The paper P&L ledger shows when it was read only when a refresh fails.
+- When two paper stops fill on the same bar, each fill now gets its own id and both sales reach the journal, so the journal, the P&L ledger and Paper status agree with the paper wallet.
 
 ### Engineering notes
 

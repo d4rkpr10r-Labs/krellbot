@@ -659,7 +659,8 @@ class PaperVenue:
                     continue
                 qty, order_coid = self._resting_stop_order(pair)
                 fill = min(stop, Decimal(str(candle.open))) * (Decimal(1) - self._slip)
-                self.record_stop_fill(f"stop-{pair}-{candle.ts_ms}", qty, fill, pair=pair, order_coid=order_coid)
+                fill_id = self._unique_stop_fill_id(f"stop-{pair}-{candle.ts_ms}")
+                self.record_stop_fill(fill_id, qty, fill, pair=pair, order_coid=order_coid)
             if self.resting_stop(pair) is not None and forming:
                 candle = forming[-1]
                 if int(candle.ts_ms) > last_applied:
@@ -667,12 +668,34 @@ class PaperVenue:
                     if stop is not None and Decimal(str(candle.low)) <= stop:
                         qty, order_coid = self._resting_stop_order(pair)
                         fill = min(stop, Decimal(str(candle.open))) * (Decimal(1) - self._slip)
-                        self.record_stop_fill(
-                            f"stop-{pair}-{candle.ts_ms}", qty, fill, pair=pair, order_coid=order_coid
-                        )
+                        fill_id = self._unique_stop_fill_id(f"stop-{pair}-{candle.ts_ms}")
+                        self.record_stop_fill(fill_id, qty, fill, pair=pair, order_coid=order_coid)
                         changed = True
         if changed:
             self._persist()
+
+    def _unique_stop_fill_id(self, bar_id: str) -> str:
+        """``bar_id`` (``stop-<pair>-<bar_ts>``), or ``bar_id-<n>`` with the lowest n >= 2 no fill holds.
+
+        One pair can be stopped twice on one bar: a stop fills on the forming
+        bar, the tick buys again, and that bar fills the new stop too. The
+        engine accounts stop fills by id (``run._stop_fills_for``), so each
+        needs its own. The first keeps the bar's id, so a wallet with no such
+        repeat names its fills exactly as before; the suffix is read from the
+        wallet's own fills, so a replay of the same ticks names them the same.
+        """
+        taken = {
+            str(fill[key])
+            for fill in self._state.get("recent_fills", [])
+            for key in ("id", "coid")
+            if isinstance(fill, dict) and fill.get(key)
+        }
+        if bar_id not in taken:
+            return bar_id
+        n = 2
+        while f"{bar_id}-{n}" in taken:
+            n += 1
+        return f"{bar_id}-{n}"
 
     def _resting_stop_order(self, pair: str) -> tuple[Decimal, str | None]:
         """Quantity and client order id of the resting stop on ``pair``."""

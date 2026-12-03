@@ -433,13 +433,14 @@ def _paper_stops(detail: dict, stop_qty: Decimal, pair: str, stops: dict[str, di
     """The stop fills this tick accounted (``stop_fill_ids``), with the price and trigger the wallet records.
 
     ``trigger_bar_ts`` is the bar whose low fired the stop, from the paper
-    venue's fill id (``stop-<pair>-<bar_ts>``): this tick's bar, an earlier
-    bar no tick evaluated, or the forming bar after it. A stop quantity the
-    tick journaled without fill ids has no price, never a guessed one.
+    venue's fill id (``stop-<pair>-<bar_ts>``, and ``-<n>`` after it for a
+    later stop fill on that pair and bar): this tick's bar, an earlier bar no
+    tick evaluated, or the forming bar after it. A stop quantity the tick
+    journaled without fill ids has no price, never a guessed one.
     """
     ids = detail.get("stop_fill_ids")
     named = [i for i in ids if isinstance(i, str) and i] if isinstance(ids, list) else []
-    pattern = re.compile(rf"stop-{re.escape(pair)}-([0-9]+)")
+    pattern = re.compile(rf"stop-{re.escape(pair)}-([0-9]+)(?:-[0-9]+)?")
     out: list[dict] = []
     for fill_id in named:
         fill = stops.get(fill_id)
