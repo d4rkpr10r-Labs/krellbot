@@ -427,3 +427,24 @@ def test_nonopen_observation_between_market_snapshot_and_dispatch_release_cancel
     result = execute(wallet, market=market(observed_at_ms=NOW - 2))
     assert result["status"] == "cancelled" and result["fills"] == []
     assert wallet.snapshot(OWNER)["available"] == "5"
+
+
+def test_terminal_market_inventory_and_depth_stay_with_account_and_subaccount(tmp_path):
+    account = ledger(tmp_path)
+    sub = PredictionPaperLedger(
+        OperationalStore(tmp_path / "ops.sqlite"), ec.AccountRef(ec.LOCAL_PAPER, "kalshi", "wallet", subaccount=1)
+    )
+    other = ledger(tmp_path, account="other")
+    for wallet in (account, sub, other):
+        wallet.fund(OWNER, D(5))
+    account.record_external(market(), leg=ep.YES, quantity=D(8))
+    account.observe(
+        market(lifecycle=ec.FINALIZED, provider_status="finalized", result="yes", settlement_value=D(1)), owner=OWNER
+    )
+    for wallet in (sub, other):
+        assert wallet.snapshot(OWNER)["external_positions"] == []
+        assert execute(wallet)["filled"] == "1.75"
+    blocked = account.snapshot(OWNER)
+    assert blocked["cash"] == "5" and blocked["orders"] == [] and blocked["positions"] == []
+    with pytest.raises(ValueError, match="market_observation_superseded"):
+        execute(account)

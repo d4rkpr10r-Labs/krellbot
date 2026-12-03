@@ -96,6 +96,10 @@ def _book(provider, run, now):
     return (OutcomeBooks(yes, native("no")) if run["provider"] == "polymarket" else yes), stamp
 
 
+class _RunBusy(ValueError):
+    """The per-run nonblocking lock is held by another command."""
+
+
 class PredictionRuns:
     def __init__(self, home, providers, *, clock_ms=None, wait=time.sleep):
         self.home = Path(home)
@@ -135,7 +139,7 @@ class PredictionRuns:
             raise ValueError("Unexpected prediction paper command fields.")
         with TickLock(self.home, "prediction-" + run_id) as acquired:
             if not acquired:
-                raise ValueError("Another prediction command is still running.")
+                raise _RunBusy("Another prediction command is still running.")
             store = OperationalStore(self.path)
             with closing(store.connect()) as db:
                 db.execute("CREATE TABLE IF NOT EXISTS prediction_runs (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
@@ -346,9 +350,17 @@ def tick_scheduled_predictions(home, *, providers=None, clock_ms=None):
         return 0
     svc = PredictionRuns(home, providers if providers is not None else prediction_providers(), clock_ms=clock_ms)
     rc = 0
-    for run in sorted(runs, key=lambda r: (r["last_check_ms"], r["run_id"]))[:2]:
+    attempted = 0
+    for run in sorted(runs, key=lambda r: (r["last_check_ms"], r["run_id"])):
         try:
             svc.command("tick", {"run_id": run["run_id"], "request_id": f"scheduled-{svc.now() // 60000}"})
+        except _RunBusy:
+            # Another worker owns this run. No provider budget was consumed,
+            # so continue serving the next least recently checked allocation.
+            continue
         except (ValueError, sqlite3.Error, StoreError, OSError, PredictionReadError):
             rc = 1
+        attempted += 1
+        if attempted == 2:
+            break
     return rc
