@@ -2536,6 +2536,7 @@ class _PnlFill:
     ts_ms: int
     fee: Decimal | None
     fee_source: str
+    fee_asset: str
 
 
 def pnl_fill_fee(
@@ -2559,6 +2560,22 @@ def pnl_fill_fee(
     if fee_bps is None:
         return None, "unknown"
     return _paper_fee(notional, Decimal(fee_bps), price_decimals), "derived"
+
+
+# ---- the asset a paper fill's fee left (M30.2, read-only) -----------------------
+
+
+def pnl_fill_fee_asset(item: dict, *, quote: str) -> str:
+    """The asset one paper fill's fee was taken from.
+
+    The ``fee_asset`` the paper venue wrote with the fill when it has one
+    (every fill written since M30.2). An older fill has none: its fee came
+    out of the pair's quote, as every paper fee does, so that is ``quote``.
+    The ledger's figures are in the quote, so a fee recorded in any other
+    asset is not counted: the fill's fee reads unknown (``_pnl_fills``).
+    """
+    recorded = item.get("fee_asset")
+    return recorded if isinstance(recorded, str) and recorded else quote
 
 
 def _pnl_text(value: Decimal | None) -> str | None:
@@ -2607,6 +2624,10 @@ def _pnl_fills(home: Path, venue: str, state: dict) -> tuple[list[_PnlFill], int
         if source == "derived" and steps[pair] is None:
             source = "derived_unrounded"
         base, quote = base_quote(pair)
+        fee_asset = pnl_fill_fee_asset(item, quote=quote)
+        if fee_asset != quote:
+            # Every figure here is in the pair's quote: a fee taken in another asset can't be counted in it.
+            fee, source = None, "unknown"
         fill_id, coid, order_coid = item.get("id"), item.get("coid"), item.get("order_coid")
         fills.append(
             _PnlFill(
@@ -2624,6 +2645,7 @@ def _pnl_fills(home: Path, venue: str, state: dict) -> tuple[list[_PnlFill], int
                 ts_ms=ts_ms,
                 fee=fee,
                 fee_source=source,
+                fee_asset=fee_asset,
             )
         )
     return fills, skipped
@@ -2987,6 +3009,7 @@ def _pnl_wallet_rows(
         flows[fill.quote] = flows.get(fill.quote, Decimal(0)) - sign * fill.qty * fill.price
         if fill.fee is None:
             fee_unknown.add(fill.quote)
+            fee_unknown.add(fill.fee_asset)  # M30.2: a fee taken in another asset leaves that asset unchecked too
         else:
             flows[fill.quote] -= fill.fee
             if fill.fee_source == "derived_unrounded":
