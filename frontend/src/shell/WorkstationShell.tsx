@@ -1429,6 +1429,7 @@ export function WorkstationShell({
           <KrellView
             onTakeTour={replaySetupTour}
             tourFinished={setupTour.status === "completed" || setupTour.status === "skipped"}
+            tourActive={setupTour.status === "active"}
           />
         ) : null}
         {active === "home" ? (

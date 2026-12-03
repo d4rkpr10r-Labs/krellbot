@@ -9,7 +9,9 @@
  * tab keeps one primary button and no Skip that could drop work in
  * progress; it returns on Back to the first screen, and after Finish.
  * Once the setup tour is done or skipped, the welcome stops offering it
- * and does not show (M40.8).
+ * and does not show (M40.8). While the tour is running, the welcome keeps
+ * its words but trades Take the tour and Skip for "Tour in progress", and
+ * the Tour button hides, so only one guide speaks at a time (M41.1).
  * Contract: KRELL-SIGNAL-20261010.
  */
 import { useEffect, useId, useRef, useState, type JSX } from "react";
@@ -31,7 +33,15 @@ export function focusKrellComposer(): void {
  * stands for the connect wizard's Skip below it (`onSkip`), so the tab never
  * shows two Skips.
  */
-function KrellWelcome({ onTakeTour, onSkip }: { onTakeTour?: () => void; onSkip?: () => void }): JSX.Element {
+function KrellWelcome({
+  onTakeTour,
+  onSkip,
+  tourActive = false,
+}: {
+  onTakeTour?: () => void;
+  onSkip?: () => void;
+  tourActive?: boolean;
+}): JSX.Element {
   return (
     <div className="kbot-krell__welcome" data-testid="krell-welcome">
       <h2 className="kbot-krell__welcome-title">Welcome to Krellbot!</h2>
@@ -39,23 +49,29 @@ function KrellWelcome({ onTakeTour, onSkip }: { onTakeTour?: () => void; onSkip?
         There are a few ways to get started. Krell, our AI assistant, can help you below. Or take the guided
         tour. If you&apos;re all set, hit Skip and dive in on your own, with no more guided instructions.
       </p>
-      <div className="kbot-krell__welcome-actions">
-        {onTakeTour ? (
-          <button type="button" className="kbot-krell__go" onClick={onTakeTour}>
-            Take the tour
+      {tourActive ? (
+        <p className="kbot-krell__line" role="status" data-testid="krell-welcome-tour-in-progress">
+          Tour in progress
+        </p>
+      ) : (
+        <div className="kbot-krell__welcome-actions">
+          {onTakeTour ? (
+            <button type="button" className="kbot-krell__go" onClick={onTakeTour}>
+              Take the tour
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="kbot-krell__btn"
+            onClick={() => {
+              writeGuidedPrompts(false);
+              onSkip?.();
+            }}
+          >
+            Skip
           </button>
-        ) : null}
-        <button
-          type="button"
-          className="kbot-krell__btn"
-          onClick={() => {
-            writeGuidedPrompts(false);
-            onSkip?.();
-          }}
-        >
-          Skip
-        </button>
-      </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -68,9 +84,11 @@ export type KrellViewProps = {
    * it, so it no longer shows; the connect wizard keeps its own Skip.
    */
   tourFinished?: boolean;
+  /** The setup tour is open now: Krell's welcome does not offer it again (M41.1). */
+  tourActive?: boolean;
 };
 
-export function KrellView({ onTakeTour, tourFinished = false }: KrellViewProps = {}): JSX.Element {
+export function KrellView({ onTakeTour, tourFinished = false, tourActive = false }: KrellViewProps = {}): JSX.Element {
   const krell = useKrell();
   const guided = useGuidedPrompts();
   const headingId = useId();
@@ -91,7 +109,7 @@ export function KrellView({ onTakeTour, tourFinished = false }: KrellViewProps =
   // Past the wizard's first screen, the welcome steps aside.
   const wizardUnderway = noModel && !skipped && wizardStep > 1;
   const showWelcome = guided && !tourFinished && krell.status === "ready" && !started && !wizardUnderway;
-  const showTourButton = guided && krell.status === "ready" && started && onTakeTour !== undefined;
+  const showTourButton = guided && krell.status === "ready" && started && onTakeTour !== undefined && !tourActive;
 
   useEffect(() => {
     // Skip removes the button that had focus; the button that brings the wizard back takes it.
@@ -170,7 +188,9 @@ export function KrellView({ onTakeTour, tourFinished = false }: KrellViewProps =
           )
         ) : null}
       </div>
-      {showWelcome ? <KrellWelcome onTakeTour={onTakeTour} onSkip={() => setSkipped(true)} /> : null}
+      {showWelcome ? (
+        <KrellWelcome onTakeTour={onTakeTour} onSkip={() => setSkipped(true)} tourActive={tourActive} />
+      ) : null}
       {noModel && skipped ? (
         <div className="kbot-krell__connect" data-testid="krell-no-brain">
           <p className="kbot-krell__line">Krell needs your AI to talk. Connect it whenever you like.</p>

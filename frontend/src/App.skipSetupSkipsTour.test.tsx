@@ -1,7 +1,7 @@
 /**
  * Skip setup means skip: leaving the first-run wizard that way opens the
  * workspace with no setup tour. The tour stays one click away on Workspace,
- * and finishing the wizard still hands over to it.
+ * and the win step's "Show me around" still hands over to it (M41.1).
  */
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -82,7 +82,7 @@ describe("Finishing the wizard", () => {
       selectedStarterId: "starter-dual-ma-crossover",
     });
     render(<App />);
-    fireEvent.click(screen.getByTestId("first-run-wizard-primary"));
+    fireEvent.click(screen.getByTestId("first-run-wizard-show-me-around"));
 
     expect(screen.queryByTestId("first-run-wizard")).toBeNull();
     expect(

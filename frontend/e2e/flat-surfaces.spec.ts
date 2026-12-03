@@ -435,9 +435,7 @@ test.describe("after the first-run wizard arms a paper strategy", () => {
       await journey.waitForSessionReady(page);
 
       await expect(page.getByTestId("app-home-active-paper")).toBeVisible({ timeout: 15_000 });
-      // The setup tour opens over Home after the wizard; it is not part of Home.
-      await expect(page.getByTestId("workspace-setup-tour")).toBeVisible();
-      await page.getByTestId("workspace-setup-tour-skip").click();
+      // Open Krellbot opens Home with no setup tour over it (M41.1).
       await expect(page.getByTestId("workspace-setup-tour")).toHaveCount(0);
 
       await expectFlat(page, "Workspace home with a running paper strategy");
