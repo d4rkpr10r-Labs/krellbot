@@ -130,7 +130,8 @@ CATALOG_UNREADABLE_MESSAGE = (
 )
 CATALOG_CONFLICT_MESSAGE = "datasets.json already names another file for this dataset id, so it was left as it is."
 CATALOG_NOT_SAVED_MESSAGE = "Krellbot could not write datasets.json, so the dataset was not added."
-CANCELLED_MESSAGE = "Cancelled before the candles were stored. Nothing was stored."
+# A cancel can land after the candle file is stored: it is never named in datasets.json then.
+CANCELLED_MESSAGE = "Cancelled. Nothing was added to your datasets."
 
 # One writer at a time per process; the job queue runs one job at a time anyway.
 _CATALOG_LOCK = threading.Lock()

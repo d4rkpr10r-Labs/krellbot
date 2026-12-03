@@ -133,10 +133,12 @@ The tick also reads public candles from `data-api.binance.vision` (`binance`)
 and `api.mexc.com` (`mexc`) for packs armed there; the history fetch does not
 offer those venues.
 
-A fetch sends only the pair, the interval and the window, with a
-`krellbot/0.1` user agent. It reads no exchange key, sends no account,
-license, session or telemetry id, and sends nothing to **krellbot.dev**.
-Nothing else leaves the computer: no other venue and no other host is ever
-asked. The closed candles are stored under
+A fetch sends only the pair, the interval, the window and (for Coinbase) a
+`limit` of bars per request, with a `krellbot/0.1` user agent. It reads no
+exchange key, sends no account, license, session or telemetry id, and sends
+nothing to **krellbot.dev**. Krellbot builds requests only to the hosts in the
+table. If one of those hosts answers with a redirect, the fetch follows it, as
+the scheduled tick's requests do, and a system proxy setting applies to both
+in the same way. The closed candles are stored under
 `$KRELLBOT_HOME/datasets/imported/` and named in
 `$KRELLBOT_HOME/datasets.json`, so research can run them by dataset id.

@@ -6930,7 +6930,7 @@ function HistoryFetchPanel({ onUseDataset }: { onUseDataset: (path: string) => v
         if (jobState !== "succeeded") {
           setState({
             status: "failed",
-            failure: historyFailure(job?.error, "The fetch did not finish. Nothing was stored."),
+            failure: historyFailure(job?.error, "The fetch did not finish. Nothing was added to your datasets."),
           });
           return;
         }
@@ -7146,7 +7146,7 @@ function HistoryFetchPanel({ onUseDataset }: { onUseDataset: (path: string) => v
         ) : null}
         {state.status === "cancelled" ? (
           <p className="kbot-research__status" data-testid="research-history-cancelled">
-            Fetch cancelled. Nothing was stored.
+            Fetch cancelled. Nothing was added to your datasets.
           </p>
         ) : null}
         {state.status === "failed" ? (

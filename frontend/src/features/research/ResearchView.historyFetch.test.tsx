@@ -273,7 +273,7 @@ describe("Research: fetch public candle history", () => {
     fireEvent.click(cancel);
     await waitFor(() => expect(calls.some((c) => c.path === "/api/v1/jobs/fetch-1/cancel")).toBe(true));
     const status = await within(panel()).findByTestId("research-history-cancelled", {}, { timeout: 3000 });
-    expect(status.textContent).toBe("Fetch cancelled. Nothing was stored.");
+    expect(status.textContent).toBe("Fetch cancelled. Nothing was added to your datasets.");
     const post = calls.find((c) => c.path === "/api/v1/data/jobs");
     expect(post?.body).toMatchObject({ venue: "coinbase", pair: "BTC-USD" });
   });

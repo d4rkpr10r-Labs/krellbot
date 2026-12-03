@@ -901,6 +901,23 @@ def test_a_fetch_cancelled_before_it_stores_leaves_nothing(home: Path, hosts: Fa
     assert not (home / "datasets.json").exists()
 
 
+def test_a_cancel_after_the_file_is_stored_names_nothing_and_says_so(home: Path, hosts: FakeHosts) -> None:
+    """The stored file stays on disk, unnamed; the words promise only that no dataset was added."""
+
+    imported = home / "datasets" / "imported"
+
+    def cancelled() -> bool:
+        # The cancel lands once the complete file is on disk, before datasets.json names it.
+        return imported.exists() and any(imported.rglob("*.csv"))
+
+    request, refusal = history_fetch.parse_history_request(_kraken_request(), now=NOW_MS)
+    assert refusal is None and request is not None
+    outcome = history_fetch.run_history_fetch(home, request, catalog_path=home / "datasets.json", cancelled=cancelled)
+    assert outcome == {"ok": False, "code": "cancelled", "message": "Cancelled. Nothing was added to your datasets."}
+    assert len(list(imported.rglob("*.csv"))) == 1
+    assert not (home / "datasets.json").exists()
+
+
 # ---------------------------------------------------------------------------
 # 5. The hosts are disclosed
 # ---------------------------------------------------------------------------
