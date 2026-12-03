@@ -1,8 +1,8 @@
 /** Known paper markets with scheduled candles or verified offline replay. */
 const scheduledMarkets: Record<string, readonly string[]> = {
   kraken: ["XXBTZUSD", "SUIUSD", "ETHUSD"], coinbase: ["BTC-USD", "ETH-USD"], binance: ["BTCUSDT"],
-  mexc: ["BTCUSDT"], gate: ["BTC-USDT"], okx: ["BTC-USDT"], bybit: ["BTCUSDT"],
-  kucoin: ["BTC-USDT"], lbank: ["BTC-USDT"], bitget: ["BTCUSDT"], htx: ["BTCUSDT"],
+  mexc: ["BTCUSDT"], gate: ["BTC-USDT", "ETH-USDT", "SOL-USDT"], okx: ["BTC-USDT", "ETH-USDT", "SOL-USDT"], bybit: ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+  kucoin: ["BTC-USDT", "ETH-USDT", "SOL-USDT"], lbank: ["BTC-USDT"], bitget: ["BTCUSDT"], htx: ["BTCUSDT"],
   cryptocom: ["BTC-USDT"], binanceus: ["BTCUSD"], phemex: ["BTCUSDT"],
 };
 const replayMarkets: Record<string, string> = {

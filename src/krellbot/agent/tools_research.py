@@ -74,7 +74,7 @@ from krellbot.data import cache as candle_cache
 from krellbot.data.candles import TF_MS, drop_forming
 from krellbot.data.gaps import dedupe
 from krellbot.data.instruments import human_pair, native_pair
-from krellbot.data.spot_public import SPOT_FEEDS, fetch_spot_candles, public_transport_for
+from krellbot.data.spot_public import SPOT_FEEDS, fetch_spot_candles, public_transport_for, supported_spot_pairs
 from krellbot.pack.model import Candle
 from krellbot.research import holdout_locks
 
@@ -662,10 +662,9 @@ def _load_candles(ctx: ToolContext, params: dict) -> dict:
     if not isinstance(venue, str) or venue not in LOAD_VENUES:
         return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, MESSAGE_LOAD_VENUE)
     symbol = native_pair(venue, params.get("pair"))
-    feed = SPOT_FEEDS.get(venue)
-    supported_pair = feed.pair if feed else ("UBTC-USDC" if venue == "hyperliquid" else None)
-    if supported_pair is not None and symbol != supported_pair:
-        return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, f"This public feed currently covers {supported_pair}.")
+    pairs = ("UBTC-USDC",) if venue == "hyperliquid" else supported_spot_pairs(venue)
+    if pairs and symbol not in pairs:
+        return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, f"This public feed currently covers {', '.join(pairs)}.")
     if symbol is None:
         return _load_refusal(CODE_LOAD_CANDLES_UNSUPPORTED, MESSAGE_LOAD_PAIR)
     timeframe = params.get("timeframe")

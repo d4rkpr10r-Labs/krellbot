@@ -747,6 +747,17 @@ class InstrumentMetadataClient:
                 canonical_pair,
                 "instrument: gate currency pair missing base or quote",
             )
+        if payload.get("trade_status", "tradable") != "tradable":
+            raise InstrumentMetadataError(
+                METADATA_UNAVAILABLE,
+                "gate",
+                canonical_pair,
+                "instrument: Gate spot market is not open for buying and selling",
+            )
+        if f"{base_asset}_{quote_asset}" != venue_symbol:
+            raise InstrumentMetadataError(
+                METADATA_SYMBOL_MISMATCH, "gate", canonical_pair, "instrument: Gate assets disagree with currency pair"
+            )
         retrieved_at = _unix_to_iso(self._clock())
         usable_until = _unix_to_iso(self._clock() + self._ttl_seconds)
         payload_bytes = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
@@ -928,6 +939,14 @@ class InstrumentMetadataClient:
                 canonical_pair,
                 "instrument: okx minima and increments must be positive",
             )
+        if row.get("instType", "SPOT") != "SPOT" or row.get("state", "live") != "live":
+            raise InstrumentMetadataError(
+                METADATA_UNAVAILABLE, "okx", canonical_pair, "instrument: OKX spot market is not active"
+            )
+        if f"{row.get('baseCcy')}-{row.get('quoteCcy')}" != canonical_pair:
+            raise InstrumentMetadataError(
+                METADATA_SYMBOL_MISMATCH, "okx", canonical_pair, "instrument: OKX assets disagree with instId"
+            )
         retrieved_at = _unix_to_iso(self._clock())
         usable_until = _unix_to_iso(self._clock() + self._ttl_seconds)
         payload_bytes = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
@@ -1023,6 +1042,14 @@ class InstrumentMetadataClient:
                 "bybit",
                 canonical_pair,
                 "instrument: bybit instruments-info missing base or quote coin",
+            )
+        if row.get("status", "Trading") != "Trading" or (payload.get("result") or {}).get("category", "spot") != "spot":
+            raise InstrumentMetadataError(
+                METADATA_UNAVAILABLE, "bybit", canonical_pair, "instrument: Bybit spot market is not active"
+            )
+        if base_asset + quote_asset != canonical_pair or (canonical_pair.endswith("USDT") and quote_asset != "USDT"):
+            raise InstrumentMetadataError(
+                METADATA_SYMBOL_MISMATCH, "bybit", canonical_pair, "instrument: Bybit assets disagree with symbol"
             )
         retrieved_at = _unix_to_iso(self._clock())
         usable_until = _unix_to_iso(self._clock() + self._ttl_seconds)
@@ -1122,6 +1149,10 @@ class InstrumentMetadataClient:
                 "kucoin",
                 canonical_pair,
                 "instrument: kucoin symbol missing base or quote",
+            )
+        if f"{base_asset}-{quote_asset}" != canonical_pair:
+            raise InstrumentMetadataError(
+                METADATA_SYMBOL_MISMATCH, "kucoin", canonical_pair, "instrument: KuCoin assets disagree with symbol"
             )
         retrieved_at = _unix_to_iso(self._clock())
         usable_until = _unix_to_iso(self._clock() + self._ttl_seconds)

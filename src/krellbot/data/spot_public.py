@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import time
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
@@ -154,6 +154,28 @@ SPOT_FEEDS = {
 }
 
 
+# Pack/cache identities and venue wire symbols for the additional verified spot markets.
+_EXTRA_SYMBOLS = {
+    "okx": {"ETH-USDT": "ETH-USDT", "SOL-USDT": "SOL-USDT"},
+    "bybit": {"ETHUSDT": "ETHUSDT", "SOLUSDT": "SOLUSDT"},
+    "gate": {"ETH-USDT": "ETH_USDT", "SOL-USDT": "SOL_USDT"},
+    "kucoin": {"ETH-USDT": "ETH-USDT", "SOL-USDT": "SOL-USDT"},
+}
+
+
+def supported_spot_pairs(venue: str) -> tuple[str, ...]:
+    feed = SPOT_FEEDS.get(venue)
+    return (feed.pair, *_EXTRA_SYMBOLS.get(venue, {})) if feed else ()
+
+
+def _spot_feed(venue: str, pair: str) -> SpotFeed | None:
+    feed = SPOT_FEEDS.get(venue)
+    if feed is None or pair == feed.pair:
+        return feed
+    symbol = _EXTRA_SYMBOLS.get(venue, {}).get(pair)
+    return replace(feed, pair=pair, symbol=(feed.symbol[0], symbol)) if symbol else None
+
+
 class PublicGet(Protocol):
     def get(self, url: str, headers: dict[str, str]) -> Any: ...
 
@@ -296,8 +318,8 @@ def validated_candle(ts_ms: int, op: Any, high: Any, low: Any, close: Any, volum
 def fetch_spot_candles(
     venue: str, pair: str, timeframe: str, transport: PublicGet, *, include_forming: bool = False
 ) -> list[Candle]:
-    feed = SPOT_FEEDS.get(venue)
-    if feed is None or pair != feed.pair or timeframe not in feed.intervals:
+    feed = _spot_feed(venue, pair)
+    if feed is None or timeframe not in feed.intervals:
         raise ValueError("spot candles: unsupported market or timeframe")
     interval = feed.intervals[timeframe]
     now = time.time_ns() // 1_000_000
