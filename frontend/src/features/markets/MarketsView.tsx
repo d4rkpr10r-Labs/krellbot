@@ -7,10 +7,14 @@ import { useSnapshot } from "./useSnapshot";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import "./MarketsView.css";
 
-type Location = { provider: Provider; market: string | null };
+type Location = { provider: Provider; market: string | null; invalid?: boolean };
 function locationFromUrl(): Location {
   const params = new URLSearchParams(window.location.search);
-  return { provider: params.get("provider") === "polymarket" ? "polymarket" : "kalshi", market: params.get("market") || null };
+  const provider = params.get("provider") ?? "kalshi";
+  const market = params.get("market") || null;
+  if (provider !== "kalshi" && provider !== "polymarket") return { provider: "kalshi", market: null, invalid: true };
+  const pattern = provider === "kalshi" ? /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/ : /^[1-9][0-9]{0,19}$/;
+  return { provider, market, invalid: market !== null && !pattern.test(market) };
 }
 
 function marketUrl({ provider, market }: Location): string {
@@ -46,14 +50,18 @@ function Source({ snapshot }: { snapshot: Snapshot }) {
 
 function Browse({ provider, navigate }: { provider: Provider; navigate: Navigate }) {
   const [search, setSearch] = useState("");
+  const [group, setGroup] = useState<string>("");
   const [pages, setPages] = useState<string[]>([""]);
   const [revision, setRevision] = useState(0);
   const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1]), revision);
   const needle = search.trim().toLowerCase();
-  const matches = !page.loading && "value" in page ? page.value.markets.filter(
+  const loaded = !page.loading && "value" in page ? page.value.markets : [];
+  const groupNames = (market: MarketPage["markets"][number]) => [market.category, market.series_ticker, market.event_ticker].filter((name): name is string => Boolean(name));
+  const groups = [...new Set(loaded.flatMap(groupNames))].sort();
+  const matches = loaded.filter(
     market => [market.title, market.market_id, market.category, market.series_ticker, market.event_ticker]
-      .some(text => text?.toLowerCase().includes(needle)),
-  ) : [];
+      .some(text => text?.toLowerCase().includes(needle)) && (!group || groupNames(market).includes(group)),
+  );
   return <section className="market-panel" aria-label="Market browser">
     <div className="market-heading"><h2>Browse contracts</h2>
       <button type="button" onClick={() => setRevision(n => n + 1)}>Refresh list</button>
@@ -61,6 +69,11 @@ function Browse({ provider, navigate }: { provider: Provider; navigate: Navigate
     <label className="market-field">Search this page
       <input type="search" value={search} onChange={e => setSearch(e.target.value)} />
     </label>
+    {groups.length > 0 && <label className="market-field">Category, series or event on this page
+      <select value={group} onChange={event => setGroup(event.target.value)}>
+        <option value="">All groups</option>{groups.map(name => <option key={name}>{name}</option>)}
+      </select>
+    </label>}
     {page.loading ? <p role="status">Loading markets…</p> : "error" in page ? <p role="alert">{page.error}</p> : <>
       <Source snapshot={page.value} />
       {matches.length === 0
@@ -71,10 +84,10 @@ function Browse({ provider, navigate }: { provider: Provider; navigate: Navigate
             <span>{market.status} · Closes <Stamp time={market.close_time} /></span>
           </li>)}</ul>}
       {(pages.length > 1 || page.value.next_cursor) && <div className="market-controls">
-        <button type="button" disabled={pages.length === 1} onClick={() => setPages(old => old.slice(0, -1))}>Previous page</button>
+        <button type="button" disabled={pages.length === 1} onClick={() => { setPages(old => old.slice(0, -1)); setGroup(""); }}>Previous page</button>
         <span>Page {pages.length}</span>
         <button type="button" disabled={!page.value.next_cursor || pages.includes(page.value.next_cursor)}
-          onClick={() => { if (page.value.next_cursor) setPages([...pages, page.value.next_cursor]); }}>Next page</button>
+          onClick={() => { if (page.value.next_cursor) { setPages([...pages, page.value.next_cursor]); setGroup(""); } }}>Next page</button>
       </div>}
     </>}
   </section>;
@@ -122,6 +135,9 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
         <h2>{detail.value.title}</h2>
         <Source snapshot={detail.value} />
         <dl className="market-facts">
+          {detail.value.category && <div><dt>Category</dt><dd>{detail.value.category}</dd></div>}
+          {detail.value.series_ticker && <div><dt>Series</dt><dd>{detail.value.series_ticker}</dd></div>}
+          {detail.value.event_ticker && <div><dt>Event</dt><dd>{detail.value.event_ticker}</dd></div>}
           {detail.value.yes_label && <div><dt>YES outcome</dt><dd>{detail.value.yes_label}</dd></div>}
           <div><dt>Contract ID</dt><dd>{market}</dd></div>
           <div><dt>Status</dt><dd>{detail.value.status}</dd></div>
@@ -143,8 +159,9 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
       <h2>YES and NO quotes</h2>
       {book.loading ? <p role="status">Loading order book…</p> : "error" in book ? <p role="alert">{book.error}</p> : <OrderBook book={book.value} />}
     </section>
-    {!detail.loading && "value" in detail && !detail.value.stale && detail.value.status === "open" && detail.value.eligible !== false
-      && <ArmPredictionRun provider={provider} market={market} onStarted={onStarted} />}
+    <ArmPredictionRun provider={provider} market={market} onStarted={onStarted}
+      canArm={!detail.loading && "value" in detail && !detail.value.stale && detail.value.origin !== "Fixture"
+        && detail.value.status === "open" && detail.value.eligible !== false} />
   </>;
 }
 
@@ -170,7 +187,11 @@ export function MarketsView() {
         </select>
       </label>
     </div>
-    {location.market
+    {location.invalid
+      ? <section className="market-panel"><p role="alert">This link has an unknown provider or contract ID.</p>
+        <MarketLink to={{ provider: location.provider, market: null }} navigate={navigate}>Browse {PROVIDERS[location.provider]} contracts</MarketLink>
+      </section>
+      : location.market
       ? <Contract key={location.provider + ":" + location.market} {...location} market={location.market} navigate={navigate} onStarted={() => setStarted(n => n + 1)} />
       : <Browse key={location.provider} provider={location.provider} navigate={navigate} />}
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />

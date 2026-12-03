@@ -4,7 +4,7 @@ import { clickNav } from "../journeys/helpers/journey-steps";
 test("configure a paper run, check a decision, pause, and inspect it from Run", async ({ journey }) => {
   const { page } = journey;
   const stamp = Date.now();
-  const metadata = { origin: "Fixture", observed_at_ms: stamp, stale: false };
+  const metadata = { origin: "Polymarket public data", observed_at_ms: stamp, stale: false };
   const market = { provider: "polymarket", market_id: "123", title: "Weather fixture", status: "open", close_time: null };
   await page.route("**/api/v1/markets/prediction**", async route => {
     const path = new URL(route.request().url()).pathname;
