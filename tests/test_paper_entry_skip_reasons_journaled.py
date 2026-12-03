@@ -115,7 +115,7 @@ MAIN_DAY: dict = {
         "1529e1cf8cf281d3",
         "f2d0e67671c785bb",
     ),
-    "wallet": "cc41d8f31d42db49",
+    "wallet": "75bbfc62a1f86f90",
     "daily_loss": "33a46da7517d2900",
 }
 MAIN_STOP_BAR: dict = {
@@ -124,7 +124,7 @@ MAIN_STOP_BAR: dict = {
         "e86fb67f2f9094ca",
         "bf6fd15ba72cecef",
     ),
-    "wallet": "eeaae866b6a96df1",
+    "wallet": "54157c6d3dbc38ee",
     # The stop bar's cash flow, keyed by the digest of main's record for that bar.
     "flow_key": "de94dbc6e05bcda640646cd8dbae3f30",
     "daily_loss": {

@@ -1,0 +1,366 @@
+"""Run a local probability-edge strategy against public event-contract books."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+import time
+from contextlib import closing
+from dataclasses import asdict
+from decimal import Decimal
+from pathlib import Path
+
+from krellbot.domain.event_contract import (
+    LOCAL_PAPER,
+    PRODUCTION,
+    AccountRef,
+    EventContractId,
+    OrderProvenance,
+    strategy_owner,
+    trading_eligibility,
+)
+from krellbot.domain.event_prices import EventContractBook
+from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
+from krellbot.pack.event_contract import RUN_FIELDS, pack_from_run
+from krellbot.predictions.edge import MAX_AGE_MS, decide, prepare_arm, require_current_forecast
+from krellbot.predictions.fees import FeeUnavailable
+from krellbot.predictions.public_http import PredictionReadError
+from krellbot.run.lock import TickLock
+from krellbot.storage.database import OperationalStore, StoreError
+from krellbot.storage.read_only import read_sqlite_snapshot
+
+_REQUEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def _json(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _ledger(store, run):
+    account = AccountRef(mode=LOCAL_PAPER, provider=run["provider"], account="workstation")
+    return PredictionPaperLedger(store, account)
+
+
+def _revision(pack):
+    # Same canonical JSON as draft revisions. The closed prediction schema
+    # has no editor/layout fields.
+    return hashlib.sha256(_json(pack).encode("utf-8")).hexdigest()
+
+
+def _restore_run(payload):
+    run = json.loads(payload)
+    if "pack" not in run and "pack_revision" not in run:
+        # Earlier releases persisted the form fields. Historical orders keep
+        # their recorded provenance; new decisions use the versioned pack.
+        run["pack"] = pack_from_run({key: run[key] for key in RUN_FIELDS})
+        run["pack_revision"] = _revision(run["pack"])
+    elif "pack" not in run or _revision(run["pack"]) != run.get("pack_revision"):
+        raise ValueError("Stored prediction pack revision is inconsistent.")
+    else:
+        config, _ = prepare_arm({"pack": run["pack"]})
+        if any(run.get(key) != value for key, value in config.items()):
+            raise ValueError("Stored prediction run differs from its pack.")
+    return run
+
+
+def _read_runs(path, run_id=None):
+    def select(db):
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='prediction_runs'").fetchone():
+            return []
+        if run_id is None:
+            rows = db.execute("SELECT payload FROM prediction_runs ORDER BY id")
+        else:
+            rows = db.execute("SELECT payload FROM prediction_runs WHERE id=?", (run_id,))
+        return [_restore_run(row[0]) for row in rows]
+
+    return read_sqlite_snapshot(path, select, missing=[])
+
+
+def _book(provider, run, now):
+    raw = provider.get_book(run["market_id"])
+    if raw["provider"] != run["provider"] or raw["market_id"] != run["market_id"]:
+        raise ValueError("book_identity_mismatch")
+    stamp = raw["observed_at_ms"]
+    if type(stamp) is not int or not 0 <= now() - stamp <= MAX_AGE_MS:
+        raise ValueError("stale_book")
+
+    def native(leg):
+        def levels(side):
+            return [(Decimal(row["price"]), Decimal(row["quantity"])) for row in raw[leg + "_" + side]]
+
+        return EventContractBook.from_yes_coordinate(bids=levels("bids"), asks=levels("asks"))
+
+    yes = native("yes")
+    return (OutcomeBooks(yes, native("no")) if run["provider"] == "polymarket" else yes), stamp
+
+
+class _RunBusy(ValueError):
+    """The per-run nonblocking lock is held by another command."""
+
+
+class PredictionRuns:
+    def __init__(self, home, providers, *, clock_ms=None, wait=time.sleep):
+        self.home = Path(home)
+        self.path = self.home / "ops.sqlite"
+        self.wait = wait
+        self.providers = providers
+        self.now = clock_ms or (lambda: time.time_ns() // 1_000_000)
+
+    def _view(self, run, store):
+        return {**run, "account": _ledger(store, run).snapshot(strategy_owner(run["run_id"]))}
+
+    def status(self):
+        if not (self.home / "run" / "prediction-runs.enabled").is_file():
+            return {"runs": []}
+        store = OperationalStore(self.path)
+        return {"runs": [self._view(run, store) for run in _read_runs(self.path)]}
+
+    def detail(self, run_id):
+        strategy_owner(run_id)
+        rows = _read_runs(self.path, run_id)
+        return self._view(rows[0], OperationalStore(self.path)) if rows else None
+
+    def command(self, action: str, body: dict):
+        if action not in ("arm", "tick", "pause", "resume", "stop") or not isinstance(body, dict):
+            raise ValueError("Invalid prediction paper command.")
+        if action == "arm":
+            config, pack = prepare_arm(body)
+            revision = _revision(pack)
+            run_id = config["run_id"]
+        else:
+            run_id = body.get("run_id")
+        owner = strategy_owner(run_id)
+        request_id = body.get("request_id")
+        if action == "tick" and (not isinstance(request_id, str) or not _REQUEST.fullmatch(request_id)):
+            raise ValueError("Supply a bounded, unique request_id for this tick.")
+        if action != "arm" and set(body) != ({"run_id", "request_id"} if action == "tick" else {"run_id"}):
+            raise ValueError("Unexpected prediction paper command fields.")
+        with TickLock(self.home, "prediction-" + run_id) as acquired:
+            if not acquired:
+                raise _RunBusy("Another prediction command is still running.")
+            store = OperationalStore(self.path)
+            with closing(store.connect()) as db:
+                db.execute("CREATE TABLE IF NOT EXISTS prediction_runs (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+                db.execute("""CREATE TABLE IF NOT EXISTS prediction_ticks
+                    (run_id TEXT NOT NULL, request_id TEXT NOT NULL, decision TEXT, PRIMARY KEY(run_id, request_id))""")
+                row = db.execute("SELECT payload FROM prediction_runs WHERE id=?", (run_id,)).fetchone()
+                run = _restore_run(row[0]) if row else None
+                if action == "arm" and run and run["pack_revision"] != revision:
+                    raise ValueError("This run ID already has a different prediction pack.")
+                if run:
+                    self._recover(db, run, _ledger(store, run), owner)
+                if action == "arm":
+                    if run is None:
+                        require_current_forecast(config, self.now())
+                        run = {
+                            **config,
+                            "pack": pack,
+                            "pack_revision": revision,
+                            "state": "armed",
+                            "last_decision": None,
+                            "last_check_ms": 0,
+                        }
+                    # Persist identity first. Funding is idempotent on the same allocation.
+                    (self.home / "run" / "prediction-runs.enabled").touch(exist_ok=True)
+                    self._save(db, run)
+                    _ledger(store, run).fund(owner, Decimal(run["capital"]))
+                elif run is None:
+                    raise ValueError("Unknown prediction run.")
+                elif action == "tick":
+                    return self._tick(store, db, run, request_id)
+                else:
+                    if run["state"] == "stopped" and action != "stop":
+                        raise ValueError("A stopped run cannot resume.")
+                    run["state"] = {"pause": "paused", "resume": "armed", "stop": "stopped"}[action]
+                    run.pop("signal", None)
+                    self._save(db, run)
+                return self._view(run, store)
+
+    @staticmethod
+    def _save(db, run):
+        db.execute("INSERT OR REPLACE INTO prediction_runs VALUES (?,?)", (run["run_id"], _json(run)))
+
+    def _recover(self, db, run, ledger, owner):
+        # A process that died after reserving funds cannot be assumed to have
+        # filled. Reconcile even if the next caller uses a new request ID.
+        pending = db.execute(
+            "SELECT request_id FROM prediction_ticks WHERE run_id=? AND decision IS NULL", (run["run_id"],)
+        ).fetchall()
+        if not pending:
+            return
+        orders = {o["provenance"]["intent_id"]: o for o in ledger.snapshot(owner)["orders"]}
+        run.pop("signal", None)
+        for (rid,) in pending:
+            order = orders.get(rid)
+            if order and order["status"] in ("reserved", "needs_reconcile"):
+                order = ledger.cancel(owner=owner, coid=order["coid"])
+            decision = {
+                "request_id": rid,
+                "status": order["status"] if order else "refused",
+                "reason": "interrupted_tick",
+                "pack_revision": order["provenance"]["pack_revision"] if order else run["pack_revision"],
+                "order": order,
+            }
+            run["last_decision"] = decision
+            with ledger.store.transaction() as tx:
+                tx.execute(
+                    "UPDATE prediction_ticks SET decision=? WHERE run_id=? AND request_id=?",
+                    (_json(decision), run["run_id"], rid),
+                )
+                self._save(tx, run)
+
+    def _tick(self, store, db, run, request_id):
+        owner = strategy_owner(run["run_id"])
+        ledger = _ledger(store, run)
+        ledger.fund(owner, Decimal(run["capital"]))
+        params = (run["run_id"], request_id)
+        existing = db.execute(
+            "SELECT decision FROM prediction_ticks WHERE run_id=? AND request_id=?", params
+        ).fetchone()
+        if existing:
+            return {**self._view(run, store), "last_decision": json.loads(existing[0])}
+        db.execute("INSERT INTO prediction_ticks VALUES (?,?,NULL)", params)
+        try:
+            decision = self._decide(run, ledger, owner, request_id)
+        except PredictionReadError as exc:
+            decision = {"status": "refused", "reason": exc.code}
+        except (ValueError, KeyError, ArithmeticError, TypeError, OverflowError) as exc:
+            reason = str(exc)
+            decision = {
+                "status": "refused",
+                "reason": reason if re.fullmatch(r"[a-z_]{1,80}", reason) else "invalid_market_data",
+            }
+        decision["forecast"] = {
+            key: run[key] for key in ("probability_yes", "source", "as_of_ms", "expires_at_ms", "minimum_edge")
+        }
+        decision["forecast"]["input_version"] = run["pack"]["forecast"]["input_version"]
+        decision["pack_revision"] = run["pack_revision"]
+        decision["request_id"] = request_id
+        run.update(last_decision=decision, last_check_ms=self.now())
+        with store.transaction() as tx:
+            tx.execute(
+                "UPDATE prediction_ticks SET decision=? WHERE run_id=? AND request_id=?", (_json(decision), *params)
+            )
+            self._save(tx, run)
+        return self._view(run, store)
+
+    def _decide(self, run, ledger, owner, request_id):
+        client = self.providers[run["provider"]]
+        market = client.get_paper_market(run["market_id"])
+        if market.id != EventContractId(run["provider"], PRODUCTION, run["market_id"]):
+            raise ValueError("market_identity_mismatch")
+        if not 0 <= self.now() - market.observed_at_ms <= MAX_AGE_MS:
+            raise ValueError("stale_market")
+        position = ledger.observe(market, owner=owner)
+        if position["status"] != "no_position":
+            status = position["status"]
+            return {
+                "status": "holding" if status == "open" else status,
+                "reason": "observe_position",
+                "position": position,
+            }
+        if run["state"] != "armed":
+            return {"status": "no_trade", "reason": "entries_" + run["state"]}
+        eligible = trading_eligibility(market, now_ms=self.now())
+        if not eligible.eligible:
+            return {"status": "refused", "reason": eligible.reasons[0]}
+        if not run["as_of_ms"] <= self.now() < run["expires_at_ms"]:
+            return {"status": "refused", "reason": "forecast_expired"}
+        fees = client.get_paper_fees(run["market_id"])
+        if isinstance(fees, FeeUnavailable):
+            return {"status": "refused", "reason": "fee_schedule_unavailable"}
+        # A venue can return the same book again. Retain the first decision
+        # briefly so the next tick can execute only on genuinely newer depth.
+        signal = run.get("signal")
+        fee_key = {k: str(v) for k, v in asdict(fees).items()}
+        if signal and (signal["fee_schedule"] != fee_key or self.now() - signal["created_ms"] > MAX_AGE_MS):
+            run.pop("signal")
+            signal = None
+        book, stamp = _book(client, run, self.now)
+        account = ledger.snapshot(owner)
+        if account["orders"] and any(o["status"] in ("reserved", "needs_reconcile") for o in account["orders"]):
+            return {"status": "refused", "reason": "previous_order_needs_reconciliation"}
+        if signal is None:
+            choice = decide(
+                run["pack"],
+                market,
+                book,
+                fees,
+                self.now(),
+                book_observed_ms=stamp,
+                available=Decimal(account["available"]),
+            )
+            choice.update(decision_book_ms=stamp, market_observed_ms=market.observed_at_ms, fee_schedule=fee_key)
+            if choice["status"] != "trade":
+                return choice
+            created = self.now()
+            signal = {"choice": choice, "fee_schedule": fee_key, "created_ms": created, "decision_id": request_id}
+            run["signal"] = signal
+            # Kalshi's public HTTP Date is rounded to whole seconds.
+            # Wait until its next possible timestamp before the post-intent read.
+            if run["provider"] == "kalshi" and not stamp % 1000:
+                self.wait((1000 - created % 1000) / 1000)
+            fresh, when = _book(client, run, self.now)
+        else:
+            choice, created = signal["choice"], signal["created_ms"]
+            fresh, when = book, stamp
+        if when <= created:
+            return {**choice, "status": "waiting", "reason": "awaiting_post_intent_book"}
+        provenance = OrderProvenance(owner, run["run_id"], run["pack_revision"], signal["decision_id"], request_id)
+        run.pop("signal", None)
+        now = self.now()
+        if now >= run["expires_at_ms"]:
+            return {"status": "refused", "reason": "forecast_expired"}
+        order = ledger.execute(
+            market=market,
+            book=fresh,
+            book_observed_ms=when,
+            created_ms=created,
+            now_ms=now,
+            max_age_ms=MAX_AGE_MS,
+            provenance=provenance,
+            intent=choice["intent"],
+            quantity=Decimal(choice["quantity"]),
+            limit_price=Decimal(choice["limit_price"]),
+            fees=fees,
+        )
+        return {**choice, "status": order["status"], "order": order}
+
+
+def tick_scheduled_predictions(home, *, providers=None, clock_ms=None):
+    """Visit at most two runs per scheduler invocation, least recently checked first."""
+    from krellbot.application.markets import prediction_offline, prediction_providers
+
+    if not (Path(home) / "run" / "prediction-runs.enabled").is_file() or prediction_offline():
+        return 0
+    store = OperationalStore(Path(home) / "ops.sqlite")
+    try:
+        runs = []
+        for run in _read_runs(store.path):
+            if run["state"] != "armed":
+                snapshot = _ledger(store, run).snapshot(strategy_owner(run["run_id"]))
+                if not snapshot["positions"] and not Decimal(snapshot["reserved"]):
+                    continue
+            runs.append(run)
+    except (sqlite3.Error, StoreError, OSError):
+        return 1
+    if not runs:
+        return 0
+    svc = PredictionRuns(home, providers if providers is not None else prediction_providers(), clock_ms=clock_ms)
+    rc = 0
+    attempted = 0
+    for run in sorted(runs, key=lambda r: (r["last_check_ms"], r["run_id"])):
+        try:
+            svc.command("tick", {"run_id": run["run_id"], "request_id": f"scheduled-{svc.now() // 60000}"})
+        except _RunBusy:
+            # Another worker owns this run. No provider budget was consumed,
+            # so continue serving the next least recently checked allocation.
+            continue
+        except (ValueError, sqlite3.Error, StoreError, OSError, PredictionReadError):
+            rc = 1
+        attempted += 1
+        if attempted == 2:
+            break
+    return rc

@@ -181,6 +181,8 @@ export type PaperClient = {
   getPnlLedger?(select: PaperStatusSelect): Promise<PaperPnlLedger>;
   /** M30.5: the next entry's size; a client without it shows no size preview. */
   getSizePreview?(request: PaperSizePreviewRequest): Promise<PaperSizePreview>;
+  /** M31.12: how long the armed run has held its position; a client without it shows no age. */
+  getPositionAge?(select: PaperStatusSelect): Promise<PaperPositionAge>;
 };
 
 export type PaperRunFill = {
@@ -1786,6 +1788,7 @@ export function createHttpClient(): PaperClient &
   ForwardPaperLedgerClient &
   PaperPnlLedgerClient &
   PaperSizePreviewClient &
+  PaperPositionAgeClient &
   Required<Pick<PaperClient, "raiseStop" | "getLeftInPlace">> {
   return {
     getStatus(select?: PaperStatusSelect): Promise<PaperStatus> {
@@ -1859,6 +1862,8 @@ export function createHttpClient(): PaperClient &
     },
     // M30.5: next-entry size preview.
     getSizePreview: getPaperSizePreview,
+    // M31.12: how long the paper position has been held.
+    getPositionAge: getPaperPositionAge,
   };
 }
 
@@ -2287,4 +2292,104 @@ export async function getPaperSizePreview(request: PaperSizePreviewRequest): Pro
   }
   const raw = (await response.json()) as Record<string, unknown>;
   return adaptSizePreview(raw, request);
+}
+
+// ---- M31.12: how long the paper position has been held -----------------------
+
+/**
+ * ``state`` of ``GET /api/v1/paper/position-age``: ``held`` with its age,
+ * ``flat`` (the run owns nothing), ``unknown`` with a ``reason``, or
+ * ``not_armed`` (no paper run on the market).
+ */
+export type PaperPositionAgeState = "held" | "flat" | "unknown" | "not_armed";
+
+/**
+ * How long the armed paper run has held its position, from its journal.
+ * ``opened_bar_ts`` is the bar the position opened on (the first buy after
+ * the strategy owned nothing) and ``age_bars`` the closed bars of
+ * ``timeframe`` from it to ``latest_bar_ts``, the newest bar the run's
+ * journal saw. Bar times are epoch milliseconds. Unknown values are null,
+ * never 0; ``reason`` says why an age is not known.
+ */
+export type PaperPositionAge = {
+  schema_version: string;
+  mode: "paper";
+  venue: string;
+  pair: string;
+  pack_id: string | null;
+  state: PaperPositionAgeState;
+  opened_bar_ts: number | null;
+  latest_bar_ts: number | null;
+  timeframe: string | null;
+  age_bars: number | null;
+  reason: string | null;
+};
+
+export type PaperPositionAgeClient = {
+  getPositionAge(select: PaperStatusSelect): Promise<PaperPositionAge>;
+};
+
+const POSITION_AGE_STATES: readonly PaperPositionAgeState[] = ["held", "flat", "unknown", "not_armed"];
+
+/** A bar time: a positive whole number of milliseconds. */
+function positionAgeBar(raw: unknown): number | null {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+}
+
+/**
+ * Decode a position age body for ``select``. A body for another market, a
+ * non-paper body, an unknown state, or ``held`` without its bar and count is
+ * refused, never shown as an age.
+ */
+export function adaptPositionAge(raw: unknown, select: PaperStatusSelect): PaperPositionAge {
+  if (typeof raw !== "object" || raw === null) {
+    throw new Error("position age body is not an object");
+  }
+  const body = raw as Record<string, unknown>;
+  const state = POSITION_AGE_STATES.find((known) => known === body.state);
+  if (body.mode !== "paper" || state === undefined) {
+    throw new Error("position age body is not a paper position age");
+  }
+  if (body.venue !== select.venue || body.pair !== select.pair) {
+    throw new Error("position age answered for another market");
+  }
+  const opened = positionAgeBar(body.opened_bar_ts);
+  const bars = body.age_bars;
+  const ageBars = typeof bars === "number" && Number.isSafeInteger(bars) && bars >= 0 ? bars : null;
+  if (state === "held" && (opened === null || ageBars === null)) {
+    throw new Error("position age says held without its bar and count");
+  }
+  return {
+    schema_version: typeof body.schema_version === "string" ? body.schema_version : "1",
+    mode: "paper",
+    venue: select.venue,
+    pair: select.pair,
+    pack_id: typeof body.pack_id === "string" && body.pack_id !== "" ? body.pack_id : null,
+    state,
+    opened_bar_ts: opened,
+    latest_bar_ts: positionAgeBar(body.latest_bar_ts),
+    timeframe: typeof body.timeframe === "string" && body.timeframe !== "" ? body.timeframe : null,
+    age_bars: state === "held" ? ageBars : null,
+    reason: typeof body.reason === "string" && body.reason !== "" ? body.reason : null,
+  };
+}
+
+/**
+ * GET ``/api/v1/paper/position-age``: how long the paper run armed on one
+ * market has held its position. Same authenticated GET envelope as the other
+ * paper reads; no retry.
+ */
+export async function getPaperPositionAge(select: PaperStatusSelect): Promise<PaperPositionAge> {
+  const params = new URLSearchParams({ venue: select.venue, pair: select.pair });
+  const response = await fetch(`/api/v1/paper/position-age?${params.toString()}`, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      "X-Krellbot-CSRF": getCsrf(),
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`position age read failed: ${response.status}`);
+  }
+  return adaptPositionAge(await response.json(), select);
 }

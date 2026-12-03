@@ -158,6 +158,7 @@ class _AppState:
     # Test hook for ``positions.close``: ``armed_list -> (venue_obj, reader)``;
     # None builds the scheduler's own venue (``cli.venue_for_tick``).
     close_venue_opener: object = field(default=None)
+    prediction_transport: object = None  # injectable public GET transport for prediction markets
     keys_transport: object = field(default=None)  # injectable venue transport for keys routes
     catalogue_transport: object = field(default=None)  # injectable signed-catalogue fetch
     checkout_transport: object = field(default=None)  # injectable payment transport (fake in CI)
@@ -1634,7 +1635,10 @@ def create_app(
     )
     app.state.krellbot = state
 
+    from krellbot.api import predictions as _predictions
     from krellbot.api import static as _static
+
+    _predictions.register(app)
 
     _static.register(
         app,
@@ -5075,6 +5079,48 @@ def create_app(
             return refused(err.code, err.detail)
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
+    # ---- M31.12: how long the paper position has been held -------------------
+
+    @app.get("/api/v1/paper/position-age")
+    async def paper_position_age(request: Request) -> Response:
+        """How long the paper run armed on ``venue`` + ``pair`` has held its position.
+
+        Same gate as the other paper reads (``_gate_get``). ``venue`` is a
+        known venue id and ``pair`` a plain pair id; anything else is a 400
+        ``{"schema_version", "code", "message"}`` and nothing is read. The
+        body is ``application.paper.project_position_age``: ``state``
+        (``held``, ``flat``, ``unknown`` with a ``reason``, or ``not_armed``),
+        ``opened_bar_ts`` (the bar of the first buy after the strategy-owned
+        quantity was last zero), ``latest_bar_ts``, the pack's ``timeframe``
+        and ``age_bars``, counted in closed bars of that timeframe from the
+        journal, never from a clock. Paper evidence, not market performance.
+        A live arm is never read. Never writes a file.
+        """
+
+        from krellbot import secrets as kb_secrets
+        from krellbot.application import paper as paper_app
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(code: str, message: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "message": message},
+                status_code=400,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        venue = request.query_params.get("venue") or ""
+        pair = request.query_params.get("pair") or ""
+        if venue not in kb_secrets.VENUES:
+            return refused("invalid_venue", "venue must be a known venue id, e.g. kraken")
+        if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
+            return refused("invalid_pair", "pair must be a pair id such as SUIUSD or ETH-USD")
+        body = await asyncio.to_thread(paper_app.project_position_age, s.home, venue=venue, pair=pair)
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/v1/journal")
     async def journal_browse(request: Request) -> Response:
         """Browse journal events — CLI ``krellbot journal`` parity subset.
@@ -5232,6 +5278,67 @@ def create_app(
         if body is None:
             return refused(404, "no_paper_run", "No paper run armed on this venue.")
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
+    # ---- M31.8: why a paper run differed from its backtest (read-only) ----
+
+    @app.get("/api/v1/paper/replay-compare")
+    async def paper_replay_compare(request: Request) -> Response:
+        """Classify every bar a paper run evaluated since arm against a backtest replay of it.
+
+        Same session gate as the other paper reads (``_gate_get``): session
+        cookie + loopback Origin + loopback Host, no CSRF. ``venue`` (a known
+        venue id) and ``pair`` (a plain pair id) are required; a bad value is
+        a 400 in the house shape ``{schema_version, code, message}`` before
+        any file is read, and a market with no paper arm (or a live one,
+        which is never read) is a 404 (``no_paper_arm``).
+
+        The body (``application.paper_replay_compare.project_replay_compare``)
+        replays the armed pack's own bytes through the research path on a
+        dataset that covers the run's bars, and classifies each bar as a
+        match, signal gated, signal without fill, bar missing, decision
+        differs or unknown, with paper and modelled fill prices as exact
+        Decimal strings and the declared model differences. A venue other
+        than Kraken or Coinbase, no covering dataset and changed pack bytes
+        are typed reasons in the body. Labelled paper evidence and backtest:
+        never live results or market performance. Read-only: never
+        constructs a venue, writes, or reaches the network; the read runs in
+        a worker thread, off the event loop. A failure answers a fixed
+        message, never its text.
+        """
+
+        from krellbot import secrets as kb_secrets
+        from krellbot.application.paper_replay_compare import project_replay_compare
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(status_code: int, code: str, message: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "message": message},
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        venue = request.query_params.get("venue") or ""
+        pair = request.query_params.get("pair") or ""
+        if venue not in kb_secrets.VENUES:
+            return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
+        if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
+            return refused(400, "invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
+        jobs = getattr(s, "jobs", None)
+        read_runs = jobs.run_evidence if jobs is not None else None
+        try:
+            # It reads the journal, the wallet, datasets and stored research runs, and replays a backtest.
+            body = await asyncio.to_thread(project_replay_compare, s.home, venue=venue, pair=pair, read_runs=read_runs)
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
+            return refused(500, "replay_compare_unavailable", "Krellbot could not compare this paper run.")
+        if body is None:
+            return refused(404, "no_paper_arm", "No paper run is armed on this market.")
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
+    # ---- end M31.8 ----
 
     @app.get("/api/v1/agents/activity")
     async def agents_activity(request: Request) -> Response:

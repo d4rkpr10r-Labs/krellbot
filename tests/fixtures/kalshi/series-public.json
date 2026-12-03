@@ -1,0 +1,15 @@
+{
+  "series": {
+    "ticker": "KXHIGHNY",
+    "title": "Highest temperature in NYC",
+    "category": "Climate and Weather",
+    "fee_type": "quadratic",
+    "fee_multiplier": 1,
+    "settlement_sources": [
+      {
+        "name": "The Weather Company",
+        "url": "https://weather.com/kalshi"
+      }
+    ]
+  }
+}

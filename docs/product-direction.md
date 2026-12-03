@@ -2,7 +2,7 @@
 
 ## Goal
 
-Krellbot is **self-custody crypto automation with guardrails and receipts**.
+Krellbot is **a local workstation for spot crypto strategies and binary event contracts**.
 The open-source Python engine and local React workstation run on the
 operator’s machine. Krellbot **never receives exchange keys**. Execution is
 deterministic under declared inputs; every material decision leaves a
@@ -105,6 +105,12 @@ headless alerts are M28.1 and M28.19 in [M28](milestones/M28.md). All of
 it is local and free. Hosted services, tiers and
 pricing stay owner decisions; see
 [platform-initiative.md](platform-initiative.md) and ADRs 0002–0004.
+
+## Prediction markets
+
+Operators can browse Kalshi and Polymarket public data, run a forecast against native executable depth with simulated cash, and reconcile positions against the provider’s final result. These local runs record decisions, fees and settlement evidence. A captured series of books can be replayed offline. The workstation keeps spot packs and event-contract packs in their own formats. [Prediction markets walkthrough](prediction-markets.md) · [Event-contract architecture](adr/0005-event-contracts.md)
+
+The roadmap retains separate owner gates for account connections and Kalshi demo validation. [M43](milestones/M43.md)
 
 ## Preserved engineering requirements
 

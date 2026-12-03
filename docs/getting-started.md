@@ -57,6 +57,10 @@ The **Run** tab has a **Guided** and an **Advanced** switch.
 
 Guided uses the same paper engine as Advanced. Your choice is remembered.
 
+## Try a prediction market
+
+Choose **More → Markets** to browse Kalshi or Polymarket without an exchange account. Open a contract to see its rules, prices and available size. You can enter a dated forecast and test it with simulated capital, or replay a recording locally. [Prediction markets walkthrough](prediction-markets.md)
+
 ## Arm a paper strategy
 
 1. Open **Run** and stay on **Guided**.

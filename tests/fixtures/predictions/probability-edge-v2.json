@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "asset_class": "event_contract",
+  "id": "forecast-demo",
+  "market": {"provider": "kalshi", "market_id": "EXAMPLE-26DEC-YES"},
+  "forecast": {
+    "probability_yes": "0.61",
+    "source": "Synthetic test forecast",
+    "input_version": "manual-v1",
+    "as_of_ms": 1796256000000,
+    "expires_at_ms": 1796342400000
+  },
+  "minimum_edge": "0.04",
+  "leg_policy": "best_edge",
+  "risk": {
+    "per_order_contracts": "2.5",
+    "per_market_capital": "12",
+    "per_run_capital": "12",
+    "max_loss": "12",
+    "max_open_markets": 1
+  }
+}
