@@ -23,7 +23,8 @@ from krellbot.domain.event_contract import (
 )
 from krellbot.domain.event_prices import EventContractBook
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
-from krellbot.predictions.edge import choose_entry, parse_run
+from krellbot.pack.event_contract import RUN_FIELDS, pack_from_run
+from krellbot.predictions.edge import choose_entry, prepare_arm, require_current_forecast
 from krellbot.predictions.fees import FeeUnavailable
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.run.lock import TickLock
@@ -42,14 +43,47 @@ def _ledger(store, run):
     return PredictionPaperLedger(store, account)
 
 
-def _read_runs(path):
+def _revision(pack):
+    # Same canonical JSON as draft revisions. The closed prediction schema
+    # has no editor/layout fields.
+    return hashlib.sha256(_json(pack).encode("utf-8")).hexdigest()
+
+
+def _restore_run(payload):
+    run = json.loads(payload)
+    if "pack" not in run and "pack_revision" not in run:
+        # Earlier releases persisted the form fields. Historical orders keep
+        # their recorded provenance; new decisions use the versioned pack.
+        run["pack"] = pack_from_run({key: run[key] for key in RUN_FIELDS})
+        run["pack_revision"] = _revision(run["pack"])
+    elif "pack" not in run or _revision(run["pack"]) != run.get("pack_revision"):
+        raise ValueError("Stored prediction pack revision is inconsistent.")
+    else:
+        config, _ = prepare_arm({"pack": run["pack"]})
+        if any(run.get(key) != value for key, value in config.items()):
+            raise ValueError("Stored prediction run differs from its pack.")
+    return run
+
+
+def _read_runs(path, run_id=None):
     if not path.is_file():
         return []
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    # An immutable read avoids creating empty WAL sidecars on a checkpointed
+    # database. With pending WAL frames, use ordinary read-only snapshot mode.
+    try:
+        logged = path.with_name(path.name + "-wal").stat().st_size > 0
+    except FileNotFoundError:
+        logged = False
+    uri = path.resolve().as_uri() + ("?mode=ro" if logged else "?immutable=1")
+    with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("PRAGMA query_only=ON")
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='prediction_runs'").fetchone():
             return []
-        return [json.loads(row[0]) for row in db.execute("SELECT payload FROM prediction_runs ORDER BY id")]
+        if run_id is None:
+            rows = db.execute("SELECT payload FROM prediction_runs ORDER BY id")
+        else:
+            rows = db.execute("SELECT payload FROM prediction_runs WHERE id=?", (run_id,))
+        return [_restore_run(row[0]) for row in rows]
 
 
 def _book(provider, run, now):
@@ -87,10 +121,20 @@ class PredictionRuns:
         store = OperationalStore(self.path)
         return {"runs": [self._view(run, store) for run in _read_runs(self.path)]}
 
+    def detail(self, run_id):
+        strategy_owner(run_id)
+        rows = _read_runs(self.path, run_id)
+        return self._view(rows[0], OperationalStore(self.path)) if rows else None
+
     def command(self, action: str, body: dict):
         if action not in ("arm", "tick", "pause", "resume", "stop") or not isinstance(body, dict):
             raise ValueError("Invalid prediction paper command.")
-        run_id = body.get("run_id")
+        if action == "arm":
+            config, pack = prepare_arm(body)
+            revision = _revision(pack)
+            run_id = config["run_id"]
+        else:
+            run_id = body.get("run_id")
         owner = strategy_owner(run_id)
         request_id = body.get("request_id")
         if action == "tick" and (not isinstance(request_id, str) or not _REQUEST.fullmatch(request_id)):
@@ -106,14 +150,22 @@ class PredictionRuns:
                 db.execute("""CREATE TABLE IF NOT EXISTS prediction_ticks
                     (run_id TEXT NOT NULL, request_id TEXT NOT NULL, decision TEXT, PRIMARY KEY(run_id, request_id))""")
                 row = db.execute("SELECT payload FROM prediction_runs WHERE id=?", (run_id,)).fetchone()
-                run = json.loads(row[0]) if row else None
+                run = _restore_run(row[0]) if row else None
+                if action == "arm" and run and run["pack_revision"] != revision:
+                    raise ValueError("This run ID already has a different prediction pack.")
                 if run:
                     self._recover(db, run, _ledger(store, run), owner)
                 if action == "arm":
-                    config = parse_run(body, self.now())
-                    if run and any(run[k] != v for k, v in config.items()):
-                        raise ValueError("This run ID already has a different strategy.")
-                    run = run or {**config, "state": "armed", "last_decision": None, "last_check_ms": 0}
+                    if run is None:
+                        require_current_forecast(config, self.now())
+                        run = {
+                            **config,
+                            "pack": pack,
+                            "pack_revision": revision,
+                            "state": "armed",
+                            "last_decision": None,
+                            "last_check_ms": 0,
+                        }
                     # Persist identity first. Funding is idempotent on the same allocation.
                     (self.home / "run" / "prediction-runs.enabled").touch(exist_ok=True)
                     self._save(db, run)
@@ -152,6 +204,7 @@ class PredictionRuns:
                 "request_id": rid,
                 "status": order["status"] if order else "refused",
                 "reason": "interrupted_tick",
+                "pack_revision": order["provenance"]["pack_revision"] if order else run["pack_revision"],
                 "order": order,
             }
             run["last_decision"] = decision
@@ -186,6 +239,8 @@ class PredictionRuns:
         decision["forecast"] = {
             key: run[key] for key in ("probability_yes", "source", "as_of_ms", "expires_at_ms", "minimum_edge")
         }
+        decision["forecast"]["input_version"] = run["pack"]["forecast"]["input_version"]
+        decision["pack_revision"] = run["pack_revision"]
         decision["request_id"] = request_id
         run.update(last_decision=decision, last_check_ms=self.now())
         with store.transaction() as tx:
@@ -249,25 +304,7 @@ class PredictionRuns:
             fresh, when = book, stamp
         if when <= created:
             return {**choice, "status": "waiting", "reason": "awaiting_post_intent_book"}
-        revision = hashlib.sha256(
-            _json(
-                {
-                    k: run[k]
-                    for k in (
-                        "provider",
-                        "market_id",
-                        "quantity",
-                        "capital",
-                        "minimum_edge",
-                        "probability_yes",
-                        "source",
-                        "as_of_ms",
-                        "expires_at_ms",
-                    )
-                }
-            ).encode()
-        ).hexdigest()
-        provenance = OrderProvenance(owner, run["run_id"], revision, signal["decision_id"], request_id)
+        provenance = OrderProvenance(owner, run["run_id"], run["pack_revision"], signal["decision_id"], request_id)
         run.pop("signal", None)
         now = self.now()
         if now >= run["expires_at_ms"]:

@@ -10,18 +10,20 @@ from importlib import resources
 from jsonschema import Draft202012Validator
 
 _CAPS = ("per_market_capital", "per_run_capital", "max_loss")
-_RUN_FIELDS = {
-    "run_id",
-    "provider",
-    "market_id",
-    "capital",
-    "quantity",
-    "minimum_edge",
-    "probability_yes",
-    "source",
-    "as_of_ms",
-    "expires_at_ms",
-}
+RUN_FIELDS = frozenset(
+    {
+        "run_id",
+        "provider",
+        "market_id",
+        "capital",
+        "quantity",
+        "minimum_edge",
+        "probability_yes",
+        "source",
+        "as_of_ms",
+        "expires_at_ms",
+    }
+)
 _MAX_FORECAST_MS = 30 * 24 * 60 * 60 * 1000
 
 
@@ -91,7 +93,7 @@ def _require_valid(pack: dict) -> None:
 
 def pack_from_run(config: dict) -> dict:
     """Encode the simple workstation form; one budget bounds all exposure."""
-    if not isinstance(config, dict) or set(config) != _RUN_FIELDS:
+    if not isinstance(config, dict) or set(config) != RUN_FIELDS:
         raise ValueError("supply exactly the required prediction run fields")
     pack = {
         "schema_version": 2,

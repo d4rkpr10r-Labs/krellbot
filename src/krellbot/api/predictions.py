@@ -23,6 +23,15 @@ def _error(exc: PredictionReadError) -> JSONResponse:
     return JSONResponse({"error": {"code": exc.code, "message": str(exc)}}, status_code=exc.status, headers=headers)
 
 
+def _unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON property")
+        result[key] = value
+    return result
+
+
 async def _payload(request: Request, limit: int):
     raw = bytearray()
     async for chunk in request.stream():
@@ -30,12 +39,12 @@ async def _payload(request: Request, limit: int):
             return _error(PredictionReadError(413, "payload_too_large", "The submitted data is too large."))
         raw.extend(chunk)
     try:
-        body = json.loads(raw)
+        body = json.loads(raw, object_pairs_hook=_unique_keys)
         if not isinstance(body, dict):
             raise TypeError
         return body
     except (TypeError, ValueError, RecursionError):
-        return _error(PredictionReadError(400, "invalid_request", "Expected a JSON object."))
+        return _error(PredictionReadError(400, "invalid_request", "Expected a JSON object with unique properties."))
 
 
 def register(app: FastAPI) -> None:
@@ -134,6 +143,22 @@ def register(app: FastAPI) -> None:
 
         # Reading local paper history must work when the provider is offline.
         result = PredictionRuns(state.home, {}).status()
+        return JSONResponse(result, headers=_NO_STORE)
+
+    @app.get(_PAPER + "/runs/{run_id}")
+    def paper_detail(request: Request, run_id: str):
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        from krellbot.application.prediction_runs import PredictionRuns
+
+        try:
+            result = PredictionRuns(state.home, {}).detail(run_id)
+        except ValueError:
+            return _error(PredictionReadError(400, "invalid_prediction_run", "Invalid prediction run."))
+        if result is None:
+            return _error(PredictionReadError(404, "prediction_run_not_found", "The paper run was not found."))
         return JSONResponse(result, headers=_NO_STORE)
 
     @app.post(_PAPER + "/{action}")

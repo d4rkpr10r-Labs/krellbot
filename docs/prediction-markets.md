@@ -18,6 +18,19 @@ Check the timestamp alongside the source. A stale snapshot or an empty side offe
 
 The normal unfiltered scheduler tick checks up to two prediction runs per invocation, starting with the least recently checked. You can also check a run from the workstation. An expired forecast must be replaced by a new run before opening new exposure.
 
+## Reuse a paper strategy
+
+The workstation preserves each run's [version 2 strategy pack](pack-format.md#prediction-market-paper-packs).
+Its revision is the SHA-256 of the complete pack serialized as UTF-8 JSON with sorted keys, ASCII escapes
+and no optional whitespace. This includes the forecast input version and each individual risk cap.
+The revision appears in decision and order receipts. Repeating an arm for the same revision preserves
+its state, holdings and funding. Use a new pack ID for a changed strategy.
+
+An authenticated client can post `{"pack": <pack object>}` to `/api/v1/prediction-paper/arm`
+with the workstation CSRF token. The simple strategy form still accepts its existing fields.
+To export, read `pack` and `pack_revision` from `GET /api/v1/prediction-paper/runs/{run_id}`.
+This local read also works offline. An expired pack remains available for inspection.
+
 ## Data and simulation limits
 
 The application reads public market data. It does not need an account, private key or funded wallet. Fees are estimates. Unknown schedules prevent entries. Depth observations support a local immediate-or-cancel model without queue position, hidden liquidity or an execution guarantee. Supported Polymarket settlement requires a resolved binary condition and a single identified winning token. An unsupported or ambiguous resolution remains visible for reconciliation.
