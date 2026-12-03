@@ -624,7 +624,7 @@ export function Editor({
                 >
                   This pack is not supported by the form (it uses features outside
                   the guided subset: indicators, ATR/pct stops, single-level
-                  all/any confirm nesting, and up to two kraken/coinbase/binance/gate/pionex/okx/bybit/kucoin/ourbit/toobit/xt/mexc/deepcoin/lbank/bitget/htx/btcc/cryptocom/binanceus/phemex
+                  all/any confirm nesting, and up to two kraken/coinbase/binance/gate/pionex/okx/bybit/kucoin/ourbit/toobit/xt/mexc/deepcoin/lbank/bitget/htx/btcc/cryptocom/binanceus/phemex/bingx/coinex/bitmart/weex
                   paper markets).
                   Edit it as JSON below; the form will not rewrite it. Imported
                   pack ownership is not verified.

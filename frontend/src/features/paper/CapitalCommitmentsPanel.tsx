@@ -67,6 +67,10 @@ const VENUE_NAMES: Readonly<Record<string, string>> = {
   cryptocom: "Crypto.com",
   binanceus: "Binance.US",
   phemex: "Phemex",
+  bingx: "BingX",
+  coinex: "CoinEx",
+  bitmart: "BitMart",
+  weex: "WEEX",
 };
 
 /** Whether a run counts against its wallet's free cash, and why not, in plain words. */

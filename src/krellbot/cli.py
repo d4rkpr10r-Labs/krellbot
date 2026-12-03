@@ -426,7 +426,7 @@ def cmd_keys_add(args):
             continue
         print(f"Unknown argument: {a}", file=sys.stderr)
         return 2
-    if venue not in kb_secrets.VENUES:
+    if venue not in kb_secrets.CREDENTIAL_VENUES:
         print(f"Unknown venue: {venue}", file=sys.stderr)
         return 2
     if file_path is None:
@@ -1212,7 +1212,19 @@ def _default_fetch(venue: str, pair: str, tf: str, transport, *, include_forming
     from krellbot.data.spot_public import SPOT_FEEDS, fetch_spot_candles
 
     if venue in SPOT_FEEDS and venue in kb_secrets.VENUES:
-        return fetch_spot_candles(venue, pair, tf, transport, include_forming=include_forming)
+        candles = fetch_spot_candles(venue, pair, tf, transport, include_forming=include_forming)
+        if include_forming and venue in {"bingx", "coinex", "bitmart", "weex"}:
+            import time
+
+            from krellbot.data.candles import TF_MS
+
+            # A paper tick must have a completed signal bar from the most
+            # recently finished interval. Historical research has no such gate.
+            now_ms = time.time_ns() // 1_000_000
+            period = TF_MS[tf]
+            if not any(period <= now_ms - candle.ts_ms < 2 * period for candle in candles):
+                raise ValueError("stale public signal candles")
+        return candles
     raise ValueError(f"unsupported venue for fetch: {venue!r}")
 
 

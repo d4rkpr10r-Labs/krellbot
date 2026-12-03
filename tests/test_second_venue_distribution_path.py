@@ -224,6 +224,10 @@ def test_distribution_qualified_live_venues_are_kraken_and_coinbase():
             "cryptocom",
             "binanceus",
             "phemex",
+            "bingx",
+            "coinex",
+            "bitmart",
+            "weex",
         }
     )
     assert is_paper_only_venue("binance")

@@ -40,6 +40,10 @@ PAPER_ONLY_VENUES: Final[frozenset[str]] = frozenset(
         "cryptocom",
         "binanceus",
         "phemex",
+        "bingx",
+        "coinex",
+        "bitmart",
+        "weex",
     }
 )
 

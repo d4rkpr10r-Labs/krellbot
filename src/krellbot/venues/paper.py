@@ -119,6 +119,10 @@ def _fee_bps_for(venue: str) -> int:
         return KRAKEN_TAKER_BPS
     if venue == "phemex":
         return 10  # Published sBTCUSDT default spot taker fee, as a fixed paper assumption.
+    if venue == "coinex":
+        return 20
+    if venue in {"bingx", "bitmart", "weex"}:
+        return 10
     if venue == "binanceus":
         return 2
     if venue == "binance":
@@ -181,6 +185,10 @@ def _seed_quote_asset(venue: str) -> str:
         "btcc",
         "cryptocom",
         "phemex",
+        "bingx",
+        "coinex",
+        "bitmart",
+        "weex",
     }:
         return "USDT"
     return "USD"

@@ -17,29 +17,33 @@ import sys
 from pathlib import Path
 
 from krellbot import paths, sanitize
+from krellbot.application.distribution_venues import PAPER_ONLY_VENUES, QUALIFIED_LIVE_VENUES
 
-VENUES = {
-    "kraken",
-    "coinbase",
-    "binance",
-    "gate",
-    "pionex",
-    "okx",
-    "bybit",
-    "kucoin",
-    "ourbit",
-    "toobit",
-    "xt",
-    "mexc",
-    "deepcoin",
-    "lbank",
-    "bitget",
-    "htx",
-    "btcc",
-    "cryptocom",
-    "binanceus",
-    "phemex",
-}
+VENUES = PAPER_ONLY_VENUES | QUALIFIED_LIVE_VENUES
+
+# Existing credential routes. Adding public paper feeds never enables credential storage.
+CREDENTIAL_VENUES = frozenset(
+    {
+        "kraken",
+        "coinbase",
+        "binance",
+        "gate",
+        "pionex",
+        "okx",
+        "bybit",
+        "kucoin",
+        "ourbit",
+        "toobit",
+        "xt",
+        "mexc",
+        "deepcoin",
+        "lbank",
+        "bitget",
+        "htx",
+        "btcc",
+        "cryptocom",
+    }
+)
 
 
 def _is_windows() -> bool:
@@ -76,8 +80,8 @@ def _check_file_mode(path: Path, venue: str) -> None:
 
 def get(venue: str) -> tuple[str, str]:
     """Return (key, secret) for venue. Raises on partial env / corrupt keyring."""
-    if venue not in VENUES:
-        raise ValueError(f"venue must be one of: {', '.join(sorted(VENUES))}")
+    if venue not in CREDENTIAL_VENUES:
+        raise ValueError(f"venue must be one of: {', '.join(sorted(CREDENTIAL_VENUES))}")
 
     ven = venue.upper()
     env_key = os.environ.get(f"KRELLBOT_{ven}_KEY")
@@ -110,8 +114,8 @@ def get(venue: str) -> tuple[str, str]:
 
 def store(venue: str, key: str, secret: str) -> str:
     """Persist (key, secret) for venue to the keyring. Returns backend name."""
-    if venue not in VENUES:
-        raise ValueError(f"venue must be one of: {', '.join(sorted(VENUES))}")
+    if venue not in CREDENTIAL_VENUES:
+        raise ValueError(f"venue must be one of: {', '.join(sorted(CREDENTIAL_VENUES))}")
 
     sanitize.register_secret(key, secret)
 

@@ -2439,6 +2439,10 @@ def _fee_bps_for_venue(venue: str) -> int:
         return 40
     if venue == "coinbase":
         return 120
+    if venue == "coinex":
+        return 20
+    if venue in {"bingx", "bitmart", "weex"}:
+        return 10
     if venue == "binanceus":
         return 2
     if venue == "binance":

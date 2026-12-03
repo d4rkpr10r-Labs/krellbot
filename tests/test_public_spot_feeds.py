@@ -198,7 +198,7 @@ def test_public_http_boundary_reads_bounded_exact_json(monkeypatch):
 
 
 @pytest.mark.parametrize("venue", ["bingx", "coinex", "bitmart", "weex"])
-def test_research_only_venues_load_through_krell_and_remain_unarmable(home, monkeypatch, venue):
+def test_public_research_and_scheduled_feeds_share_verified_pair(home, monkeypatch, venue):
     pair = SPOT_FEEDS[venue].pair
     interval = ROUTES[venue][3][1]
     timestamps = [NOW - offset * TF_MS["4h"] for offset in range(50, 0, -1)]
@@ -207,9 +207,8 @@ def test_research_only_venues_load_through_krell_and_remain_unarmable(home, monk
     result = _load(home, venue=venue, pair="BTC/USDT", bars=50)
     assert result["ok"] and result["bars_loaded"] == 50, result
     assert [c.ts_ms for c in read_cache(home, venue, pair, "4h")[0]] == timestamps
-    with pytest.raises(ValueError, match="unsupported venue"):
-        cli._default_fetch(venue, pair, "4h", transport)
-    assert len(transport.urls) == 1
+    assert [c.ts_ms for c in cli._default_fetch(venue, pair, "4h", transport)] == timestamps
+    assert len(transport.urls) == 2
 
 
 def binanceus_metadata(**updates):

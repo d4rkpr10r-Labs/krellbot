@@ -4,6 +4,7 @@ const scheduledMarkets: Record<string, readonly string[]> = {
   mexc: ["BTCUSDT"], gate: ["BTC-USDT", "ETH-USDT", "SOL-USDT"], okx: ["BTC-USDT", "ETH-USDT", "SOL-USDT"], bybit: ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
   kucoin: ["BTC-USDT", "ETH-USDT", "SOL-USDT"], lbank: ["BTC-USDT"], bitget: ["BTCUSDT"], htx: ["BTCUSDT"],
   cryptocom: ["BTC-USDT"], binanceus: ["BTCUSD"], phemex: ["BTCUSDT"],
+  bingx: ["BTC-USDT"], coinex: ["BTCUSDT"], bitmart: ["BTC-USDT"], weex: ["BTCUSDT"],
 };
 const replayMarkets: Record<string, string> = {
   pionex: "BTC-USDT", ourbit: "BTCUSDT", toobit: "BTCUSDT", xt: "BTCUSDT",

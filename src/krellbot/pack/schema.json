@@ -260,7 +260,7 @@
       "additionalProperties": false,
       "required": ["venue", "pair"],
       "properties": {
-        "venue": { "enum": ["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom", "binanceus", "phemex"] },
+        "venue": { "enum": ["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom", "binanceus", "phemex", "bingx", "coinex", "bitmart", "weex"] },
         "pair": {
           "type": "string",
           "pattern": "^[A-Z0-9]{2,16}(-[A-Z0-9]{2,16})?$"

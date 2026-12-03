@@ -287,6 +287,10 @@ class InstrumentRulesV1:
             "cryptocom",
             "binanceus",
             "phemex",
+            "bingx",
+            "coinex",
+            "bitmart",
+            "weex",
         ):
             raise ValueError(f"instrument: unsupported venue {self.venue!r}")
 
@@ -349,6 +353,10 @@ class InstrumentMetadataClient:
             return fetch_rules(canonical_pair, self._transport, self._clock(), self._ttl_seconds)
         if venue in {"binance", "binanceus"}:
             return self._fetch_binance(venue, canonical_pair)
+        if venue in {"bingx", "coinex", "bitmart", "weex"}:
+            from krellbot.data.btc_spot_rules import fetch_btc_rules
+
+            return fetch_btc_rules(venue, canonical_pair, self._transport, self._clock(), self._ttl_seconds)
         if venue == "gate":
             return self._fetch_gate(canonical_pair)
         if venue == "pionex":
