@@ -1,4 +1,5 @@
 import { useMemo, type ChangeEvent, type JSX } from "react";
+import { paperPairOptions } from "../paper/marketAvailability";
 import "./OwnedStrategyForm.signal.css";
 import {
   COMPARISONS,
@@ -269,6 +270,7 @@ export function OwnedStrategyForm({
         id={`kbot-owned-strategy-${field}`}
         className="kbot-owned-strategy-form__input"
         type="text"
+        list={field === "pair" || field === "secondPair" ? `kbot-owned-strategy-${field}-options` : undefined}
         value={state[field]}
         onChange={handleTextChange(field)}
         autoComplete="off"
@@ -352,6 +354,12 @@ export function OwnedStrategyForm({
           </label>
           {renderTextField("pair")}
           {renderTextField("secondPair")}
+          <datalist id="kbot-owned-strategy-pair-options">
+            {paperPairOptions(state.venue).map((pair) => <option key={pair} value={pair} />)}
+          </datalist>
+          <datalist id="kbot-owned-strategy-secondPair-options">
+            {paperPairOptions(state.secondVenue).map((pair) => <option key={pair} value={pair} />)}
+          </datalist>
           <label
             className="kbot-owned-strategy-form__field"
             htmlFor="kbot-owned-strategy-secondVenue"

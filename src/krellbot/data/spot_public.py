@@ -355,3 +355,73 @@ def fetch_spot_candles(
     except (IndexError, KeyError, TypeError, AttributeError, InvalidOperation) as exc:
         raise ValueError("spot candles: invalid exchange response") from exc
     return sorted(candles.values(), key=lambda c: c.ts_ms)
+
+
+PAGED_SPOT_VENUES = frozenset({"okx", "bybit"})
+MAX_HISTORY_BARS = 1500
+MAX_HISTORY_PAGES = 8
+
+
+@dataclass(frozen=True)
+class SpotHistory:
+    candles: list[Candle]
+    pages: int
+    end_reason: str
+
+
+def fetch_spot_history(venue: str, pair: str, timeframe: str, transport: PublicGet, *, bars: int) -> SpotHistory:
+    """Page backwards from the newest venue observation, following actual bar times."""
+    feed = _spot_feed(venue, pair)
+    if venue not in PAGED_SPOT_VENUES or feed is None or timeframe not in feed.intervals:
+        raise ValueError("spot history: unsupported market or timeframe")
+    if type(bars) is not int or not 1 <= bars <= MAX_HISTORY_BARS:
+        raise ValueError("spot history: invalid bar count")
+    interval = feed.intervals[timeframe]
+    url = "https://www.okx.com/api/v5/market/history-candles" if venue == "okx" else feed.url
+    query = {feed.symbol[0]: feed.symbol[1], feed.interval_key: interval}
+    if venue == "bybit":
+        query["category"] = "spot"
+    now = time.time_ns() // 1_000_000
+    closed: dict[int, Candle] = {}
+    boundary: int | None = None
+    reason = "request_limit"
+    for page in range(1, MAX_HISTORY_PAGES + 1):
+        # Leave one place for the current forming candle or a repeated boundary.
+        limit = min(feed.max_rows, bars - len(closed) + 1)
+        query["limit"] = str(limit)
+        if boundary is not None:
+            if venue == "okx":
+                query["after"] = str(boundary)
+            else:
+                query["end"] = str(boundary - 1)
+        payload = transport.get(f"{url}?{urlencode(query)}", {})
+        rows = _rows(venue, payload, feed, interval)
+        if not isinstance(rows, list) or len(rows) > limit:
+            raise ValueError("spot history: invalid page size")
+        if not rows:
+            reason = "provider_page_end"
+            break
+        earliest = None
+        for raw in rows:
+            candle, confirmed = _values(venue, raw, interval)
+            stamp = candle.ts_ms
+            earliest = stamp if earliest is None else min(earliest, stamp)
+            if boundary is not None and stamp > boundary:
+                raise ValueError("spot history: response exceeds the requested cursor")
+            if stamp > now or is_forming(candle, timeframe, now) or not confirmed:
+                continue
+            if closed.setdefault(stamp, candle) != candle:
+                raise ValueError("spot history: conflicting duplicate candle")
+        if boundary is not None and earliest >= boundary:
+            raise ValueError("spot history: provider cursor did not advance")
+        if len(closed) >= bars:
+            reason = "complete"
+            break
+        # A venue may cap an individual response below our requested limit.
+        # Ask for earlier observations until the source returns an empty page.
+        if earliest == 0:
+            reason = "provider_page_end"
+            break
+        boundary = earliest
+    candles = sorted(closed.values(), key=lambda candle: candle.ts_ms)
+    return SpotHistory(candles[-bars:], page, reason)

@@ -64,6 +64,16 @@ function lastCallRaw(onApply: ReturnType<typeof vi.fn>): [
 }
 
 describe("OwnedStrategyForm", () => {
+  it("offers the verified spot pair spellings for each selected venue", () => {
+    setup({ ...seedOwnedStrategyForm(), venue: "bybit", secondVenue: "okx" });
+    const pairs = (label: RegExp) => {
+      const input = screen.getByLabelText(label) as HTMLInputElement;
+      return Array.from(input.list!.options, (option) => option.value);
+    };
+    expect(pairs(/^market pair/i)).toEqual(["BTCUSDT", "ETHUSDT", "SOLUSDT"]);
+    expect(pairs(/optional second pair/i)).toEqual(["BTC-USDT", "ETH-USDT", "SOL-USDT"]);
+  });
+
   it("renders every supported field", () => {
     setup();
     for (const label of [

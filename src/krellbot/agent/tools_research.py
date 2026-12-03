@@ -74,7 +74,15 @@ from krellbot.data import cache as candle_cache
 from krellbot.data.candles import TF_MS, drop_forming
 from krellbot.data.gaps import dedupe
 from krellbot.data.instruments import human_pair, native_pair
-from krellbot.data.spot_public import SPOT_FEEDS, fetch_spot_candles, public_transport_for, supported_spot_pairs
+from krellbot.data.spot_public import (
+    MAX_HISTORY_BARS,
+    PAGED_SPOT_VENUES,
+    SPOT_FEEDS,
+    fetch_spot_candles,
+    fetch_spot_history,
+    public_transport_for,
+    supported_spot_pairs,
+)
 from krellbot.pack.model import Candle
 from krellbot.research import holdout_locks
 
@@ -543,7 +551,7 @@ LOAD_VENUES: tuple[str, ...] = ("kraken", "coinbase", "binance", "mexc", "hyperl
 LOAD_TIMEFRAMES: tuple[str, ...] = tuple(TF_MS)
 LOAD_MIN_BARS = 50
 LOAD_DEFAULT_BARS = 500
-LOAD_MAX_BARS = 1500
+LOAD_MAX_BARS = MAX_HISTORY_BARS
 
 CODE_LOAD_CANDLES_UNSUPPORTED = "load_candles_unsupported"
 CODE_LOAD_CANDLES_UNAVAILABLE = "load_candles_unavailable"
@@ -681,10 +689,19 @@ def _load_candles(ctx: ToolContext, params: dict) -> dict:
     if type(replace_disjoint) is not bool:
         return invalid_request(TOOL_LOAD_CANDLES, MESSAGE_LOAD_REPLACE_FLAG).to_dict()
 
-    # One public call: no keys, no retry.
-    fetch = ctx.fetch or default_public_fetch
+    history = None
     try:
-        fresh = dedupe(list(fetch(venue, symbol, timeframe) or []))[-bars:]
+        if ctx.fetch is None and venue in PAGED_SPOT_VENUES:
+            try:
+                history = fetch_spot_history(venue, symbol, timeframe, public_transport_for(venue), bars=bars)
+            except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError):
+                return _load_refusal(
+                    CODE_LOAD_CANDLES_UNAVAILABLE, "The venue returned inconsistent candle history. Nothing was cached."
+                )
+            fresh = history.candles
+        else:
+            fetch = ctx.fetch or default_public_fetch
+            fresh = dedupe(list(fetch(venue, symbol, timeframe) or []))[-bars:]
     except Exception as exc:  # noqa: BLE001 - only a fixed message leaves; the text may quote the venue.
         return _fetch_refusal(exc)
     if not fresh:
@@ -716,13 +733,17 @@ def _load_candles(ctx: ToolContext, params: dict) -> dict:
         "pair": human_pair(str(params["pair"])),
         "symbol": symbol,
         "timeframe": timeframe,
+        "bars_requested": bars,
         "bars_loaded": len(fresh),
+        "bars_shortfall": bars - len(fresh),
         "first_ts": fresh[0].ts_ms,
         "last_ts": fresh[-1].ts_ms,
         "gaps": _missing_bars(fresh, timeframe),
         "bars_cached": len(keep),
         "dataset_csv": path.relative_to(ctx.home).as_posix(),
     }
+    if history is not None:
+        result.update(pages_read=history.pages, history_end=history.end_reason)
     if replaced is not None:
         result["replaced"] = replaced
     return result
@@ -822,7 +843,10 @@ def load_candles_spec() -> ToolSpec:
             "type": "object",
             "properties": {
                 "venue": {"type": "string", "enum": list(LOAD_VENUES), "description": "Where to load from."},
-                "pair": {"type": "string", "description": "A pair written like BTC/USD."},
+                "pair": {
+                    "type": "string",
+                    "description": "A pair written like BTC/USD. OKX, Bybit, Gate and KuCoin support BTC/USDT, ETH/USDT and SOL/USDT.",
+                },
                 "timeframe": {"type": "string", "enum": list(LOAD_TIMEFRAMES), "description": "Bar size."},
                 "bars": {
                     "type": "integer",
@@ -844,8 +868,8 @@ def load_candles_spec() -> ToolSpec:
         description=(
             "Load public price candles for a venue, pair and timeframe into the local cache, using no keys. "
             "Do this first when market_snapshot or backtest finds no cached candles. Returns what loaded "
-            "(bars_loaded, first_ts, last_ts, gaps) and dataset_csv, the cache file to pass to backtest. "
-            "Kraken serves at most 720 recent bars, MEXC 500 and Binance 1000. It will not replace a longer "
+            "(bars_requested, bars_loaded, bars_shortfall, first_ts, last_ts, gaps) and dataset_csv, the cache file to pass to backtest. "
+            "OKX and Bybit page backwards for up to 1,500 closed bars. Kraken serves at most 720 recent bars, MEXC 500 and Binance 1000. It will not replace a longer "
             "cached series unless replace_disjoint is true. Market data, not a simulation."
         ),
         handler=_load_candles,

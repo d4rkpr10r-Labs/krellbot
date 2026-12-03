@@ -10,6 +10,10 @@ const replayMarkets: Record<string, string> = {
   pionex: "BTC-USDT", ourbit: "BTCUSDT", toobit: "BTCUSDT", xt: "BTCUSDT",
   deepcoin: "BTC-USDT", btcc: "BTCUSDT",
 };
+export function paperPairOptions(venue: string): readonly string[] {
+  return scheduledMarkets[venue] ?? (replayMarkets[venue] ? [replayMarkets[venue]] : []);
+}
+
 export function paperMarketAvailability(venue: string, pair: string, timeframe: string): string {
   if (scheduledMarkets[venue]?.includes(pair) &&
       ((pair === "ETHUSD" || pair === "ETH-USD") ? timeframe === "1h" : ["1h", "4h", "1d"].includes(timeframe))) {
