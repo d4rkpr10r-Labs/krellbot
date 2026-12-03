@@ -41,7 +41,7 @@ Navigation destinations (`?view=`) stay stable. Capabilities relocate only via p
 
 First-run is a full-screen wizard gate, not a coach painted on the cockpit. After complete or skip, this guide applies to the mounted shell: Advanced stays collapsed and reachable, and the wizard win screen is the only celebration.
 
-**Nav tiers:** Primary = Workspace (`home`), Run (`workstation` — UI label **Run**), Strategies (`strategies`), Packs (`packs`), Settings (`settings`). More = Research (`research`), Strategy studio (`studio`), Operations (`operations`), Deploy (`deployments`). Pause/disarm stay on Run; Operations kill switch remains ≤2 clicks from an armed paper state (deep link from Run when needed).
+**Nav tiers:** Primary = Workspace (`home`), Run (`workstation` — UI label **Run**), Strategies (`strategies`), Packs (`packs`), Settings (`settings`). More = Research (`research`), Markets (`markets`), Strategy studio (`studio`), Operations (`operations`), Deploy (`deployments`). Pause/disarm stay on Run; Operations kill switch remains ≤2 clicks from an armed paper state (deep link from Run when needed).
 
 | Capability | Destination | Disclosure |
 | --- | --- | --- |
@@ -60,6 +60,7 @@ First-run is a full-screen wizard gate, not a coach painted on the cockpit. Afte
 | Strategy author / validate / library | `strategies` | Primary editor; Library toggle; deep JSON Advanced |
 | Pack library (installed) | `strategies` Packs toggle | Contextual toggle |
 | Catalogue browse / install | `packs` | Primary (“get a strategy”); disclosures under Settings → Trust & billing |
+| Prediction market discovery, rules and order books | `markets` | More → Markets; choose Kalshi or Polymarket, then a contract |
 | Research / backtest / evidence | `research` | Full view unchanged; **nav: More** |
 | Strategy graph / authoring | `studio` | Full canvas unchanged; **nav: More**; no soft tips after first arm |
 | Kill switch / live status / deployments pause-resume | `operations` | Essential on Operations view; **nav: More** (reachable from Run) |

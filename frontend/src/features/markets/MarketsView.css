@@ -1,0 +1,28 @@
+/* KRELL-SIGNAL-20261010 */
+.market-view { display: grid; gap: 1rem; width: 100%; max-width: var(--page-column-max); min-width: 0; margin-inline: auto; }
+.market-panel { min-width: 0; padding: clamp(1rem, 3vw, 1.6rem); border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--panel-bg-translucent); overflow-wrap: anywhere; }
+.market-view h2, .market-view h3 { margin: 0; }
+.market-heading, .market-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.market-heading { justify-content: space-between; }
+.market-controls { margin-top: 1rem; }
+.market-view button, .market-view select, .market-view input { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: .4rem .8rem; min-height: 2.3rem; }
+.market-view button:disabled { opacity: .55; }
+.market-view :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.market-view a { color: var(--seafoam); }
+.market-field { display: grid; gap: .35rem; color: var(--muted); font-size: .9rem; }
+.market-panel > .market-field { margin-top: 1rem; max-width: 30rem; }
+.market-list { list-style: none; padding: 0; margin: .8rem 0; }
+.market-list li { display: grid; gap: .25rem; border-bottom: 1px solid var(--line); padding-block: .7rem; }
+.market-list span, .market-source, .market-facts dt, .market-view caption { color: var(--muted); }
+.market-caution, .market-view [role="alert"] { color: var(--caution-text); }
+.market-facts { display: flex; flex-wrap: wrap; gap: 1rem 2rem; }
+.market-facts dd { margin: .25rem 0; }
+.market-rules { white-space: pre-wrap; }
+.market-view table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.market-view caption { text-align: left; margin-block: .4rem; }
+.market-view td, .market-view th { padding: .6rem .3rem; border-bottom: 1px solid var(--line); text-align: right; }
+.market-view th:first-child { text-align: left; }
+@media (max-width: 640px) {
+  .market-view button, .market-view select, .market-view input, .market-list a, .market-heading a { min-height: 44px; }
+  .market-list a, .market-heading a { display: flex; align-items: center; }
+}

@@ -89,6 +89,14 @@ const VIEW_ACTIONS: ReadonlyArray<PaletteAction> = [
     view: "research",
   },
   {
+    id: "view-markets",
+    label: "Go to Markets",
+    group: "Views",
+    kind: "view",
+    keywords: "prediction markets events Kalshi Polymarket",
+    view: "markets",
+  },
+  {
     id: "view-studio",
     label: "Go to Strategy studio",
     group: "Views",
