@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -108,26 +109,97 @@ function focusNavTarget(nav: Element | null, target: FocusTarget): void {
 }
 
 /**
- * Tiered nav: primary tabs + More overflow. Roving tabindex covers primary
- * items, the More toggle, and (when expanded) More destinations. Active
- * views under More force the overflow open and keep aria-current.
+ * Show a sideways-scrolling strip's edge fade only on a side that has more
+ * tabs past it (M41.3), so a cut-off tab reads as "more this way".
+ */
+function markStripEdges(strip: HTMLElement): void {
+  const room = strip.scrollWidth - strip.clientWidth;
+  const start = room > 1 && strip.scrollLeft > 1;
+  const end = room > 1 && strip.scrollLeft < room - 1;
+  const fade = start && end ? "both" : start ? "start" : end ? "end" : "";
+  if (fade) {
+    strip.dataset.fade = fade;
+  } else {
+    delete strip.dataset.fade;
+  }
+}
+
+/**
+ * Tiered nav: primary tabs + More. More is a dropdown menu (M41.3): it
+ * floats under the strip, so the header never changes height. Picking a
+ * destination, Escape or a click outside closes it, and Escape and a pick
+ * return focus to the toggle. While a More view is active the toggle carries
+ * the active-tab underline. Roving tabindex covers primary items, the More
+ * toggle, and (when open) More destinations.
  */
 export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
   const moreBodyId = useId();
   const activeInMore = isMoreView(active);
-  const [moreOpen, setMoreOpen] = useState(activeInMore);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
 
+  const closeMore = useCallback((refocus: boolean): void => {
+    setMoreOpen(false);
+    if (refocus) {
+      toggleRef.current?.focus();
+    }
+  }, []);
+
+  // A view reached from outside the strip (a link, the palette, a reload)
+  // closes the menu. Arrowing through it keeps it open.
   useEffect(() => {
-    setMoreOpen(activeInMore);
-  }, [active, activeInMore]);
+    const nav = navRef.current;
+    if (nav && !nav.contains(document.activeElement)) {
+      setMoreOpen(false);
+    }
+  }, [active]);
 
-  const effectiveMoreOpen = activeInMore || moreOpen;
+  // While open: Escape closes it and returns focus to the toggle, and a
+  // press outside the toggle and menu closes it where the press lands.
+  useEffect(() => {
+    if (!moreOpen) {
+      return undefined;
+    }
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      event.preventDefault();
+      closeMore(true);
+    };
+    const onPointer = (event: Event): void => {
+      const target = event.target as Node | null;
+      if (
+        target &&
+        (toggleRef.current?.contains(target) || menuRef.current?.contains(target))
+      ) {
+        return;
+      }
+      closeMore(false);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPointer);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPointer);
+    };
+  }, [moreOpen, closeMore]);
 
   // Sliding active-tab underline (M39.16). One indicator for the whole strip,
   // moved with transform only: translate to the active tab, scaleX to its
   // width. It is placed after layout, and the transition is armed only once
   // it has a first position, so the first paint never slides in from 0.
-  const navRef = useRef<HTMLElement | null>(null);
   const [indicator, setIndicator] = useState<{
     x: number;
     y: number;
@@ -140,7 +212,12 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
       return undefined;
     }
     const place = (): void => {
-      const tab = nav.querySelector<HTMLElement>(".kbot-nav__item--active");
+      // A More view's underline sits under the More toggle (M41.3).
+      const tab = nav.querySelector<HTMLElement>(
+        activeInMore
+          ? '[data-testid="kbot-nav-more-toggle"]'
+          : ".kbot-nav__item--active",
+      );
       if (!tab || tab.offsetWidth === 0) {
         setIndicator(null);
         return;
@@ -165,7 +242,41 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
     const observer = new ResizeObserver(place);
     observer.observe(nav);
     return () => observer.disconnect();
-  }, [active, effectiveMoreOpen]);
+  }, [active, activeInMore]);
+
+  // The menu opens under the toggle (its left edge lines up with it) and
+  // never runs past the strip's right edge.
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    const toggle = toggleRef.current;
+    const menu = menuRef.current;
+    if (!moreOpen || !nav || !toggle || !menu) {
+      return;
+    }
+    const navBox = nav.getBoundingClientRect();
+    const toggleBox = toggle.getBoundingClientRect();
+    const room = Math.max(0, navBox.width - menu.offsetWidth);
+    const x = Math.min(Math.max(0, toggleBox.left - navBox.left), room);
+    menu.style.setProperty("--kbot-nav-more-x", `${Math.round(x)}px`);
+  }, [moreOpen]);
+
+  // The phone strip fades at an edge only while more tabs sit past it.
+  useEffect(() => {
+    const strip = stripRef.current;
+    if (!strip) {
+      return undefined;
+    }
+    const update = (): void => markStripEdges(strip);
+    update();
+    strip.addEventListener("scroll", update, { passive: true });
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(strip);
+    return () => {
+      strip.removeEventListener("scroll", update);
+      observer?.disconnect();
+    };
+  }, []);
 
   // The current tab shows in full in a sideways-scrolling strip, however
   // the view was reached (a click, a link, the palette), and again once the
@@ -173,11 +284,15 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
   useEffect(() => {
     let cancelled = false;
     const reveal = (): void => {
-      const tab = navRef.current?.querySelector<HTMLElement>(
-        ".kbot-nav__item--active",
-      );
+      // A More view shows the More toggle, which stands for it in the strip.
+      const tab = activeInMore
+        ? toggleRef.current
+        : navRef.current?.querySelector<HTMLElement>(".kbot-nav__item--active");
       if (!cancelled && tab) {
         revealInStrip(tab);
+      }
+      if (!cancelled && stripRef.current) {
+        markStripEdges(stripRef.current);
       }
     };
     reveal();
@@ -188,12 +303,12 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [active, effectiveMoreOpen]);
+  }, [active, activeInMore]);
 
   const focusOrder: FocusTarget[] = [
     ...PRIMARY_VIEWS.map((view) => ({ kind: "view" as const, id: view.id })),
     { kind: "more" },
-    ...(effectiveMoreOpen
+    ...(moreOpen
       ? MORE_VIEWS.map((view) => ({ kind: "view" as const, id: view.id }))
       : []),
   ];
@@ -234,8 +349,12 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
     }
     const next = focusOrder[nextIndex];
     if (next.kind === "view") {
+      if (!isMoreView(next.id)) {
+        // Leaving the menu for a primary tab closes it.
+        setMoreOpen(false);
+      }
       onChange(next.id);
-    } else if (!effectiveMoreOpen) {
+    } else if (!moreOpen) {
       setMoreOpen(true);
     }
     const nav = event.currentTarget.closest('[data-testid="kbot-nav"]');
@@ -261,10 +380,14 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
         aria-current={isActive ? "page" : undefined}
         tabIndex={isActive ? 0 : -1}
         onClick={() => {
-          if (!isMoreView(view.id)) {
+          onChange(view.id);
+          if (isMoreView(view.id)) {
+            // Picking a destination closes the menu; focus goes back to
+            // the toggle, which now carries the underline.
+            closeMore(true);
+          } else {
             setMoreOpen(false);
           }
-          onChange(view.id);
         }}
         onKeyDown={(event) =>
           handleKeyDown(event, { kind: "view", id: view.id })
@@ -294,24 +417,28 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
           }}
         />
       ) : null}
-      <div className="kbot-nav__primary" data-testid="kbot-nav-primary">
+      <div
+        className="kbot-nav__primary"
+        data-testid="kbot-nav-primary"
+        ref={stripRef}
+      >
         {PRIMARY_VIEWS.map((view) => renderViewButton(view))}
         <button
           type="button"
+          ref={toggleRef}
           className={
             "kbot-nav__more-toggle kbot-shell__nav-item" +
-            (effectiveMoreOpen ? " kbot-nav__more-toggle--open" : "") +
+            (moreOpen ? " kbot-nav__more-toggle--open" : "") +
             (activeInMore ? " kbot-nav__more-toggle--current" : "")
           }
-          aria-expanded={effectiveMoreOpen}
+          aria-expanded={moreOpen}
           aria-controls={moreBodyId}
+          aria-current={activeInMore ? "true" : undefined}
           data-testid="kbot-nav-more-toggle"
-          tabIndex={-1}
+          // While a More view is active and the menu is shut, the toggle
+          // stands in for that view in the tab order.
+          tabIndex={activeInMore && !moreOpen ? 0 : -1}
           onClick={() => {
-            if (activeInMore) {
-              setMoreOpen(true);
-              return;
-            }
             setMoreOpen((current) => !current);
           }}
           onKeyDown={(event) => handleKeyDown(event, { kind: "more" })}
@@ -321,12 +448,13 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
       </div>
       <div
         id={moreBodyId}
+        ref={menuRef}
         className="kbot-nav__more"
         role="region"
         aria-label="More destinations"
-        hidden={!effectiveMoreOpen}
+        hidden={!moreOpen}
         data-testid="kbot-nav-more"
-        data-open={effectiveMoreOpen ? "1" : "0"}
+        data-open={moreOpen ? "1" : "0"}
       >
         {MORE_VIEWS.map((view) => renderViewButton(view))}
       </div>

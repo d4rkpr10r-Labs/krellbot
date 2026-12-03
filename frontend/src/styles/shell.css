@@ -93,21 +93,25 @@
 .kbot-shell button,
 .kbot-shell input,
 .kbot-shell select,
-.kbot-shell textarea {
+.kbot-shell textarea,
+.kbot-jobs__portal button {
   font: inherit;
   color: inherit;
 }
 
-.kbot-shell button {
+.kbot-shell button,
+.kbot-jobs__portal button {
   cursor: pointer;
 }
 
-.kbot-shell button:disabled {
+.kbot-shell button:disabled,
+.kbot-jobs__portal button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.kbot-shell :focus-visible {
+.kbot-shell :focus-visible,
+.kbot-jobs__portal :focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
   border-radius: 4px;
@@ -251,9 +255,9 @@
 }
 
 .kbot-nav__item {
-  background: transparent !important;
+  background: transparent;
   color: var(--muted);
-  border: 0 !important;
+  border: 0;
   border-radius: var(--radius-control);
   padding: 8px 14px;
   min-height: 36px;
@@ -265,12 +269,12 @@
 
 .kbot-nav__item:hover {
   color: var(--text);
-  background: color-mix(in srgb, var(--panel) 40%, transparent) !important;
+  background: color-mix(in srgb, var(--panel) 40%, transparent);
 }
 
 .kbot-nav__item--active {
   color: var(--text);
-  background: transparent !important;
+  background: transparent;
   box-shadow: inset 0 -2px 0 var(--seafoam);
 }
 
@@ -426,7 +430,11 @@
 
 /* ============ shared controls (buttons / inputs / selects) ============ */
 
-.kbot-shell button {
+/* The base button look carries no specificity (:where), so any component
+ * class, such as the wordmark's .kbot-shell__brand or a nav tab, wins over
+ * it without !important (M41.3). The Jobs drawer is portaled to <body>, so
+ * it names its own root. */
+:where(.kbot-shell, .kbot-jobs__portal) button {
   background: color-mix(in srgb, var(--panel) 40%, var(--surface));
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
@@ -441,7 +449,8 @@
   gap: 8px;
 }
 
-.kbot-shell button:hover:not(:disabled) {
+.kbot-shell button:hover:not(:disabled),
+.kbot-jobs__portal button:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--seafoam) 40%, var(--line));
 }
 
@@ -1030,13 +1039,14 @@
     font-size: var(--font-size-xs);
   }
 
+  /* The strip scrolls inside itself; the nav stays unclipped so More's
+   * menu can open under it. */
   .kbot-shell__brandbar .kbot-shell__nav-root {
     order: 5;
     flex: 0 0 auto;
     width: 100%;
     min-width: 0;
     max-width: 100%;
-    overflow: hidden;
   }
 
   /* Reachable controls with >=44px touch targets on narrow screens. */

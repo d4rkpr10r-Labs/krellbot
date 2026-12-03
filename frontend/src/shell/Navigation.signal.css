@@ -53,21 +53,42 @@
   max-width: 100%;
 }
 
-/* More's row spans the strip but adds nothing to the strip's own width, so
- * opening More never pushes the header utilities onto another row. */
+/* More is a dropdown menu (M41.3). It floats under the strip, lined up with
+ * the toggle (Navigation.tsx sets --kbot-nav-more-x), so opening it never
+ * changes the header's height or pushes the page down. */
 .kbot-shell__nav-root .kbot-nav__more {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  --kbot-nav-more-x: 0px;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: var(--kbot-nav-more-x);
+  z-index: 20;
+  display: grid;
   gap: 2px;
-  width: 100%;
-  min-width: 0;
-  padding: 2px 0 0;
-  contain: inline-size;
+  min-width: 13rem;
+  padding: 6px;
+  border: 1px solid var(--line, #22465d);
+  border-radius: var(--radius-panel, 11px);
+  background: var(--surface, #14222e);
+  box-shadow: 0 18px 40px color-mix(in srgb, var(--navy, #0e1c29) 70%, transparent);
 }
 
 .kbot-shell__nav-root .kbot-nav__more[hidden] {
   display: none;
+}
+
+.kbot-shell__nav-root .kbot-nav__more .kbot-shell__nav-item {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 40px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+/* The open view inside the menu: sage label on a quiet panel fill, since
+ * the strip's underline sits on the More toggle. */
+.kbot-shell__nav-root .kbot-nav__more .kbot-shell__nav-item--active {
+  background: color-mix(in srgb, var(--panel, #18354a) 55%, transparent);
+  box-shadow: inset 2px 0 0 var(--seafoam, #a8d8d1);
 }
 
 .kbot-shell__nav-root .kbot-shell__nav-item,
@@ -103,6 +124,17 @@
   color: var(--text, #e9f0f5);
 }
 
+/* A More view is open: the toggle takes the active tab's sage label and,
+ * until the sliding underline is placed, its static seafoam underline. */
+.kbot-shell__nav-root .kbot-nav__more-toggle--current {
+  color: var(--sage, #b3dda8);
+  box-shadow: inset 0 -2px 0 var(--seafoam, #a8d8d1);
+}
+
+.kbot-shell__nav-root[data-indicator="on"] .kbot-nav__more-toggle--current {
+  box-shadow: none;
+}
+
 .kbot-shell__nav-root .kbot-shell__nav-item:hover,
 .kbot-shell__nav-root .kbot-nav__more-toggle:hover {
   color: var(--text, #e9f0f5);
@@ -113,8 +145,8 @@
  * label. The shared strip's own inset shadow stays available beneath. */
 .kbot-shell__nav-root .kbot-shell__nav-item--active {
   color: var(--sage, #b3dda8);
-  background: transparent !important;
-  border: 0 !important;
+  background: transparent;
+  border: 0;
   box-shadow: inset 0 -2px 0 var(--seafoam, #a8d8d1);
 }
 
@@ -142,18 +174,33 @@
     display: none;
   }
 
-  .kbot-shell__nav-root .kbot-nav__more {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    padding: 2px 0;
-    border-top: 1px solid color-mix(in srgb, var(--line, #22465d) 45%, transparent);
-    overflow-wrap: anywhere;
+  /* Edge fade where the strip scrolls (M41.3): a tab cut off at an edge
+   * fades out, so it reads as "more this way". Navigation.tsx sets
+   * data-fade only on a side with tabs past it. */
+  .kbot-shell__nav-root .kbot-nav__primary[data-fade="end"] {
+    mask-image: linear-gradient(to right, currentColor calc(100% - 32px), transparent);
   }
 
-  .kbot-shell__nav-root .kbot-nav__more::-webkit-scrollbar {
-    display: none;
+  .kbot-shell__nav-root .kbot-nav__primary[data-fade="start"] {
+    mask-image: linear-gradient(to right, transparent, currentColor 32px);
+  }
+
+  .kbot-shell__nav-root .kbot-nav__primary[data-fade="both"] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      currentColor 32px,
+      currentColor calc(100% - 32px),
+      transparent
+    );
+  }
+
+  /* On a phone the menu spans the strip under it. */
+  .kbot-shell__nav-root .kbot-nav__more {
+    top: 100%;
+    left: 0;
+    right: 0;
+    min-width: 0;
   }
 
   /* Reachable tabs + More overflow with >=44px touch targets in one compact row. */
