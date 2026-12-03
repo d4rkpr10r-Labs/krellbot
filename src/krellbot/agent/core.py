@@ -121,6 +121,8 @@ from krellbot.application.strategy import (
 )
 from krellbot.application.user_policy import PolicyDecision
 from krellbot.config import ArmedPack, load_config
+from krellbot.domain.event_contract import strategy_owner
+from krellbot.pack import check_event, pack_format
 
 # ---- refusal vocabulary -------------------------------------------------
 #
@@ -238,10 +240,17 @@ def path_id_refusal(tool: str, params: dict) -> dict | None:
         value = params.get(name)
         if value and not (isinstance(value, list | tuple) and all(is_revision_id(v) for v in value)):
             return invalid_request(tool, f"{name}: {MESSAGE_BAD_REVISION_ID}").to_dict()
-    for name in PACK_PARAMS:
+    pack_fields = (*PACK_PARAMS, "prediction_pack") if tool == "draft" else PACK_PARAMS
+    for name in pack_fields:
         pack = params.get(name)
         if isinstance(pack, dict):
             pack_id = pack.get("id")
+            if tool == "draft" and (name == "prediction_pack" or pack_format(pack) == "event_contract"):
+                try:
+                    strategy_owner(pack_id)
+                except (ValueError, TypeError):
+                    return invalid_request(tool, "Invalid prediction pack id.").to_dict()
+                continue
             if pack_id and not is_pack_id(pack_id):
                 return invalid_request(tool, f"{name}: {MESSAGE_BAD_PACK_ID}").to_dict()
     return None
@@ -1080,7 +1089,13 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
     already carries it and keeps its state. ``effect`` is ``changed`` when a
     revision was written or validation moved its state.
     """
-    pack = params.get("pack")
+    if "pack" in params and "prediction_pack" in params:
+        return invalid_request("draft", "Supply exactly one pack or prediction_pack.").to_dict()
+    pack = params.get("prediction_pack", params.get("pack"))
+    event = "prediction_pack" in params or pack_format(pack) == "event_contract"
+    if event and (errors := check_event(pack)):
+        first = errors[0]
+        return invalid_request("draft", f"{first['field']}: {first['message']}").to_dict()
     parent_revision_id = params.get("parent_revision_id")
     if not isinstance(pack, dict):
         return invalid_request("draft", "draft requires a pack object").to_dict()
@@ -1506,9 +1521,9 @@ def _builtin_specs() -> tuple[ToolSpec, ...]:
                 "type": "object",
                 "properties": {
                     "pack": copy.deepcopy(DRAFT_PACK_SCHEMA),
+                    "prediction_pack": {"type": "object", "description": "See prediction_pack_schema."},
                     "parent_revision_id": {"type": "string", "description": "Revision to edit; keeps its strategy id."},
                 },
-                "required": ["pack"],
             },
             labels=(),
             description=DRAFT_DESCRIPTION,

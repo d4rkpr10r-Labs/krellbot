@@ -388,3 +388,51 @@ never executes pack JSON. Packs remain tools, **not personalized advice**.
 
 Contract, rev-share fields, and verify-before-install seam:
 [creator-packs.md](creator-packs.md).
+
+## Prediction market paper packs
+
+A prediction pack uses `schema_version: 2` and `asset_class: "event_contract"`.
+Its `market` selects one provider (`kalshi` or `polymarket`) and its exact
+provider-native `market_id`. For Polymarket this is the Gamma market ID.
+The synthetic example below illustrates the format.
+
+```json
+{
+  "schema_version": 2,
+  "asset_class": "event_contract",
+  "id": "forecast-demo",
+  "market": {"provider": "kalshi", "market_id": "EXAMPLE-26DEC-YES"},
+  "forecast": {
+    "probability_yes": "0.61",
+    "source": "Synthetic test forecast",
+    "input_version": "manual-v1",
+    "as_of_ms": 1796256000000,
+    "expires_at_ms": 1796342400000
+  },
+  "minimum_edge": "0.04",
+  "leg_policy": "best_edge",
+  "risk": {
+    "per_order_contracts": "2.5",
+    "per_market_capital": "12",
+    "per_run_capital": "12",
+    "max_loss": "12",
+    "max_open_markets": 1
+  }
+}
+```
+
+The forecast dates are UTC Unix milliseconds. The forecast must be current
+when starting a run and may span at most 30 days. Static lint also accepts
+expired forecasts for inspection. The source identifies who or what produced
+the estimate. The input version identifies its revision. The workstation
+form uses `manual-v1` and applies the entered capital to all three caps.
+
+Monetary amounts, quantities, probabilities and edge use unsigned decimal
+strings. The supported leg policy chooses the better qualifying buy of YES
+or NO after estimated fees. Each run can hold one market. The paper budget
+is the smallest of per-market capital, per-run capital and maximum loss;
+all include fees. Order size is additionally capped in hundredths of a
+contract. Risk caps and order size must be positive and at most 1,000,000.
+
+Use `krellbot lint <file>` to validate this format. `krellbot list` labels
+these packs as prediction strategies. Start prediction paper runs in Markets.

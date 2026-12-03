@@ -18,6 +18,7 @@ from krellbot import secrets as kb_secrets
 # workstation's size preview reads it too (M30.5); this name stays importable.
 from krellbot.application.paper import build_paper_rules_provider as _build_paper_rules_provider
 from krellbot.journal import _EXPORT_SECRET_FIELDS
+from krellbot.pack import check_event, pack_format
 from krellbot.pack import lint as kb_pack_lint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -219,6 +220,12 @@ def _is_community_path(path) -> bool:
         return False
 
 
+def _print_prediction_pack(pack):
+    name = pack.get("id")
+    print(" ".join(kb_sanitize.text(name).split()) if isinstance(name, str) else "pack")
+    print("  Prediction market paper strategy. Start from Markets.")
+
+
 def _print_legacy_pack(pack, paid):
     """Print a legacy pack: same shape as before, plus the runnable marker."""
     print_pack(pack, paid)
@@ -229,8 +236,8 @@ def _list_user_packs():
     """Yield (path, kind, data) for every pack file under ~/.krellbot/packs
     and ~/.krellbot/packs/community/.
 
-    `kind` is 'dsl' (new Pack DSL schema_version=1) or 'legacy' (id+public_label
-    with no schema_version). Skips files that fail IO or JSON parsing, and
+    `kind` is 'dsl' (spot), 'event_contract' (prediction), or 'legacy'.
+    Skips files that fail IO or JSON parsing, and
     skips non-dict roots.
     """
     from krellbot.pack import discover
@@ -249,6 +256,11 @@ def cmd_list():
         for path, kind, pack in user:
             if kind == "dsl":
                 _print_dsl_pack(pack)
+                if _is_community_path(path):
+                    print(f"  {COMMUNITY_BANNER}")
+                print()
+            elif kind == "event_contract":
+                _print_prediction_pack(pack)
                 if _is_community_path(path):
                     print(f"  {COMMUNITY_BANNER}")
                 print()
@@ -280,7 +292,7 @@ def cmd_show(key):
     found_path = None
     for path, kind, data in discover(kb_paths.home()):
         ident = data.get("id") or data.get("label") or ""
-        if ident.lower() == key.lower():
+        if isinstance(ident, str) and ident.lower() == key.lower():
             found = (path, data)
             found_kind = kind
             found_path = path
@@ -293,6 +305,10 @@ def cmd_show(key):
                 print(f"  {COMMUNITY_BANNER}")
             print()
             print("No order sent. A pack file is not an order.")
+        elif found_kind == "event_contract":
+            _print_prediction_pack(pack)
+            if _is_community_path(found_path):
+                print(f"  {COMMUNITY_BANNER}")
         else:
             _print_legacy_pack(pack, True)
             print()
@@ -329,7 +345,7 @@ def cmd_lint(path_arg):
     if kb_pack_lint.is_legacy(data):
         print("legacy: not runnable")
         return 0
-    errors = kb_pack_lint.check(data)
+    errors = check_event(data) if pack_format(data) == "event_contract" else kb_pack_lint.check(data)
     if errors:
         for err in errors:
             print(f"{err['field']}: {err['message']}", file=sys.stderr)
@@ -1608,6 +1624,11 @@ def cmd_tick(args, *, fetch=None, transport=None):
 
     home = kb_paths.home()
     rc = _tick_venues(home, venue=venue, offline=offline, fetch=fetch, transport=transport)
+    if venue is None and (home / "run" / "prediction-runs.enabled").is_file():
+        from krellbot.application.prediction_runs import tick_scheduled_predictions
+
+        prediction_rc = tick_scheduled_predictions(home)
+        rc = rc or prediction_rc
     _deliver_alerts_after_tick(home)
     return rc
 
