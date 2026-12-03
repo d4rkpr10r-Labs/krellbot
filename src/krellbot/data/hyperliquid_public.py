@@ -50,7 +50,7 @@ def _spot_name(meta: Any) -> str:
         or not isinstance(meta.get("tokens"), list)
         or not isinstance(meta.get("universe"), list)
     ):
-        raise ValueError("Hyperliquid: invalid spot metadata")
+        raise TypeError("Hyperliquid: invalid spot metadata")
     indices = []
     for asset in ("UBTC", "USDC"):
         matches = [t["index"] for t in meta["tokens"] if t.get("name") == asset]
