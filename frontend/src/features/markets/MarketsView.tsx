@@ -4,6 +4,7 @@ import { formatPrice, formatQuantity } from "../../components/format/decimalForm
 import { plainTime } from "../../components/format/timeFormat";
 import { marketPath, PROVIDERS, type Book, type Level, type MarketDetail, type MarketPage, type Provider, type Snapshot } from "./client";
 import { useSnapshot } from "./useSnapshot";
+import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import "./MarketsView.css";
 
 type Location = { provider: Provider; market: string | null };
@@ -107,7 +108,7 @@ function OrderBook({ book }: { book: Book }) {
   </>;
 }
 
-function Contract({ provider, market, navigate }: { provider: Provider; market: string; navigate: Navigate }) {
+function Contract({ provider, market, navigate, onStarted }: { provider: Provider; market: string; navigate: Navigate; onStarted: () => void }) {
   const [revision, setRevision] = useState(0);
   const detail = useSnapshot<MarketDetail>(marketPath(provider, market), revision);
   const book = useSnapshot<Book>(marketPath(provider, market, true), revision);
@@ -142,10 +143,13 @@ function Contract({ provider, market, navigate }: { provider: Provider; market: 
       <h2>YES and NO quotes</h2>
       {book.loading ? <p role="status">Loading order book…</p> : "error" in book ? <p role="alert">{book.error}</p> : <OrderBook book={book.value} />}
     </section>
+    {!detail.loading && "value" in detail && !detail.value.stale && detail.value.status === "open" && detail.value.eligible !== false
+      && <ArmPredictionRun provider={provider} market={market} onStarted={onStarted} />}
   </>;
 }
 
 export function MarketsView() {
+  const [started, setStarted] = useState(0);
   const [location, setLocation] = useState(locationFromUrl);
   useEffect(() => {
     const sync = () => setLocation(locationFromUrl());
@@ -167,7 +171,8 @@ export function MarketsView() {
       </label>
     </div>
     {location.market
-      ? <Contract key={location.provider + ":" + location.market} {...location} market={location.market} navigate={navigate} />
+      ? <Contract key={location.provider + ":" + location.market} {...location} market={location.market} navigate={navigate} onStarted={() => setStarted(n => n + 1)} />
       : <Browse key={location.provider} provider={location.provider} navigate={navigate} />}
+    <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
   </div>;
 }

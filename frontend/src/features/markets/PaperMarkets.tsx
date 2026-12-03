@@ -1,0 +1,183 @@
+import { useRef, useState, type FormEvent } from "react";
+import { plainTime } from "../../components/format/timeFormat";
+import { getCsrf } from "../../session";
+import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
+import { PROVIDERS, type Provider } from "./client";
+import { useSnapshot } from "./useSnapshot";
+
+type Fill = { price: string; quantity: string; fee: string };
+type Order = { coid: string; status: string; requested: string; filled: string; unfilled: string; fee: string; fee_model: string; intent: string; cash_change: string; fills: Fill[] };
+type Position = { leg: string; quantity: string; cost_basis: string; realized_pnl: string; status: string; payout: string; settled_quantity: string; reason?: string; evidence?: { result?: string; observed_ms: number } };
+type Account = { cash: string; available: string; reserved: string; fees: string; realized_pnl: string; positions: Position[]; orders: Order[] };
+type Run = {
+  run_id: string; provider: Provider; market_id: string; state: "armed" | "paused" | "stopped";
+  capital: string; probability_yes: string; minimum_edge: string; source: string; as_of_ms: number; expires_at_ms: number; last_check_ms: number;
+  last_decision: { status: string; reason?: string } | null; account: Account;
+};
+type Command = "arm" | "tick" | "pause" | "resume" | "stop";
+const BASE = "/api/v1/prediction-paper";
+
+async function sendCommand(action: Command, body: Record<string, string | number>): Promise<Run> {
+  const response = await fetch(BASE + "/" + action, {
+    credentials: "same-origin", method: "POST", redirect: "error",
+    headers: { "Content-Type": "application/json", "X-Krellbot-CSRF": getCsrf() },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new Error(typeof error?.error?.message === "string" ? error.error.message : "The command could not be confirmed. Refresh the runs to check its outcome.");
+  }
+  return response.json() as Promise<Run>;
+}
+
+export function ArmPredictionRun({ provider, market, onStarted }: { provider: Provider; market: string; onStarted: () => void }) {
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [show, setShow] = useState(false);
+  const pending = useRef(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending.current) return;
+    const form = new FormData(event.currentTarget);
+    const value = (field: string) => String(form.get(field) ?? "").trim();
+    const observed = new Date(value("observed")).getTime();
+    const expires = new Date(value("expires")).getTime();
+    const now = Date.now();
+    if (!Number.isFinite(observed) || !Number.isFinite(expires) || observed > now || expires <= now || expires - observed > 30 * 86400000) {
+      setMessage("Use an estimate observed by now and expiring in the future, within 30 days of observation.");
+      return;
+    }
+    pending.current = true;
+    setMessage("");
+    setBusy(true);
+    try {
+      await sendCommand("arm", {
+        run_id: value("run_id"), provider, market_id: market, capital: value("capital"), quantity: value("quantity"),
+        minimum_edge: value("minimum_edge"), probability_yes: value("probability_yes"), source: value("source"),
+        as_of_ms: observed, expires_at_ms: expires,
+      });
+      setShow(false);
+      onStarted();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Unable to start the paper run.");
+    } finally { pending.current = false; setBusy(false); }
+  }
+  return <section className="market-panel">
+    <h2>Paper trading</h2>
+    <p>Test your own probability estimate against the order book using simulated funds.</p>
+    <button type="button" aria-expanded={show} disabled={busy} onClick={() => setShow(!show)}>Paper trade this market</button>
+    {show && <form className="market-arm" onSubmit={submit}>
+      <fieldset disabled={busy}><legend>Simulated account and risk limits</legend>
+        <label>Run ID<input name="run_id" required maxLength={64} pattern={"[a-z0-9][a-z0-9._\\-]{0,63}"} title="Up to 64 lowercase letters, numbers, dots, hyphens or underscores. Start with a letter or number." placeholder="weather-paper-1" /></label>
+        <label>Paper capital (maximum run loss)<input name="capital" required type="number" inputMode="decimal" min="0.000001" max="1000000" step="0.000001" /></label>
+        <label>Maximum contracts per order<input name="quantity" required type="number" inputMode="decimal" min="0.01" max="1000000" step="0.01" /></label>
+      </fieldset>
+      <fieldset disabled={busy}><legend>Your estimate</legend>
+        <label>YES probability (0 to 1)<input name="probability_yes" required type="number" min="0" max="1" step="0.000001" inputMode="decimal" /></label>
+        <label>Minimum edge (0 to below 1)<input name="minimum_edge" required type="number" min="0" max="0.999999" step="0.000001" inputMode="decimal" /></label>
+        <label>Estimate source<input name="source" required maxLength={200} /></label>
+        <label>Estimate observed (local time)<input name="observed" required type="datetime-local" /></label>
+        <label>Estimate expires (local time)<input name="expires" required type="datetime-local" /></label>
+      </fieldset>
+      {message && <p role="alert">{message}</p>}
+      <button type="submit" disabled={busy}>{busy ? "Starting…" : "Start paper run"}</button>
+    </form>}
+  </section>;
+}
+
+function tickKey(id: string): string {
+  const key = "krellbot.prediction-paper.pending-tick." + id;
+  // An interrupted response could already have committed. Preserve its identity
+  // across reloads so Retry reads that same receipt instead of placing another order.
+  const existing = window.sessionStorage.getItem(key);
+  if (existing) return existing;
+  const token = crypto.randomUUID();
+  window.sessionStorage.setItem(key, token);
+  return token;
+}
+
+function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
+  const [action, setAction] = useState<Command | null>(null);
+  const [error, setError] = useState("");
+  const [confirmStop, setConfirmStop] = useState(false);
+  const pending = useRef(false);
+  async function command(next: Command) {
+    if (pending.current) return;
+    pending.current = true; setAction(next); setError("");
+    try {
+      const body: Record<string, string> = { run_id: run.run_id };
+      if (next === "tick") body.request_id = tickKey(run.run_id);
+      await sendCommand(next, body);
+      if (next === "tick") window.sessionStorage.removeItem("krellbot.prediction-paper.pending-tick." + run.run_id);
+      setConfirmStop(false);
+      onChange();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to confirm the paper command.");
+    } finally { pending.current = false; setAction(null); }
+  }
+  return <article className="market-run" aria-label={run.run_id}>
+    <h3>{run.run_id}</h3>
+    <p>{PROVIDERS[run.provider]} · {run.market_id} · {run.state}</p>
+    <p>{run.last_decision
+      ? <>Last decision · {run.last_decision.status.replaceAll("_", " ")}{run.last_decision.reason && " · " + run.last_decision.reason.replaceAll("_", " ")}</>
+      : "Waiting for the first paper check."}</p>
+    <details><summary>Strategy and estimate</summary>
+      <p>Probability edge · YES estimate {run.probability_yes} · Minimum edge {run.minimum_edge} · Capital cap {run.capital}</p>
+      <p>Source · {run.source}</p>
+      <p>Observed {plainTime(run.as_of_ms).text} · Expires {plainTime(run.expires_at_ms).text}</p>
+    </details>
+    {run.last_check_ms > 0 && <p>Last checked {plainTime(run.last_check_ms).text}</p>}
+    <dl className="market-facts">
+      {[["Paper cash", run.account.cash], ["Available", run.account.available], ["Reserved", run.account.reserved], ["Fees", run.account.fees], ["Realized P&L", run.account.realized_pnl]].map(([label, amount]) =>
+        <div key={label}><dt>{label}</dt><dd title={amount}>{formatQuantity(amount)}</dd></div>)}
+    </dl>
+    {run.account.positions.length > 0 && <details><summary>Positions ({run.account.positions.length})</summary>
+      <ul>{run.account.positions.map((position, index) => <li key={index}>
+        {position.leg} · {formatQuantity(position.quantity)} contracts · Cost basis {position.cost_basis} · {position.status}
+        {position.reason && <> · {position.reason.replaceAll("_", " ")}</>}
+        {position.status === "settled" && <> · Settled {position.settled_quantity} · Payout {position.payout}
+          {position.evidence?.result && <> · Result {position.evidence.result}</>}
+          {position.evidence && <> · Observed {plainTime(position.evidence.observed_ms).text}</>}
+        </>}
+      </li>)}</ul>
+    </details>}
+    {run.account.orders.length > 0 && <details><summary>Paper order receipts ({run.account.orders.length})</summary>
+      {run.account.orders.map(order => <div key={order.coid}>
+        <h4>{order.coid}</h4><p>{order.intent} · {order.status} · Filled {order.filled} of {order.requested} · Unfilled {order.unfilled} · Estimated fee {order.fee} ({order.fee_model}) · Cash change {order.cash_change}</p>
+        <ul>{order.fills.map((fill, i) => <li key={i}>{fill.quantity} at {formatPrice(fill.price)} · Fee {fill.fee}</li>)}</ul>
+      </div>)}
+    </details>}
+    <div className="market-controls">
+      <button type="button" disabled={!!action} onClick={() => void command("tick")}>Check market now</button>
+      {run.state !== "stopped" && <>
+        <button type="button" disabled={!!action} onClick={() => void command(run.state === "armed" ? "pause" : "resume")}>{run.state === "armed" ? "Pause entries" : "Resume entries"}</button>
+        <button type="button" aria-expanded={confirmStop} disabled={!!action} onClick={() => setConfirmStop(!confirmStop)}>Stop run</button>
+      </>}
+    </div>
+    {confirmStop && <p>Stopping permanently ends new entries. Existing positions can still settle.{" "}
+      <button type="button" disabled={!!action} onClick={() => void command("stop")}>Confirm stop</button></p>}
+    {action && <p role="status">Waiting for the workstation…</p>}
+    {error && <p role="alert">{error}</p>}
+  </article>;
+}
+
+function Runs() {
+  const [revision, setRevision] = useState(0);
+  const runs = useSnapshot<{ runs: Run[] }>(BASE + "/runs", revision);
+  const refresh = () => setRevision(n => n + 1);
+  return <>
+    <button type="button" onClick={refresh}>Refresh runs</button>
+    {runs.loading ? <p role="status">Loading paper runs…</p> : "error" in runs ? <p role="alert">{runs.error}</p>
+      : runs.value.runs.length === 0 ? <p>No prediction paper runs yet.</p>
+      : runs.value.runs.map(run => <RunCard key={run.run_id} run={run} onChange={refresh} />)}
+  </>;
+}
+
+export function PredictionRunsPanel({ initiallyOpen = false }: { initiallyOpen?: boolean }) {
+  const [open, setOpen] = useState(initiallyOpen);
+  return <section className="market-panel market-paper" aria-label="Prediction paper runs">
+    <h2><button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>Prediction paper runs</button></h2>
+    {open && <Runs />}
+  </section>;
+}
