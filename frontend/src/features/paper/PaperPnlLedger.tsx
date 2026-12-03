@@ -51,7 +51,8 @@ export function hasPnlLedger<T extends object>(client: T): client is T & PaperPn
 
 type LoadState =
   | { status: "loading" }
-  | { status: "ready"; ledger: PnlLedger; readAtMs: number }
+  // ``staleBecause``: a later re-read failed, so these are the last good read's figures (read at ``readAtMs``).
+  | { status: "ready"; ledger: PnlLedger; readAtMs: number; staleBecause: string | null }
   | { status: "failed"; message: string };
 
 /** Why a wallet row can't be checked, in plain words. */
@@ -352,13 +353,16 @@ export function PaperPnlLedger({
       .getPnlLedger({ venue, pair })
       .then((ledger) => {
         if (epoch === epochRef.current) {
-          setState({ status: "ready", ledger, readAtMs: nowRef.current() });
+          setState({ status: "ready", ledger, readAtMs: nowRef.current(), staleBecause: null });
         }
       })
       .catch((reason: unknown) => {
         if (epoch === epochRef.current) {
           const message = reason instanceof Error && reason.message ? reason.message : "read failed";
-          setState({ status: "failed", message });
+          // A failed re-read keeps the last good figures on screen, marked as from that read.
+          setState((current) =>
+            current.status === "ready" ? { ...current, staleBecause: message } : { status: "failed", message },
+          );
         }
       });
     return () => {
@@ -388,28 +392,53 @@ export function PaperPnlLedger({
         </p>
       ) : null}
       {state.status === "ready" ? (
-        <LedgerBody ledger={state.ledger} packId={packId} readAtMs={state.readAtMs} />
+        <LedgerBody
+          ledger={state.ledger}
+          packId={packId}
+          stale={state.staleBecause === null ? null : { readAtMs: state.readAtMs, message: state.staleBecause }}
+        />
       ) : null}
     </div>
+  );
+}
+
+/**
+ * When the figures on screen are stale (a later re-read failed), when they were read and why they
+ * weren't read again. A fresh read shows no clock time at all: the screen reads the same whenever it
+ * is read (J10.2 compares screens across an engine restart).
+ */
+function StaleLine({ stale }: { stale: { readAtMs: number; message: string } }): JSX.Element {
+  const readAt = plainTime(stale.readAtMs);
+  return (
+    <p className="kbot-paper-pnl-ledger__caution" data-testid="paper-pnl-ledger-stale">
+      These figures were read
+      {readAt.iso !== null ? (
+        <>
+          {" "}
+          at <time dateTime={readAt.iso}>{readAt.text}</time>
+        </>
+      ) : null}
+      ; reading the paper ledger again failed: {stale.message}
+    </p>
   );
 }
 
 function LedgerBody({
   ledger,
   packId,
-  readAtMs,
+  stale,
 }: {
   ledger: PnlLedger;
   packId: string | undefined;
-  readAtMs: number;
+  stale: { readAtMs: number; message: string } | null;
 }): JSX.Element {
   // The status's own run first, then any stopped run on the same market.
   const runs = [...ledger.runs].sort(
     (a, b) => Number(b.pack_id === packId) - Number(a.pack_id === packId),
   );
-  const readAt = plainTime(readAtMs);
   return (
     <>
+      {stale !== null ? <StaleLine stale={stale} /> : null}
       {runs.map((run) => (
         <div className="kbot-paper-pnl-ledger__run" data-testid="paper-pnl-ledger-run" key={run.pack_id}>
           {runs.length > 1 ? (
@@ -446,11 +475,6 @@ function LedgerBody({
           {ledger.skipped_fills === 1
             ? "1 fill record in the paper wallet can't be read and was left out."
             : `${ledger.skipped_fills} fill records in the paper wallet can't be read and were left out.`}
-        </p>
-      ) : null}
-      {readAt.iso !== null ? (
-        <p className="kbot-paper-pnl-ledger__muted" data-testid="paper-pnl-ledger-read-at">
-          Read <time dateTime={readAt.iso}>{readAt.text}</time>
         </p>
       ) : null}
       <details className="kbot-paper-pnl-ledger__how" data-testid="paper-pnl-ledger-how">

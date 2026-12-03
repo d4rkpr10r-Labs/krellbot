@@ -85,6 +85,7 @@ import {
 import { ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
 import { TraceCsvExport } from "./TraceCsvExport";
 import { summarizeResearchJobError } from "./researchJobErrorLabel";
+import { operatorTrigger, TRIGGER_KIND_WORDS } from "../strategies/explainPack";
 import "./ResearchView.signal.css";
 import "./ResearchView.local-preview.signal.css";
 import "./ResearchView.batch.signal.css";
@@ -2755,6 +2756,7 @@ function SelectedBarDetail({
                 {operands !== null ? (
                   <span className="kbot-research__condition-operands">{operands}</span>
                 ) : null}
+                <TraceConditionKind condition={condition} />
               </span>
               <span
                 className={
@@ -2800,6 +2802,27 @@ function SelectedBarDetail({
     </div>
   );
 }
+
+// --- M31.10 · Trigger kind in the trace ---------------------------------
+// Each condition row of the selected bar names its rule's kind, event or
+// state, from the operator the trace recorded (`operands.op`), classified by
+// `strategies/explainPack` (M28.12's `operatorTrigger`). A row whose operator
+// cannot be classified shows no kind. The kind is its own element: the path,
+// operands and outcome text stay as they were (J4.1 reads the outcomes).
+
+function TraceConditionKind({ condition }: { condition: TraceCondition }): JSX.Element | null {
+  const trigger = operatorTrigger(condition.operands?.op);
+  if (trigger === null) {
+    return null;
+  }
+  return (
+    <span className="kbot-research__condition-kind" data-trigger={trigger}>
+      {TRIGGER_KIND_WORDS[trigger]}
+    </span>
+  );
+}
+
+// --- end M31.10 ------------------------------------------------------------
 
 const PER_YEAR_NOTE =
   "Each value compares equity at the end of a UTC calendar year with equity " +

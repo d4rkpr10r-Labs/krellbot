@@ -17,6 +17,7 @@ from krellbot import secrets as kb_secrets
 # The paper tick's rules provider lives in the application layer, where the
 # workstation's size preview reads it too (M30.5); this name stays importable.
 from krellbot.application.paper import build_paper_rules_provider as _build_paper_rules_provider
+from krellbot.journal import _EXPORT_SECRET_FIELDS
 from krellbot.pack import lint as kb_pack_lint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1785,11 +1786,13 @@ def cmd_status(args):
 
 
 _JOURNAL_WINDOW_SECONDS = {"24h": 24 * 3600, "14d": 14 * 86400}
-_JOURNAL_SECRET_FIELDS = ("key", "secret", "license", "balance")
+# The journal's own export list, so ``--json`` drops what web browse, the agent
+# and the forward ledger drop (``cash_for_cap`` included).
+_JOURNAL_SECRET_FIELDS = _EXPORT_SECRET_FIELDS
 
 
 def _drop_secret_fields(record: Any) -> Any:
-    """Recursively drop `key`, `secret`, `license`, `balance` from a record."""
+    """Recursively drop the journal's export fields (`key`, `secret`, `license`, `balance`, `cash_for_cap`)."""
 
     if isinstance(record, dict):
         return {k: _drop_secret_fields(v) for k, v in record.items() if k not in _JOURNAL_SECRET_FIELDS}
@@ -1841,7 +1844,7 @@ def cmd_journal(args, *, now: float | None = None):
     `--tail` must be a positive integer; zero, negative, and non-numeric
     values exit 2. `--since` accepts `24h` or `14d` only; unknown values
     exit 2. `--json` emits one JSON object per line and drops `key`,
-    `secret`, `license`, and `balance` fields at any depth. `now` is
+    `secret`, `license`, `balance` and `cash_for_cap` fields at any depth. `now` is
     injected for tests so the since-window math does not depend on
     wall-clock time.
     """

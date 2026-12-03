@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PaperPnlLedger as PnlLedger, PaperPnlLedgerRun, PaperPnlLedgerWalletRow } from "./client";
+import { plainTime } from "../../components/format/timeFormat";
 import { adaptPnlLedger } from "./client";
 import { PaperPnlLedger, hasPnlLedger } from "./PaperPnlLedger";
 
@@ -495,6 +496,82 @@ describe("PaperPnlLedger never shows a figure it can't stand behind", () => {
       answers[1](ledger({ runs: [run({ realized_pnl: "3" })] }));
     });
     expect(screen.getByTestId("paper-pnl-ledger-realized").textContent).toBe("Realized3.00 USD");
+  });
+});
+
+describe("PaperPnlLedger shows a clock time only when its figures are stale", () => {
+  // Two reads a minute apart, 9:18 and 9:19 local time: what J10.2 sees across an engine restart.
+  const NINE_EIGHTEEN = new Date(2026, 11, 2, 9, 18, 59).getTime();
+  const NINE_NINETEEN = new Date(2026, 11, 2, 9, 19, 1).getTime();
+
+  it("shows no clock time on a fresh read, so the same figures read the same in any minute", async () => {
+    const texts: string[] = [];
+    for (const at of [NINE_EIGHTEEN, NINE_NINETEEN]) {
+      const client = { getPnlLedger: vi.fn().mockResolvedValue(ledger()) };
+      render(<PaperPnlLedger client={client} venue="coinbase" pair="ETH-USD" now={() => at} />);
+      const root = screen.getByTestId("paper-pnl-ledger");
+      await waitFor(() => {
+        expect(within(root).getByTestId("paper-pnl-ledger-realized")).toBeTruthy();
+      });
+      expect(within(root).queryByTestId("paper-pnl-ledger-stale")).toBeNull();
+      expect(root.textContent).not.toMatch(/9:1[89]/);
+      texts.push(root.textContent ?? "");
+      cleanup();
+    }
+    expect(texts[0]).toBe(texts[1]);
+  });
+
+  it("keeps the last figures when a re-read fails, and says when they were read; a later read clears it", async () => {
+    const answers: Array<{ resolve: (body: PnlLedger) => void; reject: (reason: unknown) => void }> = [];
+    const client = {
+      getPnlLedger: vi.fn(() => new Promise<PnlLedger>((resolve, reject) => answers.push({ resolve, reject }))),
+    };
+    let clock = NINE_EIGHTEEN;
+    const now = () => clock;
+    const { rerender } = render(
+      <PaperPnlLedger client={client} venue="coinbase" pair="ETH-USD" refreshKey={0} now={now} />,
+    );
+    await act(async () => {
+      answers[0].resolve(ledger());
+    });
+    expect(screen.queryByTestId("paper-pnl-ledger-stale")).toBeNull();
+
+    // The re-read a minute later fails: the 9:18 figures stay, marked with when they were read.
+    clock = NINE_NINETEEN;
+    rerender(<PaperPnlLedger client={client} venue="coinbase" pair="ETH-USD" refreshKey={1} now={now} />);
+    await act(async () => {
+      answers[1].reject(new Error("paper ledger read failed: 503"));
+    });
+    const read = plainTime(NINE_EIGHTEEN);
+    const stale = screen.getByTestId("paper-pnl-ledger-stale");
+    expect(stale.textContent).toBe(
+      `These figures were read at ${read.text}; reading the paper ledger again failed: paper ledger read failed: 503`,
+    );
+    expect(stale.querySelector("time")?.getAttribute("dateTime")).toBe(read.iso);
+    expect(screen.getByTestId("paper-pnl-ledger-realized").textContent).toBe("Realized-16.65 USD");
+    expect(screen.queryByTestId("paper-pnl-ledger-unavailable")).toBeNull();
+    expect(unlabeledPnl(screen.getByTestId("paper-pnl-ledger"))).toEqual([]);
+
+    // The next read works: fresh figures, and the clock time is gone again.
+    rerender(<PaperPnlLedger client={client} venue="coinbase" pair="ETH-USD" refreshKey={2} now={now} />);
+    await act(async () => {
+      answers[2].resolve(ledger({ runs: [run({ realized_pnl: "3" })] }));
+    });
+    expect(screen.queryByTestId("paper-pnl-ledger-stale")).toBeNull();
+    expect(screen.getByTestId("paper-pnl-ledger-realized").textContent).toBe("Realized3.00 USD");
+    expect(screen.getByTestId("paper-pnl-ledger").textContent).not.toMatch(/9:1[89]/);
+  });
+
+  it("keeps the mark's own time, which is the fill's, not the clock's", async () => {
+    const texts: string[] = [];
+    for (const at of [NINE_EIGHTEEN, NINE_NINETEEN]) {
+      const client = { getPnlLedger: vi.fn().mockResolvedValue(ledger()) };
+      render(<PaperPnlLedger client={client} venue="coinbase" pair="ETH-USD" now={() => at} />);
+      texts.push((await screen.findByTestId("paper-pnl-ledger-mark")).textContent ?? "");
+      cleanup();
+    }
+    expect(texts[0]).toContain(`at ${plainTime(1_772_485_200_000).text}.`);
+    expect(texts[0]).toBe(texts[1]);
   });
 });
 
