@@ -38,3 +38,6 @@
 .market-paper button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-control); padding: .5rem .8rem; min-height: 44px; }
 .market-paper h2 button { background: transparent; border: 0; padding-left: 0; }
 .market-paper [role="alert"] { color: var(--caution-text); }
+.market-history table { table-layout: fixed; margin-block: 1rem; }
+.market-history th:first-child { width: 27%; }
+.market-history :is(td, th) { overflow-wrap: anywhere; }
