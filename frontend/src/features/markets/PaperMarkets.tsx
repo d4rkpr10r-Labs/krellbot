@@ -30,7 +30,7 @@ async function sendCommand(action: Command, body: Record<string, string | number
   return response.json() as Promise<Run>;
 }
 
-export function ArmPredictionRun({ provider, market, onStarted }: { provider: Provider; market: string; onStarted: () => void }) {
+export function ArmPredictionRun({ provider, market, onStarted, canArm }: { provider: Provider; market: string; onStarted: () => void; canArm: boolean }) {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [show, setShow] = useState(false);
@@ -38,7 +38,7 @@ export function ArmPredictionRun({ provider, market, onStarted }: { provider: Pr
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending.current) return;
+    if (pending.current || !canArm) return;
     const form = new FormData(event.currentTarget);
     const value = (field: string) => String(form.get(field) ?? "").trim();
     const observed = new Date(value("observed")).getTime();
@@ -63,6 +63,7 @@ export function ArmPredictionRun({ provider, market, onStarted }: { provider: Pr
       setMessage(error instanceof Error ? error.message : "Unable to start the paper run.");
     } finally { pending.current = false; setBusy(false); }
   }
+  if (!show && !canArm) return null;
   return <section className="market-panel">
     <h2>Paper trading</h2>
     <p>Test your own probability estimate against the order book using simulated funds.</p>
@@ -81,7 +82,8 @@ export function ArmPredictionRun({ provider, market, onStarted }: { provider: Pr
         <label>Estimate expires (local time)<input name="expires" required type="datetime-local" /></label>
       </fieldset>
       {message && <p role="alert">{message}</p>}
-      <button type="submit" disabled={busy}>{busy ? "Starting…" : "Start paper run"}</button>
+      {!canArm && <p role="status">Refresh the market to confirm it is open and eligible. Your inputs are kept here.</p>}
+      <button type="submit" disabled={busy || !canArm}>{busy ? "Starting…" : "Start paper run"}</button>
     </form>}
   </section>;
 }
