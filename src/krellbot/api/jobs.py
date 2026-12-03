@@ -14,6 +14,7 @@ v1 API exposes at:
   * ``GET  /api/v1/jobs/{id}/batch`` (a research.batch's members, see ``batch_for``)
   * ``GET  /api/v1/jobs/{id}/sweep`` (a research.sweep's trials, see ``sweep_for``)
   * ``GET  /api/v1/jobs/{id}/walk-forward`` (a research.walk_forward's folds, see ``walk_forward_for``)
+  * ``GET  /api/v1/jobs/{id}/portfolio`` (a research.portfolio's shared-capital result, see ``portfolio_for``)
   * ``GET  /api/v1/jobs/{id}/label`` (development or confirmation, see ``label_for``)
   * ``GET  /api/v1/events``
 
@@ -56,6 +57,27 @@ from krellbot.application.research_batch import (
     new_batch_document,
     run_batch,
 )
+from krellbot.application.research_portfolio import (
+    CODE_PORTFOLIO_NOT_SAVED,
+    CODE_PORTFOLIO_TIME_LIMIT,
+    PORTFOLIO_PROGRESS_UNIT,
+    STATUS_CANCELLED,
+    STATUS_NOT_RUN,
+    STATUS_REFUSED,
+    STATUS_SCORED,
+    PortfolioRequestRefused,
+    finished_document,
+    new_portfolio_document,
+    portfolio_request_refusal,
+    prepare_portfolio,
+    prepared_document,
+    route_document,
+    run_id_inputs,
+    run_message,
+    run_prepared,
+    scored_document,
+    time_limit_message,
+)
 from krellbot.application.research_sweep import (
     CODE_BEST_TRIAL_SCORED_HOLDOUT,
     CODE_DATASET_CHANGED,
@@ -72,6 +94,7 @@ from krellbot.application.research_sweep import (
     RESULTS_FILENAME,
     SWEEP_PROGRESS_UNIT,
     SWEEP_WALL_TIME_LIMIT_S,
+    SWEEP_WALL_TIME_LIMIT_WORDS,
     TRIAL_CANCELLED,
     TRIAL_FAILED,
     TRIAL_SUCCEEDED,
@@ -165,16 +188,27 @@ JOB_KIND_RESEARCH_BACKTEST = "research.backtest"
 JOB_KIND_RESEARCH_BATCH = "research.batch"
 JOB_KIND_RESEARCH_SWEEP = "research.sweep"
 JOB_KIND_RESEARCH_WALK_FORWARD = "research.walk_forward"
+# Several saved revisions against one shared Decimal ledger (``application/research_portfolio``).
+JOB_KIND_RESEARCH_PORTFOLIO = "research.portfolio"
 # Declared, but it has no handler yet, so a submission of it is refused.
 JOB_KIND_EXPORT_REPRODUCIBILITY = "export.reproducibility"
 # The kinds the default runner has a handler for; the API refuses any other
 # kind before a job exists (``unsupported_kind``).
 SUPPORTED_JOB_KINDS = frozenset(
-    {JOB_KIND_RESEARCH_BACKTEST, JOB_KIND_RESEARCH_BATCH, JOB_KIND_RESEARCH_SWEEP, JOB_KIND_RESEARCH_WALK_FORWARD}
+    {
+        JOB_KIND_RESEARCH_BACKTEST,
+        JOB_KIND_RESEARCH_BATCH,
+        JOB_KIND_RESEARCH_SWEEP,
+        JOB_KIND_RESEARCH_WALK_FORWARD,
+        JOB_KIND_RESEARCH_PORTFOLIO,
+    }
 )
-# Kinds that run several research runs and store no single result: their
-# runs are in their own side-car (a batch file, a sweep's or a walk-forward's ledger).
-MULTI_RUN_JOB_KINDS = frozenset({JOB_KIND_RESEARCH_BATCH, JOB_KIND_RESEARCH_SWEEP, JOB_KIND_RESEARCH_WALK_FORWARD})
+# Kinds that store no single ``{legacy_receipt, trace}`` result: their runs
+# are in their own side-car (a batch file, a sweep's or a walk-forward's
+# ledger, a portfolio's shared-capital result).
+MULTI_RUN_JOB_KINDS = frozenset(
+    {JOB_KIND_RESEARCH_BATCH, JOB_KIND_RESEARCH_SWEEP, JOB_KIND_RESEARCH_WALK_FORWARD, JOB_KIND_RESEARCH_PORTFOLIO}
+)
 
 JOB_STATE_QUEUED = "queued"
 JOB_STATE_RUNNING = "running"
@@ -206,16 +240,20 @@ JOB_ERROR_NOT_A_SWEEP = "not_a_sweep"
 JOB_ERROR_SWEEP_UNAVAILABLE = "sweep_unavailable"
 JOB_ERROR_NOT_A_WALK_FORWARD = "not_a_walk_forward"
 JOB_ERROR_WALK_FORWARD_UNAVAILABLE = "walk_forward_unavailable"
+JOB_ERROR_NOT_A_PORTFOLIO = "not_a_portfolio"
+JOB_ERROR_PORTFOLIO_UNAVAILABLE = "portfolio_unavailable"
 LABEL_UNAVAILABLE_MESSAGE = "This job has no run record to label yet."
 UNSUPPORTED_KIND_MESSAGE = (
-    "Krellbot cannot run jobs of this kind. Submit research.backtest, research.batch, research.sweep "
-    "or research.walk_forward."
+    "Krellbot cannot run jobs of this kind. Submit research.backtest, research.batch, research.sweep, "
+    "research.walk_forward or research.portfolio."
 )
 NOT_A_BATCH_MESSAGE = "This job is not a batch."
 NOT_A_SWEEP_MESSAGE = "This job is not a sweep."
 SWEEP_UNAVAILABLE_MESSAGE = "This sweep has no recorded trials."
 NOT_A_WALK_FORWARD_MESSAGE = "This job is not a walk-forward."
 WALK_FORWARD_UNAVAILABLE_MESSAGE = "This walk-forward has no recorded folds."
+NOT_A_PORTFOLIO_MESSAGE = "This job is not a portfolio."
+PORTFOLIO_UNAVAILABLE_MESSAGE = "This portfolio has no record."
 SWEEP_PACK_UNREADABLE_MESSAGE = (
     "The strategy's pack could not be read as a JSON object, so the sweep cannot be sized. "
     "Check the pack path or open the saved revision again."
@@ -240,6 +278,9 @@ BATCHES_DIRNAME = "research-batches"
 # A research.sweep job's trial ledger and results, one folder per job
 # (``application/research_sweep``).
 SWEEPS_DIRNAME = "research-sweeps"
+# A research.portfolio job's declared order, run id and shared-capital result
+# (``application/research_portfolio``), one file per job.
+PORTFOLIOS_DIRNAME = "research-portfolios"
 # Job ids are ``secrets.token_urlsafe`` text; a side-car path is only ever
 # built from such an id, so a restored record cannot point outside its dir.
 _SIDE_CAR_JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -499,6 +540,21 @@ def compute_run_id(
     }
     canonical = {key: _run_input_value(key, values[key]) for key in RUN_ID_INPUT_KEYS}
     return hashlib.sha256(canonical_receipt_bytes(canonical)).hexdigest()
+
+
+def compute_portfolio_run_id(inputs: dict) -> str:
+    """Return a research.portfolio's run id: hex sha256 over its canonical inputs.
+
+    ``inputs`` is ``research_portfolio.run_id_inputs``: the packs in declared
+    order (each pack's receipt identity, the sha256 of the dataset bytes it
+    read and its market), the starting capital as the exact decimal text the
+    engine ran with, the fee, slippage and multiplier, the window and the
+    engine version. Serialized with ``canonical_receipt_bytes``, as a single
+    run's id is, so the same inputs name the same portfolio in any process,
+    and another order or another capital names another one.
+    """
+
+    return hashlib.sha256(canonical_receipt_bytes(inputs)).hexdigest()
 
 
 def build_run_record(
@@ -980,6 +1036,10 @@ class JobCancelled(Exception):
     """Raised by ``JobControl.stop_if_cancelled`` to stop a runner at a checkpoint."""
 
 
+class _PortfolioTimeLimit(Exception):
+    """A research.portfolio reached the wall-time limit before its backtest (``_run_portfolio``)."""
+
+
 class JobControl:
     """A job's cancel flag and progress reporter, for the job's own runner.
 
@@ -1314,6 +1374,82 @@ class JobManager:
         stored = self._read_walk_forward(job_id)
         return walk_forward_run_records(stored[1]) if stored is not None else []
 
+    def _portfolio_path(self, job_id: str) -> Path | None:
+        """``<home>/research-portfolios/<job_id>.json``, built only from a well-formed job id."""
+        if not isinstance(job_id, str) or _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:
+            return None
+        return self._home / PORTFOLIOS_DIRNAME / f"{job_id}.json"
+
+    def _persist_portfolio(self, job_id: str, document: dict) -> bool:
+        """Write a research.portfolio job's side-car, outside ``research-jobs/``; whether it was written."""
+        path = self._portfolio_path(job_id)
+        if path is None:
+            return False
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write(path, json.dumps(document).encode("utf-8"))
+        except (OSError, TypeError, ValueError):
+            return False
+        return True
+
+    def _read_portfolio(self, job_id: str) -> dict | None:
+        """A research.portfolio job's side-car, when it is readable and names that job."""
+        path = self._portfolio_path(job_id)
+        if path is None:
+            return None
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(document, dict) or document.get("job_id") != job_id:
+            return None
+        return document
+
+    def _keep_portfolio(self, internal: _InternalJob, outcome: dict) -> dict | None:
+        """Write a succeeding portfolio's scored side-car before the job reads succeeded; a refusal, or ``None``.
+
+        Runs under the manager lock, after the cancel check, so a cancelled
+        portfolio never stores its result. A side-car that cannot be written
+        fails the job (``portfolio_not_saved``): its result would not be on record.
+        """
+
+        document = outcome.get("portfolio")
+        if (
+            not isinstance(document, dict)
+            or document.get("job_id") != internal.id
+            or document.get("status") != STATUS_SCORED
+            or not self._persist_portfolio(internal.id, document)
+        ):
+            return {"code": CODE_PORTFOLIO_NOT_SAVED, "message": run_message(CODE_PORTFOLIO_NOT_SAVED)}
+        return None
+
+    def _end_portfolio(self, internal: _InternalJob, outcome: Any) -> None:
+        """Record a portfolio that ended without scoring: no result, and the job's own code and words.
+
+        Runs under the manager lock once the job's terminal state is set. The
+        side-car keeps the declared order as far as the run resolved it (the
+        request's, when it never started). A cancelled portfolio keeps no
+        result, even one its runner had finished. Best effort: the job's
+        state and error already say why.
+        """
+
+        if internal.kind != JOB_KIND_RESEARCH_PORTFOLIO or internal.job.state == JOB_STATE_SUCCEEDED:
+            return
+        document = outcome.get("portfolio") if isinstance(outcome, dict) else None
+        if not isinstance(document, dict) or document.get("job_id") != internal.id:
+            document = self._read_portfolio(internal.id) or new_portfolio_document(internal.id, internal.request)
+        if internal.job.state == JOB_STATE_CANCELLED:
+            status, code, message = STATUS_CANCELLED, None, None
+        else:
+            error = internal.job.error if isinstance(internal.job.error, dict) else {}
+            status, code, message = STATUS_REFUSED, error.get("code"), error.get("message")
+        self._persist_portfolio(internal.id, finished_document(document, status=status, code=code, message=message))
+
+    def _start_portfolio(self, internal: _InternalJob) -> None:
+        """List a new portfolio job's declared order in its side-car, as asked, before it runs."""
+        if portfolio_request_refusal(internal.request) is None:
+            self._persist_portfolio(internal.id, new_portfolio_document(internal.id, internal.request))
+
     def _start_batch(self, internal: _InternalJob) -> None:
         """List every member of a new batch job in its batch file, each ``not_run`` until it runs.
 
@@ -1462,6 +1598,8 @@ class JobManager:
             self._persist_job(internal)
             if kind == JOB_KIND_RESEARCH_BATCH:
                 self._start_batch(internal)
+            elif kind == JOB_KIND_RESEARCH_PORTFOLIO:
+                self._start_portfolio(internal)
             snapshot = internal.snapshot()
 
         self._wake.set()
@@ -1627,6 +1765,9 @@ class JobManager:
         or pack bytes, and its trials are not listed here yet. Nor is a
         research.walk_forward job, for the same reasons: its fold runs are
         development runs, and none of them is ever out-of-sample evidence.
+        Nor is a research.portfolio job: its packs share one ledger, so no
+        pack's figures in it are that pack's own result, and it is a
+        development run (M29.7), never evidence for a pack.
         """
 
         def wanted(record: dict) -> bool:
@@ -1643,7 +1784,11 @@ class JobManager:
                     if internal.job.state in JOB_STATES_TERMINAL:
                         entries.append(("batch", internal.id, None))
                     continue
-                if internal.kind in (JOB_KIND_RESEARCH_SWEEP, JOB_KIND_RESEARCH_WALK_FORWARD):
+                if internal.kind in (
+                    JOB_KIND_RESEARCH_SWEEP,
+                    JOB_KIND_RESEARCH_WALK_FORWARD,
+                    JOB_KIND_RESEARCH_PORTFOLIO,
+                ):
                     continue
                 if not isinstance(internal.run, dict) or not wanted(internal.run):
                     continue
@@ -1999,6 +2144,67 @@ class JobManager:
                 return plan_overlap_refusal(*overlap, market=None)
         return None
 
+    def portfolio_for(self, job_id: str) -> dict | None:
+        """Return ``{"state", "label", "portfolio"}`` for a known research.portfolio job, or ``None``.
+
+        ``portfolio`` is the job's side-car as last written: the declared
+        order (each pack's revision, what it resolved to and the bytes it
+        read), the run id and its inputs, and the engine's result (every
+        pack's attempts, fills and ``insufficient_cash`` refusals, and the
+        return against total starting capital) once it scored, or the code
+        and fixed words of why not. ``state`` is the job's own
+        state now, and ``label`` its run label (``label_for``): a portfolio
+        is a development run. A result is served only beside ``succeeded``:
+        read between the worker's write and its state change, it is withheld.
+        It is served as ``research_portfolio.route_document`` cuts it: the
+        per-bar ``equity_curve`` stays in the side-car (the screen reads
+        ``equity_summary``), and each pack's attempts, fills and refusals are
+        cut to their first ``ROUTE_LIST_CAP``, with ``pack_counts`` and
+        ``refusal_count`` counting them all.
+        The path is built from the known job's stored id, never from the
+        caller's text. ``None`` covers an unknown job, a job of another kind
+        and a side-car that cannot be read.
+        """
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if internal is None or internal.kind != JOB_KIND_RESEARCH_PORTFOLIO:
+                return None
+            stored_id = internal.id
+            state = internal.job.state
+        document = self._read_portfolio(stored_id)
+        if document is None:
+            return None
+        if state != JOB_STATE_SUCCEEDED and document.get("status") == STATUS_SCORED:
+            document = finished_document(document, status=STATUS_NOT_RUN, code=None, message=None)
+        document = route_document(document)
+        label = self.label_for(stored_id)
+        return {"state": state, "label": label["label"] if isinstance(label, dict) else None, "portfolio": document}
+
+    def portfolio_submit_refusal(self, request_payload: dict) -> dict | None:
+        """Why a well-formed portfolio request cannot run, decided before a job exists, or ``None``.
+
+        The API asks before a job exists, off the event loop. It reads what
+        the runner reads (``research_portfolio.prepare_portfolio``): every
+        pack's saved revision, lint and market, then the venues, quote
+        assets, markets and timeframes the packs share, then every dataset,
+        its gaps and its window, the holdout locks, and last the bars every
+        series carries inside the window. Any refusal is answered 400 with
+        its code and fixed words; the runner reads and checks it all again.
+        Anything else that goes wrong here is the runner's to fail closed.
+        """
+
+        try:
+            prepare_portfolio(self._home, request_payload, resolve_dataset=self._dataset_resolver())
+        except PortfolioRequestRefused as exc:
+            return exc.refusal()
+        except Exception:  # noqa: BLE001 — never a 500 with a cause: the runner fails it closed (job_failed)
+            return None
+        return None
+
+    def _dataset_resolver(self) -> Callable[[Any, Any], tuple[Any, dict | None]]:
+        return lambda dataset_id, dataset_csv: _resolve_dataset_id(self._home, dataset_id, dataset_csv)
+
     def label_for(self, job_id: str) -> dict | None:
         """Return ``{"label", "members"}`` for a finished job's run record, or ``None``.
 
@@ -2273,6 +2479,9 @@ class JobManager:
                             store.close()
                         if record_refusal is None:
                             record_refusal = self._record_window_pin(internal, outcome)
+                        if record_refusal is None and internal.kind == JOB_KIND_RESEARCH_PORTFOLIO:
+                            # The shared-capital result is on record before the job reads succeeded.
+                            record_refusal = self._keep_portfolio(internal, outcome)
                     if record_refusal is not None:
                         self._finalize_failed(
                             internal,
@@ -2331,6 +2540,8 @@ class JobManager:
                         self._finalize_failed(
                             internal, code=JOB_ERROR_JOB_FAILED, message="job failed", identity=identity
                         )
+                # A portfolio that did not score keeps no result, with its code and words.
+                self._end_portfolio(internal, outcome)
 
                 if self._running_id == internal.id:
                     self._running_id = None
@@ -2571,10 +2782,11 @@ class JobManager:
         request that names no kind) runs as above, a research.batch runs its
         members (``_run_batch``), a research.sweep its trials
         (``_run_sweep``), a research.walk_forward its folds
-        (``_run_walk_forward``), and any other kind is refused with
+        (``_run_walk_forward``), a research.portfolio its packs on one ledger
+        (``_run_portfolio``), and any other kind is refused with
         ``unsupported_kind``; the API refuses those before a job exists. A
-        batch, a sweep or a walk-forward leaves ``resolved`` empty: its runs
-        have records of their own.
+        batch, a sweep, a walk-forward or a portfolio leaves ``resolved``
+        empty: its runs have records of their own.
         """
 
         identity = resolved if resolved is not None else {}
@@ -2585,6 +2797,8 @@ class JobManager:
             outcome = self._run_sweep(request_payload, control)
         elif kind == JOB_KIND_RESEARCH_WALK_FORWARD:
             outcome = self._run_walk_forward(request_payload, control)
+        elif kind == JOB_KIND_RESEARCH_PORTFOLIO:
+            outcome = self._run_portfolio(request_payload, control)
         elif kind == JOB_KIND_RESEARCH_BACKTEST:
             outcome = self._run_default(request_payload, identity, control)
         else:
@@ -3627,6 +3841,108 @@ class JobManager:
         if reason is None:
             return None
         return {"code": CODE_HOLDOUT_LOCKED_MID_RUN, "message": holdout_guard_message(reason, key.words())}
+
+    # ---- research.portfolio ------------------------------------------------
+
+    def _run_portfolio(self, request_payload: dict, control: JobControl | None) -> dict:
+        """Run a research.portfolio job: its packs in declared order on one ledger (``application/research_portfolio``).
+
+        The request is read and checked again here, on the bytes this run
+        reads (``prepare_portfolio``), exactly as the API checked it before
+        the job existed. With ``control``, the cancel flag is checked before
+        anything is read, after each pack's dataset is read, and before and
+        after the backtest; progress counts those steps (``step``): one per
+        pack, then the backtest, then storing the result, which only the
+        worker does. A single engine run is never cut short. The wall-time
+        limit of a sweep (``SWEEP_WALL_TIME_LIMIT_S``) is checked at the same
+        points before the backtest: a portfolio that has not reached its
+        backtest by then fails ``portfolio_time_limit``. The limit never
+        bounds the backtest itself: once the engine starts it runs to its
+        end, however long that takes, and a cancel requested meanwhile is
+        seen only when it returns (the job reads ``cancelling`` until then).
+        In practice the limit bounds reading the revisions and datasets.
+
+        Every outcome carries the side-car document as far as the run got
+        (``portfolio``): the worker writes it, scored only for a job that
+        succeeds (``_keep_portfolio``), and without a result for any other
+        (``_end_portfolio``). A refusal's message is fixed text chosen by its
+        code, never an exception's.
+        """
+
+        from krellbot import __version__ as engine_version
+
+        # The worker adds the job id; the request itself never names one.
+        payload = {key: value for key, value in request_payload.items() if key != "id"}
+        refusal = portfolio_request_refusal(payload)
+        if refusal is not None:
+            return {"ok": False, **refusal}
+        stopped = {"ok": False, "code": JOB_STATE_CANCELLED, "message": CANCELLED_BEFORE_DONE_MESSAGE}
+        if control is not None and control.cancel_requested():
+            return stopped
+        # The side-car is written only for the manager's own job.
+        job_id = control.job_id if control is not None else ""
+        total = len(payload["packs"]) + 2
+        if control is not None:
+            control.report(0, total, PORTFOLIO_PROGRESS_UNIT)
+        started = _sweep_clock()
+        order: list[dict] = []
+
+        def so_far() -> dict:
+            document = new_portfolio_document(job_id, payload)
+            if order:
+                document["declared_order"] = copy.deepcopy(order)
+            return document
+
+        def over_time() -> bool:
+            return _sweep_clock() - started >= SWEEP_WALL_TIME_LIMIT_S
+
+        def timed_out(document: dict) -> dict:
+            return {
+                "ok": False,
+                "code": CODE_PORTFOLIO_TIME_LIMIT,
+                "message": time_limit_message(SWEEP_WALL_TIME_LIMIT_WORDS),
+                "portfolio": document,
+            }
+
+        def pack_done(done: int) -> None:
+            if control is not None:
+                control.stop_if_cancelled()
+                control.report(done, total, PORTFOLIO_PROGRESS_UNIT)
+            if over_time():
+                raise _PortfolioTimeLimit()
+
+        try:
+            prepared = prepare_portfolio(
+                self._home, payload, resolve_dataset=self._dataset_resolver(), pack_done=pack_done, order=order
+            )
+        except JobCancelled:
+            return {**stopped, "portfolio": so_far()}
+        except _PortfolioTimeLimit:
+            return timed_out(so_far())
+        except PortfolioRequestRefused as exc:
+            refused_document = so_far()
+            # A misaligned window keeps the bars that differ, for the screen to show in local time.
+            refused_document["series"] = exc.series
+            return {"ok": False, "code": exc.code, "message": exc.message, "portfolio": refused_document}
+        inputs = run_id_inputs(prepared, engine_version=engine_version)
+        document = prepared_document(job_id, payload, prepared, run_id=compute_portfolio_run_id(inputs), inputs=inputs)
+        if control is not None and control.cancel_requested():
+            return {**stopped, "portfolio": document}
+        if over_time():
+            return timed_out(document)
+        result, refused = run_prepared(prepared)
+        if refused is not None:
+            return {"ok": False, **refused, "portfolio": document}
+        if control is not None:
+            if control.cancel_requested():
+                return {**stopped, "portfolio": document}
+            control.report(total - 1, total, PORTFOLIO_PROGRESS_UNIT)
+        correlation_id = str(request_payload.get("correlation_id") or "")
+        return {
+            "ok": True,
+            "result_ref": f"portfolio:{correlation_id}:{job_id}",
+            "portfolio": scored_document(document, result),
+        }
 
     def _run_default(
         self, request_payload: dict, identity: dict, control: JobControl | None = None, *, batch_member: bool = False
