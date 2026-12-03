@@ -20,7 +20,9 @@
        opening value (``daily_loss``); an arm with a daily loss limit refuses
        entries with ``daily_loss_limit`` or ``loss_limit_unavailable``. Exits
        and stops are not gated by it.
-    7. Journal one tick record per pack per bar, including refusals.
+    7. Journal one tick record per pack per bar, including refusals. A paper
+       entry signal the sizing gates refuse (cash or the pair's minimums)
+       adds ``entry_skipped`` and the figures compared to that record.
     8. If entries are blocked by the license gate, print the lapsed message.
 
 `close_position` runs the tick's exit on request (``positions.close``, the
@@ -92,6 +94,15 @@ CLOSE_REASON = "close"
 # only an operator resolve settles it; "executed N" journals ``stop_qty`` N.
 UNLINKED_SELL_KIND = "unlinked_sell"
 _QTY_FIELD_FOR_INTENT = {"entry": "entry_qty", "exit": "exit_qty", "stop": "stop_qty", UNLINKED_SELL_KIND: "stop_qty"}
+# Tick detail key (M30.6) for a paper entry signal that the tick's two sizing
+# gates refused, so nothing was sent. ``insufficient_cash``: ``cash_for_cap`` is
+# below the pair's ``costmin``, so nothing is sized. ``minimum_not_met``: the
+# sized quantity is below ``ordermin``, or quantity x close is below
+# ``costmin``. The size preview (``application.paper``, M30.5) answers
+# ``would_skip`` with the same codes from the same gates.
+ENTRY_SKIPPED_KEY = "entry_skipped"
+ENTRY_SKIPPED_INSUFFICIENT_CASH = "insufficient_cash"
+ENTRY_SKIPPED_MINIMUM_NOT_MET = "minimum_not_met"
 
 
 # ---- coid ----------------------------------------------------------------
@@ -628,7 +639,7 @@ def tick(
         loss_states = kb_daily_loss.read_states(home, venue)
         loss_updates: dict[str, dict] = {}
 
-        for armed in armed_for_venue:
+        for arm_order_index, armed in enumerate(armed_for_venue):
             pack = armed_pack_dict(home, armed)
             blocked = license_gate.blocks_entries(armed.requires_license)
             if blocked and not warned:
@@ -884,6 +895,9 @@ def tick(
                         trace_extra["decision_reason"] = last_reason
             entry_qty = Decimal(0)
             entry_coid_for_signal = ""
+            # Why a paper entry signal bought nothing at the sizing gates (M30.6);
+            # journaled with the tick, never read by any decision below.
+            entry_skipped: dict = {}
             kill_engaged = live_gate.kill_state(home).engaged
             # An operator close (``close_position``) holds entries with its own
             # marker, never with ``entries_paused``: on live that flag is the
@@ -1040,6 +1054,24 @@ def tick(
                                 )
                             except (RuntimeError, ValueError):
                                 entry_qty = Decimal(0)
+                        elif armed.mode == "paper":
+                            # Sized, but under the pair's minimums: nothing was sent.
+                            entry_skipped = _entry_skipped(
+                                ENTRY_SKIPPED_MINIMUM_NOT_MET,
+                                cash_for_cap=cash_for_cap,
+                                rules=rules,
+                                arm_order_index=arm_order_index,
+                                sized_qty=qty,
+                                sized_notional=qty * close_price,
+                            )
+                    elif armed.mode == "paper" and cash_for_cap < rules.costmin:
+                        # The budget cannot meet the pair's minimum notional: never sized.
+                        entry_skipped = _entry_skipped(
+                            ENTRY_SKIPPED_INSUFFICIENT_CASH,
+                            cash_for_cap=cash_for_cap,
+                            rules=rules,
+                            arm_order_index=arm_order_index,
+                        )
             elif target.reason == "exit" and owned > Decimal(0) and not exits_held and not repair_exited:
                 try:
                     venue_obj.cancel_stops(armed.pair)
@@ -1140,6 +1172,7 @@ def tick(
                     "metadata_refusal": metadata_refusal,
                     "intent_refused": pack_intent_refused.get(armed.pack_id),
                     **trace_extra,
+                    **entry_skipped,
                 },
             )
             # Journal first, then retire: an interruption in between keeps the
@@ -2463,6 +2496,36 @@ def _fundable_entry_qty(
             return qty
         qty -= lot
     return Decimal(0)
+
+
+def _entry_skipped(
+    code: str,
+    *,
+    cash_for_cap: Decimal,
+    rules: PairRules,
+    arm_order_index: int,
+    sized_qty: Decimal | None = None,
+    sized_notional: Decimal | None = None,
+) -> dict:
+    """The tick detail keys that say why a paper entry signal bought nothing (M30.6).
+
+    Called only after the tick's own sizing gates refused the entry, with the
+    figures they compared; it reads nothing else and decides nothing. Amounts
+    are exact Decimal strings without exponent. ``arm_order_index`` is the
+    run's 0-based place among the venue's arms in config order, the order the
+    tick sizes them in, so earlier runs have spent first.
+    """
+    detail: dict = {
+        ENTRY_SKIPPED_KEY: code,
+        "cash_for_cap": format(cash_for_cap, "f"),
+        "costmin": format(rules.costmin, "f"),
+    }
+    if sized_qty is not None and sized_notional is not None:
+        detail["ordermin"] = format(rules.ordermin, "f")
+        detail["sized_qty"] = format(sized_qty, "f")
+        detail["sized_notional"] = format(sized_notional, "f")
+    detail["arm_order_index"] = arm_order_index
+    return detail
 
 
 def _emit_telemetry(

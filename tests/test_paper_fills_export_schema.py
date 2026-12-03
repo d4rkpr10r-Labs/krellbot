@@ -696,7 +696,7 @@ def test_no_export_secret_field_and_no_balance_ever_reaches_the_export(home: Pat
     body = project_paper_fills_export(home)
 
     # The fields the journal and web exports drop (journal._EXPORT_SECRET_FIELDS) are never a column.
-    assert set(kb_journal._EXPORT_SECRET_FIELDS) == {"key", "secret", "license", "balance"}
+    assert set(kb_journal._EXPORT_SECRET_FIELDS) == {"key", "secret", "license", "balance", "cash_for_cap"}
     assert not set(body["columns"]) & set(kb_journal._EXPORT_SECRET_FIELDS)
     text = json.dumps(body)
     for leak in [*planted.values(), "PLANTED-NESTED-4", "777777.777", "424242.4242"]:
