@@ -15,6 +15,10 @@ _MARKET_IDS = {
     "kalshi": re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"),
     "polymarket": re.compile(r"[1-9][0-9]{0,19}"),
 }
+_CURSORS = {
+    "kalshi": re.compile(r"[ -~]{1,4096}"),
+    "polymarket": re.compile(r"[a-zA-Z0-9_.=\-]{1,2048}"),
+}
 MAX_PAGE = 100
 STALE_AFTER_MS = 60_000
 
@@ -24,14 +28,15 @@ def prediction_offline() -> bool:
 
 
 def _provider(provider: str, transport):
+    clock = (lambda: transport.oldest_receipt_ms) if isinstance(transport, FixtureTransport) else None
     if provider == "kalshi":
         from krellbot.predictions.kalshi import KalshiPublic
 
-        return KalshiPublic(transport)
+        return KalshiPublic(transport, clock_ms=clock)
     if provider == "polymarket":
         from krellbot.predictions.polymarket import PolymarketPublic
 
-        return PolymarketPublic(transport)
+        return PolymarketPublic(transport, now_ms=clock)
     raise PredictionReadError(400, "invalid_provider", "Choose Kalshi or Polymarket.")
 
 
@@ -76,7 +81,7 @@ def read_market(
         raise _invalid("Invalid market identifier.")
     if not re.fullmatch(r"[1-9][0-9]{0,2}", limit) or int(limit) > MAX_PAGE:
         raise _invalid(f"Page size must be between 1 and {MAX_PAGE}.")
-    if cursor is not None and (not cursor or len(cursor) > 2048 or not cursor.isascii() or not cursor.isprintable()):
+    if cursor is not None and not _CURSORS[provider].fullmatch(cursor):
         raise _invalid("Invalid pagination cursor.")
 
     offline = prediction_offline()
@@ -96,10 +101,7 @@ def read_market(
             next_cursor = body.get("next_cursor")
             if next_cursor is not None and (
                 not isinstance(next_cursor, str)
-                or not next_cursor
-                or len(next_cursor) > 2048
-                or not next_cursor.isascii()
-                or not next_cursor.isprintable()
+                or not _CURSORS[provider].fullmatch(next_cursor)
                 or next_cursor == cursor
             ):
                 raise ValueError("invalid next page")
@@ -120,6 +122,7 @@ def read_market(
             "origin": "Fixture" if offline else f"{PROVIDERS[provider]} public data",
             "observed_at_ms": observed,
             "age_ms": age,
+            "stale_after_ms": STALE_AFTER_MS,
             "stale": observed > now or age > STALE_AFTER_MS,
         }
     except (ValueError, TypeError, KeyError, OverflowError, ArithmeticError, RecursionError) as exc:
