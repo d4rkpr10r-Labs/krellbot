@@ -2,66 +2,43 @@
 
 from __future__ import annotations
 
-import re
 from decimal import Decimal, Inexact, localcontext
 from fractions import Fraction
 from typing import Any
 
-from krellbot.domain.event_contract import PRODUCTION, EventContractId, strategy_owner
 from krellbot.domain.event_prices import BUY_NO, BUY_YES, EventContractBook, exact
+from krellbot.pack.event_contract import pack_from_run, run_from_pack
 
-MAX_FORECAST_MS = 30 * 86400 * 1000
-_FIXED = re.compile(r"(?:0|[1-9][0-9]{0,6})(?:\.[0-9]{1,6})?")
+
+def prepare_arm(body: dict) -> tuple[dict, dict]:
+    """Return normalized inputs and the exact pack to persist for this arm."""
+    imported = set(body) == {"pack"}
+    if imported:
+        pack = body["pack"]
+        fields = run_from_pack(pack)
+    else:
+        pack = pack_from_run(body)
+        fields = body
+    config = {**fields, "source": fields["source"].strip()}
+    for key in ("capital", "quantity", "minimum_edge", "probability_yes"):
+        text = fields[key]
+        config[key] = text.rstrip("0").rstrip(".") if "." in text else text
+    # Form inputs have no independent revision. Numerically equivalent
+    # inputs retain their existing idempotency; imported JSON stays exact.
+    if not imported and config != body:
+        pack = pack_from_run(config)
+    return config, pack
+
+
+def require_current_forecast(config: dict, now_ms: int) -> None:
+    if not config["as_of_ms"] <= now_ms < config["expires_at_ms"]:
+        raise ValueError("Use a current forecast with an expiry within 30 days of its observation.")
 
 
 def parse_run(body: dict, now_ms: int) -> dict:
-    """Accept bounded fixed-point strings. Never parse user data as binary floats."""
-    fields = {
-        "run_id",
-        "provider",
-        "market_id",
-        "capital",
-        "quantity",
-        "minimum_edge",
-        "probability_yes",
-        "source",
-        "as_of_ms",
-        "expires_at_ms",
-    }
-    if set(body) != fields:
-        raise ValueError("Supply exactly the required prediction run fields.")
-    if body["provider"] not in ("kalshi", "polymarket"):
-        raise ValueError("Choose Kalshi or Polymarket.")
-    if body["provider"] == "polymarket" and (
-        not isinstance(body["market_id"], str) or not re.fullmatch(r"[1-9][0-9]{0,19}", body["market_id"])
-    ):
-        raise ValueError("Use the numeric Polymarket market ID.")
-    EventContractId(body["provider"], PRODUCTION, body["market_id"])
-    strategy_owner(body["run_id"])
-    source = body["source"]
-    if not isinstance(source, str) or not source.strip() or len(source) > 200 or not source.isprintable():
-        raise ValueError("Supply a short, printable forecast source.")
-    start, end = body["as_of_ms"], body["expires_at_ms"]
-    if (
-        type(start) is not int
-        or type(end) is not int
-        or not 0 <= start <= now_ms < end
-        or end - start > MAX_FORECAST_MS
-    ):
-        raise ValueError("Use a current forecast with an expiry within 30 days of its observation.")
-    values = {}
-    for key in ("capital", "quantity", "minimum_edge", "probability_yes"):
-        value = body[key]
-        if not isinstance(value, str) or not _FIXED.fullmatch(value):
-            raise ValueError(f"{key} must be an unsigned decimal string with at most six decimal places.")
-        values[key] = Decimal(value)
-    if not (0 < values["capital"] <= 1_000_000 and 0 < values["quantity"] <= 1_000_000):
-        raise ValueError("Capital and order quantity must be positive and at most 1,000,000.")
-    if values["quantity"] % Decimal("0.01"):
-        raise ValueError("Use at most two decimal places for the order quantity.")
-    if not (values["minimum_edge"] < 1 and values["probability_yes"] <= 1):
-        raise ValueError("The forecast and minimum edge must be probabilities; the minimum edge must be below one.")
-    return {**body, "source": source.strip(), **{k: format(v.normalize(), "f") for k, v in values.items()}}
+    config, _ = prepare_arm(body)
+    require_current_forecast(config, now_ms)
+    return config
 
 
 @exact
