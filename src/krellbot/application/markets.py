@@ -74,6 +74,7 @@ def read_market(
     limit: str = "20",
     cursor: str | None = None,
     transport=None,
+    use_cache: bool = True,
 ) -> dict:
     if provider not in PROVIDERS:
         raise _invalid("Choose Kalshi or Polymarket.")
@@ -88,7 +89,9 @@ def read_market(
     if offline:
         transport = FixtureTransport(home, provider)
     elif transport is None:
-        transport = PublicPredictionTransport(provider, cache_dir=None if book else home / "markets" / provider)
+        transport = PublicPredictionTransport(
+            provider, cache_dir=home / "markets" / provider if use_cache and not book else None
+        )
     client = _provider(provider, transport)
     try:
         if market_id is None:
