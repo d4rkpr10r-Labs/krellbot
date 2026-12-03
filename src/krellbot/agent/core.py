@@ -1050,9 +1050,8 @@ DRAFT_EXAMPLE_PACK: dict = {
 }
 
 DRAFT_DESCRIPTION = (
-    "Save a strategy pack as a draft revision, or edit one with parent_revision_id, and validate it in the "
-    "same call: runnable and errors in the result are the validator's verdict, so you do not need a separate "
-    "validate call. A draft never trades. id: your own short slug, or leave it out and one is made from the "
+    "Save and validate a strategy draft. Supply parent_revision_id to edit it. The result includes runnable "
+    "and errors. A draft never trades. id: your own short slug, or leave it out and one is made from the "
     "label. Example pack: " + json.dumps(DRAFT_EXAMPLE_PACK)
 )
 
