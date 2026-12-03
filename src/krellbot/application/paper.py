@@ -2536,6 +2536,7 @@ class _PnlFill:
     ts_ms: int
     fee: Decimal | None
     fee_source: str
+    fee_asset: str
 
 
 def pnl_fill_fee(
@@ -2559,6 +2560,22 @@ def pnl_fill_fee(
     if fee_bps is None:
         return None, "unknown"
     return _paper_fee(notional, Decimal(fee_bps), price_decimals), "derived"
+
+
+# ---- the asset a paper fill's fee left (M30.2, read-only) -----------------------
+
+
+def pnl_fill_fee_asset(item: dict, *, quote: str) -> str:
+    """The asset one paper fill's fee was taken from.
+
+    The ``fee_asset`` the paper venue wrote with the fill when it has one
+    (every fill written since M30.2). An older fill has none: its fee came
+    out of the pair's quote, as every paper fee does, so that is ``quote``.
+    The ledger's figures are in the quote, so a fee recorded in any other
+    asset is not counted: the fill's fee reads unknown (``_pnl_fills``).
+    """
+    recorded = item.get("fee_asset")
+    return recorded if isinstance(recorded, str) and recorded else quote
 
 
 def _pnl_text(value: Decimal | None) -> str | None:
@@ -2607,6 +2624,10 @@ def _pnl_fills(home: Path, venue: str, state: dict) -> tuple[list[_PnlFill], int
         if source == "derived" and steps[pair] is None:
             source = "derived_unrounded"
         base, quote = base_quote(pair)
+        fee_asset = pnl_fill_fee_asset(item, quote=quote)
+        if fee_asset != quote:
+            # Every figure here is in the pair's quote: a fee taken in another asset can't be counted in it.
+            fee, source = None, "unknown"
         fill_id, coid, order_coid = item.get("id"), item.get("coid"), item.get("order_coid")
         fills.append(
             _PnlFill(
@@ -2624,6 +2645,7 @@ def _pnl_fills(home: Path, venue: str, state: dict) -> tuple[list[_PnlFill], int
                 ts_ms=ts_ms,
                 fee=fee,
                 fee_source=source,
+                fee_asset=fee_asset,
             )
         )
     return fills, skipped
@@ -2987,6 +3009,7 @@ def _pnl_wallet_rows(
         flows[fill.quote] = flows.get(fill.quote, Decimal(0)) - sign * fill.qty * fill.price
         if fill.fee is None:
             fee_unknown.add(fill.quote)
+            fee_unknown.add(fill.fee_asset)  # M30.2: a fee taken in another asset leaves that asset unchecked too
         else:
             flows[fill.quote] -= fill.fee
             if fill.fee_source == "derived_unrounded":
@@ -5267,3 +5290,213 @@ def project_pack_size_preview(
         seed=paper_balance if seed is None else seed,
         now=now,
     )
+
+
+# ---- M31.12: how long the paper position has been held (read-only) -------------
+#
+# For the paper run armed on a (venue, pair): the bar its position opened on,
+# and how many closed bars of the pack's timeframe have passed since.
+# ``GET /api/v1/paper/position-age`` serves it; Paper status shows it as its own
+# line beside the Owned position sentence, which stays as it is.
+#
+# Whether the run holds anything is the ownership projection's call
+# (``run.reconcile.project_ownership``, which the tick, the M30.1 ledger and the
+# capital view read). A journal it calls ambiguous has no opening bar, and a run
+# it credits nothing is ``flat``. Nothing here decides ownership again: this only
+# dates what that projection credits. It walks the same records (the run's own
+# paper ticks, read with the projection's own quantity reader) in journal order,
+# and the opening bar is the ``bar_ts`` of the first increase after the quantity
+# was last zero. Within one record the decreases come first, as the tick applies
+# them, so a stop that fired and a buy on the same bar open a new position on
+# that bar. The walk must end on the projection's own quantity; when it does
+# not, the age is not known.
+#
+# The journal can still credit coins the run no longer holds: a sale its ticks
+# never recorded (a second paper stop fill on one forming bar shares the first
+# one's fill id, so the tick takes it as already counted). So two more checks
+# stand between a journal quantity and a number on screen. The run's newest tick
+# must have counted the same quantity as owned (``owned_qty_after``: the wallet's
+# coin, bounded by the journal), and a readable paper wallet must hold at least
+# that much of the coin. Otherwise the age is not known (``history_unclear``).
+#
+# Age is counted in closed bars of the pack's timeframe, from the opening bar to
+# the newest bar the run's journal saw. Never from a clock, so two reads of the
+# same journal agree, and bars a scheduler skipped still count. ``opened_bar_ts``
+# is the open time of the bar the buy was decided on; the buy fills as that bar
+# closes, so the screen dates the position from the bar's close.
+# Reads the config, the journal, the armed pack and the paper wallet; writes
+# nothing.
+
+POSITION_AGE_HELD = "held"
+POSITION_AGE_FLAT = "flat"
+POSITION_AGE_UNKNOWN = "unknown"
+POSITION_AGE_NOT_ARMED = "not_armed"
+# Why an age is ``unknown``.
+POSITION_AGE_OWNERSHIP_AMBIGUOUS = "ownership_ambiguous"  # the ownership projection can't attribute the journal
+# The run's records don't walk to the quantity it is credited, or its newest tick or its wallet holds another.
+POSITION_AGE_HISTORY_UNCLEAR = "history_unclear"
+POSITION_AGE_ENTRY_BAR_UNKNOWN = "entry_bar_unknown"  # the buy that opened the position names no bar
+POSITION_AGE_TIMEFRAME_UNKNOWN = "timeframe_unknown"  # the armed pack's timeframe can't be read
+POSITION_AGE_BARS_OFF_TIMEFRAME = "bars_off_timeframe"  # its bar times are not whole bars of that timeframe apart
+
+
+@dataclass(frozen=True)
+class _PositionAgeWalk:
+    """Where a run's ticks leave it: the quantity, the bar that opened it and the newest bar seen.
+
+    ``opened_bar_ts`` is ``None`` when nothing is held, or when the buy that
+    opened the position names no bar.
+    """
+
+    qty: Decimal
+    opened_bar_ts: int | None
+    latest_bar_ts: int | None
+
+
+def _position_age_bar(value: object) -> int | None:
+    """A record's ``bar_ts`` as a bar time: a positive whole number of milliseconds, else ``None``."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _walk_position_age(ticks: list[dict]) -> _PositionAgeWalk | None:
+    """Walk a run's paper ticks in journal order; ``None`` when a quantity can't be read."""
+    from krellbot.run.reconcile import _qty
+
+    qty = Decimal(0)
+    opened: int | None = None
+    latest: int | None = None
+    for record in ticks:
+        bar = _position_age_bar(record.get("bar_ts"))
+        if bar is not None and (latest is None or bar > latest):
+            latest = bar
+        detail = record["detail"]
+        increase = _qty(detail, "entry_qty")
+        decreases = [_qty(detail, "exit_qty"), _qty(detail, "stop_qty")]
+        if increase is None or any(d is None for d in decreases):
+            return None
+        qty = max(qty - sum(decreases, Decimal(0)), Decimal(0))
+        if increase > 0:
+            if qty == 0:
+                opened = bar
+            qty += increase
+    return _PositionAgeWalk(qty=qty, opened_bar_ts=opened if qty > 0 else None, latest_bar_ts=latest)
+
+
+# No tick of the run records the quantity it counted as owned (only reconcile records, or none yet).
+_POSITION_AGE_NOT_COUNTED = object()
+
+
+def _position_age_last_counted(ticks: list[dict]) -> object:
+    """``owned_qty_after`` of the run's newest tick that records one, read as the ownership projection reads quantities.
+
+    It is what that tick counted as owned: the wallet's coin, bounded by the
+    journal. ``None`` when it can't be read; ``_POSITION_AGE_NOT_COUNTED`` when
+    no tick records one.
+    """
+    from krellbot.run.reconcile import _qty
+
+    for record in reversed(ticks):
+        if "owned_qty_after" in record["detail"]:
+            return _qty(record["detail"], "owned_qty_after")
+    return _POSITION_AGE_NOT_COUNTED
+
+
+def _position_age_wallet_coin(home: Path, armed: kb_config.ArmedPack) -> Decimal | None:
+    """How much of the pair's coin the paper wallet holds now; ``None`` without a wallet that can be read.
+
+    A readable wallet with no balance for the coin holds none. The tick owns
+    ``min(wallet, journal)`` (``run.reconcile.reconcile_owned_qty``), so a
+    wallet holding less than the journal credits means a sale the journal has
+    not recorded.
+    """
+    if not (Path(home) / "run" / f"paper-{armed.venue}.json").is_file():
+        return None
+    balances = _read_paper_wallet(home, armed.venue).get("balances")
+    if not isinstance(balances, dict):
+        return None
+    held = _wallet_decimal(balances.get(base_quote(armed.pair)[0], "0"))
+    return held if held is not None and held >= 0 else None
+
+
+def _position_age_body(
+    *,
+    venue: str,
+    pair: str,
+    pack_id: str | None,
+    state: str,
+    reason: str | None = None,
+    opened_bar_ts: int | None = None,
+    latest_bar_ts: int | None = None,
+    timeframe: str | None = None,
+    age_bars: int | None = None,
+) -> dict:
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "mode": "paper",
+        "venue": venue,
+        "pair": pair,
+        "pack_id": pack_id,
+        "state": state,
+        "opened_bar_ts": opened_bar_ts,
+        "latest_bar_ts": latest_bar_ts,
+        "timeframe": timeframe,
+        "age_bars": age_bars,
+        "reason": reason,
+    }
+
+
+def project_position_age(home: Path, *, venue: str, pair: str) -> dict:
+    """How long the paper run armed on ``(venue, pair)`` has held its position.
+
+    ``state`` is ``held`` with ``opened_bar_ts`` (the ``bar_ts`` of the first
+    increase after the strategy-owned quantity was last zero), ``latest_bar_ts``
+    (the newest bar the run's journal saw), the pack's ``timeframe`` and
+    ``age_bars``, the closed bars of that timeframe between the two. ``flat``
+    when the run owns nothing. ``unknown`` with a ``reason`` when the age can't
+    be worked out, including when the run's newest tick or its paper wallet
+    holds other than the journal credits: what is known is still given, never
+    a guess. ``not_armed``
+    when no paper run is armed on the market; a live arm is never read, and a
+    stopped run's pack (and so its timeframe) is no longer on record.
+
+    Paper evidence from the journal, not market performance. No clock is read
+    and nothing is written.
+    """
+    from krellbot.run.reconcile import OwnershipIdentity, project_ownership
+
+    home = Path(home)
+    armed = kb_config.find_armed(kb_config.load_config(home), venue, pair)
+    if armed is None or armed.mode != "paper":
+        return _position_age_body(venue=venue, pair=pair, pack_id=None, state=POSITION_AGE_NOT_ARMED)
+
+    def body(state: str, **fields: object) -> dict:
+        return _position_age_body(venue=venue, pair=pair, pack_id=armed.pack_id, state=state, **fields)
+
+    identity = OwnershipIdentity(pack_id=armed.pack_id, venue=armed.venue, pair=armed.pair, mode="paper")
+    ownership = project_ownership(home, identity)
+    if ownership.ambiguous:
+        return body(POSITION_AGE_UNKNOWN, reason=POSITION_AGE_OWNERSHIP_AMBIGUOUS)
+    ticks = _paper_run_ticks(home, armed)
+    counted = _position_age_last_counted(ticks)
+    if counted is not _POSITION_AGE_NOT_COUNTED and counted != ownership.attributable_qty:
+        return body(POSITION_AGE_UNKNOWN, reason=POSITION_AGE_HISTORY_UNCLEAR)
+    if ownership.attributable_qty <= 0:
+        return body(POSITION_AGE_FLAT)
+    walk = _walk_position_age(ticks)
+    if walk is None or walk.qty != ownership.attributable_qty:
+        return body(POSITION_AGE_UNKNOWN, reason=POSITION_AGE_HISTORY_UNCLEAR)
+    coin = _position_age_wallet_coin(home, armed)
+    if coin is not None and coin < walk.qty:
+        return body(POSITION_AGE_UNKNOWN, reason=POSITION_AGE_HISTORY_UNCLEAR)
+    pack_timeframe = _preview_run(armed).timeframe  # the armed pack's, read as the tick reads it
+    timeframe = pack_timeframe if isinstance(pack_timeframe, str) and pack_timeframe in TF_MS else None
+    known = {"opened_bar_ts": walk.opened_bar_ts, "latest_bar_ts": walk.latest_bar_ts, "timeframe": timeframe}
+    opened, latest = walk.opened_bar_ts, walk.latest_bar_ts
+    if opened is None or latest is None:
+        return body(POSITION_AGE_UNKNOWN, reason=POSITION_AGE_ENTRY_BAR_UNKNOWN, **known)
+    if timeframe is None:
+        return body(POSITION_AGE_UNKNOWN, reason=POSITION_AGE_TIMEFRAME_UNKNOWN, **known)
+    span, bar_ms = latest - opened, TF_MS[timeframe]
+    if span % bar_ms:
+        return body(POSITION_AGE_UNKNOWN, reason=POSITION_AGE_BARS_OFF_TIMEFRAME, **known)
+    return body(POSITION_AGE_HELD, age_bars=span // bar_ms, **known)
