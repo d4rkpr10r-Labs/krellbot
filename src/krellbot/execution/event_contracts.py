@@ -29,9 +29,12 @@ from krellbot.domain.event_contract import (
     trading_eligibility,
 )
 from krellbot.domain.event_prices import (
+    BUY_YES,
     NO,
+    SELL_YES,
     YES,
     EventContractBook,
+    Level,
     PriceRefusal,
     book_side,
     exact,
@@ -84,7 +87,7 @@ class OutcomeBooks:
     yes: EventContractBook
     no: EventContractBook
 
-    def executable(self, intent: str):
+    def executable(self, intent: str) -> tuple[Level, ...]:
         native = self.yes if intent_outcome(intent) == YES else self.no
         return native.asks if intent_is_buy(intent) else native.bids
 
@@ -118,7 +121,8 @@ class _State:
             self.funding[owner] = row["funding"]
         if "position" in row:
             p = row["position"]
-            self.positions[(owner, p["market"])] = p
+            key = p["market"] if owner != EXTERNAL_OWNER else (p["market"], p["leg"])
+            self.positions[(owner, key)] = p
         if "order" in row:
             order = row["order"]
             self.orders[order["coid"]] = order
@@ -208,9 +212,24 @@ class PredictionPaperLedger:
         if path.is_file():
             # mode=ro sees committed WAL frames; query_only and explicit close
             # prevent a GET from creating/migrating the operational ledger.
-            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-                conn.execute("PRAGMA query_only=ON")
-                state = self._read(conn)
+            wal = path.with_name(path.name + "-wal")
+            try:
+                has_wal = wal.stat().st_size > 0
+            except FileNotFoundError:
+                has_wal = False
+            # Reading a checkpointed DB as immutable also avoids creating
+            # empty WAL/SHM files. A concurrent checkpoint may require retry.
+            uri = path.resolve().as_uri()
+            for mode in ("mode=ro",) if has_wal else ("immutable=1", "mode=ro"):
+                try:
+                    with closing(sqlite3.connect(uri + "?" + mode, uri=True)) as conn:
+                        conn.execute("PRAGMA query_only=ON")
+                        state = self._read(conn)
+                except sqlite3.DatabaseError:
+                    if mode == "mode=ro":
+                        raise
+                else:
+                    break
         positions = [_public(p) for (who, _), p in state.positions.items() if who == owner]
         cash = state.cash.get(owner, ZERO)
         reserved = sum((Decimal(o["reservation"]) for o in state.pending(owner)), ZERO)
@@ -288,10 +307,13 @@ class PredictionPaperLedger:
                 raise ValueError("stale_market")
             if market.quantity_rule.check(quantity):
                 raise ValueError("invalid_quantity")
-            if isinstance(limit_order(intent, limit_price, market.price_grid), PriceRefusal):
-                raise ValueError("off_grid_limit")  # noqa: TRY004 - valid type, off-grid value
             buy = intent_is_buy(intent)
             leg = intent_outcome(intent)
+            # Polymarket's tick grid applies to each native token.
+            grid_intent = (BUY_YES if buy else SELL_YES) if self.account.provider == "polymarket" else intent
+            checked = limit_order(grid_intent, limit_price, market.price_grid)
+            if isinstance(checked, PriceRefusal):
+                raise ValueError(checked.code + "_limit")  # noqa: TRY004 - grid refusal is a value error
             levels, depth_key = self._levels(market, intent, book, fees)
             pending = [o for o in state.orders.values() if o["status"] == "reserved"]
             if any(o["market"] == market_id for o in pending):
@@ -331,6 +353,12 @@ class PredictionPaperLedger:
                 fee_bound = quantity * fees.rate / 4 + len(levels) * Decimal("0.00001")
                 fee_model = "polymarket-usdc-taker-v1"
             reserve = limit_price * quantity + fee_bound if buy else max(ZERO, fee_bound - limit_price * quantity)
+            fills = self._match(state, levels, market, fees, intent, quantity, limit_price, depth_key)
+            cost = sum((Decimal(f["quantity"]) * Decimal(f["price"]) for f in fills), ZERO)
+            total_fee = sum((Decimal(f["fee"]) for f in fills), ZERO)
+            filled = sum((Decimal(f["quantity"]) for f in fills), ZERO)
+            cash_change = (-cost if buy else cost) - total_fee
+            reserve = max(reserve, -cash_change)
             available = state.cash[owner] - sum((Decimal(o["reservation"]) for o in state.pending(owner)), ZERO)
             if reserve > available:
                 raise ValueError("insufficient_available_cash")
@@ -369,7 +397,18 @@ class PredictionPaperLedger:
                 ):
                     self._cancel(conn, order)
                     return
-                self._fill(conn, state, p, order, levels, market, fees)
+                # A different market can settle (or receive a correction)
+                # in the window between durable intent and simulated send.
+                other_reserves = sum(
+                    (Decimal(o["reservation"]) for o in state.pending(owner) if o["coid"] != coid), ZERO
+                )
+                blocked = buy and any(
+                    who == owner and pos["status"] == "unresolved" for (who, _), pos in state.positions.items()
+                )
+                if blocked or (cash_change < 0 and state.cash[owner] - other_reserves + cash_change < 0):
+                    self._cancel(conn, order)
+                    return
+                self._post_fill(conn, p, order, market, fills, cost, total_fee, filled, cash_change)
 
         Outbox(self.store).dispatch(coid, _json(order), simulate, mode=LOCAL_PAPER, venue=self.account.provider)
         return self._receipt(self._read(self.store.connect()).orders[coid])
@@ -397,39 +436,39 @@ class PredictionPaperLedger:
         depth_key = _hash([market.id.instrument_id, side, [(_text(l.price), _text(l.qty)) for l in canonical]])
         return levels, depth_key
 
-    def _fill(self, conn, state, p, order, levels, market, fees):
-        intent = order["intent"]
+    def _match(self, state, levels, market, fees, intent, quantity, limit, depth_key):
+        """Validate and price the match before recording the reservation."""
+        fills = []
         buy = intent_is_buy(intent)
         leg = intent_outcome(intent)
-        left = Decimal(order["requested"])
-        limit = Decimal(order["limit_price"])
+        left = quantity
         charge_state = OrderFeeState(precision=PRECISION)
-        cost, total_qty, total_fee = ZERO, ZERO, ZERO
         for level in levels:
             if not left or (buy and level.price > limit) or (not buy and level.price < limit):
                 break
             # Shared Kalshi ladder coordinates must also match across complementary intents.
             native_price = 1 - level.price if self.account.provider == "kalshi" and leg == NO else level.price
-            available = level.qty - state.used_depth.get((order["depth_key"], _text(native_price)), ZERO)
+            available = level.qty - state.used_depth.get((depth_key, _text(native_price)), ZERO)
             size = market.quantity_rule.floor(min(left, available))
             if not size:
                 continue
-            yes_price = 1 - level.price if leg == NO and self.account.provider == "kalshi" else level.price
-            if not market.price_grid.check(yes_price).ok:
+            if not market.price_grid.check(native_price).ok:
                 raise ValueError("off_grid_depth")
             if isinstance(fees, FeeSchedule):
                 charge = estimate_fill(
-                    fees, charge_state, price=level.price, count=size, liquidity=TAKER, buy=buy
+                    fees,
+                    charge_state,
+                    price=Decimal(_text(level.price)),
+                    count=Decimal(_text(size)),
+                    liquidity=TAKER,
+                    buy=buy,
                 ).charge
                 fee = charge.net_fee
                 charge_state = charge.state_after
             else:
                 fee = fees.charge(level.price, size)
             left -= size
-            cost += size * level.price
-            total_qty += size
-            total_fee += fee
-            order["fills"].append(
+            fills.append(
                 {
                     "price": _text(level.price),
                     "quantity": _text(size),
@@ -437,16 +476,19 @@ class PredictionPaperLedger:
                     "native_price": _text(native_price),
                 }
             )
-            if buy:
-                p["lots"].append([_text(size), _text(level.price)])
-        cash_change = (-cost if buy else cost) - total_fee
-        if -cash_change > Decimal(order["reservation"]):
-            raise ValueError("reservation_invariant")
+        return fills
+
+    def _post_fill(self, conn, p, order, market, fills, cost, total_fee, total_qty, cash_change):
+        buy = intent_is_buy(order["intent"])
+        leg = intent_outcome(order["intent"])
+        left = Decimal(order["requested"]) - total_qty
+        order["fills"] = fills
         if total_qty:
             p["leg"] = leg
             basis = Decimal(p["cost_basis"])
             realized = Decimal(p["realized_pnl"])
             if buy:
+                p["lots"].extend([f["quantity"], f["price"]] for f in fills)
                 basis += cost
             else:
                 sold_cost = _take_cost(p["lots"], total_qty)
