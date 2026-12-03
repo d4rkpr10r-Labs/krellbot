@@ -1035,7 +1035,7 @@ def test_an_entry_the_backtest_could_not_fund_reads_signal_without_fill_for_the_
     assert row["fill_comparisons"] == []
 
 
-def test_an_entry_paper_could_not_fund_says_the_tick_cleared_its_gates_not_that_it_sent_one(home: Path) -> None:
+def test_an_entry_paper_could_not_fund_names_the_journaled_cash_gate(home: Path) -> None:
     """Paper balance 2 at a 33% cap is 0.66 of cash, under the 1 USD minimum: the entry is never placed."""
     _seed_rules(home, "coinbase", "ETH-USD", "ETH", "USD")
     path = home / "eth-breakout.json"
@@ -1047,8 +1047,10 @@ def test_an_entry_paper_could_not_fund_says_the_tick_cleared_its_gates_not_that_
 
     row = _bar(_compare(home), J10_BARS[4])
 
-    assert (row["class"], row["side"], row["reason_code"]) == ("signal_without_fill", "paper", "paper_entry_not_filled")
-    assert "cleared every gate" in row["reason"] and "sent" not in row["reason"]
+    assert (row["class"], row["side"], row["reason_code"]) == ("signal_gated", "paper", "gated")
+    assert (row["gate"]["code"], row["gate"]["journaled"]) == ("entry_skipped", "insufficient_cash")
+    assert "not enough cash" in row["gate"]["text"]
+    assert row["replay"]["action"] == "entered"
     assert _wallet(home)["recent_fills"] == []
 
 
