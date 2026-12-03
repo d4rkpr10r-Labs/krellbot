@@ -29,7 +29,10 @@ _IS_WINDOWS = sys.platform == "win32"
 WINDOW_SECONDS: dict[str, int] = {"24h": 24 * 3600, "14d": 14 * 86400}
 
 # Fields dropped for CLI ``--json`` / web journal export (any depth).
-_EXPORT_SECRET_FIELDS = ("key", "secret", "license", "balance")
+# ``cash_for_cap`` is a paper run's free quote cash times its cap (M30.6's
+# ``entry_skipped`` figures): at cap 100 it is the wallet's cash, which these
+# surfaces and the forward ledger keep off the wire. The journal keeps it.
+_EXPORT_SECRET_FIELDS = ("key", "secret", "license", "balance", "cash_for_cap")
 
 # Web browse mode filter values (``?mode=paper|live``).
 BROWSE_MODES = frozenset({"paper", "live"})
@@ -177,7 +180,7 @@ def append(record: dict) -> Path:
 
 
 def drop_export_secret_fields(record: Any) -> Any:
-    """Recursively drop ``key``, ``secret``, ``license``, ``balance``.
+    """Recursively drop ``key``, ``secret``, ``license``, ``balance``, ``cash_for_cap``.
 
     Matches CLI ``krellbot journal --json`` so web browse never returns
     those fields even if a pre-redact line somehow retained them.
