@@ -30,8 +30,9 @@ jobs:
           - os: windows-latest
             image: windows-2025
     runs-on: ${{ matrix.image }}
-    # Windows runs take 7-9 min as the suite grows; 10 min cancelled jobs at ~90%.
-    timeout-minutes: 20
+    # Windows 3.10 now takes 16-20 min (about 7,100 tests); 20 min cancelled
+    # healthy runs at 86-96% on slower runners, so the cap leaves headroom.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0 (Node 24)

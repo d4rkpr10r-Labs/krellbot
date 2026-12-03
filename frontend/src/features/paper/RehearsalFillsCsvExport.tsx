@@ -19,8 +19,9 @@ const CSV_COLUMNS = ["coid", "side", "ts_ms", "qty", "price", "provenance"] as c
 const PROVENANCE = "simulated-rehearsal";
 
 // RFC 4180: quote only when the field contains a comma, double quote or
-// newline, doubling any embedded quotes.
-function csvField(value: string): string {
+// newline, doubling any embedded quotes. Shared with the paper fills
+// export (M30.3).
+export function csvField(value: string): string {
   return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
@@ -28,10 +29,11 @@ function csvField(value: string): string {
 // (coid, side): a leading =, +, -, @, tab or CR would otherwise be
 // interpreted as a formula by spreadsheet apps. The numeric fields
 // (ts_ms, qty, price) are exported verbatim so their precision and
-// value are exactly as provided.
+// value are exactly as provided. The paper fills export (M30.3) reuses
+// this guard.
 const FORMULA_PREFIX = /^[=+\-@\t\r]/;
 
-function guardFormula(value: string): string {
+export function guardFormula(value: string): string {
   return FORMULA_PREFIX.test(value) ? `'${value}` : value;
 }
 

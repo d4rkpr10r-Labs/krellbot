@@ -108,7 +108,7 @@ pricing stay owner decisions; see
 
 ## Prediction markets proposal
 
-[M41](milestones/M41.md) proposes prediction markets as a separate
+[M43](milestones/M43.md) proposes prediction markets as a separate
 instrument class, Kalshi first and paper only:
 
 - browse and read markets from public data, with no key or account;

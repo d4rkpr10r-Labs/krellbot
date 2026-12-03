@@ -33,6 +33,10 @@ Sources (all read-only):
      the pack's stop rule gave no price, so the stop recorded at entry was
      re-placed, or none) ⇒ one critical ``stop_price_unavailable`` alert per
      (venue, pair), listed until acknowledged.
+  9. Paper entries the tick could not fund (M30.6): journal ticks that carry
+     ``entry_skipped`` (``insufficient_cash`` or ``minimum_not_met``) ⇒ one
+     warning ``entry_skipped`` alert per (code, venue, pair), bucketed with
+     the refusals of source 3: a count, ``first_ts`` and ``last_ts``.
 
 Alerts are deduped, severity-sorted (critical first), and ordered by
 ``last_ts`` descending inside each severity band. Acknowledgements
@@ -67,6 +71,10 @@ REASON_LIVE_REFUSED = "live_refused"
 REASON_STORE_REFUSED = "store_refused"
 INTENT_REFUSED_KEY = "intent_refused"
 METADATA_REFUSAL_KEY = "metadata_refusal"
+# ``run.ENTRY_SKIPPED_KEY``: a paper entry signal the tick's sizing gates
+# refused, for cash (``insufficient_cash``) or the pair's minimums
+# (``minimum_not_met``). Its value is the code; the alert's kind is the key.
+ENTRY_SKIPPED_KEY = "entry_skipped"
 
 KIND_TICK_FAILURE = "tick_failure"
 KIND_SCHEDULER_STALE = "scheduler_stale"
@@ -361,12 +369,15 @@ def _bucket_journal_refusal(
 
 def _collect_journal_refusals(home: Path) -> list[Alert]:
     """Group ``live_refused`` / ``store_refused`` / ``intent_refused`` /
-    ``metadata_refusal`` records by ``(kind, code, venue, pair)``.
+    ``metadata_refusal`` / ``entry_skipped`` records by ``(kind, code, venue, pair)``.
 
     A tick may carry more than one refusal key (for example
     ``intent_refused`` and ``metadata_refusal``); each non-null string
     key produces its own alert so a ``metadata_refusal`` is never a
-    silent skip.
+    silent skip. ``entry_skipped`` recurs on every bar whose entry signal
+    the tick cannot fund, like a held ``intent_refused``: each bar adds to
+    the one alert's count and ``last_ts``, its ``first_ts`` stays, so it
+    notifies once per occurrence and an ack holds until a later skip.
     """
 
     buckets: dict[tuple[str, str | None, str | None, str | None], dict[str, object]] = {}
@@ -412,6 +423,16 @@ def _collect_journal_refusals(home: Path) -> list[Alert]:
                 buckets,
                 kind=METADATA_REFUSAL_KEY,
                 code=metadata_code,
+                venue=venue,
+                pair=pair,
+                ts=ts,
+            )
+        skipped_code = detail.get(ENTRY_SKIPPED_KEY)
+        if isinstance(skipped_code, str) and skipped_code:
+            _bucket_journal_refusal(
+                buckets,
+                kind=ENTRY_SKIPPED_KEY,
+                code=skipped_code,
                 venue=venue,
                 pair=pair,
                 ts=ts,
@@ -883,7 +904,8 @@ def collect(home: Path, *, now: int) -> list[Alert]:
         ``store_fault`` alert on a read failure)
       * ``<home>/journal/*.jsonl`` tick records with a refusal reason
         (``live_refused``, ``store_refused``, ``intent_refused``, or
-        ``metadata_refusal``)
+        ``metadata_refusal``) or a paper entry skipped for cash or the
+        pair's minimums (``entry_skipped``)
       * scheduler ``last_error`` (``tick_failure``) and stale last-tick
         gaps (``scheduler_stale``)
       * aged unresolved orders (``unresolved_order_aging``)
@@ -963,6 +985,7 @@ def acknowledge(home: Path, alert_id: str, *, now: int) -> Alert:
 
 __all__ = [
     "ACK_FILE",
+    "ENTRY_SKIPPED_KEY",
     "FEED_STALE_CODE",
     "KIND_FEED_STALE",
     "KIND_RESTORE_FENCE",
