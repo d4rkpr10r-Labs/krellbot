@@ -370,7 +370,9 @@ describe("The arm form previews the strategy's first buy without arming", () => 
     render(<StatusPanel client={client} />);
 
     const sentence = await screen.findByTestId("paper-arm-size-preview-sentence");
-    expect(sentence.textContent).toBe("A paper run already trades this market, so this strategy can't start on it.");
+    expect(sentence.textContent).toBe(
+      "A paper run already trades this market. Start compares this revision with it first; another strategy can't start here.",
+    );
     expect(screen.getByTestId("paper-arm-size-preview").textContent).not.toMatch(RAW_CODES);
   });
 });
