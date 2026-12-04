@@ -3,6 +3,7 @@
  */
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { paperPairOptions } from "../paper/marketAvailability";
 import { VENUES } from "../strategies/ownedStrategy";
 import { LivePreflight } from "./LivePreflight";
 
@@ -65,12 +66,12 @@ describe("LivePreflight Binance honesty", () => {
       ["bitmart", "BitMart", "BTC-USDT"],
       ["weex", "WEEX", "BTCUSDT"],
     ] as const;
-    for (const [venue, name, symbol] of paperOnly) {
+    for (const [venue, name, pair] of paperOnly) {
       const row = screen.getByTestId(`live-preflight-venue-${venue}`);
       expect(row.querySelector("th")?.textContent).toBe(name);
       expect(row.textContent).toMatch(/Paper only: not qualified for live trading/);
       expect(row.textContent).not.toMatch(/Qualified for live/);
-      expect(row.querySelector(`[title="Venue symbol: ${symbol}"]`)).not.toBeNull();
+      expect(row.querySelector(`[title="Pack pair: ${pair}"]`)).not.toBeNull();
     }
     expect(table.querySelectorAll("tbody tr")).toHaveLength(2 + paperOnly.length);
   });
@@ -82,5 +83,18 @@ describe("LivePreflight Binance honesty", () => {
       (row.getAttribute("data-testid") ?? "").replace("live-preflight-venue-", ""),
     );
     expect([...rows].sort()).toEqual([...VENUES].sort());
+  });
+
+  it("names a pair a pack can use on each venue, labelled as the pack pair", () => {
+    render(<LivePreflight />);
+    const table = screen.getByTestId("live-preflight-paper-only-venues");
+    for (const row of Array.from(table.querySelectorAll("tbody tr"))) {
+      const venue = (row.getAttribute("data-testid") ?? "").replace("live-preflight-venue-", "");
+      const titled = row.querySelector("[title]");
+      const title = titled?.getAttribute("title") ?? "";
+      expect(title).toMatch(/^Pack pair: /);
+      expect(title).not.toMatch(/symbol/i);
+      expect(paperPairOptions(venue)).toContain(title.replace("Pack pair: ", ""));
+    }
   });
 });
