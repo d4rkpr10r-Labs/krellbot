@@ -480,7 +480,7 @@ class KrakenVenue:
         return Truth(
             balances=_parse_balances(balances_data),
             open_orders=_parse_open_orders(open_orders_data),
-            recent_fills=self._link_sell_fills(_parse_recent_trades(recent_trades_data)),
+            recent_fills=self._link_fills(_parse_recent_trades(recent_trades_data)),
         )
 
     def place_entry_with_stop(self, coid: str, qty: Decimal, stop: Decimal, *, pair: str) -> OrderRef:
@@ -554,7 +554,7 @@ class KrakenVenue:
 
         See ``build_stop_form`` for the request. An order Kraken already lists
         under the coid's ``cl_ord_id`` is returned and nothing is sent. Its
-        fills name the coid through ``_link_sell_fills`` (the order carries
+        fills name the coid through ``_link_fills`` (the order carries
         ``cl_ord_id``), and ``stop_outcome`` finds it again. Only ``ordermin``
         is checked here: whether the stop's cost is acceptable is Kraken's to
         say. The send goes through ``_place``, so a documented refusal raises
@@ -608,7 +608,7 @@ class KrakenVenue:
         open (its cancel only pending, say), this raises ``RuntimeError``, so a
         caller never sells under it.
 
-        Returns, by txid, the order coid its fills name (``_link_sell_fills``)
+        Returns, by txid, the order coid its fills name (``_link_fills``)
         and the volume it executed in all, for each stop cancelled here and
         each order of ``seen`` (the stop txids the caller's snapshot showed on
         the pair) that is no longer open and proves to be the arm's. Each is
@@ -649,7 +649,8 @@ class KrakenVenue:
             rows.update({txid: result.get(txid) for txid in chunk})
         if any(not isinstance(rows[txid], dict) for txid in txids):
             raise RuntimeError("kraken does not show the record of a stop that left the book")
-        self._read_orders({ref for txid in left if (ref := _referrer(rows[txid])) is not None})
+        creators = {ref for txid in left if (ref := _referrer(rows[txid])) is not None}
+        self._read_orders(creators, follow=creators)  # _client_of walks each chain
         executed: dict[str, tuple[str, Decimal]] = {}
         for txid in txids:
             row = rows[txid]
@@ -696,7 +697,7 @@ class KrakenVenue:
         its own, and its ``refid`` leads to the entry, whose ``cl_ord_id`` is
         the entry coid. So a stop is the arm's when its ``cl_ord_id``, or
         otherwise the first ``cl_ord_id`` along its ``refid`` chain (read
-        through Query Orders Info, as ``_link_sell_fills`` reads it), is in
+        through Query Orders Info, as ``_link_fills`` reads it), is in
         ``own``.
 
         A stop with neither field, or whose chain ends at an order without a
@@ -740,7 +741,8 @@ class KrakenVenue:
             elif not _known_non_stop(raw):
                 unclassified.append(raw)
         referrers = {ref for raw, _order in stops if (ref := _referrer(raw)) is not None}
-        self._read_orders(referrers | {ref for raw in unclassified if (ref := _referrer(raw)) is not None})
+        creators = referrers | {ref for raw in unclassified if (ref := _referrer(raw)) is not None}
+        self._read_orders(creators, follow=creators)  # _client_of walks each chain
         if any(self._client_of(raw) in wanted for raw in unclassified):
             raise RuntimeError("kraken listed an order of the strategy it cannot tell from a stop")
         mine = [(order, client) for raw, order in stops if (client := self._client_of(raw)) in wanted]
@@ -795,7 +797,7 @@ class KrakenVenue:
         only when it is a sell whose own ``cl_ord_id`` is one of them (a
         repaired stop), or whose ``refid`` leads to an order whose
         ``cl_ord_id`` is one of them (an entry's conditional close). The link
-        is read through Query Orders exactly as ``_link_sell_fills`` reads a
+        is read through Query Orders exactly as ``_link_fills`` reads a
         fill's order. Any other stop on the pair is left as it is: a buy stop,
         one the person placed by hand, one another order created, or one whose
         origin Query Orders does not show. A linked stop is only ever raised:
@@ -807,7 +809,7 @@ class KrakenVenue:
         assigned by Kraken and/or client will stay the same", so the stop
         keeps its txid, its ``cl_ord_id`` and the ``refid`` that names the
         entry it protects, and a fill of the raised stop links to that entry
-        through ``_link_sell_fills`` as before the raise. Edit Order is not
+        through ``_link_fills`` as before the raise. Edit Order is not
         used: it cancels the order and creates one with a new txid, does not
         support ``cl_ord_id`` and does not carry ``userref`` over
         (https://docs.kraken.com/api-reference/trading/edit-order), which left
@@ -826,7 +828,8 @@ class KrakenVenue:
         ]
         if not own or not stops:
             return
-        self._read_orders({order.id for order in stops})
+        stop_ids = {order.id for order in stops}
+        self._read_orders(stop_ids, follow=stop_ids)  # each stop's creator names its entry
         for order in stops:
             if order.stop_price is not None and price <= order.stop_price:
                 continue  # a stop is only ever raised
@@ -995,15 +998,23 @@ class KrakenVenue:
                     return bucket, str(order_id), raw
         return None
 
-    def _link_sell_fills(self, fills: list[Fill]) -> list[Fill]:
-        """Name the client order behind each sell fill, from documented fields only.
+    def _link_fills(self, fills: list[Fill]) -> list[Fill]:
+        """Name the client order behind each buy and sell fill, from documented fields only.
 
         A TradesHistory trade names the order that executed it, ``ordertxid``
         (https://docs.kraken.com/api-reference/account-data/get-trades-history).
         Query Orders Info shows that order's ``cl_ord_id`` and its ``refid``,
         the "referral order transaction ID that created this order"
         (https://docs.kraken.com/api-reference/account-data/query-orders-info).
-        An entry's protective stop is its conditional close
+
+        A buy is named by its own order's ``cl_ord_id``: an entry carries the
+        entry coid, so the entry's fills name it and the daily-loss gate
+        prices the entry from them. A buy whose order carries no ``cl_ord_id``
+        (a person's own buy), or that Query Orders does not show, names no
+        order; ``order_unknown`` stays False, because a buy is never a
+        protective stop.
+
+        A sell: an entry's protective stop is its conditional close
         (``close[ordertype]=stop-loss``, triggered by execution of the primary
         order: https://docs.kraken.com/api-reference/trading/add-order). It
         has no ``cl_ord_id`` of its own, so ``refid`` leads to the entry, whose
@@ -1024,15 +1035,23 @@ class KrakenVenue:
           (https://docs.kraken.com/api-reference/trading/edit-order); such a
           fill is not guessed at.
 
-        Buys are never a protective stop and are not looked up. Each order is
-        read once per adapter instance. A rejected read raises, as any other
-        snapshot read does, and nothing is inferred from it.
+        Buys' and sells' own orders are read together, at most
+        ``QUERY_ORDERS_MAX_TXIDS`` per call; only sells follow ``refid``. Each
+        order is read once per adapter instance. A rejected read raises, as
+        any other snapshot read does, and nothing is inferred from it.
         """
-        if not any(f.side == "sell" for f in fills):
+        sells = {f.coid for f in fills if f.side == "sell" and f.coid}
+        buys = {f.coid for f in fills if f.side == "buy" and f.coid}
+        if not any(f.side == "sell" for f in fills) and not buys:
             return fills
-        self._read_orders({f.coid for f in fills if f.side == "sell" and f.coid})
+        self._read_orders(sells | buys, follow=sells)
         linked: list[Fill] = []
         for fill in fills:
+            if fill.side == "buy":
+                row = self._order_rows.get(fill.coid) if fill.coid else None
+                client = _text(row.get("cl_ord_id")) if row is not None else None
+                linked.append(replace(fill, order_coid=client) if client is not None else fill)
+                continue
             if fill.side != "sell":
                 linked.append(fill)
                 continue
@@ -1040,23 +1059,25 @@ class KrakenVenue:
             linked.append(replace(fill, order_coid=order_coid, order_unknown=unknown))
         return linked
 
-    def _read_orders(self, txids: set[str]) -> None:
-        """Read Query Orders Info for ``txids`` and, hop by hop, the orders that created them."""
+    def _read_orders(self, txids: set[str], *, follow: set[str]) -> None:
+        """Read Query Orders Info for ``txids`` and, hop by hop, the orders that created ``follow``."""
         pending = sorted(txid for txid in txids if txid not in self._order_rows)
-        for _hop in range(MAX_REFERRAL_HOPS + 1):  # the sells' own orders, then their creators
-            if not pending:
-                return
+        chained = set(follow)
+        for _hop in range(MAX_REFERRAL_HOPS + 1):  # the fills' own orders, then the sells' creators
             for start in range(0, len(pending), QUERY_ORDERS_MAX_TXIDS):
                 chunk = pending[start : start + QUERY_ORDERS_MAX_TXIDS]
                 rows = _result(self._private(QUERY_ORDERS, {"txid": ",".join(chunk)}))
                 for txid in chunk:
                     row = rows.get(txid)
                     self._order_rows[txid] = row if isinstance(row, dict) else None
-            referrers = {_referrer(self._order_rows.get(txid)) for txid in pending}
-            pending = sorted(ref for ref in referrers if ref and ref not in self._order_rows)
+            referrers = {_referrer(self._order_rows.get(txid)) for txid in chained}
+            chained = {ref for ref in referrers if ref}
+            pending = sorted(ref for ref in chained if ref not in self._order_rows)
+            if not chained:
+                return
 
     def _order_origin(self, txid: str) -> tuple[str | None, bool]:
-        """``(order_coid, order_unknown)`` for the order ``txid``; see ``_link_sell_fills``."""
+        """``(order_coid, order_unknown)`` for the sell order ``txid``; see ``_link_fills``."""
         row = self._order_rows.get(txid)
         for hop in range(MAX_REFERRAL_HOPS + 1):
             if row is None:
