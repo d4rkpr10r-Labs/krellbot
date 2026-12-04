@@ -78,6 +78,8 @@ export const PRICE_DATA_BARS = 100;
 const PRICE_DATA_POLL_MS = 250;
 /** How long one press follows its job before it stops and offers Check again. */
 export const PRICE_DATA_WAIT_MS = 60_000;
+/** How long the post, and the dataset read, may take before Krellbot stops waiting for it. */
+export const PRICE_DATA_READ_MS = 15_000;
 const PRICE_DATA_TERMINAL_STATES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 
 /**
@@ -86,8 +88,8 @@ const PRICE_DATA_TERMINAL_STATES: ReadonlySet<string> = new Set(["succeeded", "f
  * - `stored`: the job succeeded and its dataset read back.
  * - `unconfirmed`: the job is still running when Krellbot stopped following
  *   it (`running`: the wait ran out, or the person left the market or the
- *   wizard), or its state or dataset could not be read (`unreadable`). Check
- *   again reads the same job; it posts nothing.
+ *   wizard), or its state or dataset could not be read in time
+ *   (`unreadable`). Check again reads the same job; it posts nothing.
  * - `failed`: nothing is ready, and only a new load can change that.
  */
 export type PriceDataOutcome =
@@ -119,19 +121,53 @@ export function priceDataWindow(nowMs: number, barMs: number): { from_ms: number
   return { from_ms: closedEnd - PRICE_DATA_BARS * barMs, to_ms: nowMs };
 }
 
-async function priceDataCall(path: string, init?: RequestInit): Promise<{ status: number; body: unknown }> {
-  const response = await fetch(path, {
-    credentials: "include",
-    ...init,
-    headers: { "X-Krellbot-CSRF": getCsrf(), ...(init?.headers ?? {}) },
-  });
-  let body: unknown = null;
-  try {
-    body = await response.json();
-  } catch {
-    body = null;
+/** Thrown by `priceDataCall` when its read was stopped: the caller left, or its time ran out. */
+class PriceDataStopped extends Error {}
+
+/**
+ * One request, stopped when `signal` aborts or at `deadline` (a `Date.now()`
+ * time), whichever is first, including while its body is read.
+ */
+async function priceDataCall(
+  path: string,
+  init: RequestInit,
+  signal: AbortSignal | undefined,
+  deadline: number,
+): Promise<{ status: number; body: unknown }> {
+  const controller = new AbortController();
+  const stop = (): void => controller.abort();
+  const timer = setTimeout(stop, Math.max(0, deadline - Date.now()));
+  if (signal?.aborted === true) {
+    stop();
+  } else {
+    signal?.addEventListener("abort", stop, { once: true });
   }
-  return { status: response.status, body };
+  try {
+    const response = await fetch(path, {
+      credentials: "include",
+      ...init,
+      headers: { "X-Krellbot-CSRF": getCsrf(), ...(init.headers ?? {}) },
+      signal: controller.signal,
+    });
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      if (controller.signal.aborted) {
+        throw new PriceDataStopped();
+      }
+      body = null;
+    }
+    return { status: response.status, body };
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new PriceDataStopped();
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
 }
 
 function priceDataRecord(value: unknown): Record<string, unknown> | null {
@@ -177,9 +213,9 @@ export const checkPriceData: CheckPriceData = async (jobId, host, signal) => {
     }
     let snap: { status: number; body: unknown };
     try {
-      snap = await priceDataCall(base);
-    } catch {
-      return unreadable;
+      snap = await priceDataCall(base, {}, signal, deadline);
+    } catch (error) {
+      return error instanceof PriceDataStopped ? running : unreadable;
     }
     if (snap.status === 404) {
       return { status: "failed", message: PRICE_DATA_GONE };
@@ -205,7 +241,7 @@ export const checkPriceData: CheckPriceData = async (jobId, host, signal) => {
   }
   let dataset: { status: number; body: unknown };
   try {
-    dataset = await priceDataCall(`${base}/dataset`);
+    dataset = await priceDataCall(`${base}/dataset`, {}, signal, Date.now() + PRICE_DATA_READ_MS);
   } catch {
     return unreadable;
   }
@@ -231,20 +267,31 @@ export const loadPriceData: LoadPriceData = async (market, timeframe, signal) =>
   }
   let posted: { status: number; body: unknown };
   try {
-    posted = await priceDataCall("/api/v1/data/jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        kind: "data.fetch_history",
-        correlation_id: "guided-price-data",
-        venue: market.venue,
-        pair: market.pair,
-        timeframe,
-        ...priceDataWindow(Date.now(), barMs),
-      }),
-    });
-  } catch {
-    return { status: "failed", message: "The workstation did not answer. Nothing was loaded." };
+    posted = await priceDataCall(
+      "/api/v1/data/jobs",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "data.fetch_history",
+          correlation_id: "guided-price-data",
+          venue: market.venue,
+          pair: market.pair,
+          timeframe,
+          ...priceDataWindow(Date.now(), barMs),
+        }),
+      },
+      signal,
+      Date.now() + PRICE_DATA_READ_MS,
+    );
+  } catch (error) {
+    return {
+      status: "failed",
+      message:
+        error instanceof PriceDataStopped
+          ? "The workstation did not answer in time."
+          : "The workstation did not answer. Nothing was loaded.",
+    };
   }
   const job = priceDataRecord(posted.body);
   const jobId = job !== null && typeof job.id === "string" ? job.id : "";

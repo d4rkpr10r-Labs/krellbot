@@ -8,13 +8,15 @@
  *   no longer on record fails (only a new load helps); a read that fails is
  *   `unconfirmed`, and Check again reads the same job.
  * - Following stops after `PRICE_DATA_WAIT_MS` or when the signal aborts,
- *   with the job `unconfirmed`.
+ *   with the job `unconfirmed`, even while a read is waiting on an answer
+ *   that never comes: each read carries the deadline and the signal.
  *
  * `fetch` is a fake; nothing leaves this computer.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PRICE_DATA_BARS,
+  PRICE_DATA_READ_MS,
   PRICE_DATA_WAIT_MS,
   canLoadPriceData,
   checkPriceData,
@@ -40,6 +42,40 @@ function fakeFetch(answers: Array<(call: Call) => Response>): { calls: Call[] } 
         throw new Error(`unexpected fetch ${url}`);
       }
       return next(call);
+    }),
+  );
+  return { calls };
+}
+
+/** An answer that never comes, unless the request's signal aborts it. */
+function never(init: RequestInit | undefined): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    const signal = init?.signal;
+    if (signal === undefined || signal === null) {
+      return;
+    }
+    const abort = (): void => reject(new DOMException("The operation was aborted.", "AbortError"));
+    if (signal.aborted) {
+      abort();
+    } else {
+      signal.addEventListener("abort", abort, { once: true });
+    }
+  });
+}
+
+/** `fetch` that answers the post with `job`, and hangs on every job and dataset read until aborted. */
+function hangingReads(job: string, hang: (url: string) => boolean): { calls: Call[] } {
+  const calls: Call[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (hang(url)) {
+        return never(init);
+      }
+      return url === "/api/v1/data/jobs"
+        ? answer(200, { id: job, state: "queued" })
+        : answer(200, { id: job, state: "succeeded" });
     }),
   );
   return { calls };
@@ -282,6 +318,72 @@ describe("Load price data", () => {
     const reads = calls.length;
     await vi.advanceTimersByTimeAsync(PRICE_DATA_WAIT_MS);
     expect(calls.length).toBe(reads);
+  });
+
+  it("stops a job read that never answers at the deadline, and leaves the job for Check again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    const { calls } = hangingReads("job-10", (url) => url === "/api/v1/jobs/job-10");
+
+    const pending = loadPriceData({ venue: "kraken", pair: "SOLUSD" }, "1h");
+    await vi.advanceTimersByTimeAsync(PRICE_DATA_WAIT_MS - 1_000);
+    const stuck = calls[calls.length - 1];
+    expect(stuck.url).toBe("/api/v1/jobs/job-10");
+    expect(stuck.init?.signal?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(pending).resolves.toEqual({
+      status: "unconfirmed",
+      reason: "running",
+      jobId: "job-10",
+      host: "api.kraken.com",
+    });
+    expect(stuck.init?.signal?.aborted).toBe(true);
+    expect(calls.filter((c) => c.url === "/api/v1/data/jobs")).toHaveLength(1);
+  });
+
+  it("stops a job read that never answers when the person leaves, before the deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    const { calls } = hangingReads("job-11", (url) => url === "/api/v1/jobs/job-11");
+    const controller = new AbortController();
+
+    const pending = checkPriceData("job-11", "api.kraken.com", controller.signal);
+    await vi.advanceTimersByTimeAsync(5_000);
+    controller.abort();
+    await expect(pending).resolves.toEqual({
+      status: "unconfirmed",
+      reason: "running",
+      jobId: "job-11",
+      host: "api.kraken.com",
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init?.signal?.aborted).toBe(true);
+  });
+
+  it("stops a dataset read that never answers, and leaves the finished job for Check again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    const { calls } = hangingReads("job-12", (url) => url === "/api/v1/jobs/job-12/dataset");
+
+    const pending = loadPriceData({ venue: "coinbase", pair: "SOL-USD" }, "1h");
+    await vi.advanceTimersByTimeAsync(PRICE_DATA_READ_MS);
+    await expect(pending).resolves.toEqual({
+      status: "unconfirmed",
+      reason: "unreadable",
+      jobId: "job-12",
+      host: "api.coinbase.com",
+    });
+    expect(calls.map((c) => c.url)).toEqual(["/api/v1/data/jobs", "/api/v1/jobs/job-12", "/api/v1/jobs/job-12/dataset"]);
+    expect(calls[2].init?.signal?.aborted).toBe(true);
+  });
+
+  it("stops a post that never answers, and says so without claiming nothing was loaded", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    const { calls } = hangingReads("job-13", (url) => url === "/api/v1/data/jobs");
+
+    const pending = loadPriceData({ venue: "kraken", pair: "SOLUSD" }, "1h");
+    await vi.advanceTimersByTimeAsync(PRICE_DATA_READ_MS);
+    await expect(pending).resolves.toEqual({ status: "failed", message: "The workstation did not answer in time." });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init?.signal?.aborted).toBe(true);
   });
 
   it("checks the same job again without posting another", async () => {
