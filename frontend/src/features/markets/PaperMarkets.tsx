@@ -33,25 +33,36 @@ async function sendCommand(action: Command, body: Record<string, unknown>): Prom
 
 // The workstation holds a run's lock while it arms that run, and the arm's
 // refresh remounts every run card. That run's card waits for the arm, so it
-// cannot meet a busy refusal that the remount would then erase.
+// cannot meet a busy refusal that the remount would then erase. The other
+// way round, an arm waits for a command already on that run's card: its
+// remount would drop the command's reply or refusal.
 const arming = new Map<string, number>();
+const commanding = new Map<string, number>();
 const armingListeners = new Set<() => void>();
+
+const COMMAND_PENDING =
+  "A command on this run is still waiting for the workstation. Start the run again once its card shows the reply.";
 
 function subscribeArming(listener: () => void) {
   armingListeners.add(listener);
   return () => { armingListeners.delete(listener); };
 }
 
+function count(marks: Map<string, number>, runId: string, by: number) {
+  const left = (marks.get(runId) ?? 0) + by;
+  if (left > 0) marks.set(runId, left); else marks.delete(runId);
+}
+
 async function armRun(runId: string, body: Record<string, unknown>, started: () => void) {
-  arming.set(runId, (arming.get(runId) ?? 0) + 1);
+  if (commanding.has(runId)) throw new Error(COMMAND_PENDING);
+  count(arming, runId, 1);
   armingListeners.forEach(listener => listener());
   try {
     await sendCommand("arm", body);
     // Queue the remount before the card's controls come back.
     started();
   } finally {
-    const left = (arming.get(runId) ?? 1) - 1;
-    if (left > 0) arming.set(runId, left); else arming.delete(runId);
+    count(arming, runId, -1);
     armingListeners.forEach(listener => listener());
   }
 }
@@ -144,7 +155,7 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
   const waiting = !!action || armInFlight;
   async function command(next: Command) {
     if (pending.current || arming.has(run.run_id)) return;
-    pending.current = true; setAction(next); setError("");
+    pending.current = true; count(commanding, run.run_id, 1); setAction(next); setError("");
     try {
       const body: Record<string, string> = { run_id: run.run_id };
       if (next === "tick") body.request_id = tickKey(run.run_id);
@@ -154,7 +165,7 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
       onChange();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to confirm the paper command.");
-    } finally { pending.current = false; setAction(null); }
+    } finally { pending.current = false; count(commanding, run.run_id, -1); setAction(null); }
   }
   return <article className="market-run" aria-label={run.run_id}>
     <h3>{run.run_id}</h3>

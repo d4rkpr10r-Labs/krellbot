@@ -20,10 +20,16 @@ const snapshot = { origin: "Polymarket public data", observed_at_ms: 17300000000
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.sessionStorage.clear(); window.history.replaceState({}, "", "/"); });
 
-/** A workstation that holds the run's lock while an arm is in flight, as `TickLock` does. */
-function workstation() {
+/**
+ * A workstation that holds the run's lock while an arm is in flight, as `TickLock` does.
+ * With `deferTick`, a check's reply waits until the test delivers it: the server has
+ * released the run's lock, but the reply has not reached the card yet.
+ */
+function workstation({ deferTick = false } = {}) {
   const lock = { release: null as null | (() => void) };
   const ticks: string[] = [];
+  const arms: string[] = [];
+  const tickReply = { deliver: null as null | (() => void) };
   let current: Record<string, unknown> = run;
   const fetch = vi.fn(async (path: string) => {
     if (path.startsWith("/api/v1/markets/prediction/" + market + "/book?")) {
@@ -34,7 +40,17 @@ function workstation() {
     }
     if (path === "/api/v1/prediction-paper/runs") return Response.json({ runs: [current] });
     if (path === "/api/v1/prediction-paper/arm") {
+      arms.push("arm");
       return new Promise<Response>(resolve => { lock.release = () => { lock.release = null; resolve(Response.json(current)); }; });
+    }
+    if (path === "/api/v1/prediction-paper/tick" && deferTick && !tickReply.deliver && ticks.length === 0) {
+      ticks.push("refused");
+      return new Promise<Response>(resolve => {
+        tickReply.deliver = () => {
+          tickReply.deliver = null;
+          resolve(Response.json({ error: { code: "prediction_paper_refused", message: "The market's book is empty." } }, { status: 400 }));
+        };
+      });
     }
     if (path === "/api/v1/prediction-paper/tick") {
       if (lock.release) {
@@ -47,7 +63,7 @@ function workstation() {
     }
     throw new Error("Unexpected route " + path);
   });
-  return { fetch, ticks, finishArm: () => lock.release?.() };
+  return { fetch, ticks, arms, finishArm: () => lock.release?.(), deliverTick: () => tickReply.deliver?.() };
 }
 
 async function openContractWithRun(station: ReturnType<typeof workstation>) {
@@ -110,4 +126,61 @@ it("Check market now waits while the forecast form re-arms the same run ID", asy
   ]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
   fireEvent.click(screen.getByRole("button", { name: "Start paper run" }));
   await checkDuringAndAfterArm(station, card);
+});
+
+/** Check market now first; the re-arm waits for that check's reply instead of erasing it. */
+async function armDuringAndAfterCheck(station: ReturnType<typeof workstation>, card: HTMLElement, start: () => void, refusal: () => Promise<HTMLElement>) {
+  fireEvent.click(within(card).getByRole("button", { name: "Check market now" }));
+  expect(within(card).getByRole("status").textContent).toBe("Waiting for the workstation…");
+  expect(station.ticks).toEqual(["refused"]);
+
+  start();
+  expect((await refusal()).textContent).toBe(
+    "A command on this run is still waiting for the workstation. Start the run again once its card shows the reply.",
+  );
+  expect(station.arms).toEqual([]);
+
+  // The check's reply reaches the same card, and stays there.
+  station.deliverTick();
+  await waitFor(() => expect(within(card).getByRole("alert").textContent).toBe("The market's book is empty."));
+  expect(screen.getByRole("article", { name: run.run_id })).toBe(card);
+  expect((within(card).getByRole("button", { name: "Check market now" }) as HTMLButtonElement).disabled).toBe(false);
+
+  // Once the card has its reply, the same run arms as before.
+  start();
+  await waitFor(() => expect(station.arms).toEqual(["arm"]));
+  station.finishArm();
+  await waitFor(() => expect(screen.getByRole("article", { name: run.run_id })).not.toBe(card));
+}
+
+it("a pack re-arm waits for a check already on its run's card, so the check's refusal is not lost", async () => {
+  const station = workstation({ deferTick: true });
+  const card = await openContractWithRun(station);
+  fireEvent.change(screen.getByLabelText("Strategy setup"), { target: { value: "pack" } });
+  const contents = JSON.stringify(pack);
+  const file = Object.assign(new File([contents], "strategy.json"), { text: async () => contents });
+  fireEvent.change(screen.getByLabelText("Strategy pack JSON"), { target: { files: [file] } });
+  const startButton = await screen.findByRole("button", { name: "Start paper run from pack" });
+  await armDuringAndAfterCheck(
+    station, card,
+    () => fireEvent.click(startButton),
+    () => screen.findByText(/^A command on this run is still waiting/),
+  );
+});
+
+it("a forecast-form re-arm of the same run ID waits for a check already on its card", async () => {
+  const station = workstation({ deferTick: true });
+  const card = await openContractWithRun(station);
+  const local = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  const now = Date.now();
+  for (const [label, value] of [
+    ["Run ID", run.run_id], ["Paper capital (maximum run loss)", "12"], ["Maximum contracts per order", "2.5"],
+    ["YES probability (0 to 1)", "0.61"], ["Minimum edge (0 to below 1)", "0.04"], ["Estimate source", "unit forecast"],
+    ["Estimate observed (local time)", local(now - 3_600_000)], ["Estimate expires (local time)", local(now + 3_600_000)],
+  ]) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  await armDuringAndAfterCheck(
+    station, card,
+    () => fireEvent.click(screen.getByRole("button", { name: "Start paper run" })),
+    () => screen.findByText(/^A command on this run is still waiting/),
+  );
 });
