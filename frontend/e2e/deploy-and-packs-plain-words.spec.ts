@@ -100,7 +100,7 @@ for (const viewport of VIEWPORTS) {
 
     const table = page.getByTestId("live-preflight-paper-only-venues");
     await expect(table).toBeVisible();
-    await expect(table.locator("tbody tr")).toHaveCount(18);
+    await expect(table.locator("tbody tr")).toHaveCount(24);
     await expect(table.locator("thead th")).toHaveText(["Venue", "Live status"]);
     await expect(page.getByTestId("live-preflight-venue-kraken")).toContainText(
       "Qualified for live trading",

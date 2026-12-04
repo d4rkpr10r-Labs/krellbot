@@ -43,6 +43,74 @@ const PAPER_ONLY_UNCHECKED: LiveGuardrailsView = {
   ],
 };
 
+const LIVE_ENABLED_RAILS = [
+  {
+    id: "paper_only_rail",
+    active: false,
+    blocking: false,
+    code: null,
+    message: "paper-only rail is not set for this release",
+  },
+  { id: "kill_switch", active: true, blocking: false, code: null, message: "kill switch clear" },
+  { id: "grant_expiry", active: true, blocking: false, code: null, message: "live grant active" },
+];
+
+/** A live-enabled build with an active grant, checked against a revision. */
+const LIVE_ENABLED_CHECKED: LiveGuardrailsView = {
+  venue: "kraken",
+  ok: true,
+  code: "ok",
+  message: "live guardrails clear",
+  blocking_codes: [],
+  rails: [
+    ...LIVE_ENABLED_RAILS,
+    {
+      id: "stop_required",
+      active: true,
+      blocking: false,
+      code: null,
+      message: "pack stop present and positive",
+      detail: { checked: true, stop_present: true, stop_ok: true },
+    },
+    {
+      id: "max_account_pct",
+      active: true,
+      blocking: false,
+      code: null,
+      message: "max_account_pct=5",
+      detail: { checked: true, max_account_pct: 5, max_account_pct_ok: true },
+    },
+  ],
+};
+
+/** The same build with no revision: nothing blocks, but two rails are unchecked. */
+const LIVE_ENABLED_NO_REVISION: LiveGuardrailsView = {
+  venue: "kraken",
+  ok: true,
+  code: "ok",
+  message: "live guardrails clear",
+  blocking_codes: [],
+  rails: [
+    ...LIVE_ENABLED_RAILS,
+    {
+      id: "stop_required",
+      active: true,
+      blocking: false,
+      code: null,
+      message: "live arm requires a pack stop (provide revision to check)",
+      detail: { checked: false },
+    },
+    {
+      id: "max_account_pct",
+      active: true,
+      blocking: false,
+      code: null,
+      message: "live arm requires max_account_pct > 0 (provide revision to check)",
+      detail: { checked: false },
+    },
+  ],
+};
+
 function clientReturning(view: LiveGuardrailsView): LiveGuardrailsClient {
   return { getLiveGuardrails: vi.fn().mockResolvedValue(view) };
 }
@@ -90,16 +158,32 @@ describe("Live guardrails in plain sentences", () => {
     );
   });
 
-  it("says Ready when every guardrail is clear", async () => {
-    render(
-      <LiveGuardrails
-        client={clientReturning({ ok: true, code: "ok", blocking_codes: [], rails: [] })}
-      />,
-    );
+  it("says Ready when every guardrail is clear and checked", async () => {
+    render(<LiveGuardrails client={clientReturning(LIVE_ENABLED_CHECKED)} />);
     const verdict = await screen.findByTestId("live-guardrails-ok");
     expect(verdict.textContent).toBe("Ready: every guardrail is clear.");
     expect(verdict.getAttribute("data-ok")).toBe("true");
+    expect(verdict.getAttribute("data-verdict")).toBe("ready");
     expect(screen.queryByTestId("live-guardrails-blocking")).toBeNull();
+  });
+
+  it("never says Ready while the strategy's rails are unchecked, even when nothing blocks", async () => {
+    render(<LiveGuardrails client={clientReturning(LIVE_ENABLED_NO_REVISION)} />);
+    const verdict = await screen.findByTestId("live-guardrails-ok");
+    expect(verdict.textContent).toBe("Strategy not checked: enter a revision ID.");
+    expect(verdict.getAttribute("data-verdict")).toBe("unchecked");
+    expect(verdict.className).not.toContain("result-line--ok");
+    const result = screen.getByTestId("live-guardrails-result");
+    expect(visibleText(result)).not.toContain("Ready");
+    for (const id of ["stop_required", "max_account_pct"]) {
+      expect(screen.getByTestId(`live-guardrails-rail-${id}`).getAttribute("data-state")).toBe(
+        "unchecked",
+      );
+    }
+    // The engine's own result is kept, in Details.
+    expect(verdict.getAttribute("data-ok")).toBe("true");
+    const details = screen.getByTestId("live-guardrails-details");
+    expect(details.textContent).toContain("live guardrails clear");
   });
 
   it("gives every engine guardrail code a sentence and falls back for a new one", () => {

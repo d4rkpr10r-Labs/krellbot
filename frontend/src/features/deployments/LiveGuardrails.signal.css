@@ -152,6 +152,12 @@
 }
 
 .kbot-feature__live-guardrails-root
+  .kbot-feature__live-guardrails-root__result-line--unchecked {
+  color: var(--text, #e9f0f5);
+  font-weight: 700;
+}
+
+.kbot-feature__live-guardrails-root
   .kbot-feature__live-guardrails-root__result-line--refused {
   color: var(--danger-text, #e0a296);
   font-weight: 700;
