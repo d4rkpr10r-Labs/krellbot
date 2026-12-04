@@ -167,11 +167,32 @@ function lowerFirst(text: string): string {
   return text.length === 0 ? text : text[0].toLowerCase() + text.slice(1);
 }
 
+type Verdict = "ready" | "unchecked" | "not_ready";
+
+/**
+ * The engine's `ok` only means nothing blocks. A rail it could not check (no
+ * revision given) is not clear, so the verdict says Ready only when every
+ * rail was checked. The engine's own `ok` stays in Details.
+ */
+function verdictOf(view: LiveGuardrailsView): Verdict {
+  if (view.ok !== true) return "not_ready";
+  const rails = view.rails ?? [];
+  return rails.some((rail) => railState(rail) === "unchecked") ? "unchecked" : "ready";
+}
+
 function verdictSentence(view: LiveGuardrailsView): string {
-  if (view.ok === true) return "Ready: every guardrail is clear.";
+  const verdict = verdictOf(view);
+  if (verdict === "ready") return "Ready: every guardrail is clear.";
+  if (verdict === "unchecked") return "Strategy not checked: enter a revision ID.";
   const first = view.blocking_codes?.[0];
   return first ? `Not ready: ${lowerFirst(guardrailCodeSentence(first))}.` : "Not ready.";
 }
+
+const VERDICT_CLASS: Record<Verdict, string> = {
+  ready: "kbot-feature__live-guardrails-root__result-line--ok",
+  unchecked: "kbot-feature__live-guardrails-root__result-line--unchecked",
+  not_ready: "kbot-feature__live-guardrails-root__result-line--refused",
+};
 
 export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
   const [revisionId, setRevisionId] = useState("");
@@ -343,13 +364,11 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
         >
           <p
             className={
-              "kbot-feature__live-guardrails-root__result-line " +
-              (view.ok === true
-                ? "kbot-feature__live-guardrails-root__result-line--ok"
-                : "kbot-feature__live-guardrails-root__result-line--refused")
+              "kbot-feature__live-guardrails-root__result-line " + VERDICT_CLASS[verdictOf(view)]
             }
             data-testid="live-guardrails-ok"
             data-ok={view.ok === true ? "true" : "false"}
+            data-verdict={verdictOf(view)}
           >
             {verdictSentence(view)}
           </p>

@@ -3,6 +3,7 @@
  */
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { VENUES } from "../strategies/ownedStrategy";
 import { LivePreflight } from "./LivePreflight";
 
 afterEach(() => {
@@ -57,6 +58,12 @@ describe("LivePreflight Binance honesty", () => {
       ["htx", "HTX", "BTCUSDT"],
       ["btcc", "BTCC", "BTCUSDT"],
       ["cryptocom", "Crypto.com", "BTC-USDT"],
+      ["binanceus", "Binance.US", "BTCUSD"],
+      ["phemex", "Phemex", "BTCUSDT"],
+      ["bingx", "BingX", "BTC-USDT"],
+      ["coinex", "CoinEx", "BTCUSDT"],
+      ["bitmart", "BitMart", "BTC-USDT"],
+      ["weex", "WEEX", "BTCUSDT"],
     ] as const;
     for (const [venue, name, symbol] of paperOnly) {
       const row = screen.getByTestId(`live-preflight-venue-${venue}`);
@@ -66,5 +73,14 @@ describe("LivePreflight Binance honesty", () => {
       expect(row.querySelector(`[title="Venue symbol: ${symbol}"]`)).not.toBeNull();
     }
     expect(table.querySelectorAll("tbody tr")).toHaveLength(2 + paperOnly.length);
+  });
+
+  it("lists every venue a pack may name, so the table is never a partial list", () => {
+    render(<LivePreflight />);
+    const table = screen.getByTestId("live-preflight-paper-only-venues");
+    const rows = Array.from(table.querySelectorAll("tbody tr")).map((row) =>
+      (row.getAttribute("data-testid") ?? "").replace("live-preflight-venue-", ""),
+    );
+    expect([...rows].sort()).toEqual([...VENUES].sort());
   });
 });

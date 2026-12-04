@@ -44,7 +44,8 @@ type VenueLiveStatus = {
 /**
  * Every venue Krellbot trades, with its live status in plain words. Only
  * QUALIFIED_LIVE_VENUES may say "qualified"; every other venue is paper
- * only, and its row says so (M14.7, M23.4).
+ * only, and its row says so (M14.7, M23.4). A test pins these rows to the
+ * pack format's venue list (`VENUES`), so a new venue can't be left out.
  */
 const VENUE_ROWS: ReadonlyArray<Omit<VenueLiveStatus, "qualified">> = [
   { id: "kraken", name: "Kraken", market: "BTC/USD", symbol: "XXBTZUSD" },
@@ -65,6 +66,12 @@ const VENUE_ROWS: ReadonlyArray<Omit<VenueLiveStatus, "qualified">> = [
   { id: "htx", name: "HTX", market: "BTC/USDT", symbol: "BTCUSDT" },
   { id: "btcc", name: "BTCC", market: "BTC/USDT", symbol: "BTCUSDT" },
   { id: "cryptocom", name: "Crypto.com", market: "BTC/USDT", symbol: "BTC-USDT" },
+  { id: "binanceus", name: "Binance.US", market: "BTC/USD", symbol: "BTCUSD" },
+  { id: "phemex", name: "Phemex", market: "BTC/USDT", symbol: "BTCUSDT" },
+  { id: "bingx", name: "BingX", market: "BTC/USDT", symbol: "BTC-USDT" },
+  { id: "coinex", name: "CoinEx", market: "BTC/USDT", symbol: "BTCUSDT" },
+  { id: "bitmart", name: "BitMart", market: "BTC/USDT", symbol: "BTC-USDT" },
+  { id: "weex", name: "WEEX", market: "BTC/USDT", symbol: "BTCUSDT" },
 ];
 
 const VENUE_LIVE_STATUS: ReadonlyArray<VenueLiveStatus> = VENUE_ROWS.map((row) => ({
