@@ -26,6 +26,7 @@ from urllib.parse import urlencode
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 
 from krellbot import config as kb_config
 from krellbot import release_policy
@@ -487,10 +488,32 @@ def _emit_funnel(s: _AppState, event: str, *, sku: str = "") -> None:
 
     transport = s.telemetry_transport
     if transport is None:
-        transport = kb_telemetry.resolve_transport(s.home, None)
+        transport = kb_telemetry.resolve_funnel_transport(s.home, None)
     if transport is None:
         return
     kb_telemetry.maybe_send_funnel(s.home, event, sku=sku, transport=transport)
+
+
+def _funnel_after_response(s: _AppState, events: list[tuple[str, str]]) -> BackgroundTask:
+    """Send ``(event, sku)`` funnel events, in order, after the response (M46.B7).
+
+    The person's response never waits for telemetry. Each event is sent on
+    its own, so one failure never drops the next, and nothing raised here
+    reaches the request: it is logged locally (event name and error type).
+    """
+
+    def send() -> None:
+        import logging
+
+        for event, sku in events:
+            try:
+                _emit_funnel(s, event, sku=sku)
+            except Exception as exc:  # noqa: BLE001 - telemetry must never break checkout
+                logging.getLogger("krellbot.telemetry").warning(
+                    "funnel telemetry %r not sent: %s", event, type(exc).__name__
+                )
+
+    return BackgroundTask(send)
 
 
 def _scheduler_executable(s: _AppState) -> str:
@@ -7728,7 +7751,6 @@ def create_app(
         if not isinstance(sku, str) or not sku:
             return JSONResponse({"detail": "sku is required"}, status_code=400)
 
-        _emit_funnel(s, "checkout_start", sku=sku)
         outcome = checkout_app.start_checkout(
             s.home,
             sku,
@@ -7736,10 +7758,12 @@ def create_app(
             now=int(_app_now(s)),
         )
         funnel_sku = outcome.sku or sku
-        if outcome.status == "paid":
-            _emit_funnel(s, "checkout_success", sku=funnel_sku)
-        else:
-            _emit_funnel(s, "checkout_fail", sku=funnel_sku)
+        # Opt-in funnel events go after the response, so telemetry never
+        # holds up or breaks checkout (M46.B7).
+        funnel = [
+            ("checkout_start", sku),
+            ("checkout_success" if outcome.status == "paid" else "checkout_fail", funnel_sku),
+        ]
         body = {
             "schema_version": SCHEMA_VERSION,
             "status": outcome.status,
@@ -7748,7 +7772,7 @@ def create_app(
             "entitlements": list(outcome.entitlements),
             "session_id": outcome.session_id,
         }
-        return JSONResponse(body, status_code=200)
+        return JSONResponse(body, status_code=200, background=_funnel_after_response(s, funnel))
 
     @app.post("/api/v1/checkout/refund")
     async def checkout_refund(request: Request) -> Response:

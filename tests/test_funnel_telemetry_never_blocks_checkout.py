@@ -1,0 +1,306 @@
+"""Funnel telemetry never blocks checkout (M46.B7).
+
+Pins:
+
+* Checkout answers first. Its opt-in funnel events (``checkout_start``, then
+  ``checkout_success`` or ``checkout_fail``) are posted after the response
+  has been sent, so a slow telemetry host never holds the person up.
+* Every failure is swallowed and logged locally, with the event name and the
+  error's type only. Checkout still answers 200 with its outcome and grants
+  what it grants, and the second event is still tried after the first fails.
+* The default transport gives a funnel post a short timeout.
+* Default stays off: without consent nothing is posted and no transport is
+  built.
+
+Fake payment and telemetry transports only. Nothing leaves this computer.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import http.client
+import json
+import logging
+import threading
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+from krellbot import license as kb_license
+from krellbot import telemetry as kb_telemetry
+from krellbot import tls as kb_tls
+from krellbot.application import checkout as checkout_app
+from tests.test_checkout_funnel_telemetry_opt_in import (
+    SpyTransport,
+    _post,
+    _sample_catalogue,
+    _session_headers,
+)
+from tests.test_ns06_api import TEST_PORT, _ascii_headers, _build_app
+
+SKU = "paid-launch-dca"
+
+
+def _app(home: Path, *, outcome: str = "paid", telemetry_transport=None):
+    kb_license.write_catalogue_cache(home, _sample_catalogue())
+    app = _build_app(home)
+    app.state.krellbot.checkout_transport = checkout_app.FakePaymentTransport(outcome=outcome)
+    app.state.krellbot.telemetry_transport = telemetry_transport
+    return app, _session_headers(app)
+
+
+def _checkout(app, headers) -> tuple[int, dict]:
+    status, _h, body, _c = _post(app, "/api/v1/checkout/start", {"sku": SKU}, headers)
+    return status, json.loads(body)
+
+
+def _checkout_recording(app, headers, log: list[str], on_body_sent=None) -> tuple[int, dict]:
+    """POST checkout, appending ``response_sent`` to ``log`` when the last body part goes out."""
+    body = json.dumps({"sku": SKU}).encode("utf-8")
+    all_headers = [
+        ("Host", f"127.0.0.1:{TEST_PORT}"),
+        ("Content-Type", "application/json"),
+        ("Content-Length", str(len(body))),
+        *headers,
+    ]
+    received = {"done": False}
+    captured: dict = {"status": 500, "body": bytearray()}
+
+    async def receive():
+        if received["done"]:
+            await asyncio.sleep(3600)
+        received["done"] = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            captured["status"] = int(message["status"])
+        elif message["type"] == "http.response.body":
+            captured["body"] += message.get("body", b"")
+            if not message.get("more_body", False):
+                log.append("response_sent")
+                if on_body_sent is not None:
+                    on_body_sent()
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/v1/checkout/start",
+        "raw_path": b"/api/v1/checkout/start",
+        "query_string": b"",
+        "server": ("127.0.0.1", 0),
+        "client": ("127.0.0.1", 12345),
+        "headers": _ascii_headers(all_headers),
+        "root_path": "",
+    }
+    asyncio.run(app(scope, receive, send))
+    return captured["status"], json.loads(bytes(captured["body"]))
+
+
+class _OrderedSpy(SpyTransport):
+    def __init__(self, log: list[str]) -> None:
+        super().__init__()
+        self.log = log
+
+    def post(self, url: str, body: bytes, headers: dict) -> object:
+        self.log.append(json.loads(body.decode("utf-8"))["event"])
+        return super().post(url, body, headers)
+
+
+class _Raising:
+    def __init__(self, exc: BaseException) -> None:
+        self.exc = exc
+        self.events: list[str] = []
+
+    def post(self, url: str, body: bytes, headers: dict) -> object:
+        self.events.append(json.loads(body.decode("utf-8"))["event"])
+        raise self.exc
+
+
+# ------------------------------------------------------------ after the answer
+
+
+@pytest.mark.parametrize(("outcome", "last"), [("paid", "checkout_success"), ("failed", "checkout_fail")])
+def test_checkout_answers_before_any_funnel_post(outcome, last, home):
+    kb_telemetry.set_enabled(home, True)
+    log: list[str] = []
+    app, headers = _app(home, outcome=outcome, telemetry_transport=_OrderedSpy(log))
+
+    status, body = _checkout_recording(app, headers, log)
+
+    assert status == 200
+    assert body["status"] == outcome
+    assert log == ["response_sent", "checkout_start", last]
+
+
+def test_a_slow_telemetry_host_does_not_hold_the_response(home):
+    kb_telemetry.set_enabled(home, True)
+    release = threading.Event()
+    answered = threading.Event()
+    posted: list[str] = []
+
+    class _Slow:
+        def post(self, url, body, headers):
+            posted.append(json.loads(body.decode("utf-8"))["event"])
+            release.wait(10)
+            return b"{}"
+
+    app, headers = _app(home, telemetry_transport=_Slow())
+    result: dict = {}
+
+    def call():
+        result["answer"] = _checkout_recording(app, headers, [], on_body_sent=answered.set)
+
+    worker = threading.Thread(target=call, daemon=True)
+    worker.start()
+    try:
+        # The person has the whole answer while the first post still hangs.
+        assert answered.wait(10) is True
+        assert release.is_set() is False
+    finally:
+        release.set()
+        worker.join(10)
+    assert worker.is_alive() is False
+    status, body = result["answer"]
+    assert status == 200
+    assert body["status"] == "paid"
+    assert posted == ["checkout_start", "checkout_success"]
+
+
+# ------------------------------------------------------------ failures
+
+
+FAILURES = {
+    "url_error": urllib.error.URLError("unreachable"),
+    "timeout": TimeoutError("timed out"),
+    "socket_timeout": TimeoutError("timed out"),
+    "reset": ConnectionResetError("reset"),
+    "remote_disconnected": http.client.RemoteDisconnected("closed"),
+    "value_error": ValueError("bad url"),
+    "runtime_error": RuntimeError("anything else"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(FAILURES))
+def test_a_failing_funnel_post_never_breaks_checkout(name, home, caplog):
+    kb_telemetry.set_enabled(home, True)
+    install_id = json.loads((home / kb_telemetry.CONFIG_FILE).read_text(encoding="utf-8"))["install_id"]
+    transport = _Raising(FAILURES[name])
+    app, headers = _app(home, telemetry_transport=transport)
+
+    with caplog.at_level(logging.WARNING, logger="krellbot.telemetry"):
+        status, body = _checkout(app, headers)
+
+    assert status == 200
+    assert body["status"] == "paid"
+    assert body["entitlements"] == [SKU]
+    assert checkout_app.read_entitlements(home) == [SKU]
+    # The second event is still tried after the first fails.
+    assert transport.events == ["checkout_start", "checkout_success"]
+    # Logged locally: the event and the error's type, nothing from the payload.
+    messages = [r.getMessage() for r in caplog.records if r.name == "krellbot.telemetry"]
+    assert len(messages) == 2
+    assert "checkout_start" in messages[0] and type(FAILURES[name]).__name__ in messages[0]
+    assert "checkout_success" in messages[1]
+    for message in messages:
+        assert SKU not in message
+        assert install_id not in message
+
+
+def test_an_unreadable_consent_file_never_breaks_checkout(home, monkeypatch, caplog):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("no post without readable consent")
+
+    monkeypatch.setattr(kb_tls, "urlopen", refuse)
+    (home / kb_telemetry.CONFIG_FILE).write_bytes(b"\xff\xfe not json")
+    app, headers = _app(home)
+
+    with caplog.at_level(logging.WARNING, logger="krellbot.telemetry"):
+        status, body = _checkout(app, headers)
+
+    assert status == 200
+    assert body["status"] == "paid"
+
+
+# ------------------------------------------------------------ the default transport
+
+
+def test_the_default_funnel_transport_has_a_short_timeout(home, monkeypatch):
+    kb_telemetry.set_enabled(home, True)
+    timeouts: list[float] = []
+
+    def slow_host(req, timeout=None, **_kwargs):
+        timeouts.append(timeout)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(kb_tls, "urlopen", slow_host)
+    transport = kb_telemetry.resolve_funnel_transport(home, None)
+
+    assert isinstance(transport, kb_telemetry.UrllibTransport)
+    kb_telemetry.maybe_send_funnel(home, "checkout_start", sku=SKU, transport=transport)
+
+    assert timeouts == [kb_telemetry.FUNNEL_TIMEOUT_S]
+    assert 0 < kb_telemetry.FUNNEL_TIMEOUT_S <= 2
+
+
+def test_checkout_through_the_default_transport_survives_a_timeout(home, monkeypatch):
+    kb_telemetry.set_enabled(home, True)
+    timeouts: list[float] = []
+
+    def slow_host(req, timeout=None, **_kwargs):
+        timeouts.append(timeout)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(kb_tls, "urlopen", slow_host)
+    app, headers = _app(home)
+
+    status, body = _checkout(app, headers)
+
+    assert status == 200
+    assert body["status"] == "paid"
+    assert timeouts == [kb_telemetry.FUNNEL_TIMEOUT_S, kb_telemetry.FUNNEL_TIMEOUT_S]
+
+
+NETWORK_FAILURES = {
+    "url_error": urllib.error.URLError("x"),
+    "timeout": TimeoutError("x"),
+    "reset": ConnectionResetError("x"),
+    "remote_disconnected": http.client.RemoteDisconnected("x"),
+    "value_error": ValueError("x"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(NETWORK_FAILURES))
+def test_the_default_transport_swallows_network_failures(name, monkeypatch):
+    exc = NETWORK_FAILURES[name]
+
+    def failing(req, timeout=None, **_kwargs):
+        raise exc
+
+    monkeypatch.setattr(kb_tls, "urlopen", failing)
+
+    assert kb_telemetry.UrllibTransport(timeout=1).post("https://example.invalid/t", b"{}", {}) is None
+
+
+# ------------------------------------------------------------ default off
+
+
+def test_default_off_posts_nothing_and_builds_no_transport(home, monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("telemetry is off")
+
+    monkeypatch.setattr(kb_tls, "urlopen", refuse)
+    spy = SpyTransport()
+    app, headers = _app(home, telemetry_transport=spy)
+
+    status, body = _checkout(app, headers)
+
+    assert status == 200
+    assert body["status"] == "paid"
+    assert spy.bodies == []
+    assert kb_telemetry.is_enabled(home) is False
+    assert kb_telemetry.resolve_funnel_transport(home, None) is None

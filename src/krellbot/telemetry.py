@@ -16,11 +16,19 @@ the precise size of a trade never leaves the machine.
 
 Funnel payloads carry only `FUNNEL_PAYLOAD_KEYS` — never keys, secrets,
 session ids, or strategy source.
+
+A funnel post never blocks or breaks checkout (M46.B7): the workstation
+sends it after the checkout response, through a transport with a short
+timeout (`FUNNEL_TIMEOUT_S`), and `maybe_send_funnel` swallows every
+failure and logs it locally (the `krellbot.telemetry` logger: the event
+name and the error's type, never the payload). Nothing is retried or queued.
 """
 
 from __future__ import annotations
 
+import http.client
 import json
+import logging
 import math
 import urllib.error
 import urllib.request
@@ -32,6 +40,11 @@ from krellbot import paths as kb_paths
 
 DEFAULT_URL = "https://krellbot.dev/api/telemetry"
 CONFIG_FILE = "telemetry.json"
+
+# Seconds a funnel post may take before it is dropped (M46.B7).
+FUNNEL_TIMEOUT_S = 2.0
+
+_LOG = logging.getLogger("krellbot.telemetry")
 
 PAYLOAD_KEYS: tuple[str, ...] = (
     "install_id",
@@ -231,6 +244,15 @@ def resolve_transport(home: Path, transport: Transport | None) -> Transport | No
     return UrllibTransport()
 
 
+def resolve_funnel_transport(home: Path, transport: Transport | None) -> Transport | None:
+    """Like `resolve_transport`, with the funnel's short timeout (`FUNNEL_TIMEOUT_S`)."""
+    if transport is not None:
+        return transport
+    if not is_enabled(home):
+        return None
+    return UrllibTransport(timeout=FUNNEL_TIMEOUT_S)
+
+
 def _payload(fill: dict, install_id: str) -> dict | None:
     """Keep only the eleven allowed keys. Extra fields are dropped, not sent."""
     out = {"install_id": install_id}
@@ -298,18 +320,25 @@ def maybe_send_funnel(
     The transport is never touched while telemetry is disabled. The body
     carries only ``FUNNEL_PAYLOAD_KEYS`` — never keys, secrets, session
     ids, or strategy source.
+
+    It never raises: a consent file that cannot be read, or a post that
+    fails or times out, is logged locally (event name and error type only)
+    and dropped.
     """
-    data = _load(home)
-    if not data.get("enabled"):
-        return
-    install_id = str(data.get("install_id") or "")
-    body_obj = _funnel_payload(event, install_id, sku)
-    if body_obj is None:
-        return
-    url = str(data.get("url") or DEFAULT_URL)
-    body = json.dumps(body_obj, sort_keys=True).encode("utf-8")
-    headers = {"content-type": "application/json", "user-agent": "krellbot/0.1"}
-    transport.post(url, body, headers)
+    try:
+        data = _load(home)
+        if not data.get("enabled"):
+            return
+        install_id = str(data.get("install_id") or "")
+        body_obj = _funnel_payload(event, install_id, sku)
+        if body_obj is None:
+            return
+        url = str(data.get("url") or DEFAULT_URL)
+        body = json.dumps(body_obj, sort_keys=True).encode("utf-8")
+        headers = {"content-type": "application/json", "user-agent": "krellbot/0.1"}
+        transport.post(url, body, headers)
+    except Exception as exc:  # noqa: BLE001 - telemetry must never break checkout
+        _LOG.warning("funnel telemetry %r not sent: %s", event, type(exc).__name__)
 
 
 class UrllibTransport:
@@ -325,6 +354,7 @@ class UrllibTransport:
         try:
             with urlopen(req, timeout=self._timeout) as res:
                 return res.read()
-        except urllib.error.URLError:
-            # Telemetry is best-effort. A failed POST must not crash the tick.
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
+            # Telemetry is best-effort. A failed or timed-out POST must not
+            # crash the tick or hold up checkout.
             return None
