@@ -2144,7 +2144,9 @@ def _resolve_obligations(
     ``stop_outcome`` when it has one (the reference ``place_stop`` sent it
     under), else ``order_outcome``. An authoritative ``open`` is that stop's
     success: it rests, so the obligation is retired. For entries and exits
-    ``open`` is no outcome.
+    ``open`` is no outcome. A stop that executed is journaled with the ids of
+    the snapshot's fills that name it (live outcomes carry none), so the
+    tick's ``_stop_fills_for`` never credits those fills a second time.
     """
     view = kb_obligations.read_obligations(home)
     if not view.available:
@@ -2185,7 +2187,15 @@ def _resolve_obligations(
         )
         stop_resting = outcome.status == "open" and intent.kind == "stop" and outcome.authoritative
         needs_accounting = outcome.status in ("filled", "partial") or stop_resting
-        if needs_accounting and not _account_intent(home, intent, outcome, venue=venue, journal=journal, now=now):
+        if needs_accounting and not _account_intent(
+            home,
+            intent,
+            outcome,
+            venue=venue,
+            journal=journal,
+            now=now,
+            fills=getattr(snap, "recent_fills", None) or [],
+        ):
             continue  # no durable owner context: never assign it to whoever is armed now
         if outcome.status == "absent" and outcome.authoritative:
             kb_obligations.record_resolution(
@@ -2205,13 +2215,33 @@ def _resolve_obligations(
             )
 
 
-def _account_intent(home: Path, intent, outcome: OrderOutcome, *, venue: str, journal, now: float) -> bool:
-    """Journal the executed quantity of ``intent`` once; False without owner context."""
+def _account_intent(
+    home: Path, intent, outcome: OrderOutcome, *, venue: str, journal, now: float, fills: list = ()
+) -> bool:
+    """Journal the executed quantity of ``intent`` once; False without owner context.
+
+    For a repaired stop, ``fills`` (the venue snapshot's recent fills) gives
+    the fills that name its coid. Their ids are journaled with its
+    ``stop_qty`` (``stop_fill_ids``), so the tick's ``_stop_fills_for`` skips
+    them. One the tick has already credited as this identity's stop fill is
+    part of what was journaled, so it is never counted twice.
+    """
     field = _QTY_FIELD_FOR_INTENT.get(intent.kind or "")
     if field is None or intent.pack_id is None or intent.mode is None:
         return False
     already, already_ids = _accounted_for(home, intent.coid, field)
     has_record = already > 0 or bool(already_ids) or _has_resolved_record(home, intent.coid)
+    used_ids: list[str] = []
+    if intent.kind == "stop":
+        identity = OwnershipIdentity(pack_id=intent.pack_id, venue=venue, pair=intent.pair, mode=intent.mode)
+        _order_coids, credited = stop_fill_history(home, identity)
+        for fill_id, qty in _fills_naming(intent, fills):
+            if fill_id in already_ids or fill_id in used_ids:
+                continue
+            if fill_id in credited:
+                already += qty  # the tick credited it as this stop's fill
+            else:
+                used_ids.append(fill_id)
     delta = outcome.filled_qty - already
     if delta <= 0 and has_record:
         return True
@@ -2230,7 +2260,8 @@ def _account_intent(home: Path, intent, outcome: OrderOutcome, *, venue: str, jo
         # Entry and repaired-stop coids own their protective stop's later fill.
         detail["entry_coid"] = intent.coid
     if intent.kind == "stop":
-        new_ids = [i for i in outcome.fill_ids if i and i not in already_ids]
+        new_ids = [i for i in (*outcome.fill_ids, *used_ids) if i and i not in already_ids]
+        new_ids = list(dict.fromkeys(new_ids))
         if new_ids:
             detail["stop_fill_ids"] = new_ids
     journal(
@@ -2244,6 +2275,27 @@ def _account_intent(home: Path, intent, outcome: OrderOutcome, *, venue: str, jo
         }
     )
     return True
+
+
+def _fills_naming(intent, fills: list) -> list[tuple[str, Decimal]]:
+    """``(fill id, qty)`` of the sells on the intent's pair whose venue order is the intent's coid."""
+    named: list[tuple[str, Decimal]] = []
+    for fill in fills:
+        fill_id = getattr(fill, "id", "")
+        if (
+            not fill_id
+            or getattr(fill, "order_coid", None) != intent.coid
+            or getattr(fill, "side", "") != "sell"
+            or getattr(fill, "pair", None) != intent.pair
+        ):
+            continue
+        try:
+            qty = Decimal(str(fill.qty))
+        except (ArithmeticError, ValueError):
+            continue
+        if qty.is_finite() and qty > 0:
+            named.append((fill_id, qty))
+    return named
 
 
 def _accounted_for(home: Path, coid: str, field: str) -> tuple[Decimal, set[str]]:
