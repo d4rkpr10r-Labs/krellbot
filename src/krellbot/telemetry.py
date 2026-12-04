@@ -22,6 +22,10 @@ sends it after the checkout response, through a transport with a short
 timeout (`FUNNEL_TIMEOUT_S`), and `maybe_send_funnel` swallows every
 failure and logs it locally (the `krellbot.telemetry` logger: the event
 name and the error's type, never the payload). Nothing is retried or queued.
+The funnel's transport raises a network failure rather than hiding it, so
+it is logged too; the fill transport stays best-effort. A consent file that
+exists but cannot be read or parsed is logged and nothing is sent, while a
+missing or disabled one is quietly off.
 """
 
 from __future__ import annotations
@@ -115,6 +119,22 @@ def _load(home: Path) -> dict:
     except (OSError, json.JSONDecodeError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _load_consent(home: Path) -> dict:
+    """Read consent for a funnel post, telling off apart from unreadable.
+
+    A missing file is consent off (``{}``). A file that exists but cannot be
+    read, is not JSON, or is not an object raises, so the funnel sender logs
+    it and sends nothing, instead of reading it as quietly off (M46.B7).
+    """
+    p = _path(home)
+    if not p.exists():
+        return {}
+    data = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise TypeError("telemetry consent is not a JSON object")
+    return data
 
 
 def _save(home: Path, data: dict) -> None:
@@ -245,12 +265,17 @@ def resolve_transport(home: Path, transport: Transport | None) -> Transport | No
 
 
 def resolve_funnel_transport(home: Path, transport: Transport | None) -> Transport | None:
-    """Like `resolve_transport`, with the funnel's short timeout (`FUNNEL_TIMEOUT_S`)."""
+    """Like `resolve_transport`, with the funnel's short timeout (`FUNNEL_TIMEOUT_S`).
+
+    The transport raises a network failure instead of returning ``None``, so
+    the funnel sender can log it. A consent file that cannot be read raises
+    here too, and the caller logs it and sends nothing.
+    """
     if transport is not None:
         return transport
-    if not is_enabled(home):
+    if not _load_consent(home).get("enabled"):
         return None
-    return UrllibTransport(timeout=FUNNEL_TIMEOUT_S)
+    return UrllibTransport(timeout=FUNNEL_TIMEOUT_S, raise_errors=True)
 
 
 def _payload(fill: dict, install_id: str) -> dict | None:
@@ -326,7 +351,7 @@ def maybe_send_funnel(
     and dropped.
     """
     try:
-        data = _load(home)
+        data = _load_consent(home)
         if not data.get("enabled"):
             return
         install_id = str(data.get("install_id") or "")
@@ -342,10 +367,16 @@ def maybe_send_funnel(
 
 
 class UrllibTransport:
-    """Default transport used by the CLI. Tests inject their own."""
+    """Default transport used by the CLI. Tests inject their own.
 
-    def __init__(self, *, timeout: float = 10.0) -> None:
+    By default a failed post returns ``None`` (the fill hook is best-effort).
+    With ``raise_errors`` it raises instead, so the funnel sender can log the
+    failure's type (M46.B7).
+    """
+
+    def __init__(self, *, timeout: float = 10.0, raise_errors: bool = False) -> None:
         self._timeout = timeout
+        self._raise_errors = raise_errors
 
     def post(self, url: str, body: bytes, headers: dict) -> object:
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
@@ -356,5 +387,8 @@ class UrllibTransport:
                 return res.read()
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
             # Telemetry is best-effort. A failed or timed-out POST must not
-            # crash the tick or hold up checkout.
+            # crash the tick or hold up checkout. The funnel's sender catches
+            # and logs what this re-raises.
+            if self._raise_errors:
+                raise
             return None

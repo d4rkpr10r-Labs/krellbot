@@ -8,7 +8,11 @@ Pins:
 * Every failure is swallowed and logged locally, with the event name and the
   error's type only. Checkout still answers 200 with its outcome and grants
   what it grants, and the second event is still tried after the first fails.
-* The default transport gives a funnel post a short timeout.
+* The default transport gives a funnel post a short timeout, and a real
+  network failure through it is logged too, not swallowed silently. The fill
+  transport stays best-effort.
+* A consent file that exists but cannot be read or parsed is logged and
+  nothing is sent. A missing or disabled one is quiet.
 * Default stays off: without consent nothing is posted and no transport is
   built.
 
@@ -211,19 +215,87 @@ def test_a_failing_funnel_post_never_breaks_checkout(name, home, caplog):
         assert install_id not in message
 
 
-def test_an_unreadable_consent_file_never_breaks_checkout(home, monkeypatch, caplog):
+def _telemetry_warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "krellbot.telemetry"]
+
+
+def _write_unreadable(home: Path) -> None:
+    # A directory where the file should be: it exists but cannot be read.
+    (home / kb_telemetry.CONFIG_FILE).mkdir()
+
+
+CORRUPT_CONSENT = {
+    "not_utf8": (
+        lambda home: (home / kb_telemetry.CONFIG_FILE).write_bytes(b"\xff\xfe not json"),
+        "UnicodeDecodeError",
+    ),
+    "not_json": (
+        lambda home: (home / kb_telemetry.CONFIG_FILE).write_text("{enabled: true", encoding="utf-8"),
+        "JSONDecodeError",
+    ),
+    "not_an_object": (
+        lambda home: (home / kb_telemetry.CONFIG_FILE).write_text("[true]", encoding="utf-8"),
+        "TypeError",
+    ),
+    "unreadable": (_write_unreadable, "IsADirectoryError"),
+}
+
+
+@pytest.mark.parametrize("injected", [False, True], ids=["default_transport", "injected_transport"])
+@pytest.mark.parametrize("name", sorted(CORRUPT_CONSENT))
+def test_a_corrupt_consent_file_is_logged_and_nothing_is_sent(name, injected, home, monkeypatch, caplog):
     def refuse(*_args, **_kwargs):
         raise AssertionError("no post without readable consent")
 
     monkeypatch.setattr(kb_tls, "urlopen", refuse)
-    (home / kb_telemetry.CONFIG_FILE).write_bytes(b"\xff\xfe not json")
-    app, headers = _app(home)
+    write, error_type = CORRUPT_CONSENT[name]
+    write(home)
+    spy = SpyTransport() if injected else None
+    app, headers = _app(home, telemetry_transport=spy)
 
     with caplog.at_level(logging.WARNING, logger="krellbot.telemetry"):
         status, body = _checkout(app, headers)
 
     assert status == 200
     assert body["status"] == "paid"
+    assert checkout_app.read_entitlements(home) == [SKU]
+    if spy is not None:
+        assert spy.bodies == []
+    # One warning per event: the event and the error's type, nothing else.
+    messages = _telemetry_warnings(caplog)
+    assert len(messages) == 2
+    assert "checkout_start" in messages[0] and "checkout_success" in messages[1]
+    for message in messages:
+        assert error_type in message
+        assert SKU not in message
+
+
+CONSENT_OFF = {
+    "missing": lambda home: None,
+    "disabled": lambda home: kb_telemetry.set_enabled(home, False),
+}
+
+
+@pytest.mark.parametrize("injected", [False, True], ids=["default_transport", "injected_transport"])
+@pytest.mark.parametrize("name", sorted(CONSENT_OFF))
+def test_absent_or_disabled_consent_is_quiet(name, injected, home, monkeypatch, caplog):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("telemetry is off")
+
+    monkeypatch.setattr(kb_tls, "urlopen", refuse)
+    CONSENT_OFF[name](home)
+    spy = SpyTransport() if injected else None
+    app, headers = _app(home, telemetry_transport=spy)
+
+    with caplog.at_level(logging.DEBUG, logger="krellbot.telemetry"):
+        status, body = _checkout(app, headers)
+
+    assert status == 200
+    assert body["status"] == "paid"
+    if spy is not None:
+        assert spy.bodies == []
+    assert _telemetry_warnings(caplog) == []
+    assert kb_telemetry.resolve_funnel_transport(home, None) is None
 
 
 # ------------------------------------------------------------ the default transport
@@ -247,24 +319,6 @@ def test_the_default_funnel_transport_has_a_short_timeout(home, monkeypatch):
     assert 0 < kb_telemetry.FUNNEL_TIMEOUT_S <= 2
 
 
-def test_checkout_through_the_default_transport_survives_a_timeout(home, monkeypatch):
-    kb_telemetry.set_enabled(home, True)
-    timeouts: list[float] = []
-
-    def slow_host(req, timeout=None, **_kwargs):
-        timeouts.append(timeout)
-        raise TimeoutError("timed out")
-
-    monkeypatch.setattr(kb_tls, "urlopen", slow_host)
-    app, headers = _app(home)
-
-    status, body = _checkout(app, headers)
-
-    assert status == 200
-    assert body["status"] == "paid"
-    assert timeouts == [kb_telemetry.FUNNEL_TIMEOUT_S, kb_telemetry.FUNNEL_TIMEOUT_S]
-
-
 NETWORK_FAILURES = {
     "url_error": urllib.error.URLError("x"),
     "timeout": TimeoutError("x"),
@@ -275,7 +329,38 @@ NETWORK_FAILURES = {
 
 
 @pytest.mark.parametrize("name", sorted(NETWORK_FAILURES))
-def test_the_default_transport_swallows_network_failures(name, monkeypatch):
+def test_checkout_through_the_default_transport_logs_a_network_failure(name, home, monkeypatch, caplog):
+    kb_telemetry.set_enabled(home, True)
+    install_id = json.loads((home / kb_telemetry.CONFIG_FILE).read_text(encoding="utf-8"))["install_id"]
+    exc = NETWORK_FAILURES[name]
+    timeouts: list[float] = []
+
+    def failing_host(req, timeout=None, **_kwargs):
+        timeouts.append(timeout)
+        raise exc
+
+    monkeypatch.setattr(kb_tls, "urlopen", failing_host)
+    app, headers = _app(home)
+
+    with caplog.at_level(logging.WARNING, logger="krellbot.telemetry"):
+        status, body = _checkout(app, headers)
+
+    assert status == 200
+    assert body["status"] == "paid"
+    assert checkout_app.read_entitlements(home) == [SKU]
+    assert timeouts == [kb_telemetry.FUNNEL_TIMEOUT_S, kb_telemetry.FUNNEL_TIMEOUT_S]
+    # Each event's failure is logged: the event and the error's type only.
+    messages = _telemetry_warnings(caplog)
+    assert len(messages) == 2
+    assert "checkout_start" in messages[0] and "checkout_success" in messages[1]
+    for message in messages:
+        assert type(exc).__name__ in message
+        assert SKU not in message
+        assert install_id not in message
+
+
+@pytest.mark.parametrize("name", sorted(NETWORK_FAILURES))
+def test_the_fill_transport_stays_best_effort_on_network_failures(name, monkeypatch):
     exc = NETWORK_FAILURES[name]
 
     def failing(req, timeout=None, **_kwargs):
