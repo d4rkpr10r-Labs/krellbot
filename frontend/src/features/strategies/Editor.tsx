@@ -20,9 +20,14 @@ import {
   type OwnedStrategyFormState,
 } from "./ownedStrategy";
 import {
+  buildOwnedDraftCopy,
   copyOriginLabel,
   type OwnedCopyOrigin,
 } from "./ownedDraftCopy";
+import { ArmedRevisionView } from "./ArmedRevisionView";
+import { loadArmedRevision, type ArmedRevision } from "./armedRevision";
+import { createLibraryClient, type LibraryClient } from "./libraryClient";
+import { createFleetHttpClient, type FleetArmedClient } from "../paper/client";
 import { summarizeSaveOutcome } from "./saveOutcomeSummary";
 
 export type { DraftState, DraftSummary, Pack, StrategyClient, ValidationError };
@@ -54,6 +59,12 @@ export type EditorProps = {
    * can explain what the person is looking at.
    */
   onUnsavedDraftChange?: (bytes: string | null) => void;
+  /**
+   * Armed paper and live runs (M46.A1): with no draft open, Strategies
+   * opens the revision a run is using, read-only. Defaults to HTTP clients.
+   */
+  armedRunsClient?: FleetArmedClient;
+  libraryClient?: LibraryClient;
 };
 
 const JSON_ONLY_LINE =
@@ -124,6 +135,8 @@ export function Editor({
   onRevision,
   onOpenInRun,
   onUnsavedDraftChange,
+  armedRunsClient,
+  libraryClient,
 }: EditorProps): JSX.Element {
   const initialRawJson = initial?.bytes ?? copiedDraft?.bytes ?? "";
   const [rawJson, setRawJson] = useState<string>(initialRawJson);
@@ -197,6 +210,75 @@ export function Editor({
   const fileReadToken = useRef(0);
   const invalidatePendingFileRead = (): void => {
     fileReadToken.current += 1;
+  };
+
+  // The revision an armed run is using, shown read-only while no draft is
+  // open (M46.A1). Read once, on a mount that opened no revision and no
+  // copy; a draft the person starts before the read returns wins.
+  const [armed, setArmed] = useState<ArmedRevision | null>(null);
+  const [runningCopyOrigin, setRunningCopyOrigin] = useState<OwnedCopyOrigin | null>(null);
+  const rawJsonRef = useRef(rawJson);
+  rawJsonRef.current = rawJson;
+  const opensDraft = initial !== undefined || copiedDraft !== undefined;
+  const armedSources = useRef<{ runs: FleetArmedClient; library: LibraryClient } | null>(null);
+  if (armedSources.current === null) {
+    armedSources.current = {
+      runs: armedRunsClient ?? createFleetHttpClient(),
+      library: libraryClient ?? createLibraryClient(),
+    };
+  }
+  useEffect(() => {
+    if (opensDraft || armedSources.current === null) {
+      return;
+    }
+    const { runs, library } = armedSources.current;
+    const lifetime = draftLifetime.current;
+    let cancelled = false;
+    loadArmedRevision(runs, library).then(
+      (found) => {
+        if (cancelled || found === null) {
+          return;
+        }
+        if (draftLifetime.current !== lifetime || rawJsonRef.current !== "") {
+          return;
+        }
+        setArmed(found);
+      },
+      () => {
+        // An unreadable fleet or library leaves today's empty draft.
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+    // Mount-only: the Editor remounts for every opened revision or copy.
+  }, []);
+
+  const handleMakeRunningCopy = (): void => {
+    const running = armed?.revision ?? null;
+    if (running === null) {
+      return;
+    }
+    const origin: OwnedCopyOrigin = {
+      revision_id: running.revision_id,
+      state: running.state,
+    };
+    const copy = buildOwnedDraftCopy(running.bytes, origin);
+    const bytes = copy?.bytes ?? running.bytes;
+    const pack = parsePack(bytes);
+    invalidatePendingFileRead();
+    seedFreshDraft();
+    setStarterId(starterIdOf(pack));
+    setOwnedForm(readOwnedStrategy(pack));
+    setRawJson(bytes);
+    setTrackedLastSummary(null);
+    setSeededFresh(true);
+    setImportError(null);
+    setSaveOutcome(null);
+    setSaveError(null);
+    setValidateError(null);
+    setRunningCopyOrigin(origin);
+    setArmed(null);
   };
   const [validateError, setValidateError] = useState<string | null>(null);
 
@@ -544,6 +626,18 @@ export function Editor({
     }
   }, [formSupported, importError]);
 
+  if (armed !== null) {
+    return (
+      <section className="kbot-strategy-editor" role="region" aria-label="Running strategy">
+        <ArmedRevisionView
+          armed={armed}
+          onMakeCopy={handleMakeRunningCopy}
+          onStartNew={() => setArmed(null)}
+        />
+      </section>
+    );
+  }
+
   return (
     <section
       className="kbot-strategy-editor"
@@ -628,6 +722,16 @@ export function Editor({
                   paper markets).
                   Edit it as JSON below; the form will not rewrite it. Imported
                   pack ownership is not verified.
+                </p>
+              ) : null}
+              {runningCopyOrigin && !copiedDraft ? (
+                <p
+                  className="kbot-strategy-editor__copy-origin"
+                  data-testid="editor-copy-origin"
+                >
+                  {lastSummary
+                    ? `Copied from the running revision ${runningCopyOrigin.revision_id}`
+                    : `Copy of the running revision ${runningCopyOrigin.revision_id} — unsaved draft; Save creates a new revision`}
                 </p>
               ) : null}
               {copiedDraft ? (

@@ -1,0 +1,91 @@
+/* The running strategy, read-only (M46.A1). KRELL-SIGNAL-20261010 tokens only. */
+
+.kbot-armed-revision {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.kbot-armed-revision__mode {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--seafoam, #a8d8d1);
+}
+
+.kbot-armed-revision__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.kbot-armed-revision__fact {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kbot-armed-revision__fact dt {
+  color: var(--muted, #abc4d8);
+}
+
+.kbot-armed-revision__fact dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.kbot-armed-revision__fact code,
+.kbot-armed-revision__json {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+}
+
+.kbot-armed-revision__technical {
+  background: var(--surface, #14222e);
+  border: 1px solid var(--line, #22465d);
+  border-radius: 6px;
+  min-width: 0;
+}
+
+.kbot-armed-revision__technical-summary {
+  min-height: 24px;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kbot-armed-revision__technical-summary:focus-visible,
+.kbot-armed-revision__json:focus-visible {
+  outline: 2px solid var(--seafoam, #a8d8d1);
+  outline-offset: 2px;
+}
+
+.kbot-armed-revision__json {
+  margin: 0;
+  padding: 0 14px 14px;
+  max-height: 360px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+  color: var(--text, #e9f0f5);
+}
+
+.kbot-armed-revision__candidates {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+@media (max-width: 640px) {
+  .kbot-armed-revision__technical-summary {
+    min-height: 44px;
+    line-height: 24px;
+  }
+}
