@@ -5,8 +5,8 @@
  * the revision that run uses, read-only: "Running on paper" or "Running
  * live", its rules, and a "Make an editable copy" action. With no armed run,
  * today's empty draft stays as it is. The run's fleet row names the revision
- * it uses by exact bytes (`revision_id`); a run whose pack is not a saved
- * revision names none, even when one of its strategy's revisions was armed
+ * it uses by exact bytes (`revision_id`); a run whose revision can't be
+ * verified names none, even when one of its strategy's revisions was armed
  * before. Fake clients only: no network.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -295,7 +295,7 @@ describe("Strategies shows the exact revision when several were armed", () => {
   });
 });
 
-describe("Strategies names no revision as running when the run's pack is not a saved revision", () => {
+describe("Strategies names no revision as running when the run's revision can't be verified", () => {
   it("shows the run and its one earlier arm, but no rules and no copy, after a different file with the same id was armed", async () => {
     const lib = library(LIBRARY_ROWS);
     render(
@@ -310,7 +310,7 @@ describe("Strategies names no revision as running when the run's pack is not a s
     expect(screen.getByTestId("strategies-armed-mode").textContent).toBe("Running on paper");
     expect(screen.getByTestId("strategies-armed-name").textContent).toBe(RUNNING.label);
     expect(screen.getByTestId("strategies-armed-unknown").textContent).toBe(
-      "This run's rules aren't a saved revision in your library, so they can't be shown here. You armed 1 saved revision of this strategy before; the run doesn't use it.",
+      "Strategies couldn't verify which saved revision this run uses, so its rules aren't shown here. You armed 1 saved revision of this strategy before.",
     );
     expect(screen.getByTestId("strategies-armed-pack-id").textContent).toBe(RUNNING.id);
     expect(view.textContent).toContain("kraken · XXBTZUSD");
@@ -334,7 +334,7 @@ describe("Strategies names no revision as running when the run's pack is not a s
       />,
     );
     expect((await screen.findByTestId("strategies-armed-unknown")).textContent).toContain(
-      "You armed 2 saved revisions of this strategy before; the run uses none of them.",
+      "You armed 2 saved revisions of this strategy before.",
     );
     const listed = within(screen.getByTestId("strategies-armed-candidates")).getAllByRole("listitem");
     expect(listed.map((item) => item.textContent)).toEqual([ARMED_V2, ARMED_V1]);
@@ -366,7 +366,7 @@ describe("the running revision", () => {
     expect(match?.running?.revision_id).toBe(ARMED_V1);
   });
 
-  it("is none when the run's pack is not a saved revision, even with one deployed revision of its strategy", () => {
+  it("is none when the run's revision can't be verified, even with one deployed revision of its strategy", () => {
     for (const revisionId of [null, undefined, "", "rev-not-in-the-library"]) {
       const match = pickArmedRevision(fleetOf([armedRun({ revision_id: revisionId })]), LIBRARY_ROWS);
       expect(match?.running).toBeNull();

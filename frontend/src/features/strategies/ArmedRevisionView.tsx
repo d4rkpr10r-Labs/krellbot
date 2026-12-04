@@ -6,8 +6,8 @@
  * revision: "Make an editable copy" starts a new unsaved draft from its bytes,
  * and "Start a new strategy" opens today's empty draft.
  *
- * The run names its revision by exact bytes. When its pack is not a saved
- * revision, the view names none as running.
+ * The run names its revision by exact bytes. When the workstation can't
+ * verify that the run uses a saved revision, the view names none as running.
  */
 import type { JSX } from "react";
 import "./ArmedRevisionView.signal.css";
@@ -114,14 +114,14 @@ export function ArmedRevisionView({ armed, onMakeCopy, onStartNew }: ArmedRevisi
   );
 }
 
-/** Earlier arms of this strategy are not the run's rules. */
+/** Earlier arms of this strategy, listed without saying which, if any, the run uses. */
 function armedBefore(count: number): string {
   return count === 1
-    ? "You armed 1 saved revision of this strategy before; the run doesn't use it."
-    : `You armed ${count} saved revisions of this strategy before; the run uses none of them.`;
+    ? "You armed 1 saved revision of this strategy before."
+    : `You armed ${count} saved revisions of this strategy before.`;
 }
 
-/** A run of this strategy is armed from a pack that is not a saved revision: name none as running. */
+/** A run of this strategy is armed, but its revision can't be verified: name none as running. */
 function UnknownRevisionView({
   armed,
   onStartNew,
@@ -146,8 +146,8 @@ function UnknownRevisionView({
             {label}
           </h2>
           <p className="kbot-strategy-editor__intro" data-testid="strategies-armed-unknown">
-            This run&apos;s rules aren&apos;t a saved revision in your library, so they can&apos;t be
-            shown here. {armedBefore(previouslyArmed.length)}
+            Strategies couldn&apos;t verify which saved revision this run uses, so its rules
+            aren&apos;t shown here. {armedBefore(previouslyArmed.length)}
           </p>
         </div>
         <div className="kbot-strategy-editor__head-actions">

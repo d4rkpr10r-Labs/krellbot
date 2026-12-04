@@ -9,7 +9,10 @@ revision's bytes.
 - A revision armed from the library is named.
 - A different file with the same pack id, armed by path, is not, even while
   an older revision of that strategy is the only ``deployed`` one.
-- The same bytes armed from a copy elsewhere are that revision.
+- The same bytes armed from a copy elsewhere are that revision, while the
+  copy still holds them. The tick reads the armed file again each time
+  without checking its digest, so a copy edited, or removed, after arming
+  is not named.
 - A stored revision whose bytes no longer hash to its id is not named.
 - An armed record whose hash isn't a sha256 is never looked up.
 """
@@ -104,6 +107,36 @@ def test_the_same_bytes_armed_from_a_copy_are_that_revision(home: Path) -> None:
     rows = _fleet_rows(home)
 
     assert [row["revision_id"] for row in rows] == [revision_id], rows
+
+
+def test_an_armed_copy_edited_after_arming_is_not_the_revision(home: Path) -> None:
+    service = StrategyDraftService(home=home)
+    revision_id = _saved_revision(home, _pack())
+    copy = home / "packs" / "copied.json"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(service.canonical_bytes(revision_id))
+    _arm(home, copy, venue=VENUE, pair=PAIR)
+    copy.write_text(json.dumps(_pack(sma_len=50)), encoding="utf-8")
+
+    rows = _fleet_rows(home)
+
+    assert [row["revision_id"] for row in rows] == [None], rows
+    assert service.canonical_bytes(revision_id) != copy.read_bytes()
+    assert StrategyDraftService(home=home).exists(revision_id)
+
+
+def test_an_armed_copy_removed_after_arming_is_not_the_revision(home: Path) -> None:
+    service = StrategyDraftService(home=home)
+    revision_id = _saved_revision(home, _pack())
+    copy = home / "packs" / "copied.json"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(service.canonical_bytes(revision_id))
+    _arm(home, copy, venue=VENUE, pair=PAIR)
+    copy.unlink()
+
+    rows = _fleet_rows(home)
+
+    assert [row["revision_id"] for row in rows] == [None], rows
 
 
 def test_a_stored_revision_whose_bytes_changed_is_not_named(home: Path) -> None:

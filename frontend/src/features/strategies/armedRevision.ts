@@ -2,13 +2,14 @@
  * Which saved revision an armed run is using (M46.A1).
  *
  * Each armed run's fleet row carries `revision_id`: the saved library revision
- * whose exact bytes the run armed, or `null` when its pack is not one (a file
- * armed by path). Only that id names a revision as running. A revision that is
- * merely `deployed` with the run's pack id may be an older arm, so it is never
- * shown as running.
+ * whose exact bytes the run armed and still reads, or `null` when that can't
+ * be verified (a different file armed by path, or an armed file that is
+ * missing, unreadable or changed since). Only that id names a revision as
+ * running. A revision that is merely `deployed` with the run's pack id may be
+ * an older arm, so it is never shown as running.
  *
  * - A run whose `revision_id` is in the library: that revision, read-only.
- * - A run whose pack is not a saved revision, while saved revisions of its
+ * - A run whose revision can't be verified, while saved revisions of its
  *   strategy were armed before: the run, with no revision named.
  * - Nothing armed, or no armed run the library knows: `null`, and Strategies
  *   opens today's empty draft.
@@ -26,11 +27,11 @@ export type ArmedRevision = {
   packId: string;
   /** The strategy's label, from the running revision or its newest earlier arm; the pack id when it has none. */
   label: string;
-  /** The running revision's bytes. `null` when the run's pack is not a saved revision. */
+  /** The running revision's bytes. `null` when the run's revision can't be verified. */
   revision: OwnedRevisionBytes | null;
   /**
    * Saved revisions of this strategy that were armed before, newest first.
-   * Listed only when `revision` is `null`: the run uses none of them.
+   * Listed only when `revision` is `null`, without naming any as running.
    */
   previouslyArmed: string[];
 };

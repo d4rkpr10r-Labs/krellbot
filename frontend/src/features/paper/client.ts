@@ -433,7 +433,7 @@ export type FleetArmedDeployment = {
   detail_href: string;
   /**
    * The saved library revision this run uses, by exact bytes; `null` when
-   * its pack is not one. Absent when the response doesn't carry it.
+   * that can't be verified. Absent when the response doesn't carry it.
    */
   revision_id?: string | null;
 };

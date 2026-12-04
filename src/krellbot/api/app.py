@@ -1319,15 +1319,21 @@ def _fleet_revision_id(home: Path, record: kb_config.ArmedPack) -> str | None:
 
     A revision's id is the sha256 of its stored bytes, and the armed
     record keeps the sha256 of the file it armed. They are equal only when
-    the run uses exactly that revision's bytes, however it was armed. Any
-    other pack, such as a file armed by path, is ``None``. The id is one
-    the library already lists, so the row discloses nothing new.
+    the run armed exactly that revision's bytes, however it was armed. The
+    tick reads ``record.pack_path`` again each time without checking that
+    digest, so the file there must still hash to it too. Any other pack (a
+    different file armed by path, or an armed file that is missing,
+    unreadable or changed since) is ``None``. The id is one the library
+    already lists, so the row discloses nothing new.
     """
 
     sha = record.pack_sha256
     if not isinstance(sha, str) or _HEX_SHA256.fullmatch(sha) is None:
         return None
     try:
+        armed_now = hashlib.sha256(Path(record.pack_path).read_bytes()).hexdigest()
+        if armed_now != sha:
+            return None
         path = StrategyDraftService(home=home).revision_path(sha)
         stored = hashlib.sha256(path.read_bytes()).hexdigest()
     except (RevisionNotFound, OSError):
@@ -1407,7 +1413,8 @@ def _fleet_armed_view(
     ``last_tick_result: "no tick yet"``. ``detail_href`` is the relative
     deep link the workstation uses to open that market's status detail.
     ``revision_id`` names the saved library revision the record runs when
-    its armed bytes are exactly that revision's, and is ``null`` otherwise.
+    its armed file still holds exactly that revision's bytes, and is
+    ``null`` otherwise.
     Cash, quantity, stop, cap, and pack path stay off the wire.
 
     Optional ``venue`` / ``pair`` filters narrow ``deployments`` and
