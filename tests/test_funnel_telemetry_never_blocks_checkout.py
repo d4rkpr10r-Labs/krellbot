@@ -12,7 +12,9 @@ Pins:
   network failure through it is logged too, not swallowed silently. The fill
   transport stays best-effort.
 * A consent file that exists but cannot be read or parsed is logged and
-  nothing is sent. A missing or disabled one is quiet.
+  nothing is sent. A missing or disabled one is quiet. The shared funnel
+  emitter never raises into its caller, so a catalogue view, a pack install
+  or an arm is never broken by it either.
 * Default stays off: without consent nothing is posted and no transport is
   built.
 
@@ -34,12 +36,16 @@ import pytest
 from krellbot import license as kb_license
 from krellbot import telemetry as kb_telemetry
 from krellbot import tls as kb_tls
+from krellbot.api import app as app_module
 from krellbot.application import checkout as checkout_app
 from tests.test_checkout_funnel_telemetry_opt_in import (
     SpyTransport,
+    _FakeCatalogueTransport,
+    _get,
     _post,
     _sample_catalogue,
     _session_headers,
+    catalogue_signing,  # noqa: F401 - fixture
 )
 from tests.test_ns06_api import TEST_PORT, _ascii_headers, _build_app
 
@@ -268,6 +274,59 @@ def test_a_corrupt_consent_file_is_logged_and_nothing_is_sent(name, injected, ho
     for message in messages:
         assert error_type in message
         assert SKU not in message
+
+
+@pytest.mark.parametrize("name", sorted(CORRUPT_CONSENT))
+def test_a_corrupt_consent_file_never_breaks_a_catalogue_view_or_pack_install(
+    name,
+    home,
+    monkeypatch,
+    caplog,
+    catalogue_signing,  # noqa: F811 - fixture
+):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("no post without readable consent")
+
+    monkeypatch.setattr(kb_tls, "urlopen", refuse)
+    write, error_type = CORRUPT_CONSENT[name]
+    write(home)
+    payload, sig = catalogue_signing(_sample_catalogue())
+    app = _build_app(home)
+    app.state.krellbot.catalogue_transport = _FakeCatalogueTransport({"payload": payload, "sig": sig})
+    headers = _session_headers(app)
+
+    with caplog.at_level(logging.WARNING, logger="krellbot.telemetry"):
+        view_status, _h, view_body, _c = _get(app, "/api/v1/catalogue", headers)
+        install_status, _h, install_body, _c = _post(app, "/api/v1/packs/install", {"pack_id": "free-dual-ma"}, headers)
+
+    assert view_status == 200, view_body
+    assert install_status == 200, install_body
+    messages = _telemetry_warnings(caplog)
+    assert len(messages) == 2
+    assert "'view'" in messages[0] and "'install'" in messages[1]
+    for message in messages:
+        assert error_type in message
+        assert "free-dual-ma" not in message
+
+
+@pytest.mark.parametrize("name", sorted(CORRUPT_CONSENT))
+def test_the_shared_funnel_emitter_never_raises_into_an_arm(name, home, monkeypatch, caplog):
+    # Both arm paths call the emitter directly, after the arm has succeeded.
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("no post without readable consent")
+
+    monkeypatch.setattr(kb_tls, "urlopen", refuse)
+    write, error_type = CORRUPT_CONSENT[name]
+    write(home)
+    app = _build_app(home)
+
+    with caplog.at_level(logging.WARNING, logger="krellbot.telemetry"):
+        app_module._emit_funnel(app.state.krellbot, "arm", sku="free-dual-ma")
+
+    messages = _telemetry_warnings(caplog)
+    assert len(messages) == 1
+    assert "'arm'" in messages[0] and error_type in messages[0]
+    assert "free-dual-ma" not in messages[0]
 
 
 CONSENT_OFF = {

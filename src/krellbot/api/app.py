@@ -482,36 +482,40 @@ def _scheduler_write_root(s: _AppState) -> Path:
 
 
 def _emit_funnel(s: _AppState, event: str, *, sku: str = "") -> None:
-    """Best-effort opt-in funnel telemetry. No-op when consent is off."""
+    """Best-effort opt-in funnel telemetry. No-op when consent is off.
+
+    It never raises into its caller (the catalogue view, a pack install, an
+    arm, or checkout's background task). Anything that goes wrong, such as a
+    consent file that cannot be read, is logged locally (event name and error
+    type) and nothing is sent (M46.B7).
+    """
+    import logging
 
     from krellbot import telemetry as kb_telemetry
 
-    transport = s.telemetry_transport
-    if transport is None:
-        transport = kb_telemetry.resolve_funnel_transport(s.home, None)
-    if transport is None:
-        return
-    kb_telemetry.maybe_send_funnel(s.home, event, sku=sku, transport=transport)
+    try:
+        transport = s.telemetry_transport
+        if transport is None:
+            transport = kb_telemetry.resolve_funnel_transport(s.home, None)
+        if transport is None:
+            return
+        kb_telemetry.maybe_send_funnel(s.home, event, sku=sku, transport=transport)
+    except Exception as exc:  # noqa: BLE001 - telemetry must never break its caller
+        logging.getLogger("krellbot.telemetry").warning("funnel telemetry %r not sent: %s", event, type(exc).__name__)
 
 
 def _funnel_after_response(s: _AppState, events: list[tuple[str, str]]) -> BackgroundTask:
     """Send ``(event, sku)`` funnel events, in order, after the response (M46.B7).
 
     The person's response never waits for telemetry. Each event is sent on
-    its own, so one failure never drops the next, and nothing raised here
-    reaches the request: it is logged locally (event name and error type).
+    its own: `_emit_funnel` never raises, so one failure never drops the next,
+    and nothing reaches the request. A failure is logged locally (event name
+    and error type).
     """
 
     def send() -> None:
-        import logging
-
         for event, sku in events:
-            try:
-                _emit_funnel(s, event, sku=sku)
-            except Exception as exc:  # noqa: BLE001 - telemetry must never break checkout
-                logging.getLogger("krellbot.telemetry").warning(
-                    "funnel telemetry %r not sent: %s", event, type(exc).__name__
-                )
+            _emit_funnel(s, event, sku=sku)
 
     return BackgroundTask(send)
 
