@@ -99,7 +99,13 @@ def config_path(home: Path) -> Path:
 
 @contextmanager
 def _paper_command_transaction(home: Path, *, timeout: float = 5.0) -> Iterator[bool]:
-    """Serialize stop/pause/resume only; other config writers are not covered.
+    """Serialize the commands that change armed records with the tick's save of them.
+
+    Held by the paper stop, pause, resume and disarm commands, the daily-loss
+    limit, an arm with a limit, Close position's marker, and ``run.tick``'s
+    end-of-tick save of the armed records, which re-reads them inside it. So
+    a command saved while a tick runs is never overwritten by the tick. Other
+    config writers (arming, the CLI's live commands) are not covered.
 
     Keep the lock file's identity stable across handoffs. Kernel locks release
     on process exit, and the deadline bounds waiting on another command.

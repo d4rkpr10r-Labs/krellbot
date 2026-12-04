@@ -592,6 +592,7 @@ def tick(
     home: Path | None = None,
     transport: Any | None = None,
     on_pack_completed: Callable[[str, str], None] | None = None,
+    tick_lock: TickLock | None = None,
 ) -> int:
     """Run one tick. Returns 0 on success, 1 on refusal.
 
@@ -600,6 +601,17 @@ def tick(
     keys). Tests inject a recording sink. `transport` defaults to a no-op
     so the CLI does not need to wire one; tests inject a spy to assert that
     telemetry calls happen (or do not happen) when expected.
+
+    `tick_lock` is the venue's `TickLock` when the caller already holds it:
+    `cli._tick_one_venue` takes it before it builds the venue, so the paper
+    wallet it loads cannot change before the tick saves it. The tick then
+    uses that lock and leaves releasing it to the caller. Without one the
+    tick takes the venue's lock itself, and refuses when another holder has it.
+
+    The armed records are saved at the end of the tick under the paper command
+    lock (``config._paper_command_transaction``), from a fresh read: a pause,
+    resume, disarm or daily-loss change saved while the tick ran is kept,
+    never overwritten by the tick's older copy.
 
     Refusal order (the brief):
       1. live gate (A1) — refuses BEFORE any ``venue_obj`` attribute.
@@ -611,7 +623,7 @@ def tick(
     journal = journal_sink if journal_sink is not None else kb_journal.append
     now = clock() if clock is not None else _now_seconds()
 
-    lock = TickLock(home, venue)
+    lock = tick_lock if tick_lock is not None else TickLock(home, venue)
     if not lock.acquire():
         print("another tick running", flush=True)
         return 0
@@ -1313,32 +1325,41 @@ def tick(
                 # saved records it then.
                 print(f"daily loss state not saved: {type(exc).__name__}", flush=True)
 
-        config = kb_config.load_config(home)
-        for armed in config.armed:
-            if armed.venue != venue:
-                continue
-            if guard.blocked and armed.mode == "live":
-                continue  # read-only: its record is saved back as it was loaded
-            # The same run only: a venue and pair armed again during the tick never takes its holdings.
-            held = next((a for a in armed_for_venue if _same_run(a, armed)), None)
-            if held is not None:
-                armed.owned_qty = held.owned_qty
-            if armed.pending_version and armed.owned_qty == Decimal(0):
-                armed.pack_version = armed.pending_version
-                armed.pending_version = None
-        try:
-            kb_config.save_config(home, config)
-        except kb_config.ConfigConflict as exc:
-            # Armed again since the reload: the next tick measures that run afresh.
-            print(f"config not saved: {exc}", flush=True)
-        except OSError as exc:
-            if getattr(exc, "errno", None) == errno.ENOSPC:
-                for _refused in armed_for_venue:
-                    pack_intent_refused[_refused.pack_id] = StoreFull.code
-                any_refused = True
-                print(f"intent refused: {StoreFull.code}", flush=True)
+        # Under the paper command lock, from a fresh read: a command saved
+        # while this tick ran keeps its change. Only what the tick owns is
+        # written onto the stored records (the owned quantity, and a pending
+        # version once flat). A command holding the lock past its deadline
+        # leaves them for the next tick, which measures them again.
+        with kb_config._paper_command_transaction(home) as config_acquired:
+            if not config_acquired:
+                print("config busy: owned quantities are saved on the next tick", flush=True)
             else:
-                raise
+                config = kb_config.load_config(home)
+                for armed in config.armed:
+                    if armed.venue != venue:
+                        continue
+                    if guard.blocked and armed.mode == "live":
+                        continue  # read-only: its record is saved back as it was loaded
+                    # The same run only: a venue and pair armed again during the tick never takes its holdings.
+                    held = next((a for a in armed_for_venue if _same_run(a, armed)), None)
+                    if held is not None:
+                        armed.owned_qty = held.owned_qty
+                    if armed.pending_version and armed.owned_qty == Decimal(0):
+                        armed.pack_version = armed.pending_version
+                        armed.pending_version = None
+                try:
+                    kb_config.save_config(home, config)
+                except kb_config.ConfigConflict as exc:
+                    # Armed again since the reload: the next tick measures that run afresh.
+                    print(f"config not saved: {exc}", flush=True)
+                except OSError as exc:
+                    if getattr(exc, "errno", None) == errno.ENOSPC:
+                        for _refused in armed_for_venue:
+                            pack_intent_refused[_refused.pack_id] = StoreFull.code
+                        any_refused = True
+                        print(f"intent refused: {StoreFull.code}", flush=True)
+                    else:
+                        raise
 
         if any(a.mode == "paper" for a in armed_for_venue):
             _audit_paper_fault_fills(home=home, venue_obj=venue_obj)
@@ -1356,7 +1377,8 @@ def tick(
             return 1
         return 0
     finally:
-        lock.release()
+        if tick_lock is None:
+            lock.release()
 
 
 # ---- status / journal tail ------------------------------------------------
