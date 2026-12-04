@@ -111,11 +111,6 @@
   box-sizing: border-box;
 }
 
-[data-theme="signal-night"] .kbot-first-run-wizard__primary {
-  border-radius: 999px;
-  box-shadow: inset 0 1px rgb(255 255 255 / 35%), 0 5px 24px rgb(45 212 191 / 16%);
-}
-
 [data-theme="signal-night"] .app-home button.app-home__card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -136,7 +131,7 @@
   [data-theme="signal-night"] .kbot-shell__pagehead {
     animation: signal-page-enter var(--motion-duration-enter, 180ms) ease-out both;
   }
-  [data-theme="signal-night"] :is(.app-home__card, .kbot-first-run-wizard__primary) {
+  [data-theme="signal-night"] .app-home__card {
     transition: box-shadow 180ms ease, border-color 180ms ease;
   }
   @keyframes signal-page-enter {

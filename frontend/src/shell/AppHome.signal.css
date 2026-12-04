@@ -176,17 +176,13 @@
   max-width: 360px;
 }
 
+/* The primary pill: its height, shape, label and fill are the shared
+   primary variant (shell.css). */
 .app-home__cta {
   flex: none;
-  min-height: 40px;
-  padding: 9px 16px;
   background: var(--action-primary-bg) !important;
   color: var(--action-primary-text) !important;
   border: 1px solid color-mix(in srgb, var(--sage) 55%, var(--line)) !important;
-  border-radius: var(--radius-control);
-  font-weight: 700;
-  font-size: var(--font-size-sm);
-  letter-spacing: 0.01em;
   align-self: flex-start;
 }
 
@@ -206,17 +202,18 @@
       var(--motion-ease-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 
-/* Text link — not a peer button competing with the sage CTA. */
+/* Text link — not a peer button competing with the sage CTA. It keeps the
+   secondary pill's height and label size (shell.css). */
 .app-home button.app-home__cta-link,
 .app-home button.app-home__cta-secondary {
   flex: none;
-  min-height: 40px;
+  min-height: var(--control-height);
   padding: 0 2px;
   border: 0;
   background: transparent;
   color: var(--seafoam, #a8d8d1);
   font-family: inherit;
-  font-size: var(--font-size-sm);
+  font-size: var(--control-font-size);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -269,7 +266,6 @@
 
 .app-home__recover {
   justify-self: start;
-  min-height: 40px;
 }
 
 .app-home__reconnect-paste {
@@ -334,7 +330,7 @@
 
 /* "Browse packs instead" is a text link, like the hero's quiet links. */
 .kbot-shell .app-home button.kbot-paper-starter-chooser__packs {
-  min-height: 40px;
+  min-height: var(--control-height);
   padding: 0 2px;
   border: 0;
   background: transparent;
