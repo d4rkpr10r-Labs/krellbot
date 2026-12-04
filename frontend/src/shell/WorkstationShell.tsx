@@ -118,6 +118,8 @@ import {
   type WorkspaceSetupTourPersisted,
   type WorkspaceSetupTourStepId,
 } from "../features/onboarding/workspaceSetupTourPersistence";
+import { releaseCopy } from "../release/releaseCopy";
+import { useReleasePolicy } from "../release/ReleasePolicyProvider";
 import { AppHome } from "./AppHome";
 import { CommandPalette } from "./CommandPalette";
 import {
@@ -957,6 +959,15 @@ export function WorkstationShell({
 
   const [bootstrapDone, setBootstrapDone] = useState(false);
   const [bootstrapFailed, setBootstrapFailed] = useState(false);
+  const releasePolicy = useReleasePolicy();
+  const releaseText = releaseCopy(releasePolicy.paperOnly);
+  const ensureReleaseRead = releasePolicy.ensureRead;
+  // A session this shell started (a reconnect included) can read the flag.
+  useEffect(() => {
+    if (bootstrapDone && !bootstrapFailed) {
+      ensureReleaseRead();
+    }
+  }, [bootstrapDone, bootstrapFailed, ensureReleaseRead]);
   const [armedDeployments, setArmedDeployments] = useState<
     ReadonlyArray<DeploymentRow>
   >([]);
@@ -1979,11 +1990,7 @@ export function WorkstationShell({
             <div className="kbot-shell__pagehead">
               <div className="kbot-shell__pagehead-copy">
                 <h1 className="kbot-shell__heading">Deploy</h1>
-                <p className="kbot-shell__pagesub">
-                  Live readiness preflight, active guardrails, and typed LIVE
-                  arm confirmation. Paper-only releases stay read-only and refuse
-                  live arming.
-                </p>
+                <p className="kbot-shell__pagesub">{releaseText.deployPageSub}</p>
               </div>
             </div>
             <LivePreflight />

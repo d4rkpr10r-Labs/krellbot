@@ -19,6 +19,13 @@ import {
   QUALIFIED_LIVE_VENUES,
   type QualifiedLiveVenue,
 } from "../../markets/qualifiedLiveVenues";
+import { LiveRiskDisclosure } from "../../release/LiveRiskDisclosure";
+import {
+  PAPER_ONLY_LIVE_AUTH_HEADING,
+  PAPER_ONLY_REASON_FALLBACK,
+  PAPER_ONLY_UNREAD_AUTHORIZATION_MESSAGE,
+} from "../../release/releaseCopy";
+import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 
 const PANEL_TITLE = "Live authorization";
 const LOADING_TEXT = "Loading live authorization…";
@@ -31,7 +38,6 @@ const PAIR_LABEL = "Pair";
 const EXPIRY_LABEL = "Expires in (hours)";
 const GRANT_LABEL = "Grant authorization";
 const REVOKE_LABEL = "Revoke authorization";
-const PAPER_ONLY_HEADING = "Live authorization is disabled in this paper-only release.";
 const HELPER_TEXT =
   "Authorizes one exact venue and pair until expiry. Replaces the CLI typed LIVE prompt. For Kraken BTC/USD grant XXBTZUSD (not BTC/USD, BTCUSD, or XBTUSD). For Coinbase BTC/USD grant BTC-USD. Binance is paper-only and is not a live grant venue.";
 const DEFAULT_VENUE: QualifiedLiveVenue = "kraken";
@@ -88,6 +94,10 @@ function describeAuthorization(auth: LiveAuthorizationState): string {
 }
 
 export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps): JSX.Element {
+  const release = useReleasePolicy();
+  // Read at load time, so a later flag read does not reload the panel.
+  const releaseRef = useRef(release);
+  releaseRef.current = release;
   const [view, setView] = useState<LiveAuthorizationView | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -102,13 +112,16 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
 
   const load = useCallback(async (): Promise<void> => {
     if (typeof client.getLiveAuthorization !== "function") {
+      // No reader: the controls stay disabled, and the release copy follows
+      // what the app already knows about the release.
       setView({
         schema_version: "1",
         authorization: { active: false, expires_at: null, grants: [] },
-        release_policy: "paper_only",
-        release_policy_code: "live_disabled_paper_only_release",
-        release_policy_message:
-          "This release is a paper-only release: live order send is disabled regardless of environment, stored keys, or authorization. This is temporary; an owner-approved code change can re-enable live trading.",
+        release_policy: releaseRef.current.paperOnly ? "paper_only" : "live_allowed",
+        release_policy_code: releaseRef.current.paperOnly ? "live_disabled_paper_only_release" : "ok",
+        release_policy_message: releaseRef.current.paperOnly
+          ? PAPER_ONLY_UNREAD_AUTHORIZATION_MESSAGE
+          : releaseRef.current.message,
         confirmation_required: "LIVE",
       });
       setError(null);
@@ -142,7 +155,8 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
 
   const paperOnly = view?.release_policy === "paper_only";
   const requiredConfirm = view?.confirmation_required ?? "LIVE";
-  const controlsDisabled = paperOnly || pending || loading;
+  const unread = typeof client.getLiveAuthorization !== "function";
+  const controlsDisabled = paperOnly || unread || pending || loading;
 
   const handleGrant = useCallback(async (): Promise<void> => {
     if (
@@ -243,13 +257,19 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
               role="status"
               data-testid="ops-live-auth-paper-only"
             >
-              <span data-testid="ops-live-auth-paper-only-heading">{PAPER_ONLY_HEADING}</span>{" "}
+              <span data-testid="ops-live-auth-paper-only-heading">
+                {PAPER_ONLY_LIVE_AUTH_HEADING}
+              </span>{" "}
               <span data-testid="ops-live-auth-paper-only-reason">
-                {view.release_policy_message ??
-                  "Live order send is disabled in this paper-only release."}
+                {view.release_policy_message ?? PAPER_ONLY_REASON_FALLBACK}
               </span>
             </p>
-          ) : null}
+          ) : (
+            <LiveRiskDisclosure
+              message={view.release_policy_message}
+              data-testid="ops-live-auth-live-risk"
+            />
+          )}
 
           <p className="kbot-ops__live-auth-status" data-testid="ops-live-auth-status">
             {describeAuthorization(view.authorization)}

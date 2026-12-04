@@ -4,13 +4,10 @@ import {
   type HomeRestoreClient,
   type HomeRestoreResult,
 } from "./homeRestoreClient";
+import { useReleaseCopy } from "../../release/ReleasePolicyProvider";
 import "./HomeRestorePanel.signal.css";
 
 const PANEL_TITLE = "Home restore";
-const HELPER_TEXT =
-  "Restore a local home backup into an empty workstation home. A successful restore engages the kill switch and pauses live entries. While this paper-only release is active, restore never makes the workstation live-ready. Corrupt archives are refused without destroying a good home.";
-const FENCE_TEXT =
-  "Restore fence: entries paused and kill switch engaged until you release them. Never live-ready after restore on a paper-only release.";
 const CHOOSE_LABEL = "Choose backup archive";
 const RESTORE_LABEL = "Restore home backup";
 const BUSY_LABEL = "Restoring…";
@@ -33,6 +30,7 @@ function summarizeResult(result: HomeRestoreResult): string {
 export function HomeRestorePanel({
   client,
 }: HomeRestorePanelProps): JSX.Element {
+  const releaseText = useReleaseCopy();
   const resolved = client ?? createHomeRestoreHttpClient();
   const hasClient = typeof resolved.restoreHome === "function";
   const inputId = useId();
@@ -75,12 +73,12 @@ export function HomeRestorePanel({
           {PANEL_TITLE}
         </h2>
       </div>
-      <p className="kbot-ops__home-restore-helper">{HELPER_TEXT}</p>
+      <p className="kbot-ops__home-restore-helper">{releaseText.homeRestoreHelper}</p>
       <p
         className="kbot-ops__home-restore-fence"
         data-testid="ops-home-restore-fence-copy"
       >
-        {FENCE_TEXT}
+        {releaseText.homeRestoreFence}
       </p>
 
       {!hasClient ? (

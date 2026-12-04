@@ -7,6 +7,8 @@ import {
   type JSX,
 } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { paperOnlyFromPolicy, releaseCopy, type ReleaseCopy } from "../../release/releaseCopy";
+import { ReleasePolicyScope, useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import "./OperationsView.signal.css";
 import { ALERTS_FILTER_STORAGE_KEY, AlertsFilter } from "./AlertsFilter";
 import { DeploymentHistory } from "./DeploymentHistory";
@@ -46,8 +48,6 @@ import {
   type AgentActivityClient,
 } from "./agentActivityClient";
 
-const DISABLED_BANNER =
-  "Live trading is disabled in this paper-only release.";
 const NO_GRANTS_BANNER =
   "No operator grant is on file.";
 const PROMO_DEFERRED_TEXT = "Changing settings or adding an operator grant cannot enable live orders.";
@@ -77,11 +77,6 @@ const PACK_LABEL = "Pack";
 const MARKET_LABEL = "Market";
 const MODE_LABEL = "Mode";
 const ENTRIES_LABEL = "Entries";
-const SCHEDULER_SUMMARY =
-  "Optional OS hourly tick unit. Paper ticks only in this release.";
-// While a paper run is armed, nothing else checks it on its own (M39.38).
-const SCHEDULER_SUMMARY_PAPER_ARMED =
-  "Needed for armed paper runs to check on their own. Paper ticks only in this release.";
 
 export type { OperationsClient } from "./client";
 export type OperationsViewProps = {
@@ -248,12 +243,15 @@ function distinctModes(
   return modes;
 }
 
-function renderLiveBanner(live: OperationsViewModel["live"]): JSX.Element {
+function renderLiveBanner(
+  live: OperationsViewModel["live"],
+  releaseText: ReleaseCopy,
+): JSX.Element {
   const { live_enabled, authorized } = live;
   if (!live_enabled) {
     return (
       <p data-testid="ops-live-status">
-        <span>{DISABLED_BANNER}</span>
+        <span>{releaseText.opsLiveOffBanner}</span>
         <span> {PROMO_DEFERRED_TEXT}</span>
       </p>
     );
@@ -299,6 +297,7 @@ export function OperationsView({
     [],
   );
   const agentActivity = agentActivityClient ?? defaultAgentActivityClient;
+  const outerRelease = useReleasePolicy();
   const [killReason, setKillReason] = useState<string>("");
   const killInFlight = useRef(false);
   const [killPending, setKillPending] = useState(false);
@@ -522,7 +521,12 @@ export function OperationsView({
 
   const killEngaged = view.live.kill_switch.engaged;
   const modes = distinctModes(view.deployments);
+  // While a paper run is armed, nothing else checks it on its own (M39.38).
   const paperArmed = view.deployments.some((deployment) => deployment.mode === "paper");
+  // The engine's own live block says which release this is; the panels
+  // below follow the same read.
+  const paperOnly = paperOnlyFromPolicy(view.live.release_policy, outerRelease.paperOnly);
+  const releaseText = releaseCopy(paperOnly);
 
   return (
     <section className="kbot-ops" data-testid="operations-view">
@@ -568,7 +572,7 @@ export function OperationsView({
             aria-label="Live status"
           >
             <h3 className="kbot-ops__panel-title">Live status</h3>
-            {renderLiveBanner(view.live)}
+            {renderLiveBanner(view.live, releaseText)}
             {onOpenDeploy ? (
               <p className="kbot-ops__deploy-handoff">
                 Live preflight, guardrails, and Kraken live arm live on{" "}
@@ -915,7 +919,9 @@ export function OperationsView({
 
         <DisclosureSection
           title="Scheduler"
-          summary={paperArmed ? SCHEDULER_SUMMARY_PAPER_ARMED : SCHEDULER_SUMMARY}
+          summary={
+            paperArmed ? releaseText.opsSchedulerSummaryPaperArmed : releaseText.opsSchedulerSummary
+          }
           badge="Advanced"
           badgeTone="advanced"
           defaultOpen={false}
@@ -923,11 +929,13 @@ export function OperationsView({
           storageKey="krellbot.disclosure.ops.scheduler"
           data-testid="ops-scheduler-panel"
         >
-          <SchedulerPanel
-            client={client}
-            focusSetup={schedulerFocus}
-            onSetupFocused={handleSchedulerFocused}
-          />
+          <ReleasePolicyScope paperOnly={paperOnly}>
+            <SchedulerPanel
+              client={client}
+              focusSetup={schedulerFocus}
+              onSetupFocused={handleSchedulerFocused}
+            />
+          </ReleasePolicyScope>
         </DisclosureSection>
 
         <DisclosureSection
@@ -956,26 +964,30 @@ export function OperationsView({
 
         <DisclosureSection
           title="Home restore"
-          summary="Restore a local backup into an empty home. Engages the restore fence; never live-ready on paper-only."
+          summary={releaseText.opsHomeRestoreSummary}
           badge="Advanced"
           badgeTone="advanced"
           defaultOpen={false}
           storageKey="krellbot.disclosure.ops.home-restore"
           data-testid="ops-home-restore-panel"
         >
-          <HomeRestorePanel client={homeRestore} />
+          <ReleasePolicyScope paperOnly={paperOnly}>
+            <HomeRestorePanel client={homeRestore} />
+          </ReleasePolicyScope>
         </DisclosureSection>
 
         <DisclosureSection
           title="Live authorization"
-          summary="Grant or revoke live venue authorization. Paper-only releases refuse grants."
+          summary={releaseText.opsLiveAuthSummary}
           badge="Advanced"
           badgeTone="advanced"
           defaultOpen={false}
           storageKey="krellbot.disclosure.ops.live-auth"
           data-testid="ops-live-authorization-panel"
         >
-          <LiveAuthorizationPanel client={client} />
+          <ReleasePolicyScope paperOnly={paperOnly}>
+            <LiveAuthorizationPanel client={client} />
+          </ReleasePolicyScope>
         </DisclosureSection>
 
         <DisclosureSection
@@ -1010,7 +1022,9 @@ export function OperationsView({
           data-testid="ops-deployment-history"
         >
           <div className="kbot-ops__scroll" data-testid="ops-history-scroll">
-            <DeploymentHistory client={client} />
+            <ReleasePolicyScope paperOnly={paperOnly}>
+              <DeploymentHistory client={client} />
+            </ReleasePolicyScope>
           </div>
         </DisclosureSection>
 
