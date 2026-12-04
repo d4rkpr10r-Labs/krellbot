@@ -51,6 +51,7 @@ PUBLIC_PATH = "/0/public"
 PRIVATE_PATH = "/0/private"
 GET_API_KEY_INFO = "GetApiKeyInfo"
 ADD_ORDER = "AddOrder"
+AMEND_ORDER = "AmendOrder"
 QUERY_ORDERS = "QueryOrders"
 # Query Orders Info takes a comma-delimited list of at most 50 txids.
 QUERY_ORDERS_MAX_TXIDS = 50
@@ -578,20 +579,27 @@ class KrakenVenue:
                 self._private("CancelOrder", {"txid": order.id})
 
     def raise_stop(self, pair: str, new_stop: Decimal) -> None:
+        """Move each resting stop on ``pair`` to ``new_stop`` in place, through Amend Order.
+
+        Amend Order (https://docs.kraken.com/api-reference/trading/amend-order)
+        changes ``trigger_price`` on the same order: "The order identifiers
+        assigned by Kraken and/or client will stay the same", so the stop
+        keeps its txid, its ``cl_ord_id`` and the ``refid`` that names the
+        entry it protects, and a fill of the raised stop links to that entry
+        through ``_link_sell_fills`` as before the raise. Edit Order is not
+        used: it cancels the order and creates one with a new txid, does not
+        support ``cl_ord_id`` and does not carry ``userref`` over
+        (https://docs.kraken.com/api-reference/trading/edit-order), which left
+        a raised stop's fill unlinkable. A refused amend raises
+        ``RuntimeError``; nothing is placed or cancelled.
+        """
         release_policy.ensure_live_orders_allowed()
         rules = self.rules(pair)
         price = _quantize_price(new_stop, rules.price_decimals)
         snapshot = self.snapshot()
         for order in snapshot.open_orders:
             if order.pair == pair and order.stop_price is not None:
-                self._private(
-                    "EditOrder",
-                    {
-                        "txid": order.id,
-                        "ordertype": "stop-loss",
-                        "price": format(price, "f"),
-                    },
-                )
+                self._private(AMEND_ORDER, {"txid": order.id, "trigger_price": format(price, "f")})
 
     def order_by_coid(self, coid: str) -> OpenOrder | None:
         snapshot = self.snapshot()
@@ -776,10 +784,12 @@ class KrakenVenue:
           orders, to the first order with a ``cl_ord_id``.
         * Anything else is ``order_unknown``: an order Query Orders does not
           show, a chain that ends without a ``cl_ord_id``, or a stop order
-          with neither field. EditOrder, which ``raise_stop`` uses, replaces a
-          stop with a new order and documents that userref is not retained
-          (https://docs.kraken.com/api-reference/trading/edit-order); it
-          documents no link to the old order, so such a fill is not guessed at.
+          with neither field. ``raise_stop`` amends a stop in place (Amend
+          Order keeps its identifiers), so a raised stop is still linked. A
+          stop an older build raised through Edit Order was replaced by a new
+          order with neither field
+          (https://docs.kraken.com/api-reference/trading/edit-order); such a
+          fill is not guessed at.
 
         Buys are never a protective stop and are not looked up. Each order is
         read once per adapter instance. A rejected read raises, as any other
