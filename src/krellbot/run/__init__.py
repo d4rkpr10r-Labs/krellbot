@@ -53,6 +53,7 @@ Money is `Decimal`. No HTTP. No secret in any log/journal line.
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import hashlib
 import json
@@ -753,7 +754,8 @@ def tick(
             # A resting stop of this strategy that filled (possibly inside this
             # tick's own snapshot) is a decrease the journal has not recorded
             # yet. It is recorded below with its fill ids, exactly once.
-            stop_fill_ids, stop_fill_qty = _stop_fills_for(home, identity, snap.recent_fills or [])
+            arm_fills = _fills_named_as(venue_obj, snap.recent_fills or [], armed.pair)
+            stop_fill_ids, stop_fill_qty = _stop_fills_for(home, identity, arm_fills)
             journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
             # A sell on the pair that the venue could not link to an order may be
             # this arm's stop. It is never guessed at: while the arm holds
@@ -762,7 +764,7 @@ def tick(
             hold_refused = False
             if journal_qty > 0:
                 try:
-                    if _hold_unlinked_sells(home, armed, identity, snap.recent_fills or [], bar_ts=bar_ts):
+                    if _hold_unlinked_sells(home, armed, identity, arm_fills, bar_ts=bar_ts):
                         obligations_view = kb_obligations.read_obligations(home)
                 except StoreError as exc:
                     pack_intent_refused[armed.pack_id] = exc.code
@@ -1847,7 +1849,7 @@ def _close_locked(
         return ClosePositionResult(code="venue_unavailable", mode=mode)
 
     base, _quote = _base_quote(pair)
-    fills = list(snap.recent_fills or [])
+    fills = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
     _ids, stop_fill_qty = _stop_fills_for(home, identity, fills)
     journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
     if journal_qty > 0 and _unrecorded_unlinked_sell(home, identity, fills):
@@ -1872,7 +1874,9 @@ def _close_locked(
             return ClosePositionResult(code=cancelled, mode=mode)
     owned, after = cancelled
 
-    stop_fill_ids, stop_fill_qty = _stop_fills_for(home, identity, list(after.recent_fills or []))
+    stop_fill_ids, stop_fill_qty = _stop_fills_for(
+        home, identity, _fills_named_as(venue_obj, after.recent_fills or [], pair)
+    )
     coid = coid_for(
         pack_id=armed.pack_id,
         pack_version=armed.pack_version,
@@ -2410,6 +2414,35 @@ def _daily_loss_refusal(
         return kb_daily_loss.CODE_LOSS_LIMIT_UNAVAILABLE if armed.daily_loss_limit_pct is not None else None
     code, _reason = kb_daily_loss.assess(armed.daily_loss_limit_pct, armed.starting_cash, state, now=now)
     return code
+
+
+def _fills_named_as(venue_obj: Any, fills: list, pair: str) -> list:
+    """``fills``, with each fill the venue reports on ``pair`` under another name relabelled ``pair``.
+
+    A venue may name one pair two ways: Kraken's TradesHistory uses the
+    asset-pair key (``XXBTZUSD``) where an arm may hold the requested name
+    (``XBTUSD``). A venue that knows its names says so through
+    ``same_pair``; only a fill it confirms is on ``pair`` is relabelled, so
+    stop-fill attribution and unlinked-sell holds compare one name. A venue
+    without ``same_pair`` reports one name per pair, and its fills pass as
+    they are.
+    """
+    same_pair = getattr(venue_obj, "same_pair", None)
+    if not callable(same_pair):
+        return list(fills)
+    named: list = []
+    for fill in fills:
+        reported = getattr(fill, "pair", None)
+        if (
+            isinstance(reported, str)
+            and reported != pair
+            and dataclasses.is_dataclass(fill)
+            and not isinstance(fill, type)
+            and same_pair(reported, pair)
+        ):
+            fill = dataclasses.replace(fill, pair=pair)
+        named.append(fill)
+    return named
 
 
 def _stop_fills_for(home: Path, identity: OwnershipIdentity, fills: list) -> tuple[list[str], Decimal]:

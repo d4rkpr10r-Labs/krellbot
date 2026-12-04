@@ -438,17 +438,15 @@ class KrakenVenue:
         self._sleep = sleep or time.sleep
         # Query Orders Info rows read for sell fills, by txid (None: not shown).
         self._order_rows: dict[str, dict | None] = {}
+        # AssetPairs entries read, by every name they were asked or listed under.
+        self._pairs: dict[str, tuple[str, dict]] = {}
 
     # ---- public protocol surface ----------------------------------------
 
     def rules(self, pair: str) -> PairRules:
         if not pair:
             raise ValueError("kraken rules require a pair")
-        payload = self._public("AssetPairs", {"pair": pair})
-        result = _result(payload)
-        row = result.get(pair)
-        if not isinstance(row, dict):
-            raise TypeError("kraken AssetPairs did not return the pair")
+        _key, row = self._asset_pair(pair, fresh=True)
         return PairRules(
             ordermin=_required_decimal(row, "ordermin"),
             costmin=_required_decimal(row, "costmin"),
@@ -834,11 +832,68 @@ class KrakenVenue:
         result = _result(payload)
         row = result.get(pair)
         if not isinstance(row, dict):
+            # Ticker, like AssetPairs, keys its answer by the asset-pair key.
+            row = result.get(self._asset_pair(pair)[0])
+        if not isinstance(row, dict):
             raise TypeError("kraken Ticker did not return the pair")
         last = row.get("c")
         if not isinstance(last, list) or not last:
             raise RuntimeError("kraken Ticker last price missing")
         return Decimal(str(last[0]))
+
+    def same_pair(self, a: str, b: str) -> bool:
+        """True when Kraken names one pair by both ``a`` and ``b``.
+
+        Kraken's TradesHistory names a trade's pair by its asset-pair key
+        (``XXBTZUSD``), while an arm may use the name it was asked for
+        (``XBTUSD``). Both resolve through Get Tradable Asset Pairs
+        (https://docs.kraken.com/api-reference/market-data/get-tradable-asset-pairs)
+        to one entry. A name AssetPairs does not resolve matches only itself:
+        nothing is guessed. Public reads only; never raises for a read that
+        fails.
+        """
+        if a == b:
+            return True
+        if not a or not b:
+            return False
+        try:
+            return self._asset_pair(a)[0] == self._asset_pair(b)[0]
+        except (OSError, RuntimeError, TypeError, ValueError, KeyError):
+            return False
+
+    def _asset_pair(self, pair: str, *, fresh: bool = False) -> tuple[str, dict]:
+        """``(asset-pair key, row)`` of the AssetPairs entry Kraken lists for ``pair``.
+
+        Kraken keys AssetPairs (and Ticker) by the asset-pair key, so asking
+        for ``XBTUSD`` returns the ``XXBTZUSD`` entry, whose ``altname`` is
+        ``XBTUSD`` and ``wsname`` is ``XBT/USD``. The entry counts when ``pair``
+        is its key, its ``altname`` or its ``wsname``, and nothing else is
+        guessed. The entry is remembered under all three names, so comparing
+        names reads it once per adapter; ``fresh`` reads it again (order
+        rules always come from a new read).
+        """
+        cached = None if fresh else self._pairs.get(pair)
+        if cached is not None:
+            return cached
+        result = _result(self._public("AssetPairs", {"pair": pair}))
+        found: tuple[str, dict] | None = None
+        row = result.get(pair)
+        if isinstance(row, dict):
+            found = (pair, row)
+        else:
+            named = [
+                (str(key), raw)
+                for key, raw in result.items()
+                if isinstance(raw, dict) and pair in (raw.get("altname"), raw.get("wsname"))
+            ]
+            if len(named) == 1:
+                found = named[0]
+        if found is None:
+            raise TypeError("kraken AssetPairs did not return the pair")
+        for name in (pair, found[0], found[1].get("altname"), found[1].get("wsname")):
+            if isinstance(name, str) and name:
+                self._pairs[name] = found
+        return found
 
     def _public(self, endpoint: str, query: dict[str, str]) -> Any:
         url = f"{BASE_URL}{PUBLIC_PATH}/{endpoint}?{urllib.parse.urlencode(query)}"
