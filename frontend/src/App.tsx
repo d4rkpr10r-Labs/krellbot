@@ -69,6 +69,10 @@ export function App(): JSX.Element {
         sessionReady={sessionReadyRef.current}
         retrySession={retrySession}
         onComplete={() => {
+          // Krell is the one guide (M41.1): finishing opens the workspace with no tour.
+          setWizardDismissed(true);
+        }}
+        onShowMeAround={() => {
           armWorkspaceSetupTour();
           setWizardDismissed(true);
         }}

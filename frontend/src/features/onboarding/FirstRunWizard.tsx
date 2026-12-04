@@ -9,7 +9,10 @@
  * saves a free starter, step 3 arms paper only, and step 4 quotes real
  * paper status. Without those clients the shell still walks the steps.
  * The win screen is the celebration: completing it consumes the shell
- * toast so the workspace stays quiet.
+ * toast so the workspace stays quiet. Its primary, Open Krellbot, only
+ * completes; its secondary, Show me around, completes and hands over to the
+ * setup tour (`onShowMeAround`). Krell is the one guide, so the tour never
+ * starts by itself (M41.1).
  *
  * Recovery (KQ-04): after a lost arm response, Check status advances only
  * when the chosen venue and pair show this revision's paper arm, and a
@@ -329,6 +332,11 @@ export type FirstRunWizardProps = {
   onSkip?: () => void;
   onComplete?: () => void;
   /**
+   * Fired, in place of `onComplete`, when the win step's "Show me around"
+   * completes the wizard. The App gate arms the setup tour.
+   */
+  onShowMeAround?: () => void;
+  /**
    * Fired after Meet Krell connected a usable, active model and the wizard
    * was marked complete. The App gate opens the Krell tab.
    */
@@ -547,6 +555,7 @@ export function FirstRunWizard({
   onStepChange,
   onSkip,
   onComplete,
+  onShowMeAround,
   onMeetKrell,
   onPrimaryAction,
   onSelectStarter,
@@ -1043,16 +1052,7 @@ export function FirstRunWizard({
       return;
     }
     if (activeStep.id === "win") {
-      // Win screen already said "you're set". Do not toast again in the shell.
-      markFirstWinCelebrateShown();
-      persist(
-        persisted(
-          "completed",
-          "win",
-          state.selectedStarterId ?? null,
-          state.revisionId,
-        ),
-      );
+      completeWin();
       onComplete?.();
       return;
     }
@@ -1082,6 +1082,24 @@ export function FirstRunWizard({
       return;
     }
     advanceTo(nextStep.id);
+  }
+
+  /** Win screen already said "you're set". Do not toast again in the shell. */
+  function completeWin(): void {
+    markFirstWinCelebrateShown();
+    persist(
+      persisted(
+        "completed",
+        "win",
+        state.selectedStarterId ?? null,
+        state.revisionId,
+      ),
+    );
+  }
+
+  function handleShowMeAround(): void {
+    completeWin();
+    onShowMeAround?.();
   }
 
   function handleSelectStarter(starterId: string): void {
@@ -1322,6 +1340,17 @@ export function FirstRunWizard({
               {primaryLabel}
             </button>
           )}
+
+          {activeStep.id === "win" && onShowMeAround ? (
+            <button
+              type="button"
+              className="kbot-first-run-wizard__secondary"
+              data-testid="first-run-wizard-show-me-around"
+              onClick={handleShowMeAround}
+            >
+              Show me around
+            </button>
+          ) : null}
 
           {activeStep.id === "welcome" && !connecting ? (
             <button

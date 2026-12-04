@@ -101,7 +101,8 @@ async function expectPointerPassThrough(page: Page): Promise<void> {
 async function openShellFromWizard(page: Page): Promise<void> {
   await walkFirstRunWizardToWin(page);
   await expect(page.getByTestId("workspace-setup-tour")).toHaveCount(0);
-  await page.getByTestId("first-run-wizard-primary").click();
+  // Krell is the one guide (M41.1): the tour starts only from "Show me around".
+  await page.getByTestId("first-run-wizard-show-me-around").click();
   await expect(page.getByTestId("first-run-wizard")).toHaveCount(0);
   await expect(page.getByTestId("kbot-shell")).toBeVisible();
   await expect(page.getByTestId("workspace-setup-tour")).toBeVisible();
