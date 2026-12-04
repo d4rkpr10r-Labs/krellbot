@@ -27,6 +27,7 @@ const KNOWN_LABELS: Record<string, string> = {
   preflight_blocked: "Preflight blocked",
   key_withdraw_capable: "Key withdraw capable",
   key_unknown_permission: "Key unknown permission",
+  order_refused: "Order refused by the venue",
 };
 
 // Sentence-case fallback matching the canonical label style above

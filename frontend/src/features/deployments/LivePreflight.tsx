@@ -13,6 +13,22 @@ export type LivePreflightPermissions = {
   can_withdraw?: boolean;
 };
 
+/**
+ * The venue's answer on the first order the arm would send (M46.F10):
+ * Kraken's AddOrder with `validate=true`, or Coinbase's order preview.
+ * `words` is the plain answer ("Kraken accepts this order", or the
+ * venue's reason); `not_checked` says why no order was asked about.
+ */
+export type LivePreflightOrderCheck = {
+  status?: "accepted" | "refused" | "not_checked" | string;
+  words?: string;
+  venue?: string;
+  pair?: string | null;
+  qty?: string | null;
+  stop?: string | null;
+  reasons?: string[];
+};
+
 export type LivePreflightResult = {
   schema_version?: string;
   code?: string;
@@ -24,6 +40,7 @@ export type LivePreflightResult = {
   stored_mode?: string;
   balances?: Record<string, string | number> | null;
   permissions?: LivePreflightPermissions | null;
+  order_check?: LivePreflightOrderCheck | null;
 };
 
 type PreflightMode = "sandbox" | "live";
@@ -169,6 +186,24 @@ export function LivePreflight(): JSX.Element {
       ? Object.entries(result.balances)
       : null;
   const permissions = result?.permissions ?? null;
+  const orderCheck = result?.order_check ?? null;
+  const orderWords =
+    orderCheck !== null && typeof orderCheck.words === "string" && orderCheck.words.length > 0
+      ? orderCheck.words
+      : null;
+  const orderModifier =
+    orderCheck?.status === "accepted"
+      ? " kbot-feature__live-preflight-root__result-line--ok"
+      : orderCheck?.status === "refused"
+        ? " kbot-feature__live-preflight-root__result-line--refused"
+        : "";
+  const orderBuilt =
+    orderCheck !== null &&
+    typeof orderCheck.pair === "string" &&
+    typeof orderCheck.qty === "string" &&
+    typeof orderCheck.stop === "string"
+      ? `first order: buy ${orderCheck.qty} ${orderCheck.pair}, stop ${orderCheck.stop}`
+      : null;
 
   return (
     <section
@@ -320,6 +355,23 @@ export function LivePreflight(): JSX.Element {
           >
             revision_id: {result.revision_id}
           </p>
+          {orderWords !== null ? (
+            <p
+              className={"kbot-feature__live-preflight-root__result-line" + orderModifier}
+              data-testid="live-preflight-order-check"
+              data-status={orderCheck?.status ?? ""}
+            >
+              {orderWords}
+            </p>
+          ) : null}
+          {orderBuilt !== null ? (
+            <p
+              className="kbot-feature__live-preflight-root__result-line kbot-feature__live-preflight-root__result-line--tech"
+              data-testid="live-preflight-order"
+            >
+              {orderBuilt}
+            </p>
+          ) : null}
           {permissions !== null ? (
             <p
               className="kbot-feature__live-preflight-root__result-line"

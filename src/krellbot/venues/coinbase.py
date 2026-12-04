@@ -49,6 +49,8 @@ BASE_URL = f"https://{API_HOST}"
 DEFAULT_LOT_DECIMALS = 8
 DEFAULT_PRICE_DECIMALS = 5
 STOP_BUFFER = Decimal("0.005")  # limit = stop * (1 - 0.5%)
+# Preview Order: checks an order and returns estimates; it places nothing.
+PREVIEW_ORDER_PATH = "/api/v3/brokerage/orders/preview"
 # A protective stop's client_order_id is its entry's coid plus this suffix.
 STOP_COID_SUFFIX = "_stop"
 # Order-history pages read for one lookup: a bound, never full pagination.
@@ -457,6 +459,44 @@ class CoinbaseVenue:
         )
         self._recent[coid] = ref
         return ref
+
+    def preview_entry(self, qty: Decimal, *, pair: str) -> tuple[bool, list[str]]:
+        """Ask Coinbase's Preview Order to check the entry's market buy; nothing is placed.
+
+        ``POST /api/v3/brokerage/orders/preview``
+        (https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/orders/preview-orders)
+        takes the order's ``product_id``, ``side`` and ``order_configuration``
+        and answers with estimates and an ``errs`` list; it returns no order
+        id. The body is the market buy ``place_entry_with_stop`` posts first,
+        without its ``client_order_id``, which the preview does not take. The
+        protective stop is sent only once that buy has filled, so it is not
+        previewed: before the buy, Coinbase would find no coins to sell. No
+        order path is reachable from here, so ``ensure_live_orders_allowed``
+        is not called.
+
+        Returns ``(True, [])`` when ``errs`` is empty, or ``(False, errs)``.
+        A size under the pair's minimum raises ``ValueError`` before anything
+        is sent; an answer without an ``errs`` list raises ``TypeError``.
+        """
+        product = pair or self._product_id
+        if not product:
+            raise ValueError("coinbase preview requires a pair")
+        rules = self.rules(product)
+        lot = _quantize_qty(qty, rules.lot_decimals)
+        _reject_size(lot, rules, self._prices.get(product))
+        answer = self._post(
+            PREVIEW_ORDER_PATH,
+            {
+                "product_id": product,
+                "side": "BUY",
+                "order_configuration": {"market_market_ioc": {"base_size": format(lot, "f")}},
+            },
+        )
+        errs = answer.get("errs") if isinstance(answer, dict) else None
+        if not isinstance(errs, list):
+            raise TypeError("coinbase preview answer unreadable")
+        reasons = [str(item) for item in errs if item]
+        return not reasons, reasons
 
     def place_exit(self, coid: str, qty: Decimal, *, pair: str) -> OrderRef:
         release_policy.ensure_live_orders_allowed()

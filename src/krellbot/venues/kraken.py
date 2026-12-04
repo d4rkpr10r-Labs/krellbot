@@ -496,12 +496,21 @@ class KrakenVenue:
         )
         return self._place(ADD_ORDER, form, coid=coid, side="buy", qty=lot, stop=price)
 
-    def validate_entry_with_stop(self, coid: str, qty: Decimal, stop: Decimal, *, pair: str) -> Any:
-        """Post the engine's entry-with-stop AddOrder shape with ``validate=true``.
+    def validate_entry_with_stop(self, coid: str, qty: Decimal, stop: Decimal, *, pair: str) -> tuple[bool, list[str]]:
+        """Ask Kraken to check the engine's entry-with-stop AddOrder, with ``validate=true``.
 
-        Kraken's validate flag checks inputs and never submits the order, so
-        this path does not call ``ensure_live_orders_allowed``. Callers must
-        still refuse any body that lacks ``validate=true`` before send.
+        The form is ``build_entry_with_stop_form``'s, the one
+        ``place_entry_with_stop`` posts, plus ``validate=true``. Per the
+        AddOrder reference (https://docs.kraken.com/api-reference/trading/add-order)
+        ``validate`` checks the inputs and never submits the order, so this
+        path does not call ``ensure_live_orders_allowed``; it still refuses to
+        send any form without ``validate=true``.
+
+        Returns ``(True, [])`` when Kraken accepts the order, or ``(False,
+        reasons)`` with Kraken's own error strings when it refuses it. A size
+        under the pair's minimum raises ``ValueError`` before anything is
+        sent; a rate limit, a permission error or an unreadable answer raises
+        as every private call does.
         """
         if not pair:
             raise ValueError("kraken validate requires a pair")
@@ -519,7 +528,13 @@ class KrakenVenue:
         )
         form["validate"] = "true"
         require_validate_true(form)
-        return self._private(ADD_ORDER, form)
+        payload = self._private(ADD_ORDER, form, refusals=True)
+        errors = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(errors, list) and errors:
+            return False, [str(item) for item in errors]
+        if not isinstance(payload, dict) or not isinstance(payload.get("result"), dict):
+            raise TypeError("kraken AddOrder validate answer unreadable")
+        return True, []
 
     def place_exit(self, coid: str, qty: Decimal, *, pair: str) -> OrderRef:
         release_policy.ensure_live_orders_allowed()
@@ -970,10 +985,13 @@ class KrakenVenue:
         url = f"{BASE_URL}{PUBLIC_PATH}/{endpoint}?{urllib.parse.urlencode(query)}"
         return self._transport.get(url, {})
 
-    def _private(self, endpoint: str, form: dict[str, str], *, order_send: bool = False) -> Any:
+    def _private(self, endpoint: str, form: dict[str, str], *, order_send: bool = False, refusals: bool = False) -> Any:
         """POST one private call; ``order_send`` marks the call that places an order.
 
         Only an order send turns a documented refusal into ``VenueRejectedError``.
+        With ``refusals`` (a validate-only check) an answer carrying Kraken's
+        errors is returned as it came, after the rate-limit and permission
+        checks, so the caller can show Kraken's own reason.
         """
         for _attempt in range(3):
             payload = self._send_once(endpoint, form)
@@ -984,6 +1002,9 @@ class KrakenVenue:
                     continue
                 if any("Permission" in str(item) or "Invalid key" in str(item) for item in err):
                     raise _PermissionDenied("kraken permission denied")
+                if refusals:
+                    self._rate_failures = 0
+                    return payload
                 code = _documented_refusal(err) if order_send else None
                 if code is not None:
                     raise VenueRejectedError("kraken", code)

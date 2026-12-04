@@ -246,7 +246,7 @@ def _live_transport(s: _AppState, *, venue: str = "kraken"):
 
     if s.live_transport is not None:
         return s.live_transport
-    return build_venue_preflight_transport(venue=venue, http_transport=s.keys_transport)
+    return build_venue_preflight_transport(venue=venue, http_transport=s.keys_transport, home=s.home)
 
 
 def _live_arm_gate_refusal(
