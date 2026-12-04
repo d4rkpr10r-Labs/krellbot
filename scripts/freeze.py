@@ -68,6 +68,21 @@ _RUNTIME_DATA_PACKAGES = (
     "krellbot.application.rehearsal_resources",
 )
 
+# `krellbot mcp` serves over the MCP SDK. Collect every SDK subpackage, and
+# the separate `mcp_types` distribution its types come from, so nothing the
+# server reaches is stripped. `mcp.cli` is left out: it needs the `mcp[cli]`
+# extra (typer), which Krellbot does not install, and importing it without
+# typer calls sys.exit(1), which aborts PyInstaller's submodule scan. That is
+# why this is not a plain `--collect-submodules mcp`.
+_MCP_SDK_PACKAGES = (
+    "mcp.client",
+    "mcp.os",
+    "mcp.server",
+    "mcp.shared",
+    "mcp.types",
+    "mcp_types",
+)
+
 
 def _build_args(*, entry: Path, dist_root: Path, work_root: Path, spec_root: Path, repo_root: Path) -> list[str]:
     """Assemble the PyInstaller CLI args for our one-dir build."""
@@ -101,11 +116,16 @@ def _build_args(*, entry: Path, dist_root: Path, work_root: Path, spec_root: Pat
         "cryptography",
         "--collect-submodules",
         "jsonschema",
+        # The MCP SDK that `krellbot mcp` serves over (see _MCP_SDK_PACKAGES).
+        *[flag for package in _MCP_SDK_PACKAGES for flag in ("--collect-submodules", package)],
         # Hidden imports that PyInstaller's static analysis misses.
         "--hidden-import",
         "cryptography",
         "--hidden-import",
         "jsonschema",
+        # `cli.cmd_mcp` imports the stdio server inside the function.
+        "--hidden-import",
+        "krellbot.mcp.stdio",
         # Package data consumed through importlib.resources at runtime:
         # the starter catalogue JSONs, the pack schema, and the
         # rehearsal fixtures. These must resolve from the installed

@@ -6,7 +6,7 @@ isolated home. Nothing in this helper imports application modules or reads
 the checkout's resources at runtime; the binary is copied into a scratch
 runtime directory and launched with a stripped environment.
 
-The gate has six phases, all mandatory:
+The gate has seven phases, all mandatory for a real bundle:
 
 1. ``validate`` — ``krellbot lint <example pack>`` exits 0 and prints
    ``ok``. This reads the bundled ``krellbot/pack/schema.json`` through
@@ -21,6 +21,12 @@ The gate has six phases, all mandatory:
 6. ``live refusal`` — with ``KRELLBOT_ENABLE_LIVE=1`` and an operator
    authorization file naming the exact venue/pair, a live arm attempt
    must hard-refuse as paper-only and leave no live arm behind.
+7. ``mcp`` — start ``krellbot mcp`` and talk to it over stdio as an MCP
+   client does: ``initialize``, ``notifications/initialized``, then
+   ``tools/list``. The server must answer as ``krellbot`` with a version,
+   list every tool ``docs/mcp.md`` documents, and exit 0 when the client
+   closes stdin. A real bundle always runs this phase. A ``.py`` test shim
+   runs it only with ``--mcp``, because the older shims have no MCP server.
 
 The live-refusal phase intentionally depends on the v0.9.6 paper-only
 policy implemented in a separate worktree. Until that policy is merged,
@@ -84,6 +90,43 @@ _RC_STATUS = 12
 _RC_DISARM = 13
 _RC_WORKSTATION = 14
 _RC_LIVE = 15
+_RC_MCP = 16
+
+# The newest MCP revision a client negotiates with ``initialize``. The
+# mcp 2.3.0 SDK names it ``LATEST_HANDSHAKE_VERSION``. Its newer
+# ``LATEST_PROTOCOL_VERSION`` (2026-07-28) uses a per-request envelope and
+# has no ``initialize``.
+MCP_PROTOCOL_VERSION = "2025-11-25"
+MCP_SERVER_NAME = "krellbot"
+MCP_CLIENT_NAME = "krellbot-frozen-smoke"
+# Every tool in the docs/mcp.md tools table, in its order.
+# tests/test_frozen_build_collects_mcp.py keeps the two in step.
+MCP_DOCUMENTED_TOOLS = (
+    "read",
+    "positions",
+    "journal_recent",
+    "alerts",
+    "unresolved_orders",
+    "market_snapshot",
+    "prediction_markets",
+    "prediction_market",
+    "prediction_paper_status",
+    "prediction_pack_schema",
+    "catalogue",
+    "explain_bar",
+    "tour_step",
+    "draft",
+    "validate",
+    "backtest",
+    "compare",
+    "load_candles",
+    "paper_arm",
+    "pause_entries",
+    "resume_entries",
+    "disarm",
+)
+_MCP_TIMEOUT = 60.0
+_MCP_EXIT_TIMEOUT = 10.0
 
 _CREDENTIAL_PREFIXES = (
     "COINBASE_",
@@ -587,6 +630,248 @@ def _phase_live_refusal(ctx: _Context) -> None:
     print("ok: live attempt -> hard-refused as paper-only; no live arm persisted")
 
 
+@dataclass(frozen=True)
+class McpHandshake:
+    """What ``krellbot mcp`` said during the handshake."""
+
+    server_name: str
+    server_version: str
+    protocol_version: str
+    tools: tuple[str, ...]
+
+
+def _mcp_fail(message: str) -> SmokeFailure:
+    return SmokeFailure(message, returncode=_RC_MCP)
+
+
+def mcp_handshake(
+    argv: list[str],
+    *,
+    cwd: Path,
+    env: Mapping[str, str],
+    log_path: Path | None = None,
+    timeout: float = _MCP_TIMEOUT,
+    exit_timeout: float = _MCP_EXIT_TIMEOUT,
+) -> McpHandshake:
+    """Start ``argv`` (a ``krellbot mcp`` command) and act as an MCP client over stdio.
+
+    Sends ``initialize``, ``notifications/initialized`` and ``tools/list`` as
+    newline-delimited JSON-RPC, then closes stdin. Raises :class:`SmokeFailure`
+    when the server cannot start, exits or goes quiet before answering, writes
+    anything but JSON-RPC to stdout, answers as another server, lists no tools
+    or leaves out a documented one, or does not exit 0 once stdin closes.
+    ``timeout`` bounds the requests and ``exit_timeout`` the wait for that
+    exit. The process never outlives this call.
+    """
+    try:
+        proc = subprocess.Popen(
+            argv,
+            cwd=str(cwd),
+            env=dict(env),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except OSError as exc:
+        raise _mcp_fail(f"could not launch krellbot mcp: {exc}") from exc
+
+    frames: queue.Queue[str | None] = queue.Queue()
+    stderr_lines: list[str] = []
+    transcript: list[str] = []
+
+    def _read_stdout() -> None:
+        assert proc.stdout is not None
+        try:
+            for raw in proc.stdout:
+                frames.put(raw.decode("utf-8", errors="replace"))
+        except (OSError, ValueError):
+            pass
+        finally:
+            frames.put(None)
+
+    def _read_stderr() -> None:
+        assert proc.stderr is not None
+        try:
+            for raw in proc.stderr:
+                stderr_lines.append(raw.decode("utf-8", errors="replace"))
+        except (OSError, ValueError):
+            pass
+
+    stdout_reader = threading.Thread(target=_read_stdout, name="frozen-paper-mcp-stdout", daemon=True)
+    stderr_reader = threading.Thread(target=_read_stderr, name="frozen-paper-mcp-stderr", daemon=True)
+    readers = (stdout_reader, stderr_reader)
+    for reader in readers:
+        reader.start()
+
+    deadline = time.monotonic() + timeout
+
+    def _exit_code() -> int | None:
+        try:
+            code = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            return None
+        # Let the exited server's stderr reach the failure message.
+        stderr_reader.join(timeout=2.0)
+        return code
+
+    def _stderr_tail() -> str:
+        return "".join(stderr_lines)[-4000:]
+
+    def _close_stdin() -> None:
+        try:
+            if proc.stdin is not None and not proc.stdin.closed:
+                proc.stdin.close()
+        except OSError:
+            pass
+
+    def _send(message: dict[str, object]) -> None:
+        frame = json.dumps(message)
+        transcript.append(f"> {frame}")
+        assert proc.stdin is not None
+        try:
+            proc.stdin.write(frame.encode("utf-8") + b"\n")
+            proc.stdin.flush()
+        except (OSError, ValueError) as exc:
+            code = _exit_code()
+            raise _mcp_fail(
+                f"krellbot mcp stopped reading stdin (exit {code}) before {message.get('method')}: {exc}\n"
+                f"stderr:\n{_stderr_tail()}"
+            ) from exc
+
+    def _await(request_id: int, method: str) -> dict[str, object]:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _mcp_fail(
+                    f"krellbot mcp did not answer {method} within {timeout:.0f}s.\nstderr:\n{_stderr_tail()}"
+                )
+            try:
+                line = frames.get(timeout=min(remaining, 0.1))
+            except queue.Empty:
+                continue
+            if line is None:
+                code = _exit_code()
+                raise _mcp_fail(
+                    f"krellbot mcp exited (code {code}) before answering {method}.\nstderr:\n{_stderr_tail()}"
+                )
+            text = line.strip()
+            if not text:
+                continue
+            transcript.append(f"< {text}")
+            try:
+                message = json.loads(text)
+            except json.JSONDecodeError:
+                message = None
+            if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+                raise _mcp_fail(
+                    "krellbot mcp wrote a line that is not JSON-RPC to stdout, which must carry protocol "
+                    f"frames only: {text[:500]!r}"
+                )
+            if message.get("id") != request_id or "method" in message:
+                # A notification or a request from the server, not our answer.
+                continue
+            if "error" in message:
+                raise _mcp_fail(f"krellbot mcp answered {method} with an error: {message['error']!r}")
+            result = message.get("result")
+            if not isinstance(result, dict):
+                raise _mcp_fail(f"krellbot mcp answered {method} without a result object: {text[:500]}")
+            return result
+
+    try:
+        _send(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": MCP_CLIENT_NAME, "version": "1"},
+                },
+            }
+        )
+        init = _await(1, "initialize")
+        server_info = init.get("serverInfo")
+        server_info = server_info if isinstance(server_info, dict) else {}
+        name = server_info.get("name")
+        version = server_info.get("version")
+        protocol = init.get("protocolVersion")
+        if name != MCP_SERVER_NAME:
+            raise _mcp_fail(f"krellbot mcp answered initialize as {name!r}, not {MCP_SERVER_NAME!r}")
+        if not isinstance(version, str) or not version.strip():
+            raise _mcp_fail(f"krellbot mcp answered initialize without a server version: {server_info!r}")
+        if protocol != MCP_PROTOCOL_VERSION:
+            raise _mcp_fail(
+                f"krellbot mcp negotiated protocol {protocol!r}; the smoke offered {MCP_PROTOCOL_VERSION!r}"
+            )
+
+        _send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        _send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        listed = _await(2, "tools/list")
+        raw_tools = listed.get("tools")
+        tools = tuple(
+            str(tool["name"])
+            for tool in (raw_tools if isinstance(raw_tools, list) else [])
+            if isinstance(tool, dict) and tool.get("name")
+        )
+        if not tools:
+            raise _mcp_fail(f"krellbot mcp listed no tools: {json.dumps(listed)[:500]}")
+        missing = [tool for tool in MCP_DOCUMENTED_TOOLS if tool not in tools]
+        if missing:
+            raise _mcp_fail(f"krellbot mcp did not list the documented tools {missing!r}; it listed {list(tools)!r}")
+
+        # An MCP client ends a stdio session by closing stdin.
+        _close_stdin()
+        try:
+            code = proc.wait(timeout=exit_timeout)
+        except subprocess.TimeoutExpired:
+            raise _mcp_fail(
+                f"krellbot mcp was still running {exit_timeout:.0f}s after the client closed stdin"
+            ) from None
+        if code != 0:
+            raise _mcp_fail(
+                f"krellbot mcp exited with code {code} after the client closed stdin.\nstderr:\n{_stderr_tail()}"
+            )
+        return McpHandshake(server_name=name, server_version=version, protocol_version=protocol, tools=tools)
+    finally:
+        _close_stdin()
+        if proc.poll() is None:
+            proc.kill()
+            _exit_code()
+        for reader in readers:
+            reader.join(timeout=5.0)
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                if stream is not None:
+                    stream.close()
+            except (OSError, ValueError):
+                pass
+        if log_path is not None:
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(f"\n$ {' '.join(argv)}  (MCP over stdio)\n")
+                for entry in transcript:
+                    fh.write(entry + "\n")
+                fh.writelines(stderr_lines)
+                fh.write(f"[exit {proc.returncode}]\n")
+
+
+def _phase_mcp(ctx: _Context) -> None:
+    result = mcp_handshake(
+        [*_binary_argv(ctx.binary), "mcp"],
+        cwd=ctx.workdir,
+        env=ctx.child_env(),
+        log_path=ctx.log_path,
+    )
+    print(
+        f"ok: mcp -> {result.server_name} {result.server_version} answered initialize "
+        f"(protocol {result.protocol_version}) and listed {len(result.tools)} tools over stdio"
+    )
+
+
+def _is_test_shim(binary: Path) -> bool:
+    return binary.suffix.lower() == ".py"
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="v0.9.6 frozen paper first-use release gate")
     parser.add_argument("--binary", required=True, help="path to the PyInstaller-frozen krellbot executable")
@@ -598,6 +883,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--repo-root",
         default=None,
         help="checkout that the runtime must not borrow from (default: parent of this script)",
+    )
+    parser.add_argument(
+        "--mcp",
+        action="store_true",
+        help="run the MCP handshake for a .py test shim too (a real bundle always runs it)",
     )
     return parser.parse_args(argv)
 
@@ -645,6 +935,10 @@ def _run(args: argparse.Namespace) -> int:
     _phase_disarm(ctx)
     _phase_workstation(ctx)
     _phase_live_refusal(ctx)
+    if args.mcp or not _is_test_shim(staged_binary):
+        _phase_mcp(ctx)
+    else:
+        print("skip: mcp (a .py test shim runs it only with --mcp)")
     print(f"PASS: frozen paper first-use gate (evidence: {log_path})")
     return 0
 

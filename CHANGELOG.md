@@ -52,3 +52,4 @@ Look and feel
 - M38 added the agent tool core, MCP server, provider adapters, AI connections, the Krell loop and OpenRouter and ChatGPT sign-in.
 - M39 added the connect wizard, Guided Run, flat surfaces, the scripted journeys (J9 to J11) and the fixes from deeper paper testing.
 - Paper-engine invariants now run under random price paths in the test suite.
+- The frozen build's release smoke now starts `krellbot mcp` from the build and checks the MCP handshake over stdio: the server answers `initialize` as `krellbot` with its version, lists every tool in `docs/mcp.md`, and exits when the client closes stdin. It does not call a tool. The build now collects the MCP SDK's submodules, except its optional command line.
