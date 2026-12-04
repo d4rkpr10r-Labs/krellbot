@@ -1,0 +1,986 @@
+"""A live exit cancels only the strategy's own stop, and sells only once that stop is gone.
+
+Kraken and Coinbase ``cancel_stops`` take the arm's order coids (``own``):
+
+* only the stops whose client reference belongs to the arm are cancelled.
+  On Kraken that is a stop whose ``cl_ord_id`` is an arm coid (a repaired
+  stop), or whose ``refid`` leads to an order whose ``cl_ord_id`` is one
+  (the entry's conditional close). On Coinbase it is a stop whose
+  ``client_order_id`` is an arm coid, or one plus ``_stop`` (the entry's
+  stop). Stops the person placed by hand stay, whatever they look like;
+* Coinbase sends one Cancel Orders request (``orders/batch_cancel``) and
+  reads its ``results``: a cancel that was not submitted is never taken as
+  done;
+* both then read the open orders again and raise unless the arm's stops are
+  gone.
+
+``run.tick``'s exit sells only after that confirmation. Otherwise it holds
+the exit, journals ``intent_refused: stop_cancel_failed`` and Operations
+raises a warning, as the close already did. Base the venue lost while the
+stop was cancelled comes off what is sold. The close leaves the person's
+stops too, and no longer refuses because of them.
+
+Both adapters run over fake transports that answer as the venues document.
+The release gate is patched in-process (``live_capable_release``);
+``PAPER_ONLY_RELEASE`` stays True.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.parse
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from fakes.fake_coinbase import FakeCoinbaseTransport, order_record
+from fakes.fake_coinbase import RecordedCall as CoinbaseCall
+from fakes.fake_kraken import FakeKrakenTransport, order_info
+from fakes.fake_kraken import RecordedCall as KrakenCall
+from fakes.live_grant import write_grant
+
+from krellbot import journal as kb_journal
+from krellbot import run
+from krellbot.application import alerts
+from krellbot.config import ArmedPack, Config, save_config
+from krellbot.pack.model import Candle
+from krellbot.release_policy import PaperOnlyReleaseError
+from krellbot.run.reconcile import OwnershipIdentity, project_ownership
+from krellbot.venues.coinbase import CoinbaseVenue
+from krellbot.venues.kraken import KrakenVenue
+
+PACK = "own-stop-exit"
+VERSION = "1.0.0"
+H = 3_600_000
+ENTRY_BAR = 2 * H
+NOW = 1_700_000_000
+EXTERNAL = Decimal(100)  # base the account holds that is not the strategy's
+STOP = "6"
+
+# The pack enters when close crosses above sma2 and exits when it crosses below.
+ENTRY = ("10", "10", "12")  # entry signal on bar 2
+HOLD = (*ENTRY, "13")  # bar 3 neither enters nor exits
+EXIT = (*HOLD, "10")  # exit signal on bar 4
+AFTER = (*EXIT, "9")  # bar 5 neither enters nor exits
+
+KRAKEN_KEY = "FAKE_KEY_FOR_KRAKEN_TESTS"
+KRAKEN_SECRET = "kQH5HW/8p1uGOVjbgWA7FunAmGO8lsSUXNsu3eow76sz84Q18fWxnyRzBHCd3pd5nE9qa99HAZtuZuj6F1huXg=="
+COINBASE_KEY = "organizations/fake-org/apiKeys/fake-coinbase-key-001"
+COINBASE_SECRET = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXA=="
+
+COINBASE_CANCEL_PATH = "/api/v3/brokerage/orders/batch_cancel"
+
+
+def _candle(i: int, close: str) -> Candle:
+    c = Decimal(close)
+    return Candle(ts_ms=i * H, open=c, high=c + 1, low=c - 1, close=c, volume=Decimal(100))
+
+
+def _bars(closes: tuple[str, ...]) -> list[Candle]:
+    return [_candle(i, close) for i, close in enumerate(closes)]
+
+
+def _bar_ts(closes: tuple[str, ...]) -> int:
+    return (len(closes) - 1) * H
+
+
+def _coid(venue: str, pair: str, intent: str, bar_ts: int) -> str:
+    return run.coid_for(pack_id=PACK, pack_version=VERSION, venue=venue, pair=pair, bar_ts=bar_ts, intent=intent)
+
+
+def _other_pack_coid(venue: str, pair: str) -> str:
+    """The entry coid another pack would use on the same bar: never this arm's."""
+    return run.coid_for(
+        pack_id="another-pack", pack_version=VERSION, venue=venue, pair=pair, bar_ts=ENTRY_BAR, intent="entry"
+    )
+
+
+def _write_pack(home: Path, *, venue: str, pair: str) -> Path:
+    body = {
+        "schema_version": 1,
+        "id": PACK,
+        "version": VERSION,
+        "label": "Own stop exit",
+        "author": "krellbot tests",
+        "timeframe": "1h",
+        "indicators": {"sma2": {"fn": "sma", "src": "close", "len": 2}},
+        "entry": ["close", "crosses_above", "sma2"],
+        "exit": ["close", "crosses_below", "sma2"],
+        "risk": {"max_account_pct": 100, "stop": {"type": "pct", "pct": 50}},
+        "markets": [{"venue": venue, "pair": pair}],
+    }
+    path = home / "packs" / f"{PACK}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return path
+
+
+def _arm(home: Path, *, venue: str, pair: str) -> None:
+    armed = ArmedPack(
+        pack_path=str(_write_pack(home, venue=venue, pair=pair)),
+        pack_sha256="0" * 64,
+        pack_id=PACK,
+        pack_version=VERSION,
+        venue=venue,
+        pair=pair,
+        cap=Decimal(100),
+        stop=Decimal(5),
+        mode="live",
+        starting_cash=Decimal(1000),
+        requires_license=False,
+        armed_at_ts=1,
+    )
+    save_config(home, Config(armed=[armed]))
+
+
+def _journal_tick(home: Path, *, venue: str, pair: str, bar_ts: int, reason: str, coid: str, qty: str) -> None:
+    """A tick record as the engine writes it: an entry (``qty`` bought) or a stop repair."""
+    kb_journal.append(
+        {
+            "ts": 2,
+            "kind": "tick",
+            "venue": venue,
+            "pack": PACK,
+            "bar_ts": bar_ts,
+            "detail": {
+                "pair": pair,
+                "mode": "live",
+                "reason": reason,
+                "entry_qty": qty,
+                "exit_qty": "0",
+                "stop_qty": "0",
+                "entry_coid": coid,
+            },
+        }
+    )
+
+
+def _records(home: Path) -> list[dict]:
+    return [r for r in kb_journal.read_records_lenient(home) if r.get("kind") == "tick" and r.get("pack") == PACK]
+
+
+def _record_at(home: Path, bar_ts: int) -> dict:
+    [record] = [r for r in _records(home) if r.get("bar_ts") == bar_ts and "resolved_coid" not in r["detail"]]
+    return record
+
+
+# ---- Kraken, as documented ---------------------------------------------------------------
+
+K_PAIR, K_BASE = "SUIUSD", "SUI"
+K_ENTRY_TXID = "OENTRY-AAAAA-BBBBBB"
+K_ARM_STOP = "OSTOPA-AAAAA-BBBBBB"  # the entry's conditional close
+K_REPAIRED = "OSTOPR-AAAAA-BBBBBB"  # a stop the tick repaired, under its own cl_ord_id
+K_HAND = "OHAND1-AAAAA-BBBBBB"  # the person's stop: no client reference at all
+K_HAND_TAGGED = "OHAND2-AAAAA-BBBBBB"  # the person's stop under their own cl_ord_id
+K_HAND_BUY = "OPBUY1-AAAAA-BBBBBB"  # the person's own buy, no cl_ord_id
+K_HAND_CLOSE = "OHAND3-AAAAA-BBBBBB"  # the conditional close of the person's buy
+K_OTHER_PAIR = "OETH01-AAAAA-BBBBBB"  # a stop of the arm's entry coid on another pair
+
+
+class _KrakenBook(FakeKrakenTransport):
+    """A Kraken account as documented.
+
+    Get Open Orders and Get Closed Orders apply the ``cl_ord_id`` and
+    ``userref`` filters and show each order's ``cl_ord_id`` and ``refid``.
+    Query Orders Info shows any order by txid. Cancel Order moves one resting
+    order to the closed book (``cancel``: ``accept``), answers an error body
+    (``refuse``), or answers that the cancel is pending and leaves the order
+    open (``pending``). With ``fills_on_cancel`` the stop first executes that
+    much, as a stop can between the tick's read and its cancel. A market sell
+    executes in full, moves the balance and adds a trade.
+    """
+
+    def __init__(self, *, base: Decimal, open_rows: dict[str, dict], closed_rows: dict[str, dict]) -> None:
+        super().__init__(
+            asset_pairs={K_PAIR: {"ordermin": "0.01", "costmin": "0.5", "lot_decimals": 5, "pair_decimals": 4}},
+            balances={"USD": "1000", K_BASE: str(base)},
+            ticker_last="13",
+        )
+        self.open_rows = dict(open_rows)
+        self.closed_rows = dict(closed_rows)
+        self.trades: dict[str, dict] = {}
+        self.cancel = "accept"
+        self.fills_on_cancel = Decimal(0)
+        self._txids = 0
+
+    def post(self, url: str, form: dict[str, str], headers: dict[str, str]) -> dict:
+        endpoint = url.rsplit("/", 1)[-1]
+        if endpoint not in {"OpenOrders", "ClosedOrders", "TradesHistory", "QueryOrders", "AddOrder", "CancelOrder"}:
+            return super().post(url, form, headers)
+        self.calls.append(KrakenCall(url=url, form=dict(form), headers=dict(headers)))
+        if endpoint == "OpenOrders":
+            return {"error": [], "result": {"open": self._filtered(self.open_rows, form)}}
+        if endpoint == "ClosedOrders":
+            rows = self._filtered(self.closed_rows, form)
+            return {"error": [], "result": {"closed": rows, "count": len(rows)}}
+        if endpoint == "TradesHistory":
+            return {"error": [], "result": {"trades": dict(self.trades), "count": len(self.trades)}}
+        if endpoint == "QueryOrders":
+            known = {**self.open_rows, **self.closed_rows}
+            asked = [txid for txid in str(form.get("txid", "")).split(",") if txid]
+            return {"error": [], "result": {txid: dict(known[txid]) for txid in asked if txid in known}}
+        if endpoint == "CancelOrder":
+            return self._cancel(form["txid"])
+        return self._add_order(form)
+
+    def cancels(self) -> list[str]:
+        return [c.form["txid"] for c in self.calls if c.url.endswith("/CancelOrder")]
+
+    def market_sells(self) -> list[Decimal]:
+        return [
+            Decimal(c.form["volume"])
+            for c in self.calls
+            if c.url.endswith("/AddOrder") and c.form.get("ordertype") == "market" and c.form.get("type") == "sell"
+        ]
+
+    def _cancel(self, txid: str) -> dict:
+        if self.cancel == "refuse":
+            return {"error": ["EService:Unavailable"]}
+        if self.cancel == "pending":
+            return {"error": [], "result": {"count": 1, "pending": True}}
+        row = self.open_rows.pop(txid, None)
+        if row is None:
+            return {"error": ["EOrder:Unknown order"]}
+        if self.fills_on_cancel > 0:
+            self._execute(txid, self.fills_on_cancel, ordertype="stop-loss")
+        self.closed_rows[txid] = {**row, "status": "canceled", "vol_exec": str(self.fills_on_cancel)}
+        return {"error": [], "result": {"count": 1}}
+
+    def _execute(self, txid: str, qty: Decimal, *, ordertype: str) -> None:
+        self.trades[f"T{txid}"] = {
+            "ordertxid": txid,
+            "pair": K_PAIR,
+            "time": 1_700_000_100.25,
+            "type": "sell",
+            "ordertype": ordertype,
+            "price": "13.0000",
+            "cost": str(qty * 13),
+            "fee": "0.01",
+            "vol": str(qty),
+            "margin": "0.00000",
+            "misc": "",
+        }
+        self.balances[K_BASE] = str(Decimal(self.balances[K_BASE]) - qty)
+
+    @staticmethod
+    def _filtered(rows: dict[str, dict], form: dict[str, str]) -> dict[str, dict]:
+        if "cl_ord_id" in form:
+            return {t: dict(r) for t, r in rows.items() if r.get("cl_ord_id") == form["cl_ord_id"]}
+        if "userref" in form:
+            return {t: dict(r) for t, r in rows.items() if int(r.get("userref") or 0) == int(form["userref"])}
+        return {t: dict(r) for t, r in rows.items()}
+
+    def _add_order(self, form: dict[str, str]) -> dict:
+        self._txids += 1
+        txid = f"OADD{self._txids:02d}-AAAAA-BBBBBB"
+        assert form.get("ordertype") == "market", "this suite only ever exits"
+        qty = Decimal(form["volume"])
+        self.closed_rows[txid] = order_info(
+            vol=form["volume"],
+            vol_exec=form["volume"],
+            status="closed",
+            pair=form["pair"],
+            side=form["type"],
+            ordertype="market",
+            cl_ord_id=form.get("cl_ord_id"),
+            userref=int(form.get("userref") or 0),
+        )
+        self._execute(txid, qty, ordertype="market")
+        return {"error": [], "result": {"descr": {"order": f"{form['type']} {form['volume']}"}, "txid": [txid]}}
+
+
+def _kraken_stop(qty: Decimal, *, cl_ord_id: str | None = None, refid: str | None = None, pair: str = K_PAIR) -> dict:
+    return order_info(
+        vol=str(qty),
+        vol_exec="0.00000000",
+        status="open",
+        pair=pair,
+        side="sell",
+        ordertype="stop-loss",
+        stopprice=STOP,
+        cl_ord_id=cl_ord_id,
+        refid=refid,
+    )
+
+
+def _kraken_book(qty: Decimal, *, arm_stop: str = "entry") -> _KrakenBook:
+    """The arm owns ``qty`` with its stop resting, beside three stops the person placed by hand."""
+    entry_coid = _coid("kraken", K_PAIR, "entry", ENTRY_BAR)
+    open_rows = {
+        K_HAND: _kraken_stop(Decimal(40)),
+        K_HAND_TAGGED: _kraken_stop(Decimal(30), cl_ord_id="my-own-stop"),
+        K_HAND_CLOSE: _kraken_stop(Decimal(20), refid=K_HAND_BUY),
+        K_OTHER_PAIR: _kraken_stop(Decimal(1), cl_ord_id=entry_coid, pair="ETHUSD"),
+    }
+    if arm_stop == "entry":
+        open_rows[K_ARM_STOP] = _kraken_stop(qty, refid=K_ENTRY_TXID)
+    else:
+        open_rows[K_REPAIRED] = _kraken_stop(qty, cl_ord_id=_coid("kraken", K_PAIR, "stop", 3 * H))
+    closed_rows = {
+        K_ENTRY_TXID: order_info(
+            vol=str(qty), vol_exec=str(qty), status="closed", pair=K_PAIR, side="buy", cl_ord_id=entry_coid
+        ),
+        K_HAND_BUY: order_info(vol="20", vol_exec="20", status="closed", pair=K_PAIR, side="buy"),
+    }
+    return _KrakenBook(base=qty + EXTERNAL, open_rows=open_rows, closed_rows=closed_rows)
+
+
+class _KrakenClock:
+    """Epoch-microsecond clock that only moves on ``sleep``: Kraken's call spacing never waits."""
+
+    def __init__(self) -> None:
+        self.us = 1_700_000_000_000_000
+
+    def now(self) -> int:
+        return self.us
+
+    def sleep(self, seconds: float) -> None:
+        self.us += round(seconds * 1_000_000)
+
+
+def _kraken_venue(book: _KrakenBook, home: Path, clock: _KrakenClock | None = None) -> KrakenVenue:
+    clock = clock or _KrakenClock()
+    return KrakenVenue(KRAKEN_KEY, KRAKEN_SECRET, book, now_ms=clock.now, home=home, sleep=clock.sleep)
+
+
+# ---- Coinbase, as documented -------------------------------------------------------------
+
+C_PAIR, C_BASE = "BTC-USD", "BTC"
+
+
+class _CoinbaseBook(FakeCoinbaseTransport):
+    """A Coinbase account as documented.
+
+    List Orders applies the ``product_ids``, ``order_status`` and ``order_ids``
+    filters. Cancel Orders (``orders/batch_cancel``) answers one ``results``
+    entry per order. ``cancel`` picks the answer: ``accept`` marks the order
+    ``CANCELLED``; ``queued`` submits the cancel but leaves the order
+    ``CANCEL_QUEUED``; ``omit`` answers no result for it; ``bare`` answers
+    ``{"success": true}`` with no ``results``; any other value is a documented
+    ``failure_reason`` (``ORDER_IS_FULLY_FILLED`` also executes the stop). With
+    ``fills_on_cancel`` the stop first executes that much. A market IOC sell
+    executes in full, moves the balance and adds a fill. A request to the
+    undocumented ``orders/cancel`` is recorded and answered as the generic
+    fake answers any post, and changes nothing.
+    """
+
+    def __init__(self, *, base: Decimal, rows: list[dict]) -> None:
+        super().__init__(
+            product={
+                "product_id": C_PAIR,
+                "base_increment": "0.00000001",
+                "quote_increment": "0.01",
+                "base_min_size": "0.00000001",
+                "quote_min_size": "1",
+                "price": "13",
+            }
+        )
+        self.order_rows = [dict(row) for row in rows]
+        self.fill_rows: list[dict] = []
+        self.balances = {"USD": Decimal(1000), C_BASE: base}
+        self.cancel = "accept"
+        self.fills_on_cancel = Decimal(0)
+
+    def get(self, url: str, headers: dict[str, str]) -> dict:
+        if "orders/historical/batch" in url:
+            self.calls.append(CoinbaseCall(method="GET", url=url, headers=dict(headers)))
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            rows = [
+                dict(row)
+                for row in self.order_rows
+                if all(
+                    row[field] in query[name]
+                    for name, field in (
+                        ("product_ids", "product_id"),
+                        ("order_status", "status"),
+                        ("order_ids", "order_id"),
+                    )
+                    if name in query
+                )
+            ]
+            return {"orders": rows, "has_next": False}
+        if "orders/historical/fills" in url:
+            self.calls.append(CoinbaseCall(method="GET", url=url, headers=dict(headers)))
+            return {"fills": [dict(row) for row in self.fill_rows], "cursor": ""}
+        if "/brokerage/accounts" in url:
+            self.calls.append(CoinbaseCall(method="GET", url=url, headers=dict(headers)))
+            return {
+                "accounts": [
+                    {"currency": asset, "available_balance": {"value": str(value), "currency": asset}}
+                    for asset, value in self.balances.items()
+                ]
+            }
+        return super().get(url, headers)
+
+    def post(self, url: str, body: dict, headers: dict[str, str]) -> dict:
+        if url.endswith(COINBASE_CANCEL_PATH):
+            self.calls.append(CoinbaseCall(method="POST", url=url, headers=dict(headers), body=dict(body)))
+            return self._cancel(list(body["order_ids"]))
+        if not url.endswith("/api/v3/brokerage/orders"):
+            return super().post(url, body, headers)
+        self.calls.append(
+            CoinbaseCall(method="POST", url=url, headers=dict(headers), body=json.loads(json.dumps(body)))
+        )
+        coid = body["client_order_id"]
+        size = Decimal(body["order_configuration"]["market_market_ioc"]["base_size"])
+        row = order_record(
+            client_order_id=coid,
+            status="FILLED",
+            filled_size=str(size),
+            base_size=str(size),
+            product_id=C_PAIR,
+            side=body["side"],
+        )
+        self.order_rows.append(row)
+        self._execute(row, size)
+        return {
+            "success": True,
+            "success_response": {
+                "order_id": row["order_id"],
+                "product_id": C_PAIR,
+                "side": body["side"],
+                "client_order_id": coid,
+            },
+        }
+
+    def cancels(self) -> list[list[str]]:
+        return [list(c.body["order_ids"]) for c in self.calls if c.method == "POST" and "cancel" in c.url]
+
+    def cancel_urls(self) -> list[str]:
+        return [c.url for c in self.calls if c.method == "POST" and "cancel" in c.url]
+
+    def market_sells(self) -> list[Decimal]:
+        return [
+            Decimal(c.body["order_configuration"]["market_market_ioc"]["base_size"])
+            for c in self.calls
+            if c.method == "POST" and c.url.endswith("/orders") and c.body.get("side") == "SELL"
+        ]
+
+    def status_of(self, client_order_id: str) -> str:
+        return next(r["status"] for r in self.order_rows if r["client_order_id"] == client_order_id)
+
+    def _cancel(self, order_ids: list[str]) -> dict:
+        if self.cancel == "bare":
+            return {"success": True}
+        results = []
+        for order_id in order_ids:
+            row = next((r for r in self.order_rows if r["order_id"] == order_id), None)
+            if row is None or self.cancel == "omit":
+                continue
+            if self.cancel in {"accept", "queued"}:
+                if self.fills_on_cancel > 0:
+                    row["filled_size"] = str(self.fills_on_cancel)
+                    self._execute(row, self.fills_on_cancel)
+                row["status"] = "CANCELLED" if self.cancel == "accept" else "CANCEL_QUEUED"
+                results.append(
+                    {"success": True, "failure_reason": "UNKNOWN_CANCEL_FAILURE_REASON", "order_id": order_id}
+                )
+                continue
+            if self.cancel == "ORDER_IS_FULLY_FILLED":
+                size = Decimal(row["order_configuration"]["stop_limit_stop_limit_gtc"]["base_size"])
+                row["status"], row["filled_size"] = "FILLED", str(size)
+                self._execute(row, size)
+            results.append({"success": False, "failure_reason": self.cancel, "order_id": order_id})
+        return {"results": results}
+
+    def _execute(self, row: dict, qty: Decimal) -> None:
+        self.fill_rows.append(
+            {
+                "entry_id": f"fill-{row['order_id']}-{len(self.fill_rows)}",
+                "trade_id": f"trade-{row['order_id']}",
+                "order_id": row["order_id"],
+                "trade_time": "2026-11-26T10:00:00Z",
+                "trade_type": "FILL",
+                "price": "13",
+                "size": str(qty),
+                "commission": "0.01",
+                "product_id": C_PAIR,
+                "side": "SELL",
+            }
+        )
+        self.balances[C_BASE] -= qty
+
+
+def _coinbase_stop(client_order_id: str, qty: Decimal, *, product_id: str = C_PAIR, status: str = "OPEN") -> dict:
+    return order_record(
+        client_order_id=client_order_id,
+        status=status,
+        filled_size="0",
+        base_size=str(qty),
+        product_id=product_id,
+        side="SELL",
+        stop_price=STOP,
+    )
+
+
+def _coinbase_book(qty: Decimal, *, arm_stop: str = "entry") -> _CoinbaseBook:
+    """The arm owns ``qty`` with its stop resting, beside stops the person placed by hand."""
+    entry_coid = _coid("coinbase", C_PAIR, "entry", ENTRY_BAR)
+    arm = (
+        _coinbase_stop(entry_coid + "_stop", qty)
+        if arm_stop == "entry"
+        else _coinbase_stop(_coid("coinbase", C_PAIR, "stop", 3 * H), qty)
+    )
+    rows = [
+        order_record(
+            client_order_id=entry_coid,
+            status="FILLED",
+            filled_size=str(qty),
+            base_size=str(qty),
+            product_id=C_PAIR,
+            side="BUY",
+        ),
+        arm,
+        _coinbase_stop("my-own-stop", Decimal(40)),
+        _coinbase_stop("", Decimal(30)) | {"order_id": "order-hand-untagged"},
+        _coinbase_stop("someone_stop", Decimal(20)),
+        _coinbase_stop(entry_coid + "_stop", Decimal(1), product_id="ETH-USD") | {"order_id": "order-eth-stop"},
+    ]
+    return _CoinbaseBook(base=qty + EXTERNAL, rows=rows)
+
+
+def _coinbase_venue(book: _CoinbaseBook) -> CoinbaseVenue:
+    return CoinbaseVenue(
+        COINBASE_KEY, COINBASE_SECRET, book, product_id=C_PAIR, now_fn=lambda: NOW, nonce_fn=lambda: "aa" * 16
+    )
+
+
+# ---- one live arm on either venue ---------------------------------------------------------
+
+
+class _Live:
+    """A live arm that owns ``qty`` on an account that also holds EXTERNAL and the person's stops."""
+
+    venue: str
+    pair: str
+    qty: Decimal
+    arm_stop_coid: str
+
+    def __init__(self, home: Path, *, arm_stop: str) -> None:
+        self.home = home
+        self.arm_stop = arm_stop
+        _arm(home, venue=self.venue, pair=self.pair)
+        entry_coid = _coid(self.venue, self.pair, "entry", ENTRY_BAR)
+        _journal_tick(
+            home, venue=self.venue, pair=self.pair, bar_ts=ENTRY_BAR, reason="entry", coid=entry_coid, qty=str(self.qty)
+        )
+        if arm_stop == "repaired":
+            # The tick on bar 3 repaired the stop under its own coid.
+            _journal_tick(
+                home,
+                venue=self.venue,
+                pair=self.pair,
+                bar_ts=3 * H,
+                reason="flat",
+                coid=_coid(self.venue, self.pair, "stop", 3 * H),
+                qty="0",
+            )
+
+    def tick(self, closes: tuple[str, ...]) -> int:
+        return run.tick(
+            venue=self.venue,
+            venue_obj=self.make_venue(),
+            reader=lambda _venue, _pair: _bars(closes),
+            home=self.home,
+            clock=lambda: NOW + 60,
+        )
+
+    def close(self, closes: tuple[str, ...] = HOLD) -> run.ClosePositionResult:
+        return run.close_position(
+            venue=self.venue,
+            pair=self.pair,
+            confirmation=self.pair,
+            open_venue=lambda _armed: (self.make_venue(), lambda _venue, _pair: _bars(closes)),
+            home=self.home,
+            clock=lambda: NOW,
+        )
+
+    def owned(self) -> Decimal:
+        identity = OwnershipIdentity(pack_id=PACK, venue=self.venue, pair=self.pair, mode="live")
+        return project_ownership(self.home, identity).attributable_qty
+
+
+class _KrakenLive(_Live):
+    venue, pair, qty = "kraken", K_PAIR, Decimal(5)
+
+    def __init__(self, home: Path, *, arm_stop: str = "entry") -> None:
+        super().__init__(home, arm_stop=arm_stop)
+        self.book = _kraken_book(self.qty, arm_stop=arm_stop)
+        self.arm_txid = K_ARM_STOP if arm_stop == "entry" else K_REPAIRED
+        self.clock = _KrakenClock()
+
+    def make_venue(self) -> KrakenVenue:
+        return _kraken_venue(self.book, self.home, self.clock)
+
+    def sells(self) -> list[Decimal]:
+        return self.book.market_sells()
+
+    def arm_stop_resting(self) -> bool:
+        return self.arm_txid in self.book.open_rows
+
+    def hand_stops_resting(self) -> set[str]:
+        return {t for t in (K_HAND, K_HAND_TAGGED, K_HAND_CLOSE, K_OTHER_PAIR) if t in self.book.open_rows}
+
+    def all_hand_stops(self) -> set[str]:
+        return {K_HAND, K_HAND_TAGGED, K_HAND_CLOSE, K_OTHER_PAIR}
+
+    def cancelled(self) -> list[str]:
+        return self.book.cancels()
+
+    def arm_cancel_ids(self) -> list[str]:
+        return [self.arm_txid]
+
+    def fail_cancel(self, how: str) -> None:
+        self.book.cancel = how
+
+    def fill_on_cancel(self, qty: Decimal) -> None:
+        self.book.fills_on_cancel = qty
+
+    def base(self) -> Decimal:
+        return Decimal(self.book.balances[K_BASE])
+
+
+class _CoinbaseLive(_Live):
+    venue, pair, qty = "coinbase", C_PAIR, Decimal("0.5")
+
+    def __init__(self, home: Path, *, arm_stop: str = "entry") -> None:
+        super().__init__(home, arm_stop=arm_stop)
+        self.book = _coinbase_book(self.qty, arm_stop=arm_stop)
+        entry_coid = _coid("coinbase", C_PAIR, "entry", ENTRY_BAR)
+        self.arm_client = entry_coid + "_stop" if arm_stop == "entry" else _coid("coinbase", C_PAIR, "stop", 3 * H)
+
+    def make_venue(self) -> CoinbaseVenue:
+        return _coinbase_venue(self.book)
+
+    def sells(self) -> list[Decimal]:
+        return self.book.market_sells()
+
+    def _row(self, client: str, product: str = C_PAIR) -> dict:
+        return next(r for r in self.book.order_rows if r["client_order_id"] == client and r["product_id"] == product)
+
+    def arm_stop_resting(self) -> bool:
+        return self._row(self.arm_client)["status"] != "CANCELLED"
+
+    def hand_stops_resting(self) -> set[str]:
+        return {r["order_id"] for r in self._hand_rows() if r["status"] == "OPEN"}
+
+    def all_hand_stops(self) -> set[str]:
+        return {r["order_id"] for r in self._hand_rows()}
+
+    def _hand_rows(self) -> list[dict]:
+        arm_id = self._row(self.arm_client)["order_id"]
+        return [
+            r
+            for r in self.book.order_rows
+            if "stop_limit_stop_limit_gtc" in r["order_configuration"] and r["order_id"] != arm_id
+        ]
+
+    def cancelled(self) -> list[str]:
+        return [order_id for batch in self.book.cancels() for order_id in batch]
+
+    def arm_cancel_ids(self) -> list[str]:
+        return [self._row(self.arm_client)["order_id"]]
+
+    def fail_cancel(self, how: str) -> None:
+        self.book.cancel = how
+
+    def fill_on_cancel(self, qty: Decimal) -> None:
+        self.book.fills_on_cancel = qty
+
+    def base(self) -> Decimal:
+        return self.book.balances[C_BASE]
+
+
+LIVE = {"kraken": _KrakenLive, "coinbase": _CoinbaseLive}
+
+
+@pytest.fixture
+def live_env(home, monkeypatch, live_capable_release):
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+    return home
+
+
+def _live(home: Path, venue: str, *, arm_stop: str = "entry") -> _Live:
+    cls = LIVE[venue]
+    write_grant(home, venue=cls.venue, pair=cls.pair)
+    return cls(home, arm_stop=arm_stop)
+
+
+VENUES = pytest.mark.parametrize("venue", sorted(LIVE))
+ARM_STOPS = pytest.mark.parametrize("arm_stop", ["entry", "repaired"])
+
+
+# ---- the adapters: only the arm's stops are cancelled -------------------------------------
+
+
+@ARM_STOPS
+@pytest.mark.usefixtures("live_capable_release")
+def test_kraken_cancels_only_the_arms_stop_by_txid(home, arm_stop):
+    book = _kraken_book(Decimal(5), arm_stop=arm_stop)
+    own = {_coid("kraken", K_PAIR, "entry", ENTRY_BAR), _coid("kraken", K_PAIR, "stop", 3 * H)}
+    arm_txid = K_ARM_STOP if arm_stop == "entry" else K_REPAIRED
+
+    _kraken_venue(book, home).cancel_stops(K_PAIR, own=own)
+
+    assert book.cancels() == [arm_txid], "one Cancel Order, by the arm's stop txid"
+    assert arm_txid in book.closed_rows
+    assert {K_HAND, K_HAND_TAGGED, K_HAND_CLOSE, K_OTHER_PAIR} <= set(book.open_rows), "the person's stops stay"
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_kraken_reads_who_created_a_stop_before_it_cancels(home):
+    book = _kraken_book(Decimal(5))
+    own = {_coid("kraken", K_PAIR, "entry", ENTRY_BAR)}
+
+    venue = _kraken_venue(book, home)
+    assert {o.id for o in venue.own_stops(K_PAIR, own)} == {K_ARM_STOP}
+    queried = {txid for c in book.calls if c.url.endswith("/QueryOrders") for txid in c.form["txid"].split(",") if txid}
+    assert queried == {K_ENTRY_TXID, K_HAND_BUY}, "only the creators named by refid are read"
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_kraken_cancels_nothing_without_the_arms_coids(home):
+    book = _kraken_book(Decimal(5))
+
+    _kraken_venue(book, home).cancel_stops(K_PAIR)
+    _kraken_venue(book, home).cancel_stops(K_PAIR, own={_other_pack_coid("kraken", K_PAIR)})
+
+    assert book.cancels() == []
+    assert K_ARM_STOP in book.open_rows
+
+
+@pytest.mark.parametrize("how", ["refuse", "pending"])
+@pytest.mark.usefixtures("live_capable_release")
+def test_kraken_raises_unless_the_arms_stop_is_gone(home, how):
+    book = _kraken_book(Decimal(5))
+    book.cancel = how
+
+    with pytest.raises(RuntimeError):
+        _kraken_venue(book, home).cancel_stops(K_PAIR, own={_coid("kraken", K_PAIR, "entry", ENTRY_BAR)})
+
+    assert K_ARM_STOP in book.open_rows
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_kraken_never_guesses_whose_stop_an_unreadable_creator_made(home):
+    book = _kraken_book(Decimal(5))
+    del book.closed_rows[K_HAND_BUY]  # Query Orders no longer shows the creator of K_HAND_CLOSE
+
+    with pytest.raises(RuntimeError):
+        _kraken_venue(book, home).cancel_stops(K_PAIR, own={_coid("kraken", K_PAIR, "entry", ENTRY_BAR)})
+
+    assert book.cancels() == [], "nothing is cancelled while one stop cannot be told apart"
+
+
+@ARM_STOPS
+@pytest.mark.usefixtures("live_capable_release")
+def test_coinbase_cancels_only_the_arms_stop_through_cancel_orders(arm_stop):
+    book = _coinbase_book(Decimal("0.5"), arm_stop=arm_stop)
+    entry_coid = _coid("coinbase", C_PAIR, "entry", ENTRY_BAR)
+    repair_coid = _coid("coinbase", C_PAIR, "stop", 3 * H)
+    arm_client = entry_coid + "_stop" if arm_stop == "entry" else repair_coid
+
+    _coinbase_venue(book).cancel_stops(C_PAIR, own={entry_coid, repair_coid})
+
+    assert book.cancel_urls() == [f"https://api.coinbase.com{COINBASE_CANCEL_PATH}"]
+    assert book.cancels() == [[f"order-{arm_client}"]], "one request, naming only the arm's stop"
+    assert book.status_of(arm_client) == "CANCELLED"
+    stops = [r for r in book.order_rows if "stop_limit_stop_limit_gtc" in r["order_configuration"]]
+    others = [r["status"] for r in stops if r["order_id"] != f"order-{arm_client}"]
+    assert others == ["OPEN"] * 4, "the person's stops and the other product's stop stay"
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_coinbase_asks_list_orders_for_every_resting_status_of_the_product():
+    book = _coinbase_book(Decimal("0.5"))
+
+    _coinbase_venue(book).own_stops(C_PAIR, {_coid("coinbase", C_PAIR, "entry", ENTRY_BAR)})
+
+    [call] = [c for c in book.calls if "orders/historical/batch" in c.url]
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(call.url).query)
+    assert query["product_ids"] == [C_PAIR]
+    assert sorted(query["order_status"]) == sorted(["PENDING", "OPEN", "QUEUED", "CANCEL_QUEUED", "EDIT_QUEUED"])
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_coinbase_counts_a_stop_whose_cancel_is_only_queued_as_resting():
+    book = _coinbase_book(Decimal("0.5"))
+    entry_coid = _coid("coinbase", C_PAIR, "entry", ENTRY_BAR)
+    next(r for r in book.order_rows if r["client_order_id"] == entry_coid + "_stop")["status"] = "CANCEL_QUEUED"
+
+    assert [o.coid for o in _coinbase_venue(book).own_stops(C_PAIR, {entry_coid})] == [entry_coid + "_stop"]
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_coinbase_cancels_nothing_without_the_arms_coids():
+    book = _coinbase_book(Decimal("0.5"))
+
+    _coinbase_venue(book).cancel_stops(C_PAIR)
+    _coinbase_venue(book).cancel_stops(C_PAIR, own={_other_pack_coid("coinbase", C_PAIR)})
+
+    assert book.cancels() == []
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        "ORDER_IS_FULLY_FILLED",
+        "DUPLICATE_CANCEL_REQUEST",
+        "UNKNOWN_CANCEL_ORDER",
+        "NOT_ALLOWED_TO_CANCEL",
+        "omit",
+        "bare",
+        "queued",
+    ],
+)
+@pytest.mark.usefixtures("live_capable_release")
+def test_coinbase_raises_unless_every_cancel_was_submitted_and_the_stop_is_gone(how):
+    book = _coinbase_book(Decimal("0.5"))
+    book.cancel = how
+    entry_coid = _coid("coinbase", C_PAIR, "entry", ENTRY_BAR)
+
+    with pytest.raises(RuntimeError):
+        _coinbase_venue(book).cancel_stops(C_PAIR, own={entry_coid})
+
+    assert len(book.cancels()) == 1, "the cancel is sent once and never repeated"
+
+
+@VENUES
+def test_the_paper_only_release_refuses_a_cancel_before_any_call(home, venue):
+    if venue == "kraken":
+        book = _kraken_book(Decimal(5))
+        adapter = _kraken_venue(book, home)
+    else:
+        book = _coinbase_book(Decimal("0.5"))
+        adapter = _coinbase_venue(book)
+
+    with pytest.raises(PaperOnlyReleaseError):
+        adapter.cancel_stops(K_PAIR if venue == "kraken" else C_PAIR, own={"any"})
+
+    assert book.calls == []
+
+
+# ---- the tick's exit: cancel the arm's stop, confirm it, then sell ------------------------
+
+
+@VENUES
+@ARM_STOPS
+def test_exit_cancels_only_the_arms_stop_then_sells_exactly_what_it_owns(live_env, venue, arm_stop):
+    live = _live(live_env, venue, arm_stop=arm_stop)
+
+    assert live.tick(EXIT) == 0
+
+    assert live.cancelled() == live.arm_cancel_ids()
+    assert not live.arm_stop_resting()
+    assert live.hand_stops_resting() == live.all_hand_stops(), "the person's stops stay"
+    assert live.sells() == [live.qty]
+    assert live.base() == EXTERNAL, "the external units are untouched"
+    detail = _record_at(live_env, _bar_ts(EXIT))["detail"]
+    assert detail["reason"] == "exit"
+    assert detail["intent_refused"] is None
+
+
+FAILURES = {
+    "kraken": ["refuse", "pending"],
+    "coinbase": ["ORDER_IS_FULLY_FILLED", "DUPLICATE_CANCEL_REQUEST", "omit", "bare", "queued"],
+}
+
+
+@pytest.mark.parametrize(("venue", "how"), [(v, h) for v, hows in sorted(FAILURES.items()) for h in hows])
+def test_an_unconfirmed_cancel_holds_the_exit_journals_why_and_alerts(live_env, venue, how):
+    live = _live(live_env, venue)
+    live.fail_cancel(how)
+
+    assert live.tick(EXIT) == 0
+
+    assert live.sells() == [], "nothing is sold under a stop that may still be resting"
+    assert live.hand_stops_resting() == live.all_hand_stops()
+    detail = _record_at(live_env, _bar_ts(EXIT))["detail"]
+    assert detail["reason"] == "exit"
+    assert detail["intent_refused"] == run.STOP_CANCEL_FAILED
+    assert detail["exit_qty"] == "0"
+    assert Decimal(detail["owned_qty_after"]) == live.qty
+    [alert] = [a for a in alerts.collect(live_env, now=NOW + 120) if a.code == run.STOP_CANCEL_FAILED]
+    assert (alert.kind, alert.severity, alert.venue, alert.pair) == (
+        alerts.INTENT_REFUSED_KEY,
+        alerts.SEVERITY_WARNING,
+        venue,
+        live.pair,
+    )
+
+
+@VENUES
+def test_a_held_exit_leaves_the_arms_stop_protecting_the_position(live_env, venue):
+    live = _live(live_env, venue)
+    live.fail_cancel("refuse" if venue == "kraken" else "DUPLICATE_CANCEL_REQUEST")
+
+    assert live.tick(EXIT) == 0
+    assert live.tick(AFTER) == 0  # the next bar neither enters nor exits
+
+    assert live.sells() == []
+    assert live.arm_stop_resting(), "the stop still protects what the arm owns"
+    assert live.owned() == live.qty
+    assert live.base() == live.qty + EXTERNAL
+    assert _record_at(live_env, _bar_ts(AFTER))["detail"]["ensure_stop_failed"] is False, "no stop is re-placed"
+
+
+@VENUES
+def test_base_lost_while_the_stop_was_cancelled_comes_off_the_exit(live_env, venue):
+    live = _live(live_env, venue)
+    filled = live.qty * Decimal("0.4")  # the stop executed this much before its cancel landed
+    live.fill_on_cancel(filled)
+
+    assert live.tick(EXIT) == 0
+
+    assert live.sells() == [live.qty - filled]
+    assert live.base() == EXTERNAL, "the external units are untouched"
+
+    assert live.tick(AFTER) == 0  # the stop's fill and the exit settle from the venue's records
+
+    assert live.owned() == 0
+    assert live.sells() == [live.qty - filled], "nothing more is sold"
+    assert live.base() == EXTERNAL
+
+
+@VENUES
+def test_a_stop_that_filled_in_full_while_it_was_cancelled_leaves_the_exit_nothing_to_sell(live_env, venue):
+    live = _live(live_env, venue)
+    live.fill_on_cancel(live.qty)  # the cancel is accepted, but the stop had already executed all of it
+
+    assert live.tick(EXIT) == 0
+
+    assert live.sells() == [], "no exit is sent for zero, and the stop's units are never sold twice"
+    assert live.base() == EXTERNAL, "the external units are untouched"
+
+    assert live.tick(AFTER) == 0  # the stop's fill settles from the venue's records
+
+    assert live.owned() == 0
+    assert live.sells() == []
+    assert live.base() == EXTERNAL
+
+
+# ---- the close: the person's stops stay and do not refuse it ------------------------------
+
+
+@VENUES
+def test_close_cancels_only_the_arms_stop_and_ignores_the_persons(live_env, venue):
+    live = _live(live_env, venue)
+
+    result = live.close()
+
+    assert (result.code, result.ok) == ("close_pending", True)
+    assert live.cancelled() == live.arm_cancel_ids()
+    assert live.hand_stops_resting() == live.all_hand_stops()
+    assert live.sells() == [live.qty]
+    assert live.base() == EXTERNAL
+
+
+@VENUES
+def test_close_refuses_while_the_arms_stop_is_not_confirmed_gone(live_env, venue):
+    live = _live(live_env, venue)
+    live.fail_cancel("pending" if venue == "kraken" else "queued")
+
+    result = live.close()
+
+    assert result.code == run.STOP_CANCEL_FAILED
+    assert live.sells() == []

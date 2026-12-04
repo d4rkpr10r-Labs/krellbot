@@ -53,6 +53,8 @@ GET_API_KEY_INFO = "GetApiKeyInfo"
 ADD_ORDER = "AddOrder"
 AMEND_ORDER = "AmendOrder"
 QUERY_ORDERS = "QueryOrders"
+OPEN_ORDERS = "OpenOrders"
+CANCEL_ORDER = "CancelOrder"
 # Query Orders Info takes a comma-delimited list of at most 50 txids.
 QUERY_ORDERS_MAX_TXIDS = 50
 # Orders followed through ``refid`` from a sell's own order towards the order
@@ -422,6 +424,10 @@ class KrakenVenue:
     (seconds); tests inject all three.
     """
 
+    # ``cancel_stops`` takes the arm's coids, cancels only its stops and
+    # confirms they are gone (``run`` reads this to pass them).
+    cancels_own_stops = True
+
     def __init__(
         self,
         api_key: str,
@@ -466,7 +472,7 @@ class KrakenVenue:
     def snapshot(self) -> Truth:
         balances_data, open_orders_data, recent_trades_data = (
             self._private("Balance", {}),
-            self._private("OpenOrders", {}),
+            self._private(OPEN_ORDERS, {}),
             self._private("TradesHistory", {"trades": True}),
         )
         return Truth(
@@ -575,14 +581,91 @@ class KrakenVenue:
         form = build_stop_form(coid, lot, price, pair=pair)
         return self._place(ADD_ORDER, form, coid=coid, side="sell", qty=lot, stop=price)
 
-    def cancel_stops(self, pair: str) -> None:
+    def cancel_stops(self, pair: str, *, own: Collection[str] = ()) -> None:
+        """Cancel the stops resting on ``pair`` that belong to ``own``, then confirm they are gone.
+
+        ``own`` holds the arm's order coids: its entries and its repaired
+        stops. Only the stops ``own_stops`` finds for them are cancelled, so a
+        stop the person placed by hand stays, and with no ``own`` nothing is
+        cancelled. Cancel Order is sent for each txid
+        (https://docs.kraken.com/api-reference/trading/cancel-order), never for
+        the whole account. A refused cancel raises, as every private call does.
+        Then the open orders are read again: if one of the arm's stops is still
+        open (its cancel only pending, say), this raises ``RuntimeError``, so a
+        caller never sells under it.
+        """
         release_policy.ensure_live_orders_allowed()
-        # Refuse to cancel the whole account. Cancel open orders tagged as stop
-        # for this pair, by txid; the doc lists cancelOrder for one txid.
-        snapshot = self.snapshot()
-        for order in snapshot.open_orders:
-            if order.pair == pair and order.stop_price is not None:
-                self._private("CancelOrder", {"txid": order.id})
+        stops = self.own_stops(pair, own)
+        if not stops:
+            return
+        for order in stops:
+            self._private(CANCEL_ORDER, {"txid": order.id})
+        if self.own_stops(pair, own):
+            raise RuntimeError("kraken still shows the strategy's stop open after the cancel")
+
+    def own_stops(self, pair: str, own: Collection[str]) -> list[OpenOrder]:
+        """The stops still open on ``pair`` whose client reference is one of ``own``.
+
+        Get Open Orders shows each order's ``cl_ord_id`` and ``refid``, the
+        order that created it
+        (https://docs.kraken.com/api-reference/account-data/get-open-orders).
+        A repaired stop carries its own coid as ``cl_ord_id``. An entry's
+        protective stop is its conditional close: it has no ``cl_ord_id`` of
+        its own, and its ``refid`` leads to the entry, whose ``cl_ord_id`` is
+        the entry coid. So a stop is the arm's when its ``cl_ord_id``, or
+        otherwise the first ``cl_ord_id`` along its ``refid`` chain (read
+        through Query Orders Info, as ``_link_sell_fills`` reads it), is in
+        ``own``.
+
+        A stop with neither field, or whose chain ends at an order without a
+        ``cl_ord_id``, is not krellbot's and is never returned. A chain that
+        Query Orders does not show cannot be told apart from the arm's own
+        stop, so it raises ``RuntimeError`` rather than let a caller sell
+        under it. With no ``own`` nothing is read.
+        """
+        wanted = {coid for coid in own if coid}
+        if not wanted:
+            return []
+        book = _result(self._private(OPEN_ORDERS, {})).get("open")
+        if not isinstance(book, dict):
+            return []
+        stops: list[tuple[dict, OpenOrder]] = []
+        for order_id, raw in book.items():
+            order = _open_order(str(order_id), raw)
+            if order is not None and order.pair == pair and order.stop_price is not None:
+                stops.append((raw, order))
+        self._read_orders({ref for raw, _order in stops if (ref := _referrer(raw)) is not None})
+        mine: list[OpenOrder] = []
+        for raw, order in stops:
+            client = _text(raw.get("cl_ord_id"))
+            if client is None:
+                referrer = _referrer(raw)
+                if referrer is None:
+                    continue  # no client reference and no creator: placed by someone else
+                client = self._creator_coid(referrer)
+            if client in wanted:
+                mine.append(order)
+        return mine
+
+    def _creator_coid(self, txid: str) -> str | None:
+        """The first ``cl_ord_id`` along the ``refid`` chain from order ``txid``; see ``own_stops``.
+
+        None when the chain ends at an order with neither field. Raises
+        ``RuntimeError`` when Query Orders does not show an order on the chain,
+        or the chain runs past ``MAX_REFERRAL_HOPS``.
+        """
+        row = self._order_rows.get(txid)
+        for _hop in range(MAX_REFERRAL_HOPS + 1):
+            if row is None:
+                break
+            client = _text(row.get("cl_ord_id"))
+            if client is not None:
+                return client
+            referrer = _referrer(row)
+            if referrer is None:
+                return None
+            row = self._order_rows.get(referrer)
+        raise RuntimeError("kraken cannot tell whose stop is resting on the pair")
 
     def raise_stop(self, pair: str, new_stop: Decimal) -> None:
         """Amend nothing: without the arm's orders, no stop on ``pair`` is proven the arm's.

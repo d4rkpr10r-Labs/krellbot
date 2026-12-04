@@ -20,7 +20,7 @@ from __future__ import annotations
 import base64
 import json
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import replace
 from decimal import ROUND_DOWN, Decimal
 from typing import Any, Protocol
@@ -57,6 +57,13 @@ ORDER_HISTORY_PAGES = 5
 # cannot. Any other status (UNKNOWN_ORDER_STATUS, a new one) proves nothing.
 _WORKING_ORDER_STATUSES = frozenset({"PENDING", "QUEUED", "OPEN", "CANCEL_QUEUED"})
 _FINAL_ORDER_STATUSES = frozenset({"FILLED", "CANCELLED", "EXPIRED", "FAILED"})
+# The statuses ``own_stops`` asks List Orders for: every documented status of
+# an order that is not final, so a stop whose cancel or edit is only queued
+# still counts as resting.
+_RESTING_ORDER_STATUSES = ("PENDING", "OPEN", "QUEUED", "CANCEL_QUEUED", "EDIT_QUEUED")
+# Cancel Orders, for one or more order ids:
+# https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/orders/cancel-order
+CANCEL_ORDERS_PATH = "/api/v3/brokerage/orders/batch_cancel"
 
 
 class CoinbaseDocumentedOutcome:
@@ -342,6 +349,10 @@ class CoinbaseVenue:
     `transport`, and may override `now_fn`/`nonce_fn` to control JWT claims.
     """
 
+    # ``cancel_stops`` takes the arm's coids, cancels only its stops and
+    # confirms they are gone (``run`` reads this to pass them).
+    cancels_own_stops = True
+
     def __init__(
         self,
         api_key_name: str,
@@ -548,15 +559,73 @@ class CoinbaseVenue:
             stop_price=price_stop,
         )
 
-    def cancel_stops(self, pair: str) -> None:
+    def cancel_stops(self, pair: str, *, own: Collection[str] = ()) -> None:
+        """Cancel the stops resting on ``pair`` that belong to ``own``, read the reply, confirm they are gone.
+
+        ``own`` holds the arm's order coids: its entries and its repaired
+        stops. Only the stops ``own_stops`` finds for them are cancelled, so a
+        stop the person placed by hand stays, and with no ``own`` nothing is
+        sent. They go in one Cancel Orders request (``POST
+        /api/v3/brokerage/orders/batch_cancel`` with ``order_ids``). Its reply
+        has one ``results`` entry per order whose ``success`` says whether the
+        cancel request was submitted. Unless every stop sent has a result with
+        ``success`` true, this raises ``RuntimeError``: a cancel Coinbase
+        refused (``ORDER_IS_FULLY_FILLED``, ``DUPLICATE_CANCEL_REQUEST``, any
+        other ``failure_reason``) or did not answer for is never taken as done.
+        No venue text is kept. A submitted cancel is not yet a cancelled
+        order, so the orders are read again: if one of the arm's stops is still
+        resting (its cancel only queued, say), this raises ``RuntimeError``, so
+        a caller never sells under it.
+        """
         release_policy.ensure_live_orders_allowed()
-        snapshot = self.snapshot()
-        for order in snapshot.open_orders:
-            if order.pair == pair and order.stop_price is not None:
-                self._post(
-                    "/api/v3/brokerage/orders/cancel",
-                    {"order_ids": [order.id]},
-                )
+        order_ids = [order.id for order in self.own_stops(pair, own) if order.id]
+        if not order_ids:
+            return
+        reply = self._post(CANCEL_ORDERS_PATH, {"order_ids": order_ids})
+        results = reply.get("results") if isinstance(reply, dict) else None
+        submitted = {
+            str(result.get("order_id") or "")
+            for result in (results if isinstance(results, list) else [])
+            if isinstance(result, dict) and result.get("success") is True
+        }
+        if not set(order_ids) <= submitted:
+            raise RuntimeError("coinbase did not submit a cancel for every stop")
+        if self.own_stops(pair, own):
+            raise RuntimeError("coinbase still shows the strategy's stop resting after the cancel")
+
+    def own_stops(self, pair: str, own: Collection[str]) -> list[OpenOrder]:
+        """The stops still resting on ``pair`` whose ``client_order_id`` belongs to ``own``.
+
+        List Orders is read for the product and every status that is not final
+        (``_RESTING_ORDER_STATUSES``), within the same five-page bound as
+        ``_find_order``
+        (https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/orders/list-orders).
+        A row whose status is final (filled, cancelled, expired, failed) is
+        skipped; any other row with a stop price counts as resting. A stop is
+        the arm's when its ``client_order_id`` is one of ``own`` (a repaired
+        stop) or is one of them plus ``STOP_COID_SUFFIX`` (the protective stop
+        ``place_entry_with_stop`` rests). A stop under any other
+        ``client_order_id``, or none, is someone else's and is never returned.
+        With no ``own`` nothing is read.
+        """
+        wanted = {coid for coid in own if coid}
+        if not wanted:
+            return []
+        query = "&".join(
+            [f"product_ids={urllib.parse.quote(pair, safe='')}"]
+            + [f"order_status={status}" for status in _RESTING_ORDER_STATUSES]
+        )
+        mine: list[OpenOrder] = []
+        for raw in self._order_history_rows(query):
+            if str(raw.get("status") or "").upper() in _FINAL_ORDER_STATUSES:
+                continue
+            order = _open_from_coinbase(raw)
+            if order is None or order.pair != pair or order.stop_price is None:
+                continue
+            client = order.coid
+            if client in wanted or (client.endswith(STOP_COID_SUFFIX) and client[: -len(STOP_COID_SUFFIX)] in wanted):
+                mine.append(order)
+        return mine
 
     def raise_stop(self, pair: str, new_stop: Decimal) -> None:
         release_policy.ensure_live_orders_allowed()

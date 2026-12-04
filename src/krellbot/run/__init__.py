@@ -104,6 +104,9 @@ CLOSE_HELD = "close_held"
 CLOSED_BY_STOP = "closed_by_stop"
 # Close code when such a fill sold all the balance showed, but less than the journal attributes.
 CLOSE_UNRESOLVED = "close_unresolved"
+# Tick ``intent_refused`` code (and close refusal) when the arm's stop could not
+# be confirmed cancelled: the exit is held and nothing is sold.
+STOP_CANCEL_FAILED = "stop_cancel_failed"
 # Journal ``reason`` for a record that accounts a reconciled intent's outcome.
 RECONCILED_REASON = "reconciled"
 # Journal ``reason`` for the record an operator close writes (``close_position``).
@@ -1185,69 +1188,98 @@ def tick(
                             arm_order_index=arm_order_index,
                         )
             elif target.reason == "exit" and owned > Decimal(0) and not exits_held and not repair_exited:
-                try:
-                    venue_obj.cancel_stops(armed.pair)
-                except (RuntimeError, ValueError):
-                    pass
-                exit_coid = coid_for(
-                    pack_id=armed.pack_id,
-                    pack_version=armed.pack_version,
-                    venue=venue,
-                    pair=armed.pair,
-                    bar_ts=bar_ts,
-                    intent="exit",
-                )
-                close_price = Decimal(str(candles[-1].close))
-                exit_body = json.dumps(
-                    {"kind": "exit", "qty": str(owned), "pair": armed.pair},
-                    separators=(",", ":"),
-                    sort_keys=True,
-                )
-                # A live acknowledgement is not an executed quantity: Kraken's
-                # reports none and Coinbase's echoes the requested size. So a
-                # live exit is an obligation from its commit, before the send,
-                # and journals exit_qty 0 here. Ownership stays as recorded,
-                # which holds this identity's exits and stop repair (and entries
-                # on this venue and mode) until order_outcome reports what
-                # executed; _resolve_obligations journals that once by
-                # resolved_coid. A residual stays strategy-owned, and the repair
-                # above re-protects it on a later bar. The coid is never resent.
-                exit_tracked = armed.mode != "paper"
-                try:
-                    exit_state, _exit_ref = _dispatch_place(
-                        home=home,
-                        mode=armed.mode,
-                        venue=venue,
-                        identity=_intent_identity(armed, bar_ts),
-                        coid=exit_coid,
-                        body=exit_body,
-                        venue_obj=venue_obj,
-                        track=exit_tracked,
+                # What the exit sells, and whether it may sell at all.
+                exit_sell: Decimal | None = owned
+                if _tells_own_stops(venue_obj):
+                    # A live venue: cancel only this arm's stops, and sell only
+                    # once the venue shows none of them open. Otherwise the
+                    # exit is held: the stop still protects the position, and
+                    # selling under it could sell the same units twice.
+                    cleared = _cancel_own_stops(
+                        venue_obj,
+                        armed.pair,
+                        own=_own_order_coids(home, armed, venue, identity, candles, obligations_view),
+                        base=base,
+                        owned=owned,
+                        external=venue_base - owned,
                     )
-                    if exit_state == "sent" and not exit_tracked:
-                        # The paper venue sells exactly the quantity it is
-                        # asked to: its acknowledgement is its whole record.
-                        exit_qty = owned
-                        owned = Decimal(0)
-                    if exit_state == "sent":
-                        fill_context[exit_coid] = {
-                            "pack_id": armed.pack_id,
-                            "pack_version": armed.pack_version,
-                            "bar_ts": bar_ts,
-                            "modeled_px": str(close_price),
-                            "fee_bps": _fee_bps_for_venue(venue),
-                            "kind": "exit",
-                        }
-                except StoreError as exc:
-                    pack_intent_refused[armed.pack_id] = exc.code
-                    any_refused = True
-                    print(f"intent refused: {exc.code}", flush=True)
-                except VenueRejectedError as exc:
-                    pack_intent_refused[armed.pack_id] = _venue_refused(exc, exit_coid, venue_refusals)
-                except (RuntimeError, ValueError):
-                    pass
-                if exit_tracked:
-                    obligations_view = kb_obligations.read_obligations(home)
+                    if isinstance(cleared, str):
+                        pack_intent_refused[armed.pack_id] = cleared
+                        print("exit held: the strategy's stop could not be confirmed cancelled", flush=True)
+                        exit_sell = None
+                    elif cleared[0] <= 0:
+                        # The base the venue lost while the stop was cancelled
+                        # covers what is owned: that stop filled. It is
+                        # journaled from the venue's fills, never sold again.
+                        exit_sell = None
+                    else:
+                        exit_sell = cleared[0]
+                else:
+                    try:
+                        venue_obj.cancel_stops(armed.pair)
+                    except (RuntimeError, ValueError):
+                        pass
+                if exit_sell is not None:
+                    exit_coid = coid_for(
+                        pack_id=armed.pack_id,
+                        pack_version=armed.pack_version,
+                        venue=venue,
+                        pair=armed.pair,
+                        bar_ts=bar_ts,
+                        intent="exit",
+                    )
+                    close_price = Decimal(str(candles[-1].close))
+                    exit_body = json.dumps(
+                        {"kind": "exit", "qty": str(exit_sell), "pair": armed.pair},
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    )
+                    # A live acknowledgement is not an executed quantity: Kraken's
+                    # reports none and Coinbase's echoes the requested size. So a
+                    # live exit is an obligation from its commit, before the send,
+                    # and journals exit_qty 0 here. Ownership stays as recorded,
+                    # which holds this identity's exits and stop repair (and entries
+                    # on this venue and mode) until order_outcome reports what
+                    # executed; _resolve_obligations journals that once by
+                    # resolved_coid. A residual stays strategy-owned, and the repair
+                    # above re-protects it on a later bar. The coid is never resent.
+                    exit_tracked = armed.mode != "paper"
+                    try:
+                        exit_state, _exit_ref = _dispatch_place(
+                            home=home,
+                            mode=armed.mode,
+                            venue=venue,
+                            identity=_intent_identity(armed, bar_ts),
+                            coid=exit_coid,
+                            body=exit_body,
+                            venue_obj=venue_obj,
+                            track=exit_tracked,
+                        )
+                        if exit_state == "sent" and not exit_tracked:
+                            # The paper venue sells exactly the quantity it is
+                            # asked to: its acknowledgement is its whole record.
+                            exit_qty = exit_sell
+                            # A whole exit leaves exactly zero, written as main writes it.
+                            owned = Decimal(0) if exit_sell >= owned else owned - exit_sell
+                        if exit_state == "sent":
+                            fill_context[exit_coid] = {
+                                "pack_id": armed.pack_id,
+                                "pack_version": armed.pack_version,
+                                "bar_ts": bar_ts,
+                                "modeled_px": str(close_price),
+                                "fee_bps": _fee_bps_for_venue(venue),
+                                "kind": "exit",
+                            }
+                    except StoreError as exc:
+                        pack_intent_refused[armed.pack_id] = exc.code
+                        any_refused = True
+                        print(f"intent refused: {exc.code}", flush=True)
+                    except VenueRejectedError as exc:
+                        pack_intent_refused[armed.pack_id] = _venue_refused(exc, exit_coid, venue_refusals)
+                    except (RuntimeError, ValueError):
+                        pass
+                    if exit_tracked:
+                        obligations_view = kb_obligations.read_obligations(home)
             elif target.long and owned > Decimal(0) and target.stop_price is not None and not repair_exited:
                 cur_stop = resting
                 if callable(getattr(venue_obj, "raise_linked_stop", None)):
@@ -1710,7 +1742,7 @@ _CLOSE_MESSAGES = {
     "nothing_to_close": "This strategy owns nothing on this pair. Nothing was sent.",
     "venue_unavailable": "The venue could not be reached. Nothing was sent.",
     "candles_unavailable": "No closed candle could be read for this pair. Nothing was sent.",
-    "stop_cancel_failed": "The resting stop could not be cancelled, so nothing was sold. Check the stop at the venue.",
+    STOP_CANCEL_FAILED: "The resting stop could not be cancelled, so nothing was sold. Check the stop at the venue.",
     "config_busy": "Another command is updating this run's settings. Try again in a moment. Nothing was sent.",
 }
 
@@ -1915,7 +1947,8 @@ def _close_locked(
             return ClosePositionResult(code="config_busy", mode=mode)
         if not _set_closed_marker(home, armed, int(now)):
             return ClosePositionResult(code="config_busy", mode=mode)
-        cancelled = _cancel_stops_for_close(venue_obj, pair, base=base, owned=owned, external=external)
+        own = _own_order_coids(home, armed, venue, identity, candles, view)
+        cancelled = _cancel_stops_for_close(venue_obj, pair, own=own, base=base, owned=owned, external=external)
         if isinstance(cancelled, str):
             _clear_closed_marker(home, armed, int(now))  # a refusal writes nothing
             return ClosePositionResult(code=cancelled, mode=mode)
@@ -2056,29 +2089,113 @@ def _default_close_venue(home: Path) -> Callable[[list[kb_config.ArmedPack]], An
 
 
 def _cancel_stops_for_close(
-    venue_obj: Any, pair: str, *, base: str, owned: Decimal, external: Decimal
+    venue_obj: Any, pair: str, *, own: set[str], base: str, owned: Decimal, external: Decimal
 ) -> tuple[Decimal, Any] | str:
     """Cancel the pair's stops; return what may still be sold and the snapshot after, or a refusal code.
 
-    ``stop_cancel_failed`` when ``cancel_stops`` raises or a fresh snapshot
-    still shows a stop resting on the pair: selling under a resting stop could
-    sell the same units twice, and external ones after. Base the venue lost
-    meanwhile may be that stop filling, so it comes off what is sold
-    (``external`` is the base that was not the strategy's before the cancel).
-    What may be sold can be zero; the snapshot is returned either way, so the
-    caller can see whether a stop fill took the base.
+    A venue that tells its own stops apart cancels only the arm's (``own``)
+    and must then show none of them open (``_cancel_own_stops``): a stop the
+    person placed stays, and does not refuse the close. Any other venue
+    cancels the pair's stops, and a fresh snapshot must show none resting.
+
+    ``stop_cancel_failed`` when the cancel or a read raises, or a stop that
+    must be gone is still resting: selling under it could sell the same units
+    twice, and external ones after. Base the venue lost meanwhile may be that
+    stop filling, so it comes off what is sold (``external`` is the base that
+    was not the strategy's before the cancel). What may be sold can be zero;
+    the snapshot is returned either way, so the caller can see whether a stop
+    fill took the base.
     """
+    if _tells_own_stops(venue_obj):
+        return _cancel_own_stops(venue_obj, pair, own=own, base=base, owned=owned, external=external)
     try:
         venue_obj.cancel_stops(pair)
         after = venue_obj.snapshot()
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
-        return "stop_cancel_failed"
+        return STOP_CANCEL_FAILED
     if any(
         getattr(o, "pair", None) == pair and getattr(o, "stop_price", None) is not None for o in _snapshot_orders(after)
     ):
-        return "stop_cancel_failed"
+        return STOP_CANCEL_FAILED
+    return _sellable_after(after, base=base, owned=owned, external=external)
+
+
+def _tells_own_stops(venue_obj: Any) -> bool:
+    """True for a venue whose ``cancel_stops`` takes the arm's coids (``cancels_own_stops``).
+
+    Kraken and Coinbase, the venues qualified for live orders, do: they
+    cancel only the arm's stops, leave every other stop, and raise unless the
+    venue then shows the arm's stops gone. The paper venue's book holds only
+    strategy stops, and its ``cancel_stops`` cancels them as before.
+    """
+    return getattr(venue_obj, "cancels_own_stops", False) is True
+
+
+def _cancel_own_stops(
+    venue_obj: Any, pair: str, *, own: set[str], base: str, owned: Decimal, external: Decimal
+) -> tuple[Decimal, Any] | str:
+    """Cancel the arm's stops on ``pair`` and confirm they are gone; see ``_cancel_stops_for_close``.
+
+    ``cancel_stops(pair, own=own)`` leaves the stops the person placed, and
+    returns only once the venue shows none of the arm's stops open. Anything
+    else (a refused cancel, a failed read, a stop still resting) raises and is
+    ``stop_cancel_failed``: nothing is sold. A fresh snapshot then bounds what
+    is sold, as for any close.
+    """
+    try:
+        venue_obj.cancel_stops(pair, own=own)
+        after = venue_obj.snapshot()
+    except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
+        return STOP_CANCEL_FAILED
+    return _sellable_after(after, base=base, owned=owned, external=external)
+
+
+def _sellable_after(after: Any, *, base: str, owned: Decimal, external: Decimal) -> tuple[Decimal, Any] | str:
+    """What may be sold once the stops are gone: ``owned``, less base the venue lost meanwhile."""
     sellable = min(owned, max(_snapshot_balances(after).get(base, Decimal(0)) - external, Decimal(0)))
     return sellable, after
+
+
+def _own_order_coids(
+    home: Path,
+    armed: kb_config.ArmedPack,
+    venue: str,
+    identity: OwnershipIdentity,
+    candles: list,
+    view: kb_obligations.ObligationsView,
+) -> set[str]:
+    """Every order coid this arm may have at the venue: its stops rest only under these.
+
+    The coids its journal records (``stop_fill_history``: its entries and
+    repaired stops), those of its unresolved intents (a send whose reply was
+    lost), and the entry and stop coids it derives for the bars in
+    ``candles`` (a send whose journal write was lost). Each coid hashes the
+    pack, version, venue and pair, so another arm's orders and the person's
+    never match.
+    """
+    coids, _accounted = stop_fill_history(home, identity)
+    coids.update(
+        o.coid
+        for o in view.unresolved
+        if o.coid
+        and o.venue == identity.venue
+        and o.mode == identity.mode
+        and o.pair == identity.pair
+        and o.pack_id == identity.pack_id
+    )
+    coids.update(
+        coid_for(
+            pack_id=armed.pack_id,
+            pack_version=armed.pack_version,
+            venue=venue,
+            pair=armed.pair,
+            bar_ts=int(candle.ts_ms),
+            intent=intent,
+        )
+        for candle in candles
+        for intent in ("entry", "stop")
+    )
+    return coids
 
 
 def _set_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> bool:
