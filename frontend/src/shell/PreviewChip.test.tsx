@@ -88,6 +88,20 @@ describe("the chip on its own", () => {
     expect(tip.hidden).toBe(true);
   });
 
+  it("Escape closes a tooltip opened by hover while focus is elsewhere", () => {
+    render(<PreviewChip view="research" />);
+    const chip = screen.getByTestId("preview-chip");
+    const tip = screen.getByTestId("preview-chip-tip");
+
+    fireEvent.pointerEnter(chip);
+    expect(tip.hidden).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    expect(tip.hidden).toBe(false);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(tip.hidden).toBe(true);
+  });
+
   it("opens on keyboard focus or a tap, and closes on Escape or blur", () => {
     render(<PreviewChip view="studio" />);
     const label = screen.getByRole("button", { name: "Preview" });

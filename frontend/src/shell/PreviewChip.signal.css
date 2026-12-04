@@ -82,6 +82,21 @@
   display: none;
 }
 
+/*
+ * A transparent strip over the 4px gap (and the 1px border) above the
+ * tooltip. It belongs to the tooltip, so a pointer moving from the chip onto
+ * the tooltip never leaves the chip on the way (WCAG 2.2 SC 1.4.13,
+ * hoverable). It exists only while the tooltip shows and changes no spacing.
+ */
+.kbot-preview-chip__tip::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  bottom: 100%;
+  height: 5px;
+}
+
 @media (max-width: 640px) {
   .kbot-preview-chip {
     position: static;
