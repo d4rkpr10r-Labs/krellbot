@@ -32,6 +32,46 @@ function isPreflightVenue(value: string): value is PreflightVenue {
   return (QUALIFIED_LIVE_VENUES as readonly string[]).includes(value);
 }
 
+type VenueLiveStatus = {
+  id: string;
+  name: string;
+  /** Display pair; the venue's exact symbol stays in a title. */
+  market: string;
+  symbol: string;
+  qualified: boolean;
+};
+
+/**
+ * Every venue Krellbot trades, with its live status in plain words. Only
+ * QUALIFIED_LIVE_VENUES may say "qualified"; every other venue is paper
+ * only, and its row says so (M14.7, M23.4).
+ */
+const VENUE_ROWS: ReadonlyArray<Omit<VenueLiveStatus, "qualified">> = [
+  { id: "kraken", name: "Kraken", market: "BTC/USD", symbol: "XXBTZUSD" },
+  { id: "coinbase", name: "Coinbase", market: "BTC/USD", symbol: "BTC-USD" },
+  { id: "binance", name: "Binance", market: "BTC/USDT", symbol: "BTCUSDT" },
+  { id: "gate", name: "Gate", market: "BTC/USDT", symbol: "BTC-USDT" },
+  { id: "pionex", name: "Pionex", market: "BTC/USDT", symbol: "BTC-USDT" },
+  { id: "okx", name: "OKX", market: "BTC/USDT", symbol: "BTC-USDT" },
+  { id: "bybit", name: "Bybit", market: "BTC/USDT", symbol: "BTCUSDT" },
+  { id: "kucoin", name: "KuCoin", market: "BTC/USDT", symbol: "BTC-USDT" },
+  { id: "ourbit", name: "Ourbit", market: "BTC/USDT", symbol: "BTCUSDT" },
+  { id: "toobit", name: "Toobit", market: "BTC/USDT", symbol: "BTCUSDT" },
+  { id: "xt", name: "XT", market: "BTC/USDT", symbol: "BTCUSDT" },
+  { id: "mexc", name: "MEXC", market: "BTC/USDT", symbol: "BTCUSDT" },
+  { id: "deepcoin", name: "Deepcoin", market: "BTC/USDT", symbol: "BTC-USDT" },
+  { id: "lbank", name: "LBank", market: "BTC/USDT", symbol: "BTC-USDT" },
+  { id: "bitget", name: "Bitget", market: "BTC/USDT", symbol: "BTCUSDT" },
+  { id: "htx", name: "HTX", market: "BTC/USDT", symbol: "BTCUSDT" },
+  { id: "btcc", name: "BTCC", market: "BTC/USDT", symbol: "BTCUSDT" },
+  { id: "cryptocom", name: "Crypto.com", market: "BTC/USDT", symbol: "BTC-USDT" },
+];
+
+const VENUE_LIVE_STATUS: ReadonlyArray<VenueLiveStatus> = VENUE_ROWS.map((row) => ({
+  ...row,
+  qualified: isPreflightVenue(row.id),
+}));
+
 export function LivePreflight(): JSX.Element {
   const [venue, setVenue] = useState<PreflightVenue>("kraken");
   const [revisionId, setRevisionId] = useState("");
@@ -160,41 +200,6 @@ export function LivePreflight(): JSX.Element {
             ))}
           </select>
         </label>
-        <p
-          className="kbot-feature__live-preflight-root__hint"
-          data-testid="live-preflight-paper-only-venues"
-        >
-          Qualified live venues are kraken and coinbase (BTC-USD wave), still
-          behind live gates and this paper-only release. Binance is paper-only —
-          use paper arm for binance / BTCUSDT; do not claim qualified Binance
-          live. Gate is paper-only — use paper arm for gate / BTC-USDT; do not
-          claim qualified Gate live. Pionex is paper-only — use paper arm for
-          pionex / BTC-USDT; do not claim qualified Pionex live. OKX is paper-only —
-          use paper arm for okx / BTC-USDT; do not claim qualified OKX live.
-          Bybit is paper-only —
-          use paper arm for bybit / BTCUSDT; do not claim qualified Bybit live.
-          KuCoin is paper-only —
-          use paper arm for kucoin / BTC-USDT; do not claim qualified KuCoin live. Ourbit is
-          paper-only — use paper arm for ourbit / BTCUSDT; do not claim qualified Ourbit live.
-          Toobit is paper-only —
-          use paper arm for toobit / BTCUSDT; do not claim qualified Toobit live.
-          XT is paper-only —
-          use paper arm for xt / BTCUSDT; do not claim qualified XT live.
-          MEXC is paper-only —
-          use paper arm for mexc / BTCUSDT; do not claim qualified MEXC live.
-          Deepcoin is paper-only —
-          use paper arm for deepcoin / BTC-USDT; do not claim qualified Deepcoin live.
-          LBank is paper-only —
-          use paper arm for lbank / BTC-USDT; do not claim qualified LBank live.
-          Bitget is paper-only —
-          use paper arm for bitget / BTCUSDT; do not claim qualified Bitget live.
-          HTX is paper-only —
-          use paper arm for htx / BTCUSDT; do not claim qualified HTX live.
-          BTCC is paper-only —
-          use paper arm for btcc / BTCUSDT; do not claim qualified BTCC live.
-          Crypto.com is paper-only —
-          use paper arm for cryptocom / BTC-USDT; do not claim qualified Crypto.com live.
-        </p>
         <label
           className="kbot-feature__live-preflight-root__field"
           htmlFor="live-preflight-revision-input"
@@ -233,6 +238,42 @@ export function LivePreflight(): JSX.Element {
           Run preflight
         </button>
       </form>
+      <table
+        className="kbot-feature__live-preflight-root__venues"
+        data-testid="live-preflight-paper-only-venues"
+      >
+        <caption className="kbot-feature__live-preflight-root__venues-caption">
+          Where live trading is possible
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Venue</th>
+            <th scope="col">Live status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {VENUE_LIVE_STATUS.map((row) => (
+            <tr key={row.id} data-testid={`live-preflight-venue-${row.id}`}>
+              <th scope="row">{row.name}</th>
+              <td>
+                {row.qualified ? (
+                  <>
+                    Qualified for live trading on{" "}
+                    <span title={`Venue symbol: ${row.symbol}`}>{row.market}</span>.
+                    Live orders still pass every live gate, and stay off while
+                    this release is paper-only.
+                  </>
+                ) : (
+                  <>
+                    Paper only: not qualified for live trading. Paper runs use{" "}
+                    <span title={`Venue symbol: ${row.symbol}`}>{row.market}</span>.
+                  </>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
       {result !== null ? (
         <div
           className="kbot-feature__live-preflight-root__result"

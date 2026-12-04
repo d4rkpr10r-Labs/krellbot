@@ -95,9 +95,16 @@ describe("LiveGuardrails surface", () => {
     expect(screen.getByTestId("live-guardrails-code-paper_only_rail").textContent).toBe(
       "live_disabled_paper_only_release",
     );
-    expect(screen.getByTestId("live-guardrails-ok").textContent).toMatch(/false/);
-    expect(screen.getByTestId("live-guardrails-blocking").textContent).toMatch(
-      /live_disabled_paper_only_release/,
+    expect(screen.getByTestId("live-guardrails-ok").textContent).toBe(
+      "Not ready: live trading is off in this release.",
+    );
+    expect(screen.getByTestId("live-guardrails-ok").getAttribute("data-ok")).toBe("false");
+    const blockingText = screen.getByTestId("live-guardrails-blocking").textContent ?? "";
+    expect(blockingText).toMatch(/Live trading is off in this release\./);
+    expect(blockingText).toMatch(/No live grant is on file, so live trading isn't authorized yet\./);
+    expect(blockingText).not.toMatch(/_/);
+    expect(screen.getByTestId("live-guardrails-blocking-codes").textContent).toBe(
+      "live_disabled_paper_only_release, live_not_authorized",
     );
 
     await waitFor(() => {
@@ -125,6 +132,9 @@ describe("LiveGuardrails surface", () => {
     });
     expect(await screen.findByTestId("live-guardrails-journaled")).toBeTruthy();
     expect(screen.getByTestId("live-guardrails-journaled").textContent).toMatch(
+      /Live trading is off in this release\./,
+    );
+    expect(screen.getByTestId("live-guardrails-journaled-codes").textContent).toMatch(
       /live_disabled_paper_only_release/,
     );
   });

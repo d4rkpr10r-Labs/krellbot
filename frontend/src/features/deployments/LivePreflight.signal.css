@@ -243,6 +243,51 @@
 
 /* ============ narrow / mobile composition (390px) ============ */
 
+/* ============ venue live status (M41.16) ============
+ * A full-width two-column table, outside the form grid, so every venue
+ * reads as one row instead of a paragraph squeezed into a field cell. */
+
+.kbot-feature__live-preflight-root .kbot-feature__live-preflight-root__venues {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.kbot-feature__live-preflight-root .kbot-feature__live-preflight-root__venues-caption {
+  margin-bottom: 6px;
+  color: var(--muted, #abc4d8);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.kbot-feature__live-preflight-root .kbot-feature__live-preflight-root__venues th,
+.kbot-feature__live-preflight-root .kbot-feature__live-preflight-root__venues td {
+  padding: 6px 10px 6px 0;
+  border-bottom: 1px solid var(--line, #22465d);
+  text-align: left;
+  vertical-align: top;
+}
+
+.kbot-feature__live-preflight-root .kbot-feature__live-preflight-root__venues thead th {
+  color: var(--muted, #abc4d8);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.kbot-feature__live-preflight-root .kbot-feature__live-preflight-root__venues tbody th {
+  width: 9rem;
+  color: var(--text, #e9f0f5);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.kbot-feature__live-preflight-root .kbot-feature__live-preflight-root__venues td {
+  color: var(--muted, #abc4d8);
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 640px) {
   .kbot-feature__live-preflight-root {
     gap: 12px;

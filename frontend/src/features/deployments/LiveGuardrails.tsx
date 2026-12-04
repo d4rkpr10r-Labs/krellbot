@@ -16,6 +16,7 @@ import {
   type JSX,
 } from "react";
 import { getCsrf } from "../../session";
+import { guardrailCodeSentence } from "./preflightCodeLabel";
 import "./LiveGuardrails.signal.css";
 
 export type LiveGuardrailRail = {
@@ -58,7 +59,7 @@ export type LiveGuardrailsClient = {
 
 const PANEL_TITLE = "Live guardrails";
 const HELPER_TEXT =
-  "Active rails before live arm: stop required, max account percent, kill switch, grant expiry, and the paper-only rail when set. Evaluate journals refusals.";
+  "Live arm checks every guardrail above first. Evaluate & journal checks them now and writes each refusal to the journal.";
 const DEFAULT_VENUE = "kraken";
 
 const RAIL_LABELS: Record<string, string> = {
@@ -125,6 +126,51 @@ function railLabel(id: string | undefined): string {
     return "Rail";
   }
   return RAIL_LABELS[id] ?? id;
+}
+
+const CLEAR_SENTENCES: Record<string, string> = {
+  paper_only_rail: "This release allows live trading",
+  kill_switch: "The kill switch is off",
+  grant_expiry: "A live grant is active",
+  stop_required: "The strategy has a stop",
+  max_account_pct: "The strategy caps its share of the account",
+};
+
+type RailState = "blocking" | "unchecked" | "off" | "clear";
+
+function railState(rail: LiveGuardrailRail): RailState {
+  if (rail.blocking === true) return "blocking";
+  if (rail.detail?.checked === false) return "unchecked";
+  if (rail.active === false) return "off";
+  return "clear";
+}
+
+const RAIL_STATE_WORDS: Record<RailState, string> = {
+  blocking: "Blocking",
+  unchecked: "Not checked",
+  off: "Off",
+  clear: "Clear",
+};
+
+/** One plain sentence for a rail. The engine's own message stays in Details. */
+function railSentence(rail: LiveGuardrailRail): string {
+  const state = railState(rail);
+  if (state === "blocking") {
+    return rail.code ? guardrailCodeSentence(rail.code) : "This guardrail blocks live arm";
+  }
+  if (state === "unchecked") return "Enter a revision ID to check it";
+  if (state === "off") return "Not set for this release";
+  return (rail.id && CLEAR_SENTENCES[rail.id]) || "Clear";
+}
+
+function lowerFirst(text: string): string {
+  return text.length === 0 ? text : text[0].toLowerCase() + text.slice(1);
+}
+
+function verdictSentence(view: LiveGuardrailsView): string {
+  if (view.ok === true) return "Ready: every guardrail is clear.";
+  const first = view.blocking_codes?.[0];
+  return first ? `Not ready: ${lowerFirst(guardrailCodeSentence(first))}.` : "Not ready.";
 }
 
 export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
@@ -303,27 +349,35 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
                 : "kbot-feature__live-guardrails-root__result-line--refused")
             }
             data-testid="live-guardrails-ok"
+            data-ok={view.ok === true ? "true" : "false"}
           >
-            ok: {view.ok === true ? "true" : "false"}
-          </p>
-          <p className="kbot-feature__live-guardrails-root__result-line">
-            message: {view.message}
+            {verdictSentence(view)}
           </p>
           {blocking.length > 0 ? (
-            <p
+            <div
               className="kbot-feature__live-guardrails-root__result-line kbot-feature__live-guardrails-root__result-line--refused"
               data-testid="live-guardrails-blocking"
             >
-              blocking: {blocking.join(", ")}
-            </p>
+              <p>What blocks live arm:</p>
+              <ul className="kbot-feature__live-guardrails-root__sentences">
+                {blocking.map((code) => (
+                  <li key={code}>{guardrailCodeSentence(code)}.</li>
+                ))}
+              </ul>
+            </div>
           ) : null}
           {journaled.length > 0 ? (
-            <p
+            <div
               className="kbot-feature__live-guardrails-root__result-line"
               data-testid="live-guardrails-journaled"
             >
-              journaled: {journaled.join(", ")}
-            </p>
+              <p>Written to the journal:</p>
+              <ul className="kbot-feature__live-guardrails-root__sentences">
+                {journaled.map((code) => (
+                  <li key={code}>{guardrailCodeSentence(code)}.</li>
+                ))}
+              </ul>
+            </div>
           ) : null}
           <ul
             className="kbot-feature__live-guardrails-root__rails"
@@ -331,7 +385,8 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
           >
             {rails.map((rail) => {
               const id = typeof rail.id === "string" ? rail.id : "rail";
-              const blocked = rail.blocking === true;
+              const state = railState(rail);
+              const blocked = state === "blocking";
               return (
                 <li
                   key={id}
@@ -343,28 +398,75 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
                   }
                   data-testid={`live-guardrails-rail-${id}`}
                   data-blocking={blocked ? "true" : "false"}
+                  data-state={state}
                 >
                   <span className="kbot-feature__live-guardrails-root__rail-label">
                     {railLabel(rail.id)}
                   </span>
                   <span className="kbot-feature__live-guardrails-root__rail-state">
-                    {blocked ? "blocking" : rail.active === false ? "off" : "clear"}
+                    {RAIL_STATE_WORDS[state]}
                   </span>
                   <span className="kbot-feature__live-guardrails-root__rail-message">
-                    {rail.message}
+                    {railSentence(rail)}.
                   </span>
-                  {rail.code ? (
-                    <span
-                      className="kbot-feature__live-guardrails-root__rail-code"
-                      data-testid={`live-guardrails-code-${id}`}
-                    >
-                      {rail.code}
-                    </span>
-                  ) : null}
                 </li>
               );
             })}
           </ul>
+          <details
+            className="kbot-feature__live-guardrails-root__details"
+            data-testid="live-guardrails-details"
+          >
+            <summary>Details</summary>
+            <dl className="kbot-feature__live-guardrails-root__details-list">
+              <dt>ok</dt>
+              <dd>{view.ok === true ? "true" : "false"}</dd>
+              {view.code ? (
+                <>
+                  <dt>code</dt>
+                  <dd>{view.code}</dd>
+                </>
+              ) : null}
+              {view.message ? (
+                <>
+                  <dt>message</dt>
+                  <dd>{view.message}</dd>
+                </>
+              ) : null}
+              {blocking.length > 0 ? (
+                <>
+                  <dt>blocking</dt>
+                  <dd data-testid="live-guardrails-blocking-codes">{blocking.join(", ")}</dd>
+                </>
+              ) : null}
+              {journaled.length > 0 ? (
+                <>
+                  <dt>journaled</dt>
+                  <dd data-testid="live-guardrails-journaled-codes">{journaled.join(", ")}</dd>
+                </>
+              ) : null}
+              {rails.map((rail) => {
+                const id = typeof rail.id === "string" ? rail.id : "rail";
+                return (
+                  <div key={id} className="kbot-feature__live-guardrails-root__details-rail">
+                    <dt>{id}</dt>
+                    <dd>
+                      {rail.code ? (
+                        <span
+                          className="kbot-feature__live-guardrails-root__rail-code"
+                          data-testid={`live-guardrails-code-${id}`}
+                        >
+                          {rail.code}
+                        </span>
+                      ) : null}
+                      {rail.code && rail.message ? " · " : null}
+                      {rail.message}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+          </details>
         </div>
       ) : null}
 

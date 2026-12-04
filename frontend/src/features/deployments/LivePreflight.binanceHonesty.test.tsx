@@ -33,10 +33,38 @@ describe("LivePreflight Binance honesty", () => {
     expect(values).not.toContain("htx");
     expect(values).not.toContain("btcc");
     expect(values).not.toContain("cryptocom");
-    const note = screen.getByTestId("live-preflight-paper-only-venues");
-    expect(note.textContent).toMatch(/paper-only/i);
-    expect(note.textContent).toMatch(/do not claim qualified Binance live/i);
-    expect(note.textContent).toMatch(/BTCUSDT/);
-    expect(note.textContent).toMatch(/coinbase/i);
+    const table = screen.getByTestId("live-preflight-paper-only-venues");
+    expect(table.tagName).toBe("TABLE");
+    for (const venue of ["kraken", "coinbase"]) {
+      const row = screen.getByTestId(`live-preflight-venue-${venue}`);
+      expect(row.textContent).toMatch(/Qualified for live trading/);
+      expect(row.textContent).toMatch(/stay off while this release is paper-only/);
+    }
+    const paperOnly = [
+      ["binance", "Binance", "BTCUSDT"],
+      ["gate", "Gate", "BTC-USDT"],
+      ["pionex", "Pionex", "BTC-USDT"],
+      ["okx", "OKX", "BTC-USDT"],
+      ["bybit", "Bybit", "BTCUSDT"],
+      ["kucoin", "KuCoin", "BTC-USDT"],
+      ["ourbit", "Ourbit", "BTCUSDT"],
+      ["toobit", "Toobit", "BTCUSDT"],
+      ["xt", "XT", "BTCUSDT"],
+      ["mexc", "MEXC", "BTCUSDT"],
+      ["deepcoin", "Deepcoin", "BTC-USDT"],
+      ["lbank", "LBank", "BTC-USDT"],
+      ["bitget", "Bitget", "BTCUSDT"],
+      ["htx", "HTX", "BTCUSDT"],
+      ["btcc", "BTCC", "BTCUSDT"],
+      ["cryptocom", "Crypto.com", "BTC-USDT"],
+    ] as const;
+    for (const [venue, name, symbol] of paperOnly) {
+      const row = screen.getByTestId(`live-preflight-venue-${venue}`);
+      expect(row.querySelector("th")?.textContent).toBe(name);
+      expect(row.textContent).toMatch(/Paper only: not qualified for live trading/);
+      expect(row.textContent).not.toMatch(/Qualified for live/);
+      expect(row.querySelector(`[title="Venue symbol: ${symbol}"]`)).not.toBeNull();
+    }
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(2 + paperOnly.length);
   });
 });

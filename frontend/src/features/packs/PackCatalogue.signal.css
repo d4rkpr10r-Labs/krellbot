@@ -219,6 +219,36 @@
   font-size: 13px;
 }
 
+/* The catalogue load failure (M41.16): a sentence, Try again, and the HTTP
+   status one click away. Row errors keep the plain rule above. */
+div.kbot-pack-catalogue__error {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.kbot-pack-catalogue__error-message {
+  margin: 0;
+}
+
+.kbot-pack-catalogue__retry {
+  min-height: 44px;
+}
+
+.kbot-pack-catalogue__error-details {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.kbot-pack-catalogue__error-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.kbot-pack-catalogue__error-details p {
+  margin: 6px 0 0;
+}
+
 .kbot-pack-catalogue__empty,
 .kbot-pack-catalogue__loading,
 .kbot-pack-catalogue__failed {

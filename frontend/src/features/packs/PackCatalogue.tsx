@@ -18,7 +18,7 @@ import {
   LAUNCH_PACK_FAMILY_HONESTY,
   LAUNCH_PACK_FAMILY_SKU,
 } from "./launchPackFamily";
-import { PACK_SOURCES, SIGNED_CATALOGUE_BADGE } from "./packSources";
+import { SIGNED_CATALOGUE_BADGE } from "./packSources";
 import "./PackCatalogue.signal.css";
 
 export type PackCatalogueProps = {
@@ -43,11 +43,14 @@ export function installFeedback(bucket: string | undefined, version: string): st
   return `Not installed · ${version} · pack file not downloaded. This build can't download catalogue packs.`;
 }
 
-function failureMessage(err: unknown): string {
+/** What went wrong loading the catalogue, for the error's Details. */
+type CatalogueFailure = { detail: string };
+
+function catalogueFailure(err: unknown): CatalogueFailure {
   if (err instanceof PackLibraryHttpError) {
-    return `Catalogue failed (HTTP ${err.status})`;
+    return { detail: `Catalogue failed (HTTP ${err.status})` };
   }
-  return "Catalogue failed";
+  return { detail: "Catalogue failed (no HTTP response)" };
 }
 
 function checkoutFailureMessage(err: unknown): string {
@@ -63,7 +66,7 @@ export function PackCatalogue({
   onCheckoutPaid,
 }: PackCatalogueProps): JSX.Element {
   const [document, setDocument] = useState<CatalogueDocument | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<CatalogueFailure | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rowFeedback, setRowFeedback] = useState<Record<string, string>>({});
@@ -83,7 +86,7 @@ export function PackCatalogue({
       })
       .catch((err: unknown) => {
         if (seq !== requestSeq.current) return;
-        setError(failureMessage(err));
+        setError(catalogueFailure(err));
       })
       .finally(() => {
         if (seq === requestSeq.current) {
@@ -132,7 +135,7 @@ export function PackCatalogue({
           if (seq !== actionSeq.current) return;
           setRowFeedback((prev) => ({
             ...prev,
-            [pack.id]: failureMessage(err),
+            [pack.id]: catalogueFailure(err).detail,
           }));
         })
         .finally(() => {
@@ -224,12 +227,6 @@ export function PackCatalogue({
         data-testid="pack-catalogue-source-badge"
       >
         {SIGNED_CATALOGUE_BADGE}
-      </p>
-      <p className="kbot-pack-catalogue__helper" data-testid="pack-catalogue-honesty">
-        {PACK_SOURCES.signed_catalogue.honesty} One-click install queues a free
-        pack into the local library. Paid SKUs use Checkout to start a local
-        entitlement (fake processor in CI). This lane is not the community
-        index and not starter examples.
       </p>
       {hasLaunchFamily ? (
         <p
@@ -373,13 +370,29 @@ export function PackCatalogue({
           </ul>
         )}
         {error !== null ? (
-          <p
+          <div
             className="kbot-pack-catalogue__error"
             role="alert"
             data-testid="pack-catalogue-error"
           >
-            {error}
-          </p>
+            <p className="kbot-pack-catalogue__error-message">
+              Couldn&apos;t reach the pack catalogue. Packs you&apos;ve installed still work.
+            </p>
+            <button
+              type="button"
+              className="kbot-pack-catalogue__retry"
+              data-testid="pack-catalogue-retry"
+              disabled={refreshing}
+              aria-busy={refreshing || undefined}
+              onClick={load}
+            >
+              {refreshing ? "Trying again…" : "Try again"}
+            </button>
+            <details className="kbot-pack-catalogue__error-details">
+              <summary>Details</summary>
+              <p data-testid="pack-catalogue-error-detail">{error.detail}</p>
+            </details>
+          </div>
         ) : null}
       </div>
     </section>

@@ -37,9 +37,8 @@ export function PacksView({ client, onOpenSettings }: PacksViewProps): JSX.Eleme
         <header className="kbot-packs-view__head">
           <h1 className="kbot-packs-view__title">Packs</h1>
           <p className="kbot-packs-view__lede">
-            Three pack lanes stay distinct: the ed25519-signed catalogue, the
-            unpaid community index, and starter examples on Strategies. Community
-            entries are never paid SKUs.
+            Add ready-made strategies to your library from the signed catalogue
+            or the community index.
           </p>
           <p
             className="kbot-packs-view__settings-note"
@@ -60,36 +59,50 @@ export function PacksView({ client, onOpenSettings }: PacksViewProps): JSX.Eleme
             )}
             .
           </p>
-          <ul
-            className="kbot-packs-view__sources"
-            data-testid="packs-source-legend"
-            aria-label="Pack source lanes"
-          >
-            <li data-testid="packs-source-legend-signed_catalogue">
-              <span className="kbot-packs-view__source-badge kbot-packs-view__source-badge--signed">
-                {PACK_SOURCES.signed_catalogue.badge}
-              </span>
-              <span className="kbot-packs-view__source-copy">
-                {PACK_SOURCES.signed_catalogue.honesty}
-              </span>
-            </li>
-            <li data-testid="packs-source-legend-community">
-              <span className="kbot-packs-view__source-badge kbot-packs-view__source-badge--community">
-                {PACK_SOURCES.community.badge}
-              </span>
-              <span className="kbot-packs-view__source-copy">
-                {PACK_SOURCES.community.honesty}
-              </span>
-            </li>
-            <li data-testid="packs-source-legend-starter">
-              <span className="kbot-packs-view__source-badge kbot-packs-view__source-badge--starter">
-                {PACK_SOURCES.starter.badge}
-              </span>
-              <span className="kbot-packs-view__source-copy">
-                {PACK_SOURCES.starter.honesty}
-              </span>
-            </li>
-          </ul>
+          <details className="kbot-packs-view__how" data-testid="packs-how-packs-work">
+            <summary className="kbot-packs-view__how-summary">How packs work</summary>
+            <p className="kbot-packs-view__how-copy" data-testid="packs-lanes">
+              Three pack lanes stay distinct: the ed25519-signed catalogue, the
+              unpaid community index, and starter examples on Strategies. Community
+              entries are never paid SKUs.
+            </p>
+            <ul
+              className="kbot-packs-view__sources"
+              data-testid="packs-source-legend"
+              aria-label="Pack source lanes"
+            >
+              <li data-testid="packs-source-legend-signed_catalogue">
+                <span className="kbot-packs-view__source-badge kbot-packs-view__source-badge--signed">
+                  {PACK_SOURCES.signed_catalogue.badge}
+                </span>
+                <span className="kbot-packs-view__source-copy">
+                  {PACK_SOURCES.signed_catalogue.honesty}
+                </span>
+              </li>
+              <li data-testid="packs-source-legend-community">
+                <span className="kbot-packs-view__source-badge kbot-packs-view__source-badge--community">
+                  {PACK_SOURCES.community.badge}
+                </span>
+                <span className="kbot-packs-view__source-copy">
+                  {PACK_SOURCES.community.honesty}
+                </span>
+              </li>
+              <li data-testid="packs-source-legend-starter">
+                <span className="kbot-packs-view__source-badge kbot-packs-view__source-badge--starter">
+                  {PACK_SOURCES.starter.badge}
+                </span>
+                <span className="kbot-packs-view__source-copy">
+                  {PACK_SOURCES.starter.honesty}
+                </span>
+              </li>
+            </ul>
+            <p className="kbot-packs-view__how-copy" data-testid="pack-catalogue-honesty">
+              {PACK_SOURCES.signed_catalogue.honesty} One-click install queues a free
+              pack into the local library. Paid SKUs use Checkout to start a local
+              entitlement (fake processor in CI). This lane is not the community
+              index and not starter examples.
+            </p>
+          </details>
         </header>
         <PackCatalogue
           client={client}

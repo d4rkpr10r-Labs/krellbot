@@ -239,7 +239,10 @@ describe("PackCatalogue browse and one-click install", () => {
     render(<PackCatalogue client={makeClient({ listCatalogue })} />);
     expect(await screen.findByTestId("pack-catalogue-error")).toBeDefined();
     expect(screen.getByTestId("pack-catalogue-error").textContent).toMatch(
-      /Catalogue failed \(HTTP 502\)/,
+      /Couldn't reach the pack catalogue\. Packs you've installed still work\./,
+    );
+    expect(screen.getByTestId("pack-catalogue-error-detail").textContent).toBe(
+      "Catalogue failed (HTTP 502)",
     );
     expect(screen.queryByTestId("pack-catalogue-list")).toBeNull();
   });
