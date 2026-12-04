@@ -844,8 +844,9 @@ export function SettingsView({
                 About this build
               </h2>
               <p className="kbot-settings__panel-note">
-                Version, signing posture honesty, and how to reproduce a starter
-                pack locally.
+                Version, signing for this computer&apos;s platform (Linux,
+                macOS and Windows are signed separately), and how to reproduce
+                a starter pack locally.
               </p>
             </header>
             <div className="kbot-settings__card">

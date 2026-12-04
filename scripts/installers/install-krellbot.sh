@@ -17,6 +17,16 @@
 #     packs, journal and settings are never written or deleted here.
 #     Re-running the installer replaces program files only.
 #
+# Signing (Linux): Linux archives carry no platform code signature, and
+# this script verifies no publisher identity. The archive SHA-256 the
+# user's source published is the integrity check, done before extract.
+# Signing is stated per platform; a signed build for another platform
+# says nothing about this one. On install the script says so.
+#
+# Other platforms: on macOS there is no installer script (run ./krellbot
+# from the extracted archive; see the macOS section of INSTALL.txt). On
+# Windows, run Install-Krellbot.cmd from the Windows archive.
+#
 # Exit codes: 0 installed, 1 refused (unsafe source/destination or
 # missing payload), 2 usage.
 
@@ -53,6 +63,7 @@ SOURCE=$(cd -- "$(dirname -- "$resolved")" >/dev/null 2>&1 && pwd -P) || fail "c
 
 case "$(uname -s)" in
     Linux*) : ;;
+    Darwin*) fail "this installer is for Linux (uname: Darwin). On macOS there is no installer script: run ./krellbot from the extracted archive, as the macOS section of INSTALL.txt describes." ;;
     *) fail "this installer is for Linux (uname: $(uname -s)). On Windows, run Install-Krellbot.cmd from the Windows archive." ;;
 esac
 
@@ -226,4 +237,5 @@ printf '\nInstalled.\n'
 printf 'Launch Krellbot from your applications menu, the Desktop file, or run:\n  %s\n' "$dest_exec"
 printf 'With no arguments it starts the local workstation (127.0.0.1 only)\nand opens it in your browser. Stop it with Ctrl+C.\n'
 printf 'Your Krellbot data is untouched and continues to be used.\n'
+printf 'Signing: this Linux build is not signed. Linux archives carry no platform\ncode signature; the archive SHA-256 your source published is the integrity check.\n'
 exit 0

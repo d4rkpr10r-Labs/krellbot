@@ -5,16 +5,22 @@ This archive contains the complete Krellbot program. You do NOT need
 Python, npm, node, or any other development tooling to install or run
 it. You only need the archive for your platform.
 
-Unsigned status (read this)
----------------------------
-These artifacts are NOT signed. No code signing, no checksum
-signature, and no publisher identity is claimed or verified by this
-installer. Only use archives you obtained from a source you trust,
-and verify the archive SHA-256 against the value your source
-published before installing.
+Signing status (read this)
+--------------------------
+Signing is stated separately for each platform below: a signed build
+for one platform says nothing about the others. These installers
+verify no publisher identity and no checksum signature. Only use
+archives you obtained from a source you trust, and verify the archive
+SHA-256 against the value your source published before installing. A
+matching SHA-256 shows the bytes are the ones published; it is not a
+publisher signature.
 
 Windows
 -------
+Signing: this Windows build is NOT signed (no Authenticode
+signature). SmartScreen may say "Windows protected your PC". Choose
+More info, then Run anyway, only after the SHA-256 check passed.
+
 1. Extract the FULL archive (the folder with krellbot.exe,
    _internal\, Install-Krellbot.cmd, Install-Krellbot.ps1, and this
    file) anywhere you like — for example your Downloads folder.
@@ -33,8 +39,33 @@ say so. Allowing your own local scripts is your choice, for example:
   powershell Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 and then run Install-Krellbot.cmd again.
 
+macOS
+-----
+Signing: this macOS build is NOT signed (no Developer ID signature)
+and NOT notarized. Gatekeeper may say Krellbot "cannot be opened
+because the developer cannot be verified". After the SHA-256 check
+passed, open System Settings, then Privacy & Security, and choose
+Open Anyway. A signed macOS release ships a notarized Krellbot.app
+instead of this folder.
+
+1. Extract the FULL archive (the folder with krellbot, _internal/ and
+   this file) to a folder you keep, for example ~/Applications/Krellbot.
+2. Open Terminal in that folder and run:  ./krellbot
+   - There is no macOS installer script in this archive:
+     install-krellbot.sh is for Linux and refuses to run on macOS, and
+     Install-Krellbot.cmd is for Windows.
+   - Nothing is copied or downloaded; Krellbot runs from the folder
+     you extracted.
+3. To launch again, run ./krellbot from that folder. To upgrade,
+   extract the newer archive to a new folder and run ./krellbot from
+   there; your Krellbot data does not live in the program folder.
+
 Linux
 -----
+Signing: this Linux build is NOT signed. Linux archives carry no
+platform code signature; the archive SHA-256 your source published
+is the only integrity check.
+
 1. Extract the FULL archive and open a terminal in that folder.
 2. Run:  ./install-krellbot.sh
    - It installs the program to
