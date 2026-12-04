@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
@@ -31,12 +31,38 @@ async function sendCommand(action: Command, body: Record<string, unknown>): Prom
   return response.json() as Promise<Run>;
 }
 
+// The workstation holds a run's lock while it arms that run, and the arm's
+// refresh remounts every run card. That run's card waits for the arm, so it
+// cannot meet a busy refusal that the remount would then erase.
+const arming = new Map<string, number>();
+const armingListeners = new Set<() => void>();
+
+function subscribeArming(listener: () => void) {
+  armingListeners.add(listener);
+  return () => { armingListeners.delete(listener); };
+}
+
+async function armRun(runId: string, body: Record<string, unknown>, started: () => void) {
+  arming.set(runId, (arming.get(runId) ?? 0) + 1);
+  armingListeners.forEach(listener => listener());
+  try {
+    await sendCommand("arm", body);
+    // Queue the remount before the card's controls come back.
+    started();
+  } finally {
+    const left = (arming.get(runId) ?? 1) - 1;
+    if (left > 0) arming.set(runId, left); else arming.delete(runId);
+    armingListeners.forEach(listener => listener());
+  }
+}
+
 export function ArmPredictionRun({ provider, market, onStarted, canArm }: { provider: Provider; market: string; onStarted: () => void; canArm: boolean }) {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [show, setShow] = useState(false);
   const [setup, setSetup] = useState("manual");
   const pending = useRef(false);
+  const startRun = (runId: string, body: Record<string, unknown>) => armRun(runId, body, () => { setShow(false); onStarted(); });
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -54,13 +80,11 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm }: { prov
     setMessage("");
     setBusy(true);
     try {
-      await sendCommand("arm", {
+      await startRun(value("run_id"), {
         run_id: value("run_id"), provider, market_id: market, capital: value("capital"), quantity: value("quantity"),
         minimum_edge: value("minimum_edge"), probability_yes: value("probability_yes"), source: value("source"),
         as_of_ms: observed, expires_at_ms: expires,
       });
-      setShow(false);
-      onStarted();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Unable to start the paper run.");
     } finally { pending.current = false; setBusy(false); }
@@ -77,7 +101,7 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm }: { prov
     </label>}
     {show && setup === "pack" && <ImportPredictionPack provider={provider} market={market} canArm={canArm} arm={async pack => {
       setBusy(true);
-      try { await sendCommand("arm", { pack }); setShow(false); onStarted(); }
+      try { await startRun(pack.id, { pack }); }
       finally { setBusy(false); }
     }} />}
     {show && setup === "manual" && <form className="market-arm" onSubmit={submit}>
@@ -116,8 +140,10 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
   const [error, setError] = useState("");
   const [confirmStop, setConfirmStop] = useState(false);
   const pending = useRef(false);
+  const armInFlight = useSyncExternalStore(subscribeArming, () => arming.has(run.run_id));
+  const waiting = !!action || armInFlight;
   async function command(next: Command) {
-    if (pending.current) return;
+    if (pending.current || arming.has(run.run_id)) return;
     pending.current = true; setAction(next); setError("");
     try {
       const body: Record<string, string> = { run_id: run.run_id };
@@ -164,15 +190,15 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
       </div>)}
     </details>}
     <div className="market-controls">
-      <button type="button" disabled={!!action} onClick={() => void command("tick")}>Check market now</button>
+      <button type="button" disabled={waiting} onClick={() => void command("tick")}>Check market now</button>
       {run.state !== "stopped" && <>
-        <button type="button" disabled={!!action} onClick={() => void command(run.state === "armed" ? "pause" : "resume")}>{run.state === "armed" ? "Pause entries" : "Resume entries"}</button>
-        <button type="button" aria-expanded={confirmStop} disabled={!!action} onClick={() => setConfirmStop(!confirmStop)}>Stop run</button>
+        <button type="button" disabled={waiting} onClick={() => void command(run.state === "armed" ? "pause" : "resume")}>{run.state === "armed" ? "Pause entries" : "Resume entries"}</button>
+        <button type="button" aria-expanded={confirmStop} disabled={waiting} onClick={() => setConfirmStop(!confirmStop)}>Stop run</button>
       </>}
     </div>
     {confirmStop && <p>Stopping permanently ends new entries. Existing positions can still settle.{" "}
-      <button type="button" disabled={!!action} onClick={() => void command("stop")}>Confirm stop</button></p>}
-    {action && <p role="status">Waiting for the workstation…</p>}
+      <button type="button" disabled={waiting} onClick={() => void command("stop")}>Confirm stop</button></p>}
+    {waiting && <p role="status">{action ? "Waiting for the workstation…" : "Waiting for the paper run to start…"}</p>}
     {error && <p role="alert">{error}</p>}
   </article>;
 }
