@@ -4,7 +4,9 @@
  * After a paper or live run is armed, Strategies opens with no draft open on
  * the revision that run uses, read-only: "Running on paper" or "Running
  * live", its rules, and a "Make an editable copy" action. With no armed run,
- * today's empty draft stays as it is. Fake clients only: no network.
+ * today's empty draft stays as it is. The run names its pack id, not its
+ * revision, so when several saved revisions of that strategy were armed none
+ * is shown as running. Fake clients only: no network.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -104,8 +106,17 @@ function runsClient(deployments: FleetArmedDeployment[]): FleetArmedClient {
 }
 
 const LIBRARY_ROWS: OwnedDraftSummary[] = [
-  owned({ revision_id: "rev-old-1", created_at: "2026-12-01T10:00:00Z" }),
+  owned({ revision_id: "rev-other-1", id: "another-strategy", label: "Another", created_at: "2026-12-05T10:00:00Z" }),
   owned({ revision_id: RUNNING_REVISION, created_at: "2026-12-04T10:00:00Z" }),
+  owned({ revision_id: "rev-validated-3", state: "validated", created_at: "2026-12-04T11:00:00Z" }),
+];
+
+// Two saved revisions of the running strategy were armed; the run uses the older one.
+const ARMED_V1 = "rev-armed-v1";
+const ARMED_V2 = "rev-armed-v2";
+const TWO_ARMED_ROWS: OwnedDraftSummary[] = [
+  owned({ revision_id: ARMED_V1, created_at: "2026-12-01T10:00:00Z" }),
+  owned({ revision_id: ARMED_V2, created_at: "2026-12-03T10:00:00Z" }),
   owned({ revision_id: "rev-validated-3", state: "validated", created_at: "2026-12-04T11:00:00Z" }),
 ];
 
@@ -262,9 +273,49 @@ describe("Strategies keeps today's empty draft", () => {
   });
 });
 
+describe("Strategies names no revision as running when several were armed", () => {
+  it("shows the run, both armed revisions and no rules, when two deployed revisions share the run's pack id", async () => {
+    const lib = library(TWO_ARMED_ROWS);
+    render(<Editor client={strategyClient()} armedRunsClient={runsClient([armedRun()])} libraryClient={lib} />);
+    const view = await screen.findByTestId("strategies-armed-revision");
+    expect(view.getAttribute("data-armed-revision")).toBe("unknown");
+    expect(screen.getByTestId("strategies-armed-mode").textContent).toBe("Running on paper");
+    expect(screen.getByTestId("strategies-armed-name").textContent).toBe(RUNNING.label);
+    expect(screen.getByTestId("strategies-armed-unknown").textContent).toBe(
+      "You have armed 2 saved revisions of this strategy, and the run doesn't say which one it uses. Open one from your library to read its rules.",
+    );
+    expect(screen.getByTestId("strategies-armed-pack-id").textContent).toBe(RUNNING.id);
+    expect(view.textContent).toContain("kraken · XXBTZUSD");
+    const listed = within(screen.getByTestId("strategies-armed-candidates")).getAllByRole("listitem");
+    expect(listed.map((item) => item.textContent)).toEqual([ARMED_V2, ARMED_V1]);
+
+    // Neither revision is read, shown as running, or offered as the copy.
+    expect(lib.getJson).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("strategies-armed-revision-id")).toBeNull();
+    expect(screen.queryByTestId("strategies-armed-json")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Make an editable copy" })).toBeNull();
+    expect(view.textContent).not.toContain("only saved revision");
+  });
+
+  it("still starts a new strategy on today's empty draft", async () => {
+    render(
+      <Editor client={strategyClient()} armedRunsClient={runsClient([armedRun()])} libraryClient={library(TWO_ARMED_ROWS)} />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Start a new strategy" }));
+    expect(screen.queryByTestId("strategies-armed-revision")).toBeNull();
+    expect(screen.getByText("No saved revision yet — Save creates one.")).toBeTruthy();
+  });
+});
+
 describe("the running revision", () => {
-  it("is the newest deployed revision whose pack id an armed run carries", () => {
-    expect(pickArmedRevision(fleetOf([armedRun()]), LIBRARY_ROWS)?.summary.revision_id).toBe(RUNNING_REVISION);
+  it("is the only deployed revision with the pack id an armed run carries", () => {
+    const match = pickArmedRevision(fleetOf([armedRun()]), LIBRARY_ROWS);
+    expect(match?.candidates.map((summary) => summary.revision_id)).toEqual([RUNNING_REVISION]);
+  });
+
+  it("is not picked by creation time when several deployed revisions share the pack id", () => {
+    const match = pickArmedRevision(fleetOf([armedRun()]), TWO_ARMED_ROWS);
+    expect(match?.candidates.map((summary) => summary.revision_id)).toEqual([ARMED_V2, ARMED_V1]);
   });
 
   it("is none when no deployed revision matches an armed paper or live run", () => {

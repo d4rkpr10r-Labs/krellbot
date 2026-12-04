@@ -255,15 +255,16 @@ export function Editor({
   }, []);
 
   const handleMakeRunningCopy = (): void => {
-    if (armed === null) {
+    const running = armed?.revision ?? null;
+    if (running === null) {
       return;
     }
     const origin: OwnedCopyOrigin = {
-      revision_id: armed.revision.revision_id,
-      state: armed.revision.state,
+      revision_id: running.revision_id,
+      state: running.state,
     };
-    const copy = buildOwnedDraftCopy(armed.revision.bytes, origin);
-    const bytes = copy?.bytes ?? armed.revision.bytes;
+    const copy = buildOwnedDraftCopy(running.bytes, origin);
+    const bytes = copy?.bytes ?? running.bytes;
     const pack = parsePack(bytes);
     invalidatePendingFileRead();
     seedFreshDraft();

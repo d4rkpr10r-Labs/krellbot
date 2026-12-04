@@ -5,6 +5,9 @@
  * is armed and no draft is open. Nothing on this view edits the running
  * revision: "Make an editable copy" starts a new unsaved draft from its bytes,
  * and "Start a new strategy" opens today's empty draft.
+ *
+ * The run names its strategy, not its revision. When several saved revisions
+ * of that strategy were armed, the view names none of them as running.
  */
 import type { JSX } from "react";
 import "./ArmedRevisionView.signal.css";
@@ -13,6 +16,7 @@ import { StrategyExplanation } from "./StrategyExplanation";
 
 export type ArmedRevisionViewProps = {
   armed: ArmedRevision;
+  /** Offered only when the running revision is known. */
   onMakeCopy: () => void;
   onStartNew: () => void;
 };
@@ -48,6 +52,9 @@ function readableJson(bytes: string): string {
 
 export function ArmedRevisionView({ armed, onMakeCopy, onStartNew }: ArmedRevisionViewProps): JSX.Element {
   const { revision, mode, venue, pair } = armed;
+  if (revision === null) {
+    return <UnknownRevisionView armed={armed} onStartNew={onStartNew} />;
+  }
   return (
     <div className="kbot-armed-revision" data-testid="strategies-armed-revision" data-armed-mode={mode}>
       <header className="kbot-strategy-editor__head">
@@ -59,8 +66,8 @@ export function ArmedRevisionView({ armed, onMakeCopy, onStartNew }: ArmedRevisi
             {strategyName(revision.bytes)}
           </h2>
           <p className="kbot-strategy-editor__intro">
-            This is the saved strategy the armed run uses, shown read-only. Changes go in an
-            editable copy; the run keeps these rules until you arm something else.
+            This is the only saved revision of this strategy you have armed, shown read-only.
+            Changes go in an editable copy; the run keeps its rules until you arm something else.
           </p>
         </div>
         <div className="kbot-strategy-editor__head-actions">
@@ -103,6 +110,76 @@ export function ArmedRevisionView({ armed, onMakeCopy, onStartNew }: ArmedRevisi
           {readableJson(revision.bytes)}
         </pre>
       </details>
+    </div>
+  );
+}
+
+/** A run of this strategy is armed, but several of its saved revisions were: name none as running. */
+function UnknownRevisionView({
+  armed,
+  onStartNew,
+}: {
+  armed: ArmedRevision;
+  onStartNew: () => void;
+}): JSX.Element {
+  const { mode, venue, pair, packId, label, candidates } = armed;
+  return (
+    <div
+      className="kbot-armed-revision"
+      data-testid="strategies-armed-revision"
+      data-armed-mode={mode}
+      data-armed-revision="unknown"
+    >
+      <header className="kbot-strategy-editor__head">
+        <div className="kbot-strategy-editor__head-copy">
+          <p className="kbot-armed-revision__mode" data-testid="strategies-armed-mode">
+            {MODE_LINE[mode]}
+          </p>
+          <h2 className="kbot-strategy-editor__title" data-testid="strategies-armed-name">
+            {label}
+          </h2>
+          <p className="kbot-strategy-editor__intro" data-testid="strategies-armed-unknown">
+            You have armed {candidates.length} saved revisions of this strategy, and the run
+            doesn&apos;t say which one it uses. Open one from your library to read its rules.
+          </p>
+        </div>
+        <div className="kbot-strategy-editor__head-actions">
+          <button
+            type="button"
+            className="kbot-strategy-editor__action kbot-strategy-editor__action--secondary"
+            data-testid="strategies-armed-start-new"
+            onClick={onStartNew}
+          >
+            Start a new strategy
+          </button>
+        </div>
+      </header>
+      <dl className="kbot-armed-revision__facts">
+        <div className="kbot-armed-revision__fact">
+          <dt>Market</dt>
+          <dd>
+            <code>{venue}</code> · <code>{pair}</code>
+          </dd>
+        </div>
+        <div className="kbot-armed-revision__fact">
+          <dt>Strategy</dt>
+          <dd>
+            <code data-testid="strategies-armed-pack-id">{packId}</code>
+          </dd>
+        </div>
+        <div className="kbot-armed-revision__fact">
+          <dt>Armed revisions</dt>
+          <dd>
+            <ul className="kbot-armed-revision__candidates" data-testid="strategies-armed-candidates">
+              {candidates.map((id) => (
+                <li key={id}>
+                  <code>{id}</code>
+                </li>
+              ))}
+            </ul>
+          </dd>
+        </div>
+      </dl>
     </div>
   );
 }

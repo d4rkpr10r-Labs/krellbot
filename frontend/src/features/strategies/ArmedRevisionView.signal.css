@@ -75,6 +75,14 @@
   color: var(--text, #e9f0f5);
 }
 
+.kbot-armed-revision__candidates {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
 @media (max-width: 640px) {
   .kbot-armed-revision__technical-summary {
     min-height: 44px;
