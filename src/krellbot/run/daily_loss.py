@@ -22,11 +22,15 @@ Prices come from the venue fills that name a record's orders: by fill id
 or the Outbox exit intent of a tick record's bar), or by ``order_coid``.
 A quantity that no fill names has no price, and equity is then uncomputable
 (``entry_fill_unlinked`` for a buy, ``fill_price_unknown`` for a sell).
-Paper fills always name their orders. Live adapters name sell fills only
-(Kraken trades carry ``ordertxid``, Coinbase List Fills no client order id),
-so a live arm's equity is uncomputable once its history holds a live buy, and
-an arm with a limit then holds entries with ``loss_limit_unavailable``. This
-fails closed on live by the owner's decision; no modelled price stands in.
+Paper fills always name their orders. Live adapters name a fill's order
+from the venue's own record of it: Kraken follows a trade's ``ordertxid`` to
+the order's ``cl_ord_id``, Coinbase a fill's ``order_id`` to the order's
+``client_order_id``, for buys as for sells. So a live entry is priced from
+the fills that name its coid. A live buy that no fill names (its fills have
+left the venue's recent window before it was first priced, or the venue
+shows no record of its order) leaves equity uncomputable, and an arm with a
+limit then holds entries with ``loss_limit_unavailable``. This fails closed
+on live by the owner's decision; no modelled price stands in.
 
 Each record's net cash is cached by a digest of the record the first time it
 is priced, so a live fill that later leaves the venue's recent window still
@@ -342,7 +346,7 @@ def _record_cash(
     """The net cash of one attributed record, or ``(None, reason)`` when a quantity in it has no price.
 
     Only a fill that names the record's order prices it: a buy no fill names
-    is ``entry_fill_unlinked`` (every live buy today), never a modelled price.
+    is ``entry_fill_unlinked``, never a modelled price.
     """
     detail = record["detail"]
     bar_ts = record.get("bar_ts")
