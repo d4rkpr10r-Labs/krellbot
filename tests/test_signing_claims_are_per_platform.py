@@ -3,13 +3,15 @@
 Pins:
 
 1. Each released platform (Linux, macOS, Windows) has its own signing fact,
-   and every fact defaults to unsigned.
+   and no platform is claimed signed from source: every fact stays False
+   until the release workflow binds the claim to verification of the exact
+   archive it ships, so a hand edit that sets one fails here.
 2. A platform is signed only by its own fact: a signed macOS and Windows
    release never makes a Linux build, or an unknown platform, claim signed.
 3. ``ARTIFACTS_SIGNED``, which ``GET /api/v1/version`` and About report, is
-   the running platform's fact. With macOS and Windows flipped in the
-   source, the Linux endpoint still answers unsigned with the same closed
-   body, and a GA claim on Linux is still refused.
+   the running platform's fact. In a probe copy of the source with macOS
+   and Windows set signed, the Linux endpoint still answers unsigned with
+   the same closed body, and a GA claim on Linux is still refused.
 4. The bundled ``INSTALL.txt`` states signing per platform, with a section
    for each of Windows, macOS and Linux that matches that platform's fact.
 5. ``install-krellbot.sh`` tells a Linux install it is not signed, and on
@@ -47,7 +49,7 @@ INSTALL_SECTIONS = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 
 
 def _release_with_signed(*platform_constants: str) -> str:
-    """Return release_channel.py source with the named platforms flipped to signed."""
+    """Return a probe copy of release_channel.py with the named platforms' facts set to signed."""
 
     source = RELEASE_CHANNEL_SOURCE.read_text(encoding="utf-8")
     for constant in platform_constants:
@@ -174,13 +176,21 @@ def _run_installer(payload: Path, home: Path, *, path_prefix: Path | None = None
     )
 
 
-def test_each_release_platform_has_its_own_fact_and_defaults_unsigned() -> None:
+def test_each_release_platform_has_its_own_read_only_fact() -> None:
     facts = dict(release_channel.ARTIFACTS_SIGNED_BY_PLATFORM)
     assert set(facts) == {"linux", "macos", "windows"}
     assert set(release_channel.RELEASE_PLATFORMS) == set(facts)
-    assert all(value is False for value in facts.values()), facts
     with pytest.raises(TypeError):
         release_channel.ARTIFACTS_SIGNED_BY_PLATFORM["linux"] = True  # type: ignore[index]
+
+
+def test_no_platform_is_claimed_signed_from_source() -> None:
+    # A source fact outlives the archive it described: set after a signed cut,
+    # it cannot reach that frozen archive, and a later unsigned build from the
+    # same source would claim signed. A True claim has to come from verifying
+    # the exact archive the release workflow ships, so every entry stays False.
+    signed = sorted(name for name, value in release_channel.ARTIFACTS_SIGNED_BY_PLATFORM.items() if value is not False)
+    assert signed == [], f"signing is claimed from source for {signed}; it must come from verifying the shipped archive"
 
 
 @pytest.mark.parametrize(
@@ -223,8 +233,8 @@ def test_signed_macos_and_windows_release_leaves_linux_about_unsigned(home: Path
     assert on_linux.ARTIFACTS_SIGNED is False
     assert on_linux.version_payload()["artifacts_signed"] is False
 
-    # The About surface reads GET /api/v1/version; serve it from the flipped
-    # release on Linux and keep the closed body shape.
+    # The About surface reads GET /api/v1/version; serve it from the probe
+    # on Linux and keep the closed body shape.
     from krellbot.api.app import create_app
 
     monkeypatch.setitem(sys.modules, "krellbot.release_channel", on_linux)

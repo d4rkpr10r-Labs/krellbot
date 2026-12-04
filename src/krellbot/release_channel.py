@@ -1,10 +1,14 @@
 """Release channel honesty for version and signing state.
 
 Signing is a fact per platform. ``ARTIFACTS_SIGNED_BY_PLATFORM`` holds one
-entry for each released platform (Linux, macOS, Windows), and every entry
-starts unsigned. The owner flips one platform's entry only after that
-platform's signed cut is verified (``docs/signing.md``). A signed macOS and
-Windows release therefore never makes a Linux build claim "signed".
+entry for each released platform (Linux, macOS, Windows), so a signed macOS
+and Windows release can never make a Linux build claim "signed".
+
+Every entry is False, and stays False until the release workflow can bind
+the claim to verification of the exact archive it ships, covering signed
+and unsigned builds of the same platform. Do not set an entry by hand after
+a signed cut: an archive that is already frozen cannot pick up the edit, and
+a later unsigned build from the edited source would claim to be signed.
 
 ``ARTIFACTS_SIGNED`` is derived, not a switch: it is the entry for the
 platform this process runs on, and it is what ``GET /api/v1/version`` and
@@ -14,7 +18,7 @@ is anything but ``True``, is unsigned.
 Public non-prerelease (GA) releases require signed artifacts, so until this
 platform's entry says signed, this build is an unsigned prerelease and must
 say so. ``release-frozen.yml`` may produce signed macOS/Windows artifacts
-when secrets are present; that alone does not flip any entry here.
+when secrets are present; that does not change any entry here.
 ``PAPER_ONLY_RELEASE`` is unrelated and stays owned by ``release_policy``.
 """
 
@@ -38,10 +42,11 @@ PLATFORM_WINDOWS = "windows"
 PLATFORM_OTHER = "other"
 RELEASE_PLATFORMS: tuple[str, ...] = (PLATFORM_LINUX, PLATFORM_MACOS, PLATFORM_WINDOWS)
 
-# Owner signing (M12.1) flips one platform's entry at a time, only after
-# that platform's signed cut is verified. Linux archives are checksum-pinned
-# with no platform code signature, so its entry stays False. Unsigned builds
-# stay prerelease; GA is only honest on a platform whose entry is True.
+# Not a manual switch. Every entry stays False until the release workflow
+# binds the claim to verification of the archive it ships (see the module
+# docstring). Linux archives are checksum-pinned with no platform code
+# signature. Unsigned builds stay prerelease; GA is only honest on a platform
+# whose entry is True.
 ARTIFACTS_SIGNED_BY_PLATFORM: Mapping[str, bool] = MappingProxyType(
     {
         PLATFORM_LINUX: False,
@@ -81,7 +86,6 @@ def artifacts_signed_for(platform: str, facts: Mapping[str, bool] | None = None)
 
 
 # Derived, not a switch: the entry for the platform this process runs on.
-# To claim signing, flip that platform's entry above, never this line.
 ARTIFACTS_SIGNED: bool = artifacts_signed_for(platform_key())
 
 SCHEMA_VERSION = "1"
