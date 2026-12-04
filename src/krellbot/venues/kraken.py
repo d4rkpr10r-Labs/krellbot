@@ -292,11 +292,14 @@ def sign(secret_b64: str, path: str, nonce: str, postdata: str) -> str:
 
 
 def coid_userref(coid: str) -> int:
-    """Derive Kraken's `userref` integer from a coid.
+    """Derive the Kraken `userref` integer an older build sent for a coid.
 
     First four bytes of SHA256(coid) as a big-endian unsigned 32-bit int,
     masked with `0x7FFFFFFF` so the wire value is non-negative and fits
-    Kraken's int32-ish field.
+    Kraken's int32-ish field. This build sends no `userref`: every AddOrder
+    carries the coid as `cl_ord_id`, and the AddOrder reference documents
+    the two as mutually exclusive. The value is kept only to find an order
+    an older build placed (`KrakenVenue._lookup`).
     """
     digest = hashlib.sha256(coid.encode("utf-8")).digest()
     value = int.from_bytes(digest[:4], "big")
@@ -316,7 +319,10 @@ def build_entry_with_stop_form(
 
     Same field set the live engine posts via ``place_entry_with_stop``. Does
     not include ``validate`` or ``nonce``; callers that must never place an
-    order set ``validate=true`` before send.
+    order set ``validate=true`` before send. The coid goes in ``cl_ord_id``
+    and no ``userref`` is sent: the AddOrder reference
+    (https://docs.kraken.com/api-reference/trading/add-order) documents the
+    two as mutually exclusive.
     """
     lot = _quantize_qty(qty, lot_decimals)
     price = _quantize_price(stop, price_decimals)
@@ -326,7 +332,6 @@ def build_entry_with_stop_form(
         "type": "buy",
         "volume": format(lot, "f"),
         "cl_ord_id": coid,
-        "userref": str(coid_userref(coid)),
         "close[ordertype]": "stop-loss",
         "close[price]": format(price, "f"),
     }
@@ -537,7 +542,6 @@ class KrakenVenue:
             "type": "sell",
             "volume": format(lot, "f"),
             "cl_ord_id": coid,
-            "userref": str(coid_userref(coid)),
         }
         return self._place(ADD_ORDER, form, coid=coid, side="sell", qty=lot, stop=None)
 
@@ -650,8 +654,9 @@ class KrakenVenue:
     def order_outcome(self, coid: str, *, pair: str) -> OrderOutcome:
         """Report what Kraken's own record of ``coid``'s order says executed.
 
-        Finds the order through the same userref lookup that stops ``place_*``
-        from resending a coid, and reads its executed volume (``vol_exec``),
+        Finds the order through the same lookup that stops ``place_*`` from
+        resending a coid (``_lookup``: its ``cl_ord_id``, then an older
+        build's ``userref``), and reads its executed volume (``vol_exec``),
         never its requested ``vol``. Still on the book: ``open`` with nothing
         executed, else ``partial``. Closed, cancelled or expired: ``filled``
         at the executed volume, or ``absent`` when nothing executed. No match,
@@ -659,15 +664,15 @@ class KrakenVenue:
         lists are not a complete record, so a miss proves nothing and the
         caller keeps its hold. Never sends an order.
         """
-        del pair  # the coid's own cl_ord_id / userref identify the order
+        del pair  # the coid's own cl_ord_id (or an older build's userref) identifies the order
         return _outcome_of(self._lookup(coid, own_only=True))
 
     def stop_outcome(self, coid: str, *, pair: str) -> OrderOutcome:
         """``order_outcome`` for a stop ``place_stop`` rested, found by its ``cl_ord_id``.
 
-        ``place_stop`` sends no ``userref``, so the userref lookup cannot find
-        it; this reads the same open and closed lists through their documented
-        ``cl_ord_id`` filter (``_lookup_client_order``). The answer is mapped as
+        ``place_stop`` sends no ``userref``, so this reads the open and closed
+        lists through their documented ``cl_ord_id`` filter only
+        (``_lookup_client_order``). The answer is mapped as
         in ``order_outcome``: resting with nothing executed is ``open``, and a
         miss is ``unknown``. Never sends an order.
         """
@@ -749,8 +754,9 @@ class KrakenVenue:
         )
 
     def _existing(self, coid: str) -> OrderRef | None:
-        # Any order on the coid's userref suppresses a resend. Its executed
-        # volume, not its requested one, is what the caller may credit.
+        # Any order listed for the coid (its cl_ord_id, or an older build's
+        # userref) suppresses a resend. Its executed volume, not its requested
+        # one, is what the caller may credit.
         found = self._lookup(coid, own_only=False)
         if found is None:
             return None
@@ -771,9 +777,19 @@ class KrakenVenue:
     def _lookup(self, coid: str, *, own_only: bool) -> tuple[str, str, dict] | None:
         """Find ``coid``'s order in Kraken's open, then closed, orders.
 
-        Returns ``(bucket, order_id, row)``. Queries by the coid's userref;
-        ``own_only`` is as in ``_match_userref``.
+        Returns ``(bucket, order_id, row)``. Queries by the coid's
+        ``cl_ord_id``, the one client reference this build sends, through the
+        documented filter of Get Open Orders and Get Closed Orders. An order
+        an older build placed may carry only the coid's ``userref``
+        (``coid_userref``), so when no listed order names the coid, the open
+        and closed lists are queried again by that ``userref``. ``own_only``
+        is as in ``_match_userref``.
         """
+        for endpoint, bucket in (("OpenOrders", "open"), ("ClosedOrders", "closed")):
+            payload = self._private(endpoint, {"cl_ord_id": coid})
+            found = _match_client_order(payload, bucket, coid, own_only=own_only)
+            if found is not None:
+                return bucket, found[0], found[1]
         userref = coid_userref(coid)
         for endpoint, bucket in (("OpenOrders", "open"), ("ClosedOrders", "closed")):
             payload = self._private(endpoint, {"userref": str(userref)})
@@ -1120,9 +1136,31 @@ def _open_order(order_id: str, raw: Any) -> OpenOrder | None:
     )
 
 
+def _match_client_order(payload: Any, bucket: str, coid: str, *, own_only: bool) -> tuple[str, dict] | None:
+    """Return ``(order_id, row)`` of the listed order whose ``cl_ord_id`` is ``coid``, if any.
+
+    Only a row that carries ``coid`` as its ``cl_ord_id`` counts, whatever the
+    filter returned. Without ``own_only`` (the resend guard), a row
+    ``_open_order`` cannot read is skipped and the scan goes on, as in
+    ``_match_userref``.
+    """
+    book = _result(payload).get(bucket)
+    if not isinstance(book, dict):
+        return None
+    for order_id, raw in book.items():
+        if not isinstance(raw, dict):
+            continue
+        if not own_only and _open_order(str(order_id), raw) is None:
+            continue
+        if str(raw.get("cl_ord_id") or "") == coid:
+            return str(order_id), raw
+    return None
+
+
 def _match_userref(payload: Any, bucket: str, coid: str, userref: int, *, own_only: bool) -> tuple[str, dict] | None:
     """Return ``(order_id, row)`` of the listed order for ``coid``, if any.
 
+    Used for orders an older build placed with a ``userref``.
     A row whose ``cl_ord_id`` is ``coid`` wins; otherwise the first row with
     the coid's ``userref``. With ``own_only``, a userref row counts only when
     nothing says it is another order: no other ``cl_ord_id`` and no ``refid``

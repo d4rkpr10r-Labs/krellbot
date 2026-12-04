@@ -357,7 +357,10 @@ def test_kraken_order_outcome_reads_executed_volume_and_never_sends(
 
     assert (outcome.status, outcome.filled_qty, outcome.authoritative) == (status, Decimal(filled), authoritative)
     assert {c.url.rsplit("/", 1)[-1] for c in transport.calls} <= {"OpenOrders", "ClosedOrders"}
-    assert all(c.form["userref"] == str(_REF) for c in transport.calls)
+    # Looked up by the coid's cl_ord_id first; an older build's userref only after that.
+    lookups = [{k: v for k, v in c.form.items() if k != "nonce"} for c in transport.calls]
+    assert lookups[0] == {"cl_ord_id": _COID}
+    assert all(f in ({"cl_ord_id": _COID}, {"userref": str(_REF)}) for f in lookups)
 
 
 @pytest.mark.parametrize(
