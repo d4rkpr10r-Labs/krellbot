@@ -132,7 +132,8 @@ this release, so a key does not let Krellbot place a live order. See
 To keep paper runs ticking on a machine that stays on, see
 [Headless / always-on runner](cli.md#headless--always-on-runner-scheduler-plumbing)
 and [private access with Tailscale](cli.md#private-access-from-your-tailscale-devices).
-Cloud lane: [docs/cloud.md](cloud.md) (coming with the cloud lane).
+Run Krellbot in a container or on DigitalOcean, paper only and with no exchange keys:
+[docs/cloud.md](cloud.md).
 
 ## Where to get help
 
