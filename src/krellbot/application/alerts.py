@@ -37,6 +37,11 @@ Sources (all read-only):
      ``entry_skipped`` (``insufficient_cash`` or ``minimum_not_met``) ⇒ one
      warning ``entry_skipped`` alert per (code, venue, pair), bucketed with
      the refusals of source 3: a count, ``first_ts`` and ``last_ts``.
+ 10. Venue rate-limit stops (M32.7): journal records of kind ``rate_limit``
+     (the Kraken adapter writes one when three rate-limited private calls in
+     a row stop a call; its ``detail`` is a string) ⇒ one warning
+     ``rate_limited`` alert per venue, bucketed like source 3: a count,
+     ``first_ts`` and ``last_ts``.
 
 Alerts are deduped, severity-sorted (critical first), and ordered by
 ``last_ts`` descending inside each severity band. Acknowledgements
@@ -86,6 +91,12 @@ FEED_STALE_CODE = "candle_stale"
 # and the kind and code of the alert it raises.
 KIND_STOP_PRICE_UNAVAILABLE = "stop_price_unavailable"
 STOP_PRICE_UNAVAILABLE_KEY = "stop_price_unavailable"
+# The journal record kind ``venues/kraken`` writes when three rate-limited
+# private calls in a row stop a call (``RateLimitStop``), and the kind and
+# code of the alert it raises.
+RATE_LIMIT_RECORD_KIND = "rate_limit"
+KIND_RATE_LIMITED = "rate_limited"
+RATE_LIMITED_CODE = "rate_limit_stop"
 # ``run.RECONCILED_REASON``: a record that accounts a reconciled intent's
 # outcome, not a tick that maintained a stop.
 _RECONCILED_REASON = "reconciled"
@@ -438,6 +449,14 @@ def _collect_journal_refusals(home: Path) -> list[Alert]:
                 ts=ts,
             )
 
+    return _bucket_warnings(buckets)
+
+
+def _bucket_warnings(
+    buckets: dict[tuple[str, str | None, str | None, str | None], dict[str, object]],
+) -> list[Alert]:
+    """One warning per ``_bucket_journal_refusal`` bucket."""
+
     out: list[Alert] = []
     for (kind, code, venue, pair), bucket in buckets.items():
         out.append(
@@ -455,6 +474,38 @@ def _collect_journal_refusals(home: Path) -> list[Alert]:
             )
         )
     return out
+
+
+def _collect_rate_limited(home: Path) -> list[Alert]:
+    """Warn once per venue whose rate limit stopped a private call.
+
+    ``venues/kraken`` journals one ``kind: "rate_limit"`` record each time
+    three rate-limited private calls in a row stop a call. It is not a tick:
+    its ``detail`` is the plain string ``"rate limit"``, so the record's kind,
+    venue and time are the evidence and its ``detail`` is not read; an object
+    detail counts the same. A venue's stops are bucketed like the tick
+    refusals: each adds to the one alert's count and ``last_ts``, and its
+    ``first_ts`` stays at the first stop, so the alert notifies once per
+    occurrence and an ack holds until a later stop opens it again.
+    """
+
+    buckets: dict[tuple[str, str | None, str | None, str | None], dict[str, object]] = {}
+    for record in _read_journal_dicts(home):
+        if record.get("kind") != RATE_LIMIT_RECORD_KIND:
+            continue
+        ts = record.get("ts")
+        venue = record.get("venue")
+        if not isinstance(ts, int) or isinstance(ts, bool) or not isinstance(venue, str) or not venue:
+            continue
+        _bucket_journal_refusal(
+            buckets,
+            kind=KIND_RATE_LIMITED,
+            code=RATE_LIMITED_CODE,
+            venue=venue,
+            pair=None,
+            ts=ts,
+        )
+    return _bucket_warnings(buckets)
 
 
 def _occurrence_ts(alert: Alert) -> int:
@@ -913,6 +964,8 @@ def collect(home: Path, *, now: int) -> list[Alert]:
       * armed feeds whose latest candle read was stale (``feed_stale``)
       * stop repairs the pack's stop rule could not price
         (``stop_price_unavailable``)
+      * venue rate-limit stops, journaled as ``rate_limit`` records
+        (``rate_limited``)
 
     The function never creates any file. An empty home yields ``[]``
     and leaves the filesystem untouched.
@@ -923,6 +976,7 @@ def collect(home: Path, *, now: int) -> list[Alert]:
     alerts.extend(_collect_restore_fence(Path(home), now=now))
     alerts.extend(_collect_needs_reconcile(Path(home)))
     alerts.extend(_collect_journal_refusals(Path(home)))
+    alerts.extend(_collect_rate_limited(Path(home)))
     alerts.extend(_collect_stop_price_unavailable(Path(home)))
     alerts.extend(_collect_tick_failure(Path(home), now=now))
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
@@ -988,11 +1042,13 @@ __all__ = [
     "ENTRY_SKIPPED_KEY",
     "FEED_STALE_CODE",
     "KIND_FEED_STALE",
+    "KIND_RATE_LIMITED",
     "KIND_RESTORE_FENCE",
     "KIND_SCHEDULER_STALE",
     "KIND_STOP_PRICE_UNAVAILABLE",
     "KIND_TICK_FAILURE",
     "KIND_UNRESOLVED_ORDER_AGING",
+    "RATE_LIMITED_CODE",
     "SCHEDULER_KINDS",
     "SEVERITY_CRITICAL",
     "SEVERITY_WARNING",
