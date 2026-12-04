@@ -174,6 +174,7 @@ def test_fleet_filters_by_venue_and_pair_keeps_armed_count(home: Path) -> None:
             "last_tick_result": "no tick yet",
             "last_refusal_code": None,
             "detail_href": "/?view=workstation&venue=coinbase&pair=BTC-USD",
+            "revision_id": None,
         }
     ], decoded["deployments"]
     assert decoded["groups"] == [

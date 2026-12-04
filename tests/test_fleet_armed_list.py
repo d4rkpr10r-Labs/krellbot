@@ -202,6 +202,7 @@ def test_fleet_armed_without_ticks_reports_no_tick_yet(home: Path) -> None:
             "last_tick_result": "no tick yet",
             "last_refusal_code": None,
             "detail_href": "/?view=workstation&venue=kraken&pair=SUIUSD",
+            "revision_id": None,
         }
     ], decoded["deployments"]
 

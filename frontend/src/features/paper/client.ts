@@ -431,6 +431,11 @@ export type FleetArmedDeployment = {
   last_tick_result: string;
   last_refusal_code: string | null;
   detail_href: string;
+  /**
+   * The saved library revision this run uses, by exact bytes; `null` when
+   * its pack is not one. Absent when the response doesn't carry it.
+   */
+  revision_id?: string | null;
 };
 
 /** One ``(venue, pair)`` group from the multi-pair fleet API (M16.1). */
@@ -1066,6 +1071,9 @@ function adaptFleetDeployment(row: Record<string, unknown>): FleetArmedDeploymen
     last_refusal_code:
       typeof row.last_refusal_code === "string" ? row.last_refusal_code : null,
     detail_href: row.detail_href,
+    ...(typeof row.revision_id === "string" || row.revision_id === null
+      ? { revision_id: row.revision_id }
+      : {}),
   };
 }
 

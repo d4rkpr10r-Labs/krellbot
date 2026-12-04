@@ -6,8 +6,8 @@
  * revision: "Make an editable copy" starts a new unsaved draft from its bytes,
  * and "Start a new strategy" opens today's empty draft.
  *
- * The run names its strategy, not its revision. When several saved revisions
- * of that strategy were armed, the view names none of them as running.
+ * The run names its revision by exact bytes. When its pack is not a saved
+ * revision, the view names none as running.
  */
 import type { JSX } from "react";
 import "./ArmedRevisionView.signal.css";
@@ -66,8 +66,8 @@ export function ArmedRevisionView({ armed, onMakeCopy, onStartNew }: ArmedRevisi
             {strategyName(revision.bytes)}
           </h2>
           <p className="kbot-strategy-editor__intro">
-            This is the only saved revision of this strategy you have armed, shown read-only.
-            Changes go in an editable copy; the run keeps its rules until you arm something else.
+            This is the saved revision this run uses, shown read-only. Changes go in an editable
+            copy; the run keeps its rules until you arm something else.
           </p>
         </div>
         <div className="kbot-strategy-editor__head-actions">
@@ -114,7 +114,14 @@ export function ArmedRevisionView({ armed, onMakeCopy, onStartNew }: ArmedRevisi
   );
 }
 
-/** A run of this strategy is armed, but several of its saved revisions were: name none as running. */
+/** Earlier arms of this strategy are not the run's rules. */
+function armedBefore(count: number): string {
+  return count === 1
+    ? "You armed 1 saved revision of this strategy before; the run doesn't use it."
+    : `You armed ${count} saved revisions of this strategy before; the run uses none of them.`;
+}
+
+/** A run of this strategy is armed from a pack that is not a saved revision: name none as running. */
 function UnknownRevisionView({
   armed,
   onStartNew,
@@ -122,7 +129,7 @@ function UnknownRevisionView({
   armed: ArmedRevision;
   onStartNew: () => void;
 }): JSX.Element {
-  const { mode, venue, pair, packId, label, candidates } = armed;
+  const { mode, venue, pair, packId, label, previouslyArmed } = armed;
   return (
     <div
       className="kbot-armed-revision"
@@ -139,8 +146,8 @@ function UnknownRevisionView({
             {label}
           </h2>
           <p className="kbot-strategy-editor__intro" data-testid="strategies-armed-unknown">
-            You have armed {candidates.length} saved revisions of this strategy, and the run
-            doesn&apos;t say which one it uses. Open one from your library to read its rules.
+            This run&apos;s rules aren&apos;t a saved revision in your library, so they can&apos;t be
+            shown here. {armedBefore(previouslyArmed.length)}
           </p>
         </div>
         <div className="kbot-strategy-editor__head-actions">
@@ -168,10 +175,10 @@ function UnknownRevisionView({
           </dd>
         </div>
         <div className="kbot-armed-revision__fact">
-          <dt>Armed revisions</dt>
+          <dt>Armed before</dt>
           <dd>
             <ul className="kbot-armed-revision__candidates" data-testid="strategies-armed-candidates">
-              {candidates.map((id) => (
+              {previouslyArmed.map((id) => (
                 <li key={id}>
                   <code>{id}</code>
                 </li>
