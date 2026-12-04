@@ -1,0 +1,95 @@
+/*
+ * PreviewChip — Signal (KRELL-SIGNAL-20261010), M46.A9.
+ *
+ * A status chip beside a page heading: not a surface, no behaviour. The
+ * visible pill is small (mono, uppercase, like the other status chips); the
+ * button around it is transparent and keeps the shell's control height, so
+ * the tap target is >=44px on narrow screens without a larger chip.
+ *
+ * The tooltip sits under the chip on wide screens. At <=640px it spans the
+ * heading row instead, so it never reaches past the page's right edge.
+ */
+
+.kbot-shell__heading-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  position: relative;
+}
+
+.kbot-preview-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.kbot-shell .kbot-preview-chip .kbot-preview-chip__label {
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  padding: 0 4px;
+  color: inherit;
+  cursor: help;
+}
+
+.kbot-shell .kbot-preview-chip .kbot-preview-chip__label:active:not(:disabled) {
+  transform: none;
+  filter: none;
+}
+
+.kbot-preview-chip__pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--seafoam, #a8d8d1) 45%, var(--line, #22465d));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--seafoam, #a8d8d1) 10%, var(--surface, #14222e));
+  color: var(--seafoam, #a8d8d1);
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.5;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.kbot-preview-chip__label:hover .kbot-preview-chip__pill {
+  border-color: color-mix(in srgb, var(--seafoam, #a8d8d1) 70%, var(--line, #22465d));
+}
+
+.kbot-preview-chip__tip {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 30;
+  width: max-content;
+  max-width: min(80ch, calc(100vw - 32px));
+  padding: 6px 10px;
+  border: 1px solid var(--line, #22465d);
+  border-radius: var(--radius-control, 7px);
+  background: var(--navy, #0e1c29);
+  color: var(--text, #e9f0f5);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.kbot-preview-chip__tip[hidden] {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .kbot-preview-chip {
+    position: static;
+  }
+
+  .kbot-preview-chip__tip {
+    right: 0;
+    width: auto;
+    max-width: none;
+  }
+}

@@ -135,6 +135,7 @@ import {
   syncViewToHistory,
   type SettingsSection,
 } from "./route";
+import { PreviewChip } from "./PreviewChip";
 import { StatusStrip } from "./StatusStrip";
 import { WorkstationAlerts } from "./WorkstationAlerts";
 
@@ -1726,7 +1727,10 @@ export function WorkstationShell({
           <>
             <div className="kbot-shell__pagehead">
               <div className="kbot-shell__pagehead-copy">
-                <h1 className="kbot-shell__heading">Strategy studio</h1>
+                <div className="kbot-shell__heading-row">
+                  <h1 className="kbot-shell__heading">Strategy studio</h1>
+                  <PreviewChip view="studio" />
+                </div>
                 <p className="kbot-shell__pagesub">
                   Inspect a saved pack as a graph of indicators, entries and
                   exits. Save execution only after the graph matches the pack

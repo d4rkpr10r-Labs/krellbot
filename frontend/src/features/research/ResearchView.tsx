@@ -86,6 +86,7 @@ import { ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
 import { TraceCsvExport } from "./TraceCsvExport";
 import { summarizeResearchJobError } from "./researchJobErrorLabel";
 import { operatorTrigger, TRIGGER_KIND_WORDS } from "../strategies/explainPack";
+import { PreviewChip } from "../../shell/PreviewChip";
 import "./ResearchView.signal.css";
 import "./ResearchView.local-preview.signal.css";
 import "./ResearchView.batch.signal.css";
@@ -1629,7 +1630,10 @@ export function ResearchView({
       role="region"
       aria-label="Research"
     >
-      <h1 className="kbot-shell__heading">Research</h1>
+      <div className="kbot-shell__heading-row">
+        <h1 className="kbot-shell__heading">Research</h1>
+        <PreviewChip view="research" />
+      </div>
       <div className="kbot-research__intro">
         <p>
           Configure a backtest over a dataset you provide, run it on this
