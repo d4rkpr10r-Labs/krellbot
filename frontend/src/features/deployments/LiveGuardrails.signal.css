@@ -110,7 +110,8 @@
   justify-content: center;
   min-height: 34px;
   padding: 7px 13px;
-  background: color-mix(in srgb, var(--coral, #cc9689) 78%, var(--navy, #0e1c29));
+  /* Coral-derived, dark enough that its label reads at >= 4.5:1 (M41.4). */
+  background: color-mix(in srgb, var(--coral, #cc9689) 55%, var(--navy, #0e1c29));
   border: 1px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
   border-radius: var(--radius-control, 7px);
   color: var(--text, #e9f0f5);

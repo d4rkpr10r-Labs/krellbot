@@ -1,5 +1,5 @@
 .kbot-mode-pack-picker {
-  margin: var(--kbot-space-3, 0.75rem) 0;
+  margin: var(--space-stack, 12px) 0;
   max-width: 36rem;
 }
 
@@ -8,13 +8,13 @@
   font-size: 0.75rem;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--kbot-ink-muted, #5a6570);
+  color: var(--text-secondary, #abc4d8);
 }
 
 .kbot-mode-pack-picker__hint {
   margin: 0.35rem 0 0.75rem;
   font-size: 0.875rem;
-  color: var(--kbot-ink-muted, #5a6570);
+  color: var(--text-secondary, #abc4d8);
 }
 
 .kbot-mode-pack-picker__list {
@@ -28,9 +28,9 @@
 
 .kbot-mode-pack-picker__button {
   appearance: none;
-  border: 1px solid var(--kbot-line, #c9d0d6);
-  background: var(--kbot-surface, #fff);
-  color: var(--kbot-ink, #1a2229);
+  border: 1px solid var(--panel-border, #22465d);
+  background: var(--panel-bg, #14222e);
+  color: var(--text-primary, #e9f0f5);
   padding: 0.4rem 0.75rem;
   font: inherit;
   cursor: pointer;
@@ -38,8 +38,8 @@
 
 .kbot-mode-pack-picker__button:hover,
 .kbot-mode-pack-picker__button:focus-visible {
-  border-color: var(--kbot-seafoam, #2f9e8a);
-  outline: 2px solid var(--kbot-seafoam, #2f9e8a);
+  border-color: var(--focus-ring, #a8d8d1);
+  outline: 2px solid var(--focus-ring, #a8d8d1);
   outline-offset: 1px;
 }
 
@@ -62,13 +62,13 @@
 .kbot-mode-pack-picker__struggle-title {
   font-size: 0.8125rem;
   font-weight: 600;
-  color: var(--kbot-ink, #1a2229);
+  color: var(--text-primary, #e9f0f5);
 }
 
 .kbot-mode-pack-picker__struggle-text {
   margin: 0;
   font-size: 0.8125rem;
   line-height: 1.45;
-  color: var(--kbot-ink-muted, #5a6570);
+  color: var(--text-secondary, #abc4d8);
   overflow-wrap: anywhere;
 }

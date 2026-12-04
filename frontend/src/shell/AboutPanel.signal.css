@@ -64,7 +64,7 @@
   min-width: 0;
   margin-top: 4px;
   padding-top: 10px;
-  border-top: 1px solid var(--border, rgba(127, 127, 127, 0.28));
+  border-top: 1px solid var(--panel-border, #22465d);
 }
 
 .kbot-about__subtitle {
