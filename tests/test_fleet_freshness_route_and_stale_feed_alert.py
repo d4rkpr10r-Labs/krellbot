@@ -53,6 +53,7 @@ FLEET_ROW_KEYS = {
     "last_tick_result",
     "last_refusal_code",
     "detail_href",
+    "revision_id",
 }
 
 
@@ -311,7 +312,7 @@ def test_unreadable_timeframe_reports_age_without_a_freshness_verdict(home: Path
     assert _feed_stale(home, now=ARMED_AT + HOUR + 1) == []
 
 
-def test_fleet_row_stays_the_closed_nine_keys(home: Path) -> None:
+def test_fleet_row_stays_the_closed_ten_keys(home: Path) -> None:
     _arm(home)
     _tick(home, ts=ARMED_AT + HOUR, candle_age_s=3 * HOUR)
     app, session = _session_app(home)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -1310,7 +1311,37 @@ def _fleet_detail_href(*, venue: str, pair: str) -> str:
     return "/?" + urlencode({"view": "workstation", "venue": venue, "pair": pair})
 
 
-def _fleet_row_for_record(record: kb_config.ArmedPack, tick_index: dict) -> dict:
+_HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def _fleet_revision_id(home: Path, record: kb_config.ArmedPack) -> str | None:
+    """The saved library revision an armed record runs, by exact content.
+
+    A revision's id is the sha256 of its stored bytes, and the armed
+    record keeps the sha256 of the file it armed. They are equal only when
+    the run armed exactly that revision's bytes, however it was armed. The
+    tick reads ``record.pack_path`` again each time without checking that
+    digest, so the file there must still hash to it too. Any other pack (a
+    different file armed by path, or an armed file that is missing,
+    unreadable or changed since) is ``None``. The id is one the library
+    already lists, so the row discloses nothing new.
+    """
+
+    sha = record.pack_sha256
+    if not isinstance(sha, str) or _HEX_SHA256.fullmatch(sha) is None:
+        return None
+    try:
+        armed_now = hashlib.sha256(Path(record.pack_path).read_bytes()).hexdigest()
+        if armed_now != sha:
+            return None
+        path = StrategyDraftService(home=home).revision_path(sha)
+        stored = hashlib.sha256(path.read_bytes()).hexdigest()
+    except (RevisionNotFound, OSError):
+        return None
+    return sha if stored == sha else None
+
+
+def _fleet_row_for_record(record: kb_config.ArmedPack, tick_index: dict, *, home: Path) -> dict:
     """Closed fleet row for one armed record + optional journal tick evidence."""
 
     key = (record.venue, record.pack_id, record.pair)
@@ -1338,6 +1369,7 @@ def _fleet_row_for_record(record: kb_config.ArmedPack, tick_index: dict) -> dict
         "last_tick_result": last_tick_result,
         "last_refusal_code": last_refusal_code,
         "detail_href": _fleet_detail_href(venue=record.venue, pair=record.pair),
+        "revision_id": _fleet_revision_id(home, record),
     }
 
 
@@ -1380,6 +1412,9 @@ def _fleet_armed_view(
     ticked reports ``last_tick_ts_ms: null`` and
     ``last_tick_result: "no tick yet"``. ``detail_href`` is the relative
     deep link the workstation uses to open that market's status detail.
+    ``revision_id`` names the saved library revision the record runs when
+    its armed file still holds exactly that revision's bytes, and is
+    ``null`` otherwise.
     Cash, quantity, stop, cap, and pack path stay off the wire.
 
     Optional ``venue`` / ``pair`` filters narrow ``deployments`` and
@@ -1410,7 +1445,7 @@ def _fleet_armed_view(
             continue
         if pair_filter is not None and record.pair != pair_filter:
             continue
-        deployments.append(_fleet_row_for_record(record, tick_index))
+        deployments.append(_fleet_row_for_record(record, tick_index, home=home))
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -5553,7 +5588,9 @@ def create_app(
         session cookie + loopback Origin + loopback Host, no CSRF. One
         row per armed config record joins the closed armed identity with
         journal last-tick time/result and a relative ``detail_href`` deep
-        link into the Workstation status surface. Optional ``venue`` /
+        link into the Workstation status surface. ``revision_id`` is the
+        saved library revision the record runs, by exact bytes, or ``null``
+        when its pack is not one. Optional ``venue`` /
         ``pair`` query params filter the list; ``groups`` always keys
         rows by ``(venue, pair)`` so multi-pair fleets never collapse to
         ``armed[0]``. ``armed_count`` is the unfiltered armed total.
