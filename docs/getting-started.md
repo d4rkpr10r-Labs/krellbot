@@ -138,12 +138,46 @@ Run Krellbot in a container or on DigitalOcean, paper only and with no exchange 
 ## Where to get help
 
 - Docs: [krellbot.dev/docs](https://krellbot.dev/docs/).
+- What this release can't do yet: [known limitations](known-limitations.md).
 - Check your install: **Settings → This computer** shows a diagnostic report.
   In a terminal, `krellbot doctor` prints the same checks, and
   `krellbot status` lists your armed paper runs.
 - Build details and signing: **Settings → About**, or [evidence](evidence.md).
 - Terminal commands: [CLI commands](cli.md).
 - Security: [SECURITY.md](../SECURITY.md).
+
+### Report a bug
+
+1. Open **Settings → This computer** and find **Diagnostic report**. Press
+   **Prepare report**.
+2. Under **What happened?**, write the steps that led to the problem.
+3. Read the preview. The report holds your build, your operating system, the
+   scheduler's status and your recent paper checks. It holds no keys and no
+   balances.
+4. Press **Download report**. It saves `krellbot-diagnostic-report.json`.
+5. Open a new issue on
+   [GitHub Issues](https://github.com/d4rkpr10r-Labs/krellbot/issues) and
+   attach that file. Say what you expected and what happened instead.
+
+If the problem involves alerts, orders or runs, the report also offers an
+**Operations section**. It downloads as a separate file, which you can attach
+too. If the workstation won't open at all, run `krellbot doctor` in a terminal
+and paste what it prints into the issue.
+
+Never put an exchange key, an AI key, a license key or an exchange account id
+in an issue.
+
+### Where to talk
+
+There is no forum or chat for Krellbot yet. One is planned. Until then, open a
+[GitHub issue](https://github.com/d4rkpr10r-Labs/krellbot/issues) for a bug
+or an idea.
+
+### Roadmap
+
+- Where Krellbot is heading: [product direction](product-direction.md).
+- The plan to 1.0, step by step: [the 1.0 plan](milestones/M46.md).
+- Every plan, earlier and later: [docs/milestones](milestones/).
 
 ## Install details
 

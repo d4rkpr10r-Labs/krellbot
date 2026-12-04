@@ -1,5 +1,7 @@
 # Finish first-session polish and packaged recovery journeys
 
+> **Internal.** This page is a working spec for Krellbot's developers, not user documentation. To use Krellbot, start with [Getting started](../getting-started.md).
+
 Test the same first-run experience a newcomer receives, including a starter, a community pack, a clear failure state, and normal operating controls.
 
 ## Implementation

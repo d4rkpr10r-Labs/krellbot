@@ -1,5 +1,7 @@
 # Paper candidate build
 
+> **Internal.** This page is a working spec for Krellbot's developers, not user documentation. To use Krellbot, start with [Getting started](../getting-started.md).
+
 A frozen build is tied to its clean source checkout. The archive manifest
 and Settings → About show its full source commit. If the checkout contains
 tracked or untracked changes, or Git is unavailable, no commit is claimed.

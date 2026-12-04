@@ -1,5 +1,7 @@
 # Offer verified BTC/USD starters and label how each market runs
 
+> **Internal.** This page is a working spec for Krellbot's developers, not user documentation. To use Krellbot, start with [Getting started](../getting-started.md).
+
 Give newcomers a usable BTC/USD starter for Kraken and Coinbase and show scheduled versus replay availability before arming.
 
 ## Implementation
