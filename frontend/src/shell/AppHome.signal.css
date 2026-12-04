@@ -98,7 +98,7 @@
 
 .app-home__title {
   margin: 0;
-  font-size: clamp(24px, 2.8vw, 30px);
+  font-size: clamp(var(--font-size-xl), 2.8vw, var(--font-size-2xl));
   line-height: 1.15;
   letter-spacing: -0.6px;
   font-weight: 700;
@@ -108,7 +108,7 @@
 .app-home__purpose {
   margin: 0;
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--font-size-md);
   max-width: 56ch;
   line-height: 1.45;
 }
@@ -144,7 +144,7 @@
 
 .app-home__active-paper-title {
   margin: 0;
-  font-size: 13.5px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--text);
   line-height: 1.35;
@@ -152,7 +152,7 @@
 
 .app-home__active-paper-note {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   color: var(--muted);
   line-height: 1.4;
 }
@@ -185,7 +185,7 @@
   border: 1px solid color-mix(in srgb, var(--sage) 55%, var(--line)) !important;
   border-radius: var(--radius-control);
   font-weight: 700;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   letter-spacing: 0.01em;
   align-self: flex-start;
 }
@@ -216,7 +216,7 @@
   background: transparent;
   color: var(--seafoam, #a8d8d1);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -245,7 +245,7 @@
 .app-home__session {
   margin: 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
 }
 
 /* A callout inside the hero: a danger rule on the left, not a nested box. */
@@ -259,7 +259,7 @@
 .app-home__note-copy {
   margin: 0 0 8px;
   color: var(--text);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.55;
 }
 
@@ -279,7 +279,7 @@
 
 .app-home__reconnect-label {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   color: var(--muted);
 }
@@ -294,7 +294,7 @@
   border-radius: var(--radius-control, 7px);
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--font-size-md);
 }
 
 .app-home__reconnect-input:focus {

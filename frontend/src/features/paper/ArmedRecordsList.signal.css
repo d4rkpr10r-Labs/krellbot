@@ -82,7 +82,7 @@
 
 .kbot-paper-armed .kbot-paper-armed__title {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--text, #e9f0f5);
@@ -99,7 +99,7 @@
   background: color-mix(in srgb, var(--panel, #18354a) 45%, var(--surface, #14222e));
   color: var(--text, #e9f0f5);
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
@@ -134,10 +134,8 @@
 
 .kbot-paper-armed .kbot-paper-armed__panel-title {
   margin: 0;
-  font-size: 10.5px;
+  font-size: var(--font-size-md);
   font-weight: 700;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
   color: var(--muted, #abc4d8);
 }
 
@@ -151,7 +149,7 @@
   background: color-mix(in srgb, var(--navy, #0e1c29) 35%, var(--surface, #14222e));
   border: 1px dashed color-mix(in srgb, var(--line, #22465d) 85%, transparent);
   border-radius: var(--radius-control, 7px);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -161,7 +159,7 @@
    detail controls, never a success or caution tone. */
 .kbot-paper-armed .kbot-paper-armed__note {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -183,7 +181,7 @@
   background: color-mix(in srgb, var(--navy, #0e1c29) 35%, var(--surface, #14222e));
   border: 1px solid color-mix(in srgb, var(--coral, #cc9689) 45%, var(--line, #22465d));
   border-radius: var(--radius-control, 7px);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--danger-text, #e0a296);
   overflow-wrap: anywhere;
@@ -204,7 +202,7 @@
   width: 100%;
   min-width: 620px;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-paper-armed .kbot-paper-armed__table th,
@@ -217,9 +215,7 @@
 }
 
 .kbot-paper-armed .kbot-paper-armed__table th {
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   color: color-mix(in srgb, var(--muted, #abc4d8) 85%, transparent);
   white-space: nowrap;
@@ -249,7 +245,7 @@
    armed wire carries no timestamps, so nothing here invents one. */
 .kbot-paper-armed .kbot-paper-armed__mono {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   font-variant-numeric: tabular-nums;
   color: var(--muted, #abc4d8);
 }
@@ -269,7 +265,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--navy, #0e1c29) 40%, var(--surface, #14222e));
   color: var(--muted, #abc4d8);
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -303,7 +299,7 @@
   width: 26px;
   text-align: right;
   color: var(--muted, #abc4d8);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1;
 }
 
@@ -315,7 +311,7 @@
 
 .kbot-paper-armed .kbot-paper-armed__detail-title {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   letter-spacing: -0.005em;
   color: var(--text, #e9f0f5);
@@ -331,16 +327,14 @@
 }
 
 .kbot-paper-armed .kbot-paper-armed__detail dt {
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   color: var(--muted, #abc4d8);
 }
 
 .kbot-paper-armed .kbot-paper-armed__detail dd {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.55;
   color: var(--text, #e9f0f5);
   overflow-wrap: anywhere;
@@ -416,7 +410,7 @@
 
 .kbot-arm-diff .kbot-arm-diff__title {
   margin: 0;
-  font-size: 13.5px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   line-height: 1.4;
   color: var(--text, #e9f0f5);
@@ -427,7 +421,7 @@
 .kbot-arm-diff .kbot-arm-diff__stop-note,
 .kbot-arm-diff .kbot-arm-diff__hold {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.5;
 }
 
@@ -457,7 +451,7 @@
   min-width: 0;
   padding: 8px 0;
   border-top: 1px solid color-mix(in srgb, var(--line, #22465d) 70%, transparent);
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
 }
 
@@ -473,7 +467,7 @@
   padding: 0 8px;
   border: 1px solid var(--line, #22465d);
   border-radius: var(--radius-control, 7px);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   color: var(--muted, #abc4d8);
 }
@@ -520,7 +514,7 @@
   margin: 0;
   padding-left: 10px;
   border-left: 2px solid var(--line, #22465d);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.5;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -539,7 +533,7 @@
   margin: 0;
   padding-left: 10px;
   border-left: 2px solid var(--caution-border, #736044);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.5;
   color: var(--caution-text, #e2c193);
   overflow-wrap: anywhere;
@@ -552,7 +546,7 @@
 /* Raw transport text stays under a closed Details. */
 .kbot-arm-diff__details {
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--muted, #abc4d8);
 }
 

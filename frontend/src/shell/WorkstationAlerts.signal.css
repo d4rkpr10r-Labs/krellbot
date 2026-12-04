@@ -23,7 +23,7 @@
 
 .kbot-workstation-alerts__title {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   letter-spacing: 0.01em;
   color: var(--text, #e9f0f5);
@@ -41,7 +41,7 @@
   border: 1px dashed color-mix(in srgb, var(--line, #22465d) 80%, transparent);
   border-radius: var(--radius-control, 7px);
   background: color-mix(in srgb, var(--navy, #0e1c29) 30%, var(--surface, #14222e));
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.55;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -92,12 +92,12 @@
 
 .kbot-workstation-alerts__kind {
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
 }
 
 .kbot-workstation-alerts__severity {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--caution-text, #e2c193);
   justify-self: end;
 }
@@ -105,7 +105,7 @@
 /* Where and when, in the UI font: "kraken SOLUSD · since Nov 29, 9:31 AM". */
 .kbot-workstation-alerts__meta {
   grid-column: 1 / -1;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
   color: var(--muted, #abc4d8);

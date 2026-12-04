@@ -26,7 +26,7 @@
 
 .kbot-paper-status__title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   color: var(--text);
 }
@@ -39,7 +39,7 @@
 
 .kbot-paper-status__next {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--seafoam);
 }
@@ -61,14 +61,14 @@
 .kbot-paper-status__pack,
 .kbot-paper-status__multi {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.4;
 }
 
 .kbot-paper-status__pack,
 .kbot-paper-status__multi {
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-paper-status__actions {
@@ -80,7 +80,7 @@
 
 .kbot-paper-status__empty {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   color: var(--muted);
   line-height: 1.45;
 }
@@ -99,7 +99,7 @@
 
 .kbot-paper-status__prompt {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--text, #e9f0f5);
   max-width: 48ch;
@@ -121,7 +121,7 @@
 
 .kbot-paper-status__arm-title {
   margin: 0;
-  font-size: 13.5px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--text, #e9f0f5);
 }
@@ -138,7 +138,7 @@
   gap: 5px;
   min-width: 0;
   max-width: 100%;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   color: var(--muted, #abc4d8);
 }
@@ -161,7 +161,7 @@
   min-width: 0;
   max-width: 100%;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 400;
   color: var(--muted, #abc4d8);
   white-space: nowrap;
@@ -188,7 +188,7 @@
 .kbot-paper-status__raise-stop .kbot-paper-status__error {
   flex: 1 0 100%;
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-md);
 }
 
 /* The always-on note under the field and action, as Close position's. */
@@ -229,7 +229,7 @@
 
 .kbot-paper-chart--honest-empty .kbot-paper-chart__empty {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--muted);
 }

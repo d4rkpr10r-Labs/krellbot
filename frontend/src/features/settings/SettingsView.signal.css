@@ -87,7 +87,7 @@
 }
 
 .kbot-settings__nav-label {
-  font-size: 13.5px;
+  font-size: var(--font-size-sm);
   font-weight: 700;
   line-height: 1.25;
 }
@@ -97,7 +97,7 @@
 }
 
 .kbot-settings__nav-note {
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
   line-height: 1.3;
 }
@@ -161,7 +161,7 @@
 
 .kbot-settings__panel-title {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   color: var(--text, #e9f0f5);
   letter-spacing: -0.015em;
@@ -169,7 +169,7 @@
 
 .kbot-settings__panel-note {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   color: var(--muted, #abc4d8);
   line-height: 1.45;
   max-width: 68ch;
@@ -199,14 +199,14 @@
 
 .kbot-settings__card-copy {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   color: var(--muted, #abc4d8);
   line-height: 1.45;
 }
 
 .kbot-settings__subhead {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--text, #e9f0f5);
 }
@@ -225,7 +225,7 @@
   background: transparent;
   color: var(--seafoam, #a8d8d1);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -271,20 +271,20 @@
 }
 
 .kbot-settings__toggle-title {
-  font-size: 14px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--text, #e9f0f5);
 }
 
 .kbot-settings__toggle-desc {
-  font-size: 13px;
+  font-size: var(--font-size-md);
   color: var(--muted, #abc4d8);
   line-height: 1.45;
 }
 
 .kbot-settings__status-line {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   color: var(--muted, #abc4d8);
 }
 
@@ -293,7 +293,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--text, #e9f0f5);
 }
@@ -347,7 +347,7 @@
 
 .kbot-settings__field-label {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   color: var(--muted, #abc4d8);
 }
@@ -362,7 +362,7 @@
   background: var(--canvas-bg, #0e1c29);
   color: var(--text, #e9f0f5);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
 }
 
 .kbot-settings__input:focus-visible {
@@ -379,7 +379,7 @@
   background: var(--panel, #18354a);
   color: var(--text, #e9f0f5);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }
@@ -401,7 +401,7 @@
   background: var(--canvas-bg, #0e1c29);
   color: var(--text, #e9f0f5);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
@@ -427,13 +427,13 @@
 .kbot-settings__welcome-title {
   margin: 0;
   color: var(--text, #e9f0f5);
-  font-size: 15px;
+  font-size: var(--font-size-md);
   font-weight: 700;
 }
 
 .kbot-settings__error {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   color: var(--danger-text, #cc9689);
 }
 
@@ -455,7 +455,7 @@
 
 .kbot-settings__inline-code {
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   color: var(--text, #e9f0f5);
   overflow-wrap: anywhere;
 }
@@ -503,7 +503,7 @@ pre.kbot-settings__code {
   --settings-control-h: 40px;
 }
 
-/* Type scale: heading 15, label 13/600, help 13 muted. */
+/* Type scale: heading 16/700, a row's label 14/600, help 16 muted. */
 .kbot-settings .kbot-settings__panel :is(
     .kbot-settings__subhead,
     .kbot-settings__welcome-title,
@@ -518,7 +518,7 @@ pre.kbot-settings__code {
   ) {
   margin: 0;
   font-family: var(--font-ui, "Manrope", system-ui, sans-serif);
-  font-size: 15px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   line-height: 1.3;
   letter-spacing: 0;
@@ -530,7 +530,7 @@ pre.kbot-settings__code {
     .kbot-live-wizard__panel-title,
     .kbot-entitlements__group-title
   ) {
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-settings .kbot-settings__panel :is(
@@ -544,7 +544,7 @@ pre.kbot-settings__code {
   ) {
   margin: 0;
   font-family: var(--font-ui, "Manrope", system-ui, sans-serif);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   line-height: 1.35;
   letter-spacing: 0;
@@ -570,7 +570,7 @@ pre.kbot-settings__code {
     .kbot-paid-disclosures__list li,
     .kbot-paid-disclosures__links
   ):not(.kbot-settings__caution) {
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--muted, #abc4d8);
 }

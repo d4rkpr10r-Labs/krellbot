@@ -21,7 +21,7 @@
 .kbot-ai-connect__progress {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--muted);
@@ -30,7 +30,7 @@
 /* Outranks the shell's generic panel-title rule (shell.css). */
 .kbot-ai-connect[data-step] :is(h2, h3).kbot-ai-connect__title {
   margin: 0;
-  font-size: 19px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   letter-spacing: -0.2px;
   line-height: 1.25;
@@ -46,7 +46,7 @@
 .kbot-ai-connect__explain {
   margin: 0;
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--font-size-md);
   line-height: 1.5;
   max-width: 62ch;
 }
@@ -78,7 +78,7 @@
   margin: 0;
   max-width: 62ch;
   color: var(--text);
-  font-size: 15px;
+  font-size: var(--font-size-md);
   line-height: 1.55;
 }
 
@@ -104,13 +104,13 @@
 
 .kbot-ai-connect__criterion {
   font-weight: 650;
-  font-size: 14px;
+  font-size: var(--font-size-md);
   color: var(--text);
 }
 
 .kbot-ai-connect__criterion-text {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
 }
 
@@ -149,7 +149,7 @@
 .kbot-ai-connect__section-name {
   margin: 0;
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--font-size-md);
   font-weight: 700;
 }
 
@@ -169,16 +169,14 @@
 .kbot-ai-connect__group-name {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
 .kbot-ai-connect__group-note {
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
 }
 
@@ -219,7 +217,7 @@
 
 .kbot-ai-connect__choice-title {
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--font-size-md);
   font-weight: 650;
   overflow-wrap: anywhere;
 }
@@ -230,14 +228,14 @@
 
 .kbot-ai-connect__choice-detail {
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
 }
 
 .kbot-ai-connect__choice-id {
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
@@ -255,7 +253,7 @@
   padding: 2px 0 2px 10px;
   border-left: 2px solid var(--seafoam);
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--font-size-md);
   font-weight: 600;
 }
 
@@ -345,7 +343,7 @@
   }
 
   .kbot-ai-connect[data-step] :is(h2, h3).kbot-ai-connect__title {
-    font-size: 18px;
+    font-size: var(--font-size-lg);
   }
 }
 

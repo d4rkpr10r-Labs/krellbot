@@ -37,7 +37,7 @@
 
 .kbot-pack-library__title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   color: var(--text);
 }
@@ -66,14 +66,14 @@
 
 .kbot-pack-library__redeem-title {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--text);
 }
 
 .kbot-pack-library__redeem-helper {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--muted);
 }
@@ -85,9 +85,7 @@
 }
 
 .kbot-pack-library__redeem-caption {
-  font-size: 10.5px;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   color: var(--muted);
 }
@@ -102,7 +100,7 @@
   background: var(--navy);
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
 }
 
 .kbot-pack-library__redeem-submit {
@@ -114,7 +112,7 @@
   background: var(--action-primary-bg, color-mix(in srgb, var(--sage) 28%, var(--panel)));
   color: var(--action-primary-text, var(--text));
   font-weight: 700;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   cursor: pointer;
 }
 
@@ -125,13 +123,13 @@
 
 .kbot-pack-library__redeem-feedback {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   color: var(--text);
 }
 
 .kbot-pack-library__redeem-error {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   color: var(--danger-text);
 }
 
@@ -153,14 +151,14 @@
 
 .kbot-pack-library__refund-title {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--text);
 }
 
 .kbot-pack-library__refund-helper {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--muted);
 }
@@ -172,9 +170,7 @@
 }
 
 .kbot-pack-library__refund-caption {
-  font-size: 10.5px;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   color: var(--muted);
 }
@@ -189,7 +185,7 @@
   background: var(--navy);
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
 }
 
 .kbot-pack-library__refund-submit {
@@ -201,7 +197,7 @@
   background: color-mix(in srgb, var(--danger-text) 14%, var(--panel));
   color: var(--text);
   font-weight: 700;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   cursor: pointer;
 }
 
@@ -212,13 +208,13 @@
 
 .kbot-pack-library__refund-feedback {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   color: var(--text);
 }
 
 .kbot-pack-library__refund-error {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   color: var(--danger-text);
 }
 
@@ -244,9 +240,7 @@
 
 .kbot-pack-library__search-caption,
 .kbot-pack-library__bucket-caption {
-  font-size: 10.5px;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   color: var(--muted);
 }
@@ -271,7 +265,7 @@
 .kbot-pack-library__count {
   margin: 0 0 0 auto;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -284,7 +278,7 @@
 .kbot-pack-library__no-matches {
   margin: 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   padding: 18px 6px;
 }
 
@@ -297,7 +291,7 @@
 .kbot-pack-library__error {
   margin: 0;
   color: var(--danger-text);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
 }
 
 /* ============ inventory rows ============ */
@@ -369,7 +363,7 @@
   border: 1px solid color-mix(in srgb, var(--line) 90%, transparent);
   background: color-mix(in srgb, var(--panel) 45%, var(--surface));
   color: var(--text);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   font-family: var(--font-mono);
   white-space: nowrap;
@@ -401,7 +395,7 @@
 
 .kbot-pack-library__id {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--font-size-xs);
   color: var(--text);
   overflow-wrap: anywhere;
   word-break: break-all;
@@ -415,7 +409,7 @@
 }
 
 .kbot-pack-library__copy-feedback {
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   font-weight: 700;
 }
 
@@ -441,16 +435,14 @@
 }
 
 .kbot-pack-library__meta-term {
-  font-size: 10px;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   color: color-mix(in srgb, var(--muted) 90%, transparent);
 }
 
 .kbot-pack-library__meta-value {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   color: var(--text);
   overflow-wrap: anywhere;
   min-width: 0;

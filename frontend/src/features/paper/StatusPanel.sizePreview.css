@@ -23,12 +23,12 @@
 }
 
 .kbot-paper-size-preview__line {
-  font-size: 13px;
+  font-size: var(--font-size-md);
   color: var(--text);
 }
 
 .kbot-paper-size-preview__terms {
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   color: var(--muted);
 }
 

@@ -36,10 +36,8 @@
 .kbot-ops__unresolved .kbot-ops__panel-title {
   margin: 0;
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: var(--font-size-md);
   font-weight: 700;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
   color: var(--muted, #abc4d8);
 }
 
@@ -52,7 +50,7 @@
   background: var(--panel, #18354a);
   color: var(--text, #e9f0f5);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }
@@ -69,7 +67,7 @@
 
 .kbot-ops__unresolved .kbot-ops__unresolved-helper {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.5;
   color: var(--muted, #abc4d8);
   max-width: 72ch;
@@ -77,14 +75,14 @@
 
 .kbot-ops__unresolved .kbot-ops__empty {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.5;
   color: var(--muted, #abc4d8);
 }
 
 .kbot-ops__unresolved .kbot-ops__row-result {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   color: var(--caution-text, var(--coral, #cc9689));
 }
@@ -98,7 +96,7 @@
   background: var(--panel, #18354a);
   color: var(--text, #e9f0f5);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   cursor: pointer;
 }
 
@@ -123,23 +121,21 @@
 }
 
 .kbot-ops__unresolved .kbot-ops__unresolved-table th {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--muted, #abc4d8);
 }
 
 .kbot-ops__unresolved .kbot-ops__unresolved-coid {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
 .kbot-ops__unresolved .kbot-ops__unresolved-age,
 .kbot-ops__unresolved .kbot-ops__unresolved-lookup {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--muted, #abc4d8);
   white-space: nowrap;
 }
@@ -148,7 +144,7 @@
 
 .kbot-ops__unresolved .kbot-ops__unresolved-feedback {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.5;
   color: var(--text, #e9f0f5);
 }
@@ -163,7 +159,7 @@
   background: var(--panel, #18354a);
   color: var(--text, #e9f0f5);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -188,7 +184,7 @@
 
 .kbot-ops__unresolved .kbot-ops__unresolved-resolve-help {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   color: var(--muted, #abc4d8);
 }
@@ -205,7 +201,7 @@
 
 .kbot-ops__unresolved .kbot-ops__unresolved-resolve-outcome legend {
   padding: 0 4px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -216,7 +212,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   min-height: 34px;
 }
 
@@ -227,7 +223,7 @@
 }
 
 .kbot-ops__unresolved .kbot-ops__unresolved-resolve-field label {
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
 }
@@ -246,7 +242,7 @@
   background: var(--navy, #0e1c29);
   color: var(--text, #e9f0f5);
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-ops__unresolved .kbot-ops__unresolved-resolve-field input:disabled {

@@ -87,7 +87,7 @@
    armed-paper state mounted above it. */
 .kbot-rehearsal .kbot-rehearsal__eyebrow {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 1.2px;
   text-transform: uppercase;
@@ -97,7 +97,7 @@
 
 .kbot-rehearsal .kbot-rehearsal__title {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--text, #e9f0f5);
@@ -105,7 +105,7 @@
 
 /* The backend's own synthetic/simulated disclaimer, rendered verbatim. */
 .kbot-rehearsal .kbot-rehearsal__label {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   line-height: 1.6;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -123,7 +123,7 @@
   background: color-mix(in srgb, var(--navy, #0e1c29) 40%, var(--surface, #14222e));
   color: var(--muted, #abc4d8);
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -166,15 +166,13 @@
 
 .kbot-rehearsal .kbot-rehearsal__panel-title {
   margin: 0;
-  font-size: 10.5px;
+  font-size: var(--font-size-md);
   font-weight: 700;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
   color: var(--muted, #abc4d8);
 }
 
 .kbot-rehearsal .kbot-rehearsal__sentence {
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--text, #e9f0f5);
   overflow-wrap: anywhere;
@@ -198,10 +196,8 @@
 }
 
 .kbot-rehearsal .kbot-rehearsal__facts dt {
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   color: color-mix(in srgb, var(--muted, #abc4d8) 85%, transparent);
   overflow-wrap: anywhere;
 }
@@ -211,7 +207,7 @@
 .kbot-rehearsal .kbot-rehearsal__num {
   margin: 0;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-variant-numeric: tabular-nums;
   color: var(--text, #e9f0f5);
   overflow-wrap: anywhere;
@@ -228,7 +224,7 @@
   background: color-mix(in srgb, var(--navy, #0e1c29) 35%, var(--surface, #14222e));
   border: 1px dashed color-mix(in srgb, var(--line, #22465d) 85%, transparent);
   border-radius: var(--radius-control, 7px);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -244,7 +240,7 @@
   background: color-mix(in srgb, var(--navy, #0e1c29) 35%, var(--surface, #14222e));
   border: 1px solid color-mix(in srgb, var(--coral, #cc9689) 45%, var(--line, #22465d));
   border-radius: var(--radius-control, 7px);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--danger-text, #e0a296);
   overflow-wrap: anywhere;
@@ -265,7 +261,7 @@
   width: 100%;
   min-width: 520px;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-rehearsal .kbot-rehearsal__fills th,
@@ -278,9 +274,7 @@
 }
 
 .kbot-rehearsal .kbot-rehearsal__fills th {
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   color: color-mix(in srgb, var(--muted, #abc4d8) 85%, transparent);
   white-space: nowrap;
@@ -292,17 +286,15 @@
   caption-side: top;
   text-align: left;
   padding-bottom: 6px;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
   color: var(--muted, #abc4d8);
 }
 
 /* Fill stamps are the viewer's local time in restrained mono. */
 .kbot-rehearsal .kbot-rehearsal__ts {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   font-variant-numeric: tabular-nums;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -311,7 +303,7 @@
 /* The coid stays technical mono too, wrapping rather than widening. */
 .kbot-rehearsal .kbot-rehearsal__coid {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   color: var(--text, #e9f0f5);
   overflow-wrap: anywhere;
 }
@@ -326,7 +318,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--navy, #0e1c29) 40%, var(--surface, #14222e));
   color: var(--muted, #abc4d8);
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -353,7 +345,7 @@
   background: color-mix(in srgb, var(--coral, #cc9689) 7%, var(--surface, #14222e));
   border: 1px dashed color-mix(in srgb, var(--coral, #cc9689) 50%, var(--line, #22465d));
   border-radius: var(--radius-control, 7px);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--danger-text, #e0a296);
   overflow-wrap: anywhere;
@@ -383,7 +375,7 @@
   border-radius: var(--radius-control, 7px);
   color: var(--text, #e9f0f5);
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-rehearsal .kbot-rehearsal__action:hover:not(:disabled) {

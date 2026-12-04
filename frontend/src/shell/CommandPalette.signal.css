@@ -112,7 +112,7 @@
   );
   color: var(--seafoam, #a8d8d1);
   font-family: var(--font-ui, "Manrope", system-ui, sans-serif);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
@@ -135,7 +135,7 @@
   min-width: 0;
   color: var(--text, #e9f0f5);
   font-family: var(--font-ui, "Manrope", system-ui, sans-serif);
-  font-size: 13.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   letter-spacing: 0.01em;
   line-height: 1.4;
@@ -162,7 +162,7 @@
   color: var(--text, #e9f0f5);
   border: 1px solid var(--line, #22465d);
   font-family: var(--font-ui, "Manrope", system-ui, sans-serif);
-  font-size: 14px;
+  font-size: var(--font-size-md);
   line-height: 1.4;
   caret-color: var(--seafoam, #a8d8d1);
 }
@@ -193,7 +193,7 @@
   margin: 0;
   color: color-mix(in srgb, var(--seafoam, #a8d8d1) 82%, var(--muted, #abc4d8));
   font-family: var(--font-ui, "Manrope", system-ui, sans-serif);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -227,7 +227,7 @@
   padding: 12px 13px;
   color: var(--muted, #abc4d8);
   font-family: var(--font-ui, "Manrope", system-ui, sans-serif);
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.4;
 }
 
@@ -245,7 +245,7 @@
   background: transparent;
   color: var(--text, #e9f0f5);
   font-family: var(--font-ui, "Manrope", system-ui, sans-serif);
-  font-size: 13.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   line-height: 1.35;
   text-align: left;
@@ -275,10 +275,8 @@
 .kbot-shell__palette-root .kbot-shell__palette-action-group {
   flex: 0 0 auto;
   color: var(--muted, #abc4d8);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 /* Small viewports: keep the modal inside the viewport and the input at a
@@ -299,18 +297,18 @@
   }
 
   .kbot-shell__palette-root .kbot-shell__palette-label {
-    font-size: 13px;
+    font-size: var(--font-size-sm);
   }
 
   .kbot-shell__palette-root .kbot-shell__palette-input {
     width: 100%;
     height: 44px;
     min-height: 44px;
-    font-size: 16px;
+    font-size: var(--font-size-md);
   }
 
   .kbot-shell__palette-root .kbot-shell__palette-hint {
-    font-size: 11px;
+    font-size: var(--font-size-xs);
   }
 
   .kbot-shell__palette-root .kbot-shell__palette-action {
