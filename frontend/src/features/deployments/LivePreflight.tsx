@@ -35,9 +35,9 @@ function isPreflightVenue(value: string): value is PreflightVenue {
 type VenueLiveStatus = {
   id: string;
   name: string;
-  /** Display pair; the venue's exact symbol stays in a title. */
+  /** Display pair; the pair a pack names for this venue stays in a title. */
   market: string;
-  symbol: string;
+  packPair: string;
   qualified: boolean;
 };
 
@@ -48,30 +48,30 @@ type VenueLiveStatus = {
  * pack format's venue list (`VENUES`), so a new venue can't be left out.
  */
 const VENUE_ROWS: ReadonlyArray<Omit<VenueLiveStatus, "qualified">> = [
-  { id: "kraken", name: "Kraken", market: "BTC/USD", symbol: "XXBTZUSD" },
-  { id: "coinbase", name: "Coinbase", market: "BTC/USD", symbol: "BTC-USD" },
-  { id: "binance", name: "Binance", market: "BTC/USDT", symbol: "BTCUSDT" },
-  { id: "gate", name: "Gate", market: "BTC/USDT", symbol: "BTC-USDT" },
-  { id: "pionex", name: "Pionex", market: "BTC/USDT", symbol: "BTC-USDT" },
-  { id: "okx", name: "OKX", market: "BTC/USDT", symbol: "BTC-USDT" },
-  { id: "bybit", name: "Bybit", market: "BTC/USDT", symbol: "BTCUSDT" },
-  { id: "kucoin", name: "KuCoin", market: "BTC/USDT", symbol: "BTC-USDT" },
-  { id: "ourbit", name: "Ourbit", market: "BTC/USDT", symbol: "BTCUSDT" },
-  { id: "toobit", name: "Toobit", market: "BTC/USDT", symbol: "BTCUSDT" },
-  { id: "xt", name: "XT", market: "BTC/USDT", symbol: "BTCUSDT" },
-  { id: "mexc", name: "MEXC", market: "BTC/USDT", symbol: "BTCUSDT" },
-  { id: "deepcoin", name: "Deepcoin", market: "BTC/USDT", symbol: "BTC-USDT" },
-  { id: "lbank", name: "LBank", market: "BTC/USDT", symbol: "BTC-USDT" },
-  { id: "bitget", name: "Bitget", market: "BTC/USDT", symbol: "BTCUSDT" },
-  { id: "htx", name: "HTX", market: "BTC/USDT", symbol: "BTCUSDT" },
-  { id: "btcc", name: "BTCC", market: "BTC/USDT", symbol: "BTCUSDT" },
-  { id: "cryptocom", name: "Crypto.com", market: "BTC/USDT", symbol: "BTC-USDT" },
-  { id: "binanceus", name: "Binance.US", market: "BTC/USD", symbol: "BTCUSD" },
-  { id: "phemex", name: "Phemex", market: "BTC/USDT", symbol: "BTCUSDT" },
-  { id: "bingx", name: "BingX", market: "BTC/USDT", symbol: "BTC-USDT" },
-  { id: "coinex", name: "CoinEx", market: "BTC/USDT", symbol: "BTCUSDT" },
-  { id: "bitmart", name: "BitMart", market: "BTC/USDT", symbol: "BTC-USDT" },
-  { id: "weex", name: "WEEX", market: "BTC/USDT", symbol: "BTCUSDT" },
+  { id: "kraken", name: "Kraken", market: "BTC/USD", packPair: "XXBTZUSD" },
+  { id: "coinbase", name: "Coinbase", market: "BTC/USD", packPair: "BTC-USD" },
+  { id: "binance", name: "Binance", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "gate", name: "Gate", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "pionex", name: "Pionex", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "okx", name: "OKX", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "bybit", name: "Bybit", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "kucoin", name: "KuCoin", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "ourbit", name: "Ourbit", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "toobit", name: "Toobit", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "xt", name: "XT", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "mexc", name: "MEXC", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "deepcoin", name: "Deepcoin", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "lbank", name: "LBank", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "bitget", name: "Bitget", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "htx", name: "HTX", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "btcc", name: "BTCC", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "cryptocom", name: "Crypto.com", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "binanceus", name: "Binance.US", market: "BTC/USD", packPair: "BTCUSD" },
+  { id: "phemex", name: "Phemex", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "bingx", name: "BingX", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "coinex", name: "CoinEx", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "bitmart", name: "BitMart", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "weex", name: "WEEX", market: "BTC/USDT", packPair: "BTCUSDT" },
 ];
 
 const VENUE_LIVE_STATUS: ReadonlyArray<VenueLiveStatus> = VENUE_ROWS.map((row) => ({
@@ -266,14 +266,14 @@ export function LivePreflight(): JSX.Element {
                 {row.qualified ? (
                   <>
                     Qualified for live trading on{" "}
-                    <span title={`Venue symbol: ${row.symbol}`}>{row.market}</span>.
+                    <span title={`Pack pair: ${row.packPair}`}>{row.market}</span>.
                     Live orders still pass every live gate, and stay off while
                     this release is paper-only.
                   </>
                 ) : (
                   <>
                     Paper only: not qualified for live trading. Paper runs use{" "}
-                    <span title={`Venue symbol: ${row.symbol}`}>{row.market}</span>.
+                    <span title={`Pack pair: ${row.packPair}`}>{row.market}</span>.
                   </>
                 )}
               </td>
