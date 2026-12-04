@@ -37,6 +37,17 @@ operator grant that already required typed LIVE). The CLI no longer prompts
 ``Type LIVE to arm:`` on stdin — that path is refused with an honest
 workstation-grant message (M13.5).
 
+A downgrade never strands a live position (``storage.live_marker``). A build
+that can manage live trading records the home's live-state marker before a
+live arm is saved and before a live intent is committed, and when a live
+tick sees the arm's position or resting stop. A build that cannot manage the
+marker (older, or paper-only) is read-only for live state: ``tick`` skips
+live arms before any venue call and settles no live intent, live arm and
+close refuse at the live gate, ``disarm_pack``, ``reconcile_intents`` and
+``resolve_order_by_operator`` refuse, and no live record is rewritten. The
+tick prints the guard's message, which names the build to reinstall and says
+the stop resting at the venue stays there. Paper runs carry on.
+
 Money is `Decimal`. No HTTP. No secret in any log/journal line.
 """
 
@@ -65,6 +76,7 @@ from krellbot.pack import evaluate as kb_evaluate
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle as Candle
 from krellbot.run.reconcile import OwnershipIdentity, project_ownership, stop_fill_history
+from krellbot.storage import live_marker
 from krellbot.storage.database import OperationalStore, StoreError, StoreFull
 from krellbot.storage.outbox import (
     ModeError,
@@ -209,7 +221,7 @@ def arm_pack(
     if mode == "live":
         gate_result = live_gate.check_live_send(home, venue=venue, pair=pair)
         if not gate_result.ok:
-            if gate_result.code == live_gate.CODE_PAPER_ONLY_RELEASE:
+            if gate_result.code in (live_gate.CODE_PAPER_ONLY_RELEASE, live_gate.CODE_LIVE_READ_ONLY):
                 print(f"live refused: {gate_result.message}", flush=True)
             elif gate_result.code == live_gate.CODE_LIVE_DISABLED:
                 print("live is off; set KRELLBOT_ENABLE_LIVE=1 to arm a live pack", flush=True)
@@ -302,6 +314,13 @@ def arm_pack(
         requires_license=bool(requires_license),
         armed_at_ts=int(_now_seconds()),
     )
+    if mode == "live":
+        # The marker names the build that may manage this arm before the arm exists.
+        try:
+            live_marker.raise_marker(home, venue, {live_marker.REASON_ARM})
+        except StoreError as exc:
+            print(f"live refused: {exc.code}", flush=True)
+            return 1
     config.armed.append(armed)
     kb_config.save_config(home, config)
     print(f"armed {pack_id} {pack_version} on {venue} {pair}", flush=True)
@@ -314,15 +333,28 @@ def disarm_pack(
     pair: str,
     home: Path | None = None,
 ) -> int:
-    """Remove an armed record. Returns 0 on success, 1 if not armed."""
+    """Remove an armed record. Returns 0 on success, 1 if not armed or refused.
+
+    A live record is never removed by a build that cannot manage the home's
+    live state (``storage.live_marker``). After a live disarm, a build that
+    can manage it lists the venue's live state again, so the marker clears
+    once nothing live remains there.
+    """
     home = Path(home) if home is not None else kb_paths.home()
     config = kb_config.load_config(home)
     found = kb_config.find_armed(config, venue, pair)
     if found is None:
         print(f"not armed: {venue} {pair}", flush=True)
         return 1
+    if found.mode == "live":
+        guard = live_marker.guard(home)
+        if guard.blocked:
+            print(f"live refused: {guard.message(venue)}", flush=True)
+            return 1
     config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
     kb_config.save_config(home, config)
+    if found.mode == "live":
+        _settle_live_state(home, venue)
     print(f"disarmed {venue} {pair}", flush=True)
     return 0
 
@@ -459,6 +491,16 @@ def _dispatch_place(
         # Owner context travels in the committed intent itself, durable before
         # any send, so a later process can attribute the outcome.
         body = json.dumps({**json.loads(body), **identity}, separators=(",", ":"), sort_keys=True)
+    if mode == "live":
+        # The marker records the live intent before its commit. A new entry is
+        # refused (``StoreError``, before any venue call) when it cannot be
+        # recorded; an exit or stop protects what is already held, so it is sent.
+        try:
+            live_marker.raise_marker(home, venue or "unscoped", {live_marker.REASON_OUTBOX_INTENT})
+        except StoreError as exc:
+            if json.loads(body).get("kind") == "entry":
+                raise
+            print(f"live-state marker not updated: {exc.code}", flush=True)
     try:
         state = Outbox(store).dispatch(coid, body, _send, mode=mode, venue=venue)
     except ProtectiveStopRejectedError:
@@ -547,6 +589,20 @@ def tick(
             print(f"no armed packs for {venue}", flush=True)
             return 0
 
+        # A0: live state this build cannot manage (``storage.live_marker``) is
+        # read-only, before the live gate and any venue_obj attribute access.
+        # Live arms are not ticked and their records are not rewritten; no
+        # live intent is settled. Paper arms tick on.
+        guard = live_marker.guard(home)
+        skipped_live = False
+        if guard.blocked:
+            skipped_live = any(a.mode == "live" for a in armed_for_venue)
+            if skipped_live or guard.covers(venue):
+                print(f"live read-only: {guard.message(venue)}", flush=True)
+            armed_for_venue = [a for a in armed_for_venue if a.mode != "live"]
+            if not armed_for_venue:
+                return 1
+
         # A1: live gate comes BEFORE any venue_obj attribute access.
         # The kill switch alone lets the tick run as paper does: entries are
         # suppressed below while exits, stop repair, raise_stop and reconcile
@@ -622,7 +678,15 @@ def tick(
         snap = venue_obj.snapshot()
         # Settle durable intents from venue evidence before any new decision,
         # independent of signals, bars or which packs are armed now.
-        _resolve_obligations(home, venue=venue, venue_obj=venue_obj, snap=snap, journal=journal, now=now)
+        _resolve_obligations(
+            home,
+            venue=venue,
+            venue_obj=venue_obj,
+            snap=snap,
+            journal=journal,
+            now=now,
+            paper_intents_only=guard.blocked,
+        )
         snap = venue_obj.snapshot()
         obligations_view = kb_obligations.read_obligations(home)
         snap_balances = _snapshot_balances(snap)
@@ -632,7 +696,7 @@ def tick(
         warned = False
         # C4: per-pack refusal on StoreError during a venue send.
         pack_intent_refused: dict[str, str] = {}
-        any_refused = False
+        any_refused = skipped_live
         # Daily-loss gate: this venue's per-arm equity states (None when the
         # file cannot be read: an arm with a limit then holds entries and the
         # file is left as it is), and this tick's updates to them.
@@ -708,6 +772,8 @@ def tick(
                 ),
                 None,
             )
+            if armed.mode == "live":
+                _record_live_state(home, venue, owned=owned, resting=resting)
 
             target = kb_evaluate.run(pack, candles)
             # Intents the venue's documented response refused, as (coid, code).
@@ -1198,6 +1264,8 @@ def tick(
         for armed in config.armed:
             if armed.venue != venue:
                 continue
+            if guard.blocked and armed.mode == "live":
+                continue  # read-only: its record is saved back as it was loaded
             held = next((a for a in armed_for_venue if a.pack_id == armed.pack_id and a.pair == armed.pair), None)
             if held is not None:
                 armed.owned_qty = held.owned_qty
@@ -1292,15 +1360,29 @@ def reconcile_intents(*, venue: str, venue_obj: Any, home: Path | None = None, c
     Takes the same per-venue lock as ``tick`` so an explicit request and a
     scheduled tick cannot account the same outcome twice. Returns ``"busy"``
     when a tick holds the lock, otherwise ``"done"``. It never sends orders.
+
+    Returns ``"read_only"``, before the lock and any venue call, when the
+    venue holds live state this build cannot manage (``storage.live_marker``).
+    Such a build settles no live intent on any venue.
     """
     home = Path(home) if home is not None else kb_paths.home()
+    guard = live_marker.guard(home)
+    if guard.covers(venue):
+        print(f"live read-only: {guard.message(venue)}", flush=True)
+        return "read_only"
     lock = TickLock(home, venue)
     if not lock.acquire():
         return "busy"
     try:
         now = clock() if clock is not None else _now_seconds()
         _resolve_obligations(
-            home, venue=venue, venue_obj=venue_obj, snap=venue_obj.snapshot(), journal=kb_journal.append, now=now
+            home,
+            venue=venue,
+            venue_obj=venue_obj,
+            snap=venue_obj.snapshot(),
+            journal=kb_journal.append,
+            now=now,
+            paper_intents_only=guard.blocked,
         )
         return "done"
     finally:
@@ -1333,6 +1415,9 @@ _OPERATOR_RESOLVE_MESSAGES = {
     "executed_qty_above_requested": "Executed quantity cannot exceed the quantity the order requested.",
     "requested_qty_unknown": "The order's requested quantity cannot be read, so an executed quantity cannot be checked.",
     "executed_below_accounted": "The journal already records more executed quantity for this order than asserted.",
+    live_marker.CODE_LIVE_READ_ONLY: (
+        "This build cannot manage this home's live state, so it does not resolve its live orders. Nothing changed."
+    ),
 }
 
 
@@ -1347,10 +1432,11 @@ class OperatorResolveResult:
     filled_qty: Decimal | None = None
     evidence: str | None = None
     attributed: bool = False
+    detail: str | None = None
 
     @property
     def message(self) -> str:
-        return _OPERATOR_RESOLVE_MESSAGES.get(self.code, self.code)
+        return self.detail or _OPERATOR_RESOLVE_MESSAGES.get(self.code, self.code)
 
 
 def _operator_qty(raw: object) -> Decimal | None:
@@ -1419,6 +1505,10 @@ def resolve_order_by_operator(
     intent = _unresolved_intent(home, coid)
     if not isinstance(intent, kb_obligations.Obligation):
         return intent
+    guard = live_marker.guard(home)
+    if guard.blocked and intent.mode != "paper":
+        # A build that cannot manage the home's live state never rewrites it.
+        return OperatorResolveResult(code=live_marker.CODE_LIVE_READ_ONLY, detail=guard.message(intent.venue))
     lock = TickLock(home, intent.venue or _UNSCOPED_INTENT_LOCK)
     if not lock.acquire():
         return OperatorResolveResult(code="tick_running")
@@ -1928,8 +2018,13 @@ def _unrecorded_unlinked_sell(home: Path, identity: OwnershipIdentity, fills: li
     return any(f.id not in accounted and _unlinked_sell_coid(identity, f.id) not in held for f in unknown)
 
 
-def _resolve_obligations(home: Path, *, venue: str, venue_obj: Any, snap: Any, journal, now: float) -> None:
+def _resolve_obligations(
+    home: Path, *, venue: str, venue_obj: Any, snap: Any, journal, now: float, paper_intents_only: bool = False
+) -> None:
     """Record evidence for each unresolved intent on ``venue`` and retire what it settles.
+
+    ``paper_intents_only`` (a build that cannot manage the home's live state) leaves
+    every intent that is not a paper intent as it is: no lookup, no write.
 
     Order of durable writes per intent: observation row, then journal
     accounting (idempotent by ``resolved_coid``), then the resolution row.
@@ -1950,6 +2045,8 @@ def _resolve_obligations(home: Path, *, venue: str, venue_obj: Any, snap: Any, j
     store = OperationalStore(home / "ops.sqlite")
     for intent in view.unresolved:
         if intent.venue != venue or intent.pair is None:
+            continue
+        if paper_intents_only and intent.mode != "paper":
             continue
         if intent.kind == UNLINKED_SELL_KIND:
             # No venue order carries an exit hold's coid, so no lookup is made:
@@ -2126,6 +2223,76 @@ def _intent_identity(armed: kb_config.ArmedPack, bar_ts: int) -> dict:
     return {"pack_id": armed.pack_id, "pack_version": armed.pack_version, "bar_ts": int(bar_ts)}
 
 
+def _record_live_state(home: Path, venue: str, *, owned: Decimal, resting: Any) -> None:
+    """Raise the home's live-state marker for what a live tick sees on one arm.
+
+    The arm's own marker was recorded when it was armed; this adds the open
+    position and the resting stop, and adopts an arm saved before the marker
+    existed. The tick goes on when the file cannot be written: the position
+    is already held, and a new entry refuses at its commit instead.
+    """
+    reasons = {live_marker.REASON_ARM}
+    if owned > 0:
+        reasons.add(live_marker.REASON_POSITION)
+    if resting is not None:
+        reasons.add(live_marker.REASON_STOP)
+    try:
+        live_marker.raise_marker(home, venue, reasons)
+    except StoreError as exc:
+        print(f"live-state marker not updated: {exc.code}", flush=True)
+
+
+def _live_position_on(home: Path, venue: str) -> bool:
+    """True when the journal shows (or cannot rule out) a live position on ``venue``."""
+    owners = {
+        (a.pack_id, a.pair)
+        for a in kb_config.load_config(home).armed
+        if a.venue == venue and a.mode == "live" and a.pack_id and a.pair
+    }
+    for rec in kb_journal.read_records_lenient(home):
+        detail = rec.get("detail") if isinstance(rec, dict) else None
+        if rec.get("kind") != "tick" or rec.get("venue") != venue or not isinstance(detail, dict):
+            continue
+        if detail.get("mode") not in (None, "live") or "decision_trace_bars" in detail:
+            continue
+        pack, pair = rec.get("pack"), detail.get("pair")
+        if isinstance(pack, str) and pack and isinstance(pair, str) and pair:
+            owners.add((pack, pair))
+    for pack, pair in sorted(owners):
+        projection = project_ownership(home, OwnershipIdentity(pack_id=pack, venue=venue, pair=pair, mode="live"))
+        if projection.ambiguous or projection.attributable_qty > 0:
+            return True
+    return False
+
+
+def _settle_live_state(home: Path, venue: str) -> None:
+    """List ``venue``'s live state again from durable records; the marker clears once none remains.
+
+    A live arm, an unresolved intent that may be live (or an unreadable
+    store) and a live position the journal shows or cannot rule out each keep
+    the venue. A recorded resting stop stays while a position does: without
+    a position the strategy holds no protective stop. Only a build that can
+    manage the marker changes it.
+    """
+    marker = live_marker.read_marker(home)
+    if not isinstance(marker, live_marker.Marker) or venue not in marker.venues:
+        return
+    reasons: set[str] = set()
+    if any(a.venue == venue and a.mode == "live" for a in kb_config.load_config(home).armed):
+        reasons.add(live_marker.REASON_ARM)
+    view = kb_obligations.read_obligations(home)
+    if not view.available or any(o.mode != "paper" and o.venue in (None, venue) for o in view.unresolved):
+        reasons.add(live_marker.REASON_OUTBOX_INTENT)
+    if _live_position_on(home, venue):
+        reasons.add(live_marker.REASON_POSITION)
+        if live_marker.REASON_STOP in marker.venues[venue]:
+            reasons.add(live_marker.REASON_STOP)
+    try:
+        live_marker.settle(home, venue, reasons)
+    except StoreError as exc:
+        print(f"live-state marker not updated: {exc.code}", flush=True)
+
+
 def _ownership_identity(armed: kb_config.ArmedPack, venue: str) -> OwnershipIdentity:
     return OwnershipIdentity(pack_id=armed.pack_id, venue=venue, pair=armed.pair, mode=armed.mode)
 
@@ -2282,6 +2449,13 @@ def _hold_unlinked_sells(
             separators=(",", ":"),
             sort_keys=True,
         )
+        if identity.mode == "live":
+            # A live hold is a live intent in the outbox; it holds, so it is
+            # committed even when the marker cannot be updated.
+            try:
+                live_marker.raise_marker(home, identity.venue, {live_marker.REASON_OUTBOX_INTENT})
+            except StoreError as exc:
+                print(f"live-state marker not updated: {exc.code}", flush=True)
         try:
             # A hold already committed (resolved or not) returns without a send.
             outbox.dispatch(coid, body, _never_send, mode=identity.mode, venue=identity.venue)

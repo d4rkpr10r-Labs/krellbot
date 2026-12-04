@@ -31,6 +31,15 @@ CLI stdin ``Type LIVE to arm:`` (that prompt path is removed — M13.5).
 Promotion to live is owner-deferred in this build, so ``check_promotion``
 always refuses with ``CODE_PROMOTION_DEFERRED`` even when the rest of the
 gate would let the send through.
+
+Before any of that, the home's live-state marker
+(:mod:`krellbot.storage.live_marker`) is read. When it records live state
+this build cannot manage (the build is older than the marker's
+``oldest_build``, or paper-only, or the marker cannot be read), every live
+send and every live tick refuses with ``CODE_LIVE_READ_ONLY`` and a message
+that names the build to reinstall and says the stop resting at the venue
+stays there. ``live_status`` carries the same words as ``downgrade_guard``.
+A home without the marker is gated exactly as before.
 """
 
 from __future__ import annotations
@@ -65,6 +74,12 @@ CODE_CONFIRMATION_REQUIRED = "confirmation_required"
 CODE_AUTHORIZED = "live_authorized"
 CODE_REVOKED = "live_authorization_revoked"
 CODE_LIVE_ARM_VENUE_UNSUPPORTED = "live_arm_venue_unsupported"
+# The home holds live state this build cannot manage (``storage.live_marker``,
+# which names the same code). That module is imported where it is used:
+# importing ``krellbot.storage`` here would load ``storage.home_backup`` while
+# this module is half-initialized, and its backup exclusion of ``AUTH_FILE``
+# would silently fall away.
+CODE_LIVE_READ_ONLY = "live_state_needs_newer_build"
 
 # ``storage.home_backup`` engages the kill switch with a reason that starts
 # with this when it fences a restored home.
@@ -422,6 +437,21 @@ def _refusal(code: str, message: str) -> LiveGateResult:
     return LiveGateResult(code=code, ok=False, message=message)
 
 
+def _read_only_refusal(home: Path, *, venue: str | None = None) -> LiveGateResult | None:
+    """Refuse every live send and tick while the home holds live state this build cannot manage.
+
+    A build that cannot manage the marker writes no live state anywhere, so
+    the refusal is not limited to the marker's venues; the message names
+    ``venue`` when the marker holds it.
+    """
+    from krellbot.storage import live_marker
+
+    guard = live_marker.guard(home)
+    if not guard.blocked:
+        return None
+    return _refusal(CODE_LIVE_READ_ONLY, guard.message(venue))
+
+
 def _check_operator_authorization(
     home: Path,
     *,
@@ -455,7 +485,13 @@ def check_live_send(
     The kill switch refuses here, so live arm, web live arm and promotion stay
     refused while it is engaged. A live tick is gated by
     :func:`check_live_tick`, which keeps exits and stops running.
+
+    Live state this build cannot manage refuses first, with
+    ``CODE_LIVE_READ_ONLY``.
     """
+    read_only = _read_only_refusal(home, venue=venue)
+    if read_only is not None:
+        return read_only
     if release_policy.paper_only_release_active():
         return _refusal(CODE_PAPER_ONLY_RELEASE, release_policy.paper_only_message())
     if kill_state(home).engaged:
@@ -499,7 +535,13 @@ def check_live_tick(
     release, ``KRELLBOT_ENABLE_LIVE`` and the operator grant still refuse
     every send. The restore fence (:func:`restore_fence_engaged`) refuses
     with ``kill_switch_engaged``: it sends nothing.
+
+    Live state this build cannot manage refuses first, with
+    ``CODE_LIVE_READ_ONLY``, before the caller touches any venue.
     """
+    read_only = _read_only_refusal(home, venue=venue)
+    if read_only is not None:
+        return read_only
     if release_policy.paper_only_release_active():
         return _refusal(CODE_PAPER_ONLY_RELEASE, release_policy.paper_only_message())
     kill = kill_state(home)
@@ -564,9 +606,17 @@ def live_status(
     env: Mapping[str, str] | None = None,
     now: int | None = None,
 ) -> dict[str, object]:
-    """Return a read-only snapshot of every gate input for the UI."""
+    """Return a read-only snapshot of every gate input for the UI.
+
+    ``downgrade_guard`` is present only while the home holds live state this
+    build cannot manage (``storage.live_marker.Guard.to_dict``).
+    """
+    from krellbot.storage import live_marker
+
     grants = sorted(read_authorization(home, now=_resolve_now(now)))
     paper_only = release_policy.paper_only_release_active()
+    guard = live_marker.guard(home)
+    extra: dict[str, object] = {"downgrade_guard": guard.to_dict()} if guard.blocked else {}
     return {
         "schema_version": SCHEMA_VERSION,
         "live_enabled": (not paper_only) and _resolve_env(env, "KRELLBOT_ENABLE_LIVE") == "1",
@@ -576,4 +626,5 @@ def live_status(
         "kill_switch": kill_state(home).to_dict(),
         "promotion_available": False,
         "promotion_code": CODE_PROMOTION_DEFERRED,
+        **extra,
     }

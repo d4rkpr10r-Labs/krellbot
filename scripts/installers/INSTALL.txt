@@ -101,6 +101,20 @@ Windows retains its previous installation as `Krellbot.old` beside
 swap the installation folder with its previous folder. Your data folder
 is independent of both.
 
+Downgrades
+----------
+Once your data folder holds live trading state (a live arm, an open live
+position, a resting live stop or an unresolved live order), it names the
+oldest Krellbot build that can manage that state in
+live-state-marker.json. The installers read that file and refuse to put
+an older build over the folder; they never write it. An older or
+paper-only build that is started anyway (for example after swapping the
+installation folders by hand) opens those venues read-only: it places,
+cancels and changes no live order there, says which build to reinstall,
+and leaves the stop resting at the exchange where it is. Paper and
+prediction runs carry on. Builds before 0.10.0 lack this guard, so
+downgrading below 0.10.0 is unsupported.
+
 Command-line use
 ----------------
 The installed executable still accepts the documented krellbot
