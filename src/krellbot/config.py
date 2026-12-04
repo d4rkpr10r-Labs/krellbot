@@ -67,6 +67,13 @@ removes a run that another writer replaced by arming it again, raises
 (``Config(...)``) replaces the file, as before. The lock file's name keeps it
 out of the backup's ``.lock`` exclusion, so a restored home holds the same
 files; it holds one line saying what it is for.
+
+An armed record that cannot be read (its ``cap``, ``stop``, ``starting_cash``
+or ``owned_qty`` is not a number, ``NaN`` included, or another field cannot be
+read) is kept in ``Config.unread`` exactly as stored: every other record
+loads. No tick, command or check sees it, ``save_config`` writes it back
+unchanged, and Operations raises an alert for it (``application.alerts``)
+until the file is fixed.
 """
 
 from __future__ import annotations
@@ -190,7 +197,11 @@ class StoredRecord:
 
 @dataclass
 class Config:
-    """Root config: the list of armed packs + first-live-arm flag."""
+    """Root config: the list of armed packs + first-live-arm flag.
+
+    ``unread`` holds the armed records ``load_config`` could not read,
+    exactly as stored, so a save keeps them.
+    """
 
     armed: list[ArmedPack] = field(default_factory=list)
     live_first_armed: bool = False
@@ -274,15 +285,15 @@ def load_config(home: Path) -> Config:
                     pack_version=str(entry.get("pack_version", "")),
                     venue=str(entry.get("venue", "")),
                     pair=str(entry.get("pair", "")),
-                    cap=Decimal(str(entry.get("cap", "100"))),
-                    stop=Decimal(str(entry.get("stop", "0"))),
+                    cap=_stored_amount(entry.get("cap", "100")),
+                    stop=_stored_amount(entry.get("stop", "0")),
                     mode=str(entry.get("mode", "paper")),
                     starting_cash=(
-                        Decimal(str(entry["starting_cash"])) if entry.get("starting_cash") is not None else None
+                        _stored_amount(entry["starting_cash"]) if entry.get("starting_cash") is not None else None
                     ),
                     requires_license=bool(entry.get("requires_license", False)),
                     armed_at_ts=int(entry.get("armed_at_ts", 0)),
-                    owned_qty=Decimal(str(entry.get("owned_qty", "0"))),
+                    owned_qty=_stored_amount(entry.get("owned_qty", "0")),
                     pending_version=(
                         str(entry["pending_version"]) if entry.get("pending_version") is not None else None
                     ),
@@ -291,7 +302,8 @@ def load_config(home: Path) -> Config:
                     daily_loss_limit_pct=_stored_loss_limit(entry),
                     arm_id=_stored_arm_id(entry),
                 )
-            except (KeyError, ValueError, TypeError):
+            except (KeyError, ValueError, TypeError, ArithmeticError):
+                # One record that cannot be read never stops the others loading.
                 unread.append(entry)
                 continue
             record.stored = StoredRecord(raw=copy.deepcopy(entry), read_as=_serialize_fields(record))
@@ -302,6 +314,19 @@ def load_config(home: Path) -> Config:
         unread=unread,
         loaded=LoadedFile(raw=copy.deepcopy(raw), keys=frozenset(_record_key(a) for a in armed)),
     )
+
+
+def _stored_amount(raw: object) -> Decimal:
+    """A stored amount as a Decimal; raises when it is not a number.
+
+    Text that is not a number raises ``InvalidOperation`` (an
+    ``ArithmeticError``). A stored ``NaN`` parses, but no comparison or sum
+    can use it, so it raises ``ValueError`` here instead of later.
+    """
+    value = Decimal(str(raw))
+    if value.is_nan():
+        raise ValueError("an amount is NaN")
+    return value
 
 
 def save_config(home: Path, config: Config) -> None:

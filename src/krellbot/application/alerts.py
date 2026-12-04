@@ -43,13 +43,19 @@ Sources (all read-only):
      ``rate_limited`` alert per venue: a count of every stop, ``last_ts``,
      and a ``first_ts`` from the first stop after the venue's latest ack
      (the first stop when none follows it).
+ 11. Armed records the config could not read (M46.F9): ``config.load_config``
+     keeps unread a record whose ``cap``, ``stop``, ``starting_cash`` or
+     ``owned_qty`` is not a number, and no tick runs it ⇒ one critical
+     ``config_record_unreadable`` alert per (venue, pair) as stored, listed
+     while the record stays in the file.
 
 Alerts are deduped, severity-sorted (critical first), and ordered by
 ``last_ts`` descending inside each severity band. Acknowledgements
 persist in ``<home>/run/alerts-ack.json`` keyed by alert id; a new
 occurrence with a greater ``last_ts`` un-acknowledges the alert. For the
-ongoing ``scheduler_stale``, ``unresolved_order_aging``, ``feed_stale``
-and ``stop_price_unavailable`` conditions the occurrence is ``first_ts``,
+ongoing ``scheduler_stale``, ``unresolved_order_aging``, ``feed_stale``,
+``stop_price_unavailable`` and ``config_record_unreadable`` conditions the
+occurrence is ``first_ts``,
 so an ack holds until the condition clears and recurs. ``tick_failure``
 is dated from its ``last_error`` write. A corrupt ack file is treated as
 empty and overwritten on the next ack.
@@ -98,6 +104,8 @@ STOP_PRICE_UNAVAILABLE_KEY = "stop_price_unavailable"
 RATE_LIMIT_RECORD_KIND = "rate_limit"
 KIND_RATE_LIMITED = "rate_limited"
 RATE_LIMITED_CODE = "rate_limit_stop"
+# An armed record ``config.load_config`` could not read: kind and code.
+KIND_CONFIG_RECORD_UNREADABLE = "config_record_unreadable"
 # ``run.RECONCILED_REASON``: a record that accounts a reconciled intent's
 # outcome, not a tick that maintained a stop.
 _RECONCILED_REASON = "reconciled"
@@ -113,10 +121,17 @@ STALE_CANDLE_TIMEFRAMES = 2
 # Conditions that stay true between reads. Their ``last_ts`` is the read time
 # (``now``) or the latest read that still shows them; the occurrence began at
 # ``first_ts`` (the venue's last tick, the order's first stamp, the tick that
-# first read a stale candle, the tick that first found no stop price) and
-# lasts until the condition clears.
+# first read a stale candle, the tick that first found no stop price, the
+# arm of a config record that cannot be read) and lasts until the condition
+# clears.
 _ONGOING_KINDS = frozenset(
-    {KIND_SCHEDULER_STALE, KIND_UNRESOLVED_ORDER_AGING, KIND_FEED_STALE, KIND_STOP_PRICE_UNAVAILABLE}
+    {
+        KIND_SCHEDULER_STALE,
+        KIND_UNRESOLVED_ORDER_AGING,
+        KIND_FEED_STALE,
+        KIND_STOP_PRICE_UNAVAILABLE,
+        KIND_CONFIG_RECORD_UNREADABLE,
+    }
 )
 
 RESTORE_FENCE_REASON_PREFIX = "home restored"
@@ -956,6 +971,58 @@ def _collect_stop_price_unavailable(home: Path) -> list[Alert]:
     ]
 
 
+def _collect_config_quarantine(home: Path, *, now: int) -> list[Alert]:
+    """Raise a critical alert for each armed record the config could not read.
+
+    ``config.load_config`` keeps unread a record whose ``cap``, ``stop``,
+    ``starting_cash`` or ``owned_qty`` is not a number: every other record
+    loads, and no tick, exit or stop repair runs that one until the file is
+    fixed. The alert names the venue and pair as stored (none when they are
+    not text). It is ongoing while the record stays: ``first_ts`` is the
+    record's ``armed_at_ts`` when that is a positive whole number, else the
+    config file's modification time, so an ack holds across reads.
+    """
+
+    from krellbot import config as kb_config
+
+    try:
+        cfg = kb_config.load_config(home)
+    except (OSError, ValueError):
+        return []
+    if not cfg.unread:
+        return []
+    try:
+        written = int(kb_config.config_path(home).stat().st_mtime)
+    except OSError:
+        written = int(now)
+    grouped: dict[tuple[str | None, str | None], dict[str, int]] = {}
+    for stored in cfg.unread:
+        # An entry that is not even an object names no venue, pair or arm time.
+        record = stored if isinstance(stored, dict) else {}
+        venue = record.get("venue") if isinstance(record.get("venue"), str) and record.get("venue") else None
+        pair = record.get("pair") if isinstance(record.get("pair"), str) and record.get("pair") else None
+        armed_at = record.get("armed_at_ts")
+        since = armed_at if isinstance(armed_at, int) and not isinstance(armed_at, bool) and armed_at > 0 else written
+        entry = grouped.setdefault((venue, pair), {"first_ts": since, "count": 0})
+        entry["first_ts"] = min(entry["first_ts"], since)
+        entry["count"] += 1
+    return [
+        Alert(
+            id=_alert_id(KIND_CONFIG_RECORD_UNREADABLE, KIND_CONFIG_RECORD_UNREADABLE, venue, pair),
+            kind=KIND_CONFIG_RECORD_UNREADABLE,
+            severity=SEVERITY_CRITICAL,
+            code=KIND_CONFIG_RECORD_UNREADABLE,
+            venue=venue,
+            pair=pair,
+            count=entry["count"],
+            first_ts=entry["first_ts"],
+            last_ts=max(int(now), entry["first_ts"]),
+            acknowledged=False,
+        )
+        for (venue, pair), entry in grouped.items()
+    ]
+
+
 def collect(home: Path, *, now: int) -> list[Alert]:
     """Collect alerts from every read-only source and return them in a
     stable order.
@@ -978,6 +1045,7 @@ def collect(home: Path, *, now: int) -> list[Alert]:
         (``stop_price_unavailable``)
       * venue rate-limit stops, journaled as ``rate_limit`` records
         (``rate_limited``)
+      * armed records the config could not read (``config_record_unreadable``)
 
     The function never creates any file. An empty home yields ``[]``
     and leaves the filesystem untouched.
@@ -995,6 +1063,7 @@ def collect(home: Path, *, now: int) -> list[Alert]:
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
     alerts.extend(_collect_unresolved_order_aging(Path(home), now=now))
     alerts.extend(_collect_feed_stale(Path(home)))
+    alerts.extend(_collect_config_quarantine(Path(home), now=now))
     alerts = _apply_acks(alerts, acks)
     return _order(alerts)
 

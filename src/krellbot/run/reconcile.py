@@ -27,6 +27,11 @@ what the recorded history supports. A projection with ambiguity cannot
 establish that the strategy is flat; the tick holds new entries for it and
 does not let requested open-order quantity stand in for executed inventory.
 
+A journal file that is not UTF-8 cannot be read at all. It is skipped, never
+raised, and every projection counts it as ambiguous: it may hold any pack's
+records, decreases included, so the bound drops to zero at its place in
+journal order, as for an unusable decrease. Records in later files still count.
+
 The projection describes recorded history only. Fills the engine never
 journaled (for example paper stop-outs, which tick records as
 ``stop_qty: "0"``) are outside it.
@@ -78,7 +83,19 @@ def _journal_dir(home: Path) -> Path:
     return Path(home) / "journal"
 
 
+# Stands in, in journal order, for a journal file that is not UTF-8.
+_UNREADABLE_FILE = object()
+
+
 def _tick_records(home: Path):
+    """The journal's tick records in journal order; a file that is not UTF-8 is skipped."""
+    for entry in _journal_entries(home):
+        if entry is not _UNREADABLE_FILE:
+            yield entry
+
+
+def _journal_entries(home: Path):
+    """The journal's tick records in journal order, and ``_UNREADABLE_FILE`` for each file that is not UTF-8."""
     journal_dir = _journal_dir(home)
     if not journal_dir.is_dir():
         return
@@ -86,6 +103,9 @@ def _tick_records(home: Path):
         try:
             text = path.read_text(encoding="utf-8")
         except OSError:
+            continue
+        except UnicodeDecodeError:
+            yield _UNREADABLE_FILE
             continue
         for line in text.splitlines():
             line = line.strip()
@@ -144,12 +164,18 @@ def project_ownership(home: Path, identity: OwnershipIdentity) -> OwnershipProje
       records, so uncertainty can only shrink it.
     * An unusable decrease could have consumed everything held at that point,
       so the bound drops to zero there; later established entries still count.
+    * A journal file that is not UTF-8 is ambiguous and drops the bound to
+      zero at its place: what it holds cannot be shown.
     * The bound never goes below zero.
     """
     bound = Decimal(0)
     ambiguous_records = 0
     expected = (identity.venue, identity.pair, identity.mode)
-    for rec in _tick_records(home):
+    for rec in _journal_entries(home):
+        if rec is _UNREADABLE_FILE:
+            ambiguous_records += 1
+            bound = Decimal(0)
+            continue
         if rec.get("pack") != identity.pack_id:
             continue
         detail = rec.get("detail")

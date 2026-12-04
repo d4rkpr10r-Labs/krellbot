@@ -3053,7 +3053,9 @@ def _already_journaled(home: Path, pack_id: str, bar_ts: int, *, venue: str, pai
     for path in sorted(journal_dir.glob("*.jsonl")):
         try:
             text = path.read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeDecodeError):
+            # A file that is not UTF-8 is skipped, as ``reconcile`` skips it;
+            # its projections count it as ambiguous and hold new entries.
             continue
         for line in text.splitlines():
             line = line.strip()
