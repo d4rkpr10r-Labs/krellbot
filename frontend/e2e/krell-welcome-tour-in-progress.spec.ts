@@ -6,6 +6,7 @@
  * connected and nothing leaves loopback.
  */
 import { test, expect } from "./journey-harness/journey-harness";
+import { clickNav } from "../journeys/helpers/journey-steps";
 
 for (const viewport of [
   { name: "1440×900", width: 1440, height: 900 },
@@ -24,8 +25,10 @@ for (const viewport of [
       }
     });
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
-    await page.goto(`${journey.workstation.baseURL.replace(/\/$/, "")}/?view=krell`);
+    // Opened from the nav: a deep link to Krell can read before the session is ready (PARKING.md).
+    await page.goto(journey.workstation.baseURL);
     await journey.waitForSessionReady(page);
+    await clickNav(page, "Krell");
 
     const welcome = page.getByTestId("krell-view").getByTestId("krell-welcome");
     await expect(welcome).toBeVisible();
