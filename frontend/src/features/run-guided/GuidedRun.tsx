@@ -48,9 +48,17 @@ import type { PackLibraryClient, PackRow } from "../packs/client";
 import type { LibraryClient } from "../strategies/libraryClient";
 import { loadUserPolicy, type PolicyRead } from "../settings/userPolicyClient";
 import {
+  PRICE_DATA_BARS,
+  PRICE_DATA_HOSTS,
+  canLoadPriceData,
+  checkPriceData as checkPriceDataDefault,
+  loadPriceData as loadPriceDataDefault,
   loadTimeframe as loadTimeframeDefault,
   setDailyLossLimit as setDailyLossLimitDefault,
+  type CheckPriceData,
+  type LoadPriceData,
   type LoadTimeframe,
+  type PriceDataOutcome,
   type SetDailyLossLimit,
 } from "./guidedEngine";
 import {
@@ -100,6 +108,10 @@ export type GuidedRunProps = {
   setDailyLossLimit?: SetDailyLossLimit;
   /** Defaults to the armed run's timeframe from `GET /api/v1/paper/assumptions`. */
   loadTimeframe?: LoadTimeframe;
+  /** Defaults to one `data.fetch_history` job through `POST /api/v1/data/jobs` (Load price data). */
+  loadPriceData?: LoadPriceData;
+  /** Defaults to following the same job again (`GET /api/v1/jobs/{id}`); posts nothing (Check again). */
+  checkPriceData?: CheckPriceData;
   /** Paper runs already going (from the shell's operations read). */
   armedRunCount?: number;
   onOpenStrategies(): void;
@@ -152,6 +164,35 @@ type Load<T> =
   | { status: "ready"; value: T };
 
 const LIMITS_PLACE = "Settings → Agents & limits";
+/** One Load price data press, for the market and timeframe it was pressed for. */
+type PriceDataLoad =
+  | { key: string; state: "loading" }
+  | { key: string; state: "done"; outcome: PriceDataOutcome };
+
+function priceDataKey(market: GuidedMarket, timeframe: string): string {
+  return `${market.venue}|${market.pair}|${timeframe}`;
+}
+
+/** What a finished load says: what was stored and where it came from, why nothing was, or why it isn't known yet. */
+function priceDataWords(outcome: PriceDataOutcome): string {
+  if (outcome.status === "failed") {
+    return `${outcome.message} Try again, or pick another market.`;
+  }
+  if (outcome.status === "unconfirmed") {
+    return outcome.reason === "running"
+      ? `The load from ${outcome.host} hasn't finished yet. Check again to see what it saved; that doesn't start another load.`
+      : `Krellbot couldn't read what the load from ${outcome.host} saved. Check again to read it once more; that doesn't start another load.`;
+  }
+  const bars =
+    outcome.rows === null
+      ? "Closed price bars"
+      : `${outcome.rows} closed price ${outcome.rows === 1 ? "bar" : "bars"}`;
+  return (
+    `Price data loaded: ${bars} from ${outcome.host}, saved on this computer. ` +
+    "The paper run asks the same place for this market's prices at each check."
+  );
+}
+
 /** The same instructions the Advanced arm form links for replay markets. */
 const OFFLINE_REPLAY_DOCS = "https://github.com/d4rkpr10r-Labs/krellbot/blob/main/docs/paper.md#run-a-tick";
 
@@ -284,6 +325,8 @@ export function GuidedRun({
   loadPolicy = loadUserPolicy,
   setDailyLossLimit = setDailyLossLimitDefault,
   loadTimeframe = loadTimeframeDefault,
+  loadPriceData = loadPriceDataDefault,
+  checkPriceData = checkPriceDataDefault,
   armedRunCount = 0,
   onOpenStrategies,
   onAskKrell,
@@ -321,6 +364,11 @@ export function GuidedRun({
   const [installed, setInstalled] = useState<Load<PackRow[]>>({ status: "loading" });
   const [policy, setPolicy] = useState<Load<PolicyRead>>({ status: "loading" });
   const [riskCaps, setRiskCaps] = useState<Record<string, Load<number | null>>>({});
+  /** Load price data for one market and timeframe (`priceDataKey`); a newer load or a new market supersedes it. */
+  const [priceData, setPriceData] = useState<PriceDataLoad | null>(null);
+  const priceDataSeq = useRef(0);
+  /** Stops following the load in flight (the job itself runs on) when its market is left or the wizard closes. */
+  const priceDataFollow = useRef<{ key: string; controller: AbortController } | null>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const moved = useRef(false);
@@ -657,6 +705,76 @@ export function GuidedRun({
     timeframe !== ""
       ? `${timeframe}, ${timeframeWords(timeframe)}`
       : "not named by this strategy";
+  // A market the run has scheduled prices or an offline replay for says so;
+  // any other market offers Load price data, or a way to another market.
+  const marketHasPriceSource =
+    availability.startsWith("Scheduled public prices") || availability.includes("offline candle replay");
+  const priceDataHere =
+    choices.market !== null && priceData !== null && priceData.key === priceDataKey(choices.market, timeframe)
+      ? priceData
+      : null;
+
+  /** A load whose outcome isn't known yet: Check again follows the same job. */
+  const priceDataUnconfirmed =
+    priceDataHere !== null && priceDataHere.state === "done" && priceDataHere.outcome.status === "unconfirmed"
+      ? priceDataHere.outcome
+      : null;
+  // Leaving a load's market stops following it; the job runs on, and coming
+  // back to that market offers Check again. Closing the wizard stops it too,
+  // and drops what it would have said.
+  const priceDataKeyHere = choices.market !== null ? priceDataKey(choices.market, timeframe) : null;
+  useEffect(() => {
+    const follow = priceDataFollow.current;
+    if (follow !== null && follow.key !== priceDataKeyHere) {
+      follow.controller.abort();
+    }
+  }, [priceDataKeyHere]);
+  useEffect(() => {
+    const seq = priceDataSeq;
+    const follow = priceDataFollow;
+    return () => {
+      seq.current += 1;
+      follow.current?.controller.abort();
+    };
+  }, []);
+
+  /** Start one load or check for `key`; a newer one, or leaving its market, stops following this one. */
+  const followPriceData = async (key: string, run: (signal: AbortSignal) => Promise<PriceDataOutcome>): Promise<void> => {
+    priceDataFollow.current?.controller.abort();
+    const controller = new AbortController();
+    priceDataFollow.current = { key, controller };
+    priceDataSeq.current += 1;
+    const seq = priceDataSeq.current;
+    setPriceData({ key, state: "loading" });
+    let outcome: PriceDataOutcome;
+    try {
+      outcome = await run(controller.signal);
+    } catch {
+      outcome = { status: "failed", message: "The workstation did not answer. Nothing was loaded." };
+    }
+    if (priceDataFollow.current?.controller === controller) {
+      priceDataFollow.current = null;
+    }
+    if (priceDataSeq.current === seq) {
+      setPriceData({ key, state: "done", outcome });
+    }
+  };
+
+  const onLoadPriceData = async (): Promise<void> => {
+    const market = choices.market;
+    if (market === null || !canLoadPriceData(market, timeframe)) {
+      return;
+    }
+    await followPriceData(priceDataKey(market, timeframe), (signal) => loadPriceData(market, timeframe, signal));
+  };
+
+  const onCheckPriceData = async (jobId: string, host: string): Promise<void> => {
+    const market = choices.market;
+    if (market === null) {
+      return;
+    }
+    await followPriceData(priceDataKey(market, timeframe), (signal) => checkPriceData(jobId, host, signal));
+  };
 
   const riskPct = riskCap?.status === "ready" ? riskCap.value : null;
   const riskAmount = riskPct !== null && balanceOk ? shareOf(choices.balance, String(riskPct)) : null;
@@ -793,7 +911,7 @@ export function GuidedRun({
               </label>
             ))}
           </fieldset>
-          {choices.market !== null && marketChosen ? (
+          {choices.market !== null && marketChosen && marketHasPriceSource ? (
             <p className="kbot-guided-run__hint" data-testid="run-guided-market-availability">
               {availability}
               {availability.includes("offline candle replay") ? (
@@ -805,6 +923,67 @@ export function GuidedRun({
                 </>
               ) : null}
             </p>
+          ) : null}
+          {choices.market !== null && marketChosen && !marketHasPriceSource ? (
+            canLoadPriceData(choices.market, timeframe) ? (
+              <div
+                className="kbot-guided-run__hint"
+                data-testid="run-guided-market-availability"
+                data-price-data={
+                  priceDataHere === null
+                    ? "idle"
+                    : priceDataHere.state === "loading"
+                      ? "loading"
+                      : priceDataHere.outcome.status
+                }
+                aria-live="polite"
+              >
+                <p data-testid="run-guided-price-data-line">
+                  {priceDataHere === null
+                    ? `Krellbot hasn't checked this market's prices yet. Load price data asks ${
+                        PRICE_DATA_HOSTS[choices.market.venue]
+                      } for its last ${PRICE_DATA_BARS} closed price bars and saves them on this computer.`
+                    : priceDataHere.state === "loading"
+                      ? `Loading price data from ${PRICE_DATA_HOSTS[choices.market.venue]}…`
+                      : priceDataWords(priceDataHere.outcome)}
+                </p>
+                {priceDataUnconfirmed !== null ? (
+                  <button
+                    type="button"
+                    data-testid="run-guided-check-price-data"
+                    onClick={() => void onCheckPriceData(priceDataUnconfirmed.jobId, priceDataUnconfirmed.host)}
+                  >
+                    Check again
+                  </button>
+                ) : priceDataHere !== null &&
+                  priceDataHere.state === "done" &&
+                  priceDataHere.outcome.status === "stored" ? null : (
+                  <button
+                    type="button"
+                    data-testid="run-guided-load-price-data"
+                    disabled={priceDataHere !== null && priceDataHere.state === "loading"}
+                    aria-busy={priceDataHere !== null && priceDataHere.state === "loading"}
+                    onClick={() => void onLoadPriceData()}
+                  >
+                    {priceDataHere === null
+                      ? "Load price data"
+                      : priceDataHere.state === "loading"
+                        ? "Loading…"
+                        : "Try again"}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="kbot-guided-run__hint" data-testid="run-guided-market-availability" data-price-data="none">
+                <p data-testid="run-guided-price-data-line">
+                  Krellbot can&apos;t load this market&apos;s prices from here. Pick another market, or change the
+                  strategy&apos;s market in Strategies.
+                </p>
+                <button type="button" data-testid="run-guided-open-strategies-for-market" onClick={onOpenStrategies}>
+                  Open Strategies
+                </button>
+              </div>
+            )
           ) : null}
           <p className="kbot-guided-run__hint" data-testid="run-guided-timeframe">
             Timeframe: {timeframeLine}. To change it, edit the strategy in Strategies.
