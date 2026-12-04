@@ -4,6 +4,12 @@
  * Mounted only after the intro wizard has exited. The scrim does not
  * take pointer events — existing cockpit clicks pass through. The card
  * tracks a real control and stays inside the viewport.
+ *
+ * The card never covers what it points at (M41.2): not its target, not the
+ * view's h1 and not any visible control but its own. At 640px and below,
+ * or when no spot is free, it docks as a bottom sheet with no leader line,
+ * and the shell scrolls above it (`html.kbot-tour-docked`), so nothing sits
+ * underneath.
  */
 import {
   useEffect,
@@ -18,6 +24,26 @@ import {
   type Box,
   type SetupTourPlacement,
 } from "./workspaceSetupTourPlacement";
+
+/** At or below this width the card docks as a bottom sheet (M41.2). */
+export const SETUP_TOUR_SHEET_MAX_WIDTH = 640;
+const DOCKED_CLASS = "kbot-tour-docked";
+const SHEET_HEIGHT_VAR = "--kbot-tour-sheet-h";
+
+const CONTROL_SELECTOR = [
+  "button",
+  "a[href]",
+  "input:not([type=hidden])",
+  "select",
+  "textarea",
+  "summary",
+  "[role=button]",
+  "[role=tab]",
+  "[role=link]",
+  "[role=switch]",
+  "[role=checkbox]",
+  "[role=radio]",
+].join(",");
 import {
   WORKSPACE_SETUP_TOUR_STEPS,
   type WorkspaceSetupTourStepId,
@@ -177,6 +203,52 @@ function avoidBoxes(anchor: HTMLElement | null): Box[] {
   ]);
 }
 
+/**
+ * What the card may never cover: the view's h1 and every visible control in
+ * the shell, except the card's own and the target, which is kept clear on
+ * its own terms.
+ */
+function forbiddenBoxes(anchor: HTMLElement | null, card: HTMLElement | null): Box[] {
+  const shell = document.querySelector<HTMLElement>('[data-testid="kbot-shell"]') ?? document.body;
+  const viewport = viewportSize();
+  const boxes: Box[] = [];
+  const consider = (element: HTMLElement): void => {
+    if (card?.contains(element) || (anchor && anchor.contains(element))) {
+      return;
+    }
+    const box = visibleBox(element);
+    if (
+      !box ||
+      box.top + box.height <= 0 ||
+      box.left + box.width <= 0 ||
+      box.top >= viewport.height ||
+      box.left >= viewport.width
+    ) {
+      return;
+    }
+    boxes.push(box);
+  };
+  const heading = shell.querySelector<HTMLElement>("main h1, .kbot-shell__main h1");
+  if (heading) {
+    consider(heading);
+  }
+  for (const element of shell.querySelectorAll<HTMLElement>(CONTROL_SELECTOR)) {
+    consider(element);
+  }
+  return boxes;
+}
+
+function setDocked(height: number | null): void {
+  const root = document.documentElement;
+  if (height === null) {
+    root.classList.remove(DOCKED_CLASS);
+    root.style.removeProperty(SHEET_HEIGHT_VAR);
+    return;
+  }
+  root.classList.add(DOCKED_CLASS);
+  root.style.setProperty(SHEET_HEIGHT_VAR, `${Math.ceil(height)}px`);
+}
+
 function viewportSize(): { width: number; height: number } {
   const width = window.innerWidth || document.documentElement.clientWidth || 1440;
   const height = window.innerHeight || document.documentElement.clientHeight || 900;
@@ -208,6 +280,7 @@ function placementSignature(
     round(placement.card.left),
     round(placement.card.width),
     round(placement.card.height),
+    placement.mode,
     placement.arrow
       ? [
           round(placement.arrow.x1),
@@ -243,6 +316,18 @@ export function WorkspaceSetupTour({
       card: { width: 360, height: 220 },
     }),
   );
+  const docked = placement.mode === "sheet";
+
+  useLayoutEffect(() => {
+    setDocked(docked ? placement.card.height : null);
+  }, [docked, placement.card.height]);
+
+  useEffect(() => {
+    // Docking moves scrolling into the shell; bring the target back into view there.
+    scrolledFor.current = null;
+  }, [docked]);
+
+  useEffect(() => () => setDocked(null), []);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -265,7 +350,12 @@ export function WorkspaceSetupTour({
         return;
       }
       const viewport = viewportSize();
-      const width = cardWidthFor(viewport.width);
+      const sheetWidth = viewport.width <= SETUP_TOUR_SHEET_MAX_WIDTH;
+      const width = sheetWidth ? viewport.width : cardWidthFor(viewport.width);
+      // Room the docked sheet takes at the bottom, if it is docked now.
+      const sheetRoom = document.documentElement.classList.contains(DOCKED_CLASS)
+        ? cardRef.current?.getBoundingClientRect().height ?? 0
+        : 0;
       const showing = paperArmed || runIsShowing();
       setRunning((current) => (current === showing ? current : showing));
       const anchor = findAnchor(stepId);
@@ -280,7 +370,7 @@ export function WorkspaceSetupTour({
         const rect = anchor.element.getBoundingClientRect();
         const inBand =
           rect.top >= clearance - 4 &&
-          rect.bottom <= viewport.height - 16 &&
+          rect.bottom <= viewport.height - sheetRoom - 16 &&
           rect.left >= -1 &&
           rect.right <= viewport.width + 1;
         anchor.element.style.scrollMarginTop = `${clearance}px`;
@@ -309,6 +399,8 @@ export function WorkspaceSetupTour({
         card: { width, height },
         blocked: blockedBoxes(fresh?.element ?? null),
         avoid: avoidBoxes(fresh?.element ?? null),
+        forbidden: forbiddenBoxes(fresh?.element ?? null, cardRef.current),
+        sheetAtOrBelow: SETUP_TOUR_SHEET_MAX_WIDTH,
       });
       const nextAnchor = fresh?.id ?? null;
       setAnchorId((current) => (current === nextAnchor ? current : nextAnchor));
@@ -395,6 +487,7 @@ export function WorkspaceSetupTour({
       data-setup-step={stepId}
       data-anchor={anchorId ?? ""}
       data-anchored={placement.arrow ? "1" : "0"}
+      data-placement={placement.mode}
       data-paper-armed={paperArmed || running ? "1" : "0"}
     >
       {placement.spotlight ? (
@@ -438,7 +531,7 @@ export function WorkspaceSetupTour({
       </svg>
       <section
         ref={cardRef}
-        className="kbot-setup-tour__card"
+        className={docked ? "kbot-setup-tour__card kbot-setup-tour__card--sheet" : "kbot-setup-tour__card"}
         data-testid="workspace-setup-tour-card"
         aria-labelledby={titleId}
         style={{

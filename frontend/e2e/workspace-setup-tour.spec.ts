@@ -42,6 +42,29 @@ async function expectCalloutInside(
   page: Page,
   viewport: { width: number; height: number },
 ): Promise<void> {
+  // At 640px and below the card docks as a bottom sheet with no leader line
+  // (M41.2): it spans the width and sits on the bottom edge.
+  if (viewport.width <= 640) {
+    const tour = page.getByTestId("workspace-setup-tour");
+    await expect(tour).toHaveAttribute("data-placement", "sheet", { timeout: 15_000 });
+    await expect(tour).toHaveAttribute("data-anchored", "0");
+    await expect(page.locator(".kbot-setup-tour__arrow line")).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const card = await page.getByTestId("workspace-setup-tour-card").boundingBox();
+        if (!card) {
+          return false;
+        }
+        return (
+          Math.abs(card.x) <= 1 &&
+          Math.abs(card.width - viewport.width) <= 1 &&
+          Math.abs(card.y + card.height - viewport.height) <= 1 &&
+          card.y >= -1
+        );
+      })
+      .toBe(true);
+    return;
+  }
   await expect(page.getByTestId("workspace-setup-tour")).toHaveAttribute(
     "data-anchored",
     "1",
