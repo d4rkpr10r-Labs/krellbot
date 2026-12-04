@@ -3,6 +3,10 @@
  *
  * Shown once after the first successful paper arm. Auto-dismisses; never
  * re-traps. No soft Studio tips — silence after.
+ *
+ * The note sits over the bottom of Run for a few seconds, so it takes no
+ * clicks of its own (M46.A8): a click on it reaches the control under it.
+ * Only "Got it" takes a click.
  */
 import { useEffect, type JSX } from "react";
 import "./FirstWinCelebrate.signal.css";
@@ -47,6 +51,7 @@ export function FirstWinCelebrate({
       data-testid="first-win-celebrate"
       role="status"
       aria-live="polite"
+      style={{ pointerEvents: "none" }}
     >
       <p className="kbot-first-win-celebrate__eyebrow">First paper run</p>
       <p
@@ -63,6 +68,7 @@ export function FirstWinCelebrate({
         className="kbot-first-win-celebrate__dismiss"
         data-testid="first-win-celebrate-dismiss"
         onClick={onDismiss}
+        style={{ pointerEvents: "auto" }}
       >
         Got it
       </button>
