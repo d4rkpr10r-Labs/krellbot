@@ -77,7 +77,8 @@ function Browse({ provider, navigate }: { provider: Provider; navigate: Navigate
   const [group, setGroup] = useState<string>("");
   const [pages, setPages] = useState<string[]>([""]);
   const [revision, setRevision] = useState(0);
-  const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1]), revision);
+  // A list a busy provider left is read again on a timer until a fresh one comes back.
+  const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1]), revision, true);
   const needle = search.trim().toLowerCase();
   const loaded = !page.loading && "value" in page ? page.value.markets : [];
   const groupNames = (market: MarketPage["markets"][number]) => [market.category, market.series_ticker, market.event_ticker].filter((name): name is string => Boolean(name));
