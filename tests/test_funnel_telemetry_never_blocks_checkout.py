@@ -233,17 +233,19 @@ def _write_unreadable(home: Path) -> None:
 CORRUPT_CONSENT = {
     "not_utf8": (
         lambda home: (home / kb_telemetry.CONFIG_FILE).write_bytes(b"\xff\xfe not json"),
-        "UnicodeDecodeError",
+        ("UnicodeDecodeError",),
     ),
     "not_json": (
         lambda home: (home / kb_telemetry.CONFIG_FILE).write_text("{enabled: true", encoding="utf-8"),
-        "JSONDecodeError",
+        ("JSONDecodeError",),
     ),
     "not_an_object": (
         lambda home: (home / kb_telemetry.CONFIG_FILE).write_text("[true]", encoding="utf-8"),
-        "TypeError",
+        ("TypeError",),
     ),
-    "unreadable": (_write_unreadable, "IsADirectoryError"),
+    # Reading a directory raises IsADirectoryError on Linux and macOS, and
+    # PermissionError on Windows.
+    "unreadable": (_write_unreadable, ("IsADirectoryError", "PermissionError")),
 }
 
 
@@ -254,7 +256,7 @@ def test_a_corrupt_consent_file_is_logged_and_nothing_is_sent(name, injected, ho
         raise AssertionError("no post without readable consent")
 
     monkeypatch.setattr(kb_tls, "urlopen", refuse)
-    write, error_type = CORRUPT_CONSENT[name]
+    write, error_types = CORRUPT_CONSENT[name]
     write(home)
     spy = SpyTransport() if injected else None
     app, headers = _app(home, telemetry_transport=spy)
@@ -272,7 +274,7 @@ def test_a_corrupt_consent_file_is_logged_and_nothing_is_sent(name, injected, ho
     assert len(messages) == 2
     assert "checkout_start" in messages[0] and "checkout_success" in messages[1]
     for message in messages:
-        assert error_type in message
+        assert any(error_type in message for error_type in error_types)
         assert SKU not in message
 
 
@@ -288,7 +290,7 @@ def test_a_corrupt_consent_file_never_breaks_a_catalogue_view_or_pack_install(
         raise AssertionError("no post without readable consent")
 
     monkeypatch.setattr(kb_tls, "urlopen", refuse)
-    write, error_type = CORRUPT_CONSENT[name]
+    write, error_types = CORRUPT_CONSENT[name]
     write(home)
     payload, sig = catalogue_signing(_sample_catalogue())
     app = _build_app(home)
@@ -305,7 +307,7 @@ def test_a_corrupt_consent_file_never_breaks_a_catalogue_view_or_pack_install(
     assert len(messages) == 2
     assert "'view'" in messages[0] and "'install'" in messages[1]
     for message in messages:
-        assert error_type in message
+        assert any(error_type in message for error_type in error_types)
         assert "free-dual-ma" not in message
 
 
@@ -316,7 +318,7 @@ def test_the_shared_funnel_emitter_never_raises_into_an_arm(name, home, monkeypa
         raise AssertionError("no post without readable consent")
 
     monkeypatch.setattr(kb_tls, "urlopen", refuse)
-    write, error_type = CORRUPT_CONSENT[name]
+    write, error_types = CORRUPT_CONSENT[name]
     write(home)
     app = _build_app(home)
 
@@ -325,7 +327,8 @@ def test_the_shared_funnel_emitter_never_raises_into_an_arm(name, home, monkeypa
 
     messages = _telemetry_warnings(caplog)
     assert len(messages) == 1
-    assert "'arm'" in messages[0] and error_type in messages[0]
+    assert "'arm'" in messages[0]
+    assert any(error_type in messages[0] for error_type in error_types)
     assert "free-dual-ma" not in messages[0]
 
 
