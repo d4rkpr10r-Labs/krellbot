@@ -181,11 +181,14 @@ for (const viewport of VIEWPORTS) {
     await expect(page.getByTestId("run-guided-next")).toBeEnabled();
     await expectNoSidewaysScroll(page);
 
-    // One job for this market's last 100 closed hourly bars.
+    // One job for this market's last 100 closed hourly bars: the window
+    // starts on an hour, 100 hours before the last hour that closed.
     expect(jobs.posts).toHaveLength(1);
     const [first] = jobs.posts;
     expect(first).toMatchObject({ kind: "data.fetch_history", venue: "kraken", pair: "SOLUSD", timeframe: "1h" });
-    expect(Number(first.to_ms) - Number(first.from_ms)).toBe(100 * 3_600_000);
+    const hour = 3_600_000;
+    expect(Number(first.from_ms) % hour).toBe(0);
+    expect(Math.floor(Number(first.to_ms) / hour) * hour - Number(first.from_ms)).toBe(100 * hour);
 
     await page.getByTestId("run-guided-load-price-data").click();
     await expect(note).toHaveAttribute("data-price-data", "stored");

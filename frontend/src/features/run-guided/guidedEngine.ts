@@ -10,10 +10,11 @@
  *
  * And one the person starts on the market step (M46.A8): "Load price data"
  * posts one `data.fetch_history` job through `POST /api/v1/data/jobs` for a
- * market with no scheduled prices, follows it on `GET /api/v1/jobs/{id}`,
- * and reads what it stored from `GET /api/v1/jobs/{id}/dataset`. It asks
- * only the public candle host the scheduled tick reads that venue from, and
- * only when pressed.
+ * market with no scheduled prices, follows it on `GET /api/v1/jobs/{id}` for
+ * up to `PRICE_DATA_WAIT_MS` (or until the person leaves its market), and
+ * reads what it stored from `GET /api/v1/jobs/{id}/dataset`. "Check again"
+ * follows the same job; it posts nothing. It asks only the public candle
+ * host the scheduled tick reads that venue from, and only when pressed.
  */
 import { getCsrf } from "../../session";
 import type { PaperCommandResult, PaperStatusSelect } from "../paper/client";
@@ -75,18 +76,47 @@ const PRICE_DATA_TIMEFRAME_MS: Readonly<Record<string, number>> = {
 export const PRICE_DATA_BARS = 100;
 
 const PRICE_DATA_POLL_MS = 250;
+/** How long one press follows its job before it stops and offers Check again. */
+export const PRICE_DATA_WAIT_MS = 60_000;
 const PRICE_DATA_TERMINAL_STATES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 
-/** What a price data load came to. */
+/**
+ * What a price data load came to.
+ *
+ * - `stored`: the job succeeded and its dataset read back.
+ * - `unconfirmed`: the job is still running when Krellbot stopped following
+ *   it (`running`: the wait ran out, or the person left the market or the
+ *   wizard), or its state or dataset could not be read (`unreadable`). Check
+ *   again reads the same job; it posts nothing.
+ * - `failed`: nothing is ready, and only a new load can change that.
+ */
 export type PriceDataOutcome =
   | { status: "stored"; rows: number | null; host: string }
+  | { status: "unconfirmed"; reason: "running" | "unreadable"; jobId: string; host: string }
   | { status: "failed"; message: string };
 
-export type LoadPriceData = (market: GuidedMarket, timeframe: string) => Promise<PriceDataOutcome>;
+/** Post one load for the market and follow it; `signal` stops the following, not the job. */
+export type LoadPriceData = (market: GuidedMarket, timeframe: string, signal?: AbortSignal) => Promise<PriceDataOutcome>;
+
+/** Follow a load already posted, and read what it stored. Posts nothing. */
+export type CheckPriceData = (jobId: string, host: string, signal?: AbortSignal) => Promise<PriceDataOutcome>;
 
 /** True when "Load price data" can fetch this market's candles: a venue and timeframe the fetch serves. */
 export function canLoadPriceData(market: GuidedMarket, timeframe: string): boolean {
   return market.venue in PRICE_DATA_HOSTS && timeframe in PRICE_DATA_TIMEFRAME_MS;
+}
+
+/**
+ * The window for the last `PRICE_DATA_BARS` bars closed at `nowMs`.
+ *
+ * The fetch keeps closed bars whose start is at or after `from_ms`, so the
+ * window starts on the oldest wanted bar's start: the newest bar boundary at
+ * or before `nowMs`, less `PRICE_DATA_BARS` bars. The bar forming at `nowMs`
+ * is dropped by the fetch.
+ */
+export function priceDataWindow(nowMs: number, barMs: number): { from_ms: number; to_ms: number } {
+  const closedEnd = Math.floor(nowMs / barMs) * barMs;
+  return { from_ms: closedEnd - PRICE_DATA_BARS * barMs, to_ms: nowMs };
 }
 
 async function priceDataCall(path: string, init?: RequestInit): Promise<{ status: number; body: unknown }> {
@@ -116,20 +146,89 @@ function priceDataMessage(value: unknown, fallback: string): string {
   return record !== null && typeof record.message === "string" && record.message !== "" ? record.message : fallback;
 }
 
-function priceDataWait(ms: number): Promise<void> {
+/** Wait `ms`, or less when `signal` aborts. */
+function priceDataWait(ms: number, signal: AbortSignal | undefined): Promise<void> {
   return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+    if (signal?.aborted === true) {
+      resolve();
+      return;
+    }
+    const done = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
   });
 }
 
+const PRICE_DATA_GONE = "Krellbot no longer has this load (the workstation may have restarted).";
+
+/** Follow job `jobId` until it ends, the wait runs out or `signal` aborts, then read what it stored. */
+export const checkPriceData: CheckPriceData = async (jobId, host, signal) => {
+  const running: PriceDataOutcome = { status: "unconfirmed", reason: "running", jobId, host };
+  const unreadable: PriceDataOutcome = { status: "unconfirmed", reason: "unreadable", jobId, host };
+  const base = `/api/v1/jobs/${encodeURIComponent(jobId)}`;
+  const deadline = Date.now() + PRICE_DATA_WAIT_MS;
+  for (;;) {
+    if (signal?.aborted === true) {
+      return running;
+    }
+    let snap: { status: number; body: unknown };
+    try {
+      snap = await priceDataCall(base);
+    } catch {
+      return unreadable;
+    }
+    if (snap.status === 404) {
+      return { status: "failed", message: PRICE_DATA_GONE };
+    }
+    const record = priceDataRecord(snap.body);
+    const state = snap.status === 200 && record !== null && typeof record.state === "string" ? record.state : null;
+    if (state === null) {
+      return unreadable;
+    }
+    if (PRICE_DATA_TERMINAL_STATES.has(state)) {
+      if (state !== "succeeded") {
+        return {
+          status: "failed",
+          message: priceDataMessage(record?.error, "The load did not finish. Nothing was loaded."),
+        };
+      }
+      break;
+    }
+    if (Date.now() >= deadline) {
+      return running;
+    }
+    await priceDataWait(PRICE_DATA_POLL_MS, signal);
+  }
+  let dataset: { status: number; body: unknown };
+  try {
+    dataset = await priceDataCall(`${base}/dataset`);
+  } catch {
+    return unreadable;
+  }
+  if (dataset.status === 404) {
+    // A succeeded job whose dataset is no longer on record: nothing is ready, and checking again won't change that.
+    return { status: "failed", message: "The load finished, but Krellbot can't find the prices it saved." };
+  }
+  const stored = dataset.status === 200 ? priceDataRecord(dataset.body) : null;
+  if (stored === null) {
+    return unreadable;
+  }
+  const rows = typeof stored.rows === "number" && Number.isSafeInteger(stored.rows) ? stored.rows : null;
+  const storedHost = typeof stored.host === "string" && stored.host !== "" ? stored.host : host;
+  return { status: "stored", rows, host: storedHost };
+};
+
 /** Fetch the market's last `PRICE_DATA_BARS` closed bars as one `data.fetch_history` job, and say what was stored. */
-export const loadPriceData: LoadPriceData = async (market, timeframe) => {
+export const loadPriceData: LoadPriceData = async (market, timeframe, signal) => {
   const barMs = PRICE_DATA_TIMEFRAME_MS[timeframe];
   const host = PRICE_DATA_HOSTS[market.venue];
   if (barMs === undefined || host === undefined) {
     return { status: "failed", message: "Krellbot can't load prices for this market here." };
   }
-  const now = Date.now();
   let posted: { status: number; body: unknown };
   try {
     posted = await priceDataCall("/api/v1/data/jobs", {
@@ -141,8 +240,7 @@ export const loadPriceData: LoadPriceData = async (market, timeframe) => {
         venue: market.venue,
         pair: market.pair,
         timeframe,
-        from_ms: now - PRICE_DATA_BARS * barMs,
-        to_ms: now,
+        ...priceDataWindow(Date.now(), barMs),
       }),
     });
   } catch {
@@ -156,38 +254,5 @@ export const loadPriceData: LoadPriceData = async (market, timeframe) => {
       message: priceDataMessage(posted.body, `The load was refused (${posted.status}). Nothing was loaded.`),
     };
   }
-  const base = `/api/v1/jobs/${encodeURIComponent(jobId)}`;
-  for (;;) {
-    let snap: { status: number; body: unknown };
-    try {
-      snap = await priceDataCall(base);
-    } catch {
-      return { status: "failed", message: "Reading the load failed. Try again." };
-    }
-    const record = priceDataRecord(snap.body);
-    const state = snap.status === 200 && record !== null && typeof record.state === "string" ? record.state : null;
-    if (state === null) {
-      return { status: "failed", message: "Reading the load failed. Try again." };
-    }
-    if (PRICE_DATA_TERMINAL_STATES.has(state)) {
-      if (state !== "succeeded") {
-        return {
-          status: "failed",
-          message: priceDataMessage(record?.error, "The load did not finish. Nothing was loaded."),
-        };
-      }
-      break;
-    }
-    await priceDataWait(PRICE_DATA_POLL_MS);
-  }
-  let dataset: { status: number; body: unknown };
-  try {
-    dataset = await priceDataCall(`${base}/dataset`);
-  } catch {
-    dataset = { status: 0, body: null };
-  }
-  const stored = dataset.status === 200 ? priceDataRecord(dataset.body) : null;
-  const rows = stored !== null && typeof stored.rows === "number" && Number.isSafeInteger(stored.rows) ? stored.rows : null;
-  const storedHost = stored !== null && typeof stored.host === "string" && stored.host !== "" ? stored.host : host;
-  return { status: "stored", rows, host: storedHost };
+  return checkPriceData(jobId, host, signal);
 };

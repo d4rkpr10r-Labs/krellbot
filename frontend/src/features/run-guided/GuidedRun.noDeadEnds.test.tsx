@@ -5,8 +5,11 @@
  *   the Run control under it; only "Got it" takes a click.
  * - Guided's market step, for a market with no scheduled prices, offers
  *   "Load price data" (one `data.fetch_history` job, faked here) and says
- *   what it stored or why nothing was. A market the fetch cannot serve
- *   offers Strategies instead. Scheduled and replay markets read as before.
+ *   what it stored or why nothing was. A load whose outcome isn't known
+ *   yet offers Check again, which follows the same job and posts nothing.
+ *   Leaving the market or the wizard stops following it. A market the fetch
+ *   cannot serve offers Strategies instead. Scheduled and replay markets
+ *   read as before.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -139,7 +142,7 @@ describe("the market step offers price data instead of a dead end", () => {
     expect(loadPriceData).not.toHaveBeenCalled();
 
     fireEvent.click(load);
-    expect(loadPriceData).toHaveBeenCalledWith({ venue: "kraken", pair: "SOLUSD" }, "1h");
+    expect(loadPriceData).toHaveBeenCalledWith({ venue: "kraken", pair: "SOLUSD" }, "1h", expect.any(AbortSignal));
     expect(note.getAttribute("data-price-data")).toBe("loading");
     expect(screen.getByTestId("run-guided-price-data-line").textContent).toBe(
       "Loading price data from api.kraken.com…",
@@ -203,6 +206,95 @@ describe("the market step offers price data instead of a dead end", () => {
     await waitFor(() => expect(note.getAttribute("data-price-data")).toBe("idle"));
     expect(screen.getByTestId("run-guided-price-data-line").textContent).toContain("api.coinbase.com");
     expect(screen.getByTestId("run-guided-price-data-line").textContent).not.toMatch(/Price data loaded/);
+  });
+
+  it.each([
+    [
+      "unreadable" as const,
+      "Krellbot couldn't read what the load from api.kraken.com saved. Check again to read it once more; that doesn't start another load.",
+    ],
+    [
+      "running" as const,
+      "The load from api.kraken.com hasn't finished yet. Check again to see what it saved; that doesn't start another load.",
+    ],
+  ])("an unconfirmed (%s) load offers Check again, which follows the same job and posts nothing", async (reason, words) => {
+    const loadPriceData = vi.fn().mockResolvedValue({
+      status: "unconfirmed",
+      reason,
+      jobId: "job-1",
+      host: "api.kraken.com",
+    } satisfies PriceDataOutcome);
+    const checking = deferred<PriceDataOutcome>();
+    const checkPriceData = vi.fn(() => checking.promise);
+    render(<GuidedRun {...props([draft()], { loadPriceData, checkPriceData })} />);
+    await toMarketStep("rev-sol");
+
+    fireEvent.click(screen.getByTestId("run-guided-load-price-data"));
+    const note = screen.getByTestId("run-guided-market-availability");
+    await waitFor(() => expect(note.getAttribute("data-price-data")).toBe("unconfirmed"));
+    expect(screen.getByTestId("run-guided-price-data-line").textContent).toBe(words);
+    expect(screen.getByTestId("run-guided-price-data-line").textContent).not.toMatch(/Price data loaded/);
+    expect(screen.queryByTestId("run-guided-load-price-data")).toBeNull();
+    const check = screen.getByTestId("run-guided-check-price-data");
+    expect(check.textContent).toBe("Check again");
+
+    fireEvent.click(check);
+    expect(checkPriceData).toHaveBeenCalledWith("job-1", "api.kraken.com", expect.any(AbortSignal));
+    expect(note.getAttribute("data-price-data")).toBe("loading");
+    checking.resolve({ status: "stored", rows: 100, host: "api.kraken.com" });
+    await waitFor(() => expect(note.getAttribute("data-price-data")).toBe("stored"));
+    expect(loadPriceData).toHaveBeenCalledTimes(1);
+    expect(checkPriceData).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaving a market stops following its load, and coming back offers Check again", async () => {
+    const signals: AbortSignal[] = [];
+    const loadPriceData = vi.fn(
+      (_market: unknown, _timeframe: string, signal?: AbortSignal) =>
+        new Promise<PriceDataOutcome>((resolve) => {
+          signals.push(signal as AbortSignal);
+          signal?.addEventListener("abort", () =>
+            resolve({ status: "unconfirmed", reason: "running", jobId: "job-1", host: "api.kraken.com" }),
+          );
+        }),
+    );
+    const two = draft({
+      revision_id: "rev-two",
+      markets: [
+        { venue: "kraken", pair: "SOLUSD" },
+        { venue: "coinbase", pair: "SOL-USD" },
+      ],
+    });
+    render(<GuidedRun {...props([two], { loadPriceData })} />);
+    await toMarketStep("rev-two");
+
+    fireEvent.click(screen.getByTestId("run-guided-load-price-data"));
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(false);
+    fireEvent.click(within(screen.getByTestId("run-guided-market-coinbase-SOL-USD")).getByRole("radio"));
+    expect(signals[0].aborted).toBe(true);
+    const note = screen.getByTestId("run-guided-market-availability");
+    await waitFor(() => expect(note.getAttribute("data-price-data")).toBe("idle"));
+
+    fireEvent.click(within(screen.getByTestId("run-guided-market-kraken-SOLUSD")).getByRole("radio"));
+    await waitFor(() => expect(note.getAttribute("data-price-data")).toBe("unconfirmed"));
+    expect(screen.getByTestId("run-guided-check-price-data").textContent).toBe("Check again");
+    expect(loadPriceData).toHaveBeenCalledTimes(1);
+  });
+
+  it("closing Guided Run stops following the load", async () => {
+    let seen: AbortSignal | undefined;
+    const loadPriceData = vi.fn((_market: unknown, _timeframe: string, signal?: AbortSignal) => {
+      seen = signal;
+      return new Promise<PriceDataOutcome>(() => {});
+    });
+    const view = render(<GuidedRun {...props([draft()], { loadPriceData })} />);
+    await toMarketStep("rev-sol");
+
+    fireEvent.click(screen.getByTestId("run-guided-load-price-data"));
+    expect(seen?.aborted).toBe(false);
+    view.unmount();
+    expect(seen?.aborted).toBe(true);
   });
 
   it("offers Strategies for a market the fetch can't serve, instead of a dead end", async () => {

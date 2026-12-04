@@ -51,9 +51,11 @@ import {
   PRICE_DATA_BARS,
   PRICE_DATA_HOSTS,
   canLoadPriceData,
+  checkPriceData as checkPriceDataDefault,
   loadPriceData as loadPriceDataDefault,
   loadTimeframe as loadTimeframeDefault,
   setDailyLossLimit as setDailyLossLimitDefault,
+  type CheckPriceData,
   type LoadPriceData,
   type LoadTimeframe,
   type PriceDataOutcome,
@@ -108,6 +110,8 @@ export type GuidedRunProps = {
   loadTimeframe?: LoadTimeframe;
   /** Defaults to one `data.fetch_history` job through `POST /api/v1/data/jobs` (Load price data). */
   loadPriceData?: LoadPriceData;
+  /** Defaults to following the same job again (`GET /api/v1/jobs/{id}`); posts nothing (Check again). */
+  checkPriceData?: CheckPriceData;
   /** Paper runs already going (from the shell's operations read). */
   armedRunCount?: number;
   onOpenStrategies(): void;
@@ -169,10 +173,15 @@ function priceDataKey(market: GuidedMarket, timeframe: string): string {
   return `${market.venue}|${market.pair}|${timeframe}`;
 }
 
-/** What a finished load says: what was stored and where it came from, or why nothing was. */
+/** What a finished load says: what was stored and where it came from, why nothing was, or why it isn't known yet. */
 function priceDataWords(outcome: PriceDataOutcome): string {
   if (outcome.status === "failed") {
     return `${outcome.message} Try again, or pick another market.`;
+  }
+  if (outcome.status === "unconfirmed") {
+    return outcome.reason === "running"
+      ? `The load from ${outcome.host} hasn't finished yet. Check again to see what it saved; that doesn't start another load.`
+      : `Krellbot couldn't read what the load from ${outcome.host} saved. Check again to read it once more; that doesn't start another load.`;
   }
   const bars =
     outcome.rows === null
@@ -317,6 +326,7 @@ export function GuidedRun({
   setDailyLossLimit = setDailyLossLimitDefault,
   loadTimeframe = loadTimeframeDefault,
   loadPriceData = loadPriceDataDefault,
+  checkPriceData = checkPriceDataDefault,
   armedRunCount = 0,
   onOpenStrategies,
   onAskKrell,
@@ -357,6 +367,8 @@ export function GuidedRun({
   /** Load price data for one market and timeframe (`priceDataKey`); a newer load or a new market supersedes it. */
   const [priceData, setPriceData] = useState<PriceDataLoad | null>(null);
   const priceDataSeq = useRef(0);
+  /** Stops following the load in flight (the job itself runs on) when its market is left or the wizard closes. */
+  const priceDataFollow = useRef<{ key: string; controller: AbortController } | null>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const moved = useRef(false);
@@ -702,24 +714,66 @@ export function GuidedRun({
       ? priceData
       : null;
 
-  const onLoadPriceData = async (): Promise<void> => {
-    const market = choices.market;
-    if (market === null || !canLoadPriceData(market, timeframe)) {
-      return;
+  /** A load whose outcome isn't known yet: Check again follows the same job. */
+  const priceDataUnconfirmed =
+    priceDataHere !== null && priceDataHere.state === "done" && priceDataHere.outcome.status === "unconfirmed"
+      ? priceDataHere.outcome
+      : null;
+  // Leaving a load's market stops following it; the job runs on, and coming
+  // back to that market offers Check again. Closing the wizard stops it too,
+  // and drops what it would have said.
+  const priceDataKeyHere = choices.market !== null ? priceDataKey(choices.market, timeframe) : null;
+  useEffect(() => {
+    const follow = priceDataFollow.current;
+    if (follow !== null && follow.key !== priceDataKeyHere) {
+      follow.controller.abort();
     }
-    const key = priceDataKey(market, timeframe);
+  }, [priceDataKeyHere]);
+  useEffect(() => {
+    const seq = priceDataSeq;
+    const follow = priceDataFollow;
+    return () => {
+      seq.current += 1;
+      follow.current?.controller.abort();
+    };
+  }, []);
+
+  /** Start one load or check for `key`; a newer one, or leaving its market, stops following this one. */
+  const followPriceData = async (key: string, run: (signal: AbortSignal) => Promise<PriceDataOutcome>): Promise<void> => {
+    priceDataFollow.current?.controller.abort();
+    const controller = new AbortController();
+    priceDataFollow.current = { key, controller };
     priceDataSeq.current += 1;
     const seq = priceDataSeq.current;
     setPriceData({ key, state: "loading" });
     let outcome: PriceDataOutcome;
     try {
-      outcome = await loadPriceData(market, timeframe);
+      outcome = await run(controller.signal);
     } catch {
       outcome = { status: "failed", message: "The workstation did not answer. Nothing was loaded." };
+    }
+    if (priceDataFollow.current?.controller === controller) {
+      priceDataFollow.current = null;
     }
     if (priceDataSeq.current === seq) {
       setPriceData({ key, state: "done", outcome });
     }
+  };
+
+  const onLoadPriceData = async (): Promise<void> => {
+    const market = choices.market;
+    if (market === null || !canLoadPriceData(market, timeframe)) {
+      return;
+    }
+    await followPriceData(priceDataKey(market, timeframe), (signal) => loadPriceData(market, timeframe, signal));
+  };
+
+  const onCheckPriceData = async (jobId: string, host: string): Promise<void> => {
+    const market = choices.market;
+    if (market === null) {
+      return;
+    }
+    await followPriceData(priceDataKey(market, timeframe), (signal) => checkPriceData(jobId, host, signal));
   };
 
   const riskPct = riskCap?.status === "ready" ? riskCap.value : null;
@@ -893,9 +947,17 @@ export function GuidedRun({
                       ? `Loading price data from ${PRICE_DATA_HOSTS[choices.market.venue]}…`
                       : priceDataWords(priceDataHere.outcome)}
                 </p>
-                {priceDataHere !== null &&
-                priceDataHere.state === "done" &&
-                priceDataHere.outcome.status === "stored" ? null : (
+                {priceDataUnconfirmed !== null ? (
+                  <button
+                    type="button"
+                    data-testid="run-guided-check-price-data"
+                    onClick={() => void onCheckPriceData(priceDataUnconfirmed.jobId, priceDataUnconfirmed.host)}
+                  >
+                    Check again
+                  </button>
+                ) : priceDataHere !== null &&
+                  priceDataHere.state === "done" &&
+                  priceDataHere.outcome.status === "stored" ? null : (
                   <button
                     type="button"
                     data-testid="run-guided-load-price-data"
