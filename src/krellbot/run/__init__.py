@@ -1234,7 +1234,7 @@ def tick(
                 cur_stop = resting
                 if cur_stop is None or target.stop_price > cur_stop:
                     try:
-                        venue_obj.raise_stop(armed.pair, target.stop_price)
+                        _raise_arm_stop(venue_obj, home, identity, armed.pair, target.stop_price)
                     except (RuntimeError, ValueError):
                         pass
 
@@ -2410,6 +2410,22 @@ def _daily_loss_refusal(
         return kb_daily_loss.CODE_LOSS_LIMIT_UNAVAILABLE if armed.daily_loss_limit_pct is not None else None
     code, _reason = kb_daily_loss.assess(armed.daily_loss_limit_pct, armed.starting_cash, state, now=now)
     return code
+
+
+def _raise_arm_stop(venue_obj: Any, home: Path, identity: OwnershipIdentity, pair: str, stop_price: Decimal) -> None:
+    """Raise the arm's stop on ``pair`` to ``stop_price``.
+
+    A venue that can tell its stops apart offers ``raise_linked_stop``: it is
+    given the orders this identity journaled and moves only a stop linked to
+    one of them, never a stop the person placed by hand. Any other venue
+    raises as before.
+    """
+    raise_linked = getattr(venue_obj, "raise_linked_stop", None)
+    if callable(raise_linked):
+        order_coids, _accounted = stop_fill_history(home, identity)
+        raise_linked(pair, stop_price, order_coids=frozenset(order_coids))
+    else:
+        venue_obj.raise_stop(pair, stop_price)
 
 
 def _stop_fills_for(home: Path, identity: OwnershipIdentity, fills: list) -> tuple[list[str], Decimal]:

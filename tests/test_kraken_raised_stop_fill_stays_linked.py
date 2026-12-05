@@ -1,7 +1,7 @@
 """A raised Kraken stop stays linked to the entry it protects.
 
-``KrakenVenue.raise_stop`` moves a resting stop through Amend Order, which
-changes the order in place: "The order identifiers assigned by Kraken and/or
+``KrakenVenue.raise_linked_stop`` moves the arm's resting stop through Amend
+Order, which changes the order in place: "The order identifiers assigned by Kraken and/or
 client will stay the same"
 (https://docs.kraken.com/api-reference/trading/amend-order). The raised stop
 keeps its txid, its ``cl_ord_id`` and the ``refid`` naming its entry, so its
@@ -13,6 +13,10 @@ one with a new txid, without ``cl_ord_id`` or the old ``userref``
 (https://docs.kraken.com/api-reference/trading/edit-order). The fake here
 models both endpoints as documented, so a raise through Edit Order leaves
 the fill unlinkable.
+
+Only a sell stop linked to one of the arm's journaled orders is moved, by its
+own ``cl_ord_id`` or through its ``refid``; a stop the person placed by hand
+on the pair stays where it is.
 
 Runs on fake transports with the release gate patched in-process
 (``live_capable_release``); ``PAPER_ONLY_RELEASE`` stays True in source.
@@ -49,6 +53,10 @@ EXTERNAL = Decimal(100)
 ENTRY_TXID = "OENTRY-AAAAA-BBBBBB"
 STOP_TXID = "OSTOP-CCCCC-DDDDDD"
 EDITED_TXID = "OEDIT-EEEEE-FFFFFF"
+MANUAL_SELL_TXID = "OMANS-GGGGG-HHHHHH"
+MANUAL_BUY_TXID = "OMANB-IIIII-JJJJJJ"
+OTHER_COID_TXID = "OOTHR-KKKKK-LLLLLL"
+OWN = frozenset({"entry-coid"})
 AMEND_ID = "TEZA4R-DSDGT-IJBOJK"
 
 
@@ -188,7 +196,7 @@ def _calls(book: DocumentedBook, *endpoints: str) -> list[KrakenCall]:
 def test_raising_a_stop_amends_its_trigger_price_in_place():
     book = _book_with_resting_stop()
 
-    _venue(book).raise_stop(PAIR, Decimal("7.000049"))
+    _venue(book).raise_linked_stop(PAIR, Decimal("7.000049"), order_coids=OWN)
 
     [amend] = _calls(book, "AmendOrder")
     assert amend.form["txid"] == STOP_TXID
@@ -202,7 +210,7 @@ def test_a_raised_stop_keeps_its_txid_and_rests_at_the_new_price():
     book = _book_with_resting_stop()
     venue = _venue(book)
 
-    venue.raise_stop(PAIR, Decimal(7))
+    venue.raise_linked_stop(PAIR, Decimal(7), order_coids=OWN)
 
     [stop] = [o for o in _venue(book).snapshot().open_orders if o.stop_price is not None]
     assert stop.id == STOP_TXID
@@ -212,7 +220,7 @@ def test_a_raised_stop_keeps_its_txid_and_rests_at_the_new_price():
 @pytest.mark.usefixtures("live_capable_release")
 def test_a_raised_conditional_close_stop_fill_links_to_its_entry():
     book = _book_with_resting_stop()
-    _venue(book).raise_stop(PAIR, Decimal(7))
+    _venue(book).raise_linked_stop(PAIR, Decimal(7), order_coids=OWN)
 
     executed = {**book.open_rows.pop(STOP_TXID), "status": "closed", "vol_exec": "4"}
     book.closed_rows[STOP_TXID] = executed
@@ -226,7 +234,7 @@ def test_a_raised_conditional_close_stop_fill_links_to_its_entry():
 @pytest.mark.usefixtures("live_capable_release")
 def test_a_raised_repaired_stop_fill_links_by_its_own_client_order_id():
     book = _book_with_resting_stop(stop_coid="repaired-stop-coid")
-    _venue(book).raise_stop(PAIR, Decimal(7))
+    _venue(book).raise_linked_stop(PAIR, Decimal(7), order_coids={"repaired-stop-coid"})
 
     executed = {**book.open_rows.pop(STOP_TXID), "status": "closed", "vol_exec": "4"}
     book.closed_rows[STOP_TXID] = executed
@@ -243,7 +251,7 @@ def test_a_refused_amend_raises_and_places_or_cancels_nothing():
     book.refuse_amend = True
 
     with pytest.raises(RuntimeError):
-        _venue(book).raise_stop(PAIR, Decimal(7))
+        _venue(book).raise_linked_stop(PAIR, Decimal(7), order_coids=OWN)
 
     assert len(_calls(book, "AmendOrder")) == 1
     assert _calls(book, "EditOrder", "AddOrder", "CancelOrder") == []
@@ -257,6 +265,59 @@ def test_the_paper_only_release_refuses_a_raise_before_any_call():
         _venue(book).raise_stop(PAIR, Decimal(7))
 
     assert book.calls == []
+
+
+def _manual_stop(*, side: str, stopprice: str, cl_ord_id: str | None = None) -> dict:
+    """A stop the person placed on the pair: no ``refid``, and no ``cl_ord_id`` unless given."""
+    return order_info(
+        vol="1",
+        vol_exec="0",
+        status="open",
+        pair=PAIR,
+        side=side,
+        ordertype="stop-loss",
+        cl_ord_id=cl_ord_id,
+        stopprice=stopprice,
+    )
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_only_the_arms_linked_sell_stop_is_amended():
+    book = _book_with_resting_stop()  # the entry's conditional close, linked through its refid
+    book.open_rows[MANUAL_SELL_TXID] = _manual_stop(side="sell", stopprice="5.0000")
+    book.open_rows[MANUAL_BUY_TXID] = _manual_stop(side="buy", stopprice="20.0000")
+    book.open_rows[OTHER_COID_TXID] = _manual_stop(side="sell", stopprice="5.5000", cl_ord_id="not-this-arms")
+
+    _venue(book).raise_linked_stop(PAIR, Decimal(7), order_coids=OWN)
+
+    [amend] = _calls(book, "AmendOrder")
+    assert amend.form["txid"] == STOP_TXID
+    assert book.open_rows[STOP_TXID]["stopprice"] == "7.0000"
+    assert book.open_rows[MANUAL_SELL_TXID]["stopprice"] == "5.0000"
+    assert book.open_rows[MANUAL_BUY_TXID]["stopprice"] == "20.0000"
+    assert book.open_rows[OTHER_COID_TXID]["stopprice"] == "5.5000"
+    assert _calls(book, "EditOrder", "AddOrder", "CancelOrder") == []
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_stop_whose_origin_kraken_does_not_show_is_left_as_it_is():
+    book = _book_with_resting_stop()
+    del book.closed_rows[ENTRY_TXID]  # Query Orders no longer shows the entry its refid names
+
+    _venue(book).raise_linked_stop(PAIR, Decimal(7), order_coids=OWN)
+
+    assert _calls(book, "AmendOrder") == []
+    assert book.open_rows[STOP_TXID]["stopprice"] == "6.0000"
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_raise_that_does_not_name_the_arms_orders_amends_nothing():
+    book = _book_with_resting_stop()
+
+    _venue(book).raise_stop(PAIR, Decimal(7))
+
+    assert _calls(book, "AmendOrder", "EditOrder", "AddOrder", "CancelOrder") == []
+    assert book.open_rows[STOP_TXID]["stopprice"] == "6.0000"
 
 
 # ---- a live arm through the tick ------------------------------------------------------
@@ -444,3 +505,52 @@ def test_a_refused_amend_leaves_the_stop_where_it_was_and_the_tick_carries_on(ar
     assert _calls(arm.book, "EditOrder", "CancelOrder") == []
     assert arm.sells() == []
     assert project_ownership(arm.home, IDENTITY).attributable_qty == qty
+
+
+def test_the_tick_raises_only_the_arms_stop_when_the_person_has_stops_on_the_pair(arm):
+    arm.enter()
+    arm.book.open_rows[MANUAL_SELL_TXID] = _manual_stop(side="sell", stopprice="5.0000")
+    arm.book.open_rows[MANUAL_BUY_TXID] = _manual_stop(side="buy", stopprice="20.0000")
+
+    arm.tick(_bars("12", "14"))
+
+    [amend] = _calls(arm.book, "AmendOrder")
+    assert amend.form["txid"] == STOP_TXID
+    assert arm.book.open_rows[STOP_TXID]["stopprice"] == "7.0000"
+    assert arm.book.open_rows[MANUAL_SELL_TXID]["stopprice"] == "5.0000"
+    assert arm.book.open_rows[MANUAL_BUY_TXID]["stopprice"] == "20.0000"
+    assert _calls(arm.book, "EditOrder", "CancelOrder") == []
+    assert arm.sells() == []
+
+
+# ---- a revoked key ----------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_revoked_key_sends_no_amend_on_the_next_tick(home, fresh_keyring, monkeypatch):
+    """The revoked-key path of ``test_live_tick_wiring``, watching Amend Order too."""
+    import test_live_tick_wiring as wiring
+
+    from krellbot.cli import cmd_tick
+
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+    write_grant(home, venue="kraken", pair="SUIUSD")
+    wiring._arm(home, wiring._write_pack(home), mode="live")
+    wiring._store_kraken_key(fresh_keyring)
+    transport = wiring._FundedKrakenTransport(
+        responses=[{"result": {"txid": ["TX-entry"]}}],
+        asset_pairs=wiring._asset_pairs_for("SUIUSD"),
+        api_key_info={"permissions": ["query-funds", "query-open-trades", "modify-trades", "close-trades"]},
+    )
+    candles = [wiring._candle(0, "10"), wiring._candle(H, "10"), wiring._candle(2 * H, "12")]
+    assert cmd_tick(["--venue", "kraken"], fetch=wiring._fake_fetch(candles), transport=transport) == 0
+
+    revoked = wiring._FundedKrakenTransport(api_key_info={"permissions": ["query-funds", "query-open-trades"]})
+
+    def unexpected_fetch(*_args):
+        pytest.fail("A revoked key must be refused before fetching the next candle")
+
+    assert cmd_tick(["--venue", "kraken"], fetch=unexpected_fetch, transport=revoked) == 1
+    assert any(call.url.endswith("/GetApiKeyInfo") for call in revoked.calls)
+    writes = ("/AddOrder", "/CancelOrder", "/EditOrder", "/AmendOrder")
+    assert not any(call.url.endswith(writes) for call in revoked.calls)

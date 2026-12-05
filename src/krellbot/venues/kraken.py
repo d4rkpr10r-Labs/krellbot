@@ -21,7 +21,7 @@ import hmac
 import json
 import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
@@ -579,7 +579,26 @@ class KrakenVenue:
                 self._private("CancelOrder", {"txid": order.id})
 
     def raise_stop(self, pair: str, new_stop: Decimal) -> None:
-        """Move each resting stop on ``pair`` to ``new_stop`` in place, through Amend Order.
+        """Amend nothing: without the arm's orders, no stop on ``pair`` is proven the arm's.
+
+        The run raises through ``raise_linked_stop`` and names the orders the
+        arm journaled. A caller that cannot name them would move a stop the
+        person placed by hand, so this only applies the release gate and the
+        same reads, and leaves every stop where it is.
+        """
+        self.raise_linked_stop(pair, new_stop, order_coids=())
+
+    def raise_linked_stop(self, pair: str, new_stop: Decimal, *, order_coids: Collection[str]) -> None:
+        """Move the arm's resting sell stop on ``pair`` to ``new_stop`` in place, through Amend Order.
+
+        ``order_coids`` are the orders the arm journaled. A stop is the arm's
+        only when it is a sell whose own ``cl_ord_id`` is one of them (a
+        repaired stop), or whose ``refid`` leads to an order whose
+        ``cl_ord_id`` is one of them (an entry's conditional close). The link
+        is read through Query Orders exactly as ``_link_sell_fills`` reads a
+        fill's order. Any other stop on the pair is left as it is: a buy stop,
+        one the person placed by hand, one another order created, or one whose
+        origin Query Orders does not show.
 
         Amend Order (https://docs.kraken.com/api-reference/trading/amend-order)
         changes ``trigger_price`` on the same order: "The order identifiers
@@ -597,8 +616,18 @@ class KrakenVenue:
         rules = self.rules(pair)
         price = _quantize_price(new_stop, rules.price_decimals)
         snapshot = self.snapshot()
-        for order in snapshot.open_orders:
-            if order.pair == pair and order.stop_price is not None:
+        own = {coid for coid in order_coids if coid}
+        stops = [
+            order
+            for order in snapshot.open_orders
+            if order.pair == pair and order.stop_price is not None and order.side == "sell"
+        ]
+        if not own or not stops:
+            return
+        self._read_orders({order.id for order in stops})
+        for order in stops:
+            origin, _unknown = self._order_origin(order.id)
+            if origin is not None and origin in own:
                 self._private(AMEND_ORDER, {"txid": order.id, "trigger_price": format(price, "f")})
 
     def order_by_coid(self, coid: str) -> OpenOrder | None:
