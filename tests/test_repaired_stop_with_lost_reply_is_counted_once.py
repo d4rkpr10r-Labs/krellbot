@@ -18,7 +18,10 @@ quantity once:
   matched against it (``stop_fill_matches``) instead of being taken off
   again, in full or in part;
 * when Kraken names the fill's pair by its asset-pair key: the fill is named
-  as the arm's pair before it is matched to the stop, as the tick names it.
+  as the arm's pair before it is matched to the stop, as the tick names it;
+* when a newer fill of a stop still executing shows before the fill its order
+  record already covered: nothing places it inside or after that credit, so
+  the tick and Close hold until the order's next read settles it.
 
 Nothing is sold, and the external units stay. Both venues run on the fake
 exchanges of ``test_live_missing_stop_is_replaced_not_sold`` (orders kept by
@@ -37,12 +40,14 @@ import pytest
 from fakes.live_grant import write_grant
 
 from krellbot import run
-from krellbot.execution.obligations import read_obligations
+from krellbot.execution.obligations import read_obligations, record_resolution
+from krellbot.storage.database import OperationalStore
 from tests.test_live_missing_stop_is_replaced_not_sold import (
     EXTERNAL,
     KRAKEN_PAIR,
     H,
     _arm,
+    _bar_record,
     _bars,
     _coid,
     _coinbase_fill,
@@ -311,6 +316,129 @@ def test_a_late_stop_fill_named_when_the_order_settles_again_spends_the_earlier_
     assert _tick(live, _bars("13", "14", "15", "16", "17")) == 0
 
     _assert_counted_once(live, stop_coid)
+
+
+def _venue_hiding(live, *hidden: str, between_reads=None):
+    """A venue whose snapshots list none of the fills ``hidden``; ``between_reads`` runs before its second read."""
+    venue = live.make_venue()
+    real_snapshot = venue.snapshot
+    reads: list[int] = []
+
+    def snapshot():
+        reads.append(1)
+        if len(reads) == 2 and between_reads is not None:
+            between_reads()
+        truth = real_snapshot()
+        return dataclasses.replace(truth, recent_fills=[f for f in truth.recent_fills if f.id not in hidden])
+
+    venue.snapshot = snapshot
+    return venue
+
+
+def test_a_newer_stop_fill_seen_before_the_one_its_order_covered_holds_the_exit(live):
+    stop_coid = _lose_the_stop_reply(live)
+    first, second = live.qty * 2 / 5, live.qty / 5
+    _execute_stop_part(live, first, fill_id="FILL-PART-1")
+    assert _tick(live, _bars("13", "14"), _venue_hiding(live, "FILL-PART-1")) == 0
+    assert _stop_qty_total(live) == first  # settled from the order record; FILL-PART-1 is not listed
+
+    def second_fills() -> None:
+        _execute_stop_part(live, second, fill_id="FILL-PART-2")
+
+    exit_bars = _bars("13", "14", "10")  # a bar the pack exits on
+    assert _tick(live, exit_bars, _venue_hiding(live, "FILL-PART-1", between_reads=second_fills)) == 0
+    assert live.sells() == [], "what the arm owns is not known, so the exit is held"
+    assert live.base_balance() == EXTERNAL + live.qty - first - second
+    assert _bar_record(live.home, int(exit_bars[-1].ts_ms))["stop_fills_unplaced"] == ["FILL-PART-2"]
+    assert _stop_qty_total(live) == first
+
+    later = _bars("13", "14", "10", "10")
+    assert _tick(live, later, _venue_hiding(live, "FILL-PART-1")) == 0
+    assert _stop_qty_total(live) == first + second, "the order's next read settles FILL-PART-2"
+    assert _owned(live) == live.qty - first - second
+    assert "stop_fills_unplaced" not in _bar_record(live.home, int(later[-1].ts_ms))
+
+    assert _tick(live, _bars("13", "14", "10", "10", "10")) == 0  # FILL-PART-1 is listed at last
+    assert _stop_qty_total(live) == first + second, "FILL-PART-1 spends the credit; nothing is taken off again"
+    [late] = [r for r in _records(live.home) if r.get("resolved_coid") == stop_coid and r.get("stop_fill_matches")][-1:]
+    assert late["stop_fill_ids"] == ["FILL-PART-1"]
+
+    _execute_stop_part(live, live.qty - first - second, fill_id="FILL-PART-3")
+    assert _tick(live, _bars("13", "14", "10", "10", "10", "10")) == 0
+    _assert_counted_once(live, stop_coid)
+
+
+def _close(live, venue) -> run.ClosePositionResult:
+    return run.close_position(
+        venue=live.venue,
+        pair=live.pair,
+        confirmation=live.pair,
+        open_venue=lambda _armed: (venue, lambda *_: _bars("13", "14")),
+        home=live.home,
+    )
+
+
+def test_a_close_refuses_while_the_stop_order_that_covered_a_fill_still_executes(live):
+    stop_coid = _lose_the_stop_reply(live)
+    first, second = live.qty * 2 / 5, live.qty / 5
+    _execute_stop_part(live, first, fill_id="FILL-PART-1")
+    assert _tick(live, _bars("13", "14"), _venue_hiding(live, "FILL-PART-1")) == 0
+    _execute_stop_part(live, second, fill_id="FILL-PART-2")
+
+    assert _close(live, _venue_hiding(live, "FILL-PART-1")).code == "obligation_open"
+    assert live.sells() == []
+    assert live.stop_coids() == [stop_coid]
+
+
+def test_a_close_holds_on_a_stop_fill_its_unfinished_order_may_have_covered(live):
+    # Settled without a record that marks the order final: no path writes this
+    # today (a final settle or an operator's resolve marks it), so the close's
+    # own check is what holds.
+    stop_coid = _lose_the_stop_reply(live)
+    first, second = live.qty * 2 / 5, live.qty / 5
+    _execute_stop_part(live, first, fill_id="FILL-PART-1")
+    assert _tick(live, _bars("13", "14"), _venue_hiding(live, "FILL-PART-1")) == 0
+    record_resolution(
+        OperationalStore(live.home / "ops.sqlite"),
+        coid=stop_coid,
+        outcome="filled",
+        filled_qty=first,
+        evidence="test_resolution_without_final_record",
+    )
+    _execute_stop_part(live, second, fill_id="FILL-PART-2")
+
+    result = run.close_position(
+        venue=live.venue,
+        pair=live.pair,
+        confirmation=live.pair,
+        open_venue=lambda _armed: (_venue_hiding(live, "FILL-PART-1"), lambda *_: _bars("13", "14")),
+        home=live.home,
+    )
+
+    assert result.code == run.OWNERSHIP_AMBIGUOUS
+    assert live.sells() == []
+    assert live.base_balance() == EXTERNAL + live.qty - first - second
+    assert live.stop_coids() == [stop_coid], "the stop is not cancelled or sent again"
+
+
+def test_an_operator_resolve_lets_a_later_stop_fill_spend_the_credit(live):
+    stop_coid = _lose_the_stop_reply(live)
+    first = live.qty * 2 / 5
+    _execute_stop_part(live, first, fill_id="FILL-PART-1")
+    assert _tick(live, _bars("13", "14"), _venue_hiding(live, "FILL-PART-1")) == 0
+
+    resolved = run.resolve_order_by_operator(
+        coid=stop_coid, outcome=run.OPERATOR_EXECUTED, executed_qty=str(first), confirmation=stop_coid, home=live.home
+    )
+    assert resolved.code == "order_resolved"
+    [marked] = [r for r in _records(live.home) if r.get("resolved_coid") == stop_coid and r.get("stop_order_final")]
+    assert Decimal(marked["stop_qty"]) == 0
+
+    later = _bars("13", "14", "15")
+    assert _tick(live, later) == 0  # FILL-PART-1 is listed now
+    assert "stop_fills_unplaced" not in _bar_record(live.home, int(later[-1].ts_ms))
+    assert _stop_qty_total(live) == first
+    assert _credited_ids(live) == ["FILL-PART-1"]
 
 
 # Kraken lists a pair under its asset-pair key, which can differ from the name

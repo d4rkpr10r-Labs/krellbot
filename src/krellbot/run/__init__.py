@@ -761,13 +761,21 @@ def tick(
             # tick's own snapshot) is a decrease the journal has not recorded
             # yet. It is recorded below with its fill ids, exactly once.
             arm_fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], armed.pair)
-            stop_fill_ids, stop_fill_qty, stop_fill_matches = _stop_fills_matched(home, identity, arm_fills)
+            stop_fill_ids, stop_fill_qty, stop_fill_matches, stop_fills_unplaced = _stop_fills_matched(
+                home, identity, arm_fills
+            )
             journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
             # A sell whose pair the venue could not check this tick may be this
             # arm's stop. Until it can, what the arm owns is not known: nothing
             # is sold, re-protected or entered from this snapshot, and the next
             # tick checks again.
             pair_unresolved = unresolved_sells if journal_qty > 0 else []
+            # A fill of a repaired stop whose order record already covered
+            # quantity no fill explains, while that order may still execute,
+            # cannot be placed inside or after that quantity. Until the order's
+            # next read settles it, what the arm owns is not known: nothing is
+            # sold, re-protected or entered from this snapshot.
+            stop_unplaced = stop_fills_unplaced if journal_qty > 0 else []
             # A sell on the pair that the venue could not link to an order may be
             # this arm's stop. It is never guessed at: while the arm holds
             # something, the sell holds its exits and stop repair until an
@@ -788,16 +796,27 @@ def tick(
             # is sold or re-protected until order_outcome (or the operator) says
             # what it executed.
             exits_pending = _unsettled_exits(obligations_view, identity)
-            exits_held = hold_refused or bool(pair_unresolved) or bool(exits_held_by) or bool(exits_pending)
+            exits_held = (
+                hold_refused
+                or bool(pair_unresolved)
+                or bool(stop_unplaced)
+                or bool(exits_held_by)
+                or bool(exits_pending)
+            )
             if pair_unresolved:
                 print(
                     "exits held: the venue could not say which pair a sell was on; checked again next tick", flush=True
+                )
+            if stop_unplaced:
+                print(
+                    "exits held: a stop fill may be part of what its order already reported; checked again next tick",
+                    flush=True,
                 )
             if exits_held_by:
                 print("exits held: a sell on the pair is not linked to an order; resolve it in Operations", flush=True)
             if exits_pending:
                 print("exits held: an earlier exit's outcome is not settled yet", flush=True)
-            ambiguous = ownership.ambiguous or bool(pair_unresolved)
+            ambiguous = ownership.ambiguous or bool(pair_unresolved) or bool(stop_unplaced)
             if ambiguous:
                 # History that may belong to this arm cannot be attributed, so
                 # the strategy cannot be shown to be flat: hold new entries.
@@ -1275,6 +1294,7 @@ def tick(
                     **({"exits_held_by": exits_held_by} if exits_held_by else {}),
                     **({"exits_pending": exits_pending} if exits_pending else {}),
                     **({"sells_pair_unresolved": pair_unresolved} if pair_unresolved else {}),
+                    **({"stop_fills_unplaced": stop_unplaced} if stop_unplaced else {}),
                     "owned_qty_after": str(owned),
                     "entries_blocked": blocked,
                     "entries_paused": entries_suppressed,
@@ -1634,7 +1654,10 @@ def _settle_by_operator(
         status = "filled" if filled > 0 else "absent"
         evidence = "operator_asserted"
         kb_obligations.record_assertion(store, coid=intent.coid, outcome=outcome, filled_qty=filled, ts=int(now))
-    if attributed and filled > accounted:
+    # A repaired stop is accounted even with nothing new executed: a record
+    # marks its order final, so the tick may match a fill listed later against
+    # the order's credit (``stop_qty_unmatched``) rather than hold on it.
+    if attributed and (filled > accounted or (intent.kind == "stop" and filled > 0)):
         _account_intent(
             home,
             intent,
@@ -1887,11 +1910,16 @@ def _close_locked(
 
     base, _quote = _base_quote(pair)
     fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
-    seen_stop_ids, stop_fill_qty = _stop_fills_for(home, identity, fills)
+    seen_stop_ids, stop_fill_qty, _seen_matches, unplaced = _stop_fills_matched(home, identity, fills)
     journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
     if journal_qty > 0 and unresolved_sells:
         # The venue could not say which pair a sell was on, so it may be this
         # arm's stop and what is owned is not known; the tick holds the same.
+        return ClosePositionResult(code=OWNERSHIP_AMBIGUOUS, mode=mode)
+    if journal_qty > 0 and unplaced:
+        # A stop fill may be part of what its order already reported, or newer:
+        # what is owned is not known until the order's next read; the tick
+        # holds the same.
         return ClosePositionResult(code=OWNERSHIP_AMBIGUOUS, mode=mode)
     if journal_qty > 0 and _unrecorded_unlinked_sell(home, identity, fills):
         # A sell the venue cannot link may be this arm's stop: the tick would
@@ -1931,7 +1959,13 @@ def _close_locked(
         # taken off again: the new quantity is what all of them take off less
         # what those seen before took off, so a repaired stop's credit by
         # order (``stop_qty_unmatched``) is matched once across both reads.
-        _ids, after_stop_qty = _stop_fills_for(home, identity, after_fills)
+        _ids, after_stop_qty, _after_matches, after_unplaced = _stop_fills_matched(home, identity, after_fills)
+        if after_unplaced:
+            # A stop fill that may be part of what its order already reported, or
+            # newer, showed after the cancel: what it sold is not known, so
+            # nothing is sold, as for a sell on an unknown pair above.
+            print("close held: a stop fill may be part of what its order already reported", flush=True)
+            return ClosePositionResult(code=CLOSE_HELD, effect="changed", mode=mode)
         _ids, seen_stop_qty = _stop_fills_for(
             home, identity, [f for f in after_fills if getattr(f, "id", "") in seen_stop_ids]
         )
@@ -1955,7 +1989,7 @@ def _close_locked(
             # Only the balance says nothing is left, and it cannot tell what took the base.
             _clear_closed_marker(home, armed, int(now))  # a refusal writes nothing
             return ClosePositionResult(code="nothing_to_close", mode=mode)
-    stop_fill_ids, stop_fill_qty, stop_fill_matches = _stop_fills_matched(home, identity, after_fills)
+    stop_fill_ids, stop_fill_qty, stop_fill_matches, _unplaced = _stop_fills_matched(home, identity, after_fills)
     coid = coid_for(
         pack_id=armed.pack_id,
         pack_version=armed.pack_version,
@@ -2246,6 +2280,10 @@ def _account_intent(
     ``stop_qty_unmatched``: a fill naming the stop seen later is matched
     against it rather than taken off again. A fill this record names spends
     that earlier credit first, in the same record (``_attach_stop_fills``).
+    A record from an order the venue shows done is marked
+    ``stop_order_final``: only then may the tick match a fill against that
+    order's credit, since only then can no newer execution be mistaken for
+    the one the credit stands for.
     """
     field = _QTY_FIELD_FOR_INTENT.get(intent.kind or "")
     if field is None or intent.pack_id is None or intent.mode is None:
@@ -2257,7 +2295,7 @@ def _account_intent(
     if intent.kind == "stop":
         identity = OwnershipIdentity(pack_id=intent.pack_id, venue=venue, pair=intent.pair, mode=intent.mode)
         _order_coids, credited = stop_fill_history(home, identity)
-        credit, matched = stop_order_credit(home, identity)
+        credit, matched, _final = stop_order_credit(home, identity)
         credit_left = credit.get(intent.coid, Decimal(0))
         for fill_id, qty in _fills_naming(intent, fills):
             if fill_id in already_ids or fill_id in visible:
@@ -2269,7 +2307,19 @@ def _account_intent(
             else:
                 visible[fill_id] = qty
     delta = outcome.filled_qty - already
-    if delta <= 0 and has_record:
+    attached: list[str] = []
+    matches: list[dict] = []
+    unexplained = Decimal(0)
+    if intent.kind == "stop":
+        attached, matches, unexplained = _attach_stop_fills(
+            intent.coid, list(visible.items()), credit=credit_left, delta=max(delta, Decimal(0))
+        )
+    # The order is read after the snapshot whose fills are named, so a fill
+    # listed late spends the credit even when nothing new executed. An order
+    # now done with credit left is journaled once more, marked final, so the
+    # tick may match its later fills against that credit.
+    final = intent.kind == "stop" and outcome.status == "filled" and outcome.authoritative
+    if delta <= 0 and has_record and not attached and not (final and credit_left > 0):
         return True
     detail: dict = {
         "pair": intent.pair,
@@ -2286,9 +2336,6 @@ def _account_intent(
         # Entry and repaired-stop coids own their protective stop's later fill.
         detail["entry_coid"] = intent.coid
     if intent.kind == "stop":
-        attached, matches, unexplained = _attach_stop_fills(
-            intent.coid, list(visible.items()), credit=credit_left, delta=max(delta, Decimal(0))
-        )
         new_ids = [i for i in (*outcome.fill_ids, *attached) if i and i not in already_ids]
         new_ids = list(dict.fromkeys(new_ids))
         if new_ids:
@@ -2297,6 +2344,8 @@ def _account_intent(
             detail["stop_fill_matches"] = matches
         if unexplained > 0 and not outcome.fill_ids:
             detail["stop_qty_unmatched"] = str(unexplained)
+        if final:
+            detail["stop_order_final"] = True
     journal(
         {
             "ts": int(now),
@@ -2635,11 +2684,13 @@ def _fills_named_as(venue_obj: Any, fills: list, pair: str) -> tuple[list, list[
 
 def _stop_fills_for(home: Path, identity: OwnershipIdentity, fills: list) -> tuple[list[str], Decimal]:
     """The ids and quantity of ``_stop_fills_matched``, for a caller that journals no matches."""
-    ids, qty, _matches = _stop_fills_matched(home, identity, fills)
+    ids, qty, _matches, _unplaced = _stop_fills_matched(home, identity, fills)
     return ids, qty
 
 
-def _stop_fills_matched(home: Path, identity: OwnershipIdentity, fills: list) -> tuple[list[str], Decimal, list[dict]]:
+def _stop_fills_matched(
+    home: Path, identity: OwnershipIdentity, fills: list
+) -> tuple[list[str], Decimal, list[dict], list[str]]:
     """Stop fills of this identity's own orders that the journal has not accounted.
 
     A fill counts only when the venue reports which order it executed
@@ -2653,14 +2704,21 @@ def _stop_fills_matched(home: Path, identity: OwnershipIdentity, fills: list) ->
     naming that order is matched against what is left of it first: its id is
     returned so it is journaled as accounted, but only the part beyond that
     credit is in the quantity, and the match is returned for the same record
-    (``stop_fill_matches``). Returns the ids, that quantity and the matches.
+    (``stop_fill_matches``). That holds only once a settling record marked
+    the order final. While the order may still execute, an id alone cannot
+    place the fill inside that credit rather than after it, so the fill is
+    neither counted nor matched: it is returned as unplaced, and the caller
+    holds what depends on the owned quantity until the order's next read
+    settles it (``_account_intent``). Returns the ids, that quantity, the
+    matches and the unplaced fill ids.
     """
     order_coids, accounted = stop_fill_history(home, identity)
-    credit, _matched = stop_order_credit(home, identity)
+    credit, _matched, final = stop_order_credit(home, identity)
     held: set[str] | None = None
     ids: list[str] = []
     qty = Decimal(0)
     matches: list[dict] = []
+    unplaced: list[str] = []
     for fill in fills:
         order_coid = getattr(fill, "order_coid", None)
         fill_id = getattr(fill, "id", "")
@@ -2672,16 +2730,20 @@ def _stop_fills_matched(home: Path, identity: OwnershipIdentity, fills: list) ->
             held = _committed_coids(home)
         if _unlinked_sell_coid(identity, fill_id) in held:
             continue
+        left = credit.get(order_coid, Decimal(0))
+        if left > 0 and order_coid not in final:
+            if fill_id not in unplaced:
+                unplaced.append(fill_id)
+            continue
         ids.append(fill_id)
         fill_qty = Decimal(str(fill.qty))
-        left = credit.get(order_coid, Decimal(0))
         if left > 0 and fill_qty > 0:
             covered = min(left, fill_qty)
             credit[order_coid] = left - covered
             matches.append({"fill_id": fill_id, "coid": order_coid, "qty": str(covered)})
             fill_qty -= covered
         qty += fill_qty
-    return ids, qty, matches
+    return ids, qty, matches, unplaced
 
 
 class _HoldNotSent(Exception):
