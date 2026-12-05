@@ -754,9 +754,14 @@ def tick(
             # A resting stop of this strategy that filled (possibly inside this
             # tick's own snapshot) is a decrease the journal has not recorded
             # yet. It is recorded below with its fill ids, exactly once.
-            arm_fills = _fills_named_as(venue_obj, snap.recent_fills or [], armed.pair)
+            arm_fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], armed.pair)
             stop_fill_ids, stop_fill_qty = _stop_fills_for(home, identity, arm_fills)
             journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
+            # A sell whose pair the venue could not check this tick may be this
+            # arm's stop. Until it can, what the arm owns is not known: nothing
+            # is sold, re-protected or entered from this snapshot, and the next
+            # tick checks again.
+            pair_unresolved = unresolved_sells if journal_qty > 0 else []
             # A sell on the pair that the venue could not link to an order may be
             # this arm's stop. It is never guessed at: while the arm holds
             # something, the sell holds its exits and stop repair until an
@@ -777,12 +782,17 @@ def tick(
             # is sold or re-protected until order_outcome (or the operator) says
             # what it executed.
             exits_pending = _unsettled_exits(obligations_view, identity)
-            exits_held = hold_refused or bool(exits_held_by) or bool(exits_pending)
+            exits_held = hold_refused or bool(pair_unresolved) or bool(exits_held_by) or bool(exits_pending)
+            if pair_unresolved:
+                print(
+                    "exits held: the venue could not say which pair a sell was on; checked again next tick", flush=True
+                )
             if exits_held_by:
                 print("exits held: a sell on the pair is not linked to an order; resolve it in Operations", flush=True)
             if exits_pending:
                 print("exits held: an earlier exit's outcome is not settled yet", flush=True)
-            if ownership.ambiguous:
+            ambiguous = ownership.ambiguous or bool(pair_unresolved)
+            if ambiguous:
                 # History that may belong to this arm cannot be attributed, so
                 # the strategy cannot be shown to be flat: hold new entries.
                 # Exits and stop maintenance act only on what the recorded
@@ -1029,7 +1039,7 @@ def tick(
                 not blocked
                 and not entries_suppressed
                 and not reconcile_blocked
-                and not ownership.ambiguous
+                and not ambiguous
                 and not repair_exited
                 and target.long
                 and owned == Decimal(0)
@@ -1257,6 +1267,7 @@ def tick(
                     **({"stop_fill_ids": stop_fill_ids} if stop_fill_ids else {}),
                     **({"exits_held_by": exits_held_by} if exits_held_by else {}),
                     **({"exits_pending": exits_pending} if exits_pending else {}),
+                    **({"sells_pair_unresolved": pair_unresolved} if pair_unresolved else {}),
                     "owned_qty_after": str(owned),
                     "entries_blocked": blocked,
                     "entries_paused": entries_suppressed,
@@ -1849,9 +1860,13 @@ def _close_locked(
         return ClosePositionResult(code="venue_unavailable", mode=mode)
 
     base, _quote = _base_quote(pair)
-    fills = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
+    fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
     _ids, stop_fill_qty = _stop_fills_for(home, identity, fills)
     journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
+    if journal_qty > 0 and unresolved_sells:
+        # The venue could not say which pair a sell was on, so it may be this
+        # arm's stop and what is owned is not known; the tick holds the same.
+        return ClosePositionResult(code=OWNERSHIP_AMBIGUOUS, mode=mode)
     if journal_qty > 0 and _unrecorded_unlinked_sell(home, identity, fills):
         # A sell the venue cannot link may be this arm's stop: the tick would
         # hold it for an operator resolve, so what is owned is not known.
@@ -1875,7 +1890,7 @@ def _close_locked(
     owned, after = cancelled
 
     stop_fill_ids, stop_fill_qty = _stop_fills_for(
-        home, identity, _fills_named_as(venue_obj, after.recent_fills or [], pair)
+        home, identity, _fills_named_as(venue_obj, after.recent_fills or [], pair)[0]
     )
     coid = coid_for(
         pack_id=armed.pack_id,
@@ -2416,33 +2431,34 @@ def _daily_loss_refusal(
     return code
 
 
-def _fills_named_as(venue_obj: Any, fills: list, pair: str) -> list:
-    """``fills``, with each fill the venue reports on ``pair`` under another name relabelled ``pair``.
+def _fills_named_as(venue_obj: Any, fills: list, pair: str) -> tuple[list, list[str]]:
+    """``fills`` named as ``pair`` where the venue confirms it, and the sells it could not check.
 
     A venue may name one pair two ways: Kraken's TradesHistory uses the
     asset-pair key (``XXBTZUSD``) where an arm may hold the requested name
     (``XBTUSD``). A venue that knows its names says so through
-    ``same_pair``; only a fill it confirms is on ``pair`` is relabelled, so
-    stop-fill attribution and unlinked-sell holds compare one name. A venue
-    without ``same_pair`` reports one name per pair, and its fills pass as
-    they are.
+    ``same_pair``: ``True`` relabels the fill ``pair``, so stop-fill
+    attribution and unlinked-sell holds compare one name; ``False`` leaves
+    it on its other pair. ``None`` means the venue could not tell (its pair
+    list could not be read): the fill is left as reported, and a sell is
+    listed, by fill id, as unresolved. A venue without ``same_pair`` reports
+    one name per pair, and its fills pass as they are.
     """
     same_pair = getattr(venue_obj, "same_pair", None)
     if not callable(same_pair):
-        return list(fills)
+        return list(fills), []
     named: list = []
+    unresolved: list[str] = []
     for fill in fills:
         reported = getattr(fill, "pair", None)
-        if (
-            isinstance(reported, str)
-            and reported != pair
-            and dataclasses.is_dataclass(fill)
-            and not isinstance(fill, type)
-            and same_pair(reported, pair)
-        ):
-            fill = dataclasses.replace(fill, pair=pair)
+        if isinstance(reported, str) and reported != pair:
+            same = same_pair(reported, pair)
+            if same is True and dataclasses.is_dataclass(fill) and not isinstance(fill, type):
+                fill = dataclasses.replace(fill, pair=pair)
+            elif same is None and getattr(fill, "side", "") == "sell":
+                unresolved.append(str(getattr(fill, "id", "") or reported))
         named.append(fill)
-    return named
+    return named, unresolved
 
 
 def _stop_fills_for(home: Path, identity: OwnershipIdentity, fills: list) -> tuple[list[str], Decimal]:

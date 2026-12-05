@@ -116,6 +116,8 @@ def _default_now_us() -> int:
 
 NONCE_FILENAME = "kraken.nonce"
 RATE_LIMIT_MARKER = "EAPI:Rate limit exceeded"
+# Get Tradable Asset Pairs' error for a name it lists no pair under.
+UNKNOWN_PAIR_ERROR = "EQuery:Unknown asset pair"
 DEFAULT_LOT_DECIMALS = 8
 DEFAULT_PRICE_DECIMALS = 5
 
@@ -405,6 +407,10 @@ class RateLimitStop(RuntimeError):
     """Third consecutive rate-limit failure; the adapter stops retrying."""
 
 
+class _PairNotListed(TypeError):
+    """Kraken answered that it lists no pair by the name asked (``UNKNOWN_PAIR_ERROR``)."""
+
+
 class KrakenVenue:
     """Kraken spot adapter.
 
@@ -440,6 +446,8 @@ class KrakenVenue:
         self._order_rows: dict[str, dict | None] = {}
         # AssetPairs entries read, by every name they were asked or listed under.
         self._pairs: dict[str, tuple[str, dict]] = {}
+        # Names AssetPairs answered it does not list.
+        self._unlisted: set[str] = set()
 
     # ---- public protocol surface ----------------------------------------
 
@@ -841,25 +849,35 @@ class KrakenVenue:
             raise RuntimeError("kraken Ticker last price missing")
         return Decimal(str(last[0]))
 
-    def same_pair(self, a: str, b: str) -> bool:
-        """True when Kraken names one pair by both ``a`` and ``b``.
+    def same_pair(self, a: str, b: str) -> bool | None:
+        """Whether Kraken names one pair by both ``a`` and ``b``; ``None`` when it cannot tell.
 
         Kraken's TradesHistory names a trade's pair by its asset-pair key
         (``XXBTZUSD``), while an arm may use the name it was asked for
         (``XBTUSD``). Both resolve through Get Tradable Asset Pairs
         (https://docs.kraken.com/api-reference/market-data/get-tradable-asset-pairs)
-        to one entry. A name AssetPairs does not resolve matches only itself:
-        nothing is guessed. Public reads only; never raises for a read that
-        fails.
+        to one entry. ``True`` when they resolve to the same entry; ``False``
+        when they resolve to different entries, or when Kraken answers that it
+        lists no pair by one of the names (a name it does not list matches only
+        itself). ``None`` when a read fails or its answer resolves neither way:
+        unknown is never reported as a different pair. Public reads only;
+        never raises for a read that fails.
         """
         if a == b:
             return True
         if not a or not b:
             return False
-        try:
-            return self._asset_pair(a)[0] == self._asset_pair(b)[0]
-        except (OSError, RuntimeError, TypeError, ValueError, KeyError):
-            return False
+        keys: list[str | None] = []
+        for name in (a, b):
+            try:
+                keys.append(self._asset_pair(name)[0])
+            except _PairNotListed:
+                return False
+            except (OSError, RuntimeError, TypeError, ValueError, KeyError):
+                keys.append(None)
+        if keys[0] is None or keys[1] is None:
+            return None
+        return keys[0] == keys[1]
 
     def _asset_pair(self, pair: str, *, fresh: bool = False) -> tuple[str, dict]:
         """``(asset-pair key, row)`` of the AssetPairs entry Kraken lists for ``pair``.
@@ -870,12 +888,17 @@ class KrakenVenue:
         is its key, its ``altname`` or its ``wsname``, and nothing else is
         guessed. The entry is remembered under all three names, so comparing
         names reads it once per adapter; ``fresh`` reads it again (order
-        rules always come from a new read).
+        rules always come from a new read). ``_PairNotListed`` when Kraken
+        answers that it lists no such pair; ``TypeError`` when the answer
+        names no entry for ``pair`` otherwise.
         """
         cached = None if fresh else self._pairs.get(pair)
         if cached is not None:
             return cached
-        result = _result(self._public("AssetPairs", {"pair": pair}))
+        if not fresh and pair in self._unlisted:
+            raise _PairNotListed("kraken AssetPairs does not list the pair")
+        payload = self._public("AssetPairs", {"pair": pair})
+        result = _result(payload)
         found: tuple[str, dict] | None = None
         row = result.get(pair)
         if isinstance(row, dict):
@@ -889,7 +912,12 @@ class KrakenVenue:
             if len(named) == 1:
                 found = named[0]
         if found is None:
+            errors = payload.get("error") if isinstance(payload, dict) else None
+            if not result and isinstance(errors, list) and any(UNKNOWN_PAIR_ERROR in str(e) for e in errors):
+                self._unlisted.add(pair)
+                raise _PairNotListed("kraken AssetPairs does not list the pair")
             raise TypeError("kraken AssetPairs did not return the pair")
+        self._unlisted.discard(pair)
         for name in (pair, found[0], found[1].get("altname"), found[1].get("wsname")):
             if isinstance(name, str) and name:
                 self._pairs[name] = found

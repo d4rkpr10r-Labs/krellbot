@@ -13,12 +13,17 @@ Pins:
   under the key, for the requested name or the key; order rules are read
   afresh on every call.
 * ``same_pair`` says two names are one pair only when AssetPairs resolves
-  both to the same entry; a name it cannot resolve matches only itself.
+  both to the same entry, and different pairs when it resolves them apart or
+  Kraken lists no pair by one of them. A read that fails is unknown
+  (``None``), never a different pair.
 * A live ``XBTUSD`` arm's protective-stop fill that Kraken reports on
   ``XXBTZUSD`` is journaled once against the entry that placed it, sells
   nothing, and a close afterwards finds nothing to sell. A sell on
   ``XXBTZUSD`` that cannot be linked holds the arm's exits, as one named
   ``XBTUSD`` would. A fill on another pair is never attributed.
+* When AssetPairs cannot be read, a sell on another name is unresolved: from
+  that snapshot nothing is sold, no stop is re-placed and a close refuses,
+  even with unrelated base in the account, and the next tick attributes it.
 
 The fake answers ``Balance`` under the names the run reads today (``XBT``,
 ``USD``); Kraken's own asset names there (``XXBT``, ``ZUSD``) are a separate
@@ -100,6 +105,7 @@ class DocumentedKraken(FakeKrakenTransport):
 
     AssetPairs and Ticker answer under the asset-pair key, whichever listed
     name was asked; an unlisted name gets Kraken's error and no result.
+    ``asset_pairs_failures`` AssetPairs reads drop as a reset connection does.
     TradesHistory rows (``trades``) name their pair by the key, and
     QueryOrders returns the rows in ``orders`` it is asked for.
     """
@@ -110,10 +116,14 @@ class DocumentedKraken(FakeKrakenTransport):
         self.pairs = {key: dict(row) for key, row in ASSET_PAIRS.items()}
         self.trades: dict[str, dict] = {}
         self.orders: dict[str, dict] = {}
+        self.asset_pairs_failures = 0
 
     def get(self, url: str, headers: dict[str, str] | None = None) -> dict:
         self.gets.append(url)
         endpoint = urlsplit(url).path.rsplit("/", 1)[-1]
+        if endpoint == "AssetPairs" and self.asset_pairs_failures > 0:
+            self.asset_pairs_failures -= 1
+            raise OSError("connection reset")
         if endpoint not in ("AssetPairs", "Ticker"):
             return {"error": [], "result": {}}
         asked = parse_qs(urlsplit(url).query).get("pair", [""])[0]
@@ -239,11 +249,42 @@ def test_same_pair_reads_each_entry_once_per_adapter():
     assert len(_asset_pair_reads(transport)) == 1
 
 
-def test_same_pair_is_false_when_asset_pairs_cannot_be_read():
+def test_same_pair_is_unknown_when_asset_pairs_cannot_be_read():
     venue = _venue(_Unreachable())
 
-    assert venue.same_pair(KEY, PAIR) is False
+    assert venue.same_pair(KEY, PAIR) is None
     assert venue.same_pair(PAIR, PAIR) is True
+
+
+def test_same_pair_is_unknown_when_one_read_drops_and_known_once_it_answers():
+    transport = DocumentedKraken()
+    transport.asset_pairs_failures = 1
+    venue = _venue(transport)
+
+    assert venue.same_pair(KEY, PAIR) is None
+    assert venue.same_pair(KEY, PAIR) is True
+
+
+class _KrakenUnavailable:
+    """A Kraken whose public reads answer with a service error and no result."""
+
+    def get(self, url: str, headers: dict[str, str] | None = None) -> dict:
+        return {"error": ["EService:Unavailable"]}
+
+    def post(self, url: str, form: dict[str, str], headers: dict[str, str]) -> dict:
+        return {"error": ["EService:Unavailable"]}
+
+
+def test_same_pair_is_unknown_when_kraken_answers_with_a_service_error():
+    assert _venue(_KrakenUnavailable()).same_pair(KEY, PAIR) is None
+
+
+def test_a_name_kraken_does_not_list_is_another_pair_even_when_the_other_read_drops():
+    transport = DocumentedKraken()
+    transport.asset_pairs_failures = 1
+    venue = _venue(transport)
+
+    assert venue.same_pair(KEY, "NOPEUSD") is False
 
 
 # ---- a live XBTUSD arm ----------------------------------------------------------------
@@ -511,4 +552,77 @@ def test_a_close_after_a_stop_fill_named_by_its_key_sells_nothing(arm):
 
     assert result.code == "nothing_to_close"
     assert len(arm.adds()) == adds_before
+    assert arm.sells() == []
+
+
+# ---- a sell whose pair cannot be checked ------------------------------------------------
+
+
+def _stop_adds(arm: _Arm) -> list:
+    return [c for c in arm.adds() if c.form.get("ordertype") == "stop-loss"]
+
+
+def test_a_sell_whose_pair_cannot_be_checked_holds_the_exit_until_the_next_tick(arm):
+    qty = arm.enter()
+    adds_before = len(arm.adds())
+    arm.stop_fills()  # the account still holds EXTERNAL XBT that is not the strategy's
+    arm.transport.asset_pairs_failures = 1  # the cold adapter's first AssetPairs read drops
+
+    arm.tick(_bars("13", "10"))  # the pack's exit bar
+
+    record = _bar_record(arm.home, 4 * H)
+    assert record["sells_pair_unresolved"] == ["TSTOP0-AAAAA-BBBBBB"]
+    assert record["intent_refused"] == run.OWNERSHIP_AMBIGUOUS
+    assert Decimal(record["stop_qty"]) == 0
+    assert Decimal(record["exit_qty"]) == 0
+    assert arm.sells() == []  # the exit would have sold external units
+    assert len(arm.adds()) == adds_before
+    assert project_ownership(arm.home, IDENTITY).attributable_qty == qty
+    assert _holds(arm.home) == []  # nothing for an operator to resolve: the next tick checks again
+
+    arm.tick(_bars("13", "10", "9"))  # AssetPairs answers again
+
+    record = _bar_record(arm.home, 5 * H)
+    assert Decimal(record["stop_qty"]) == qty
+    assert record["stop_fill_ids"] == ["TSTOP0-AAAAA-BBBBBB"]
+    assert "sells_pair_unresolved" not in record
+    assert len(_stop_records(arm.home)) == 1
+    assert project_ownership(arm.home, IDENTITY).attributable_qty == 0
+    assert arm.sells() == []
+    assert len(arm.adds()) == adds_before
+
+
+def test_a_sell_whose_pair_cannot_be_checked_places_no_replacement_stop(arm):
+    arm.enter()
+    stops_before = len(_stop_adds(arm))
+    adds_before = len(arm.adds())
+    arm.stop_fills()  # no stop rests now; EXTERNAL XBT remains
+    arm.transport.asset_pairs_failures = 1
+
+    arm.tick(_bars("13"))  # not an exit bar: a missing stop would be re-placed
+
+    assert _bar_record(arm.home, 3 * H)["sells_pair_unresolved"] == ["TSTOP0-AAAAA-BBBBBB"]
+    assert len(_stop_adds(arm)) == stops_before
+    assert len(arm.adds()) == adds_before
+    assert arm.sells() == []
+
+
+def test_a_close_refuses_while_a_sells_pair_cannot_be_checked(arm):
+    arm.enter()
+    arm.stop_fills()
+    arm.transport.asset_pairs_failures = 1
+    adds_before = len(arm.adds())
+    calls_before = len(arm.transport.calls)
+
+    result = run.close_position(
+        venue="kraken",
+        pair=PAIR,
+        confirmation=PAIR,
+        open_venue=lambda _armed: (arm.venue(), lambda *_: _bars("13")),
+        home=arm.home,
+    )
+
+    assert result.code == run.OWNERSHIP_AMBIGUOUS
+    assert len(arm.adds()) == adds_before
+    assert not [c for c in arm.transport.calls[calls_before:] if c.url.endswith(("/CancelOrder", "/CancelAll"))]
     assert arm.sells() == []
