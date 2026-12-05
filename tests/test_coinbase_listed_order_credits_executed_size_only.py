@@ -140,6 +140,36 @@ def test_a_listed_entry_still_working_credits_nothing_until_order_outcome_settle
     assert (outcome.status, outcome.filled_qty) == ("partial", Decimal("0.5"))
 
 
+# Statuses that are neither working nor final: they prove nothing about what may still execute.
+UNRECOGNIZED_STATUS = {
+    "missing": None,
+    "empty": "",
+    "unknown": "UNKNOWN_ORDER_STATUS",
+    "undocumented": "PARTIALLY_SETTLED",
+}
+
+
+def _with_status(row: dict, status: str | None) -> dict:
+    if status is None:
+        row.pop("status")
+    else:
+        row["status"] = status
+    return row
+
+
+@pytest.mark.parametrize("status", UNRECOGNIZED_STATUS.values(), ids=UNRECOGNIZED_STATUS.keys())
+def test_a_listed_entry_with_an_unrecognized_status_credits_nothing_and_order_outcome_stays_unknown(status):
+    row = _with_status(order_record(client_order_id="entry-coid", status="", filled_size="0.5", base_size="2"), status)
+    transport = _listed(row)
+    venue = _venue(transport)
+
+    ref = venue.place_entry_with_stop("entry-coid", Decimal(2), Decimal(6), pair=PAIR)
+
+    assert ref.filled_qty == Decimal(0)  # only a final status proves the executed size is the whole of it
+    assert _order_posts(transport) == []
+    assert venue.order_outcome("entry-coid", pair=PAIR).status == "unknown"
+
+
 def test_a_listed_resting_stop_reports_nothing_executed():
     transport = _listed(
         order_record(
@@ -365,6 +395,36 @@ def test_a_listed_entry_still_working_is_reconciled_and_its_final_size_credited_
     assert ENTRY_COID in {o.coid for o in read_obligations(armed_home).unresolved}
 
     # The order completes at 0.8: only the 0.3 not yet credited is added, and once.
+    transport.row = order_record(client_order_id=ENTRY_COID, status="FILLED", filled_size="0.8", base_size="0.8")
+    _tick(armed_home, transport)
+    _tick(armed_home, transport)
+    assert _credited(armed_home) == Decimal("0.8")
+    assert project_ownership(armed_home, IDENTITY).attributable_qty == Decimal("0.8")
+    assert _entry_sends(transport) == []  # the entry's coid is never sent again
+
+
+@pytest.mark.parametrize("status", UNRECOGNIZED_STATUS.values(), ids=UNRECOGNIZED_STATUS.keys())
+def test_a_listed_entry_with_an_unrecognized_status_is_held_until_its_record_is_final(armed_home, status):
+    transport = _HistoryShowsItLate(
+        _with_status(order_record(client_order_id=ENTRY_COID, status="", filled_size="0.5", base_size="0.8"), status),
+        product=dict(PRODUCT),
+        accounts=ACCOUNTS,
+    )
+
+    # The dispatch finds the coid listed with a status it cannot read: nothing is credited,
+    # and the entry is held for order_outcome.
+    _tick(armed_home, transport)
+    assert transport.product_lookups >= 2
+    assert _credited(armed_home) == 0
+    assert ENTRY_COID in _marked(armed_home)
+    assert ENTRY_COID in {o.coid for o in read_obligations(armed_home).unresolved}
+
+    # order_outcome reads the same row as unknown, so the hold stays and nothing is credited.
+    _tick(armed_home, transport)
+    assert _credited(armed_home) == 0
+    assert ENTRY_COID in {o.coid for o in read_obligations(armed_home).unresolved}
+
+    # Once the record shows a final status, its executed size is credited, and once.
     transport.row = order_record(client_order_id=ENTRY_COID, status="FILLED", filled_size="0.8", base_size="0.8")
     _tick(armed_home, transport)
     _tick(armed_home, transport)
