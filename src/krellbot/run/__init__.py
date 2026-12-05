@@ -77,7 +77,7 @@ from krellbot.execution import obligations as kb_obligations
 from krellbot.pack import evaluate as kb_evaluate
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle as Candle
-from krellbot.run.reconcile import OwnershipIdentity, project_ownership, stop_fill_history
+from krellbot.run.reconcile import OwnershipIdentity, project_ownership, stop_fill_history, stop_order_credit
 from krellbot.storage import live_marker
 from krellbot.storage.database import OperationalStore, StoreError, StoreFull
 from krellbot.storage.outbox import (
@@ -761,7 +761,7 @@ def tick(
             # tick's own snapshot) is a decrease the journal has not recorded
             # yet. It is recorded below with its fill ids, exactly once.
             arm_fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], armed.pair)
-            stop_fill_ids, stop_fill_qty = _stop_fills_for(home, identity, arm_fills)
+            stop_fill_ids, stop_fill_qty, stop_fill_matches = _stop_fills_matched(home, identity, arm_fills)
             journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
             # A sell whose pair the venue could not check this tick may be this
             # arm's stop. Until it can, what the arm owns is not known: nothing
@@ -1271,6 +1271,7 @@ def tick(
                     "exit_qty": str(exit_qty),
                     "stop_qty": str(stop_fill_qty),
                     **({"stop_fill_ids": stop_fill_ids} if stop_fill_ids else {}),
+                    **({"stop_fill_matches": stop_fill_matches} if stop_fill_matches else {}),
                     **({"exits_held_by": exits_held_by} if exits_held_by else {}),
                     **({"exits_pending": exits_pending} if exits_pending else {}),
                     **({"sells_pair_unresolved": pair_unresolved} if pair_unresolved else {}),
@@ -1927,10 +1928,14 @@ def _close_locked(
         # A stop fill first seen after the cancel sold units this arm owned, even
         # when other base arrived meanwhile and the balance did not drop. Fills
         # seen before the cancel are already off ``owned``, so they are not
-        # taken off again.
-        _new_ids, new_stop_qty = _stop_fills_for(
-            home, identity, [f for f in after_fills if getattr(f, "id", "") not in seen_stop_ids]
+        # taken off again: the new quantity is what all of them take off less
+        # what those seen before took off, so a repaired stop's credit by
+        # order (``stop_qty_unmatched``) is matched once across both reads.
+        _ids, after_stop_qty = _stop_fills_for(home, identity, after_fills)
+        _ids, seen_stop_qty = _stop_fills_for(
+            home, identity, [f for f in after_fills if getattr(f, "id", "") in seen_stop_ids]
         )
+        new_stop_qty = max(after_stop_qty - seen_stop_qty, Decimal(0))
         if new_stop_qty > 0 and new_stop_qty >= owned and new_stop_qty < attributed:
             # The stop sold all the balance showed of the position, but the
             # journal attributes more. A balance short of the journal is no
@@ -1950,7 +1955,7 @@ def _close_locked(
             # Only the balance says nothing is left, and it cannot tell what took the base.
             _clear_closed_marker(home, armed, int(now))  # a refusal writes nothing
             return ClosePositionResult(code="nothing_to_close", mode=mode)
-    stop_fill_ids, stop_fill_qty = _stop_fills_for(home, identity, after_fills)
+    stop_fill_ids, stop_fill_qty, stop_fill_matches = _stop_fills_matched(home, identity, after_fills)
     coid = coid_for(
         pack_id=armed.pack_id,
         pack_version=armed.pack_version,
@@ -2013,6 +2018,7 @@ def _close_locked(
             "exit_qty": str(sold),
             "stop_qty": str(stop_fill_qty),
             **({"stop_fill_ids": stop_fill_ids} if stop_fill_ids else {}),
+            **({"stop_fill_matches": stop_fill_matches} if stop_fill_matches else {}),
             "owned_qty_after": str(owned - sold),
             "entries_paused": True,
             "kill_switch": live_gate.kill_state(home).engaged,
@@ -2194,7 +2200,7 @@ def _resolve_obligations(
             venue=venue,
             journal=journal,
             now=now,
-            fills=getattr(snap, "recent_fills", None) or [],
+            fills=_intent_fills(venue_obj, snap, intent),
         ):
             continue  # no durable owner context: never assign it to whoever is armed now
         if outcome.status == "absent" and outcome.authoritative:
@@ -2215,16 +2221,30 @@ def _resolve_obligations(
             )
 
 
+def _intent_fills(venue_obj: Any, snap: Any, intent) -> list:
+    """The snapshot's recent fills, named as the intent's pair where the venue confirms it (``_fills_named_as``)."""
+    fills = list(getattr(snap, "recent_fills", None) or [])
+    if intent.kind != "stop" or not intent.pair:
+        return fills
+    named, _unresolved = _fills_named_as(venue_obj, fills, intent.pair)
+    return named
+
+
 def _account_intent(
     home: Path, intent, outcome: OrderOutcome, *, venue: str, journal, now: float, fills: list = ()
 ) -> bool:
     """Journal the executed quantity of ``intent`` once; False without owner context.
 
-    For a repaired stop, ``fills`` (the venue snapshot's recent fills) gives
-    the fills that name its coid. Their ids are journaled with its
-    ``stop_qty`` (``stop_fill_ids``), so the tick's ``_stop_fills_for`` skips
-    them. One the tick has already credited as this identity's stop fill is
-    part of what was journaled, so it is never counted twice.
+    For a repaired stop, ``fills`` (the venue snapshot's recent fills, named
+    as the intent's pair where the venue confirms it) gives the fills that
+    name its coid. Their ids are journaled with its ``stop_qty``
+    (``stop_fill_ids``), so the tick's ``_stop_fills_for`` skips them. The
+    part of a fill the tick already took off as this identity's stop fill is
+    part of what was journaled, so it is never counted twice. The part of
+    ``stop_qty`` no fill id explains yet (the order record showed the
+    execution before the fill was visible) is journaled as
+    ``stop_qty_unmatched``: a fill naming the stop seen later is matched
+    against it rather than taken off again.
     """
     field = _QTY_FIELD_FOR_INTENT.get(intent.kind or "")
     if field is None or intent.pack_id is None or intent.mode is None:
@@ -2232,16 +2252,21 @@ def _account_intent(
     already, already_ids = _accounted_for(home, intent.coid, field)
     has_record = already > 0 or bool(already_ids) or _has_resolved_record(home, intent.coid)
     used_ids: list[str] = []
+    used_qty = Decimal(0)
     if intent.kind == "stop":
         identity = OwnershipIdentity(pack_id=intent.pack_id, venue=venue, pair=intent.pair, mode=intent.mode)
         _order_coids, credited = stop_fill_history(home, identity)
+        _credit, matched = stop_order_credit(home, identity)
         for fill_id, qty in _fills_naming(intent, fills):
             if fill_id in already_ids or fill_id in used_ids:
                 continue
             if fill_id in credited:
-                already += qty  # the tick credited it as this stop's fill
+                # The tick took this fill off, less any part it matched against
+                # this stop's earlier credit by order, which ``already`` holds.
+                already += max(qty - matched.get(fill_id, Decimal(0)), Decimal(0))
             else:
                 used_ids.append(fill_id)
+                used_qty += qty
     delta = outcome.filled_qty - already
     if delta <= 0 and has_record:
         return True
@@ -2264,6 +2289,9 @@ def _account_intent(
         new_ids = list(dict.fromkeys(new_ids))
         if new_ids:
             detail["stop_fill_ids"] = new_ids
+        unmatched = delta - used_qty if not outcome.fill_ids else Decimal(0)
+        if unmatched > 0:
+            detail["stop_qty_unmatched"] = str(unmatched)
     journal(
         {
             "ts": int(now),
@@ -2572,6 +2600,12 @@ def _fills_named_as(venue_obj: Any, fills: list, pair: str) -> tuple[list, list[
 
 
 def _stop_fills_for(home: Path, identity: OwnershipIdentity, fills: list) -> tuple[list[str], Decimal]:
+    """The ids and quantity of ``_stop_fills_matched``, for a caller that journals no matches."""
+    ids, qty, _matches = _stop_fills_matched(home, identity, fills)
+    return ids, qty
+
+
+def _stop_fills_matched(home: Path, identity: OwnershipIdentity, fills: list) -> tuple[list[str], Decimal, list[dict]]:
     """Stop fills of this identity's own orders that the journal has not accounted.
 
     A fill counts only when the venue reports which order it executed
@@ -2579,11 +2613,20 @@ def _stop_fills_for(home: Path, identity: OwnershipIdentity, fills: list) -> tup
     without that link are never attributed. A fill once held as unlinkable
     (``_hold_unlinked_sells``) is accounted only through the operator's
     resolve of that hold, so a later link never counts it a second time.
+
+    A repaired stop settled from its order record before its fill was
+    visible already took that quantity off (``stop_qty_unmatched``). A fill
+    naming that order is matched against what is left of it first: its id is
+    returned so it is journaled as accounted, but only the part beyond that
+    credit is in the quantity, and the match is returned for the same record
+    (``stop_fill_matches``). Returns the ids, that quantity and the matches.
     """
     order_coids, accounted = stop_fill_history(home, identity)
+    credit, _matched = stop_order_credit(home, identity)
     held: set[str] | None = None
     ids: list[str] = []
     qty = Decimal(0)
+    matches: list[dict] = []
     for fill in fills:
         order_coid = getattr(fill, "order_coid", None)
         fill_id = getattr(fill, "id", "")
@@ -2596,8 +2639,15 @@ def _stop_fills_for(home: Path, identity: OwnershipIdentity, fills: list) -> tup
         if _unlinked_sell_coid(identity, fill_id) in held:
             continue
         ids.append(fill_id)
-        qty += Decimal(str(fill.qty))
-    return ids, qty
+        fill_qty = Decimal(str(fill.qty))
+        left = credit.get(order_coid, Decimal(0))
+        if left > 0 and fill_qty > 0:
+            covered = min(left, fill_qty)
+            credit[order_coid] = left - covered
+            matches.append({"fill_id": fill_id, "coid": order_coid, "qty": str(covered)})
+            fill_qty -= covered
+        qty += fill_qty
+    return ids, qty, matches
 
 
 class _HoldNotSent(Exception):

@@ -11,7 +11,14 @@ quantity once:
 * when the stop filled in full before the next tick;
 * when it filled partly, then the rest before a later tick;
 * when it kept filling between the tick's two venue reads, so the tick
-  credited a fill before the obligation was settled.
+  credited a fill before the obligation was settled;
+* when the order record showed the execution before the fill was listed, so
+  the obligation was settled with no fill to name: the part no fill explains
+  is journaled as ``stop_qty_unmatched``, and the fill the tick sees later is
+  matched against it (``stop_fill_matches``) instead of being taken off
+  again, in full or in part;
+* when Kraken names the fill's pair by its asset-pair key: the fill is named
+  as the arm's pair before it is matched to the stop, as the tick names it.
 
 Nothing is sold, and the external units stay. Both venues run on the fake
 exchanges of ``test_live_missing_stop_is_replaced_not_sold`` (orders kept by
@@ -22,7 +29,9 @@ True in source.
 
 from __future__ import annotations
 
+import dataclasses
 from decimal import Decimal
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fakes.live_grant import write_grant
@@ -31,6 +40,7 @@ from krellbot import run
 from krellbot.execution.obligations import read_obligations
 from tests.test_live_missing_stop_is_replaced_not_sold import (
     EXTERNAL,
+    KRAKEN_PAIR,
     H,
     _arm,
     _bars,
@@ -39,6 +49,7 @@ from tests.test_live_missing_stop_is_replaced_not_sold import (
     _CoinbaseLive,
     _identity,
     _kraken_trade,
+    _KrakenExchange,
     _KrakenLive,
     _owned,
     _records,
@@ -204,4 +215,126 @@ def test_a_stop_that_rests_after_a_lost_reply_still_credits_its_later_fill_once(
     assert _tick(live, _bars("13", "14", "15")) == 0
 
     assert [(r["coid"], r["outcome"]) for r in _resolutions(live.home)] == [(stop_coid, "open")]
+    _assert_counted_once(live, stop_coid)
+
+
+def _venue_listing_the_stops_fills_late(live, stop_coid: str):
+    """A venue whose first snapshot lists no fill naming the stop; its order record already shows them."""
+    venue = live.make_venue()
+    real_snapshot = venue.snapshot
+    reads: list[int] = []
+
+    def snapshot():
+        reads.append(1)
+        truth = real_snapshot()
+        if len(reads) == 1:
+            return dataclasses.replace(truth, recent_fills=[f for f in truth.recent_fills if f.order_coid != stop_coid])
+        return truth
+
+    venue.snapshot = snapshot
+    return venue
+
+
+def test_a_stop_fill_listed_only_after_its_order_settled_the_stop_is_counted_once(live):
+    stop_coid = _lose_the_stop_reply(live)
+    live.execute_stop()
+
+    assert _tick(live, _bars("13", "14"), _venue_listing_the_stops_fills_late(live, stop_coid)) == 0
+    assert _stop_qty_total(live) == live.qty, "the fill seen after the stop was settled is not taken off again"
+
+    [settled] = [r for r in _records(live.home) if r.get("resolved_coid") == stop_coid]
+    assert Decimal(settled["stop_qty"]) == live.qty
+    assert "stop_fill_ids" not in settled  # no fill named the stop when it was settled
+    assert Decimal(settled["stop_qty_unmatched"]) == live.qty
+    [matching] = [r for r in _records(live.home) if r.get("stop_fill_matches")]
+    assert Decimal(matching["stop_qty"]) == 0
+    assert set(matching["stop_fill_ids"]) == _fill_ids_naming(live, stop_coid)
+    assert sum((Decimal(m["qty"]) for m in matching["stop_fill_matches"]), Decimal(0)) == live.qty
+    assert {m["coid"] for m in matching["stop_fill_matches"]} == {stop_coid}
+
+    assert _tick(live, _bars("13", "14", "15")) == 0
+    assert _tick(live, _bars("13", "14", "15", "16")) == 0
+    _assert_counted_once(live, stop_coid)
+
+
+def test_a_partial_stop_fill_listed_after_its_order_settled_it_and_the_rest_are_counted_once(live):
+    stop_coid = _lose_the_stop_reply(live)
+    first = live.qty * 2 / 5
+    _execute_stop_part(live, first, fill_id="FILL-PART-1")
+
+    assert _tick(live, _bars("13", "14"), _venue_listing_the_stops_fills_late(live, stop_coid)) == 0
+    assert _stop_qty_total(live) == first
+    assert _owned(live) == live.qty - first
+    assert _unresolved(live.home) == {stop_coid: "stop"}
+
+    _execute_stop_part(live, live.qty - first, fill_id="FILL-PART-2")
+    assert _tick(live, _bars("13", "14", "15")) == 0
+    assert _tick(live, _bars("13", "14", "15", "16")) == 0
+
+    _assert_counted_once(live, stop_coid)
+
+
+# Kraken lists a pair under its asset-pair key, which can differ from the name
+# the arm uses (``XXBTZUSD`` for ``XBTUSD``), and names TradesHistory trades by
+# that key. The fake lists the arm's pair this way.
+ASSET_PAIR_KEY = "XSUIZUSD"
+
+
+class _KrakenNamingTradesByKey(_KrakenExchange):
+    """AssetPairs and Ticker answer under the asset-pair key; trades name their pair by it."""
+
+    def get(self, url: str, headers: dict[str, str] | None = None) -> dict:
+        endpoint = urlsplit(url).path.rsplit("/", 1)[-1]
+        asked = parse_qs(urlsplit(url).query).get("pair", [""])[0]
+        if endpoint not in ("AssetPairs", "Ticker") or asked not in (KRAKEN_PAIR, ASSET_PAIR_KEY):
+            return super().get(url, headers)
+        self.gets.append(url)
+        if endpoint == "Ticker":
+            return {"error": [], "result": {ASSET_PAIR_KEY: {"c": [self._ticker_last, "1"]}}}
+        row = {
+            "altname": KRAKEN_PAIR,
+            "wsname": "SUI/USD",
+            "ordermin": "0.01",
+            "costmin": "0.5",
+            "lot_decimals": 5,
+            "pair_decimals": 4,
+        }
+        return {"error": [], "result": {ASSET_PAIR_KEY: row}}
+
+    def post(self, url: str, form: dict[str, str], headers: dict[str, str]) -> dict:
+        reply = super().post(url, form, headers)
+        if url.endswith("/TradesHistory"):
+            trades = reply["result"]["trades"]
+            reply["result"]["trades"] = {tid: {**trade, "pair": ASSET_PAIR_KEY} for tid, trade in trades.items()}
+        return reply
+
+
+@pytest.fixture
+def kraken_by_key(home, monkeypatch, live_capable_release):
+    """The Kraken arm of ``live``, on a Kraken that names its trades' pair by the asset-pair key."""
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+    write_grant(home, venue="kraken", pair=KRAKEN_PAIR)
+    _arm(home, venue="kraken", pair=KRAKEN_PAIR)
+    _seed_owned(home, venue="kraken", pair=KRAKEN_PAIR, qty=_KrakenLive.qty)
+    live = _KrakenLive(home)
+    live.exchange = _KrakenNamingTradesByKey(base=live.qty + EXTERNAL)
+    return live
+
+
+def test_a_stop_fill_named_by_the_asset_pair_key_is_counted_once(kraken_by_key):
+    live = kraken_by_key
+    stop_coid = _lose_the_stop_reply(live)
+    live.execute_stop()
+    fills = [f for f in live.make_venue().snapshot().recent_fills if f.order_coid == stop_coid]
+    assert {f.pair for f in fills} == {ASSET_PAIR_KEY}
+
+    assert _tick(live, _bars("13", "14")) == 0
+    assert _stop_qty_total(live) == live.qty, "the fill is not taken off again once the tick names it"
+
+    [settled] = [r for r in _records(live.home) if r.get("resolved_coid") == stop_coid]
+    assert Decimal(settled["stop_qty"]) == live.qty
+    assert settled["stop_fill_ids"] == sorted(f.id for f in fills), "the fill is named as the arm's pair"
+    assert "stop_qty_unmatched" not in settled
+
+    assert _tick(live, _bars("13", "14", "15")) == 0
     _assert_counted_once(live, stop_coid)

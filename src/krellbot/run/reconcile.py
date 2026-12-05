@@ -207,6 +207,56 @@ def stop_fill_history(home: Path, identity: OwnershipIdentity) -> tuple[set[str]
     return order_coids, accounted
 
 
+def stop_order_credit(home: Path, identity: OwnershipIdentity) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
+    """Return, per order coid, stop quantity credited by order that no fill id explains yet.
+
+    Also returns the fill ids already matched against such credit, with the
+    quantity matched. A repaired stop settled from the venue's order record
+    (``_resolve_obligations``) may be journaled before its fill is visible:
+    that record writes the part no fill id explains as
+    ``stop_qty_unmatched``. A fill naming that order seen later is matched
+    against it (``stop_fill_matches``) instead of being credited again. Only
+    those two fields count, and only on records whose identity is
+    established, as in ``stop_fill_history``. An unreadable match consumes
+    all of its order's credit, so uncertainty never keeps a decrease out.
+    """
+    credit: dict[str, Decimal] = {}
+    matched: dict[str, Decimal] = {}
+    spent: set[str] = set()
+    expected = (identity.venue, identity.pair, identity.mode)
+    for rec in _tick_records(home):
+        if rec.get("pack") != identity.pack_id:
+            continue
+        detail = rec.get("detail")
+        if not isinstance(detail, dict):
+            continue
+        recorded = (_text(rec.get("venue")), _text(detail.get("pair")), _record_mode(detail))
+        if recorded != expected:
+            continue
+        coid = _text(detail.get("resolved_coid"))
+        unmatched = _qty(detail, "stop_qty_unmatched")
+        if coid is not None and unmatched:
+            credit[coid] = credit.get(coid, Decimal(0)) + unmatched
+        matches = detail.get("stop_fill_matches")
+        if not isinstance(matches, list):
+            continue
+        for match in matches:
+            if not isinstance(match, dict):
+                continue
+            order = _text(match.get("coid"))
+            fill_id = _text(match.get("fill_id"))
+            if order is None or fill_id is None:
+                continue
+            qty = _qty(match, "qty")
+            if qty is None:
+                spent.add(order)
+                continue
+            credit[order] = credit.get(order, Decimal(0)) - qty
+            matched[fill_id] = matched.get(fill_id, Decimal(0)) + qty
+    left = {coid: max(qty, Decimal(0)) for coid, qty in credit.items() if coid not in spent}
+    return {coid: qty for coid, qty in left.items() if qty > 0}, matched
+
+
 def reconcile_owned_qty(
     home: Path,
     identity: OwnershipIdentity,
