@@ -48,7 +48,9 @@ from tests.test_krell_suggested_replies import reply_with
 pytestmark = pytest.mark.usefixtures("fresh_keyring")
 
 # Distinctive answers: if either string shows up anywhere, an answer leaked.
-BUDGET = "7777"
+# Each holds letters that are not hex digits, so none can turn up by chance
+# inside a sha256 in the home export's manifest.
+BUDGET = "7777-usd-zq"
 GOALS = "retire-on-a-yacht-zq"
 RISK = "all-in-zq-tolerance"
 ANSWERS = (BUDGET, GOALS, RISK)
