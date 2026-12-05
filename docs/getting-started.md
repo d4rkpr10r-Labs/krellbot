@@ -151,9 +151,9 @@ Run Krellbot in a container or on DigitalOcean, paper only and with no exchange 
 1. Open **Settings → This computer** and find **Diagnostic report**. Press
    **Prepare report**.
 2. Under **What happened?**, write the steps that led to the problem.
-3. Read the preview. The report holds your build, your operating system, the
-   scheduler's status and your recent paper checks. It holds no keys and no
-   balances.
+3. Read the preview. Krellbot fills in your build, your operating system, the
+   scheduler's status and your recent paper checks, with no keys and no
+   balances. What you wrote under **What happened?** goes in word for word.
 4. Press **Download report**. It saves `krellbot-diagnostic-report.json`.
 5. Open a new issue on
    [GitHub Issues](https://github.com/d4rkpr10r-Labs/krellbot/issues) and
@@ -161,9 +161,13 @@ Run Krellbot in a container or on DigitalOcean, paper only and with no exchange 
 
 If the problem involves alerts, orders or runs, the report also offers an
 **Operations section**. It downloads as a separate file, which you can attach
-too. If the workstation won't open at all, run `krellbot doctor` in a terminal
-and paste what it prints into the issue.
+too. It lists your alerts, any unresolved orders, and each paper run's
+exchange, pair and strategy, with no keys and no balances. If the workstation
+won't open at all, run `krellbot doctor` in a terminal and paste what it
+prints into the issue.
 
+A GitHub issue is public. Before you attach anything, read both downloaded
+files and what you wrote, and take out anything you don't want to share.
 Never put an exchange key, an AI key, a license key or an exchange account id
 in an issue.
 
