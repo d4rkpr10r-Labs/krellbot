@@ -173,6 +173,8 @@ function build(draft: Draft, loaded: UserPolicy): Built {
       schema_version: "2",
       allow_paper_arm: draft.allow_paper_arm,
       // Not editable here: sent back exactly as the engine reported them.
+      // With the read's digest, the engine leaves a flag the file does not
+      // set unset, so a first save never writes "allow_live": true (D17).
       allow_live: loaded.allow_live,
       allow_key_export: loaded.allow_key_export,
       agents: {
