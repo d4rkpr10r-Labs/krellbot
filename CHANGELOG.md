@@ -38,6 +38,12 @@ Run
 Look and feel
 - Flatter screens on Workspace and Settings, aligned settings fields, and short motion that matches krellbot.dev.
 
+### If you go back to an older version
+
+- Saving Settings → Agents & limits now writes only what you changed, so it never writes "live allowed" into your policy file on its own. A policy file saved that way uses a new format (`schema_version` "3") that older versions of Krellbot cannot read.
+- An older version treats that file as invalid. Until you press Reset under Settings → Agents & limits, it refuses to start paper runs or export keys, and locks Krell and MCP clients out.
+- Reset in an older version puts your agent limits back to their defaults and sets live trading to off. Write your limits down before you go back, and set them again after the reset.
+
 ### Fixed
 
 - Portfolio profit and loss now matches the paper wallet to the cent.

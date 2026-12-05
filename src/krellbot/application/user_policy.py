@@ -28,6 +28,22 @@ file's digest, and passes it back to :func:`save_policy` as
 ``expected_digest``. The save is then refused (:data:`CODE_POLICY_CHANGED`)
 if the file changed since that read, so an editor showing an old read can
 never write it back over a policy the operator changed since.
+
+A save that names its read (``expected_digest``) writes only what the person
+changed: a flag that read gave from the defaults, sent back unchanged, stays
+unset. So the first save from Settings on a home with no file never writes an
+explicit ``"allow_live": true`` (D17). A file that leaves any of the three
+top-level flags (``allow_paper_arm``, ``allow_live``, ``allow_key_export``)
+unset is written as schema "3": a v2 file in which those flags may be
+absent, each then reading as its no-file default. Every other save, and every
+save without a digest, writes schema "2" with every flag, as before.
+
+Schema "3" is only a file format; save payloads and the API stay v1 or v2. A
+v2 file must still set every flag: one that leaves a flag out is malformed
+and fails closed, as it always did, so no file written before schema "3"
+changes meaning. A build from before schema "3" reads a "3" file as
+malformed and fails closed in the same way (all three actions denied, agents
+locked out) until the policy is saved again from that build.
 """
 
 from __future__ import annotations
@@ -51,7 +67,15 @@ POLICY_FILENAME = "user-policy.json"
 
 _V1_VERSIONS: tuple[object, ...] = (1, "1")
 _V2_VERSIONS: tuple[object, ...] = (2, "2")
+# A v2 file that leaves top-level flags unset: written only by a save that
+# kept a flag at its no-file default (D17), and accepted only from the file.
+SPARSE_FILE_VERSION = "3"
+_SPARSE_VERSIONS: tuple[object, ...] = (3, SPARSE_FILE_VERSION)
 _V2_KEYS: frozenset[str] = frozenset({"schema_version", "allow_paper_arm", "allow_live", "allow_key_export", "agents"})
+# The top-level flags a schema "3" file may leave unset (each then reads as
+# its no-file default), and the keys it must always carry.
+_FLAGS: tuple[str, ...] = ("allow_paper_arm", "allow_live", "allow_key_export")
+_V2_REQUIRED_KEYS: frozenset[str] = _V2_KEYS - frozenset(_FLAGS)
 
 ACTION_PAPER_ARM = "paper_arm"
 ACTION_LIVE = "live"
@@ -328,16 +352,26 @@ def _parse_agents(raw: object) -> AgentLimits | None:
         return None
 
 
-def _parse_payload(data: object, *, v1_agents: AgentLimits = DEFAULT_AGENT_LIMITS) -> UserPolicy | None:
+def _parse_payload(
+    data: object,
+    *,
+    v1_agents: AgentLimits = DEFAULT_AGENT_LIMITS,
+    from_file: bool = False,
+) -> UserPolicy | None:
     """Parse a v1 or v2 payload; ``None`` when malformed.
 
     A v1 payload has no ``agents`` object and gets ``v1_agents``. A v2 payload
     has exactly the v2 top-level keys and a well-formed ``agents`` object.
+    With ``from_file`` (the file being read, never a payload being saved), a
+    schema "3" payload is accepted too: the v2 keys, of which any of
+    :data:`_FLAGS` may be left out and then take their :data:`DEFAULT_POLICY`
+    values.
     """
     if not isinstance(data, dict):
         return None
     version = data.get("schema_version")
     agents: AgentLimits | None
+    defaults: dict[str, object] = {}
     if version in _V1_VERSIONS:
         if "agents" in data:
             return None
@@ -346,11 +380,16 @@ def _parse_payload(data: object, *, v1_agents: AgentLimits = DEFAULT_AGENT_LIMIT
         if set(data) != _V2_KEYS:
             return None
         agents = _parse_agents(data["agents"])
+    elif from_file and version in _SPARSE_VERSIONS:
+        if not _V2_REQUIRED_KEYS <= set(data) <= _V2_KEYS:
+            return None
+        defaults = {flag: getattr(DEFAULT_POLICY, flag) for flag in _FLAGS if flag not in data}
+        agents = _parse_agents(data["agents"])
     else:
         return None
-    paper = _parse_bool(data.get("allow_paper_arm"))
-    live = _parse_bool(data.get("allow_live"))
-    keys = _parse_bool(data.get("allow_key_export"))
+    paper = _parse_bool(data.get("allow_paper_arm", defaults.get("allow_paper_arm")))
+    live = _parse_bool(data.get("allow_live", defaults.get("allow_live")))
+    keys = _parse_bool(data.get("allow_key_export", defaults.get("allow_key_export")))
     if paper is None or live is None or keys is None or agents is None:
         return None
     return UserPolicy(
@@ -366,9 +405,17 @@ def _digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _encode(policy: UserPolicy) -> bytes:
-    """The exact bytes :func:`save_policy` writes for ``policy``."""
-    return (json.dumps(policy.to_dict(), sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+def _encode(policy: UserPolicy, *, unset: frozenset[str] = frozenset()) -> bytes:
+    """The exact bytes :func:`save_policy` writes for ``policy``.
+
+    With ``unset`` flags, those are left out and the file is schema "3", so
+    no reader that predates it can take the file for a complete v2 file.
+    """
+    payload = policy.to_dict()
+    if unset:
+        payload = {key: value for key, value in payload.items() if key not in unset}
+        payload["schema_version"] = SPARSE_FILE_VERSION
+    return (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
 
 
 @dataclass(frozen=True)
@@ -377,12 +424,15 @@ class _LoadResult:
     invalid: bool
     # The digest of the bytes ``policy`` was read from.
     digest: str = DIGEST_ABSENT
+    # The flags the file does not set, so ``policy`` gives them their
+    # defaults: every flag when there is no file, none when it is invalid.
+    unset: frozenset[str] = frozenset()
 
 
 def _load(home: Path) -> _LoadResult:
     path = policy_path(home)
     if not path.exists():
-        return _LoadResult(DEFAULT_POLICY, False)
+        return _LoadResult(DEFAULT_POLICY, False, unset=frozenset(_FLAGS))
     try:
         raw_bytes = path.read_bytes()
     except OSError:
@@ -392,10 +442,11 @@ def _load(home: Path) -> _LoadResult:
         raw = json.loads(raw_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return _LoadResult(_INVALID_POLICY, True, digest)
-    parsed = _parse_payload(raw)
+    parsed = _parse_payload(raw, from_file=True)
     if parsed is None:
         return _LoadResult(_INVALID_POLICY, True, digest)
-    return _LoadResult(parsed, False, digest)
+    unset = frozenset(flag for flag in _FLAGS if flag not in raw)
+    return _LoadResult(parsed, False, digest, unset)
 
 
 @dataclass(frozen=True)
@@ -495,13 +546,19 @@ def save_policy(
     clock: Any | None = None,
     expected_digest: str | None = None,
 ) -> PolicyDecision:
-    """Persist the operator policy (always as schema "2") and audit the change.
+    """Persist the operator policy (as schema "2", or "3" with flags unset) and audit the change.
 
     ``policy`` is a :class:`UserPolicy` or a v1 or v2 payload dict. A v1
     payload keeps the agent limits already on disk (the defaults when the
     file is missing or malformed), because a v1 writer knows nothing about
     them. No-op writes (byte-identical payload) still return ok but do not
     append a second audit row.
+
+    With ``expected_digest``, the save writes only what the person changed:
+    a flag the file does not set (so the read gave its default), sent back
+    with that default, stays unset, and the file is then schema "3". The
+    first save over no file therefore writes no ``allow_live`` (D17).
+    Without a digest every flag is written, as schema "2".
 
     With ``expected_digest`` (from :func:`read_policy`), the save is refused
     with :data:`CODE_POLICY_CHANGED`, writing and journaling nothing, unless
@@ -529,7 +586,12 @@ def save_policy(
     # When the file was missing, before is DEFAULT; still audit the write.
     path = policy_path(home)
     home.mkdir(parents=True, exist_ok=True)
-    encoded = _encode(parsed)
+    # The save names its read, so a flag that read gave from the defaults and
+    # that comes back unchanged is not the person's change: it stays unset.
+    keep_unset: frozenset[str] = frozenset()
+    if expected_digest is not None:
+        keep_unset = frozenset(flag for flag in current.unset if getattr(parsed, flag) == getattr(DEFAULT_POLICY, flag))
+    encoded = _encode(parsed, unset=keep_unset)
 
     previous_bytes: bytes | None
     previous_digest = DIGEST_ABSENT
