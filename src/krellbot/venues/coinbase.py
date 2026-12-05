@@ -792,9 +792,27 @@ def _open_from_coinbase(raw: dict) -> OpenOrder | None:
 
 
 def _ref_from_coinbase(raw: dict, coid: str) -> OrderRef:
+    """The ``OrderRef`` of a listed order row, crediting only what it executed.
+
+    ``filled_qty`` is the row's ``filled_size``, the executed size
+    (https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/orders/list-orders).
+    "0", a missing field or an unreadable one means nothing executed, never
+    the requested ``base_size``: a fresh dispatch that finds its coid already
+    listed (``place_entry_with_stop``, ``place_stop``) credits only that.
+
+    Only a row with a final ``status`` (FILLED, CANCELLED, EXPIRED or FAILED)
+    credits its executed size here. A row still working (PENDING, QUEUED,
+    OPEN or CANCEL_QUEUED) may execute more after this read, and a missing
+    or unrecognized status proves nothing, so either credits nothing even
+    with part of it executed. The caller then holds the coid as an unresolved
+    intent, as for any live acknowledgement without a fill, and
+    ``order_outcome`` settles what executed once the record shows a status
+    it recognizes, without resending.
+    """
     order = _open_from_coinbase(raw)
     qty = order.qty if order is not None else Decimal(0)
-    filled = _optional_decimal(raw.get("filled_size")) or qty
+    status = str(raw.get("status") or "").upper()
+    filled = (_executed_qty(raw) or Decimal(0)) if status in _FINAL_ORDER_STATUSES else Decimal(0)
     return OrderRef(
         id=str(raw.get("order_id", "")),
         coid=coid,
