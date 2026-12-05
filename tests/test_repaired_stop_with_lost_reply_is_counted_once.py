@@ -218,8 +218,8 @@ def test_a_stop_that_rests_after_a_lost_reply_still_credits_its_later_fill_once(
     _assert_counted_once(live, stop_coid)
 
 
-def _venue_listing_the_stops_fills_late(live, stop_coid: str):
-    """A venue whose first snapshot lists no fill naming the stop; its order record already shows them."""
+def _venue_listing_the_stops_fills_late(live, stop_coid: str, *, hidden_reads: int = 1):
+    """A venue whose first ``hidden_reads`` snapshots list no fill naming the stop; its order record already shows them."""
     venue = live.make_venue()
     real_snapshot = venue.snapshot
     reads: list[int] = []
@@ -227,7 +227,7 @@ def _venue_listing_the_stops_fills_late(live, stop_coid: str):
     def snapshot():
         reads.append(1)
         truth = real_snapshot()
-        if len(reads) == 1:
+        if len(reads) <= hidden_reads:
             return dataclasses.replace(truth, recent_fills=[f for f in truth.recent_fills if f.order_coid != stop_coid])
         return truth
 
@@ -270,6 +270,45 @@ def test_a_partial_stop_fill_listed_after_its_order_settled_it_and_the_rest_are_
     _execute_stop_part(live, live.qty - first, fill_id="FILL-PART-2")
     assert _tick(live, _bars("13", "14", "15")) == 0
     assert _tick(live, _bars("13", "14", "15", "16")) == 0
+
+    _assert_counted_once(live, stop_coid)
+
+
+def test_a_late_stop_fill_named_when_the_order_settles_again_spends_the_earlier_credit(live):
+    stop_coid = _lose_the_stop_reply(live)
+    first = live.qty * 2 / 5
+    _execute_stop_part(live, first, fill_id="FILL-PART-1")
+    hiding = _venue_listing_the_stops_fills_late(live, stop_coid, hidden_reads=2)
+    assert _tick(live, _bars("13", "14"), hiding) == 0  # FILL-PART-1 is still unlisted when this tick ends
+    assert _stop_qty_total(live) == first
+    [settled] = [r for r in _records(live.home) if r.get("resolved_coid") == stop_coid]
+    assert Decimal(settled["stop_qty_unmatched"]) == first
+
+    second = live.qty / 5
+    _execute_stop_part(live, second, fill_id="FILL-PART-2")
+    venue = live.make_venue()
+    real_snapshot = venue.snapshot
+    reads: list[int] = []
+
+    def snapshot():
+        reads.append(1)
+        if len(reads) == 2:  # after the order settled again from the first read
+            _execute_stop_part(live, live.qty / 5, fill_id="FILL-PART-3")
+        return real_snapshot()
+
+    venue.snapshot = snapshot
+    assert _tick(live, _bars("13", "14", "15"), venue) == 0
+    assert _stop_qty_total(live) == first + second + live.qty / 5, "the third fill is taken off; no credit is left"
+    assert _owned(live) == live.qty - (first + second + live.qty / 5)
+    [_settled, resettled] = [r for r in _records(live.home) if r.get("resolved_coid") == stop_coid]
+    assert Decimal(resettled["stop_qty"]) == second
+    [match] = resettled["stop_fill_matches"]
+    assert (match["fill_id"], match["coid"], Decimal(match["qty"])) == ("FILL-PART-1", stop_coid, first)
+    assert "stop_qty_unmatched" not in resettled
+
+    _execute_stop_part(live, live.qty / 5, fill_id="FILL-PART-4")
+    assert _tick(live, _bars("13", "14", "15", "16")) == 0
+    assert _tick(live, _bars("13", "14", "15", "16", "17")) == 0
 
     _assert_counted_once(live, stop_coid)
 

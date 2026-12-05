@@ -2244,29 +2244,30 @@ def _account_intent(
     ``stop_qty`` no fill id explains yet (the order record showed the
     execution before the fill was visible) is journaled as
     ``stop_qty_unmatched``: a fill naming the stop seen later is matched
-    against it rather than taken off again.
+    against it rather than taken off again. A fill this record names spends
+    that earlier credit first, in the same record (``_attach_stop_fills``).
     """
     field = _QTY_FIELD_FOR_INTENT.get(intent.kind or "")
     if field is None or intent.pack_id is None or intent.mode is None:
         return False
     already, already_ids = _accounted_for(home, intent.coid, field)
     has_record = already > 0 or bool(already_ids) or _has_resolved_record(home, intent.coid)
-    used_ids: list[str] = []
-    used_qty = Decimal(0)
+    visible: dict[str, Decimal] = {}
+    credit_left = Decimal(0)
     if intent.kind == "stop":
         identity = OwnershipIdentity(pack_id=intent.pack_id, venue=venue, pair=intent.pair, mode=intent.mode)
         _order_coids, credited = stop_fill_history(home, identity)
-        _credit, matched = stop_order_credit(home, identity)
+        credit, matched = stop_order_credit(home, identity)
+        credit_left = credit.get(intent.coid, Decimal(0))
         for fill_id, qty in _fills_naming(intent, fills):
-            if fill_id in already_ids or fill_id in used_ids:
+            if fill_id in already_ids or fill_id in visible:
                 continue
             if fill_id in credited:
                 # The tick took this fill off, less any part it matched against
                 # this stop's earlier credit by order, which ``already`` holds.
                 already += max(qty - matched.get(fill_id, Decimal(0)), Decimal(0))
             else:
-                used_ids.append(fill_id)
-                used_qty += qty
+                visible[fill_id] = qty
     delta = outcome.filled_qty - already
     if delta <= 0 and has_record:
         return True
@@ -2285,13 +2286,17 @@ def _account_intent(
         # Entry and repaired-stop coids own their protective stop's later fill.
         detail["entry_coid"] = intent.coid
     if intent.kind == "stop":
-        new_ids = [i for i in (*outcome.fill_ids, *used_ids) if i and i not in already_ids]
+        attached, matches, unexplained = _attach_stop_fills(
+            intent.coid, list(visible.items()), credit=credit_left, delta=max(delta, Decimal(0))
+        )
+        new_ids = [i for i in (*outcome.fill_ids, *attached) if i and i not in already_ids]
         new_ids = list(dict.fromkeys(new_ids))
         if new_ids:
             detail["stop_fill_ids"] = new_ids
-        unmatched = delta - used_qty if not outcome.fill_ids else Decimal(0)
-        if unmatched > 0:
-            detail["stop_qty_unmatched"] = str(unmatched)
+        if matches:
+            detail["stop_fill_matches"] = matches
+        if unexplained > 0 and not outcome.fill_ids:
+            detail["stop_qty_unmatched"] = str(unexplained)
     journal(
         {
             "ts": int(now),
@@ -2303,6 +2308,35 @@ def _account_intent(
         }
     )
     return True
+
+
+def _attach_stop_fills(
+    coid: str, candidates: list[tuple[str, Decimal]], *, credit: Decimal, delta: Decimal
+) -> tuple[list[str], list[dict], Decimal]:
+    """The visible fills a settling record names, the credit they spend, and the part of ``delta`` none explains.
+
+    A fill is named only when all it shows fits in what is accounted for:
+    first what is left of the stop's earlier credit by order
+    (``stop_qty_unmatched``), spent as a match in the same record, then this
+    record's ``delta``. A fill that does not fit is not named, so no volume
+    is marked beyond what was journaled; the tick takes off what no credit
+    covers when it sees it. Returns the ids named, the matches, and the part
+    of ``delta`` the named fills do not explain.
+    """
+    attached: list[str] = []
+    matches: list[dict] = []
+    remaining = delta
+    for fill_id, qty in candidates:
+        from_credit = min(credit, qty)
+        from_delta = qty - from_credit
+        if from_delta > remaining:
+            continue
+        credit -= from_credit
+        remaining -= from_delta
+        attached.append(fill_id)
+        if from_credit > 0:
+            matches.append({"fill_id": fill_id, "coid": coid, "qty": str(from_credit)})
+    return attached, matches, remaining
 
 
 def _fills_naming(intent, fills: list) -> list[tuple[str, Decimal]]:
