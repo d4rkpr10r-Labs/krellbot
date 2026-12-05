@@ -126,6 +126,20 @@ def test_a_listed_entry_credits_exactly_its_executed_size(filled_size, credited)
     assert _order_posts(transport) == []
 
 
+@pytest.mark.parametrize("status", ["PENDING", "QUEUED", "OPEN", "CANCEL_QUEUED"])
+def test_a_listed_entry_still_working_credits_nothing_until_order_outcome_settles_it(status):
+    transport = _listed(order_record(client_order_id="entry-coid", status=status, filled_size="0.5", base_size="2"))
+    venue = _venue(transport)
+
+    ref = venue.place_entry_with_stop("entry-coid", Decimal(2), Decimal(6), pair=PAIR)
+
+    assert ref.filled_qty == Decimal(0)  # more may execute after this read
+    assert _order_posts(transport) == []
+    # order_outcome reads the same row as a working partial, so reconciliation sees the 0.5.
+    outcome = venue.order_outcome("entry-coid", pair=PAIR)
+    assert (outcome.status, outcome.filled_qty) == ("partial", Decimal("0.5"))
+
+
 def test_a_listed_resting_stop_reports_nothing_executed():
     transport = _listed(
         order_record(
@@ -310,3 +324,50 @@ def test_a_fresh_dispatch_of_a_listed_coid_credits_only_its_executed_size(armed_
     assert Decimal(record["owned_qty_after"]) == Decimal("0.5")
     assert project_ownership(armed_home, IDENTITY).attributable_qty == Decimal("0.5")
     assert _order_posts(transport) == []
+
+
+def _credited(home: Path) -> Decimal:
+    """Every ``entry_qty`` journaled for the entry coid: at its dispatch, or reconciled by ``resolved_coid``."""
+    total = Decimal(0)
+    for r in kb_journal.read_records_lenient(home):
+        detail = r.get("detail")
+        if r.get("kind") != "tick" or r.get("pack") != PACK or not isinstance(detail, dict):
+            continue
+        if detail.get("resolved_coid") == ENTRY_COID or (
+            r.get("bar_ts") == ENTRY_BAR and "resolved_coid" not in detail
+        ):
+            total += Decimal(str(detail.get("entry_qty") or "0"))
+    return total
+
+
+def _entry_sends(transport: FakeCoinbaseTransport) -> list:
+    return [c for c in _order_posts(transport) if (c.body or {}).get("client_order_id") == ENTRY_COID]
+
+
+def test_a_listed_entry_still_working_is_reconciled_and_its_final_size_credited_once(armed_home):
+    transport = _HistoryShowsItLate(
+        order_record(client_order_id=ENTRY_COID, status="OPEN", filled_size="0.5", base_size="0.8"),
+        product=dict(PRODUCT),
+        accounts=ACCOUNTS,
+    )
+
+    # The dispatch finds the coid listed and still working: nothing is credited yet,
+    # and the entry is held for order_outcome, as an acknowledgement without a fill is.
+    _tick(armed_home, transport)
+    assert transport.product_lookups >= 2
+    assert _credited(armed_home) == 0
+    assert ENTRY_COID in _marked(armed_home)
+    assert ENTRY_COID in {o.coid for o in read_obligations(armed_home).unresolved}
+
+    # The next tick reads the working partial and credits what executed so far.
+    _tick(armed_home, transport)
+    assert _credited(armed_home) == Decimal("0.5")
+    assert ENTRY_COID in {o.coid for o in read_obligations(armed_home).unresolved}
+
+    # The order completes at 0.8: only the 0.3 not yet credited is added, and once.
+    transport.row = order_record(client_order_id=ENTRY_COID, status="FILLED", filled_size="0.8", base_size="0.8")
+    _tick(armed_home, transport)
+    _tick(armed_home, transport)
+    assert _credited(armed_home) == Decimal("0.8")
+    assert project_ownership(armed_home, IDENTITY).attributable_qty == Decimal("0.8")
+    assert _entry_sends(transport) == []  # the entry's coid is never sent again

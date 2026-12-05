@@ -799,10 +799,17 @@ def _ref_from_coinbase(raw: dict, coid: str) -> OrderRef:
     "0", a missing field or an unreadable one means nothing executed, never
     the requested ``base_size``: a fresh dispatch that finds its coid already
     listed (``place_entry_with_stop``, ``place_stop``) credits only that.
+
+    A row still working (``status`` PENDING, QUEUED, OPEN or CANCEL_QUEUED)
+    credits nothing here, even with part of it executed: more may execute
+    after this read. The caller then holds the coid as an unresolved intent,
+    as for any live acknowledgement without a fill, and ``order_outcome``
+    settles what executed once the record shows it, without resending.
     """
     order = _open_from_coinbase(raw)
     qty = order.qty if order is not None else Decimal(0)
-    filled = _executed_qty(raw) or Decimal(0)
+    status = str(raw.get("status") or "").upper()
+    filled = Decimal(0) if status in _WORKING_ORDER_STATUSES else (_executed_qty(raw) or Decimal(0))
     return OrderRef(
         id=str(raw.get("order_id", "")),
         coid=coid,
