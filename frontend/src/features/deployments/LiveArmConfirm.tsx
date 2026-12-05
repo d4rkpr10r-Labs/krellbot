@@ -23,6 +23,7 @@ import {
   PAPER_ONLY_LIVE_ARM_HEADING,
   PAPER_ONLY_REASON_FALLBACK,
   PAPER_ONLY_UNREAD_ARM_MESSAGE,
+  UNVERIFIED_RELEASE_MESSAGE,
 } from "../../release/releaseCopy";
 import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import { getCsrf } from "../../session";
@@ -133,6 +134,9 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
   const releaseRef = useRef(release);
   releaseRef.current = release;
   const [auth, setAuth] = useState<LiveArmConfirmAuthView | null>(null);
+  // The read failed, and the shell has not read the release since it
+  // reconnected: neither posture is claimed.
+  const [releaseUnverified, setReleaseUnverified] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [revisionId, setRevisionId] = useState("");
@@ -157,6 +161,7 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
         return;
       }
       setAuth(next);
+      setReleaseUnverified(false);
     } catch (err) {
       if (requestId !== requestRef.current) {
         return;
@@ -178,6 +183,7 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
               confirmation_required: REQUIRED_CONFIRM,
             },
       );
+      setReleaseUnverified(releaseRef.current.unverified);
     } finally {
       if (requestId === requestRef.current) {
         setLoading(false);
@@ -268,7 +274,15 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
         </button>
       </header>
 
-      {paperOnly ? (
+      {paperOnly && releaseUnverified ? (
+        <p
+          className="kbot-feature__live-arm-confirm-root__paper-only"
+          role="status"
+          data-testid="live-arm-confirm-unverified"
+        >
+          {UNVERIFIED_RELEASE_MESSAGE}
+        </p>
+      ) : paperOnly ? (
         <p
           className="kbot-feature__live-arm-confirm-root__paper-only"
           role="status"

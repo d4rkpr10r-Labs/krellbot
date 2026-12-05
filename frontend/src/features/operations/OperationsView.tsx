@@ -526,7 +526,13 @@ export function OperationsView({
   // The engine's own live block says which release this is; the panels
   // below follow the same read.
   const paperOnly = paperOnlyFromPolicy(view.live.release_policy, outerRelease.paperOnly);
-  const releaseText = releaseCopy(paperOnly);
+  // Unverified only when this read did not say and the shell has not read the
+  // release since it reconnected.
+  const releaseUnverified =
+    view.live.release_policy !== "paper_only" &&
+    view.live.release_policy !== "live_allowed" &&
+    outerRelease.unverified;
+  const releaseText = releaseCopy(paperOnly, releaseUnverified);
 
   return (
     <section className="kbot-ops" data-testid="operations-view">
@@ -929,7 +935,7 @@ export function OperationsView({
           storageKey="krellbot.disclosure.ops.scheduler"
           data-testid="ops-scheduler-panel"
         >
-          <ReleasePolicyScope paperOnly={paperOnly}>
+          <ReleasePolicyScope paperOnly={paperOnly} unverified={releaseUnverified}>
             <SchedulerPanel
               client={client}
               focusSetup={schedulerFocus}
@@ -971,7 +977,7 @@ export function OperationsView({
           storageKey="krellbot.disclosure.ops.home-restore"
           data-testid="ops-home-restore-panel"
         >
-          <ReleasePolicyScope paperOnly={paperOnly}>
+          <ReleasePolicyScope paperOnly={paperOnly} unverified={releaseUnverified}>
             <HomeRestorePanel client={homeRestore} />
           </ReleasePolicyScope>
         </DisclosureSection>
@@ -985,7 +991,7 @@ export function OperationsView({
           storageKey="krellbot.disclosure.ops.live-auth"
           data-testid="ops-live-authorization-panel"
         >
-          <ReleasePolicyScope paperOnly={paperOnly}>
+          <ReleasePolicyScope paperOnly={paperOnly} unverified={releaseUnverified}>
             <LiveAuthorizationPanel client={client} />
           </ReleasePolicyScope>
         </DisclosureSection>
@@ -1022,7 +1028,7 @@ export function OperationsView({
           data-testid="ops-deployment-history"
         >
           <div className="kbot-ops__scroll" data-testid="ops-history-scroll">
-            <ReleasePolicyScope paperOnly={paperOnly}>
+            <ReleasePolicyScope paperOnly={paperOnly} unverified={releaseUnverified}>
               <DeploymentHistory client={client} />
             </ReleasePolicyScope>
           </div>

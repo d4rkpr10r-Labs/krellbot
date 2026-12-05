@@ -574,8 +574,8 @@ export function FirstRunWizard({
   retrySession,
   loadPaperAssumptions,
 }: FirstRunWizardProps): JSX.Element | null {
-  const { paperOnly } = useReleasePolicy();
-  const releaseText = releaseCopy(paperOnly);
+  const { paperOnly, unverified } = useReleasePolicy();
+  const releaseText = releaseCopy(paperOnly, unverified);
   const [state, setState] = useState<FirstRunWizardPersisted>(() =>
     readFirstRunWizardState(storageKey),
   );

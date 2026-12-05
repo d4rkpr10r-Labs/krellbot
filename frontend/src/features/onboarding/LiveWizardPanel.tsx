@@ -96,7 +96,10 @@ export function LiveWizardPanel({
 
   const stepIndex = STEPS.findIndex((s) => s.id === step);
   // The trust read says which release this is; before it lands, the app's.
-  const liveStepCopy = releaseCopy(view !== null ? view.paper_only_release : release.paperOnly);
+  const liveStepCopy =
+    view !== null
+      ? releaseCopy(view.paper_only_release)
+      : releaseCopy(release.paperOnly, release.unverified);
   const trust = view?.trust;
 
   return (

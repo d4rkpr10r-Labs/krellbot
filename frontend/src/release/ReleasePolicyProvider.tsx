@@ -6,6 +6,13 @@
  * (`release_policy_message`), both from the engine's `release_policy`.
  * Until a read succeeds, and wherever no provider is mounted, screens get
  * the paper-only set: the build's own state, and the claim that fails closed.
+ *
+ * A read belongs to the session it was made in. When the shell starts a new
+ * session (a reconnect, a recovery), the engine may be another build, so the
+ * provider drops what it read, ignores any answer still on its way from the
+ * old session, and reads again. Until that read succeeds the policy is
+ * `unverified`: `paperOnly` stays true, so controls stay fail-closed, and
+ * screens show copy that claims neither posture.
  */
 import {
   createContext,
@@ -22,18 +29,24 @@ import { createTrustHttpClient, type TrustClient } from "../features/onboarding/
 import { releaseCopy, type ReleaseCopy } from "./releaseCopy";
 
 export type ReleasePolicy = {
-  /** True until the engine says otherwise. */
+  /** True until the engine says otherwise, and while `unverified`. */
   paperOnly: boolean;
+  /** From a new session until the engine answers for it. */
+  unverified: boolean;
   /** The engine's `release_policy_message`, when an answer carried one. */
   message: string | null;
-  /** Read the flag now if it has not been read yet. Safe to call often. */
+  /** Read the flag now if this session has not read it yet. Safe to call often. */
   ensureRead: () => void;
+  /** The shell started a new session: forget the last read and read again. */
+  renewSession: () => void;
 };
 
 const PAPER_ONLY_UNTIL_READ: ReleasePolicy = {
   paperOnly: true,
+  unverified: false,
   message: null,
   ensureRead: () => undefined,
+  renewSession: () => undefined,
 };
 
 const ReleasePolicyContext = createContext<ReleasePolicy>(PAPER_ONLY_UNTIL_READ);
@@ -44,11 +57,14 @@ export function useReleasePolicy(): ReleasePolicy {
 
 /** The copy set for the release the engine reported (paper-only until read). */
 export function useReleaseCopy(): ReleaseCopy {
-  return releaseCopy(useReleasePolicy().paperOnly);
+  const { paperOnly, unverified } = useReleasePolicy();
+  return releaseCopy(paperOnly, unverified);
 }
 
 export type ReleasePolicyScopeProps = {
   paperOnly: boolean;
+  /** True only when the screen's own read did not say, and the shell's is unverified. */
+  unverified?: boolean;
   message?: string | null;
   children: ReactNode;
 };
@@ -59,14 +75,21 @@ export type ReleasePolicyScopeProps = {
  */
 export function ReleasePolicyScope({
   paperOnly,
+  unverified = false,
   message,
   children,
 }: ReleasePolicyScopeProps): JSX.Element {
   const outer = useReleasePolicy();
   const resolvedMessage = message === undefined ? outer.message : message;
   const value = useMemo<ReleasePolicy>(
-    () => ({ paperOnly, message: resolvedMessage, ensureRead: outer.ensureRead }),
-    [paperOnly, resolvedMessage, outer.ensureRead],
+    () => ({
+      paperOnly: paperOnly || unverified,
+      unverified,
+      message: resolvedMessage,
+      ensureRead: outer.ensureRead,
+      renewSession: outer.renewSession,
+    }),
+    [paperOnly, unverified, resolvedMessage, outer.ensureRead, outer.renewSession],
   );
   return <ReleasePolicyContext.Provider value={value}>{children}</ReleasePolicyContext.Provider>;
 }
@@ -84,16 +107,24 @@ export function ReleasePolicyProvider({
   client,
   children,
 }: ReleasePolicyProviderProps): JSX.Element {
-  const [read, setRead] = useState<{ paperOnly: boolean; message: string | null }>({
+  const [read, setRead] = useState<{
+    paperOnly: boolean;
+    unverified: boolean;
+    message: string | null;
+  }>({
     paperOnly: true,
+    unverified: false,
     message: null,
   });
   const clientRef = useRef<Pick<TrustClient, "getTrust"> | null>(null);
   if (clientRef.current === null) {
     clientRef.current = client ?? createTrustHttpClient();
   }
-  const settled = useRef(false);
-  const inFlight = useRef(false);
+  // Each session the shell starts is a new generation; a read counts only
+  // for the generation it was started in.
+  const generation = useRef(0);
+  const settledGeneration = useRef<number | null>(null);
+  const inFlightGeneration = useRef<number | null>(null);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -104,28 +135,44 @@ export function ReleasePolicyProvider({
   }, []);
 
   const ensureRead = useCallback((): void => {
-    if (settled.current || inFlight.current) {
+    const current = generation.current;
+    if (settledGeneration.current === current || inFlightGeneration.current === current) {
       return;
     }
-    inFlight.current = true;
+    inFlightGeneration.current = current;
     void clientRef
       .current!.getTrust()
       .then((view) => {
-        settled.current = true;
+        if (current !== generation.current) {
+          // An answer for a session the shell has since left.
+          return;
+        }
+        settledGeneration.current = current;
         if (mounted.current) {
           setRead({
             paperOnly: view.paper_only_release !== false,
+            unverified: false,
             message: view.release_policy_message,
           });
         }
       })
       .catch(() => {
-        // Unread: screens keep the paper-only set; a later call retries.
+        // Unread: screens keep what they show; a later call retries.
       })
       .finally(() => {
-        inFlight.current = false;
+        if (inFlightGeneration.current === current) {
+          inFlightGeneration.current = null;
+        }
       });
   }, []);
+
+  const renewSession = useCallback((): void => {
+    generation.current += 1;
+    if (mounted.current) {
+      setRead({ paperOnly: true, unverified: true, message: null });
+    }
+    ensureRead();
+  }, [ensureRead]);
 
   useEffect(() => {
     if (sessionReady === undefined) {
@@ -145,8 +192,14 @@ export function ReleasePolicyProvider({
   }, [sessionReady, ensureRead]);
 
   const value = useMemo<ReleasePolicy>(
-    () => ({ paperOnly: read.paperOnly, message: read.message, ensureRead }),
-    [read, ensureRead],
+    () => ({
+      paperOnly: read.paperOnly,
+      unverified: read.unverified,
+      message: read.message,
+      ensureRead,
+      renewSession,
+    }),
+    [read, ensureRead, renewSession],
   );
   return <ReleasePolicyContext.Provider value={value}>{children}</ReleasePolicyContext.Provider>;
 }

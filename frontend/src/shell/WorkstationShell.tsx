@@ -960,9 +960,13 @@ export function WorkstationShell({
   const [bootstrapDone, setBootstrapDone] = useState(false);
   const [bootstrapFailed, setBootstrapFailed] = useState(false);
   const releasePolicy = useReleasePolicy();
-  const releaseText = releaseCopy(releasePolicy.paperOnly);
+  const releaseText = releaseCopy(releasePolicy.paperOnly, releasePolicy.unverified);
   const ensureReleaseRead = releasePolicy.ensureRead;
-  // A session this shell started (a reconnect included) can read the flag.
+  // A recovered or reconnected session may reach another engine build, so
+  // the release flag is read again for it (and the last read is dropped).
+  const renewReleaseSession = useRef(releasePolicy.renewSession);
+  renewReleaseSession.current = releasePolicy.renewSession;
+  // The session this shell started can read the flag.
   useEffect(() => {
     if (bootstrapDone && !bootstrapFailed) {
       ensureReleaseRead();
@@ -1151,6 +1155,7 @@ export function WorkstationShell({
     try {
       const ok = await recoverCsrf();
       if (ok) {
+        renewReleaseSession.current();
         setBootstrapFailed(false);
         return { ok: true };
       }
@@ -1173,6 +1178,7 @@ export function WorkstationShell({
     async (token: string): Promise<{ ok: boolean; error?: string }> => {
       try {
         await redeemReconnectToken(token);
+        renewReleaseSession.current();
         setBootstrapFailed(false);
         setBootstrapDone(true);
         return { ok: true };

@@ -6,9 +6,12 @@
  * live trading, no screen says paper-only, and the live risk disclosure with
  * the link to the site's risk page shows before the first live arm.
  *
+ * After a reconnect the engine may be another build: until it answers, the
+ * copy claims neither posture and the controls stay fail-closed.
+ *
  * Fake clients only: no network, no keys, no orders.
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { JSX, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveArmConfirm, type LiveArmConfirmClient } from "../features/deployments/LiveArmConfirm";
@@ -34,8 +37,13 @@ import { OperationsView } from "../features/operations/OperationsView";
 import { SchedulerPanel } from "../features/operations/SchedulerPanel";
 import { AgentsSection } from "../features/settings/AgentsSection";
 import { AboutPanel } from "../shell/AboutPanel";
-import { ReleasePolicyProvider, ReleasePolicyScope, useReleaseCopy } from "./ReleasePolicyProvider";
-import { LIVE_RISK_URL } from "./releaseCopy";
+import {
+  ReleasePolicyProvider,
+  ReleasePolicyScope,
+  useReleaseCopy,
+  useReleasePolicy,
+} from "./ReleasePolicyProvider";
+import { LIVE_RISK_URL, releaseCopy, UNVERIFIED_RELEASE_MESSAGE } from "./releaseCopy";
 
 afterEach(() => {
   cleanup();
@@ -436,5 +444,174 @@ describe("ReleasePolicyProvider", () => {
       expect(paper).toHaveBeenCalled();
     });
     expect(screen.getByTestId("probe").textContent).toMatch(PAPER_ONLY);
+  });
+});
+
+/** What the unverified set says on Deploy, and what no other set says. */
+const UNVERIFIED = /until Krellbot confirms what this release allows/;
+const LIVE_DEPLOY_SUB = "Live readiness preflight, active guardrails, and typed LIVE arm confirmation.";
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void } {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function Renewing(): JSX.Element {
+  const policy = useReleasePolicy();
+  const copy = useReleaseCopy();
+  return (
+    <>
+      <p data-testid="probe">{copy.deployPageSub}</p>
+      <p data-testid="probe-paper-only">{String(policy.paperOnly)}</p>
+      <button type="button" data-testid="renew" onClick={policy.renewSession}>
+        New session
+      </button>
+    </>
+  );
+}
+
+function probeText(): string {
+  return screen.getByTestId("probe").textContent ?? "";
+}
+
+describe("ReleasePolicyProvider across sessions", () => {
+  it("reads again for a new session after an earlier read settled", async () => {
+    const getTrust = vi
+      .fn()
+      .mockResolvedValueOnce(trust({ paper_only_release: true, release_policy: "paper_only" }))
+      .mockResolvedValueOnce(trust());
+    render(
+      <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
+        <Renewing />
+      </ReleasePolicyProvider>,
+    );
+    await waitFor(() => expect(getTrust).toHaveBeenCalledTimes(1));
+    expect(probeText()).toMatch(PAPER_ONLY);
+
+    fireEvent.click(screen.getByTestId("renew"));
+
+    await waitFor(() => expect(probeText()).toBe(LIVE_DEPLOY_SUB));
+    expect(getTrust).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("probe-paper-only").textContent).toBe("false");
+  });
+
+  it("claims neither posture, and stays fail-closed, until the new session's answer", async () => {
+    const earlier = deferred<LiveWizardHonesty>();
+    const later = deferred<LiveWizardHonesty>();
+    const getTrust = vi.fn().mockReturnValueOnce(earlier.promise).mockReturnValueOnce(later.promise);
+    render(
+      <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
+        <Renewing />
+      </ReleasePolicyProvider>,
+    );
+    await waitFor(() => expect(getTrust).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByTestId("renew"));
+
+    expect(getTrust).toHaveBeenCalledTimes(2);
+    expect(probeText()).toMatch(UNVERIFIED);
+    expect(probeText()).not.toMatch(PAPER_ONLY);
+    expect(screen.getByTestId("probe-paper-only").textContent).toBe("true");
+
+    // The earlier session's answer arrives late, and says live: it is ignored.
+    await act(async () => {
+      earlier.resolve(trust());
+    });
+    expect(probeText()).toMatch(UNVERIFIED);
+    expect(screen.getByTestId("probe-paper-only").textContent).toBe("true");
+
+    await act(async () => {
+      later.resolve(trust({ paper_only_release: true, release_policy: "paper_only" }));
+    });
+    expect(probeText()).toMatch(PAPER_ONLY);
+    expect(getTrust).toHaveBeenCalledTimes(2);
+  });
+
+  it("stays unverified while the new session's read fails", async () => {
+    const getTrust = vi
+      .fn()
+      .mockResolvedValueOnce(trust())
+      .mockRejectedValueOnce(new Error("trust failed: 401"));
+    render(
+      <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
+        <Renewing />
+      </ReleasePolicyProvider>,
+    );
+    await waitFor(() => expect(probeText()).toBe(LIVE_DEPLOY_SUB));
+
+    fireEvent.click(screen.getByTestId("renew"));
+
+    await waitFor(() => expect(getTrust).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(probeText()).toMatch(UNVERIFIED);
+    expect(screen.getByTestId("probe-paper-only").textContent).toBe("true");
+  });
+
+  it("the unverified set claims neither posture", () => {
+    const unverified = releaseCopy(true, true);
+    expect(releaseCopy(false, true)).toBe(unverified);
+    for (const [key, text] of Object.entries(unverified)) {
+      expect(text, key).not.toMatch(PAPER_ONLY);
+      expect(text, key).not.toMatch(/live trading unavailable|stays off in this release/i);
+      expect(text, key).not.toMatch(/allows live trading|is a separate step in Deploy|checks live arms/i);
+    }
+    expect(UNVERIFIED_RELEASE_MESSAGE).not.toMatch(PAPER_ONLY);
+  });
+});
+
+describe("after a reconnect, before the engine answers", () => {
+  it("Deploy's live arm says the release is not confirmed when its own read fails, and keeps the form disabled", async () => {
+    const client: LiveArmConfirmClient = {
+      getLiveAuthorization: vi.fn().mockRejectedValue(new Error("authorization read failed: 401")),
+      armLive: vi.fn(),
+    };
+    const { container } = render(
+      <ReleasePolicyScope paperOnly unverified>
+        <LiveArmConfirm client={client} />
+      </ReleasePolicyScope>,
+    );
+    const status = await screen.findByTestId("live-arm-confirm-unverified");
+    expect(status.textContent).toBe(UNVERIFIED_RELEASE_MESSAGE);
+    expect(screen.queryByTestId("live-arm-confirm-paper-only")).toBeNull();
+    expect(screen.queryByTestId("live-arm-confirm-live-risk")).toBeNull();
+    expect((screen.getByTestId("live-arm-confirm-submit") as HTMLButtonElement).disabled).toBe(true);
+    expect(claims(container)).not.toMatch(PAPER_ONLY);
+  });
+
+  it("Operations live authorization with no reader says the same and keeps its controls disabled", async () => {
+    const client = operationsClient(operationsView("live_allowed"), {
+      getLiveAuthorization: undefined,
+    });
+    const { container } = render(
+      <ReleasePolicyScope paperOnly unverified>
+        <LiveAuthorizationPanel client={client} />
+      </ReleasePolicyScope>,
+    );
+    const status = await screen.findByTestId("ops-live-auth-unverified");
+    expect(status.textContent).toBe(UNVERIFIED_RELEASE_MESSAGE);
+    expect(screen.queryByTestId("ops-live-auth-paper-only")).toBeNull();
+    expect(screen.queryByTestId("ops-live-auth-live-risk")).toBeNull();
+    expect((screen.getByTestId("ops-live-auth-grant") as HTMLButtonElement).disabled).toBe(true);
+    expect(claims(container)).not.toMatch(PAPER_ONLY);
+  });
+
+  it("a panel whose own read answers shows that answer, not the unverified line", async () => {
+    const client = operationsClient(operationsView("paper_only"));
+    render(
+      <ReleasePolicyScope paperOnly unverified>
+        <LiveAuthorizationPanel client={client} />
+      </ReleasePolicyScope>,
+    );
+    expect((await screen.findByTestId("ops-live-auth-paper-only-reason")).textContent).toBe(
+      ENGINE_PAPER_MESSAGE,
+    );
+    expect(screen.queryByTestId("ops-live-auth-unverified")).toBeNull();
   });
 });

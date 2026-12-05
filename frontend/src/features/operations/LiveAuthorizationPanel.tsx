@@ -24,6 +24,7 @@ import {
   PAPER_ONLY_LIVE_AUTH_HEADING,
   PAPER_ONLY_REASON_FALLBACK,
   PAPER_ONLY_UNREAD_AUTHORIZATION_MESSAGE,
+  UNVERIFIED_RELEASE_MESSAGE,
 } from "../../release/releaseCopy";
 import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 
@@ -99,6 +100,9 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
   const releaseRef = useRef(release);
   releaseRef.current = release;
   const [view, setView] = useState<LiveAuthorizationView | null>(null);
+  // The panel could not read the engine, and the shell has not read the
+  // release since it reconnected: neither posture is claimed.
+  const [releaseUnverified, setReleaseUnverified] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [venue, setVenue] = useState<QualifiedLiveVenue>(DEFAULT_VENUE);
@@ -124,6 +128,7 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
           : releaseRef.current.message,
         confirmation_required: "LIVE",
       });
+      setReleaseUnverified(releaseRef.current.unverified);
       setError(null);
       setLoading(false);
       return;
@@ -137,6 +142,7 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
         return;
       }
       setView(next);
+      setReleaseUnverified(false);
     } catch (err) {
       if (requestId !== requestRef.current) {
         return;
@@ -251,7 +257,15 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
 
       {view !== null ? (
         <>
-          {paperOnly ? (
+          {paperOnly && releaseUnverified ? (
+            <p
+              className="kbot-ops__live-auth-paper-only"
+              role="status"
+              data-testid="ops-live-auth-unverified"
+            >
+              {UNVERIFIED_RELEASE_MESSAGE}
+            </p>
+          ) : paperOnly ? (
             <p
               className="kbot-ops__live-auth-paper-only"
               role="status"

@@ -11,6 +11,11 @@
  * True the paper-only set is today's copy, word for word. With it False no
  * sentence here says paper-only, and the live risk disclosure links to the
  * site's risk page before the first live arm.
+ *
+ * After the shell reconnects, the engine it reaches may be another build. Until
+ * that engine answers, screens show the unverified set: it claims neither
+ * posture, and says live stays off until Krellbot knows. Controls stay
+ * fail-closed meanwhile, as under the paper-only set.
  */
 
 /** The site's origin, as the rest of the app already uses it. */
@@ -52,6 +57,13 @@ export const PAPER_ONLY_UNREAD_AUTHORIZATION_MESSAGE =
 /** Deploy → Kraken live arm when the authorization read failed. */
 export const PAPER_ONLY_UNREAD_ARM_MESSAGE =
   "This release is a paper-only release: live order send is disabled regardless of environment, stored keys, or authorization.";
+
+/**
+ * Operations → Live authorization and Deploy → Kraken live arm, when their own
+ * read failed and the shell has not yet read the release since it reconnected.
+ */
+export const UNVERIFIED_RELEASE_MESSAGE =
+  "Krellbot has not confirmed what this release allows since it reconnected, so live controls stay disabled.";
 
 /** The guardrail sentence for the engine's paper-only refusal code. */
 export const PAPER_ONLY_REFUSAL_SENTENCE = "Live trading is off in this release";
@@ -193,8 +205,46 @@ const LIVE_COPY: ReleaseCopy = {
     "No deployment history yet. Active Deployments above are current; this list is past records only.",
 };
 
-/** The copy for a release: the paper-only set while `paperOnly`, else the live set. */
-export function releaseCopy(paperOnly: boolean): ReleaseCopy {
+// Shown from a reconnect until the engine answers: neither posture is claimed.
+const UNVERIFIED_COPY: ReleaseCopy = {
+  settingsSafetyNav: "Paper runs & live risk",
+  settingsPageSub:
+    "Exchange keys, live trading safety, disclosures, privacy, and local session controls — stored on this computer only.",
+  settingsSafetyNote:
+    "Paper runs simulate on your computer with pretend funds and never send an order. Krellbot is checking what this release allows, and live trading stays off until it knows.",
+  agentsNote:
+    "No agent can arm a live strategy, read exchange keys, place orders or close positions, and nothing on this screen changes that.",
+  keysNote: "Paper trading needs no exchange key. Storing a key arms nothing.",
+  homePurpose: "Start a free strategy with pretend money.",
+  tourWorkspaceBody: "This workspace simulates on your computer with pretend money.",
+  aboutOperationsShows: ".",
+  wizardLiveChip: "Paper run: no real orders",
+  wizardNotPaperSentence:
+    "Something other than a paper run is armed on this computer. This wizard only starts paper runs.",
+  liveWizardGrantNote:
+    "A grant records permission for one exchange and pair. A live arm still needs every live gate and your typed confirmation in Deploy.",
+  deployPageSub:
+    "Live readiness preflight, active guardrails, and typed LIVE arm confirmation. Live arming stays off until Krellbot confirms what this release allows.",
+  preflightQualifiedNote: "Live orders still pass every live gate.",
+  opsLiveOffBanner: "Live trading stays off until Krellbot confirms what this release allows.",
+  opsSchedulerSummary: "Optional OS hourly tick unit.",
+  opsSchedulerSummaryPaperArmed: "Needed for armed paper runs to check on their own.",
+  schedulerHelper: "Installs the OS hourly tick unit, then enables it on this machine.",
+  opsHomeRestoreSummary: LIVE_COPY.opsHomeRestoreSummary,
+  opsLiveAuthSummary:
+    "Grant or revoke live venue authorization. Grants stay off until Krellbot confirms what this release allows.",
+  homeRestoreHelper: LIVE_COPY.homeRestoreHelper,
+  homeRestoreFence: LIVE_COPY.homeRestoreFence,
+  deploymentHistoryEmpty: LIVE_COPY.deploymentHistoryEmpty,
+};
+
+/**
+ * The copy for a release: the paper-only set while `paperOnly`, else the live
+ * set. While `unverified` (from a reconnect until the engine answers), the
+ * unverified set, whatever `paperOnly` says.
+ */
+export function releaseCopy(paperOnly: boolean, unverified = false): ReleaseCopy {
+  if (unverified) return UNVERIFIED_COPY;
   return paperOnly ? PAPER_ONLY_COPY : LIVE_COPY;
 }
 
