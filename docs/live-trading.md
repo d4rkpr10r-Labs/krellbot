@@ -1,0 +1,226 @@
+# Live trading
+
+> **This build cannot trade live.** Every public Krellbot build so far is
+> paper-only: it refuses every live order, and no setting, key or file
+> changes that. Live trading on Kraken and Coinbase is planned for
+> Krellbot 1.0. Builds that allow it go to named testers first. Krellbot has
+> not yet placed a real order.
+>
+> This page explains how live trading works, so you know what to expect
+> before your build allows it. Until then, every live control on this page
+> refuses.
+
+Live trading sends real orders to your exchange account, with your money.
+Read [The risks](#the-risks) before you start. For a simulated run, see the
+[paper trading guide](https://krellbot.dev/docs/paper).
+
+## Venues
+
+- **Kraken and Coinbase** are the two venues that live trading is planned
+  for in 1.0.
+- **Binance** stays paper-only unless it passes its own qualification before
+  1.0 is frozen.
+- **Every other venue** is paper-only.
+
+Today the workstation's live arm takes Kraken only. Preflight and live
+authorization accept Kraken and Coinbase. Live authorization offers BTC/USD:
+Kraken calls it `XXBTZUSD`, Coinbase `BTC-USD`.
+
+## 1. Make a trade-only key
+
+Krellbot only accepts a **trade-only** key: one that can trade but can never
+move money off the exchange. It refuses a key that can withdraw or transfer,
+when you run preflight, when you arm, and again on every live tick.
+
+**Kraken.** Create an API key with these permissions on:
+- Query Funds;
+- Query Open Orders & Trades;
+- Create & Modify Orders;
+- Cancel & Close Orders.
+
+Leave every withdrawal, deposit and Earn permission off, including managing
+withdrawal addresses. Krellbot also accepts the read-only Query Closed
+Orders & Trades, Query Ledger Entries and Export Data permissions, and
+WebSocket access. It refuses any permission it does not recognise.
+
+**Coinbase.** Create a Coinbase Advanced API key with **View** and **Trade**
+on and **Transfer** off.
+
+**Store the key** in **Settings → Exchange keys**.
+
+## 2. Run preflight
+
+**More → Deploy → Live preflight.** Choose the venue, enter the strategy's
+revision ID, and leave Mode on sandbox. Then press **Run preflight**.
+
+Preflight never places an order. It checks:
+- that you gave a revision ID;
+- that the account is the venue you chose;
+- the key's permissions: it refuses a key that can withdraw, a key that
+  cannot trade and, on Kraken, a key with a permission it does not
+  recognise;
+- your free balance on the venue, which it shows.
+
+It does not yet check that the venue would accept your first order, for
+example its minimum order size.
+
+## 3. Grant live authorization
+
+**More → Operations → Live authorization** (under Advanced).
+1. Type `LIVE` to confirm.
+2. Choose how many hours the grant lasts. The default is 24; the most is 7
+   days.
+3. Press **Grant authorization**.
+
+A grant covers one exact venue and pair. A new grant replaces the old one.
+**Revoke authorization** removes it at once.
+
+**When a grant expires or is revoked,** Krellbot stops trading that venue
+completely:
+- no new buys;
+- no strategy exits;
+- no stop repairs or stop raises.
+
+The protective stop already resting at the exchange stays there, and nothing
+else manages the position until you grant again. Renew a grant before it
+runs out.
+
+## 4. Check the guardrails
+
+**More → Deploy → Live guardrails.** Each rail shows whether it is clear:
+
+| Rail | Clear when |
+| --- | --- |
+| Paper-only rail | your build allows live trading |
+| Kill switch | the kill switch is off |
+| Grant expiry | a live grant is on file and has not expired |
+| Stop required | the strategy has a protective stop |
+| Max account percent | the strategy sets the largest share of your balance an entry may use |
+
+Enter a revision ID to check the strategy's own rails. **Evaluate &
+journal** checks every rail now and writes each refusal to the journal. The
+live arm checks them all again before it arms.
+
+**How large an entry is.** Each entry uses the strategy's max account
+percent of your free quote balance on the venue (for BTC/USD, your free
+USD). Krellbot first sets aside the assumed fee and slippage (see
+[Fees](#fees)). There is no separate cap on order size, position size or
+pairs beyond the one pair you granted.
+
+## 5. Arm live
+
+**More → Deploy → Kraken live arm.** Enter the strategy's revision ID, type
+`LIVE`, and press **Arm live**. Arming refuses unless:
+- your build allows live trading;
+- a grant covers this venue and pair;
+- the strategy has a stop and a max account percent;
+- the stored key passes its permission check.
+
+The engine also sends live orders only when its environment sets
+`KRELLBOT_ENABLE_LIVE=1`. Krellbot's installer and its hourly service do
+not set it.
+
+## 6. Stop new buys, or get out
+
+**Kill switch.** More → Operations. Give a reason, then press **Engage kill
+switch**.
+- New buys stop for every live run.
+- Strategy exits and protective stops keep running.
+- It does not sell and does not disarm.
+- **Release kill switch** lifts it.
+
+**Restoring a home backup** turns the kill switch on, with the reason "home
+restored", and pauses live buys. Only releasing the kill switch lifts it.
+
+**Pause new buys** works on paper runs only. It refuses a live run. To stop
+a live run's buys, use the kill switch.
+
+**Close position** works on paper runs only in the workstation today. A live
+run leaves a position when its strategy exits or its protective stop fills.
+
+**If you sell on the exchange yourself,** Krellbot cannot link that sale to
+its own order. It then holds that run's exits until you resolve the sale in
+Operations.
+
+## 7. When Krellbot does not know whether an order went through
+
+Krellbot gives every order a client order ID and records it before sending
+it. If the exchange's reply is lost, for example because the network
+dropped, Krellbot **never sends that order again**. Instead:
+
+1. Each later tick asks the exchange what happened to that ID first.
+2. Until it knows, new buys on that venue are held.
+3. Operations shows the alert "An order's outcome needs checking". After an
+   hour it becomes "An order is still unresolved after an hour".
+
+You can settle it yourself in **More → Operations → Unresolved orders**
+(under Advanced). First match the client order ID to your exchange's order
+history. Then either:
+- choose **Resolve from venue record**; or
+- answer **What happened at the exchange?** with "It did not execute" or "It
+  executed" and the executed quantity, then type the client order ID to
+  confirm.
+
+Resolving sends nothing to the exchange.
+
+## 8. Daily-loss limit
+
+The daily-loss limit is a paper feature today. It is a percent of the run's
+starting cash, and a live run has none. **A live run has no daily-loss
+limit**, so choose its max account percent with that in mind.
+
+## Fees
+
+To size an entry, Krellbot assumes a taker fee plus 0.05% for slippage:
+
+| Venue | Assumed taker fee |
+| --- | --- |
+| Kraken | 0.40% |
+| Coinbase | 1.20% |
+
+Your real fee tier may differ. Krellbot does not record the fee the exchange
+actually charged on a live fill. Your exchange's trade history is the record
+of what you paid.
+
+## Exporting records
+
+In More → Operations:
+- **Home export** (under Advanced): **Download home backup** saves your
+  Krellbot home, including its journal, in one archive. It leaves out your
+  live authorization and logs.
+- **Journal** (under Advanced): browse records, with Mode set to Live. It
+  has no download button. The home backup carries the whole journal.
+- **Alerts:** **Export CSV**.
+- **Deployments:** **Export deployments**.
+
+There is no export of live fills yet. Use your exchange's own trade-history
+export as the record of your live trades.
+
+## The risks
+
+- **You can lose money.** Live trading uses real funds in your exchange
+  account. Krellbot never holds your money, and it promises no returns.
+  Packs are tools, not personalised advice. Backtests and paper results are
+  not market performance.
+- **Stops can fill worse than their price.** A Kraken stop becomes a market
+  order when it triggers. A Coinbase stop is a stop-limit with its limit
+  0.5% below the trigger, so if the price gaps through, it may not fill at
+  all.
+- **Keep your own orders off the pairs a live run trades.** When a live run
+  exits, it cancels every stop resting on that pair, including ones you
+  placed yourself. On Coinbase, raising the run's stop moves every stop on
+  the pair.
+- **An expired grant leaves a position unmanaged.** Only the stop already
+  resting at the exchange protects it until you grant again.
+- **There is no daily-loss limit on a live run.**
+- **Krellbot only acts while it runs.** If your computer is off, asleep or
+  offline, no tick runs, and only the stop resting at the exchange protects
+  the position.
+- **Exchanges fail too.** An exchange can be down, reject an order, or answer
+  late. Krellbot reconciles every unclear order and never resends one, but
+  it cannot trade while the exchange is unreachable.
+- **Live trading has not been tested with real orders yet.** It goes to named
+  testers before any public build allows it.
+
+Engine contributors: see [live.md](live.md) for the gates, invariants and
+implementation notes.

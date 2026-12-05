@@ -59,8 +59,11 @@ Monetization is optional and separate from the free engine:
   Decimal accounting.
 - Billing/store failure must not prevent risk reduction, exits,
   historical export, or diagnostics.
-- `PAPER_ONLY_RELEASE` stays `True` until an explicit owner flip after the
-  live phase gate (see `docs/milestones/M20.md` / Phase P1).
+- `PAPER_ONLY_RELEASE` stays `True` on `main` and in every public build.
+  Only the owner flips it: first on a release branch, for the `1.0.0-rc.N`
+  builds that go to named testers
+  ([M46.E9](milestones/M46.md)), and on `main` only at the 1.0 gate
+  (M46.E13).
 
 ## Delivery sequence (phases)
 
@@ -86,9 +89,16 @@ before any workstation chrome mounts.
 | V1 UX | M25 | First-run activation walkthrough | Interactive coach → consumer cards → paper arm → honest status → brief win |
 | V1 UX | M26 | Full-screen Krell first-run wizard | Mascot-led full-screen setup → paper arm → honest status; shell mounts after win/skip |
 
-Explicitly out of scope for these phases: hosting operator keys; more
-than two qualified live venues (P4 ships Kraken + Coinbase; Binance stays
-paper); paid ads for signals; personalized advice; CLI user features.
+**1.0 is live and paper.** P1 (live from the web) and P2 (paid) both gate
+1.0 ([M46](milestones/M46.md), decision D1). Live Test A and Live Test B in
+M46 are where P1's gate is met.
+
+Explicitly out of scope for these phases: hosting operator keys; live
+venues at 1.0 beyond Kraken and Coinbase, the two qualified live venues
+(M46 decision D16). Binance stays on paper unless M27.5 and M32.1 pass
+before M46's Live Test A freeze. Every other venue is first-class on paper.
+Also out of scope: paid ads for signals; personalized advice; CLI user
+features.
 
 ## Spot venue expansion proposal
 
