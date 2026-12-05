@@ -40,8 +40,9 @@ Sources (all read-only):
  10. Venue rate-limit stops (M32.7): journal records of kind ``rate_limit``
      (the Kraken adapter writes one when three rate-limited private calls in
      a row stop a call; its ``detail`` is a string) ⇒ one warning
-     ``rate_limited`` alert per venue, bucketed like source 3: a count,
-     ``first_ts`` and ``last_ts``.
+     ``rate_limited`` alert per venue: a count of every stop, ``last_ts``,
+     and a ``first_ts`` from the first stop after the venue's latest ack
+     (the first stop when none follows it).
 
 Alerts are deduped, severity-sorted (critical first), and ordered by
 ``last_ts`` descending inside each severity band. Acknowledgements
@@ -449,14 +450,6 @@ def _collect_journal_refusals(home: Path) -> list[Alert]:
                 ts=ts,
             )
 
-    return _bucket_warnings(buckets)
-
-
-def _bucket_warnings(
-    buckets: dict[tuple[str, str | None, str | None, str | None], dict[str, object]],
-) -> list[Alert]:
-    """One warning per ``_bucket_journal_refusal`` bucket."""
-
     out: list[Alert] = []
     for (kind, code, venue, pair), bucket in buckets.items():
         out.append(
@@ -476,20 +469,26 @@ def _bucket_warnings(
     return out
 
 
-def _collect_rate_limited(home: Path) -> list[Alert]:
+def _collect_rate_limited(home: Path, acks: _Mapping[str, int]) -> list[Alert]:
     """Warn once per venue whose rate limit stopped a private call.
 
     ``venues/kraken`` journals one ``kind: "rate_limit"`` record each time
     three rate-limited private calls in a row stop a call. It is not a tick:
     its ``detail`` is the plain string ``"rate limit"``, so the record's kind,
     venue and time are the evidence and its ``detail`` is not read; an object
-    detail counts the same. A venue's stops are bucketed like the tick
-    refusals: each adds to the one alert's count and ``last_ts``, and its
-    ``first_ts`` stays at the first stop, so the alert notifies once per
-    occurrence and an ack holds until a later stop opens it again.
+    detail counts the same.
+
+    Each venue has one alert. Every stop adds to its count and its
+    ``last_ts`` is the latest stop. Its ``first_ts`` dates the occurrence the
+    notifier dedupes on: the first stop strictly after the venue's latest ack
+    (``acks``) when one follows it, otherwise the first stop. A stop after an
+    ack therefore opens a new occurrence even when no Operations or notifier
+    pass saw the ack, and since the journal and the ack file fix it, a
+    restart reads the same occurrence. A stop in the ack's own second counts
+    as one the ack saw, as ``_apply_acks`` compares with ``>=``.
     """
 
-    buckets: dict[tuple[str, str | None, str | None, str | None], dict[str, object]] = {}
+    stops: dict[str, list[int]] = {}
     for record in _read_journal_dicts(home):
         if record.get("kind") != RATE_LIMIT_RECORD_KIND:
             continue
@@ -497,15 +496,28 @@ def _collect_rate_limited(home: Path) -> list[Alert]:
         venue = record.get("venue")
         if not isinstance(ts, int) or isinstance(ts, bool) or not isinstance(venue, str) or not venue:
             continue
-        _bucket_journal_refusal(
-            buckets,
-            kind=KIND_RATE_LIMITED,
-            code=RATE_LIMITED_CODE,
-            venue=venue,
-            pair=None,
-            ts=ts,
+        stops.setdefault(venue, []).append(ts)
+
+    out: list[Alert] = []
+    for venue, times in stops.items():
+        alert_id = _alert_id(KIND_RATE_LIMITED, RATE_LIMITED_CODE, venue, None)
+        ack_ts = acks.get(alert_id)
+        after_ack = [ts for ts in times if ack_ts is not None and ts > ack_ts]
+        out.append(
+            Alert(
+                id=alert_id,
+                kind=KIND_RATE_LIMITED,
+                severity=SEVERITY_WARNING,
+                code=RATE_LIMITED_CODE,
+                venue=venue,
+                pair=None,
+                count=len(times),
+                first_ts=min(after_ack or times),
+                last_ts=max(times),
+                acknowledged=False,
+            )
         )
-    return _bucket_warnings(buckets)
+    return out
 
 
 def _occurrence_ts(alert: Alert) -> int:
@@ -971,18 +983,18 @@ def collect(home: Path, *, now: int) -> list[Alert]:
     and leaves the filesystem untouched.
     """
 
+    acks = _load_acks(Path(home))
     alerts: list[Alert] = []
     alerts.extend(_collect_kill_switch(Path(home), now=now))
     alerts.extend(_collect_restore_fence(Path(home), now=now))
     alerts.extend(_collect_needs_reconcile(Path(home)))
     alerts.extend(_collect_journal_refusals(Path(home)))
-    alerts.extend(_collect_rate_limited(Path(home)))
+    alerts.extend(_collect_rate_limited(Path(home), acks))
     alerts.extend(_collect_stop_price_unavailable(Path(home)))
     alerts.extend(_collect_tick_failure(Path(home), now=now))
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
     alerts.extend(_collect_unresolved_order_aging(Path(home), now=now))
     alerts.extend(_collect_feed_stale(Path(home)))
-    acks = _load_acks(Path(home))
     alerts = _apply_acks(alerts, acks)
     return _order(alerts)
 

@@ -10,14 +10,18 @@ Pins:
 
 * The adapter's own record (string detail) raises one ``rate_limited``
   warning for its venue, dated by the record, not the read.
-* Every stop on a venue adds to that venue's one alert: a count, the first
-  stop's ``first_ts``, which later stops never move, and the latest stop's
-  ``last_ts``. Each venue has its own alert, and an object detail counts the
-  same as the string one.
+* Every stop on a venue adds to that venue's one alert: a cumulative count,
+  the latest stop's ``last_ts`` and a ``first_ts`` that dates the open
+  occurrence. Until an ack it is the first stop; once stops follow the
+  venue's latest ack it is the first of those, and while none follows it is
+  the first stop again. Each venue has its own alert, and an object detail
+  counts the same as the string one.
 * Through ``GET /api/v1/operations``, one run of stops notifies once however
   often Operations polls and however many stops it adds (M28.1 dedupes on
   ``(alert_id, first_ts)``); an ack holds while no stop follows, and a later
-  stop opens the alert again and notifies once more.
+  stop opens the alert again and notifies once more. That holds when the
+  later stop lands before any poll has seen the ack, and across an app
+  restart, because the journal and the ack file fix the occurrence.
 * A record without an integer time or a venue raises nothing, and an empty
   home creates no file.
 
@@ -30,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -216,13 +221,45 @@ def test_each_stop_counts_on_its_venues_one_alert_and_keeps_the_first_stops_time
     }
 
 
+def test_after_an_ack_the_alert_dates_its_occurrence_from_the_first_later_stop(home: Path) -> None:
+    _journal_stop(T0)
+    _journal_stop(T0 + 60)
+    _journal_stop(T0 + 30, venue="coinbase")
+    [kraken] = [a for a in _rate_limited(alerts.collect(home, now=T0 + 90)) if a.venue == "kraken"]
+    alerts.acknowledge(home, kraken.id, now=T0 + 100)
+
+    # A stop in the ack's own second is one the ack saw: the run stays acknowledged.
+    _journal_stop(T0 + 100)
+    shown = {a.venue: a for a in _rate_limited(alerts.collect(home, now=T0 + 200))}
+    assert (shown["kraken"].acknowledged, shown["kraken"].count, shown["kraken"].first_ts) == (True, 3, T0)
+    assert shown["kraken"].last_ts == T0 + 100
+
+    # Later stops open a new occurrence that starts at the first of them.
+    _journal_stop(T0 + 400)
+    _journal_stop(T0 + 300)
+    shown = {a.venue: a for a in _rate_limited(alerts.collect(home, now=T0 + 500))}
+    kraken = shown["kraken"]
+    assert (kraken.acknowledged, kraken.count, kraken.first_ts, kraken.last_ts) == (False, 5, T0 + 300, T0 + 400)
+
+    # Kraken's ack leaves Coinbase's alert as it was.
+    coinbase = shown["coinbase"]
+    assert (coinbase.acknowledged, coinbase.count, coinbase.first_ts) == (False, 1, T0 + 30)
+
+
 # ---- Operations and notifications -----------------------------------------------------
 
 
-def test_one_run_of_stops_notifies_once_and_a_later_stop_after_an_ack_notifies_again(home: Path, monkeypatch) -> None:
+def _operations(home: Path, monkeypatch) -> tuple[kb_notifications.FakeNotifier, Callable[[int], dict]]:
+    """Start the app on ``home`` with a fake notifier; return it and a poll of Operations.
+
+    The poll sets the app's clock, reads ``GET /api/v1/operations`` and returns
+    its one ``rate_limited`` row. Calling this again on the same home is a
+    restart: a new app and notifier over the same journal, ack file and
+    delivery store.
+    """
+
     from krellbot.api.app import create_app
 
-    kb_notifications.update_settings(home, {"desktop_enabled": True})
     app = create_app(home=home, port=TEST_PORT, bootstrap_token=BOOT_TOKEN)
     fake = kb_notifications.FakeNotifier()
     app.state.krellbot.alert_notifier = fake
@@ -236,6 +273,13 @@ def test_one_run_of_stops_notifies_once_and_a_later_stop_after_an_ack_notifies_a
         assert status == 200, body
         [row] = _rate_limited(json.loads(body)["alerts"])
         return row
+
+    return fake, poll
+
+
+def test_one_run_of_stops_notifies_once_and_a_later_stop_after_an_ack_notifies_again(home: Path, monkeypatch) -> None:
+    kb_notifications.update_settings(home, {"desktop_enabled": True})
+    fake, poll = _operations(home, monkeypatch)
 
     # The first stop: Operations lists it and it notifies once across polls.
     _stop_kraken_on_its_rate_limit(home, at=T0)
@@ -260,12 +304,64 @@ def test_one_run_of_stops_notifies_once_and_a_later_stop_after_an_ack_notifies_a
         assert poll(later)["acknowledged"] is True
     assert len(_sent(fake)) == 1, fake.sent
 
-    # A later stop is a new occurrence: the alert opens again and notifies once more.
+    # A later stop is a new occurrence: the alert opens again, dated from that
+    # stop with the count kept, and notifies once more.
     _stop_kraken_on_its_rate_limit(home, at=T0 + 86_400)
     for step in range(3):
         row = poll(T0 + 86_410 + step * POLL_SECONDS)
-    assert (row["acknowledged"], row["count"], row["first_ts"], row["last_ts"]) == (False, 4, T0, T0 + 86_400)
+    assert (row["acknowledged"], row["count"], row["first_ts"], row["last_ts"]) == (
+        False,
+        4,
+        T0 + 86_400,
+        T0 + 86_400,
+    )
     assert [sent["alert_id"] for sent in _sent(fake)] == [row["id"], row["id"]]
+
+
+def test_a_stop_after_an_ack_that_no_poll_saw_notifies_once(home: Path, monkeypatch) -> None:
+    kb_notifications.update_settings(home, {"desktop_enabled": True})
+    fake, poll = _operations(home, monkeypatch)
+
+    _stop_kraken_on_its_rate_limit(home, at=T0)
+    row = poll(T0 + 10)
+    assert len(_sent(fake)) == 1, fake.sent
+
+    # Acknowledged, then stopped again before Operations or the notifier runs:
+    # no pass sees the ack, so the delivery record for the first stop remains.
+    alerts.acknowledge(home, row["id"], now=T0 + 20)
+    _stop_kraken_on_its_rate_limit(home, at=T0 + 900)
+    for step in range(4):
+        row = poll(T0 + 910 + step * POLL_SECONDS)
+    assert (row["acknowledged"], row["count"], row["first_ts"], row["last_ts"]) == (False, 2, T0 + 900, T0 + 900)
+    assert [sent["alert_id"] for sent in _sent(fake)] == [row["id"], row["id"]]
+
+    # More stops in the same open occurrence send nothing.
+    _stop_kraken_on_its_rate_limit(home, at=T0 + 1800)
+    for step in range(3):
+        row = poll(T0 + 1810 + step * POLL_SECONDS)
+    assert (row["count"], row["first_ts"], row["last_ts"]) == (3, T0 + 900, T0 + 1800)
+    assert len(_sent(fake)) == 2, fake.sent
+
+    # A restart reads the same occurrence from the journal and the ack file, so
+    # the new app's notifier sends nothing for it.
+    restarted, poll = _operations(home, monkeypatch)
+    for step in range(3):
+        row = poll(T0 + 1900 + step * POLL_SECONDS)
+    assert (row["acknowledged"], row["count"], row["first_ts"]) == (False, 3, T0 + 900)
+    assert _sent(restarted) == []
+
+    # A second ack followed at once by a stop opens a third occurrence: one send.
+    alerts.acknowledge(home, row["id"], now=T0 + 2000)
+    _stop_kraken_on_its_rate_limit(home, at=T0 + 3600)
+    for step in range(3):
+        row = poll(T0 + 3610 + step * POLL_SECONDS)
+    assert (row["acknowledged"], row["count"], row["first_ts"], row["last_ts"]) == (
+        False,
+        4,
+        T0 + 3600,
+        T0 + 3600,
+    )
+    assert [sent["alert_id"] for sent in _sent(restarted)] == [row["id"]]
 
 
 def test_notifications_stay_off_until_the_operator_turns_a_channel_on(home: Path) -> None:
