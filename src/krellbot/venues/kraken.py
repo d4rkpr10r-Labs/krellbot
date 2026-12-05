@@ -116,6 +116,8 @@ def _default_now_us() -> int:
 
 NONCE_FILENAME = "kraken.nonce"
 RATE_LIMIT_MARKER = "EAPI:Rate limit exceeded"
+# Get Tradable Asset Pairs' error for a name it lists no pair under.
+UNKNOWN_PAIR_ERROR = "EQuery:Unknown asset pair"
 DEFAULT_LOT_DECIMALS = 8
 DEFAULT_PRICE_DECIMALS = 5
 
@@ -405,6 +407,10 @@ class RateLimitStop(RuntimeError):
     """Third consecutive rate-limit failure; the adapter stops retrying."""
 
 
+class _PairNotListed(TypeError):
+    """Kraken answered that it lists no pair by the name asked (``UNKNOWN_PAIR_ERROR``)."""
+
+
 class KrakenVenue:
     """Kraken spot adapter.
 
@@ -438,17 +444,17 @@ class KrakenVenue:
         self._sleep = sleep or time.sleep
         # Query Orders Info rows read for sell fills, by txid (None: not shown).
         self._order_rows: dict[str, dict | None] = {}
+        # AssetPairs entries read, by every name they were asked or listed under.
+        self._pairs: dict[str, tuple[str, dict]] = {}
+        # Names AssetPairs answered it does not list.
+        self._unlisted: set[str] = set()
 
     # ---- public protocol surface ----------------------------------------
 
     def rules(self, pair: str) -> PairRules:
         if not pair:
             raise ValueError("kraken rules require a pair")
-        payload = self._public("AssetPairs", {"pair": pair})
-        result = _result(payload)
-        row = result.get(pair)
-        if not isinstance(row, dict):
-            raise TypeError("kraken AssetPairs did not return the pair")
+        _key, row = self._asset_pair(pair, fresh=True)
         return PairRules(
             ordermin=_required_decimal(row, "ordermin"),
             costmin=_required_decimal(row, "costmin"),
@@ -834,11 +840,88 @@ class KrakenVenue:
         result = _result(payload)
         row = result.get(pair)
         if not isinstance(row, dict):
+            # Ticker, like AssetPairs, keys its answer by the asset-pair key.
+            row = result.get(self._asset_pair(pair)[0])
+        if not isinstance(row, dict):
             raise TypeError("kraken Ticker did not return the pair")
         last = row.get("c")
         if not isinstance(last, list) or not last:
             raise RuntimeError("kraken Ticker last price missing")
         return Decimal(str(last[0]))
+
+    def same_pair(self, a: str, b: str) -> bool | None:
+        """Whether Kraken names one pair by both ``a`` and ``b``; ``None`` when it cannot tell.
+
+        Kraken's TradesHistory names a trade's pair by its asset-pair key
+        (``XXBTZUSD``), while an arm may use the name it was asked for
+        (``XBTUSD``). Both resolve through Get Tradable Asset Pairs
+        (https://docs.kraken.com/api-reference/market-data/get-tradable-asset-pairs)
+        to one entry. ``True`` when they resolve to the same entry; ``False``
+        when they resolve to different entries, or when Kraken answers that it
+        lists no pair by one of the names (a name it does not list matches only
+        itself). ``None`` when a read fails or its answer resolves neither way:
+        unknown is never reported as a different pair. Public reads only;
+        never raises for a read that fails.
+        """
+        if a == b:
+            return True
+        if not a or not b:
+            return False
+        keys: list[str | None] = []
+        for name in (a, b):
+            try:
+                keys.append(self._asset_pair(name)[0])
+            except _PairNotListed:
+                return False
+            except (OSError, RuntimeError, TypeError, ValueError, KeyError):
+                keys.append(None)
+        if keys[0] is None or keys[1] is None:
+            return None
+        return keys[0] == keys[1]
+
+    def _asset_pair(self, pair: str, *, fresh: bool = False) -> tuple[str, dict]:
+        """``(asset-pair key, row)`` of the AssetPairs entry Kraken lists for ``pair``.
+
+        Kraken keys AssetPairs (and Ticker) by the asset-pair key, so asking
+        for ``XBTUSD`` returns the ``XXBTZUSD`` entry, whose ``altname`` is
+        ``XBTUSD`` and ``wsname`` is ``XBT/USD``. The entry counts when ``pair``
+        is its key, its ``altname`` or its ``wsname``, and nothing else is
+        guessed. The entry is remembered under all three names, so comparing
+        names reads it once per adapter; ``fresh`` reads it again (order
+        rules always come from a new read). ``_PairNotListed`` when Kraken
+        answers that it lists no such pair; ``TypeError`` when the answer
+        names no entry for ``pair`` otherwise.
+        """
+        cached = None if fresh else self._pairs.get(pair)
+        if cached is not None:
+            return cached
+        if not fresh and pair in self._unlisted:
+            raise _PairNotListed("kraken AssetPairs does not list the pair")
+        payload = self._public("AssetPairs", {"pair": pair})
+        result = _result(payload)
+        found: tuple[str, dict] | None = None
+        row = result.get(pair)
+        if isinstance(row, dict):
+            found = (pair, row)
+        else:
+            named = [
+                (str(key), raw)
+                for key, raw in result.items()
+                if isinstance(raw, dict) and pair in (raw.get("altname"), raw.get("wsname"))
+            ]
+            if len(named) == 1:
+                found = named[0]
+        if found is None:
+            errors = payload.get("error") if isinstance(payload, dict) else None
+            if not result and isinstance(errors, list) and any(UNKNOWN_PAIR_ERROR in str(e) for e in errors):
+                self._unlisted.add(pair)
+                raise _PairNotListed("kraken AssetPairs does not list the pair")
+            raise TypeError("kraken AssetPairs did not return the pair")
+        self._unlisted.discard(pair)
+        for name in (pair, found[0], found[1].get("altname"), found[1].get("wsname")):
+            if isinstance(name, str) and name:
+                self._pairs[name] = found
+        return found
 
     def _public(self, endpoint: str, query: dict[str, str]) -> Any:
         url = f"{BASE_URL}{PUBLIC_PATH}/{endpoint}?{urllib.parse.urlencode(query)}"
