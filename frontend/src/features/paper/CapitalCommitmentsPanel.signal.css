@@ -37,7 +37,7 @@
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--seafoam);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.04em;
   white-space: nowrap;
@@ -52,7 +52,7 @@
   background: var(--panel);
   color: var(--text);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }
@@ -73,7 +73,7 @@
   padding-left: 18px;
   display: grid;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -87,17 +87,17 @@
   border-top: 1px solid var(--line);
 }
 
-/* The shell sizes a feature's h3 as a section heading (15px, bold, --text). */
+/* The shell sizes a feature's h3 as a section heading (--font-size-md, bold, --text). */
 .kbot-paper-capital .kbot-paper-capital__heading {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--text);
 }
 
 .kbot-paper-capital .kbot-paper-capital__text {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -107,7 +107,7 @@
   margin: 0;
   padding-left: 8px;
   border-left: 2px solid var(--caution-border);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.5;
   color: var(--caution-text);
   overflow-wrap: anywhere;
@@ -132,13 +132,13 @@
 }
 
 .kbot-paper-capital .kbot-paper-capital__figure dt {
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
 }
 
 .kbot-paper-capital .kbot-paper-capital__figure dd {
   margin: 2px 0 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -162,7 +162,7 @@
 
 .kbot-paper-capital .kbot-paper-capital__wallet-title {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--text);
   overflow-wrap: anywhere;
@@ -174,7 +174,7 @@
   padding-left: 22px;
   display: grid;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
   min-width: 0;
 }
@@ -190,7 +190,7 @@
 
 .kbot-paper-capital .kbot-paper-capital__pair {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--muted);
 }
 
@@ -201,13 +201,13 @@
 /* Whether the run counts against free cash, and why not, on its own line. */
 .kbot-paper-capital .kbot-paper-capital__next {
   display: block;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
 
 .kbot-paper-capital .kbot-paper-capital__details {
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--muted);
 }
 
@@ -218,7 +218,7 @@
 .kbot-paper-capital .kbot-paper-capital__codes {
   margin: 6px 0 0;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

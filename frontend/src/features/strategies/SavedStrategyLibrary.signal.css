@@ -57,14 +57,14 @@
 }
 
 .kbot-strategy-library__title {
-  font-size: 17px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   letter-spacing: -0.01em;
 }
 
 .kbot-strategy-library__intro {
   margin-top: 6px;
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--muted, #abc4d8);
   max-width: 56ch;
@@ -123,7 +123,7 @@
   min-height: 34px;
   padding: 6px 14px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -185,7 +185,7 @@
 }
 
 .kbot-strategy-library__count {
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
   white-space: nowrap;
 }
@@ -208,7 +208,7 @@
 }
 
 .kbot-strategy-library__group-title {
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   letter-spacing: 0.02em;
   color: var(--text, #e9f0f5);
@@ -216,7 +216,7 @@
 }
 
 .kbot-strategy-library__group-count {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
 }
 
@@ -248,7 +248,7 @@
 }
 
 .kbot-strategy-library__row-title {
-  font-size: 13.5px;
+  font-size: var(--font-size-sm);
   font-weight: 700;
   letter-spacing: -0.005em;
   color: var(--text, #e9f0f5);
@@ -260,7 +260,7 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
 }
 
@@ -273,7 +273,7 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
 }
 
@@ -283,7 +283,7 @@
   align-items: center;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.03em;
   border: 1px solid var(--line, #22465d);
@@ -304,7 +304,7 @@
   align-items: center;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.03em;
   border: 1px dashed var(--line, #22465d);
@@ -328,7 +328,7 @@
 .kbot-strategy-library__loading,
 .kbot-strategy-library__empty {
   padding: 18px;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.65;
   color: var(--muted, #abc4d8);
   background: var(--surface, #14222e);
@@ -338,7 +338,7 @@
 
 .kbot-strategy-library__error {
   padding: 12px 14px;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   border-radius: 9px;
   background: color-mix(in srgb, var(--coral, #cc9689) 12%, var(--surface, #14222e));

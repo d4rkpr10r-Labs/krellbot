@@ -19,7 +19,7 @@
 
 .kbot-community-index__title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   color: var(--text);
 }
@@ -32,7 +32,7 @@
 .kbot-community-index__helper {
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   max-width: 52rem;
 }
@@ -40,7 +40,7 @@
 .kbot-community-index__source {
   display: inline-block;
   margin: 0;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   font-weight: 700;
@@ -50,7 +50,7 @@
 .kbot-community-index__meta {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -93,7 +93,7 @@
 .kbot-community-index__id,
 .kbot-community-index__author {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -130,7 +130,7 @@
 
 .kbot-community-index__status {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-md);
   color: var(--muted);
 }
 
@@ -144,5 +144,5 @@
 .kbot-community-index__error {
   margin: 0;
   color: var(--caution-text);
-  font-size: 13px;
+  font-size: var(--font-size-md);
 }

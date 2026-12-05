@@ -8,7 +8,7 @@
   margin: 0;
   max-width: 40ch;
   color: var(--caution-text, #e2c193);
-  font-size: 0.95rem;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   text-align: center;
 }

@@ -42,7 +42,7 @@
 .kbot-guided-run__progress {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--muted);
@@ -50,7 +50,7 @@
 
 .kbot-shell__main .kbot-guided-run h2.kbot-guided-run__title {
   margin: 0;
-  font-size: 19px;
+  font-size: var(--font-size-lg);
   letter-spacing: -0.2px;
 }
 
@@ -62,7 +62,7 @@
 .kbot-guided-run__explain {
   margin: 0;
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--font-size-md);
   line-height: 1.55;
   max-width: 62ch;
 }
@@ -78,20 +78,20 @@
 }
 
 .kbot-guided-run__hint {
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.5;
   max-width: 62ch;
 }
 
 .kbot-guided-run__caution {
   color: var(--caution-text);
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.5;
 }
 
 .kbot-guided-run__error {
   color: var(--danger-text);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
 }
 
 .kbot-guided-run__body .kbot-guided-run__rehearsal {
@@ -102,7 +102,7 @@
   padding-top: 10px;
   border-top: 1px solid var(--line);
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--font-size-md);
 }
 
 /* A new step's body fades in, as a new view does (opacity only). */
@@ -180,11 +180,9 @@
 .kbot-shell__main .kbot-guided-run h3.kbot-guided-run__subhead {
   margin: 0 0 4px;
   padding: 0;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 
 .kbot-guided-run__choice {
@@ -225,7 +223,7 @@
 .kbot-guided-run__choice-detail,
 .kbot-guided-run__mono {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -267,7 +265,7 @@
 .kbot-guided-run__label {
   margin: 0;
   font-weight: 650;
-  font-size: 13px;
+  font-size: var(--font-size-xs);
 }
 
 .kbot-guided-run__input {
@@ -300,7 +298,7 @@
 
 .kbot-guided-run__review-row dt {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--font-size-xs);
 }
 
 .kbot-guided-run__review-row dd {
@@ -316,7 +314,7 @@
   border: 1px solid var(--line);
   border-radius: 999px;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   line-height: 18px;
   color: var(--muted);
   vertical-align: middle;

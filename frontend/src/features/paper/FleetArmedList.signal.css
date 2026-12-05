@@ -46,7 +46,7 @@
 
 .kbot-fleet .kbot-fleet__title {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--text, #e9f0f5);
@@ -62,7 +62,7 @@
   background: color-mix(in srgb, var(--panel, #18354a) 45%, var(--surface, #14222e));
   color: var(--text, #e9f0f5);
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
@@ -97,10 +97,8 @@
 
 .kbot-fleet .kbot-fleet__panel-title {
   margin: 0;
-  font-size: 10.5px;
+  font-size: var(--font-size-md);
   font-weight: 700;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
   color: var(--muted, #abc4d8);
 }
 
@@ -110,7 +108,7 @@
   background: color-mix(in srgb, var(--navy, #0e1c29) 35%, var(--surface, #14222e));
   border: 1px dashed color-mix(in srgb, var(--line, #22465d) 85%, transparent);
   border-radius: var(--radius-control, 7px);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -128,7 +126,7 @@
   background: color-mix(in srgb, var(--navy, #0e1c29) 35%, var(--surface, #14222e));
   border: 1px solid color-mix(in srgb, var(--coral, #cc9689) 45%, var(--line, #22465d));
   border-radius: var(--radius-control, 7px);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--danger-text, #e0a296);
   overflow-wrap: anywhere;
@@ -145,7 +143,7 @@
   width: 100%;
   min-width: 920px;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-fleet .kbot-fleet__table th,
@@ -158,9 +156,7 @@
 }
 
 .kbot-fleet .kbot-fleet__table th {
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   color: color-mix(in srgb, var(--muted, #abc4d8) 85%, transparent);
   white-space: nowrap;
@@ -192,7 +188,7 @@
 
 .kbot-fleet .kbot-fleet__selected-title {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--text, #e9f0f5);
 }
@@ -206,13 +202,13 @@
 
 .kbot-fleet .kbot-fleet__selected-meta dt {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
 }
 
 .kbot-fleet .kbot-fleet__selected-meta dd {
   margin: 2px 0 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   color: var(--text, #e9f0f5);
 }
 
@@ -234,7 +230,7 @@
 /* A plain sentence (M39.33), so the UI font; the exact code is in the title. */
 .kbot-fleet .kbot-fleet__tick-result {
   font-family: var(--font-ui, "Manrope", sans-serif);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   font-variant-numeric: tabular-nums;
   color: var(--muted, #abc4d8);
 }
@@ -256,7 +252,7 @@
   padding: 2px 8px;
   border: 1px solid color-mix(in srgb, var(--line, #22465d) 90%, transparent);
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -314,7 +310,7 @@
   border-radius: var(--radius-control, 7px);
   background: color-mix(in srgb, var(--panel, #18354a) 40%, var(--surface, #14222e));
   color: var(--text, #e9f0f5);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }
@@ -333,7 +329,7 @@
    controls, never a success or caution tone. */
 .kbot-fleet .kbot-fleet__note {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -347,7 +343,7 @@
   border-radius: var(--radius-control, 7px);
   background: color-mix(in srgb, var(--navy, #0e1c29) 35%, var(--surface, #14222e));
   color: var(--danger-text, #e0a296);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -419,10 +415,8 @@
   .kbot-fleet .kbot-fleet__table td::before {
     grid-column: 1;
     grid-row: 1;
-    font-size: 10px;
+    font-size: var(--font-size-xs);
     font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
     color: color-mix(in srgb, var(--muted, #abc4d8) 85%, transparent);
   }
 

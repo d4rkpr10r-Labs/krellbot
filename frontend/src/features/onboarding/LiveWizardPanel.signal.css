@@ -26,7 +26,7 @@
 
 .kbot-live-wizard__title {
   margin: 0;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 1.2px;
   text-transform: uppercase;
@@ -35,7 +35,7 @@
 
 .kbot-live-wizard__helper {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--muted, #abc4d8);
 }
@@ -58,7 +58,7 @@
   background: var(--surface, #14222e);
   color: var(--muted, #abc4d8);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }
@@ -81,14 +81,14 @@
 
 .kbot-live-wizard__panel-title {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--font-size-md);
   font-weight: 650;
   color: var(--text, #e9f0f5);
 }
 
 .kbot-live-wizard__panel-copy {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--muted, #abc4d8);
 }
@@ -98,7 +98,7 @@
   padding-left: 1.1rem;
   display: grid;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.4;
   color: var(--text, #e9f0f5);
 }
@@ -118,7 +118,7 @@
 }
 
 .kbot-live-wizard__row-label {
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.8px;
   text-transform: uppercase;
@@ -127,7 +127,7 @@
 
 .kbot-live-wizard__row-value {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text, #e9f0f5);
   overflow-wrap: anywhere;
 }
@@ -139,7 +139,7 @@
   border: 1px solid var(--caution-border, #8a5a4f);
   background: color-mix(in srgb, var(--coral, #cc9689) 14%, var(--surface, #14222e));
   color: var(--caution-text, #e8c4bb);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.4;
 }
 
@@ -160,7 +160,7 @@
   border-radius: 7px;
   border: 1px solid var(--line, #22465d);
   background: var(--panel, #18354a);
-  font-size: 13px;
+  font-size: var(--font-size-xs);
   line-height: 1.4;
 }
 
@@ -172,13 +172,13 @@
 .kbot-live-wizard__error {
   margin: 0;
   color: var(--caution-text, #e8c4bb);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
 }
 
 .kbot-live-wizard__loading {
   margin: 0;
   color: var(--muted, #abc4d8);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
 }
 
 .kbot-live-wizard__nav {
@@ -196,7 +196,7 @@
   background: var(--panel, #18354a);
   color: var(--text, #e9f0f5);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }

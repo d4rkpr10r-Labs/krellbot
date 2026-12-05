@@ -11,7 +11,7 @@
 
 .kbot-referral__title {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--text);
 }
@@ -22,19 +22,19 @@
 .kbot-referral__count {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
 }
 
 .kbot-referral__error {
   margin: 0;
   color: var(--caution-text, var(--text));
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
 }
 
 .kbot-referral__label {
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   color: var(--text);
 }
@@ -44,7 +44,7 @@
   justify-self: start;
   max-width: 100%;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-referral__select {

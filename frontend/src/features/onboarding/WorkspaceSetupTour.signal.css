@@ -65,7 +65,7 @@
 .kbot-setup-tour__progress {
   margin: 0;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--muted, #abc4d8);
@@ -73,7 +73,7 @@
 
 .kbot-setup-tour__title {
   margin: 0;
-  font-size: 1.05rem;
+  font-size: var(--font-size-md);
   line-height: 1.25;
   font-weight: 700;
   color: var(--text, #e9f0f5);
@@ -82,14 +82,14 @@
 .kbot-setup-tour__body {
   margin: 0;
   color: var(--muted, #abc4d8);
-  font-size: 13.5px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
 }
 
 .kbot-setup-tour__error {
   margin: 0;
   color: var(--danger-text, #e0a296);
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.4;
 }
 
@@ -110,7 +110,7 @@
   white-space: nowrap;
   border-radius: var(--radius-control, 7px);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 700;
   cursor: pointer;
 }

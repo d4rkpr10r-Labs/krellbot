@@ -12,7 +12,7 @@
 .kbot-about__title {
   margin: 0;
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
@@ -22,7 +22,7 @@
 .kbot-about__copy {
   margin: 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.5;
 }
 
@@ -45,14 +45,14 @@
 
 .kbot-about__row dt {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
 }
 
 .kbot-about__row dd {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--text);
   overflow-wrap: anywhere;
@@ -70,10 +70,8 @@
 .kbot-about__subtitle {
   margin: 0;
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
   color: var(--muted);
 }
 
@@ -81,7 +79,7 @@
   margin: 0;
   padding-left: 1.15rem;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.5;
   display: grid;
   gap: 4px;
@@ -89,12 +87,12 @@
 
 .kbot-about__steps code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .kbot-about__links {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
 }
 

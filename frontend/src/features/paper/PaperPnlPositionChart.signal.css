@@ -37,17 +37,15 @@
 
 .kbot-paper-chart__title {
   margin: 0;
-  font-size: 10.5px;
+  font-size: var(--font-size-md);
   font-weight: 700;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
   color: var(--muted, #abc4d8);
   font-family: var(--font-ui, "Manrope", sans-serif);
 }
 
 .kbot-paper-chart__source {
   margin: 0;
-  font-size: 9.5px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
   letter-spacing: 0.4px;
   font-family: var(--font-ui, "Manrope", sans-serif);
@@ -56,7 +54,7 @@
 .kbot-paper-chart__empty {
   margin: 0;
   color: var(--muted, #abc4d8);
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-family: var(--font-ui, "Manrope", sans-serif);
 }
 
@@ -96,5 +94,5 @@
 .kbot-paper-chart__axis {
   fill: var(--muted, #abc4d8);
   font-family: var(--font-mono, "IBM Plex Mono", monospace);
-  font-size: 10px;
+  font-size: var(--font-size-xs);
 }

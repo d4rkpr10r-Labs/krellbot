@@ -27,7 +27,7 @@
 
 .kbot-packs-view__title {
   margin: 0;
-  font-size: 22px;
+  font-size: var(--font-size-xl);
   font-weight: 700;
   color: var(--text);
 }
@@ -36,14 +36,14 @@
   margin: 0;
   max-width: 48rem;
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
 }
 
 .kbot-packs-view__settings-note {
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
 }
 
@@ -78,7 +78,7 @@
   gap: 8px;
   max-width: 100%;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
 }
 
@@ -124,7 +124,7 @@
 }
 
 .kbot-packs-view__source-badge {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   font-weight: 700;
@@ -144,6 +144,6 @@
 
 .kbot-packs-view__source-copy {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.4;
 }

@@ -9,7 +9,7 @@
 .market-view button:disabled { opacity: .55; }
 .market-view :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .market-view a { color: var(--seafoam); }
-.market-field { display: grid; gap: .35rem; color: var(--muted); font-size: .9rem; }
+.market-field { display: grid; gap: .35rem; color: var(--muted); font-size: var(--font-size-sm); }
 .market-panel > .market-field { margin-top: 1rem; max-width: 30rem; }
 .market-list { list-style: none; padding: 0; margin: .8rem 0; }
 .market-list li { display: grid; gap: .25rem; border-bottom: 1px solid var(--line); padding-block: .7rem; }
