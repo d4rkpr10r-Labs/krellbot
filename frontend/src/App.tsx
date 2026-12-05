@@ -18,6 +18,9 @@
  * Meet Krell (M38.19): once the wizard is complete with a usable model,
  * the shell opens on the Krell tab (`?view=krell`), where Krell takes over
  * the first run, so the setup tour is not armed on that path.
+ *
+ * The wizard and the shell share one ReleasePolicyProvider, so every
+ * screen's release copy follows the engine's release flag.
  */
 import { useRef, useState, type JSX } from "react";
 import {
@@ -35,6 +38,7 @@ import {
   type StrategyClient,
 } from "./features/strategies/client";
 import { armWorkspaceSetupTour } from "./features/onboarding/workspaceSetupTourPersistence";
+import { ReleasePolicyProvider } from "./release/ReleasePolicyProvider";
 import { syncViewToHistory } from "./shell/route";
 import { WorkstationShell } from "./shell/WorkstationShell";
 
@@ -61,32 +65,34 @@ export function App(): JSX.Element {
     return next;
   };
 
-  if (!wizardDismissed) {
-    return (
-      <FirstRunWizard
-        strategyClient={strategyClientRef.current}
-        paperClient={paperClientRef.current}
-        sessionReady={sessionReadyRef.current}
-        retrySession={retrySession}
-        onComplete={() => {
-          // Krell is the one guide (M41.1): finishing opens the workspace with no tour.
-          setWizardDismissed(true);
-        }}
-        onShowMeAround={() => {
-          armWorkspaceSetupTour();
-          setWizardDismissed(true);
-        }}
-        onSkip={() => {
-          // Skip means skip: no tour. Workspace and the Krell welcome still offer it.
-          setWizardDismissed(true);
-        }}
-        onMeetKrell={() => {
-          syncViewToHistory("krell", "replace");
-          setWizardDismissed(true);
-        }}
-      />
-    );
-  }
-
-  return <WorkstationShell />;
+  return (
+    <ReleasePolicyProvider sessionReady={sessionReadyRef.current}>
+      {!wizardDismissed ? (
+        <FirstRunWizard
+          strategyClient={strategyClientRef.current}
+          paperClient={paperClientRef.current}
+          sessionReady={sessionReadyRef.current}
+          retrySession={retrySession}
+          onComplete={() => {
+            // Krell is the one guide (M41.1): finishing opens the workspace with no tour.
+            setWizardDismissed(true);
+          }}
+          onShowMeAround={() => {
+            armWorkspaceSetupTour();
+            setWizardDismissed(true);
+          }}
+          onSkip={() => {
+            // Skip means skip: no tour. Workspace and the Krell welcome still offer it.
+            setWizardDismissed(true);
+          }}
+          onMeetKrell={() => {
+            syncViewToHistory("krell", "replace");
+            setWizardDismissed(true);
+          }}
+        />
+      ) : (
+        <WorkstationShell />
+      )}
+    </ReleasePolicyProvider>
+  );
 }

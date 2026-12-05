@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./KeysOnboardingPanel.signal.css";
 import type { KeysClient, KeysStatus, KeysVenue } from "./client";
 import { KEYS_VENUE } from "./client";
+import { useReleaseCopy } from "../../release/ReleasePolicyProvider";
 
 type VenueCopy = {
   title: string;
@@ -46,8 +47,6 @@ const VENUE_COPY: Record<KeysVenue, VenueCopy> = {
 const STORE_LABEL = "Check and save key";
 const REMOVE_LABEL = "Remove key";
 const REFRESH_LABEL = "Refresh";
-const PAPER_ONLY_NOTE =
-  "Paper trading needs no exchange key. Storing a key does not enable live trading in this paper-only release.";
 
 const RECOVERY: Record<string, string> = {
   refused_withdraw: "Turn off withdrawals and transfers for this key at your exchange, then try again.",
@@ -106,6 +105,7 @@ export function KeysOnboardingPanel({
   enabled = true,
 }: KeysOnboardingPanelProps): JSX.Element {
   const copy = VENUE_COPY[venue];
+  const releaseText = useReleaseCopy();
   const [status, setStatus] = useState<KeysStatus | null>(null);
   const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
@@ -245,7 +245,7 @@ export function KeysOnboardingPanel({
 
       <p className="kbot-keys__helper">{copy.helper}</p>
       <p className="kbot-keys__paper-only" data-testid={`keys-paper-only-${venue}`}>
-        {PAPER_ONLY_NOTE}
+        {releaseText.keysNote}
       </p>
 
       {!enabled ? (

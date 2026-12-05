@@ -4,13 +4,15 @@
  *
  * The editor is the web editor for `user-policy.json` (absorbed from M31.5).
  * It sends back every field exactly as loaded apart from the user's edits,
- * and never changes live trading or key export: this release is paper-only.
+ * and never changes live trading or key export. What it says about the
+ * release comes from the release copy, which follows the engine's flag.
  * When the engine reads the file as invalid, the form shows the engine's
  * message and stays locked until the user resets it. Every save and reset
  * names the file it was read from, so the engine refuses it if the file has
  * changed since: an old page can never write back over a newer policy.
  */
 import { useEffect, useId, useState, type FormEvent, type JSX } from "react";
+import { useReleaseCopy } from "../../release/ReleasePolicyProvider";
 import { McpSetupPanel } from "./McpSetupPanel";
 import {
   CODE_BAD_RESPONSE,
@@ -204,6 +206,7 @@ export type AgentsSectionProps = {
 export function AgentsSection({
   enabled = true,
 }: AgentsSectionProps): JSX.Element {
+  const releaseText = useReleaseCopy();
   return (
     <section
       className="kbot-settings__panel"
@@ -224,9 +227,7 @@ export function AgentsSection({
         </p>
       </header>
       <p className="kbot-settings__card-copy" data-testid="agents-paper-only">
-        This release is paper-only. No agent can arm a live strategy, read
-        exchange keys, place orders or close positions, and nothing on this
-        screen changes that.
+        {releaseText.agentsNote}
       </p>
       <LimitsEditor enabled={enabled} />
       <McpSetupPanel enabled={enabled} />

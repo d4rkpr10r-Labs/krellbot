@@ -1,3 +1,5 @@
+import { PAPER_ONLY_REFUSAL_SENTENCE } from "../../release/releaseCopy";
+
 export type PreflightCode = string;
 
 export type PreflightCodeLabel = {
@@ -56,7 +58,8 @@ export function summarizePreflightCode(
 // plain sentences, for people rather than logs (M41.16). The exact code
 // stays one click away in the panel's Details.
 const GUARDRAIL_SENTENCES: Record<string, string> = {
-  live_disabled_paper_only_release: "Live trading is off in this release",
+  // The engine sends this code only while the release is paper-only.
+  live_disabled_paper_only_release: PAPER_ONLY_REFUSAL_SENTENCE,
   live_not_authorized: "No live grant is on file, so live trading isn't authorized yet",
   grant_expired: "The live grant has expired",
   kill_switch_engaged: "The kill switch is on",

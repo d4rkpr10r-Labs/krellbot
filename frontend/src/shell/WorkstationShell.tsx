@@ -118,6 +118,8 @@ import {
   type WorkspaceSetupTourPersisted,
   type WorkspaceSetupTourStepId,
 } from "../features/onboarding/workspaceSetupTourPersistence";
+import { releaseCopy } from "../release/releaseCopy";
+import { useReleasePolicy } from "../release/ReleasePolicyProvider";
 import { AppHome } from "./AppHome";
 import { CommandPalette } from "./CommandPalette";
 import {
@@ -957,6 +959,19 @@ export function WorkstationShell({
 
   const [bootstrapDone, setBootstrapDone] = useState(false);
   const [bootstrapFailed, setBootstrapFailed] = useState(false);
+  const releasePolicy = useReleasePolicy();
+  const releaseText = releaseCopy(releasePolicy.paperOnly, releasePolicy.unverified);
+  const ensureReleaseRead = releasePolicy.ensureRead;
+  // A recovered or reconnected session may reach another engine build, so
+  // the release flag is read again for it (and the last read is dropped).
+  const renewReleaseSession = useRef(releasePolicy.renewSession);
+  renewReleaseSession.current = releasePolicy.renewSession;
+  // The session this shell started can read the flag.
+  useEffect(() => {
+    if (bootstrapDone && !bootstrapFailed) {
+      ensureReleaseRead();
+    }
+  }, [bootstrapDone, bootstrapFailed, ensureReleaseRead]);
   const [armedDeployments, setArmedDeployments] = useState<
     ReadonlyArray<DeploymentRow>
   >([]);
@@ -1140,6 +1155,7 @@ export function WorkstationShell({
     try {
       const ok = await recoverCsrf();
       if (ok) {
+        renewReleaseSession.current();
         setBootstrapFailed(false);
         return { ok: true };
       }
@@ -1162,6 +1178,7 @@ export function WorkstationShell({
     async (token: string): Promise<{ ok: boolean; error?: string }> => {
       try {
         await redeemReconnectToken(token);
+        renewReleaseSession.current();
         setBootstrapFailed(false);
         setBootstrapDone(true);
         return { ok: true };
@@ -1979,11 +1996,7 @@ export function WorkstationShell({
             <div className="kbot-shell__pagehead">
               <div className="kbot-shell__pagehead-copy">
                 <h1 className="kbot-shell__heading">Deploy</h1>
-                <p className="kbot-shell__pagesub">
-                  Live readiness preflight, active guardrails, and typed LIVE
-                  arm confirmation. Paper-only releases stay read-only and refuse
-                  live arming.
-                </p>
+                <p className="kbot-shell__pagesub">{releaseText.deployPageSub}</p>
               </div>
             </div>
             <LivePreflight />

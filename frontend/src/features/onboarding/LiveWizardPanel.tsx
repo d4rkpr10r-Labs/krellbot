@@ -2,6 +2,13 @@ import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import { KeysOnboardingPanel } from "../keys/KeysOnboardingPanel";
 import type { KeysClient } from "../keys/client";
 import { DIAGNOSTIC_REPORT_HREF } from "../paper/paperHealth";
+import { LiveRiskDisclosure } from "../../release/LiveRiskDisclosure";
+import {
+  PAPER_ONLY_REASON_FALLBACK,
+  PAPER_ONLY_WIZARD_STATE_LABEL,
+  releaseCopy,
+} from "../../release/releaseCopy";
+import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import type { LiveWizardHonesty, TrustClient } from "./client";
 import "./LiveWizardPanel.signal.css";
 
@@ -50,6 +57,7 @@ export function LiveWizardPanel({
   keysClient,
   enabled = true,
 }: LiveWizardPanelProps): JSX.Element {
+  const release = useReleasePolicy();
   const [step, setStep] = useState<WizardStep>("welcome");
   const [view, setView] = useState<LiveWizardHonesty | null>(null);
   const [loading, setLoading] = useState(enabled);
@@ -87,6 +95,11 @@ export function LiveWizardPanel({
   }, [load]);
 
   const stepIndex = STEPS.findIndex((s) => s.id === step);
+  // The trust read says which release this is; before it lands, the app's.
+  const liveStepCopy =
+    view !== null
+      ? releaseCopy(view.paper_only_release)
+      : releaseCopy(release.paperOnly, release.unverified);
   const trust = view?.trust;
 
   return (
@@ -266,7 +279,7 @@ export function LiveWizardPanel({
         <div className="kbot-live-wizard__panel" data-testid="live-wizard-live">
           <h4 className="kbot-live-wizard__panel-title">Live trading permissions</h4>
           <p className="kbot-live-wizard__panel-copy">
-            A grant records permission for one exchange and pair. The paper-only release blocks live orders even when a key and a grant are both present.
+            {liveStepCopy.liveWizardGrantNote}
           </p>
           {loading ? (
             <p className="kbot-live-wizard__loading">Reading live state…</p>
@@ -276,16 +289,20 @@ export function LiveWizardPanel({
           ) : null}
           {view ? (
             <div className="kbot-live-wizard__state">
-              <p
-                className="kbot-live-wizard__state-chip"
-                data-testid="live-wizard-paper-only"
-              >
-                <strong>Paper-only release:</strong>{" "}
-                {view.paper_only_release
-                  ? view.release_policy_message ||
-                    "Live order send is disabled in this paper-only release."
-                  : "This build permits live trading subject to its other checks."}
-              </p>
+              {view.paper_only_release ? (
+                <p
+                  className="kbot-live-wizard__state-chip"
+                  data-testid="live-wizard-paper-only"
+                >
+                  <strong>{PAPER_ONLY_WIZARD_STATE_LABEL}</strong>{" "}
+                  {view.release_policy_message || PAPER_ONLY_REASON_FALLBACK}
+                </p>
+              ) : (
+                <LiveRiskDisclosure
+                  message={view.release_policy_message}
+                  data-testid="live-wizard-live-risk"
+                />
+              )}
               <p
                 className="kbot-live-wizard__state-chip"
                 data-testid="live-wizard-grant"

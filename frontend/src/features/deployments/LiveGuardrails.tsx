@@ -3,8 +3,9 @@
  * Contract: KRELL-SIGNAL-20261010.
  *
  * Shows active rails before arm: stop required, max account pct, kill
- * switch, grant expiry, paper-only rail. Evaluate posts `live.guardrails`
- * (journals refusals). Read path uses GET live-guardrails.
+ * switch, grant expiry, and the release rail (the paper-only rail while the
+ * engine reports one). Evaluate posts `live.guardrails` (journals
+ * refusals). Read path uses GET live-guardrails.
  */
 import {
   useCallback,
@@ -16,6 +17,7 @@ import {
   type JSX,
 } from "react";
 import { getCsrf } from "../../session";
+import { RELEASE_RAIL_LABELS } from "../../release/releaseCopy";
 import { guardrailCodeSentence } from "./preflightCodeLabel";
 import "./LiveGuardrails.signal.css";
 
@@ -63,7 +65,7 @@ const HELPER_TEXT =
 const DEFAULT_VENUE = "kraken";
 
 const RAIL_LABELS: Record<string, string> = {
-  paper_only_rail: "Paper-only rail",
+  paper_only_rail: RELEASE_RAIL_LABELS.paperOnly,
   kill_switch: "Kill switch",
   grant_expiry: "Grant expiry",
   stop_required: "Stop required",
@@ -121,15 +123,20 @@ async function defaultEvaluate(
   return (await response.json()) as LiveGuardrailsView;
 }
 
-function railLabel(id: string | undefined): string {
+function railLabel(rail: LiveGuardrailRail): string {
+  const id = rail.id;
   if (!id) {
     return "Rail";
+  }
+  // The engine turns the paper-only rail off once the release allows live.
+  if (id === "paper_only_rail" && railState(rail) === "off") {
+    return RELEASE_RAIL_LABELS.live;
   }
   return RAIL_LABELS[id] ?? id;
 }
 
 const CLEAR_SENTENCES: Record<string, string> = {
-  paper_only_rail: "This release allows live trading",
+  paper_only_rail: RELEASE_RAIL_LABELS.liveSentence,
   kill_switch: "The kill switch is off",
   grant_expiry: "A live grant is active",
   stop_required: "The strategy has a stop",
@@ -159,7 +166,9 @@ function railSentence(rail: LiveGuardrailRail): string {
     return rail.code ? guardrailCodeSentence(rail.code) : "This guardrail blocks live arm";
   }
   if (state === "unchecked") return "Enter a revision ID to check it";
-  if (state === "off") return "Not set for this release";
+  if (state === "off") {
+    return rail.id === "paper_only_rail" ? RELEASE_RAIL_LABELS.liveSentence : RELEASE_RAIL_LABELS.offSentence;
+  }
   return (rail.id && CLEAR_SENTENCES[rail.id]) || "Clear";
 }
 
@@ -420,7 +429,7 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
                   data-state={state}
                 >
                   <span className="kbot-feature__live-guardrails-root__rail-label">
-                    {railLabel(rail.id)}
+                    {railLabel(rail)}
                   </span>
                   <span className="kbot-feature__live-guardrails-root__rail-state">
                     {RAIL_STATE_WORDS[state]}
