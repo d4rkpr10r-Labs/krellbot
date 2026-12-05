@@ -309,7 +309,8 @@ def test_an_upgrade_keeps_the_home_the_armed_runs_and_the_scheduler_entry(tmp_pa
     assert _tree(user / ".config") == units_before, "the scheduler entry is left as it was"
     assert _version(install / "krellbot") == NEWER
     assert _version(Path(f"{install}.old") / "krellbot") == PREVIOUS, "the replaced build stays beside it"
-    assert _ticks_with(user) == install / "krellbot", "the next tick runs the new build"
+    assert _ticks_with(user) == install / "krellbot", "the scheduler entry is the one written before the upgrade"
+    assert _version(_ticks_with(user)) == NEWER, "the existing scheduler entry now runs the new build"
     owner = resolve_owner(data)
     assert owner["executable"] == str(install / "krellbot") and owner["krellbot_home"] == str(data)
 
@@ -350,7 +351,8 @@ def test_a_rollback_reads_a_home_that_holds_only_paper_and_prediction_state(tmp_
     assert _settled(data) == home_before
     assert _version(install / "krellbot") == PREVIOUS
     assert _version(Path(f"{install}.old") / "krellbot") == NEWER
-    assert _ticks_with(user) == install / "krellbot", "the next tick runs the previous build"
+    assert _ticks_with(user) == install / "krellbot", "the scheduler entry is unchanged"
+    assert _version(_ticks_with(user)) == PREVIOUS, "the existing scheduler entry now runs the previous build"
 
     _build(monkeypatch, version=PREVIOUS, paper_only=capability == "paper")
     assert not live_marker.guard(data).blocked

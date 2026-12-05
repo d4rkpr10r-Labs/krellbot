@@ -225,6 +225,10 @@ and never write or delete anything in `$KRELLBOT_HOME`:
 - The build you replaced stays beside it in `Krellbot.old` until the next
   install.
 
+The site installer at the top of this page works differently: it keeps each
+build in its own `versions/<ver>/` folder. Whether its hourly entry moves to
+the new build after an upgrade has not been verified yet.
+
 To roll back, install the previous archive again. When the home holds only
 paper and prediction state, the previous build reads it as it is. A home
 with live state follows [Downgrades](#downgrades).
