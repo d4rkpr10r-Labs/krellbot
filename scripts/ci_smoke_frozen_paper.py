@@ -644,6 +644,31 @@ def _mcp_fail(message: str) -> SmokeFailure:
     return SmokeFailure(message, returncode=_RC_MCP)
 
 
+def _listed_tool_names(listed: Mapping[str, object]) -> tuple[str, ...]:
+    """Return the tool names of a ``tools/list`` result a client can use.
+
+    Every entry must be an object with a non-empty string ``name`` and the
+    ``inputSchema`` MCP requires: a JSON Schema object whose ``type`` is
+    ``"object"``. No tool is invoked.
+    """
+    raw_tools = listed.get("tools")
+    if not isinstance(raw_tools, list) or not raw_tools:
+        raise _mcp_fail(f"krellbot mcp listed no tools: {json.dumps(listed)[:500]}")
+    names: list[str] = []
+    for index, tool in enumerate(raw_tools):
+        name = tool.get("name") if isinstance(tool, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise _mcp_fail(f"krellbot mcp listed tool #{index} without a name: {json.dumps(tool)[:500]}")
+        schema = tool.get("inputSchema")
+        if not isinstance(schema, dict) or schema.get("type") != "object":
+            raise _mcp_fail(
+                f"krellbot mcp listed tool {name!r} without an inputSchema object "
+                f"(JSON Schema with type 'object'): {json.dumps(tool)[:500]}"
+            )
+        names.append(name)
+    return tuple(names)
+
+
 def mcp_handshake(
     argv: list[str],
     *,
@@ -656,10 +681,12 @@ def mcp_handshake(
     """Start ``argv`` (a ``krellbot mcp`` command) and act as an MCP client over stdio.
 
     Sends ``initialize``, ``notifications/initialized`` and ``tools/list`` as
-    newline-delimited JSON-RPC, then closes stdin. Raises :class:`SmokeFailure`
-    when the server cannot start, exits or goes quiet before answering, writes
-    anything but JSON-RPC to stdout, answers as another server, lists no tools
-    or leaves out a documented one, or does not exit 0 once stdin closes.
+    newline-delimited JSON-RPC, then closes stdin and reads stdout to end of
+    file. Raises :class:`SmokeFailure` when the server cannot start, exits or
+    goes quiet before answering, writes anything but JSON-RPC to stdout at any
+    point up to end of file, answers as another server, lists no tools, lists
+    one without a name or an ``inputSchema`` object, leaves out a documented
+    tool, or does not exit 0 once stdin closes.
     ``timeout`` bounds the requests and ``exit_timeout`` the wait for that
     exit. The process never outlives this call.
     """
@@ -738,6 +765,19 @@ def mcp_handshake(
                 f"stderr:\n{_stderr_tail()}"
             ) from exc
 
+    def _frame(text: str, when: str) -> dict[str, object]:
+        transcript.append(f"< {text}")
+        try:
+            message = json.loads(text)
+        except json.JSONDecodeError:
+            message = None
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+            raise _mcp_fail(
+                f"krellbot mcp wrote a line that is not JSON-RPC to stdout {when}; stdout must carry "
+                f"protocol frames only: {text[:500]!r}"
+            )
+        return message
+
     def _await(request_id: int, method: str) -> dict[str, object]:
         while True:
             remaining = deadline - time.monotonic()
@@ -757,16 +797,7 @@ def mcp_handshake(
             text = line.strip()
             if not text:
                 continue
-            transcript.append(f"< {text}")
-            try:
-                message = json.loads(text)
-            except json.JSONDecodeError:
-                message = None
-            if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
-                raise _mcp_fail(
-                    "krellbot mcp wrote a line that is not JSON-RPC to stdout, which must carry protocol "
-                    f"frames only: {text[:500]!r}"
-                )
+            message = _frame(text, f"while the client waited for {method}")
             if message.get("id") != request_id or "method" in message:
                 # A notification or a request from the server, not our answer.
                 continue
@@ -776,6 +807,26 @@ def mcp_handshake(
             if not isinstance(result, dict):
                 raise _mcp_fail(f"krellbot mcp answered {method} without a result object: {text[:500]}")
             return result
+
+    def _still_running() -> SmokeFailure:
+        return _mcp_fail(f"krellbot mcp was still running {exit_timeout:.0f}s after the client closed stdin")
+
+    def _drain_to_eof(exit_deadline: float) -> None:
+        # Whatever the server writes after its last answer still reaches a real
+        # client, so it is checked and recorded up to end of file.
+        while True:
+            remaining = exit_deadline - time.monotonic()
+            if remaining <= 0:
+                raise _still_running()
+            try:
+                line = frames.get(timeout=min(remaining, 0.1))
+            except queue.Empty:
+                continue
+            if line is None:
+                return
+            text = line.strip()
+            if text:
+                _frame(text, "after answering tools/list")
 
     try:
         _send(
@@ -808,26 +859,19 @@ def mcp_handshake(
         _send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         _send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         listed = _await(2, "tools/list")
-        raw_tools = listed.get("tools")
-        tools = tuple(
-            str(tool["name"])
-            for tool in (raw_tools if isinstance(raw_tools, list) else [])
-            if isinstance(tool, dict) and tool.get("name")
-        )
-        if not tools:
-            raise _mcp_fail(f"krellbot mcp listed no tools: {json.dumps(listed)[:500]}")
+        tools = _listed_tool_names(listed)
         missing = [tool for tool in MCP_DOCUMENTED_TOOLS if tool not in tools]
         if missing:
             raise _mcp_fail(f"krellbot mcp did not list the documented tools {missing!r}; it listed {list(tools)!r}")
 
         # An MCP client ends a stdio session by closing stdin.
         _close_stdin()
+        exit_deadline = time.monotonic() + exit_timeout
+        _drain_to_eof(exit_deadline)
         try:
-            code = proc.wait(timeout=exit_timeout)
+            code = proc.wait(timeout=max(exit_deadline - time.monotonic(), 0.0))
         except subprocess.TimeoutExpired:
-            raise _mcp_fail(
-                f"krellbot mcp was still running {exit_timeout:.0f}s after the client closed stdin"
-            ) from None
+            raise _still_running() from None
         if code != 0:
             raise _mcp_fail(
                 f"krellbot mcp exited with code {code} after the client closed stdin.\nstderr:\n{_stderr_tail()}"

@@ -130,6 +130,15 @@ def send(message):
     sys.stdout.flush()
 
 
+def tool(name):
+    entry = {{"name": name, "inputSchema": {{"type": "object"}}}}
+    if name == "paper_arm" and MODE == "no_schema":
+        del entry["inputSchema"]
+    if name == "paper_arm" and MODE == "schema_not_object":
+        entry["inputSchema"] = "object"
+    return entry
+
+
 def beat_forever():
     beat = RECORD.with_name(RECORD.name + ".beat")
     while True:
@@ -170,10 +179,14 @@ for line in sys.stdin:
         else:
             names = list(TOOLS)
         send({{"jsonrpc": "2.0", "id": message["id"], "result": {{
-            "tools": [{{"name": name, "inputSchema": {{"type": "object"}}}} for name in names],
+            "tools": [tool(name) for name in names],
         }}}})
 if MODE == "lingers":
     beat_forever()
+if MODE == "banner_at_exit":
+    print("krellbot mcp: shutting down", flush=True)
+if MODE == "notifies_at_exit":
+    send({{"jsonrpc": "2.0", "method": "notifications/message", "params": {{"level": "info", "data": "bye"}}}})
 raise SystemExit(0)
 """
 
@@ -286,6 +299,37 @@ def test_handshake_fails_when_the_server_prints_anything_but_protocol_frames(tmp
     message = _expect_failure(module, argv, call)
 
     assert "not JSON-RPC" in message and "starting krellbot mcp" in message
+
+
+@pytest.mark.parametrize("mode", ["no_schema", "schema_not_object"])
+def test_handshake_fails_when_a_listed_tool_has_no_input_schema_object(tmp_path, mode):
+    module, argv, call, record, _ = _handshake(tmp_path, mode)
+
+    message = _expect_failure(module, argv, call)
+
+    assert "listed tool 'paper_arm' without an inputSchema object" in message
+    calls = [row.get("method") for row in _records(record) if "env" not in row]
+    assert calls == ["initialize", "notifications/initialized", "tools/list"], "no tool may be invoked"
+
+
+def test_handshake_fails_when_the_server_prints_after_its_last_answer(tmp_path):
+    module, argv, call, _, log = _handshake(tmp_path, "banner_at_exit")
+
+    message = _expect_failure(module, argv, call)
+
+    assert "not JSON-RPC to stdout after answering tools/list" in message
+    assert "krellbot mcp: shutting down" in message
+    assert "< krellbot mcp: shutting down" in log.read_text(encoding="utf-8")
+
+
+def test_handshake_accepts_and_records_protocol_frames_after_its_last_answer(tmp_path):
+    module, argv, call, _, log = _handshake(tmp_path, "notifies_at_exit")
+
+    result = module.mcp_handshake(argv, **call)
+
+    assert result.tools == module.MCP_DOCUMENTED_TOOLS
+    text = log.read_text(encoding="utf-8")
+    assert '"data": "bye"' in text and "[exit 0]" in text
 
 
 def test_handshake_fails_and_kills_a_server_that_ignores_stdin_closing(tmp_path):
@@ -467,3 +511,14 @@ def test_smoke_fails_with_the_mcp_code_when_krellbot_mcp_exits(tmp_path):
 
     assert result.returncode == 16, result.stdout + result.stderr
     assert "::error::frozen paper first-use smoke failed: krellbot mcp exited (code 3)" in result.stderr
+
+
+def test_smoke_fails_with_the_mcp_code_when_krellbot_mcp_prints_after_its_last_answer(tmp_path):
+    shim = _paper_and_mcp_shim(tmp_path, "banner_at_exit")
+
+    result = _run_smoke(tmp_path, shim)
+
+    assert result.returncode == 16, result.stdout + result.stderr
+    assert "not JSON-RPC to stdout after answering tools/list" in result.stderr
+    log = (tmp_path / "work" / "frozen-paper-smoke.log").read_text(encoding="utf-8")
+    assert "< krellbot mcp: shutting down" in log
