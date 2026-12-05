@@ -20,7 +20,8 @@ export type Snapshot = {
   observed_at_ms: number;
   stale: boolean;
 };
-export type MarketPage = Snapshot & { markets: Market[]; next_cursor: string | null };
+/** `provider_busy`: the server answered with the last list a busy provider left. */
+export type MarketPage = Snapshot & { markets: Market[]; next_cursor: string | null; provider_busy?: boolean };
 export type MarketDetail = Market & Snapshot & {
   rules: string;
   yes_label?: string;

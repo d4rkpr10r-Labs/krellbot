@@ -110,8 +110,8 @@ class _Replay:
 def _accepted_list(provider: str, url: str, body, date) -> bool:
     """Whether the provider's adapter accepts this market list page as it was read.
 
-    Only an accepted page becomes the last list, so a 429 never replays a page
-    that failed validation in place of the last good one.
+    Only an accepted page is cached or becomes the last list, so neither the
+    cache nor a 429 ever replays a page that failed validation.
     """
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
     try:
@@ -137,12 +137,14 @@ class PublicPredictionTransport:
     A caching instance also keeps the last good market list it read. When the
     provider rate limits, it serves that list with its own receipt time, so the
     reader sees its age, and asks the provider again only after its retry_after.
+    ``provider_busy`` is True once it has served such a list.
     """
 
     def __init__(self, provider: str, *, cache_dir: Path | None = None) -> None:
         self.provider = provider
         self.cache_dir = cache_dir
         self.oldest_receipt_ms: int | None = None
+        self.provider_busy = False
 
     def _cache_file(self, url: str) -> Path | None:
         if self.cache_dir is None:
@@ -245,6 +247,7 @@ class PublicPredictionTransport:
                 record = self._last_list(last, url, now)
                 if record is None:
                     raise _rate_limited(wait)
+                self.provider_busy = True
         if record is None:
             try:
                 raw, body, date, receipt, lifetime = self._fetch(url)
@@ -256,10 +259,13 @@ class PublicPredictionTransport:
                 record = self._last_list(last, url, time.time())
                 if record is None:
                     raise
+                self.provider_busy = True
             else:
-                if cache and lifetime:
+                # A list page is kept, in either cache, only once its adapter accepts it.
+                accepted = last is None or _accepted_list(self.provider, url, body, date)
+                if cache and lifetime and accepted:
                     self._save(cache, [url, receipt, receipt + lifetime, date], raw)
-                if last is not None and _accepted_list(self.provider, url, body, date):
+                if last is not None and accepted:
                     self._save(last, [url, receipt, date], raw)
                 record = body, date, receipt
         body, date, receipt = record

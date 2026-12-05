@@ -28,10 +28,10 @@ ORIGIN = {"kalshi": "Kalshi public data", "polymarket": "Polymarket public data"
 
 
 class Reply(io.BytesIO):
-    def __init__(self, raw: bytes, date: str):
+    def __init__(self, raw: bytes, date: str, cache_control: str = "no-store"):
         super().__init__(raw)
         self.headers = Message()
-        self.headers["Cache-Control"] = "no-store"
+        self.headers["Cache-Control"] = cache_control
         self.headers["Date"] = date
 
 
@@ -46,6 +46,7 @@ class Provider:
         self.busy = False
         self.retry_after: str | None = None
         self.body: bytes | None = None
+        self.cache_control = "no-store"
 
     def page(self) -> bytes:
         if self.name == "kalshi":
@@ -60,7 +61,8 @@ class Provider:
             if self.retry_after is not None:
                 headers["Retry-After"] = self.retry_after
             raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", headers, io.BytesIO(b"slow"))
-        return Reply(self.page() if self.body is None else self.body, formatdate(self.clock.now, usegmt=True))
+        body = self.page() if self.body is None else self.body
+        return Reply(body, formatdate(self.clock.now, usegmt=True), self.cache_control)
 
 
 @pytest.fixture(params=["kalshi", "polymarket"])
@@ -93,6 +95,7 @@ def test_a_rate_limited_provider_serves_the_last_list_marked_with_its_age(market
     status, fresh, _ = markets.read()
     assert status == 200 and listed(fresh) == [first]
     assert fresh["age_ms"] == 0 and not fresh["stale"]
+    assert fresh["provider_busy"] is False
 
     clock.now += 300
     provider.busy, provider.retry_after = True, "30"
@@ -103,6 +106,7 @@ def test_a_rate_limited_provider_serves_the_last_list_marked_with_its_age(market
     assert last["origin"] == ORIGIN[provider.name]
     assert last["observed_at_ms"] == NOW * 1000
     assert last["age_ms"] == 300_000 and last["stale"]
+    assert last["provider_busy"] is True
     assert len(provider.calls) == 2
 
 
@@ -130,13 +134,72 @@ def test_the_provider_is_asked_again_only_after_its_retry_after(markets):
     clock.now += 29
     status, held, _ = markets.read()
     assert status == 200 and listed(held) == [first] and held["age_ms"] == 329_000
+    assert held["provider_busy"] is True
     assert len(provider.calls) == 2
 
     clock.now += 1
     status, fresh, _ = markets.read()
     assert status == 200 and listed(fresh) == [second]
     assert fresh["age_ms"] == 0 and not fresh["stale"]
+    assert fresh["provider_busy"] is False
     assert len(provider.calls) == 3
+
+
+def test_a_young_last_list_with_a_short_backoff_is_flagged_busy_and_recovers_after_it(markets):
+    provider, clock = markets.provider, markets.clock
+    first, second = MARKETS[provider.name]
+    markets.read()
+    clock.now += 20
+    provider.busy, provider.retry_after = True, "2"
+    status, young, _ = markets.read()
+    # Inside the fresh window, so not stale: only the flag says the provider is busy.
+    assert status == 200 and listed(young) == [first]
+    assert young["age_ms"] == 20_000 and not young["stale"] and young["provider_busy"] is True
+    provider.busy, provider.market = False, second
+
+    clock.now += 1
+    status, held, _ = markets.read()
+    assert status == 200 and listed(held) == [first] and held["provider_busy"] is True
+    assert len(provider.calls) == 2, "the provider is asked nothing until its retry_after has passed"
+
+    clock.now += 1
+    status, fresh, _ = markets.read()
+    assert status == 200 and listed(fresh) == [second]
+    assert fresh["age_ms"] == 0 and fresh["provider_busy"] is False
+    assert len(provider.calls) == 3
+
+
+def test_a_cacheable_page_the_adapter_rejects_is_not_replayed_inside_its_lifetime(markets):
+    provider, clock = markets.provider, markets.clock
+    first = MARKETS[provider.name][0]
+    markets.read()
+
+    clock.now += 10
+    provider.body, provider.cache_control = REJECTED_PAGES[provider.name][0], "max-age=60"
+    status, body, _ = markets.read()
+    assert status == 502 and body["error"]["code"] == "prediction_bad_response"
+
+    # Inside the rejected page's 60 s: the provider is asked again, and its 429 shows the last good list.
+    clock.now += 5
+    provider.body, provider.busy, provider.retry_after = None, True, "30"
+    status, last, _ = markets.read()
+    assert status == 200 and listed(last) == [first]
+    assert last["observed_at_ms"] == NOW * 1000 and last["age_ms"] == 15_000
+    assert last["provider_busy"] is True
+    assert len(provider.calls) == 3
+
+
+def test_a_cacheable_list_is_still_answered_from_the_cache_inside_its_lifetime(markets):
+    provider, clock = markets.provider, markets.clock
+    first = MARKETS[provider.name][0]
+    provider.cache_control = "max-age=60"
+    markets.read()
+    clock.now += 10
+    provider.busy, provider.retry_after = True, "30"
+    status, cached, _ = markets.read()
+    assert status == 200 and listed(cached) == [first]
+    assert cached["age_ms"] == 10_000 and cached["provider_busy"] is False
+    assert len(provider.calls) == 1
 
 
 REJECTED_PAGES = {
@@ -228,3 +291,25 @@ def test_contract_details_books_and_paper_reads_are_never_served_from_the_last_l
     with pytest.raises(PredictionReadError) as refused:
         PublicPredictionTransport(provider.name).get_json(list_url)
     assert refused.value.status == 429
+
+
+@pytest.mark.parametrize("book", [False, True], ids=["contract", "book"])
+def test_only_a_list_carries_the_provider_busy_flag(tmp_path, monkeypatch, book):
+    from krellbot.application import markets as kb_markets
+
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE", raising=False)
+    first = MARKETS["kalshi"][0]
+    row = {"provider": "kalshi", "market_id": first, "observed_at_ms": NOW * 1000}
+
+    class Client:
+        def get_market(self, market_id):
+            return dict(row)
+
+        def get_book(self, market_id):
+            return dict(row)
+
+    # Even a transport that served a kept list for this provider adds no flag to a contract or a book.
+    transport = SimpleNamespace(provider_busy=True, oldest_receipt_ms=None)
+    monkeypatch.setattr(kb_markets, "_provider", lambda provider, transport: Client())
+    body = kb_markets.read_market(tmp_path, provider="kalshi", market_id=first, book=book, transport=transport)
+    assert body["market_id"] == first and "provider_busy" not in body

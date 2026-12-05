@@ -64,11 +64,11 @@ function Age({ observed }: { observed: number }) {
   return <>{ageText(now - observed)} old</>;
 }
 
-/** With `aged`, a stale snapshot (such as the last list a busy provider left) also shows its age. */
-function Source({ snapshot, aged = false }: { snapshot: Snapshot; aged?: boolean }) {
+/** With `aged`, a stale snapshot, or the last list a busy provider left (`busy`), also shows its age. */
+function Source({ snapshot, aged = false, busy = false }: { snapshot: Snapshot; aged?: boolean; busy?: boolean }) {
   return <p className={snapshot.stale ? "market-caution" : "market-source"}>
     {snapshot.origin} · {snapshot.stale ? "Stale snapshot" : "Snapshot"} · <Stamp time={snapshot.observed_at_ms} />
-    {aged && snapshot.stale && <> · <Age key={snapshot.observed_at_ms} observed={snapshot.observed_at_ms} /></>}
+    {aged && (snapshot.stale || busy) && <> · <Age key={snapshot.observed_at_ms} observed={snapshot.observed_at_ms} /></>}
   </p>;
 }
 
@@ -77,7 +77,7 @@ function Browse({ provider, navigate }: { provider: Provider; navigate: Navigate
   const [group, setGroup] = useState<string>("");
   const [pages, setPages] = useState<string[]>([""]);
   const [revision, setRevision] = useState(0);
-  // A list a busy provider left is read again on a timer until a fresh one comes back.
+  // While the server serves the last list a busy provider left, the list is read again on a timer.
   const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1]), revision, true);
   const needle = search.trim().toLowerCase();
   const loaded = !page.loading && "value" in page ? page.value.markets : [];
@@ -100,7 +100,7 @@ function Browse({ provider, navigate }: { provider: Provider; navigate: Navigate
       </select>
     </label>}
     {page.loading ? <p role="status">Loading markets…</p> : "error" in page ? <p role="alert">{page.error}</p> : <>
-      <Source snapshot={page.value} aged />
+      <Source snapshot={page.value} aged busy={page.value.provider_busy === true} />
       {matches.length === 0
         ? <p role="status">{page.value.markets.length ? "No contracts on this page match your search." : "No contracts on this page."}</p>
         : <ul className="market-list">{matches.map(market =>

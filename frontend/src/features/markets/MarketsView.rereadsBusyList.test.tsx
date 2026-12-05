@@ -9,11 +9,14 @@ const market = { provider: "kalshi", market_id: "WEATHER-70", title: "Will the t
 const busy = { error: { code: "prediction_rate_limited", message: "The provider is busy. Try again shortly." } };
 const busyMessage = "The provider is receiving too many requests. Try again shortly.";
 
-/** The list route's payload, read `age_ms` before `at`: the server calls it stale past the fresh window. */
-function list(age_ms: number, at = NOW) {
+/**
+ * The list route's payload, read `age_ms` before `at`: the server calls it stale past the fresh window.
+ * `busy`: the server answered with the last list a busy provider left (`provider_busy`).
+ */
+function list(age_ms: number, at = NOW, busy = false) {
   return {
     origin: "Kalshi public data", observed_at_ms: at - age_ms, age_ms, stale_after_ms: lifetime,
-    stale: age_ms > lifetime, markets: [market], next_cursor: null,
+    stale: age_ms > lifetime, markets: [market], next_cursor: null, provider_busy: busy,
   };
 }
 
@@ -34,9 +37,9 @@ async function wait(ms: number) {
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); window.history.replaceState({}, "", "/"); });
 
-it("reads a stale list again every 15 s, updates its age line, and stops once a fresh list comes back", async () => {
-  const fresh = list(0, NOW + 2 * REREAD_MS);
-  const fetch = serve([list(4 * 60_000)], [list(4 * 60_000)], [fresh]);
+it("reads a busy provider's last list again every 15 s, updates its age line, and stops once the provider answers", async () => {
+  const healthy = list(0, NOW + 2 * REREAD_MS);
+  const fetch = serve([list(4 * 60_000, NOW, true)], [list(4 * 60_000, NOW + REREAD_MS, true)], [healthy]);
   await act(async () => { render(<MarketsView />); });
   const source = screen.getByText(/Stale snapshot/);
   expect(source.textContent).toMatch(/· 4 min old$/);
@@ -53,46 +56,48 @@ it("reads a stale list again every 15 s, updates its age line, and stops once a 
   expect(fetch.mock.calls[2][0]).toBe(fetch.mock.calls[0][0]);
   expect(source.textContent).toMatch(/^Kalshi public data · Snapshot · /);
   expect(source.textContent).not.toMatch(/old/);
-  expect(source.querySelector("time")?.getAttribute("dateTime")).toBe(new Date(fresh.observed_at_ms).toISOString());
+  expect(source.querySelector("time")?.getAttribute("dateTime")).toBe(new Date(healthy.observed_at_ms).toISOString());
   expect(screen.getByRole("link", { name: market.title })).toBeDefined();
 
-  await wait(REREAD_MS);
+  // No polling after recovery: the healthy list ages past its fresh window and is only marked stale.
+  await wait(10 * 60_000);
   expect(fetch).toHaveBeenCalledTimes(3);
-  // The fresh list arrived at 30 s. It is read again once, when it ages past the fresh window.
-  await wait(lifetime - REREAD_MS - 1);
-  expect(fetch).toHaveBeenCalledTimes(3);
-  await wait(1);
-  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(source.textContent).toMatch(/^Kalshi public data · Stale snapshot · /);
 });
 
-it("reads a busy provider's young last list again once it ages past the fresh window", async () => {
-  // The provider answered 429 and the server served a list it read 20 s earlier, still inside the fresh window.
-  const young = list(20_000);
-  const kept = list(lifetime + 1_000, NOW + 40_000);
-  const healthy = list(0, NOW + 55_000);
-  const fetch = serve([young], [kept], [healthy]);
+it("reads a busy provider's young last list again within 15 s, and not again once the provider answers", async () => {
+  // The provider answered 429 with a short Retry-After, and the server served a list it read 20 s earlier.
+  const young = list(20_000, NOW, true);
+  const healthy = list(0, NOW + REREAD_MS);
+  const fetch = serve([young], [healthy]);
   await act(async () => { render(<MarketsView />); });
   const source = screen.getByText(/Snapshot/);
-  expect(source.textContent).not.toMatch(/old/);
+  expect(source.textContent).toMatch(/^Kalshi public data · Snapshot · .+ · 20 s old$/);
 
-  await wait(lifetime - 20_000 - 1);
+  await wait(REREAD_MS - 1);
   expect(fetch).toHaveBeenCalledTimes(1);
   await wait(1);
-  // Still inside the provider's retry_after: the server answers with the same list, now stale.
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(fetch.mock.calls[1][0]).toBe(fetch.mock.calls[0][0]);
-  expect(source.textContent).toMatch(/Stale snapshot · .+ · 1 min old$/);
-
-  await wait(REREAD_MS);
-  expect(fetch).toHaveBeenCalledTimes(3);
   expect(source.textContent).toMatch(/^Kalshi public data · Snapshot · /);
   expect(source.textContent).not.toMatch(/old/);
   expect(source.querySelector("time")?.getAttribute("dateTime")).toBe(new Date(healthy.observed_at_ms).toISOString());
-  expect(screen.getByRole("link", { name: market.title })).toBeDefined();
+
+  await wait(10 * 60_000);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("never reads a list again for its age alone", async () => {
+  // A stale list the provider itself served: the server did not flag the provider busy.
+  const fetch = serve([list(4 * 60_000)], [list(0, NOW)]);
+  await act(async () => { render(<MarketsView />); });
+  expect(screen.getByText(/Stale snapshot/)).toBeDefined();
+  await wait(10 * 60_000);
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it("stops reading again when the view unmounts", async () => {
-  const fetch = serve([list(4 * 60_000)]);
+  const fetch = serve([list(4 * 60_000, NOW, true)]);
   let view!: ReturnType<typeof render>;
   await act(async () => { view = render(<MarketsView />); });
   view.unmount();
@@ -101,7 +106,7 @@ it("stops reading again when the view unmounts", async () => {
 });
 
 it("runs one timer: Refresh list replaces the pending re-read", async () => {
-  const fetch = serve([list(4 * 60_000)]);
+  const fetch = serve([list(20_000, NOW, true)]);
   await act(async () => { render(<MarketsView />); });
   await wait(10_000);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh list" })); });
@@ -114,7 +119,7 @@ it("runs one timer: Refresh list replaces the pending re-read", async () => {
 
 it("stops the old provider's re-reads when the person changes provider", async () => {
   const fetch = vi.fn(async (path: string) => new Response(JSON.stringify(
-    path.includes("provider=polymarket") ? { ...list(0), origin: "Polymarket public data", markets: [] } : list(4 * 60_000))));
+    path.includes("provider=polymarket") ? { ...list(0), origin: "Polymarket public data", markets: [] } : list(4 * 60_000, NOW, true))));
   vi.stubGlobal("fetch", fetch);
   await act(async () => { render(<MarketsView />); });
   await act(async () => { fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "polymarket" } }); });
