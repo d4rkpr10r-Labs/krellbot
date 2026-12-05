@@ -13,6 +13,12 @@
  * old session, and reads again. Until that read succeeds the policy is
  * `unverified`: `paperOnly` stays true, so controls stay fail-closed, and
  * screens show copy that claims neither posture.
+ *
+ * `session` numbers the shell's sessions and `sessionVerified` says whether
+ * the engine has answered for the current one. A screen's scope passes both
+ * through unchanged, so a live panel can drop what it read in an earlier
+ * session and keep its controls disabled until both the release and its own
+ * read are answered for this one.
  */
 import {
   createContext,
@@ -35,6 +41,13 @@ export type ReleasePolicy = {
   unverified: boolean;
   /** The engine's `release_policy_message`, when an answer carried one. */
   message: string | null;
+  /** The shell's session: 0 for the first, one more for each new session. */
+  session: number;
+  /**
+   * The engine answered the release read for `session`. Always true where no
+   * provider is mounted: there is no shell session, and a panel's own read decides.
+   */
+  sessionVerified: boolean;
   /** Read the flag now if this session has not read it yet. Safe to call often. */
   ensureRead: () => void;
   /** The shell started a new session: forget the last read and read again. */
@@ -45,6 +58,8 @@ const PAPER_ONLY_UNTIL_READ: ReleasePolicy = {
   paperOnly: true,
   unverified: false,
   message: null,
+  session: 0,
+  sessionVerified: true,
   ensureRead: () => undefined,
   renewSession: () => undefined,
 };
@@ -86,10 +101,21 @@ export function ReleasePolicyScope({
       paperOnly: paperOnly || unverified,
       unverified,
       message: resolvedMessage,
+      // The shell's session, not the screen's read: a screen's read can be from an earlier one.
+      session: outer.session,
+      sessionVerified: outer.sessionVerified,
       ensureRead: outer.ensureRead,
       renewSession: outer.renewSession,
     }),
-    [paperOnly, unverified, resolvedMessage, outer.ensureRead, outer.renewSession],
+    [
+      paperOnly,
+      unverified,
+      resolvedMessage,
+      outer.session,
+      outer.sessionVerified,
+      outer.ensureRead,
+      outer.renewSession,
+    ],
   );
   return <ReleasePolicyContext.Provider value={value}>{children}</ReleasePolicyContext.Provider>;
 }
@@ -111,10 +137,14 @@ export function ReleasePolicyProvider({
     paperOnly: boolean;
     unverified: boolean;
     message: string | null;
+    session: number;
+    sessionVerified: boolean;
   }>({
     paperOnly: true,
     unverified: false,
     message: null,
+    session: 0,
+    sessionVerified: false,
   });
   const clientRef = useRef<Pick<TrustClient, "getTrust"> | null>(null);
   if (clientRef.current === null) {
@@ -153,6 +183,8 @@ export function ReleasePolicyProvider({
             paperOnly: view.paper_only_release !== false,
             unverified: false,
             message: view.release_policy_message,
+            session: current,
+            sessionVerified: true,
           });
         }
       })
@@ -169,7 +201,13 @@ export function ReleasePolicyProvider({
   const renewSession = useCallback((): void => {
     generation.current += 1;
     if (mounted.current) {
-      setRead({ paperOnly: true, unverified: true, message: null });
+      setRead({
+        paperOnly: true,
+        unverified: true,
+        message: null,
+        session: generation.current,
+        sessionVerified: false,
+      });
     }
     ensureRead();
   }, [ensureRead]);
@@ -196,6 +234,8 @@ export function ReleasePolicyProvider({
       paperOnly: read.paperOnly,
       unverified: read.unverified,
       message: read.message,
+      session: read.session,
+      sessionVerified: read.sessionVerified,
       ensureRead,
       renewSession,
     }),
