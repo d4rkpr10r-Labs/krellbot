@@ -236,6 +236,14 @@ class ConfigConflict(OSError):
         self.pair = pair
 
 
+class ArmCountUntrusted(OSError):
+    """``last-arm-id`` cannot be trusted as the last arm number given in this home.
+
+    Nothing was written. Numbering an arm now could give a number twice: the
+    numbers of removed arms are known only to that count, so it is never guessed.
+    """
+
+
 _MISSING = object()
 
 
@@ -331,12 +339,7 @@ def _number_new_arms(home: Path, config: Config, current: dict | None) -> list[A
     numbered = [a for a in config.armed if a.arm_id == NEW_ARM_ID]
     if not numbered:
         return []
-    last = _last_arm_id(home)
-    entries = current.get("armed") if isinstance(current, dict) else None
-    for entry in entries if isinstance(entries, list) else []:
-        stored = _stored_arm_id(entry) if isinstance(entry, dict) else None
-        if stored is not None and stored.isdigit():
-            last = max(last, int(stored))
+    last = _last_arm_id(home, current)
     for record in numbered:
         last += 1
         record.arm_id = str(last)
@@ -344,13 +347,31 @@ def _number_new_arms(home: Path, config: Config, current: dict | None) -> list[A
     return numbered
 
 
-def _last_arm_id(home: Path) -> int:
-    """The last arm number given in this home; 0 when none was, or the count cannot be read."""
+def _last_arm_id(home: Path, current: dict | None) -> int:
+    """The last arm number given in this home, from ``last-arm-id``.
+
+    0 only when that file is missing and ``current`` (config.json as it is now)
+    holds no numbered arm: no arm was numbered here yet. Otherwise the count
+    must be readable, one number, and at least every arm number in ``current``,
+    or this raises ArmCountUntrusted.
+    """
+    path = Path(home) / ARM_COUNT_FILENAME
+    entries = current.get("armed") if isinstance(current, dict) else None
+    stored = [_stored_arm_id(e) for e in (entries if isinstance(entries, list) else []) if isinstance(e, dict)]
+    in_config = max((int(n) for n in stored if n is not None and n.isdigit()), default=0)
     try:
-        text = (Path(home) / ARM_COUNT_FILENAME).read_text(encoding="ascii").strip()
-    except (OSError, UnicodeDecodeError):
+        text = path.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        if in_config:
+            raise ArmCountUntrusted(f"{path} is missing, and config.json holds arm {in_config}") from None
         return 0
-    return int(text) if text.isdigit() else 0
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ArmCountUntrusted(f"{path} cannot be read: {exc}") from exc
+    if not text.isdigit():
+        raise ArmCountUntrusted(f"{path} does not hold one arm number")
+    if int(text) < in_config:
+        raise ArmCountUntrusted(f"{path} holds {int(text)}, but config.json holds arm {in_config}")
+    return int(text)
 
 
 def _unread_keys(raw: dict) -> dict:

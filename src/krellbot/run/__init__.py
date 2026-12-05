@@ -335,6 +335,11 @@ def arm_pack(
             _settle_live_state(home, venue)
             print(f"already armed: {venue} {pair}", flush=True)
             return 1
+        except kb_config.ArmCountUntrusted:
+            # Nothing was saved: the marker lists what the venue holds, and the
+            # arm fails as any save that cannot be made does.
+            _settle_live_state(home, venue)
+            raise
     else:
         config.armed.append(armed)
         try:

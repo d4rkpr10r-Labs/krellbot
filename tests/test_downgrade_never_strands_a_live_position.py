@@ -47,7 +47,7 @@ import krellbot
 from krellbot import journal as kb_journal
 from krellbot import release_policy, run
 from krellbot.application import live_gate
-from krellbot.config import ArmedPack, Config, ConfigConflict, load_config, save_config
+from krellbot.config import ArmCountUntrusted, ArmedPack, Config, ConfigConflict, load_config, save_config
 from krellbot.execution.obligations import read_obligations
 from krellbot.pack.model import Candle
 from krellbot.storage.database import OperationalStore
@@ -1322,18 +1322,80 @@ def test_an_arm_rolled_back_leaves_the_config_as_it_was_and_its_number_used(home
     assert [a.arm_id for a in load_config(home).armed] == ["3"], "no number is given twice"
 
 
-def test_a_lost_count_never_repeats_a_number_still_in_the_config(home, one_second):
-    assert _arm_paper(home) == 0
-    (home / "last-arm-id").unlink()
-
-    assert (
-        run.arm_pack(
-            _write_pack(home / "packs"), venue=OTHER_VENUE, mode="paper", paper_balance=Decimal(500), home=home
-        )
-        == 0
+def _arm_other(home: Path) -> int:
+    return run.arm_pack(
+        _write_pack(home / "packs"), venue=OTHER_VENUE, mode="paper", paper_balance=Decimal(500), home=home
     )
 
-    assert sorted(a.arm_id for a in load_config(home).armed) == ["1", "2"]
+
+def _unreadable(count: Path) -> None:
+    count.unlink()
+    count.mkdir()
+
+
+ARM_COUNT_DAMAGE = {
+    "missing while config.json holds an arm number": lambda count: count.unlink(),
+    "not a number": lambda count: count.write_bytes(b"one\n"),
+    "empty": lambda count: count.write_bytes(b""),
+    "negative": lambda count: count.write_bytes(b"-1\n"),
+    "not ascii": lambda count: count.write_bytes(b"\xff\n"),
+    "behind an arm number in config.json": lambda count: count.write_bytes(b"0\n"),
+    "unreadable": _unreadable,
+}
+
+
+@pytest.mark.parametrize("damage", ARM_COUNT_DAMAGE.values(), ids=ARM_COUNT_DAMAGE.keys())
+def test_an_arm_count_that_cannot_be_trusted_refuses_the_arm_and_writes_nothing(home, one_second, damage):
+    assert _arm_paper(home) == 0
+    count = home / "last-arm-id"
+    damage(count)
+    config_before = _config_bytes(home)
+    count_before = count.read_bytes() if count.is_file() else None
+
+    with pytest.raises(ArmCountUntrusted, match="last-arm-id"):
+        _arm_other(home)
+
+    assert _config_bytes(home) == config_before, "the removed arms' numbers are unknown, so none is given"
+    assert (count.read_bytes() if count.is_file() else None) == count_before
+
+
+def test_a_count_never_kept_starts_at_one_beside_arms_saved_before_arm_ids(home, one_second):
+    save_config(home, Config(armed=[_armed(home, mode="paper")]))
+
+    assert _arm_other(home) == 0
+
+    assert sorted((a.venue, a.arm_id) for a in load_config(home).armed) == [(OTHER_VENUE, "1"), (VENUE, None)]
+    assert (home / "last-arm-id").read_text(encoding="ascii") == "1\n"
+
+
+def test_an_arm_count_that_cannot_be_trusted_never_blocks_a_disarm_or_an_edit(home, one_second):
+    assert _arm_paper(home) == 0
+    assert _arm_other(home) == 0
+    (home / "last-arm-id").write_bytes(b"one\n")
+
+    assert run.disarm_pack(venue=OTHER_VENUE, pair=PAPER_PAIR, home=home) == 0
+    config = load_config(home)
+    config.armed[0].entries_paused = True
+    save_config(home, config)
+
+    [record] = load_config(home).armed
+    assert (record.venue, record.arm_id, record.entries_paused) == (VENUE, "1", True)
+
+
+def test_a_live_arm_refused_by_an_untrusted_count_leaves_no_live_state_listed(
+    home, fresh_keyring, managing, monkeypatch
+):
+    from krellbot import secrets
+
+    _authorize_live(home, monkeypatch)
+    secrets.store(VENUE, KRAKEN_KEY, KRAKEN_SECRET)
+    (home / "last-arm-id").write_bytes(b"one\n")
+
+    with pytest.raises(ArmCountUntrusted):
+        _arm_live(home)
+
+    assert not (home / "config.json").exists()
+    assert not (home / MARKER).exists(), "the refused arm lowers the marker it raised"
 
 
 def test_a_stale_disarm_never_removes_the_same_pack_armed_again_within_one_second(
