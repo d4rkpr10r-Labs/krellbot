@@ -9,6 +9,10 @@ the person changed, so the file gets no explicit ``"allow_live": true``.
 
 A flag the person did change, or one the file already sets, is written as
 before, and a save without a digest still writes every flag.
+
+A file that leaves a flag unset is schema "3". A v2 file must still set every
+flag, so an incomplete v2 file written before this change still fails closed,
+and no reader that predates "3" can take a sparse file for a complete one.
 """
 
 from __future__ import annotations
@@ -51,7 +55,7 @@ def test_the_first_save_on_a_home_with_no_policy_file_writes_no_allow_live(home:
     on_disk = _on_disk(home)
     assert "allow_live" not in on_disk
     assert on_disk["agents"]["max_paper_balance"] == "5000"
-    assert on_disk["schema_version"] == "2"
+    assert on_disk["schema_version"] == user_policy.SPARSE_FILE_VERSION == "3"
 
 
 def test_the_first_save_writes_only_the_fields_the_person_changed(home: Path):
@@ -154,6 +158,9 @@ def test_a_file_that_sets_live_on_keeps_its_explicit_value(home: Path):
 
     # The person set it in the file, so it stays set; only an unset flag stays unset.
     assert _on_disk(home)["allow_live"] is True
+    # Nothing is left unset, so the file stays a complete v2 file.
+    assert _on_disk(home) == {**user_policy.DEFAULT_POLICY.to_dict(), "agents": _on_disk(home)["agents"]}
+    assert _on_disk(home)["schema_version"] == "2"
 
 
 def test_a_save_without_a_digest_still_writes_every_flag(home: Path):
@@ -184,9 +191,9 @@ def test_saving_over_an_invalid_file_writes_every_flag(home: Path):
     }
 
 
-def test_a_v2_file_that_leaves_flags_unset_reads_them_as_the_defaults(home: Path):
+def test_a_version_3_file_that_leaves_flags_unset_reads_them_as_the_defaults(home: Path):
     agents = user_policy.DEFAULT_AGENT_LIMITS.to_dict()
-    _hand_edit(home, {"schema_version": "2", "agents": agents})
+    _hand_edit(home, {"schema_version": "3", "agents": agents})
 
     read = user_policy.read_policy(home)
 
@@ -196,9 +203,9 @@ def test_a_v2_file_that_leaves_flags_unset_reads_them_as_the_defaults(home: Path
         assert user_policy.check(home, action).ok is user_policy.DEFAULT_POLICY.allows(action)
 
 
-def test_a_v2_file_that_sets_one_flag_keeps_it_and_defaults_the_rest(home: Path):
+def test_a_version_3_file_that_sets_one_flag_keeps_it_and_defaults_the_rest(home: Path):
     agents = user_policy.DEFAULT_AGENT_LIMITS.to_dict()
-    _hand_edit(home, {"schema_version": "2", "allow_live": False, "agents": agents})
+    _hand_edit(home, {"schema_version": "3", "allow_live": False, "agents": agents})
 
     policy = user_policy.load_policy(home)
 
@@ -207,7 +214,25 @@ def test_a_v2_file_that_sets_one_flag_keeps_it_and_defaults_the_rest(home: Path)
     assert policy.allow_key_export is user_policy.DEFAULT_POLICY.allow_key_export
 
 
-def test_a_v2_file_still_fails_closed_without_agents_with_an_unknown_key_or_a_bad_flag(home: Path):
+def test_an_incomplete_v2_file_from_before_still_fails_closed(home: Path):
+    # Upgrading must not change what a file already on disk allows: a v2 file
+    # that leaves a flag out was malformed, so it still denies all three.
+    agents = user_policy.DEFAULT_AGENT_LIMITS.to_dict()
+    for payload in (
+        {"schema_version": "2", "agents": agents},
+        {"schema_version": "2", "allow_paper_arm": True, "allow_key_export": False, "agents": agents},
+        {"schema_version": 2, "allow_paper_arm": True, "allow_key_export": False, "agents": agents},
+    ):
+        _hand_edit(home, payload)
+        read = user_policy.read_policy(home)
+        assert read.invalid is True, payload
+        assert read.policy.allow_live is False, payload
+        assert read.policy.agents == user_policy.LOCKED_AGENT_LIMITS, payload
+        for action in user_policy.ACTIONS:
+            assert user_policy.check(home, action).code == user_policy.CODE_POLICY_INVALID, (payload, action)
+
+
+def test_a_policy_file_fails_closed_without_agents_with_an_unknown_key_or_a_bad_flag(home: Path):
     agents = user_policy.DEFAULT_AGENT_LIMITS.to_dict()
     for payload in (
         {"schema_version": "2"},
@@ -216,6 +241,12 @@ def test_a_v2_file_still_fails_closed_without_agents_with_an_unknown_key_or_a_ba
         {"schema_version": "2", "agents": agents, "allow_live": "true"},
         {"schema_version": "2", "agents": agents, "allow_live": None},
         {"schema_version": "1", "allow_paper_arm": True, "allow_key_export": False},
+        {"schema_version": "3"},
+        {"schema_version": "3", "allow_live": True},
+        {"schema_version": "3", "agents": agents, "allow_agent_close": True},
+        {"schema_version": "3", "agents": agents, "allow_live": "true"},
+        {"schema_version": "3", "agents": agents, "allow_live": None},
+        {"schema_version": "4", "agents": agents},
     ):
         _hand_edit(home, payload)
         read = user_policy.read_policy(home)
@@ -234,6 +265,41 @@ def test_a_save_payload_must_still_carry_every_flag(home: Path):
     assert status == 400
     assert body["code"] == user_policy.CODE_BAD_INPUT
     assert not _file(home).exists()
+
+
+def test_a_save_payload_cannot_be_a_version_3_file(home: Path):
+    call = _client(home)
+    _status, read = call("GET")
+    sparse = {"schema_version": "3", "agents": read["policy"]["agents"]}
+
+    status, body = call("PUT", {"policy": sparse, "expected_digest": read["digest"]})
+
+    assert status == 400
+    assert body["code"] == user_policy.CODE_BAD_INPUT
+    assert not _file(home).exists()
+
+
+def test_a_written_file_is_version_3_exactly_when_it_leaves_a_flag_unset(home: Path):
+    call = _client(home)
+
+    def check_version() -> None:
+        on_disk = _on_disk(home)
+        missing = [flag for flag in FLAGS if flag not in on_disk]
+        assert on_disk["schema_version"] == ("3" if missing else "2"), on_disk
+
+    _status, read = call("GET")
+    _editor_save(call, read, max_paper_balance="5000")
+    check_version()
+    _status, read = call("GET")
+    _editor_save(call, read, allow_paper_arm=False)
+    check_version()
+    _status, read = call("GET")
+    call("PUT", {"policy": dict(read["policy"], allow_live=False), "expected_digest": read["digest"]})
+    check_version()
+    _status, read = call("GET")
+    call("PUT", {"policy": read["policy"]})
+    check_version()
+    assert _on_disk(home)["schema_version"] == "2"
 
 
 def test_the_first_save_is_audited_with_the_policy_it_enforces(home: Path):
