@@ -7,6 +7,8 @@ Docs: https://krellbot.dev/docs/
 Getting started: [docs/getting-started.md](docs/getting-started.md)
 Changelog: [CHANGELOG.md](CHANGELOG.md)
 Security: [SECURITY.md](SECURITY.md)
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md)
+Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 
 ## Install
 
@@ -109,3 +111,7 @@ The workstation listens on loopback. The public build blocks live orders, includ
 
 Building from source is for engine and UI development, separate from the
 installed release. See [Build from source](docs/cli.md#build-from-source).
+
+To propose a change, read [CONTRIBUTING.md](CONTRIBUTING.md): how to run the
+checks, how tests are named, the risk paths, and how a change is reviewed.
+Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md).
