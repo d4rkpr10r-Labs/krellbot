@@ -1232,6 +1232,12 @@ def tick(
                     obligations_view = kb_obligations.read_obligations(home)
             elif target.long and owned > Decimal(0) and target.stop_price is not None and not repair_exited:
                 cur_stop = resting
+                if callable(getattr(venue_obj, "raise_linked_stop", None)):
+                    # That venue moves only the arm's linked stop and never
+                    # lowers it, so it is asked whenever any sell stop on the
+                    # pair rests below the target: the first stop listed may be
+                    # the person's own, higher or lower than the arm's.
+                    cur_stop = _lowest_sell_stop(snap_orders, armed.pair)
                 if cur_stop is None or target.stop_price > cur_stop:
                     try:
                         _raise_arm_stop(venue_obj, home, identity, armed.pair, target.stop_price)
@@ -2410,6 +2416,18 @@ def _daily_loss_refusal(
         return kb_daily_loss.CODE_LOSS_LIMIT_UNAVAILABLE if armed.daily_loss_limit_pct is not None else None
     code, _reason = kb_daily_loss.assess(armed.daily_loss_limit_pct, armed.starting_cash, state, now=now)
     return code
+
+
+def _lowest_sell_stop(orders: list, pair: str) -> Decimal | None:
+    """The lowest trigger of the sell stops resting on ``pair``, whoever placed them; None when none rests."""
+    triggers = [
+        o.stop_price
+        for o in orders
+        if getattr(o, "pair", None) == pair
+        and getattr(o, "side", None) == "sell"
+        and getattr(o, "stop_price", None) is not None
+    ]
+    return min(triggers) if triggers else None
 
 
 def _raise_arm_stop(venue_obj: Any, home: Path, identity: OwnershipIdentity, pair: str, stop_price: Decimal) -> None:

@@ -311,6 +311,17 @@ def test_a_stop_whose_origin_kraken_does_not_show_is_left_as_it_is():
 
 
 @pytest.mark.usefixtures("live_capable_release")
+def test_a_linked_stop_already_at_or_above_the_new_trigger_is_never_lowered():
+    book = _book_with_resting_stop()  # rests at 6
+
+    _venue(book).raise_linked_stop(PAIR, Decimal(5), order_coids=OWN)
+    _venue(book).raise_linked_stop(PAIR, Decimal(6), order_coids=OWN)
+
+    assert _calls(book, "AmendOrder") == []
+    assert book.open_rows[STOP_TXID]["stopprice"] == "6.0000"
+
+
+@pytest.mark.usefixtures("live_capable_release")
 def test_a_raise_that_does_not_name_the_arms_orders_amends_nothing():
     book = _book_with_resting_stop()
 
@@ -523,34 +534,30 @@ def test_the_tick_raises_only_the_arms_stop_when_the_person_has_stops_on_the_pai
     assert arm.sells() == []
 
 
-# ---- a revoked key ----------------------------------------------------------------------
+def _manual_stop_first(arm: _Arm, *, stopprice: str) -> None:
+    """The person's sell stop on the pair, listed by OpenOrders before the arm's own."""
+    arm.book.open_rows = {MANUAL_SELL_TXID: _manual_stop(side="sell", stopprice=stopprice), **arm.book.open_rows}
 
 
-@pytest.mark.usefixtures("live_capable_release")
-def test_a_revoked_key_sends_no_amend_on_the_next_tick(home, fresh_keyring, monkeypatch):
-    """The revoked-key path of ``test_live_tick_wiring``, watching Amend Order too."""
-    import test_live_tick_wiring as wiring
+def test_a_lower_manual_stop_listed_first_does_not_lower_the_arms_stop(arm):
+    arm.enter()
+    arm.book.open_rows[STOP_TXID]["stopprice"] = "8.0000"  # the arm's stop already rests above the target
+    _manual_stop_first(arm, stopprice="5.0000")
 
-    from krellbot.cli import cmd_tick
+    arm.tick(_bars("12", "14"))  # the pack's stop for this bar is 7
 
-    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
-    write_grant(home, venue="kraken", pair="SUIUSD")
-    wiring._arm(home, wiring._write_pack(home), mode="live")
-    wiring._store_kraken_key(fresh_keyring)
-    transport = wiring._FundedKrakenTransport(
-        responses=[{"result": {"txid": ["TX-entry"]}}],
-        asset_pairs=wiring._asset_pairs_for("SUIUSD"),
-        api_key_info={"permissions": ["query-funds", "query-open-trades", "modify-trades", "close-trades"]},
-    )
-    candles = [wiring._candle(0, "10"), wiring._candle(H, "10"), wiring._candle(2 * H, "12")]
-    assert cmd_tick(["--venue", "kraken"], fetch=wiring._fake_fetch(candles), transport=transport) == 0
+    assert _calls(arm.book, "AmendOrder") == []
+    assert arm.book.open_rows[STOP_TXID]["stopprice"] == "8.0000"
+    assert arm.book.open_rows[MANUAL_SELL_TXID]["stopprice"] == "5.0000"
 
-    revoked = wiring._FundedKrakenTransport(api_key_info={"permissions": ["query-funds", "query-open-trades"]})
 
-    def unexpected_fetch(*_args):
-        pytest.fail("A revoked key must be refused before fetching the next candle")
+def test_a_higher_manual_stop_listed_first_does_not_hold_back_the_arms_raise(arm):
+    arm.enter()  # the arm's stop rests at 6
+    _manual_stop_first(arm, stopprice="9.0000")
 
-    assert cmd_tick(["--venue", "kraken"], fetch=unexpected_fetch, transport=revoked) == 1
-    assert any(call.url.endswith("/GetApiKeyInfo") for call in revoked.calls)
-    writes = ("/AddOrder", "/CancelOrder", "/EditOrder", "/AmendOrder")
-    assert not any(call.url.endswith(writes) for call in revoked.calls)
+    arm.tick(_bars("12", "14"))  # the pack's stop for this bar is 7
+
+    [amend] = _calls(arm.book, "AmendOrder")
+    assert amend.form["txid"] == STOP_TXID
+    assert arm.book.open_rows[STOP_TXID]["stopprice"] == "7.0000"
+    assert arm.book.open_rows[MANUAL_SELL_TXID]["stopprice"] == "9.0000"

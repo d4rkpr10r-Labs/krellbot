@@ -598,7 +598,9 @@ class KrakenVenue:
         is read through Query Orders exactly as ``_link_sell_fills`` reads a
         fill's order. Any other stop on the pair is left as it is: a buy stop,
         one the person placed by hand, one another order created, or one whose
-        origin Query Orders does not show.
+        origin Query Orders does not show. A linked stop is only ever raised:
+        one whose own trigger is already at or above ``new_stop`` is not
+        amended.
 
         Amend Order (https://docs.kraken.com/api-reference/trading/amend-order)
         changes ``trigger_price`` on the same order: "The order identifiers
@@ -626,6 +628,8 @@ class KrakenVenue:
             return
         self._read_orders({order.id for order in stops})
         for order in stops:
+            if order.stop_price is not None and price <= order.stop_price:
+                continue  # a stop is only ever raised
             origin, _unknown = self._order_origin(order.id)
             if origin is not None and origin in own:
                 self._private(AMEND_ORDER, {"txid": order.id, "trigger_price": format(price, "f")})
