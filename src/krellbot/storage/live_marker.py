@@ -18,6 +18,14 @@ only a build that can manage the marker writes it. ``settle`` lists a venue's
 reasons again from what that build can see, drops a venue that holds nothing,
 and removes the file once no venue holds anything.
 
+Every change holds the home's marker lock (:func:`locked`, on
+``<home>/.live-state-marker.lock``), in this process and across processes,
+so a change made between another writer's read and write is never lost. A
+caller that decides what to record from other state (an arm it is about to
+save, or what a disarm still sees on a venue) takes the lock first and holds
+it across that decision. A writer that cannot take it within
+``LOCK_TIMEOUT_S`` raises ``LiveMarkerError`` and records nothing.
+
 A build cannot manage the marker when its ``__version__`` is older than
 ``oldest_build``, when its ``PAPER_ONLY_RELEASE`` is True, or when the file
 cannot be read. That build is read-only for the marker's venues
@@ -25,7 +33,8 @@ cannot be read. That build is read-only for the marker's venues
 re-places a live order there, and never rewrites their records. Paper and
 prediction runs carry on. A home without the file behaves as before. The
 installers in ``scripts/installers`` read ``oldest_build`` and refuse to put
-an older build over the home.
+over the home a build that is older, or that answers ``krellbot
+--live-capability`` with anything but ``live`` (:func:`release_capability`).
 
 Versions compare as release numbers with an optional pre-release (``a``,
 ``b`` or ``rc``, in any of the usual spellings: ``1.0.0-rc.1`` equals
@@ -35,9 +44,14 @@ cannot manage the marker.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import re
-from collections.abc import Iterable, Mapping
+import threading
+import time
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,6 +59,9 @@ from krellbot import paths, release_policy
 from krellbot.storage.database import StoreError
 
 MARKER_FILENAME = "live-state-marker.json"
+LOCK_FILENAME = ".live-state-marker.lock"
+# How long a writer waits for another holder of the marker lock.
+LOCK_TIMEOUT_S = 30.0
 MARKER_KIND = "krellbot.live_state_marker"
 SCHEMA_VERSION = 1
 
@@ -93,6 +110,96 @@ def marker_path(home: Path) -> Path:
     return Path(home) / MARKER_FILENAME
 
 
+def lock_path(home: Path) -> Path:
+    return Path(home) / LOCK_FILENAME
+
+
+# Threads of this process wait here before the file lock; ``_HELD`` counts
+# this thread's holds per home, so a holder may call the writers again.
+_THREAD_LOCK = threading.RLock()
+_HELD = threading.local()
+_BUSY_ERRNOS = frozenset({errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK})
+
+
+def _lock_file(path: Path, deadline: float) -> int:
+    """Open ``path`` and take its exclusive lock by ``deadline``; return the descriptor."""
+    try:
+        fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:
+        raise LiveMarkerError(f"live-state marker lock not opened: {type(exc).__name__}") from exc
+    try:
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except OSError as exc:
+                if exc.errno not in _BUSY_ERRNOS:
+                    raise LiveMarkerError(f"live-state marker lock not taken: {type(exc).__name__}") from exc
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise LiveMarkerError("live-state marker lock held by another writer")
+            time.sleep(min(0.02, remaining))
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _unlock_file(fd: int) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def locked(home: Path) -> Iterator[None]:
+    """Hold the home's marker lock, so what is read under it still holds when it is written.
+
+    Reentrant on one thread for one home. Another thread or process waits up
+    to ``LOCK_TIMEOUT_S``, then gets ``LiveMarkerError``.
+    """
+    key = os.path.abspath(home)
+    held: dict[str, int] = _HELD.__dict__.setdefault("homes", {})
+    if held.get(key):
+        held[key] += 1
+        try:
+            yield
+        finally:
+            held[key] -= 1
+        return
+    deadline = time.monotonic() + LOCK_TIMEOUT_S
+    if not _THREAD_LOCK.acquire(timeout=LOCK_TIMEOUT_S):
+        raise LiveMarkerError("live-state marker lock held by another writer")
+    try:
+        fd = _lock_file(lock_path(home), deadline)
+        held[key] = 1
+        try:
+            yield
+        finally:
+            held.pop(key, None)
+            _unlock_file(fd)
+    finally:
+        _THREAD_LOCK.release()
+
+
 def version_key(text: object) -> tuple[tuple[int, ...], tuple[int, int]] | None:
     """A sortable key for ``text``, or None when it is not a version this module reads."""
     if not isinstance(text, str):
@@ -107,6 +214,19 @@ def version_key(text: object) -> tuple[tuple[int, ...], tuple[int, int]] | None:
     if pre is None:
         return release, (_FINAL_RANK, 0)
     return release, (_PRE_RANK[pre.lower()], int(match["pre_n"] or 0))
+
+
+CAPABILITY_LIVE = "live"
+CAPABILITY_PAPER_ONLY = "paper-only"
+
+
+def release_capability() -> str:
+    """``live`` when this build can manage live state, ``paper-only`` when its flag is True.
+
+    The installers ask the archive's own executable (``krellbot
+    --live-capability``), so the answer comes from the build being installed.
+    """
+    return CAPABILITY_PAPER_ONLY if release_policy.paper_only_release_active() else CAPABILITY_LIVE
 
 
 def build_version() -> str:
@@ -311,21 +431,31 @@ def raise_marker(home: Path, venue: str, reasons: Iterable[str]) -> None:
         raise ValueError(f"unknown live-state reasons: {sorted(wanted)}")
     if not isinstance(venue, str) or _VENUE_RE.fullmatch(venue) is None:
         raise ValueError("venue must be a venue name")
-    marker = _managed(home)
-    venues = {name: set(held) for name, held in (marker.venues.items() if marker else ())}
-    venues.setdefault(venue, set()).update(wanted)
-    _write(home, _render(_oldest(marker), venues))
+    _managed(home)  # a build that cannot manage the marker refuses before it touches the home
+    with locked(home):
+        marker = _managed(home)
+        venues = {name: set(held) for name, held in (marker.venues.items() if marker else ())}
+        venues.setdefault(venue, set()).update(wanted)
+        _write(home, _render(_oldest(marker), venues))
 
 
 def settle(home: Path, venue: str, reasons: Iterable[str]) -> None:
     """List ``venue``'s reasons again as ``reasons``: what a managing build sees there now.
 
     An empty set drops the venue; with no venue left the file is removed.
-    ``oldest_build`` is never lowered while a venue remains.
+    ``oldest_build`` is never lowered while a venue remains. The caller
+    holds :func:`locked` across what it observed, so no record made since is
+    dropped.
     """
     observed = set(reasons)
     if any(r not in REASONS for r in observed):
         raise ValueError(f"unknown live-state reasons: {sorted(observed)}")
+    _managed(home)
+    with locked(home):
+        _settle_locked(home, venue, observed)
+
+
+def _settle_locked(home: Path, venue: str, observed: set[str]) -> None:
     marker = _managed(home)
     if marker is None and not observed:
         return

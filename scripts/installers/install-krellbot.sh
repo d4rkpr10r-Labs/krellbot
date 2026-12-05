@@ -17,8 +17,9 @@
 #     packs, journal and settings are never written or deleted here.
 #     Re-running the installer replaces program files only.
 #   - a downgrade never strands a live position: when the data home's
-#     live-state-marker.json names a newer build than this archive, the
-#     install is refused before anything is copied. That file is only read.
+#     live-state-marker.json names a newer build than this archive, or this
+#     archive is a paper-only build, the install is refused before anything
+#     is copied. That file is only read.
 #
 # Signing (Linux): Linux archives carry no platform code signature, and
 # this script verifies no publisher identity. The archive SHA-256 the
@@ -81,9 +82,10 @@ esac
 #
 # Versions compare as the engine compares them: release numbers, then an
 # optional pre-release (a/alpha, b/beta, rc/c/pre/preview), so 1.0.0-rc.1
-# equals 1.0.0rc1 and sorts before 1.0.0. The installer cannot tell whether
-# this archive is a paper-only build; one at or above the marker's version
-# installs, and then opens those venues read-only.
+# equals 1.0.0rc1 and sorts before 1.0.0. A build at or above the marker's
+# version must also manage live state: the archive's own executable answers
+# `krellbot --live-capability` with `live`, or `paper-only` for a build whose
+# PAPER_ONLY_RELEASE is True. Any other answer is refused too.
 
 # Sets kb_rel (release numbers, trailing zeros dropped), kb_rank and kb_num;
 # returns 1 when $1 is not a version in that form.
@@ -158,6 +160,17 @@ if [ -e "$live_marker" ] || [ -L "$live_marker" ]; then
         0) fail "this Krellbot home ($data_home) holds live trading state on $where that only Krellbot $needed or later can manage, and this archive is Krellbot $this_build. A downgrade would leave that position with no build that manages it. Keep or reinstall Krellbot $needed or later. Any stop resting at $where stays there." ;;
         1) : ;;
         *) fail "this Krellbot home ($data_home) holds live trading state on $where that only Krellbot $needed or later can manage, and this archive's version (${this_build:-unknown}) could not be read. Keep or reinstall Krellbot $needed or later. Any stop resting at $where stays there." ;;
+    esac
+    if command -v timeout >/dev/null 2>&1; then
+        capability=$(timeout 60 "$SOURCE/krellbot" --live-capability 2>/dev/null | head -n 1)
+    else
+        capability=$("$SOURCE/krellbot" --live-capability 2>/dev/null | head -n 1)
+    fi
+    capability=$(printf '%s' "$capability" | tr -d '[:space:]')
+    case $capability in
+        live) : ;;
+        paper-only) fail "this Krellbot home ($data_home) holds live trading state on $where that only Krellbot $needed or later, with live trading on, can manage, and this archive is Krellbot $this_build, a paper-only build. Installing it would leave that position with no build that manages it. Keep or reinstall Krellbot $needed or later with live trading on. Any stop resting at $where stays there." ;;
+        *) fail "this Krellbot home ($data_home) holds live trading state on $where that only Krellbot $needed or later, with live trading on, can manage, and this archive (Krellbot $this_build) could not say whether it manages live trading. Keep or reinstall Krellbot $needed or later with live trading on. Any stop resting at $where stays there." ;;
     esac
 fi
 

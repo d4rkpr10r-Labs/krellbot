@@ -58,9 +58,10 @@ if ($PSVersionTable.Platform -and $PSVersionTable.Platform -ne 'Win32NT') {
 #
 # Versions compare as the engine compares them: release numbers, then an
 # optional pre-release (a/alpha, b/beta, rc/c/pre/preview), so 1.0.0-rc.1
-# equals 1.0.0rc1 and sorts before 1.0.0. The installer cannot tell whether
-# this archive is a paper-only build; one at or above the marker's version
-# installs, and then opens those venues read-only.
+# equals 1.0.0rc1 and sorts before 1.0.0. A build at or above the marker's
+# version must also manage live state: the archive's own executable answers
+# `krellbot --live-capability` with `live`, or `paper-only` for a build whose
+# PAPER_ONLY_RELEASE is True. Any other answer is refused too.
 
 function Get-KrellbotVersionKey([string]$Text) {
     if (-not $Text) { return $null }
@@ -133,6 +134,19 @@ if (Test-Path -LiteralPath $LiveMarker) {
     }
     if ($Older) {
         Fail "this Krellbot home ($DataRoot) holds live trading state on $Where that only Krellbot $NeededBuild or later can manage, and this archive is Krellbot $ThisBuild. A downgrade would leave that position with no build that manages it. Keep or reinstall Krellbot $NeededBuild or later. Any stop resting at $Where stays there."
+    }
+    $Capability = $null
+    try {
+        $Capability = & $Exe --live-capability | Select-Object -First 1
+        if ($Capability) { $Capability = ([string]$Capability).Trim() }
+    } catch {
+        $Capability = $null
+    }
+    if ($Capability -ceq 'paper-only') {
+        Fail "this Krellbot home ($DataRoot) holds live trading state on $Where that only Krellbot $NeededBuild or later, with live trading on, can manage, and this archive is Krellbot $ThisBuild, a paper-only build. Installing it would leave that position with no build that manages it. Keep or reinstall Krellbot $NeededBuild or later with live trading on. Any stop resting at $Where stays there."
+    }
+    if ($Capability -cne 'live') {
+        Fail "this Krellbot home ($DataRoot) holds live trading state on $Where that only Krellbot $NeededBuild or later, with live trading on, can manage, and this archive (Krellbot $ThisBuild) could not say whether it manages live trading. Keep or reinstall Krellbot $NeededBuild or later with live trading on. Any stop resting at $Where stays there."
     }
 }
 

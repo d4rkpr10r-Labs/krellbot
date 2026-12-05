@@ -31,17 +31,24 @@ An `ArmedPack` record has:
         percent of starting_cash; off when None, and then not written, so an
         arm without it keeps its config bytes. A stored value that is not a
         number loads as NaN, which the tick treats as unusable.)
+
+A save keeps what this build does not know. A record this build did not
+change is written back exactly as it was stored; a changed record keeps the
+keys this build does not read; an entry this build cannot read at all is
+written back as it was. So a build that saves for a paper arm never rewrites
+a newer build's live record (``storage.live_marker``).
 """
 
 from __future__ import annotations
 
+import copy
 import errno
 import json
 import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field, fields
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -133,6 +140,16 @@ class ArmedPack:
     entries_paused: bool = False
     closed_by_operator_at: int | None = None
     daily_loss_limit_pct: Decimal | None = None
+    # The record as stored, and as this build serialized it when it loaded it.
+    stored: StoredRecord | None = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class StoredRecord:
+    """An armed record as ``config.json`` held it, kept so a save loses nothing this build cannot read."""
+
+    raw: dict
+    read_as: dict
 
 
 @dataclass
@@ -141,6 +158,11 @@ class Config:
 
     armed: list[ArmedPack] = field(default_factory=list)
     live_first_armed: bool = False
+    # Armed entries this build cannot read, written back as they were.
+    unread: list = field(default_factory=list, compare=False, repr=False)
+
+
+_RECORD_FIELDS = tuple(f.name for f in fields(ArmedPack) if f.name != "stored")
 
 
 def load_config(home: Path) -> Config:
@@ -156,41 +178,45 @@ def load_config(home: Path) -> Config:
         return Config()
     armed_raw = raw.get("armed", [])
     armed: list[ArmedPack] = []
+    unread: list = []
     if isinstance(armed_raw, list):
         for entry in armed_raw:
             if not isinstance(entry, dict):
+                unread.append(entry)
                 continue
             try:
-                armed.append(
-                    ArmedPack(
-                        pack_path=str(entry.get("pack_path", "")),
-                        pack_sha256=str(entry.get("pack_sha256", "")),
-                        pack_id=str(entry.get("pack_id", "")),
-                        pack_version=str(entry.get("pack_version", "")),
-                        venue=str(entry.get("venue", "")),
-                        pair=str(entry.get("pair", "")),
-                        cap=Decimal(str(entry.get("cap", "100"))),
-                        stop=Decimal(str(entry.get("stop", "0"))),
-                        mode=str(entry.get("mode", "paper")),
-                        starting_cash=(
-                            Decimal(str(entry["starting_cash"])) if entry.get("starting_cash") is not None else None
-                        ),
-                        requires_license=bool(entry.get("requires_license", False)),
-                        armed_at_ts=int(entry.get("armed_at_ts", 0)),
-                        owned_qty=Decimal(str(entry.get("owned_qty", "0"))),
-                        pending_version=(
-                            str(entry["pending_version"]) if entry.get("pending_version") is not None else None
-                        ),
-                        entries_paused=bool(entry.get("entries_paused", False)),
-                        closed_by_operator_at=_stored_closed_at(entry),
-                        daily_loss_limit_pct=_stored_loss_limit(entry),
-                    )
+                record = ArmedPack(
+                    pack_path=str(entry.get("pack_path", "")),
+                    pack_sha256=str(entry.get("pack_sha256", "")),
+                    pack_id=str(entry.get("pack_id", "")),
+                    pack_version=str(entry.get("pack_version", "")),
+                    venue=str(entry.get("venue", "")),
+                    pair=str(entry.get("pair", "")),
+                    cap=Decimal(str(entry.get("cap", "100"))),
+                    stop=Decimal(str(entry.get("stop", "0"))),
+                    mode=str(entry.get("mode", "paper")),
+                    starting_cash=(
+                        Decimal(str(entry["starting_cash"])) if entry.get("starting_cash") is not None else None
+                    ),
+                    requires_license=bool(entry.get("requires_license", False)),
+                    armed_at_ts=int(entry.get("armed_at_ts", 0)),
+                    owned_qty=Decimal(str(entry.get("owned_qty", "0"))),
+                    pending_version=(
+                        str(entry["pending_version"]) if entry.get("pending_version") is not None else None
+                    ),
+                    entries_paused=bool(entry.get("entries_paused", False)),
+                    closed_by_operator_at=_stored_closed_at(entry),
+                    daily_loss_limit_pct=_stored_loss_limit(entry),
                 )
             except (KeyError, ValueError, TypeError):
+                unread.append(entry)
                 continue
+            record.stored = StoredRecord(raw=copy.deepcopy(entry), read_as=_serialize_fields(record))
+            armed.append(record)
     return Config(
         armed=armed,
         live_first_armed=bool(raw.get("live_first_armed", False)),
+        unread=unread,
     )
 
 
@@ -198,14 +224,27 @@ def save_config(home: Path, config: Config) -> None:
     """Persist the config atomically."""
     path = config_path(home)
     payload = {
-        "armed": [_serialize_armed(a) for a in config.armed],
+        "armed": [_serialize_armed(a) for a in config.armed] + copy.deepcopy(config.unread),
         "live_first_armed": config.live_first_armed,
     }
     paths.atomic_write(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
 
 
 def _serialize_armed(a: ArmedPack) -> dict:
-    out = asdict(a)
+    out = _serialize_fields(a)
+    if a.stored is None:
+        return out
+    if out == a.stored.read_as:
+        # Unchanged here: written back as stored, with what this build reads differently.
+        return copy.deepcopy(a.stored.raw)
+    for key, value in a.stored.raw.items():
+        if key not in _RECORD_FIELDS:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def _serialize_fields(a: ArmedPack) -> dict:
+    out = {name: copy.deepcopy(getattr(a, name)) for name in _RECORD_FIELDS}
     # Decimal -> str so JSON does not lose precision.
     out["cap"] = str(a.cap)
     out["stop"] = str(a.stop)

@@ -2498,6 +2498,13 @@ def main(argv):
 
         print(__version__)
         return 0
+    if len(argv) == 2 and argv[1] == "--live-capability":
+        # Installer plumbing: whether this build can manage a home's live
+        # state (``storage.live_marker``). Reads and writes nothing.
+        from krellbot.storage import live_marker
+
+        print(live_marker.release_capability())
+        return 0
     if len(argv) < 2 or argv[1] in {"-h", "--help", "help"}:
         return usage()
     if argv[1] == "uninstall":

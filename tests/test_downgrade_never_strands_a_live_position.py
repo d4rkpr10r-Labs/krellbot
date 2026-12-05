@@ -5,16 +5,20 @@ manage the live state it holds. A build that can manage live trading raises
 it before a live arm is saved, before a live intent is committed, and when a
 live tick sees the arm's open position or resting stop. A live disarm lists
 the venue's live state again, and the marker clears once nothing remains.
+One writer changes the marker at a time, across threads and processes, and a
+disarm keeps it while a tick still holds the venue.
 
 A build that cannot manage the marker (older than it, or paper-only, or the
 file cannot be read) is read-only for those venues: it never ticks, arms,
 reconciles, cancels, edits or re-places a live order there, and never
-rewrites their records. It says which build to reinstall and that the stop
-resting at the venue stays there. Paper and prediction runs carry on.
+rewrites their records: a save for a paper arm writes a record it did not
+change back as stored, and keeps what it cannot read. It says which build to
+reinstall and that the stop resting at the venue stays there. Paper and
+prediction runs carry on.
 
-The installers read the marker and refuse to put an older build over the
-home. ``docs/getting-started.md`` says downgrading below 0.10.0 is
-unsupported.
+The installers read the marker and refuse to put an older build, or a
+paper-only one, over the home. ``docs/getting-started.md`` says downgrading
+below 0.10.0 is unsupported.
 
 Every venue is a fake: a venue that fails on any attribute access proves the
 read-only build makes no venue call. ``PAPER_ONLY_RELEASE`` stays True in
@@ -29,6 +33,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from decimal import Decimal
 from pathlib import Path
 
@@ -615,6 +620,147 @@ def test_a_live_disarm_keeps_the_marker_while_live_state_remains(home, managing,
     assert _marker(home)["oldest_build"] == NEWER
 
 
+# ---- one writer at a time -------------------------------------------------------------------
+
+
+def test_a_live_disarm_never_drops_a_venue_another_writer_records_meanwhile(home, managing, monkeypatch):
+    """Two venues: one is disarmed while a writer records the other between its read and its write."""
+    from krellbot.storage import live_marker
+
+    save_config(home, Config(armed=[_armed(home, mode="live")]))
+    live_marker.raise_marker(home, VENUE, {"arm"})
+    observing, resume = threading.Event(), threading.Event()
+    real_observe = run._live_position_on
+
+    def observe_slowly(h: Path, venue: str) -> bool:
+        observing.set()
+        assert resume.wait(10)
+        return real_observe(h, venue)
+
+    monkeypatch.setattr(run, "_live_position_on", observe_slowly)
+    disarm = threading.Thread(target=run.disarm_pack, kwargs={"venue": VENUE, "pair": PAIR, "home": home})
+    disarm.start()
+    assert observing.wait(10), "the disarm is listing the venue again"
+    writer = threading.Thread(target=live_marker.raise_marker, args=(home, OTHER_VENUE, {"position"}))
+    writer.start()
+    writer.join(1.0)
+    writer_waited = writer.is_alive()
+    resume.set()
+    disarm.join(10)
+    writer.join(10)
+
+    assert writer_waited, "the other writer waits until the disarm has written"
+    assert _marker(home)["venues"] == {OTHER_VENUE: ["position"]}
+
+
+def test_a_writer_in_another_process_holds_the_marker_until_it_is_done(home, managing, monkeypatch):
+    from krellbot.storage import live_marker
+
+    hold = (
+        "import sys\n"
+        "from krellbot.storage import live_marker\n"
+        "with live_marker.locked(sys.argv[1]):\n"
+        "    print('held', flush=True)\n"
+        "    sys.stdin.read()\n"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", hold, str(home)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        monkeypatch.setattr(live_marker, "LOCK_TIMEOUT_S", 0.3)
+        with pytest.raises(live_marker.LiveMarkerError):
+            live_marker.raise_marker(home, VENUE, {"arm"})
+        with pytest.raises(live_marker.LiveMarkerError):
+            live_marker.settle(home, VENUE, set())
+        assert not (home / MARKER).exists(), "nothing is recorded without the lock"
+    finally:
+        holder.stdin.close()
+        assert holder.wait(10) == 0
+
+    live_marker.raise_marker(home, VENUE, {"arm"})
+    assert _marker(home)["venues"] == {VENUE: ["arm"]}
+
+
+def test_a_live_arm_holds_the_marker_lock_until_the_arm_is_saved(home, fresh_keyring, managing, monkeypatch):
+    """A disarm listing the venue again sees the new arm and its marker together, or neither."""
+    from krellbot import config as kb_config
+    from krellbot import secrets
+    from krellbot.storage import live_marker
+
+    _authorize_live(home, monkeypatch)
+    secrets.store(VENUE, KRAKEN_KEY, KRAKEN_SECRET)
+    pack_path = _write_pack(home / "packs")
+    monkeypatch.setattr(live_marker, "LOCK_TIMEOUT_S", 0.2)
+    other_writer: list[str] = []
+    real_save = kb_config.save_config
+
+    def save_while_another_writer_tries(h, cfg):
+        def try_the_lock() -> None:
+            try:
+                with live_marker.locked(home):
+                    other_writer.append("took the lock")
+            except live_marker.LiveMarkerError:
+                other_writer.append("waited")
+
+        probe = threading.Thread(target=try_the_lock)
+        probe.start()
+        probe.join(10)
+        real_save(h, cfg)
+
+    monkeypatch.setattr(kb_config, "save_config", save_while_another_writer_tries)
+    rc = run.arm_pack(
+        pack_path,
+        venue=VENUE,
+        mode="live",
+        key_check=lambda _venue: KeyPerms(can_trade=True, can_withdraw=False),
+        home=home,
+        skip_confirm=True,
+    )
+
+    assert rc == 0
+    assert other_writer == ["waited"]
+    assert _marker(home)["venues"] == {VENUE: ["arm"]}
+
+
+def test_a_live_disarm_keeps_the_marker_while_a_tick_holds_the_venue(home, managing, monkeypatch, capsys):
+    """A tick may be between recording a live intent and committing it: the marker stays as recorded."""
+    from krellbot.run.lock import TickLock
+    from krellbot.storage import live_marker
+
+    save_config(home, Config(armed=[_armed(home, mode="live")]))
+    live_marker.raise_marker(home, VENUE, {"arm", "outbox_intent"})
+    monkeypatch.setattr(run, "SETTLE_TICK_WAIT_S", 0.2)
+    tick = TickLock(home, VENUE)
+    assert tick.acquire()
+    try:
+        assert run.disarm_pack(venue=VENUE, pair=PAIR, home=home) == 0
+    finally:
+        tick.release()
+
+    assert f"live-state marker kept: a tick on {VENUE} is still running" in capsys.readouterr().out
+    assert _marker(home)["venues"] == {VENUE: ["arm", "outbox_intent"]}
+    assert load_config(home).armed == [], "the disarm itself is saved"
+
+
+def test_a_live_disarm_lists_the_venue_again_once_the_tick_is_done(home, managing):
+    from krellbot.run.lock import TickLock
+    from krellbot.storage import live_marker
+
+    save_config(home, Config(armed=[_armed(home, mode="live")]))
+    live_marker.raise_marker(home, VENUE, {"arm"})
+    tick = TickLock(home, VENUE)
+    assert tick.acquire()
+    done = threading.Timer(0.3, tick.release)
+    done.start()
+    try:
+        assert run.disarm_pack(venue=VENUE, pair=PAIR, home=home) == 0
+    finally:
+        done.join(10)
+
+    assert not (home / MARKER).exists()
+
+
 # ---- a build that cannot manage it is read-only for those venues -------------------------------
 
 
@@ -778,6 +924,71 @@ def test_a_paper_run_beside_live_state_without_a_live_arm_never_settles_the_live
     assert [c[0] for c in paper.placed()] == ["entry"]
 
 
+# A newer build's live record: a field this build does not know, nested, and
+# one it reads differently (a newer shape of a field it knows).
+UNKNOWN_FIELDS = {
+    "venue_guard": {"max_slippage_bps": "5", "ladder": [{"at": "1.5", "qty": "0.25"}]},
+    "requires_license": {"tier": "pro", "seats": 2},
+}
+# A newer build's record this build cannot read at all.
+UNREADABLE_RECORD = {"venue": "bybit", "pair": "SOLUSD", "mode": "live", "armed_at_ts": "next build"}
+
+
+def _newer_live_records(home: Path) -> tuple[dict, dict]:
+    """Give the home's live record fields this build does not read, and add a record it cannot read."""
+    raw = json.loads((home / "config.json").read_text(encoding="utf-8"))
+    [live] = [e for e in raw["armed"] if e["mode"] == "live"]
+    live.update(json.loads(json.dumps(UNKNOWN_FIELDS)))
+    raw["armed"].append(dict(UNREADABLE_RECORD))
+    (home / "config.json").write_text(json.dumps(raw, sort_keys=True) + "\n", encoding="utf-8")
+    return live, dict(UNREADABLE_RECORD)
+
+
+def _stored_records(home: Path) -> list[dict]:
+    return json.loads((home / "config.json").read_text(encoding="utf-8"))["armed"]
+
+
+def test_paper_writes_keep_a_newer_builds_live_records_as_stored(home, monkeypatch, cannot_manage):
+    from krellbot import config as kb_config
+
+    paper_arm = _armed(home, mode="paper", venue=OTHER_VENUE, pair=PAPER_PAIR, pack_id=PAPER_PACK)
+    _live_home(home, monkeypatch, extra=[paper_arm])
+    live, unreadable = _newer_live_records(home)
+    assert [a.mode for a in load_config(home).armed] == ["live", "paper"], "the unreadable record is not armed here"
+
+    def kept() -> None:
+        stored = _stored_records(home)
+        assert live in stored and unreadable in stored, stored
+
+    assert _tick(home, _Venue(pair=PAPER_PAIR), ENTRY, venue=OTHER_VENUE) == 0
+    kept()
+    paper_record = [e for e in _stored_records(home) if e["mode"] == "paper"]
+    assert paper_record[0]["owned_qty"] != "0", "the paper tick saved its own record"
+    assert kb_config.set_daily_loss_limit(home, venue=OTHER_VENUE, pair=PAPER_PAIR, pct=Decimal(5)) == "changed"
+    kept()
+    assert run.disarm_pack(venue=OTHER_VENUE, pair=PAPER_PAIR, home=home) == 0
+    kept()
+    assert [e["mode"] for e in _stored_records(home)] == ["live", "live"]
+
+
+def test_a_record_this_build_changes_keeps_the_fields_it_does_not_read(home):
+    save_config(home, Config(armed=[_armed(home, mode="live")]))
+    live, _unreadable = _newer_live_records(home)
+
+    config = load_config(home)
+    config.armed[0].entries_paused = True
+    save_config(home, config)
+
+    [changed] = [e for e in _stored_records(home) if e.get("pack_id") == PACK]
+    assert changed["entries_paused"] is True
+    assert changed["venue_guard"] == UNKNOWN_FIELDS["venue_guard"]
+    assert changed["requires_license"] is True, "a field this build reads is written as this build reads it"
+    assert {k: v for k, v in changed.items() if k not in {"entries_paused", "requires_license"}} == {
+        k: v for k, v in live.items() if k not in {"entries_paused", "requires_license"}
+    }
+    assert UNREADABLE_RECORD in _stored_records(home)
+
+
 def test_prediction_runs_carry_on_beside_read_only_live_state(home, monkeypatch, cannot_manage):
     from dataclasses import replace
 
@@ -897,14 +1108,18 @@ def _linux_host() -> None:
         pytest.skip("the Linux installer refuses other hosts at its platform check, before it reads live state")
 
 
-def _payload(dest: Path, *, version: str) -> Path:
-    """A one-dir payload whose launcher answers ``--version`` with ``version``."""
+def _payload(dest: Path, *, version: str, capability: str | None = "live") -> Path:
+    """A one-dir payload whose launcher answers ``--version`` and ``--live-capability``.
+
+    With ``capability`` None the launcher does not know the probe, as a build
+    from before it would not.
+    """
     dest.mkdir(parents=True, exist_ok=True)
     launcher = dest / "krellbot"
-    launcher.write_text(
-        f"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '%s\\n' '{version}'; fi\nexit 0\n",
-        encoding="utf-8",
-    )
+    script = f"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '%s\\n' '{version}'; fi\n"
+    if capability is not None:
+        script += f"if [ \"$1\" = \"--live-capability\" ]; then printf '%s\\n' '{capability}'; fi\n"
+    launcher.write_text(script + "exit 0\n", encoding="utf-8")
     launcher.chmod(0o755)
     (dest / "_internal").mkdir(exist_ok=True)
     (dest / "_internal" / "runtime.marker").write_text("payload\n", encoding="utf-8")
@@ -1002,6 +1217,66 @@ def test_the_linux_installer_refuses_what_it_cannot_read(tmp_path, marker, versi
     assert not (user / ".local" / "share" / "Krellbot").exists()
 
 
+def _tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+@pytest.mark.parametrize("version", [NEWER, "1.0.0"])
+def test_a_paper_only_build_at_the_required_version_leaves_the_install_untouched(tmp_path, version):
+    _linux_host()
+    user = tmp_path / "user"
+    data = user / ".krellbot"
+    data.mkdir(parents=True)
+    written = _newer_marker(data)
+    assert _install(_payload(tmp_path / "live" / "krellbot", version=NEWER), user).returncode == 0
+    installed = _tree(user)
+    payload = _payload(tmp_path / "archive" / "krellbot", version=version, capability="paper-only")
+
+    proc = _install(payload, user)
+
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "Install refused:" in proc.stderr
+    assert f"this archive is Krellbot {version}, a paper-only build" in proc.stderr
+    assert f"only Krellbot {NEWER} or later, with live trading on, can manage" in proc.stderr
+    assert "stays there" in proc.stderr
+    assert _tree(user) == installed, "nothing was copied, moved or written"
+    assert (data / MARKER).read_bytes() == written
+
+
+@pytest.mark.parametrize("answer", [None, "", "Live", "maybe"])
+def test_the_linux_installer_refuses_a_build_that_cannot_say_it_manages_live_trading(tmp_path, answer):
+    _linux_host()
+    user = tmp_path / "user"
+    data = user / ".krellbot"
+    data.mkdir(parents=True)
+    _newer_marker(data)
+    payload = _payload(tmp_path / "archive" / "krellbot", version="1.0.0", capability=answer)
+
+    proc = _install(payload, user)
+
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "this archive (Krellbot 1.0.0) could not say whether it manages live trading" in proc.stderr
+    assert "stays there" in proc.stderr
+    assert not (user / ".local" / "share" / "Krellbot").exists()
+
+
+@pytest.mark.parametrize(("paper_only", "answer"), [(True, "paper-only"), (False, "live")])
+def test_krellbot_answers_the_installers_live_capability_probe_from_its_release_flag(
+    tmp_path, monkeypatch, capsys, paper_only, answer
+):
+    from krellbot import cli
+    from krellbot import secrets as kb_secrets
+
+    monkeypatch.setattr(release_policy, "PAPER_ONLY_RELEASE", paper_only)
+    monkeypatch.setenv("KRELLBOT_HOME", str(tmp_path / "data home"))
+    monkeypatch.setattr(kb_secrets, "migrate_legacy", lambda: pytest.fail("the probe touches no keyring"))
+
+    assert cli.main(["krellbot", "--live-capability"]) == 0
+
+    assert capsys.readouterr().out == f"{answer}\n"
+    assert not (tmp_path / "data home").exists(), "the probe reads and writes nothing"
+
+
 def test_the_linux_installer_compares_versions_as_the_engine_does(tmp_path):
     from krellbot.storage.live_marker import version_key
 
@@ -1045,6 +1320,15 @@ def test_the_windows_installer_reads_the_marker_and_refuses_an_older_build():
         if "$dataroot" in line or "$livemarker" in line:
             for writer in ("set-content", "out-file", "new-item", "remove-item", "copy-item", "move-item", ">"):
                 assert writer not in line.replace("-gt", ""), line
+
+
+def test_the_windows_installer_refuses_a_paper_only_build():
+    """Content review only: Windows-native execution is NOT RUN on this host."""
+    low = WINDOWS_PS1.read_text(encoding="utf-8").lower()
+    probe = low.index("& $exe --live-capability")
+    assert low.index("& $exe --version") < probe < low.index("robocopy"), "probed after the version, before copying"
+    assert "$capability -ceq 'paper-only'" in low and "$capability -cne 'live'" in low
+    assert "a paper-only build" in low and "could not say whether it manages live trading" in low
 
 
 def test_the_installers_read_the_file_the_engine_writes():

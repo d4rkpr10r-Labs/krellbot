@@ -56,6 +56,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
@@ -315,14 +316,20 @@ def arm_pack(
         armed_at_ts=int(_now_seconds()),
     )
     if mode == "live":
-        # The marker names the build that may manage this arm before the arm exists.
+        # The marker names the build that may manage this arm before the arm
+        # exists, and its lock is held until the arm is saved, so a disarm
+        # listing this venue again sees either both or neither.
         try:
-            live_marker.raise_marker(home, venue, {live_marker.REASON_ARM})
+            with live_marker.locked(home):
+                live_marker.raise_marker(home, venue, {live_marker.REASON_ARM})
+                config.armed.append(armed)
+                kb_config.save_config(home, config)
         except StoreError as exc:
             print(f"live refused: {exc.code}", flush=True)
             return 1
-    config.armed.append(armed)
-    kb_config.save_config(home, config)
+    else:
+        config.armed.append(armed)
+        kb_config.save_config(home, config)
     print(f"armed {pack_id} {pack_version} on {venue} {pair}", flush=True)
     return 0
 
@@ -2265,6 +2272,10 @@ def _live_position_on(home: Path, venue: str) -> bool:
     return False
 
 
+# How long a live disarm waits for a tick on its venue before it keeps the marker as recorded.
+SETTLE_TICK_WAIT_S = 5.0
+
+
 def _settle_live_state(home: Path, venue: str) -> None:
     """List ``venue``'s live state again from durable records; the marker clears once none remains.
 
@@ -2273,24 +2284,43 @@ def _settle_live_state(home: Path, venue: str) -> None:
     the venue. A recorded resting stop stays while a position does: without
     a position the strategy holds no protective stop. Only a build that can
     manage the marker changes it.
+
+    It holds the venue's ``TickLock``, so no tick, close or reconcile there
+    is between recording an intent and committing it, and then the marker
+    lock across what it reads and writes, so no record made meanwhile is
+    dropped. When a tick still holds the venue after ``SETTLE_TICK_WAIT_S``
+    the marker stays as recorded.
     """
     marker = live_marker.read_marker(home)
     if not isinstance(marker, live_marker.Marker) or venue not in marker.venues:
         return
-    reasons: set[str] = set()
-    if any(a.venue == venue and a.mode == "live" for a in kb_config.load_config(home).armed):
-        reasons.add(live_marker.REASON_ARM)
-    view = kb_obligations.read_obligations(home)
-    if not view.available or any(o.mode != "paper" and o.venue in (None, venue) for o in view.unresolved):
-        reasons.add(live_marker.REASON_OUTBOX_INTENT)
-    if _live_position_on(home, venue):
-        reasons.add(live_marker.REASON_POSITION)
-        if live_marker.REASON_STOP in marker.venues[venue]:
-            reasons.add(live_marker.REASON_STOP)
+    tick_lock = TickLock(home, venue)
+    deadline = time.monotonic() + SETTLE_TICK_WAIT_S
+    while not tick_lock.acquire():
+        if time.monotonic() >= deadline:
+            print(f"live-state marker kept: a tick on {venue} is still running", flush=True)
+            return
+        time.sleep(0.05)
     try:
-        live_marker.settle(home, venue, reasons)
+        with live_marker.locked(home):
+            marker = live_marker.read_marker(home)
+            if not isinstance(marker, live_marker.Marker) or venue not in marker.venues:
+                return
+            reasons: set[str] = set()
+            if any(a.venue == venue and a.mode == "live" for a in kb_config.load_config(home).armed):
+                reasons.add(live_marker.REASON_ARM)
+            view = kb_obligations.read_obligations(home)
+            if not view.available or any(o.mode != "paper" and o.venue in (None, venue) for o in view.unresolved):
+                reasons.add(live_marker.REASON_OUTBOX_INTENT)
+            if _live_position_on(home, venue):
+                reasons.add(live_marker.REASON_POSITION)
+                if live_marker.REASON_STOP in marker.venues[venue]:
+                    reasons.add(live_marker.REASON_STOP)
+            live_marker.settle(home, venue, reasons)
     except StoreError as exc:
         print(f"live-state marker not updated: {exc.code}", flush=True)
+    finally:
+        tick_lock.release()
 
 
 def _ownership_identity(armed: kb_config.ArmedPack, venue: str) -> OwnershipIdentity:
