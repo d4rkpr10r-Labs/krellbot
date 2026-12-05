@@ -1920,13 +1920,18 @@ def _close_locked(
         _new_ids, new_stop_qty = _stop_fills_for(
             home, identity, [f for f in after_fills if getattr(f, "id", "") not in seen_stop_ids]
         )
-        owned = min(sellable, max(owned - new_stop_qty, Decimal(0)))
-        if owned <= 0:
-            # The stop sold the position as the close began. The close the
-            # operator confirmed still stands: its hold on new buys is kept,
-            # and nothing more is sent. The next tick journals the stop fill.
+        if new_stop_qty > 0 and new_stop_qty >= owned:
+            # The stop sold the position as the close began, whatever the
+            # balance shows. The close the operator confirmed still stands: its
+            # hold on new buys is kept, and nothing more is sent. The next tick
+            # journals the stop fill.
             print("close: the stop sold the position as the close began", flush=True)
             return ClosePositionResult(code=CLOSED_BY_STOP, ok=True, effect="changed", mode=mode)
+        owned = min(sellable, owned - new_stop_qty)
+        if owned <= 0:
+            # Only the balance says nothing is left, and it cannot tell what took the base.
+            _clear_closed_marker(home, armed, int(now))  # a refusal writes nothing
+            return ClosePositionResult(code="nothing_to_close", mode=mode)
     stop_fill_ids, stop_fill_qty = _stop_fills_for(home, identity, after_fills)
     coid = coid_for(
         pack_id=armed.pack_id,
@@ -2035,8 +2040,9 @@ def _cancel_stops_for_close(
     still shows a stop resting on the pair: selling under a resting stop could
     sell the same units twice, and external ones after. Base the venue lost
     meanwhile may be that stop filling, so it comes off what is sold
-    (``external`` is the base that was not the strategy's before the cancel);
-    ``nothing_to_close`` when nothing is left.
+    (``external`` is the base that was not the strategy's before the cancel).
+    What may be sold can be zero; the snapshot is returned either way, so the
+    caller can see whether a stop fill took the base.
     """
     try:
         venue_obj.cancel_stops(pair)
@@ -2048,8 +2054,6 @@ def _cancel_stops_for_close(
     ):
         return "stop_cancel_failed"
     sellable = min(owned, max(_snapshot_balances(after).get(base, Decimal(0)) - external, Decimal(0)))
-    if sellable <= 0:
-        return "nothing_to_close"
     return sellable, after
 
 

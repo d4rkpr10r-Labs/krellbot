@@ -652,16 +652,19 @@ def test_a_close_refuses_while_a_sells_pair_cannot_be_checked(arm):
     assert arm.sells() == []
 
 
-def test_a_close_sells_nothing_when_a_sell_it_cannot_check_shows_after_the_stop_is_cancelled(arm):
+@pytest.mark.parametrize("other_base_arrives", [True, False], ids=["balance-masked", "balance-drops"])
+def test_a_close_sells_nothing_when_a_sell_it_cannot_check_shows_after_the_stop_is_cancelled(arm, other_base_arrives):
     qty = arm.enter()
     adds_before = len(arm.adds())
 
     def stop_fills_first() -> None:
-        # The stop executes just before the cancel reaches it, and base that is
-        # not the strategy's arrives meanwhile, so the account's XBT looks
-        # unchanged; then AssetPairs drops the read that would name the sell.
+        # The stop executes just before the cancel reaches it; then AssetPairs
+        # drops the read that would name the sell. The account's XBT either
+        # looks unchanged, because base that is not the strategy's arrives
+        # meanwhile, or drops to that base.
         arm.stop_fills()
-        arm.transport.balances["XBT"] = str(qty + EXTERNAL)
+        if other_base_arrives:
+            arm.transport.balances["XBT"] = str(qty + EXTERNAL)
         arm.transport.asset_pairs_failures = 1
         arm.transport.on_cancel = None
 
@@ -697,16 +700,19 @@ def _close(arm: _Arm) -> run.ClosePositionResult:
     )
 
 
-def test_a_close_sells_nothing_when_the_stop_fills_in_full_just_before_the_cancel(arm):
+@pytest.mark.parametrize("other_base_arrives", [False, True], ids=["balance-drops", "balance-masked"])
+def test_a_close_sells_nothing_when_the_stop_fills_in_full_just_before_the_cancel(arm, other_base_arrives):
     qty = arm.enter()
     adds_before = len(arm.adds())
 
     def stop_fills_first() -> None:
-        # The stop executes in full just before the cancel reaches it, and base
-        # that is not the strategy's arrives meanwhile, so the account's XBT
-        # looks unchanged. AssetPairs answers, so the fill is this arm's.
+        # The stop executes in full just before the cancel reaches it, and
+        # AssetPairs answers, so the fill is this arm's. The account's XBT
+        # either drops to the base that is not the strategy's, or other base
+        # arrives meanwhile and it looks unchanged.
         arm.stop_fills()
-        arm.transport.balances["XBT"] = str(qty + EXTERNAL)
+        if other_base_arrives:
+            arm.transport.balances["XBT"] = str(qty + EXTERNAL)
         arm.transport.on_cancel = None
 
     arm.transport.on_cancel = stop_fills_first
