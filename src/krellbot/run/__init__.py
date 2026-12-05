@@ -102,6 +102,8 @@ OWNERSHIP_AMBIGUOUS = "ownership_ambiguous"
 CLOSE_HELD = "close_held"
 # Close code when a stop fill first seen after the cancel sold the whole position.
 CLOSED_BY_STOP = "closed_by_stop"
+# Close code when such a fill sold all the balance showed, but less than the journal attributes.
+CLOSE_UNRESOLVED = "close_unresolved"
 # Journal ``reason`` for a record that accounts a reconciled intent's outcome.
 RECONCILED_REASON = "reconciled"
 # Journal ``reason`` for the record an operator close writes (``close_position``).
@@ -1666,6 +1668,11 @@ _CLOSE_MESSAGES = {
     CLOSED_BY_STOP: (
         "The stop sold this strategy's position as the close began, so nothing more was sold. New buys stay off."
     ),
+    CLOSE_UNRESOLVED: (
+        "The stop sold what the account held of this strategy's position as the close began, but the journal "
+        "says the strategy owned more than the account showed. Nothing more was sold, and new buys stay off. "
+        "Check the account against the journal before resuming."
+    ),
     CLOSE_HELD: (
         "The stop was cancelled, then the exchange showed a sale it could not place on a pair, so nothing was "
         "sold: it may have been this strategy's stop. The next tick checks it again and re-places the stop if "
@@ -1761,7 +1768,10 @@ def close_position(
     sold never exceeds the owned quantity less any base the venue lost while
     the stop was cancelled, nor the owned quantity less any stop fill first
     seen after the cancel. When such a fill sold everything, nothing more is
-    sent and the hold on new entries stays (``closed_by_stop``). The exit is an Outbox intent of kind ``exit``
+    sent and the hold on new entries stays (``closed_by_stop``). When the fill
+    covers only what the balance showed, and the journal attributes more,
+    nothing more is sent, the hold stays and the close is not reported as done
+    (``close_unresolved``). The exit is an Outbox intent of kind ``exit``
     under a fresh coid, committed before the send and never resent, with the
     latest closed bar as its owner bar (the journal record's ``bar_ts``).
     Paper journals what its venue executed. Live marks the intent before the
@@ -1888,7 +1898,8 @@ def _close_locked(
         return ClosePositionResult(code=OWNERSHIP_AMBIGUOUS, mode=mode)
     venue_base = _snapshot_balances(snap).get(base, Decimal(0))
     recognized = _recognized_open_qty(armed, venue, candles, _snapshot_orders(snap))
-    owned = min(venue_base, max(journal_qty, recognized))
+    attributed = max(journal_qty, recognized)
+    owned = min(venue_base, attributed)
     if owned <= 0:
         return ClosePositionResult(code="nothing_to_close", mode=mode)
     external = venue_base - owned
@@ -1920,6 +1931,13 @@ def _close_locked(
         _new_ids, new_stop_qty = _stop_fills_for(
             home, identity, [f for f in after_fills if getattr(f, "id", "") not in seen_stop_ids]
         )
+        if new_stop_qty > 0 and new_stop_qty >= owned and new_stop_qty < attributed:
+            # The stop sold all the balance showed of the position, but the
+            # journal attributes more. A balance short of the journal is no
+            # proof the rest sold, so the close is not reported as done: nothing
+            # more is sent and the hold on new buys is kept.
+            print("close unresolved: the stop sold less than the journal attributes", flush=True)
+            return ClosePositionResult(code=CLOSE_UNRESOLVED, effect="changed", mode=mode)
         if new_stop_qty > 0 and new_stop_qty >= owned:
             # The stop sold the position as the close began, whatever the
             # balance shows. The close the operator confirmed still stands: its

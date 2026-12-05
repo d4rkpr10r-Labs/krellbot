@@ -735,6 +735,37 @@ def test_a_close_sells_nothing_when_the_stop_fills_in_full_just_before_the_cance
     assert project_ownership(arm.home, IDENTITY).attributable_qty == 0
 
 
+@pytest.mark.parametrize("other_base_arrives", [False, True], ids=["balance-drops", "balance-masked"])
+def test_a_stop_fill_that_covers_only_a_balance_short_of_the_journal_is_not_reported_as_a_close(
+    arm, other_base_arrives
+):
+    qty = arm.enter()
+    held = (qty * 2 / 5).quantize(Decimal("0.00000001"))
+    arm.transport.balances["XBT"] = str(held)  # the account shows less than the journal attributes
+    adds_before = len(arm.adds())
+
+    def stop_fills_what_the_balance_showed() -> None:
+        # The stop executes the XBT the account showed just before the cancel
+        # takes the rest. The account's XBT either drops to nothing or other
+        # base arrives meanwhile and it looks unchanged.
+        arm.stop_fills_part(held, resting=False)
+        arm.transport.balances["XBT"] = str(held if other_base_arrives else 0)
+        arm.transport.on_cancel = None
+
+    arm.transport.on_cancel = stop_fills_what_the_balance_showed
+
+    result = _close(arm)
+
+    assert [c for c in arm.transport.calls if c.url.endswith("/CancelOrder")]
+    assert result.code == run.CLOSE_UNRESOLVED
+    assert result.ok is False
+    assert result.effect == "changed"
+    assert "journal" in result.message
+    assert len(arm.adds()) == adds_before  # nothing more is sold
+    [armed] = load_config(arm.home).armed
+    assert armed.closed_by_operator_at is not None  # new buys stay held
+
+
 def test_a_close_sells_only_what_a_stop_fill_just_before_the_cancel_left(arm):
     qty = arm.enter()
     part = (qty / 4).quantize(Decimal("0.00000001"))
