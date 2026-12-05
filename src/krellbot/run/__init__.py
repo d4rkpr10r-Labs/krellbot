@@ -1753,7 +1753,8 @@ def close_position(
     and a fresh snapshot must show no stop resting on the pair, else the
     marker is reverted and the close refused (``stop_cancel_failed``). What is
     sold never exceeds the owned quantity less any base the venue lost while
-    the stop was cancelled. The exit is an Outbox intent of kind ``exit``
+    the stop was cancelled, nor the owned quantity less any stop fill first
+    seen after the cancel. The exit is an Outbox intent of kind ``exit``
     under a fresh coid, committed before the send and never resent, with the
     latest closed bar as its owner bar (the journal record's ``bar_ts``).
     Paper journals what its venue executed. Live marks the intent before the
@@ -1868,7 +1869,7 @@ def _close_locked(
 
     base, _quote = _base_quote(pair)
     fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
-    _ids, stop_fill_qty = _stop_fills_for(home, identity, fills)
+    seen_stop_ids, stop_fill_qty = _stop_fills_for(home, identity, fills)
     journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
     if journal_qty > 0 and unresolved_sells:
         # The venue could not say which pair a sell was on, so it may be this
@@ -1894,17 +1895,28 @@ def _close_locked(
         if isinstance(cancelled, str):
             _clear_closed_marker(home, armed, int(now))  # a refusal writes nothing
             return ClosePositionResult(code=cancelled, mode=mode)
-    owned, after = cancelled
+        sellable, after = cancelled
 
-    after_fills, after_unresolved = _fills_named_as(venue_obj, after.recent_fills or [], pair)
-    if after_unresolved:
-        # A sell the venue could not place on a pair showed after the stop was
-        # cancelled. It may be this arm's stop filling first, and the base
-        # balance cannot tell it from base that arrived meanwhile, so nothing
-        # is sold. The stop stays cancelled and new buys stay off; the next
-        # tick checks the sell again and re-places the stop if it is needed.
-        print("close held: the venue could not say which pair a sell was on", flush=True)
-        return ClosePositionResult(code=CLOSE_HELD, effect="changed", mode=mode)
+        after_fills, after_unresolved = _fills_named_as(venue_obj, after.recent_fills or [], pair)
+        if after_unresolved:
+            # A sell the venue could not place on a pair showed after the stop was
+            # cancelled. It may be this arm's stop filling first, and the base
+            # balance cannot tell it from base that arrived meanwhile, so nothing
+            # is sold. The stop stays cancelled and new buys stay off; the next
+            # tick checks the sell again and re-places the stop if it is needed.
+            print("close held: the venue could not say which pair a sell was on", flush=True)
+            return ClosePositionResult(code=CLOSE_HELD, effect="changed", mode=mode)
+        # A stop fill first seen after the cancel sold units this arm owned, even
+        # when other base arrived meanwhile and the balance did not drop. Fills
+        # seen before the cancel are already off ``owned``, so they are not
+        # taken off again.
+        _new_ids, new_stop_qty = _stop_fills_for(
+            home, identity, [f for f in after_fills if getattr(f, "id", "") not in seen_stop_ids]
+        )
+        owned = min(sellable, max(owned - new_stop_qty, Decimal(0)))
+        if owned <= 0:
+            _clear_closed_marker(home, armed, int(now))  # the stop sold it all; a refusal writes nothing
+            return ClosePositionResult(code="nothing_to_close", mode=mode)
     stop_fill_ids, stop_fill_qty = _stop_fills_for(home, identity, after_fills)
     coid = coid_for(
         pack_id=armed.pack_id,

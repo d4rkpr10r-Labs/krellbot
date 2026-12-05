@@ -431,6 +431,25 @@ class _Arm:
         self.transport.trades["TSTOP0-AAAAA-BBBBBB"] = _trade(STOP_TXID, self.qty, pair=pair)
         self.transport.balances["XBT"] = str(EXTERNAL)
 
+    def stop_fills_part(self, part: Decimal, *, resting: bool) -> None:
+        """The stop executes ``part`` on the key; ``resting`` leaves the rest open, else it is cancelled."""
+        stop = order_info(
+            vol=str(self.qty),
+            vol_exec=str(part),
+            status="open" if resting else "canceled",
+            pair=PAIR,
+            side="sell",
+            ordertype="stop-loss",
+            refid=ENTRY_TXID,
+            stopprice="6.0",
+        )
+        self.transport.orders[STOP_TXID] = stop
+        if resting:
+            self.transport.set_order_books(open_rows={STOP_TXID: stop}, closed_rows={ENTRY_TXID: self._entry_row()})
+        else:
+            self.transport.set_order_books(closed_rows={ENTRY_TXID: self._entry_row(), STOP_TXID: stop})
+        self.transport.trades["TSTOP0-AAAAA-BBBBBB"] = _trade(STOP_TXID, part)
+
     def unlinkable_sell(self, qty: Decimal) -> None:
         """A sell stop with no ``cl_ord_id`` and no ``refid`` executes ``qty`` on the key."""
         self.transport.orders["OEDITED-EEEEE-FFFFFF"] = order_info(
@@ -663,3 +682,77 @@ def test_a_close_sells_nothing_when_a_sell_it_cannot_check_shows_after_the_stop_
     assert len(arm.adds()) == adds_before
     assert arm.sells() == []
     assert project_ownership(arm.home, IDENTITY).attributable_qty == qty
+
+
+# ---- a stop fill confirmed only after the cancel ----------------------------------------
+
+
+def _close(arm: _Arm) -> run.ClosePositionResult:
+    return run.close_position(
+        venue="kraken",
+        pair=PAIR,
+        confirmation=PAIR,
+        open_venue=lambda _armed: (arm.venue(), lambda *_: _bars("13")),
+        home=arm.home,
+    )
+
+
+def test_a_close_sells_nothing_when_the_stop_fills_in_full_just_before_the_cancel(arm):
+    qty = arm.enter()
+    adds_before = len(arm.adds())
+
+    def stop_fills_first() -> None:
+        # The stop executes in full just before the cancel reaches it, and base
+        # that is not the strategy's arrives meanwhile, so the account's XBT
+        # looks unchanged. AssetPairs answers, so the fill is this arm's.
+        arm.stop_fills()
+        arm.transport.balances["XBT"] = str(qty + EXTERNAL)
+        arm.transport.on_cancel = None
+
+    arm.transport.on_cancel = stop_fills_first
+
+    result = _close(arm)
+
+    assert [c for c in arm.transport.calls if c.url.endswith("/CancelOrder")]
+    assert result.code == "nothing_to_close"
+    assert len(arm.adds()) == adds_before
+    assert arm.sells() == []  # the whole position went with the stop; the XBT left is not the strategy's
+
+
+def test_a_close_sells_only_what_a_stop_fill_just_before_the_cancel_left(arm):
+    qty = arm.enter()
+    part = (qty / 4).quantize(Decimal("0.00000001"))
+
+    def stop_fills_part_first() -> None:
+        # A quarter of the stop executes before the cancel takes the rest, and
+        # the same amount of other base arrives, so the account's XBT looks unchanged.
+        arm.stop_fills_part(part, resting=False)
+        arm.transport.balances["XBT"] = str(qty + EXTERNAL)
+        arm.transport.on_cancel = None
+
+    arm.transport.on_cancel = stop_fills_part_first
+
+    result = _close(arm)
+
+    assert result.code == "close_pending"
+    assert result.requested_qty == qty - part
+    assert arm.sells() == [qty - part]
+
+
+def test_a_stop_fill_seen_before_the_cancel_comes_off_the_close_once(arm):
+    qty = arm.enter()
+    part = (qty / 4).quantize(Decimal("0.00000001"))
+    arm.stop_fills_part(part, resting=True)  # the rest of the stop still rests
+    arm.transport.balances["XBT"] = str(qty - part + EXTERNAL)
+
+    def cancel_takes_the_rest() -> None:
+        arm.stop_fills_part(part, resting=False)  # the same fill, still in the trade history
+        arm.transport.on_cancel = None
+
+    arm.transport.on_cancel = cancel_takes_the_rest
+
+    result = _close(arm)
+
+    assert result.code == "close_pending"
+    assert result.requested_qty == qty - part
+    assert arm.sells() == [qty - part]
