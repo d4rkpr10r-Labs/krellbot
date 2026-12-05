@@ -217,16 +217,16 @@ def version_key(text: object) -> tuple[tuple[int, ...], tuple[int, int]] | None:
 
 
 CAPABILITY_LIVE = "live"
-CAPABILITY_PAPER_ONLY = "paper-only"
+CAPABILITY_PAPER = "paper"
 
 
 def release_capability() -> str:
-    """``live`` when this build can manage live state, ``paper-only`` when its flag is True.
+    """``live`` when this build can manage live state, ``paper`` when its ``PAPER_ONLY_RELEASE`` is True.
 
     The installers ask the archive's own executable (``krellbot
     --live-capability``), so the answer comes from the build being installed.
     """
-    return CAPABILITY_PAPER_ONLY if release_policy.paper_only_release_active() else CAPABILITY_LIVE
+    return CAPABILITY_PAPER if release_policy.paper_only_release_active() else CAPABILITY_LIVE
 
 
 def build_version() -> str:

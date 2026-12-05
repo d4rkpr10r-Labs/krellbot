@@ -1230,20 +1230,20 @@ def test_a_paper_only_build_at_the_required_version_leaves_the_install_untouched
     written = _newer_marker(data)
     assert _install(_payload(tmp_path / "live" / "krellbot", version=NEWER), user).returncode == 0
     installed = _tree(user)
-    payload = _payload(tmp_path / "archive" / "krellbot", version=version, capability="paper-only")
+    payload = _payload(tmp_path / "archive" / "krellbot", version=version, capability="paper")
 
     proc = _install(payload, user)
 
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "Install refused:" in proc.stderr
-    assert f"this archive is Krellbot {version}, a paper-only build" in proc.stderr
+    assert f"this archive is Krellbot {version}, a build that cannot trade live" in proc.stderr
     assert f"only Krellbot {NEWER} or later, with live trading on, can manage" in proc.stderr
     assert "stays there" in proc.stderr
     assert _tree(user) == installed, "nothing was copied, moved or written"
     assert (data / MARKER).read_bytes() == written
 
 
-@pytest.mark.parametrize("answer", [None, "", "Live", "maybe"])
+@pytest.mark.parametrize("answer", [None, "", "Live", "paper-only"])
 def test_the_linux_installer_refuses_a_build_that_cannot_say_it_manages_live_trading(tmp_path, answer):
     _linux_host()
     user = tmp_path / "user"
@@ -1260,7 +1260,7 @@ def test_the_linux_installer_refuses_a_build_that_cannot_say_it_manages_live_tra
     assert not (user / ".local" / "share" / "Krellbot").exists()
 
 
-@pytest.mark.parametrize(("paper_only", "answer"), [(True, "paper-only"), (False, "live")])
+@pytest.mark.parametrize(("paper_only", "answer"), [(True, "paper"), (False, "live")])
 def test_krellbot_answers_the_installers_live_capability_probe_from_its_release_flag(
     tmp_path, monkeypatch, capsys, paper_only, answer
 ):
@@ -1327,8 +1327,8 @@ def test_the_windows_installer_refuses_a_paper_only_build():
     low = WINDOWS_PS1.read_text(encoding="utf-8").lower()
     probe = low.index("& $exe --live-capability")
     assert low.index("& $exe --version") < probe < low.index("robocopy"), "probed after the version, before copying"
-    assert "$capability -ceq 'paper-only'" in low and "$capability -cne 'live'" in low
-    assert "a paper-only build" in low and "could not say whether it manages live trading" in low
+    assert "$capability -ceq 'paper'" in low and "$capability -cne 'live'" in low
+    assert "a build that cannot trade live" in low and "could not say whether it manages live trading" in low
 
 
 def test_the_installers_read_the_file_the_engine_writes():

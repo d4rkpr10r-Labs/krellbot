@@ -181,7 +181,7 @@ state in `live-state-marker.json`:
 
 - The installers in the release archive (`install-krellbot.sh` and
   `Install-Krellbot.cmd`) read that file and refuse to put an older build,
-  or a paper-only build, over the home. They never write it.
+  or one that cannot trade live, over the home. They never write it.
 - An older or paper-only build that is started anyway opens those venues
   read-only. It does not tick, arm, reconcile, cancel or re-place a live
   order there, and it does not rewrite their records. It says which build
