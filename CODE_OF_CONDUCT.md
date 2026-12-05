@@ -42,7 +42,7 @@ applies when someone represents the project elsewhere.
 - **A security problem in Krellbot** (a way a key could leak, a way past
   the live gate, a way into the local API from another site or machine):
   report it privately from this repository's **Security** tab (**Report a
-  vulnerability**). Only the maintainers see it, and it is not made public
+  vulnerability**). It is not a public issue, and it is not made public
   while it is dealt with.
 - **A scam, harassment or anything else on the list above:** open the menu
   on the comment, issue or pull request and choose **Report content**.
