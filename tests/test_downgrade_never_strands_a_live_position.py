@@ -885,6 +885,18 @@ def _bash() -> str:
     return exe
 
 
+def _linux_host() -> None:
+    """The installer reads live state only on Linux.
+
+    Anywhere else it refuses at its platform check before it reads the data
+    home, so nothing can be copied over live state there. That refusal is
+    pinned in test_signing_claims_are_per_platform.py.
+    """
+    _bash()
+    if not IS_LINUX:
+        pytest.skip("the Linux installer refuses other hosts at its platform check, before it reads live state")
+
+
 def _payload(dest: Path, *, version: str) -> Path:
     """A one-dir payload whose launcher answers ``--version`` with ``version``."""
     dest.mkdir(parents=True, exist_ok=True)
@@ -926,6 +938,7 @@ def _install(payload: Path, user: Path, *, krellbot_home: Path | None = None) ->
 
 @pytest.mark.parametrize("where", ["default", "krellbot_home"])
 def test_the_linux_installer_refuses_an_older_build_over_live_state(tmp_path, where):
+    _linux_host()
     user = tmp_path / "user"
     user.mkdir()
     data = user / ".krellbot" if where == "default" else tmp_path / "elsewhere" / "data home"
@@ -948,9 +961,7 @@ def test_the_linux_installer_refuses_an_older_build_over_live_state(tmp_path, wh
 
 @pytest.mark.parametrize("version", ["1.0.0rc1", NEWER, "1.0.0"])
 def test_the_linux_installer_installs_a_build_that_can_manage_the_marker(tmp_path, version):
-    _bash()
-    if not IS_LINUX:
-        pytest.skip("the installer's success path is Linux-only")
+    _linux_host()
     user = tmp_path / "user"
     data = user / ".krellbot"
     data.mkdir(parents=True)
@@ -973,6 +984,7 @@ def test_the_linux_installer_installs_a_build_that_can_manage_the_marker(tmp_pat
     ],
 )
 def test_the_linux_installer_refuses_what_it_cannot_read(tmp_path, marker, version, words):
+    _linux_host()
     user = tmp_path / "user"
     data = user / ".krellbot"
     data.mkdir(parents=True)
