@@ -31,6 +31,17 @@ An `ArmedPack` record has:
         percent of starting_cash; off when None, and then not written, so an
         arm without it keeps its config bytes. A stored value that is not a
         number loads as NaN, which the tick treats as unusable.)
+    arm_id: str | None (the arm's number in this home, so the same pack armed
+        again on the same venue and pair within the same second is still
+        another run. ``save_config`` gives it, under its lock, to a record
+        ``run.arm_pack`` made with ``NEW_ARM_ID``: one more than the last
+        number given, kept in ``<home>/last-arm-id``, or than any record in
+        the file, whichever is higher. The same arms in the same order get the
+        same numbers. The count lives outside config.json, so an arm rolled
+        back leaves config.json as it was, and no number is given twice even
+        when config.json is removed. Absent when None: an arm saved before it
+        existed keeps its config bytes and is told apart by mode, pack and arm
+        time.)
 
 A save keeps what this build does not know. A record this build did not
 change is written back exactly as it was stored; a changed record keeps the
@@ -48,8 +59,8 @@ writer added stays, and one another writer removed is not brought back.
 After a save the config counts what it wrote as loaded, so its next save
 again applies only what changed since.
 
-A run is a record's venue and pair together with its mode, pack and arm
-time. A save never replaces another writer's run: one that adds a record
+A run is a record's venue and pair together with its mode, pack, arm time
+and arm id. A save never replaces another writer's run: one that adds a record
 where another writer armed that venue and pair meanwhile, or changes or
 removes a run that another writer replaced by arming it again, raises
 ``ConfigConflict`` (an ``OSError``) and writes nothing. A config built without loading
@@ -164,6 +175,7 @@ class ArmedPack:
     entries_paused: bool = False
     closed_by_operator_at: int | None = None
     daily_loss_limit_pct: Decimal | None = None
+    arm_id: str | None = None
     # The record as stored, and as this build serialized it when it loaded it.
     stored: StoredRecord | None = field(default=None, compare=False, repr=False)
 
@@ -203,8 +215,13 @@ class LoadedFile:
 
 _RECORD_FIELDS = tuple(f.name for f in fields(ArmedPack) if f.name != "stored")
 _FILE_FIELDS = ("armed", "live_first_armed")
+# ``run.arm_pack`` makes an arm with this id; ``save_config`` numbers it.
+NEW_ARM_ID = ""
+# The last arm number given in a home (``ArmedPack.arm_id``), one line.
+ARM_COUNT_FILENAME = "last-arm-id"
 # What makes a stored record one run: arming the venue and pair again makes another.
-_RUN_FIELDS = ("mode", "pack_id", "armed_at_ts")
+# An arm saved before arm ids existed has none, and is told apart by the rest.
+_RUN_FIELDS = ("mode", "pack_id", "armed_at_ts", "arm_id")
 
 
 class ConfigConflict(OSError):
@@ -264,6 +281,7 @@ def load_config(home: Path) -> Config:
                     entries_paused=bool(entry.get("entries_paused", False)),
                     closed_by_operator_at=_stored_closed_at(entry),
                     daily_loss_limit_pct=_stored_loss_limit(entry),
+                    arm_id=_stored_arm_id(entry),
                 )
             except (KeyError, ValueError, TypeError):
                 unread.append(entry)
@@ -282,18 +300,57 @@ def save_config(home: Path, config: Config) -> None:
     """Persist the config atomically, keeping what other writers saved since it was loaded."""
     path = config_path(home)
     with _save_lock(home):
-        payload = _unread_keys(config.loaded.raw if config.loaded is not None else {})
-        payload["armed"] = [_serialize_armed(a) for a in config.armed] + copy.deepcopy(config.unread)
-        payload["live_first_armed"] = config.live_first_armed
-        exact = True
-        keys = [_record_key(a) for a in config.armed]
-        if config.loaded is not None and len(set(keys)) == len(keys):
-            current = _read_file(path)
-            if current is not None and not (config.loaded.exact and current == config.loaded.raw):
+        current = _read_file(path)
+        numbered = _number_new_arms(home, config, current)
+        try:
+            payload = _unread_keys(config.loaded.raw if config.loaded is not None else {})
+            payload["armed"] = [_serialize_armed(a) for a in config.armed] + copy.deepcopy(config.unread)
+            payload["live_first_armed"] = config.live_first_armed
+            exact = True
+            keys = [_record_key(a) for a in config.armed]
+            changed = current is not None and not (
+                config.loaded is not None and config.loaded.exact and current == config.loaded.raw
+            )
+            if config.loaded is not None and len(set(keys)) == len(keys) and changed:
                 payload = _apply_to(current, config)
                 exact = False
-        paths.atomic_write(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+            paths.atomic_write(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+        except BaseException:
+            for record in numbered:
+                record.arm_id = NEW_ARM_ID  # the numbers stay used: a gap, never a repeat
+            raise
         _now_loaded(config, payload, exact=exact)
+
+
+def _number_new_arms(home: Path, config: Config, current: dict | None) -> list[ArmedPack]:
+    """Number the arms made since the last save, after every number given in this home so far.
+
+    Called under the save lock. The new count is written before config.json,
+    so a save that then fails leaves a gap, never a number given twice.
+    """
+    numbered = [a for a in config.armed if a.arm_id == NEW_ARM_ID]
+    if not numbered:
+        return []
+    last = _last_arm_id(home)
+    entries = current.get("armed") if isinstance(current, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        stored = _stored_arm_id(entry) if isinstance(entry, dict) else None
+        if stored is not None and stored.isdigit():
+            last = max(last, int(stored))
+    for record in numbered:
+        last += 1
+        record.arm_id = str(last)
+    paths.atomic_write(Path(home) / ARM_COUNT_FILENAME, f"{last}\n".encode("ascii"))
+    return numbered
+
+
+def _last_arm_id(home: Path) -> int:
+    """The last arm number given in this home; 0 when none was, or the count cannot be read."""
+    try:
+        text = (Path(home) / ARM_COUNT_FILENAME).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return 0
+    return int(text) if text.isdigit() else 0
 
 
 def _unread_keys(raw: dict) -> dict:
@@ -508,7 +565,16 @@ def _serialize_fields(a: ArmedPack) -> dict:
         del out["daily_loss_limit_pct"]
     else:
         out["daily_loss_limit_pct"] = str(a.daily_loss_limit_pct)
+    # Absent on arms saved before it existed, so they keep their exact bytes.
+    if a.arm_id is None:
+        del out["arm_id"]
     return out
+
+
+def _stored_arm_id(entry: dict) -> str | None:
+    """The stored arm id; None when absent or not a non-empty string."""
+    raw = entry.get("arm_id")
+    return raw if isinstance(raw, str) and raw else None
 
 
 def _stored_closed_at(entry: dict) -> int | None:

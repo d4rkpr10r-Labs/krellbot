@@ -1209,14 +1209,13 @@ def test_a_stale_edit_never_lands_on_a_run_armed_again(home):
 class _ArmedAgainDuringEntry(_Venue):
     """A venue during whose entry another writer arms the tick's venue and pair again."""
 
-    def __init__(self, home: Path, armed_again: ArmedPack, **kwargs) -> None:
+    def __init__(self, arm_again, **kwargs) -> None:
         super().__init__(**kwargs)
-        self.home = home
-        self.armed_again = armed_again
+        self.arm_again = arm_again
         self.done = False
 
     def place_entry_with_stop(self, coid: str, qty: Decimal, stop: Decimal, *, pair: str) -> OrderRef:
-        save_config(self.home, Config(armed=[self.armed_again]))
+        self.arm_again()
         self.done = True
         return super().place_entry_with_stop(coid, qty, stop, pair=pair)
 
@@ -1224,7 +1223,8 @@ class _ArmedAgainDuringEntry(_Venue):
 def test_a_tick_never_gives_its_holdings_to_a_run_armed_again_during_it(home):
     paper = _armed(home, mode="paper", venue=OTHER_VENUE, pair=PAPER_PAIR)
     save_config(home, Config(armed=[paper]))
-    venue = _ArmedAgainDuringEntry(home, replace(paper, armed_at_ts=2), pair=PAPER_PAIR)
+    armed_again = replace(paper, armed_at_ts=2)
+    venue = _ArmedAgainDuringEntry(lambda: save_config(home, Config(armed=[armed_again])), pair=PAPER_PAIR)
 
     assert _tick(home, venue, ENTRY, venue=OTHER_VENUE) == 0
 
@@ -1252,6 +1252,153 @@ def test_a_tick_never_saves_onto_a_run_armed_again_before_its_save(home, monkeyp
 
     assert rc == [0]
     assert f"config not saved: {OTHER_VENUE} {PAPER_PAIR} was armed again meanwhile" in capsys.readouterr().out
+    assert _config_bytes(home) == armed_again
+
+
+# ---- the same pack armed again within one second is another run ----------------------------
+
+SAME_SECOND = 1_800_000_000
+
+
+@pytest.fixture
+def one_second(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every arm happens in the same second."""
+    monkeypatch.setattr(run, "_now_seconds", lambda: float(SAME_SECOND))
+
+
+def _arm_again(home: Path) -> None:
+    """Disarm the paper run on VENUE and PAIR and arm the same pack there again."""
+    assert run.disarm_pack(venue=VENUE, pair=PAIR, home=home) == 0
+    assert _arm_paper(home) == 0
+
+
+def test_each_arm_is_another_run_even_within_one_second(home, one_second):
+    assert _arm_paper(home) == 0
+    [first] = load_config(home).armed
+    _arm_again(home)
+    [second] = load_config(home).armed
+
+    assert first.armed_at_ts == second.armed_at_ts == SAME_SECOND
+    assert (first.mode, first.pack_id) == (second.mode, second.pack_id)
+    assert (first.arm_id, second.arm_id) == ("1", "2"), "numbered in this home, the same way on every replay"
+    assert (home / "last-arm-id").read_text(encoding="ascii") == "2\n"
+
+
+def test_arms_saved_in_either_order_get_their_own_numbers(home, one_second, monkeypatch):
+    paused, resume = _pause_first_save_on("first-arm", monkeypatch)
+    rc: list[int] = []
+    first = threading.Thread(name="first-arm", target=lambda: rc.append(_arm_paper(home)))
+    first.start()
+    assert paused.wait(10), "the first arm read the config and is about to save"
+
+    assert (
+        run.arm_pack(
+            _write_pack(home / "packs"), venue=OTHER_VENUE, mode="paper", paper_balance=Decimal(500), home=home
+        )
+        == 0
+    )
+    resume.set()
+    first.join(10)
+
+    assert rc == [0]
+    numbers = {a.venue: a.arm_id for a in load_config(home).armed}
+    assert numbers == {OTHER_VENUE: "1", VENUE: "2"}, "the arm that saves last counts after the one saved meanwhile"
+    assert (home / "last-arm-id").read_text(encoding="ascii") == "2\n"
+
+
+def test_an_arm_rolled_back_leaves_the_config_as_it_was_and_its_number_used(home, one_second):
+    assert _arm_paper(home) == 0
+    before = _config_bytes(home)
+    rollback = load_config(home)
+    rollback.armed.append(replace(_armed(home, mode="paper", venue=OTHER_VENUE, pair=PAPER_PAIR), arm_id=""))
+    save_config(home, rollback)
+    assert [a.arm_id for a in load_config(home).armed] == ["1", "2"]
+
+    rollback.armed.pop()
+    save_config(home, rollback)
+    assert _config_bytes(home) == before, "config.json holds no count, so a rollback restores its bytes"
+    (home / "config.json").unlink()
+    assert _arm_paper(home) == 0
+    assert [a.arm_id for a in load_config(home).armed] == ["3"], "no number is given twice"
+
+
+def test_a_lost_count_never_repeats_a_number_still_in_the_config(home, one_second):
+    assert _arm_paper(home) == 0
+    (home / "last-arm-id").unlink()
+
+    assert (
+        run.arm_pack(
+            _write_pack(home / "packs"), venue=OTHER_VENUE, mode="paper", paper_balance=Decimal(500), home=home
+        )
+        == 0
+    )
+
+    assert sorted(a.arm_id for a in load_config(home).armed) == ["1", "2"]
+
+
+def test_a_stale_disarm_never_removes_the_same_pack_armed_again_within_one_second(
+    home, one_second, monkeypatch, capsys
+):
+    assert _arm_paper(home) == 0
+    paused, resume = _pause_first_save_on("disarm", monkeypatch)
+    rc: list[int] = []
+    disarm = threading.Thread(
+        name="disarm", target=lambda: rc.append(run.disarm_pack(venue=VENUE, pair=PAIR, home=home))
+    )
+    disarm.start()
+    assert paused.wait(10), "the disarm read the first run and is about to save"
+
+    _arm_again(home)
+    armed_again = _config_bytes(home)
+    resume.set()
+    disarm.join(10)
+
+    assert rc == [1]
+    assert f"not disarmed: {VENUE} {PAIR} was armed again meanwhile" in capsys.readouterr().out
+    assert _config_bytes(home) == armed_again
+
+
+def test_a_tick_never_saves_onto_the_same_pack_armed_again_within_one_second(home, one_second, monkeypatch, capsys):
+    assert _arm_paper(home) == 0
+    paused, resume = _pause_first_save_on("tick", monkeypatch)
+    rc: list[int] = []
+    tick = threading.Thread(name="tick", target=lambda: rc.append(_tick(home, _Venue(), ENTRY)))
+    tick.start()
+    assert paused.wait(10), "the tick read the config again and is about to save it"
+
+    _arm_again(home)
+    armed_again = _config_bytes(home)
+    resume.set()
+    tick.join(10)
+
+    assert rc == [0]
+    assert f"config not saved: {VENUE} {PAIR} was armed again meanwhile" in capsys.readouterr().out
+    assert _config_bytes(home) == armed_again
+
+
+def test_a_tick_never_gives_its_holdings_to_the_same_pack_armed_again_within_one_second(home, one_second):
+    assert _arm_paper(home) == 0
+    venue = _ArmedAgainDuringEntry(lambda: _arm_again(home))
+
+    assert _tick(home, venue, ENTRY) == 0
+
+    assert venue.done, "the tick entered, and the pack was armed again meanwhile"
+    [record] = load_config(home).armed
+    assert (record.armed_at_ts, record.owned_qty) == (SAME_SECOND, Decimal(0))
+
+
+def test_a_run_saved_before_arm_ids_is_never_taken_for_the_same_pack_armed_again(home, one_second):
+    legacy = replace(_armed(home, mode="paper"), armed_at_ts=SAME_SECOND)
+    save_config(home, Config(armed=[legacy]))
+    assert "arm_id" not in _stored_records(home)[0], "an arm saved before arm ids has none"
+    stale = load_config(home)
+
+    _arm_again(home)
+    armed_again = _config_bytes(home)
+    stale.armed[0].entries_paused = True
+
+    with pytest.raises(ConfigConflict):
+        save_config(home, stale)
     assert _config_bytes(home) == armed_again
 
 

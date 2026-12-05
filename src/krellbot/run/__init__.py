@@ -314,6 +314,8 @@ def arm_pack(
         starting_cash=paper_balance if mode == "paper" else None,
         requires_license=bool(requires_license),
         armed_at_ts=int(_now_seconds()),
+        # save_config numbers it: another run than any earlier arm here, even within the same second.
+        arm_id=kb_config.NEW_ARM_ID,
     )
     if mode == "live":
         # The marker names the build that may manage this arm before the arm
@@ -2295,8 +2297,15 @@ SETTLE_TICK_WAIT_S = 5.0
 
 
 def _same_run(a: kb_config.ArmedPack, b: kb_config.ArmedPack) -> bool:
-    """Whether two records are one run: the same venue, pair, mode, pack and arm time."""
-    return (a.venue, a.pair, a.mode, a.pack_id, a.armed_at_ts) == (b.venue, b.pair, b.mode, b.pack_id, b.armed_at_ts)
+    """Whether two records are one run: the same venue, pair, mode, pack, arm time and arm id."""
+    return (a.venue, a.pair, a.mode, a.pack_id, a.armed_at_ts, a.arm_id) == (
+        b.venue,
+        b.pair,
+        b.mode,
+        b.pack_id,
+        b.armed_at_ts,
+        b.arm_id,
+    )
 
 
 def _settle_live_state(home: Path, venue: str) -> None:
