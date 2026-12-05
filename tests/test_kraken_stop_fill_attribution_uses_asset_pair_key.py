@@ -24,6 +24,8 @@ Pins:
 * When AssetPairs cannot be read, a sell on another name is unresolved: from
   that snapshot nothing is sold, no stop is re-placed and a close refuses,
   even with unrelated base in the account, and the next tick attributes it.
+  A close that finds such a sell only after cancelling the stop sells
+  nothing and says the stop was cancelled.
 
 The fake answers ``Balance`` under the names the run reads today (``XBT``,
 ``USD``); Kraken's own asset names there (``XXBT``, ``ZUSD``) are a separate
@@ -117,6 +119,7 @@ class DocumentedKraken(FakeKrakenTransport):
         self.trades: dict[str, dict] = {}
         self.orders: dict[str, dict] = {}
         self.asset_pairs_failures = 0
+        self.on_cancel = None  # called when a CancelOrder arrives, before it is answered
 
     def get(self, url: str, headers: dict[str, str] | None = None) -> dict:
         self.gets.append(url)
@@ -139,6 +142,8 @@ class DocumentedKraken(FakeKrakenTransport):
         if endpoint == "TradesHistory":
             self.calls.append(KrakenCall(url=url, form=dict(form), headers=dict(headers)))
             return {"error": [], "result": {"trades": dict(self.trades), "count": len(self.trades)}}
+        if endpoint == "CancelOrder" and self.on_cancel is not None:
+            self.on_cancel()
         if endpoint == "QueryOrders":
             self.calls.append(KrakenCall(url=url, form=dict(form), headers=dict(headers)))
             asked = [txid for txid in str(form.get("txid", "")).split(",") if txid]
@@ -626,3 +631,35 @@ def test_a_close_refuses_while_a_sells_pair_cannot_be_checked(arm):
     assert len(arm.adds()) == adds_before
     assert not [c for c in arm.transport.calls[calls_before:] if c.url.endswith(("/CancelOrder", "/CancelAll"))]
     assert arm.sells() == []
+
+
+def test_a_close_sells_nothing_when_a_sell_it_cannot_check_shows_after_the_stop_is_cancelled(arm):
+    qty = arm.enter()
+    adds_before = len(arm.adds())
+
+    def stop_fills_first() -> None:
+        # The stop executes just before the cancel reaches it, and base that is
+        # not the strategy's arrives meanwhile, so the account's XBT looks
+        # unchanged; then AssetPairs drops the read that would name the sell.
+        arm.stop_fills()
+        arm.transport.balances["XBT"] = str(qty + EXTERNAL)
+        arm.transport.asset_pairs_failures = 1
+        arm.transport.on_cancel = None
+
+    arm.transport.on_cancel = stop_fills_first
+
+    result = run.close_position(
+        venue="kraken",
+        pair=PAIR,
+        confirmation=PAIR,
+        open_venue=lambda _armed: (arm.venue(), lambda *_: _bars("13")),
+        home=arm.home,
+    )
+
+    assert [c for c in arm.transport.calls if c.url.endswith("/CancelOrder")]  # the stop was cancelled first
+    assert result.code == run.CLOSE_HELD
+    assert result.effect == "changed"
+    assert "stop was cancelled" in result.message
+    assert len(arm.adds()) == adds_before
+    assert arm.sells() == []
+    assert project_ownership(arm.home, IDENTITY).attributable_qty == qty

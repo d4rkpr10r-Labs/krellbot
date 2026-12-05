@@ -98,6 +98,8 @@ from .lock import TickLock
 
 # Tick ``intent_refused`` code when journal history for an arm cannot be attributed.
 OWNERSHIP_AMBIGUOUS = "ownership_ambiguous"
+# Close code when, after the stop was cancelled, a sell's pair cannot be checked.
+CLOSE_HELD = "close_held"
 # Journal ``reason`` for a record that accounts a reconciled intent's outcome.
 RECONCILED_REASON = "reconciled"
 # Journal ``reason`` for the record an operator close writes (``close_position``).
@@ -1659,6 +1661,11 @@ _CLOSE_MESSAGES = {
         "Close sent for only this strategy's quantity, after its stop was cancelled. What executed is settled "
         "from the exchange's own record on the next tick. New buys stay off until the run is disarmed and armed again."
     ),
+    CLOSE_HELD: (
+        "The stop was cancelled, then the exchange showed a sale it could not place on a pair, so nothing was "
+        "sold: it may have been this strategy's stop. The next tick checks it again and re-places the stop if "
+        "the position is still held. New buys stay off."
+    ),
     "venue_rejected": (
         "The exchange refused the close, so nothing was sold. The stop was cancelled first: the next tick "
         "re-places it. New buys stay off."
@@ -1889,9 +1896,16 @@ def _close_locked(
             return ClosePositionResult(code=cancelled, mode=mode)
     owned, after = cancelled
 
-    stop_fill_ids, stop_fill_qty = _stop_fills_for(
-        home, identity, _fills_named_as(venue_obj, after.recent_fills or [], pair)[0]
-    )
+    after_fills, after_unresolved = _fills_named_as(venue_obj, after.recent_fills or [], pair)
+    if after_unresolved:
+        # A sell the venue could not place on a pair showed after the stop was
+        # cancelled. It may be this arm's stop filling first, and the base
+        # balance cannot tell it from base that arrived meanwhile, so nothing
+        # is sold. The stop stays cancelled and new buys stay off; the next
+        # tick checks the sell again and re-places the stop if it is needed.
+        print("close held: the venue could not say which pair a sell was on", flush=True)
+        return ClosePositionResult(code=CLOSE_HELD, effect="changed", mode=mode)
+    stop_fill_ids, stop_fill_qty = _stop_fills_for(home, identity, after_fills)
     coid = coid_for(
         pack_id=armed.pack_id,
         pack_version=armed.pack_version,
