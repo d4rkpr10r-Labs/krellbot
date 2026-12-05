@@ -49,6 +49,8 @@ export function useSnapshot<T>(path: string, revision: number, reread = false): 
         update(value);
       }).catch((error: unknown) => {
         if (controller.signal.aborted) return;
+        // The error replaces the earlier list, so that list's stale mark must not bring it back.
+        clearTimeout(expiry);
         show({ loading: false, error: error instanceof Error ? error.message : "The request failed." });
         if (reread && error instanceof ProviderBusy) again = setTimeout(read, REREAD_MS);
       });

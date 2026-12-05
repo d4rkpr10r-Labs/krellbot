@@ -153,3 +153,19 @@ it("does not read again after other failures", async () => {
   await wait(3 * REREAD_MS);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it("keeps a failed re-read's message once the earlier list's fresh window ends", async () => {
+  // The earlier list is 20 s old with a 60 s window, so it would turn stale 40 s after it arrived.
+  const fetch = serve([list(20_000, NOW, true)], [{}, 503]);
+  await act(async () => { render(<MarketsView />); });
+  expect(screen.getByText(/Snapshot/).textContent).toMatch(/· 20 s old$/);
+
+  await wait(REREAD_MS);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("alert").textContent).toBe("The data source is unavailable. Try again shortly.");
+
+  await wait(lifetime);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("alert").textContent).toBe("The data source is unavailable. Try again shortly.");
+  expect(screen.queryByRole("link", { name: market.title })).toBeNull();
+});
