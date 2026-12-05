@@ -207,6 +207,41 @@ def stop_fill_history(home: Path, identity: OwnershipIdentity) -> tuple[set[str]
     return order_coids, accounted
 
 
+def asserted_stop_coids(home: Path, identity: OwnershipIdentity) -> set[str]:
+    """Return the repaired stops of ``identity`` whose journaled quantity no fill id backs.
+
+    A repaired stop's own record names it twice (``resolved_coid`` and
+    ``entry_coid``). The record ``run._settle_by_operator`` writes for what
+    an operator asserted beyond the stop's debited fills carries a positive
+    ``stop_qty`` and no ``stop_fill_ids``: no fill tells which execution that
+    quantity covers. A later fill naming such a stop may be one the assertion
+    already counted, or a new one, so it is held for the operator instead of
+    being debited. The journal is durable, so the answer survives a restart.
+    Only records whose identity is established count, as in
+    ``stop_fill_history``.
+    """
+    asserted: set[str] = set()
+    expected = (identity.venue, identity.pair, identity.mode)
+    for rec in _tick_records(home):
+        if rec.get("pack") != identity.pack_id:
+            continue
+        detail = rec.get("detail")
+        if not isinstance(detail, dict):
+            continue
+        recorded = (_text(rec.get("venue")), _text(detail.get("pair")), _record_mode(detail))
+        if recorded != expected:
+            continue
+        coid = _text(detail.get("resolved_coid"))
+        if coid is None or coid != _text(detail.get("entry_coid")):
+            continue
+        if detail.get("stop_fill_ids") or detail.get("stop_fills") is not None:
+            continue
+        qty = _qty(detail, "stop_qty")
+        if qty is not None and qty > 0:
+            asserted.add(coid)
+    return asserted
+
+
 def stop_fill_explained(home: Path, identity: OwnershipIdentity) -> dict[str, Decimal]:
     """Return, per stop order coid, the executed quantity the journal explains.
 

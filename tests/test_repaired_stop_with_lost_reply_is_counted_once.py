@@ -14,7 +14,11 @@ compared with what those fills explain (``stop_fill_explained``):
   shows it), the tick holds the arm's entries, its exits, its stop repair and
   its stop raise, and cancels nothing, until the evidence agrees or the
   operator resolves the stop;
-* a restart, a replayed bar and a repeated reconcile debit no fill twice.
+* a restart, a replayed bar and a repeated reconcile debit no fill twice;
+* once the operator resolves the stop with a quantity no fill id backs, a
+  fill naming it that is listed later (delayed, or new) is never debited:
+  it is held for the operator, with the arm's entries, exits, stop repair and
+  stop raise, through restarts, and taken off only as the operator says.
 
 Nothing is sold of the external units. Both venues run on the fake exchanges
 of ``test_live_missing_stop_is_replaced_not_sold`` (orders kept by txid or
@@ -34,6 +38,7 @@ from fakes.live_grant import write_grant
 
 from krellbot import run
 from krellbot.execution.obligations import read_obligations
+from krellbot.run.reconcile import asserted_stop_coids
 from krellbot.venues.base import OrderOutcome
 from tests.test_live_missing_stop_is_replaced_not_sold import (
     EXTERNAL,
@@ -525,16 +530,196 @@ def test_an_operator_resolve_takes_off_only_what_no_debited_fill_explains(live):
     assert _stop_qty_total(live) == first + second, "FILL-PART-2 is not taken off a second time"
     assert _owned(live) == live.qty - first - second
 
-    _execute_stop_part(live, live.qty - first - second, fill_id="FILL-PART-3")
+    # FILL-PART-3 names the stop the operator resolved: it may be what the
+    # assertion counted, so it is held for the operator, never debited.
+    rest = live.qty - first - second
+    _execute_stop_part(live, rest, fill_id="FILL-PART-3")
     assert _tick(live, _bars("13", "14", "15"), _venue_hiding(live, "FILL-PART-1")) == 0
     assert _tick(live, _bars("13", "14", "15", "16"), _venue_hiding(live, "FILL-PART-1")) == 0
+    assert _stop_qty_total(live) == first + second
+    hold = run._unlinked_sell_coid(_identity(live), "FILL-PART-3")
+    assert _unresolved(live.home) == {hold: run.UNLINKED_SELL_KIND}
+
+    resolved = run.resolve_order_by_operator(
+        coid=hold, outcome=run.OPERATOR_EXECUTED, executed_qty=str(rest), confirmation=hold, home=live.home
+    )
+    assert resolved.code == "order_resolved"
+    assert _tick(live, _bars("13", "14", "15", "16", "17"), _venue_hiding(live, "FILL-PART-1")) == 0
     assert _stop_qty_total(live) == live.qty
-    assert _debited_ids(live) == ["FILL-PART-2", "FILL-PART-3"]
+    assert _debited_ids(live) == ["FILL-PART-2"]
     assert _owned(live) == 0
     assert live.sells() == []
     assert live.stop_coids() == [stop_coid]
     assert live.base_balance() == EXTERNAL, "the external units stay"
     assert _unresolved(live.home) == {}
+
+
+# ---- a stop the operator resolved without fill ids ---------------------------------------
+#
+# The operator's assertion journals a quantity no fill id backs. A fill of that
+# stop listed later may be one the assertion counted, or a new execution, so it
+# is never debited: it is held, as an unlinkable sell is, until the operator
+# says how much of it the assertion did not count.
+
+
+def _resolve_unseen_execution(live, stop_coid: str, qty: Decimal) -> None:
+    """The operator asserts the stop executed ``qty``, which no listed fill explains."""
+    resolved = run.resolve_order_by_operator(
+        coid=stop_coid, outcome=run.OPERATOR_EXECUTED, executed_qty=str(qty), confirmation=stop_coid, home=live.home
+    )
+    assert resolved.code == "order_resolved"
+    assert asserted_stop_coids(live.home, _identity(live)) == {stop_coid}
+
+
+def _resolve_hold(live, hold: str, qty: Decimal | None) -> None:
+    """The operator settles a held fill: ``None`` for "it did not execute", else the part not yet counted."""
+    if qty is None:
+        resolved = run.resolve_order_by_operator(
+            coid=hold, outcome=run.OPERATOR_NOT_EXECUTED, confirmation=hold, home=live.home
+        )
+    else:
+        resolved = run.resolve_order_by_operator(
+            coid=hold, outcome=run.OPERATOR_EXECUTED, executed_qty=str(qty), confirmation=hold, home=live.home
+        )
+    assert resolved.code == "order_resolved"
+
+
+def _held_rows(record: dict) -> list[tuple[str, str, Decimal, str]]:
+    """The tick record's held fills, as (fill id, stop coid, quantity, hold coid)."""
+    return [(r["id"], r["coid"], Decimal(r["qty"]), r["hold"]) for r in record["stop_fills_held"]]
+
+
+def _hold_alerts(live, hold: str) -> int:
+    return [p["coid"] for kind, p in _ledger(live.home) if kind == "needs_reconcile"].count(hold)
+
+
+def test_a_delayed_fill_of_a_stop_the_operator_resolved_is_held_once_and_never_debited_again(live):
+    stop_coid = _lose_the_stop_reply(live)
+    live.execute_stop()
+    bars = _bars("13", "14")
+    assert _tick(live, bars, _venue_hiding_the_stops_fills(live, stop_coid)) == 0
+    _assert_held(live, bars, stop_coid)
+    _resolve_unseen_execution(live, stop_coid, live.qty)
+    assert _stop_qty_total(live) == live.qty
+    assert _owned(live) == 0
+
+    [fill_id] = _fill_ids_naming(live, stop_coid)
+    hold = run._unlinked_sell_coid(_identity(live), fill_id)
+    # The delayed fill is listed at last: on a tick, on the same bar again (a
+    # restart replays it) and on the next bar.
+    for closes in (("13", "14", "15"), ("13", "14", "15"), ("13", "14", "15", "16")):
+        bars = _bars(*closes)
+        assert _tick(live, bars) == 0
+        record = _bar_record(live.home, int(bars[-1].ts_ms))
+        assert _held_rows(record) == [(fill_id, stop_coid, live.qty, hold)]
+        assert record["exits_held_by"] == [hold]
+    assert _stop_qty_total(live) == live.qty, "the delayed fill is not taken off again"
+    assert _debited_ids(live) == []
+    assert _unresolved(live.home) == {hold: run.UNLINKED_SELL_KIND}
+    assert read_obligations(live.home).blocks_entries(venue=live.venue, mode="live"), "entries stay held"
+    assert _hold_alerts(live, hold) == 1, "Operations raises one alert for the held fill"
+    assert live.sells() == []
+    assert live.stop_coids() == [stop_coid]
+
+    _resolve_hold(live, hold, None)  # the assertion already counted it
+    for closes in (("13", "14", "15", "16", "17"), ("13", "14", "15", "16", "17", "18")):
+        bars = _bars(*closes)
+        assert _tick(live, bars) == 0
+        assert "stop_fills_held" not in _bar_record(live.home, int(bars[-1].ts_ms))
+    assert _stop_qty_total(live) == live.qty
+    assert _debited_ids(live) == []
+    assert _hold_alerts(live, hold) == 1, "a resolved hold is never committed again"
+    assert _unresolved(live.home) == {}
+    assert not read_obligations(live.home).blocks_entries(venue=live.venue, mode="live")
+    assert _owned(live) == 0
+    assert live.sells() == []
+    assert live.stop_coids() == [stop_coid]
+    assert live.base_balance() == EXTERNAL, "the external units stay"
+
+
+def test_a_new_fill_of_a_stop_the_operator_resolved_is_held_until_the_operator_counts_it(live, raises):
+    stop_coid = _lose_the_stop_reply(live)
+    first = live.qty * 2 / 5
+    _execute_stop_part(live, first, fill_id="FILL-PART-1")
+    bars = _bars("13", "14")
+    assert _tick(live, bars, _venue_hiding(live, "FILL-PART-1")) == 0
+    _assert_held(live, bars, stop_coid)
+    _resolve_unseen_execution(live, stop_coid, first)
+    assert _owned(live) == live.qty - first
+
+    # The delayed FILL-PART-1 is listed while the rest of the stop rests: it is
+    # held, and so are the strategy exit and the stop raise. Nothing is cancelled.
+    hold_1 = run._unlinked_sell_coid(_identity(live), "FILL-PART-1")
+    exit_bars = _bars("13", "14", "10")
+    assert _tick(live, exit_bars) == 0
+    assert _tick(live, exit_bars) == 0  # a restart replays the bar
+    assert _bar_record(live.home, int(exit_bars[-1].ts_ms))["exits_held_by"] == [hold_1]
+    assert live.sells() == [], "the strategy exit is held"
+    assert _stop_rests(live), "the stop that rests is not cancelled"
+    signal_bars = _bars("13", "14", "10", "15")  # the pack signals again, with a higher stop
+    assert _tick(live, signal_bars) == 0
+    assert raises == [], "the stop is not amended while the fill is unattributed"
+    assert _stop_rests(live)
+    assert live.stop_coids() == [stop_coid], "no stop is re-placed"
+    assert _stop_qty_total(live) == first
+    assert _unresolved(live.home) == {hold_1: run.UNLINKED_SELL_KIND}
+
+    _resolve_hold(live, hold_1, None)  # the assertion counted it
+    assert _stop_qty_total(live) == first
+
+    # The rest of the stop executes: a new fill of the same stop is held in
+    # turn, through a restart, and taken off only once the operator counts it.
+    rest = live.qty - first
+    _execute_stop_part(live, rest, fill_id="FILL-PART-2")
+    hold_2 = run._unlinked_sell_coid(_identity(live), "FILL-PART-2")
+    for closes in (
+        ("13", "14", "10", "15", "16"),
+        ("13", "14", "10", "15", "16"),
+        ("13", "14", "10", "15", "16", "17"),
+    ):
+        bars = _bars(*closes)
+        assert _tick(live, bars) == 0
+        record = _bar_record(live.home, int(bars[-1].ts_ms))
+        assert _held_rows(record) == [("FILL-PART-2", stop_coid, rest, hold_2)]
+    assert _unresolved(live.home) == {hold_2: run.UNLINKED_SELL_KIND}
+    assert _stop_qty_total(live) == first, "the new fill is not debited without the operator"
+    assert live.sells() == []
+    assert live.stop_coids() == [stop_coid], "the missing stop is not re-placed while the fill is held"
+
+    _resolve_hold(live, hold_2, rest)
+    assert _stop_qty_total(live) == live.qty
+    for closes in (("13", "14", "10", "15", "16", "17", "18"), ("13", "14", "10", "15", "16", "17", "18")):
+        assert _tick(live, _bars(*closes)) == 0
+    assert _stop_qty_total(live) == live.qty, "each part of the stop is taken off once"
+    assert _debited_ids(live) == []
+    assert _hold_alerts(live, hold_1) == 1
+    assert _hold_alerts(live, hold_2) == 1
+    assert _owned(live) == 0
+    assert live.sells() == []
+    assert live.stop_coids() == [stop_coid]
+    assert live.base_balance() == EXTERNAL, "the external units stay"
+    assert _unresolved(live.home) == {}
+    assert not read_obligations(live.home).blocks_entries(venue=live.venue, mode="live")
+
+
+def test_a_close_refuses_while_a_fill_of_a_stop_the_operator_resolved_is_not_held_yet(live):
+    stop_coid = _lose_the_stop_reply(live)
+    first = live.qty * 2 / 5
+    _execute_stop_part(live, first, fill_id="FILL-PART-1")
+    assert _tick(live, _bars("13", "14"), _venue_hiding(live, "FILL-PART-1")) == 0
+    _resolve_unseen_execution(live, stop_coid, first)
+
+    result = run.close_position(
+        venue=live.venue,
+        pair=live.pair,
+        confirmation=live.pair,
+        open_venue=lambda _armed: (live.make_venue(), lambda *_: _bars("13", "14", "15")),
+        home=live.home,
+    )
+    assert result.code == run.OWNERSHIP_AMBIGUOUS
+    assert live.sells() == []
+    assert _stop_rests(live)
+    assert _stop_qty_total(live) == first
 
 
 # ---- retries ---------------------------------------------------------------------------------
