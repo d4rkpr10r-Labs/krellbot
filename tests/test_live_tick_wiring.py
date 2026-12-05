@@ -283,7 +283,9 @@ def test_kraken_next_tick_refuses_revoked_trade_permission(home, fresh_keyring, 
 
     assert cmd_tick(["--venue", "kraken"], fetch=unexpected_fetch, transport=revoked) == 1
     assert any(call.url.endswith("/GetApiKeyInfo") for call in revoked.calls)
-    assert not any(call.url.endswith(("/AddOrder", "/CancelOrder", "/EditOrder")) for call in revoked.calls)
+    assert not any(
+        call.url.endswith(("/AddOrder", "/CancelOrder", "/EditOrder", "/AmendOrder")) for call in revoked.calls
+    )
 
 
 def test_paper_arm_with_env_1_passes_paper_venue_to_run_tick(home, fresh_keyring, monkeypatch):
