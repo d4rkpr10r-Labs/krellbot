@@ -19,6 +19,8 @@ import {
   useState,
   type JSX,
 } from "react";
+import { releaseCopy } from "../../release/releaseCopy";
+import { useReleaseCopy } from "../../release/ReleasePolicyProvider";
 import {
   placeSetupTourCallout,
   type Box,
@@ -70,7 +72,8 @@ type Copy = {
 const COPY: Record<WorkspaceSetupTourStepId, Copy> = {
   workspace: {
     title: "Paper mode on this computer",
-    body: "This workspace simulates on your computer with pretend money. Live trading stays off in this release.",
+    // The paper-only build's words; the card shows the release copy's.
+    body: releaseCopy(true).tourWorkspaceBody,
   },
   keys: {
     title: "Exchange keys, if you want them",
@@ -303,6 +306,7 @@ export function WorkspaceSetupTour({
   onComplete,
   onDismiss,
 }: WorkspaceSetupTourProps): JSX.Element {
+  const releaseText = useReleaseCopy();
   const titleId = useId();
   const markerId = useId().replace(/:/g, "");
   const cardRef = useRef<HTMLElement | null>(null);
@@ -451,7 +455,9 @@ export function WorkspaceSetupTour({
       ? RUNNING_COPY
       : stepId === "strategy" && isRunning
         ? RUNNING_STRATEGY_COPY
-        : COPY[stepId];
+        : stepId === "workspace"
+          ? { ...COPY.workspace, body: releaseText.tourWorkspaceBody }
+          : COPY[stepId];
   const onFirst = stepIndex <= 0;
   const onLast = stepId === "run";
   const showDone = onLast && (running || paperArmed);

@@ -5,6 +5,7 @@ import {
   type VersionClient,
   type VersionInfo,
 } from "../api/version";
+import { useReleaseCopy } from "../release/ReleasePolicyProvider";
 import "./AboutPanel.signal.css";
 
 export type AboutPanelProps = {
@@ -45,6 +46,7 @@ export function AboutPanel({
     fallbackRef.current = createVersionHttpClient();
   }
   const versionClient = client ?? fallbackRef.current!;
+  const releaseText = useReleaseCopy();
   const [info, setInfo] = useState<VersionInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(enabled);
@@ -202,8 +204,9 @@ export function AboutPanel({
           </li>
           <li>
             Confirm <strong>Operations</strong> shows <code>paper</code> /{" "}
-            <code>active</code> with live trading disabled. Optional: pin a
-            Research backtest on fixed local data.
+            <code>active</code>
+            {releaseText.aboutOperationsShows} Optional: pin a Research backtest
+            on fixed local data.
           </li>
         </ol>
         <p className="kbot-about__copy" data-testid="app-home-about-no-perf">

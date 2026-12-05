@@ -1,0 +1,28 @@
+/*
+ * Live risk disclosure — Signal (KRELL-SIGNAL-20261010).
+ *
+ * A callout inside its panel: a caution rule on the left, not a box. Live
+ * risk never renders in the success colour.
+ */
+
+.kbot-live-risk {
+  margin: 0;
+  padding: var(--space-2) 0 var(--space-2) var(--space-3);
+  border-left: 3px solid var(--caution-border);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-sm);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.kbot-live-risk__link {
+  color: var(--seafoam);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.kbot-live-risk__link:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}

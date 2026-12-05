@@ -3,9 +3,17 @@
  * Contract: KRELL-SIGNAL-20261010.
  *
  * End-to-end workstation live arm for Kraken: typed LIVE confirm, then
- * `live.arm`. Honest paper-only refusals leave controls disabled. No CLI
- * stdin path. Fake-transport CI covers the command; this panel never
- * places a real order by itself.
+ * `live.arm`. Honest paper-only refusals leave controls disabled. Once the
+ * engine says the release allows live trading, the live risk disclosure and
+ * the site's risk page show above the confirm form. No CLI stdin path.
+ * Fake-transport CI covers the command; this panel never places a real
+ * order by itself.
+ *
+ * A read belongs to the shell session it was made in. When the shell starts a
+ * new session, the panel drops its read, its disclosure and the typed LIVE,
+ * ignores any reply still on its way from the old session (a read or an arm),
+ * and reads again. The form stays disabled until the release and the panel's
+ * own read have both been answered for the current session.
  */
 import {
   useCallback,
@@ -16,6 +24,14 @@ import {
   type FormEvent,
   type JSX,
 } from "react";
+import { LiveRiskDisclosure } from "../../release/LiveRiskDisclosure";
+import {
+  PAPER_ONLY_LIVE_ARM_HEADING,
+  PAPER_ONLY_REASON_FALLBACK,
+  PAPER_ONLY_UNREAD_ARM_MESSAGE,
+  UNVERIFIED_RELEASE_MESSAGE,
+} from "../../release/releaseCopy";
+import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import { getCsrf } from "../../session";
 import "./LiveArmConfirm.signal.css";
 
@@ -47,7 +63,6 @@ export type LiveArmConfirmClient = {
 };
 
 const PANEL_TITLE = "Kraken live arm";
-const PAPER_ONLY_HEADING = "Live arm is disabled in this paper-only release.";
 const HELPER_TEXT =
   "Arms one strategy on Kraken after you type LIVE below. Grant live authorization on Operations first. You confirm here; nothing asks again in a terminal.";
 const CONFIRM_LABEL = "Type LIVE to confirm";
@@ -120,7 +135,14 @@ async function defaultArmLive(
 }
 
 export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
+  const release = useReleasePolicy();
+  // Read at load time, so a later flag read does not reload the panel.
+  const releaseRef = useRef(release);
+  releaseRef.current = release;
   const [auth, setAuth] = useState<LiveArmConfirmAuthView | null>(null);
+  // The read failed, and the shell has not read the release since it
+  // reconnected: neither posture is claimed.
+  const [releaseUnverified, setReleaseUnverified] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [revisionId, setRevisionId] = useState("");
@@ -130,9 +152,14 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const requestRef = useRef(0);
   const intent = useRef(0);
+  // The session the panel's read was answered in; null until one is.
+  const [authSession, setAuthSession] = useState<number | null>(null);
+  const authSessionRef = useRef<number | null>(null);
+  const seenSession = useRef(release.session);
 
   const load = useCallback(async (): Promise<void> => {
     const requestId = ++requestRef.current;
+    const session = releaseRef.current.session;
     setLoading(true);
     setLoadError(null);
     try {
@@ -141,22 +168,35 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
           ? client.getLiveAuthorization.bind(client)
           : defaultLoadAuth;
       const next = await loader();
-      if (requestId !== requestRef.current) {
+      if (requestId !== requestRef.current || session !== releaseRef.current.session) {
         return;
       }
       setAuth(next);
+      authSessionRef.current = session;
+      setAuthSession(session);
+      setReleaseUnverified(false);
     } catch (err) {
-      if (requestId !== requestRef.current) {
+      if (requestId !== requestRef.current || session !== releaseRef.current.session) {
         return;
       }
       setLoadError(err instanceof Error ? err.message : String(err));
-      setAuth({
-        release_policy: "paper_only",
-        release_policy_code: "live_disabled_paper_only_release",
-        release_policy_message:
-          "This release is a paper-only release: live order send is disabled regardless of environment, stored keys, or authorization.",
-        confirmation_required: REQUIRED_CONFIRM,
-      });
+      // Unread: the controls stay disabled, and the release copy follows
+      // what the app already knows about the release.
+      setAuth(
+        releaseRef.current.paperOnly
+          ? {
+              release_policy: "paper_only",
+              release_policy_code: "live_disabled_paper_only_release",
+              release_policy_message: PAPER_ONLY_UNREAD_ARM_MESSAGE,
+              confirmation_required: REQUIRED_CONFIRM,
+            }
+          : {
+              release_policy: "live_allowed",
+              release_policy_message: releaseRef.current.message,
+              confirmation_required: REQUIRED_CONFIRM,
+            },
+      );
+      setReleaseUnverified(releaseRef.current.unverified);
     } finally {
       if (requestId === requestRef.current) {
         setLoading(false);
@@ -168,10 +208,40 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (seenSession.current === release.session) {
+      return;
+    }
+    seenSession.current = release.session;
+    // A new session: the read, its disclosure and any reply still on its way
+    // belong to the session the shell left.
+    intent.current += 1;
+    authSessionRef.current = null;
+    setAuthSession(null);
+    setAuth(null);
+    setReleaseUnverified(false);
+    setLoadError(null);
+    setResult(null);
+    setErrorMessage(null);
+    setPending(false);
+    // The typed LIVE confirmed what the old engine said.
+    setConfirmation("");
+    void load();
+  }, [release.session, load]);
+
+  /** Both the release and this panel's read were answered for the current session. */
+  const answeredNow = (): boolean =>
+    releaseRef.current.sessionVerified && authSessionRef.current === releaseRef.current.session;
+
+  // Since a new session, until the release is answered for it: claim neither posture.
+  const reconnecting = release.session > 0 && !release.sessionVerified;
+  const showUnverified = reconnecting || (auth?.release_policy === "paper_only" && releaseUnverified);
   const paperOnly = auth?.release_policy === "paper_only";
+  const liveAllowed = auth?.release_policy === "live_allowed";
   const requiredConfirm = auth?.confirmation_required ?? REQUIRED_CONFIRM;
   const confirmReady = confirmation.trim() === requiredConfirm;
-  const controlsDisabled = paperOnly || pending || loading;
+  const answered = release.sessionVerified && authSession === release.session;
+  const controlsDisabled = paperOnly || !answered || loadError !== null || pending || loading;
 
   const invalidate = (): void => {
     intent.current += 1;
@@ -191,7 +261,7 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (controlsDisabled || !confirmReady || revisionId.trim() === "") {
+    if (controlsDisabled || !answeredNow() || !confirmReady || revisionId.trim() === "") {
       return;
     }
     const submittedIntent = ++intent.current;
@@ -246,18 +316,34 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
         </button>
       </header>
 
-      {paperOnly ? (
+      {showUnverified ? (
+        <p
+          className="kbot-feature__live-arm-confirm-root__paper-only"
+          role="status"
+          data-testid="live-arm-confirm-unverified"
+        >
+          {UNVERIFIED_RELEASE_MESSAGE}
+        </p>
+      ) : paperOnly ? (
         <p
           className="kbot-feature__live-arm-confirm-root__paper-only"
           role="status"
           data-testid="live-arm-confirm-paper-only"
         >
-          <span data-testid="live-arm-confirm-paper-only-heading">{PAPER_ONLY_HEADING}</span>{" "}
+          <span data-testid="live-arm-confirm-paper-only-heading">
+            {PAPER_ONLY_LIVE_ARM_HEADING}
+          </span>{" "}
           <span data-testid="live-arm-confirm-paper-only-reason">
-            {auth?.release_policy_message ??
-              "Live order send is disabled in this paper-only release."}
+            {auth?.release_policy_message ?? PAPER_ONLY_REASON_FALLBACK}
           </span>
         </p>
+      ) : null}
+
+      {liveAllowed && !showUnverified ? (
+        <LiveRiskDisclosure
+          message={auth?.release_policy_message}
+          data-testid="live-arm-confirm-live-risk"
+        />
       ) : null}
 
       {loadError !== null ? (

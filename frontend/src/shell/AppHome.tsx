@@ -13,6 +13,7 @@ import {
 import { paperHealthSentence, usePaperHealth } from "../features/paper/paperHealth";
 import { CONSUMER_STARTER_CARDS } from "../features/strategies/consumerStarterCopy";
 import type { StarterCatalogue } from "../features/strategies/StarterPicker.client";
+import { useReleaseCopy } from "../release/ReleasePolicyProvider";
 import type { View } from "./Navigation";
 import "./AppHome.signal.css";
 
@@ -80,6 +81,7 @@ export function AppHome({
   paperClient,
   onReplaySetupTour,
 }: AppHomeProps): JSX.Element {
+  const releaseText = useReleaseCopy();
   const [chooserOpen, setChooserOpen] = useState(false);
   const [recoverError, setRecoverError] = useState<string | null>(null);
   const recoveryAttempt = useRef(0);
@@ -210,10 +212,7 @@ export function AppHome({
                 </div>
               </div>
             ) : (
-              <p className="app-home__purpose">
-                Start a free strategy with pretend money. Live trading stays off
-                in this release.
-              </p>
+              <p className="app-home__purpose">{releaseText.homePurpose}</p>
             )}
             {sessionPending && !sessionFailed ? (
               <p

@@ -44,6 +44,8 @@ import {
   useState,
   type JSX,
 } from "react";
+import { releaseCopy } from "../../release/releaseCopy";
+import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import { getCsrf } from "../../session";
 import type {
   PaperClient,
@@ -119,7 +121,8 @@ export const DEFAULT_FIRST_RUN_WIZARD_STEPS: ReadonlyArray<FirstRunWizardStep> =
 const WIZARD_MARKETS = { kraken: "XXBTZUSD", coinbase: "BTC-USD" } as const;
 const WIZARD_PAPER_BALANCE = "1000";
 
-export const WIZARD_LIVE_TRADING_UNAVAILABLE = "Live trading unavailable";
+/** The status chip in the paper-only build; the release copy has both forms. */
+export const WIZARD_LIVE_TRADING_UNAVAILABLE = releaseCopy(true).wizardLiveChip;
 
 const MEET_KRELL_LABEL = "Meet Krell (connect your AI)";
 const MEET_KRELL_SENTENCE = "Connect your own AI model to meet Krell.";
@@ -410,9 +413,13 @@ function errorText(error: unknown): string {
 
 /**
  * One honest sentence from a real paper status read. Never invents P&L
- * and never calls an unconfirmed or non-paper arm "running".
+ * and never calls an unconfirmed or non-paper arm "running". What it says
+ * about a non-paper arm follows the release (paper-only unless told).
  */
-export function honestWizardStatusSentence(phase: WizardStatusPhase): string {
+export function honestWizardStatusSentence(
+  phase: WizardStatusPhase,
+  paperOnly = true,
+): string {
   if (phase.kind === "loading") {
     return "Checking this computer…";
   }
@@ -427,7 +434,7 @@ export function honestWizardStatusSentence(phase: WizardStatusPhase): string {
     return "It’s running on this computer (paper only — not live trading).";
   }
   if (status.armed === true) {
-    return "Live trading unavailable.";
+    return releaseCopy(paperOnly).wizardNotPaperSentence;
   }
   return "Not running on this computer yet.";
 }
@@ -567,6 +574,8 @@ export function FirstRunWizard({
   retrySession,
   loadPaperAssumptions,
 }: FirstRunWizardProps): JSX.Element | null {
+  const { paperOnly, unverified } = useReleasePolicy();
+  const releaseText = releaseCopy(paperOnly, unverified);
   const [state, setState] = useState<FirstRunWizardPersisted>(() =>
     readFirstRunWizardState(storageKey),
   );
@@ -719,7 +728,9 @@ export function FirstRunWizard({
   const sentence = connecting
     ? MEET_KRELL_SENTENCE
     : statusWired
-      ? paperClient?.getHealth ? paperHealthSentence(health) : honestWizardStatusSentence(statusPhase)
+      ? paperClient?.getHealth
+        ? paperHealthSentence(health)
+        : honestWizardStatusSentence(statusPhase, paperOnly)
       : activeStep.sentence;
   const statusLoading = statusWired && statusPhase.kind === "loading";
   const catalogueLoader = loadStarters ?? fetchStarters;
@@ -1194,7 +1205,7 @@ export function FirstRunWizard({
               data-testid="first-run-wizard-status-chip"
               data-paper-status={paperClient?.getHealth ? (health?.state === "checked" || health?.state === "filled" ? "running" : "waiting") : wizardStatusChipKind(statusPhase)}
             >
-              {WIZARD_LIVE_TRADING_UNAVAILABLE}
+              {releaseText.wizardLiveChip}
             </p>
           ) : null}
 

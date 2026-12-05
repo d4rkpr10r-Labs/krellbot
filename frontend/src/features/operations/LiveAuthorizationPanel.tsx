@@ -19,6 +19,14 @@ import {
   QUALIFIED_LIVE_VENUES,
   type QualifiedLiveVenue,
 } from "../../markets/qualifiedLiveVenues";
+import { LiveRiskDisclosure } from "../../release/LiveRiskDisclosure";
+import {
+  PAPER_ONLY_LIVE_AUTH_HEADING,
+  PAPER_ONLY_REASON_FALLBACK,
+  PAPER_ONLY_UNREAD_AUTHORIZATION_MESSAGE,
+  UNVERIFIED_RELEASE_MESSAGE,
+} from "../../release/releaseCopy";
+import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 
 const PANEL_TITLE = "Live authorization";
 const LOADING_TEXT = "Loading live authorization…";
@@ -31,7 +39,6 @@ const PAIR_LABEL = "Pair";
 const EXPIRY_LABEL = "Expires in (hours)";
 const GRANT_LABEL = "Grant authorization";
 const REVOKE_LABEL = "Revoke authorization";
-const PAPER_ONLY_HEADING = "Live authorization is disabled in this paper-only release.";
 const HELPER_TEXT =
   "Authorizes one exact venue and pair until expiry. Replaces the CLI typed LIVE prompt. For Kraken BTC/USD grant XXBTZUSD (not BTC/USD, BTCUSD, or XBTUSD). For Coinbase BTC/USD grant BTC-USD. Binance is paper-only and is not a live grant venue.";
 const DEFAULT_VENUE: QualifiedLiveVenue = "kraken";
@@ -87,8 +94,25 @@ function describeAuthorization(auth: LiveAuthorizationState): string {
   return `Authorized: ${grant.venue} ${grant.pair} until ${formatExpiry(auth.expires_at)}`;
 }
 
+/**
+ * Grant or revoke live authorization for one venue and pair.
+ *
+ * A read belongs to the shell session it was made in. When the shell starts a
+ * new session, the panel drops its read, its authorization line, its
+ * disclosure and the typed LIVE, ignores any reply still on its way from the
+ * old session (a read, a grant or a revoke), and reads again. Its controls stay disabled until the
+ * release and the panel's own read have both been answered for the current
+ * session.
+ */
 export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps): JSX.Element {
+  const release = useReleasePolicy();
+  // Read at load time, so a later flag read does not reload the panel.
+  const releaseRef = useRef(release);
+  releaseRef.current = release;
   const [view, setView] = useState<LiveAuthorizationView | null>(null);
+  // The panel could not read the engine, and the shell has not read the
+  // release since it reconnected: neither posture is claimed.
+  const [releaseUnverified, setReleaseUnverified] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [venue, setVenue] = useState<QualifiedLiveVenue>(DEFAULT_VENUE);
@@ -99,33 +123,47 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
   const [feedback, setFeedback] = useState<string | null>(null);
   const requestRef = useRef(0);
   const inFlight = useRef(false);
+  // Each grant or revoke; a new session makes any one still on its way stale.
+  const operation = useRef(0);
+  // The session the panel's read was answered in; null until one is.
+  const [viewSession, setViewSession] = useState<number | null>(null);
+  const viewSessionRef = useRef<number | null>(null);
+  const seenSession = useRef(release.session);
 
   const load = useCallback(async (): Promise<void> => {
     if (typeof client.getLiveAuthorization !== "function") {
+      // No reader: the controls stay disabled, and the release copy follows
+      // what the app already knows about the release.
       setView({
         schema_version: "1",
         authorization: { active: false, expires_at: null, grants: [] },
-        release_policy: "paper_only",
-        release_policy_code: "live_disabled_paper_only_release",
-        release_policy_message:
-          "This release is a paper-only release: live order send is disabled regardless of environment, stored keys, or authorization. This is temporary; an owner-approved code change can re-enable live trading.",
+        release_policy: releaseRef.current.paperOnly ? "paper_only" : "live_allowed",
+        release_policy_code: releaseRef.current.paperOnly ? "live_disabled_paper_only_release" : "ok",
+        release_policy_message: releaseRef.current.paperOnly
+          ? PAPER_ONLY_UNREAD_AUTHORIZATION_MESSAGE
+          : releaseRef.current.message,
         confirmation_required: "LIVE",
       });
+      setReleaseUnverified(releaseRef.current.unverified);
       setError(null);
       setLoading(false);
       return;
     }
     const requestId = ++requestRef.current;
+    const session = releaseRef.current.session;
     setLoading(true);
     setError(null);
     try {
       const next = await client.getLiveAuthorization();
-      if (requestId !== requestRef.current) {
+      if (requestId !== requestRef.current || session !== releaseRef.current.session) {
         return;
       }
       setView(next);
+      viewSessionRef.current = session;
+      setViewSession(session);
+      setReleaseUnverified(false);
     } catch (err) {
-      if (requestId !== requestRef.current) {
+      if (requestId !== requestRef.current || session !== releaseRef.current.session) {
         return;
       }
       setError(err instanceof Error ? err.message : String(err));
@@ -140,13 +178,47 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (seenSession.current === release.session) {
+      return;
+    }
+    seenSession.current = release.session;
+    // A new session: the read, its disclosure and any grant or revoke still on
+    // its way belong to the session the shell left.
+    operation.current += 1;
+    inFlight.current = false;
+    viewSessionRef.current = null;
+    setViewSession(null);
+    setView(null);
+    setReleaseUnverified(false);
+    setError(null);
+    setFeedback(null);
+    setPending(false);
+    // The typed LIVE confirmed what the old engine said.
+    setConfirmation("");
+    void load();
+  }, [release.session, load]);
+
+  /** Both the release and this panel's read were answered for the current session. */
+  const answeredNow = useCallback(
+    (): boolean =>
+      releaseRef.current.sessionVerified && viewSessionRef.current === releaseRef.current.session,
+    [],
+  );
+
+  // Since a new session, until the release is answered for it: claim neither posture.
+  const reconnecting = release.session > 0 && !release.sessionVerified;
   const paperOnly = view?.release_policy === "paper_only";
+  const showUnverified = reconnecting || (paperOnly && releaseUnverified);
   const requiredConfirm = view?.confirmation_required ?? "LIVE";
-  const controlsDisabled = paperOnly || pending || loading;
+  const unread = typeof client.getLiveAuthorization !== "function";
+  const answered = release.sessionVerified && viewSession === release.session;
+  const controlsDisabled = paperOnly || unread || !answered || pending || loading;
 
   const handleGrant = useCallback(async (): Promise<void> => {
     if (
       inFlight.current ||
+      !answeredNow() ||
       paperOnly ||
       typeof client.grantLiveAuthorization !== "function" ||
       confirmation.trim() !== requiredConfirm
@@ -158,12 +230,16 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
       setFeedback("Expires in (hours) must be a positive number.");
       return;
     }
+    const op = ++operation.current;
     inFlight.current = true;
     setPending(true);
     setFeedback(null);
     try {
       const expiresAt = Math.floor(Date.now() / 1000) + Math.floor(hoursNum * 3600);
       const result = await client.grantLiveAuthorization(venue, pair, expiresAt, confirmation);
+      if (op !== operation.current) {
+        return;
+      }
       setFeedback(
         typeof result.message === "string"
           ? result.message
@@ -173,22 +249,36 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
       );
       await load();
     } catch (err) {
+      if (op !== operation.current) {
+        return;
+      }
       setFeedback(`Grant failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      inFlight.current = false;
-      setPending(false);
+      if (op === operation.current) {
+        inFlight.current = false;
+        setPending(false);
+      }
     }
-  }, [client, confirmation, hours, load, pair, paperOnly, requiredConfirm, venue]);
+  }, [answeredNow, client, confirmation, hours, load, pair, paperOnly, requiredConfirm, venue]);
 
   const handleRevoke = useCallback(async (): Promise<void> => {
-    if (inFlight.current || paperOnly || typeof client.revokeLiveAuthorization !== "function") {
+    if (
+      inFlight.current ||
+      !answeredNow() ||
+      paperOnly ||
+      typeof client.revokeLiveAuthorization !== "function"
+    ) {
       return;
     }
+    const op = ++operation.current;
     inFlight.current = true;
     setPending(true);
     setFeedback(null);
     try {
       const result = await client.revokeLiveAuthorization();
+      if (op !== operation.current) {
+        return;
+      }
       setFeedback(
         typeof result.message === "string"
           ? result.message
@@ -198,12 +288,17 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
       );
       await load();
     } catch (err) {
+      if (op !== operation.current) {
+        return;
+      }
       setFeedback(`Revoke failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      inFlight.current = false;
-      setPending(false);
+      if (op === operation.current) {
+        inFlight.current = false;
+        setPending(false);
+      }
     }
-  }, [client, load, paperOnly]);
+  }, [answeredNow, client, load, paperOnly]);
 
   return (
     <div className="kbot-ops__live-auth" data-testid="ops-live-authorization">
@@ -235,21 +330,37 @@ export function LiveAuthorizationPanel({ client }: LiveAuthorizationPanelProps):
         </p>
       ) : null}
 
+      {showUnverified ? (
+        <p
+          className="kbot-ops__live-auth-paper-only"
+          role="status"
+          data-testid="ops-live-auth-unverified"
+        >
+          {UNVERIFIED_RELEASE_MESSAGE}
+        </p>
+      ) : null}
+
       {view !== null ? (
         <>
-          {paperOnly ? (
+          {showUnverified ? null : paperOnly ? (
             <p
               className="kbot-ops__live-auth-paper-only"
               role="status"
               data-testid="ops-live-auth-paper-only"
             >
-              <span data-testid="ops-live-auth-paper-only-heading">{PAPER_ONLY_HEADING}</span>{" "}
+              <span data-testid="ops-live-auth-paper-only-heading">
+                {PAPER_ONLY_LIVE_AUTH_HEADING}
+              </span>{" "}
               <span data-testid="ops-live-auth-paper-only-reason">
-                {view.release_policy_message ??
-                  "Live order send is disabled in this paper-only release."}
+                {view.release_policy_message ?? PAPER_ONLY_REASON_FALLBACK}
               </span>
             </p>
-          ) : null}
+          ) : (
+            <LiveRiskDisclosure
+              message={view.release_policy_message}
+              data-testid="ops-live-auth-live-risk"
+            />
+          )}
 
           <p className="kbot-ops__live-auth-status" data-testid="ops-live-auth-status">
             {describeAuthorization(view.authorization)}
