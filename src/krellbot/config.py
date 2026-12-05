@@ -46,7 +46,13 @@ only this save's own changes are applied to it, field by field: the records
 it added, the fields it changed and the records it removed. A record another
 writer added stays, and one another writer removed is not brought back.
 After a save the config counts what it wrote as loaded, so its next save
-again applies only what changed since. A config built without loading
+again applies only what changed since.
+
+A run is a record's venue and pair together with its mode, pack and arm
+time. A save never replaces another writer's run: one that adds a record
+where another writer armed that venue and pair meanwhile, or changes or
+removes a run that another writer replaced by arming it again, raises
+``ConfigConflict`` (an ``OSError``) and writes nothing. A config built without loading
 (``Config(...)``) replaces the file, as before. The lock file's name keeps it
 out of the backup's ``.lock`` exclusion, so a restored home holds the same
 files; it holds one line saying what it is for.
@@ -197,6 +203,22 @@ class LoadedFile:
 
 _RECORD_FIELDS = tuple(f.name for f in fields(ArmedPack) if f.name != "stored")
 _FILE_FIELDS = ("armed", "live_first_armed")
+# What makes a stored record one run: arming the venue and pair again makes another.
+_RUN_FIELDS = ("mode", "pack_id", "armed_at_ts")
+
+
+class ConfigConflict(OSError):
+    """Another writer armed, or armed again, a venue and pair this save adds, changes or removes.
+
+    Nothing was written. ``venue`` and ``pair`` name the record.
+    """
+
+    def __init__(self, venue: str, pair: str, what: str) -> None:
+        super().__init__(f"{venue} {pair} {what}")
+        self.venue = venue
+        self.pair = pair
+
+
 _MISSING = object()
 
 
@@ -376,12 +398,30 @@ def _entry_key(entry: object) -> tuple[str, str] | None:
     return str(entry.get("venue", "")), str(entry.get("pair", ""))
 
 
+def _run(entry: object) -> tuple | None:
+    """The run a stored record belongs to (see ``_RUN_FIELDS``), or None for no record."""
+    if not isinstance(entry, dict):
+        return None
+    return tuple(str(entry.get(name)) for name in _RUN_FIELDS)
+
+
 def _apply_to(current: dict, config: Config) -> dict:
-    """This save's own changes, applied to ``current``: what another writer saved meanwhile stays."""
-    assert config.loaded is not None
+    """This save's own changes, applied to ``current``: what another writer saved meanwhile stays.
+
+    Raises ``ConfigConflict`` instead of replacing a run another writer armed
+    meanwhile.
+    """
+    loaded = config.loaded
+    assert loaded is not None
     mine: dict[tuple[str, str], ArmedPack] = {}
     for a in config.armed:
         mine.setdefault(_record_key(a), a)
+    was: dict[tuple[str, str], object] = {}
+    loaded_entries = loaded.raw.get("armed")
+    for entry in loaded_entries if isinstance(loaded_entries, list) else []:
+        key = _entry_key(entry)
+        if key is not None:
+            was.setdefault(key, entry)
     theirs = current.get("armed")
     merged: list = []
     seen: set[tuple[str, str]] = set()
@@ -393,11 +433,20 @@ def _apply_to(current: dict, config: Config) -> dict:
         seen.add(key)
         record = mine.get(key)
         if record is None:
-            if key not in config.loaded.keys:
+            if key not in loaded.keys:
                 merged.append(copy.deepcopy(entry))  # another writer's, or one this build cannot read
+            elif _run(entry) != _run(was.get(key)):
+                raise ConfigConflict(*key, "was armed again meanwhile")
             continue  # else this save removed it
         if record.stored is None:
-            merged.append(_serialize_armed(record))  # this save armed it
+            if key in loaded.keys and _run(entry) == _run(was.get(key)):
+                merged.append(_serialize_armed(record))  # this save replaced the run it loaded
+                continue
+            raise ConfigConflict(*key, "was armed meanwhile")
+        if _run(entry) != _run(record.stored.raw):
+            if _serialize_fields(record) != record.stored.read_as:
+                raise ConfigConflict(*key, "was armed again meanwhile")
+            merged.append(copy.deepcopy(entry))  # unchanged here: the other writer's run stays
             continue
         merged.append(_changed_fields_onto(record, entry))
     for key, record in mine.items():

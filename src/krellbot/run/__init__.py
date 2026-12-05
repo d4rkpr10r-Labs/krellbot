@@ -327,9 +327,19 @@ def arm_pack(
         except StoreError as exc:
             print(f"live refused: {exc.code}", flush=True)
             return 1
+        except kb_config.ConfigConflict:
+            # Another writer armed this venue and pair meanwhile, and nothing
+            # was saved: the marker lists what the venue holds now.
+            _settle_live_state(home, venue)
+            print(f"already armed: {venue} {pair}", flush=True)
+            return 1
     else:
         config.armed.append(armed)
-        kb_config.save_config(home, config)
+        try:
+            kb_config.save_config(home, config)
+        except kb_config.ConfigConflict:
+            print(f"already armed: {venue} {pair}", flush=True)
+            return 1
     print(f"armed {pack_id} {pack_version} on {venue} {pair}", flush=True)
     return 0
 
@@ -359,7 +369,11 @@ def disarm_pack(
             print(f"live refused: {guard.message(venue)}", flush=True)
             return 1
     config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
-    kb_config.save_config(home, config)
+    try:
+        kb_config.save_config(home, config)
+    except kb_config.ConfigConflict as exc:
+        print(f"not disarmed: {exc}", flush=True)
+        return 1
     if found.mode == "live":
         _settle_live_state(home, venue)
     print(f"disarmed {venue} {pair}", flush=True)
@@ -1273,7 +1287,8 @@ def tick(
                 continue
             if guard.blocked and armed.mode == "live":
                 continue  # read-only: its record is saved back as it was loaded
-            held = next((a for a in armed_for_venue if a.pack_id == armed.pack_id and a.pair == armed.pair), None)
+            # The same run only: a venue and pair armed again during the tick never takes its holdings.
+            held = next((a for a in armed_for_venue if _same_run(a, armed)), None)
             if held is not None:
                 armed.owned_qty = held.owned_qty
             if armed.pending_version and armed.owned_qty == Decimal(0):
@@ -1281,6 +1296,9 @@ def tick(
                 armed.pending_version = None
         try:
             kb_config.save_config(home, config)
+        except kb_config.ConfigConflict as exc:
+            # Armed again since the reload: the next tick measures that run afresh.
+            print(f"config not saved: {exc}", flush=True)
         except OSError as exc:
             if getattr(exc, "errno", None) == errno.ENOSPC:
                 for _refused in armed_for_venue:
@@ -2274,6 +2292,11 @@ def _live_position_on(home: Path, venue: str) -> bool:
 
 # How long a live disarm waits for a tick on its venue before it keeps the marker as recorded.
 SETTLE_TICK_WAIT_S = 5.0
+
+
+def _same_run(a: kb_config.ArmedPack, b: kb_config.ArmedPack) -> bool:
+    """Whether two records are one run: the same venue, pair, mode, pack and arm time."""
+    return (a.venue, a.pair, a.mode, a.pack_id, a.armed_at_ts) == (b.venue, b.pair, b.mode, b.pack_id, b.armed_at_ts)
 
 
 def _settle_live_state(home: Path, venue: str) -> None:

@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -46,7 +47,7 @@ import krellbot
 from krellbot import journal as kb_journal
 from krellbot import release_policy, run
 from krellbot.application import live_gate
-from krellbot.config import ArmedPack, Config, load_config, save_config
+from krellbot.config import ArmedPack, Config, ConfigConflict, load_config, save_config
 from krellbot.execution.obligations import read_obligations
 from krellbot.pack.model import Candle
 from krellbot.storage.database import OperationalStore
@@ -1105,6 +1106,153 @@ def test_a_record_another_writer_removed_is_not_brought_back(home):
     save_config(home, ticking)
 
     assert list(_arms(home)) == [(OTHER_VENUE, "paper")]
+
+
+def _arm_paper(home: Path) -> int:
+    return run.arm_pack(_write_pack(home / "packs"), venue=VENUE, mode="paper", paper_balance=Decimal(1000), home=home)
+
+
+def _config_bytes(home: Path) -> bytes:
+    return (home / "config.json").read_bytes()
+
+
+def test_a_stale_paper_arm_never_replaces_a_live_arm_saved_meanwhile(
+    home, fresh_keyring, managing, monkeypatch, capsys
+):
+    from krellbot import secrets
+
+    _authorize_live(home, monkeypatch)
+    secrets.store(VENUE, KRAKEN_KEY, KRAKEN_SECRET)
+    paused, resume = _pause_first_save_on("paper-arm", monkeypatch)
+    rc: list[int] = []
+    arm = threading.Thread(name="paper-arm", target=lambda: rc.append(_arm_paper(home)))
+    arm.start()
+    assert paused.wait(10), "the paper arm found the venue and pair free and is about to save"
+
+    assert _arm_live(home) == 0
+    live = _config_bytes(home)
+    resume.set()
+    arm.join(10)
+
+    assert rc == [1], "the stale paper arm is refused"
+    assert f"already armed: {VENUE} {PAIR}" in capsys.readouterr().out
+    assert _config_bytes(home) == live, "the live arm is kept exactly as saved"
+    assert _marker(home)["venues"] == {VENUE: ["arm"]}
+
+
+def test_a_stale_live_arm_never_replaces_a_paper_arm_saved_meanwhile(
+    home, fresh_keyring, managing, monkeypatch, capsys
+):
+    from krellbot import secrets
+
+    _authorize_live(home, monkeypatch)
+    secrets.store(VENUE, KRAKEN_KEY, KRAKEN_SECRET)
+    paused, resume = _pause_first_save_on("live-arm", monkeypatch)
+    rc: list[int] = []
+    arm = threading.Thread(name="live-arm", target=lambda: rc.append(_arm_live(home)))
+    arm.start()
+    assert paused.wait(10), "the live arm raised the marker and is about to save"
+
+    assert _arm_paper(home) == 0
+    paper = _config_bytes(home)
+    resume.set()
+    arm.join(10)
+
+    assert rc == [1], "the stale live arm is refused"
+    assert f"already armed: {VENUE} {PAIR}" in capsys.readouterr().out
+    assert _config_bytes(home) == paper
+    assert not (home / MARKER).exists(), "the refused arm leaves no live state listed"
+
+
+def test_a_paper_disarm_never_removes_a_live_run_armed_again_meanwhile(home, monkeypatch, capsys):
+    save_config(home, Config(armed=[_armed(home, mode="paper")]))
+    paused, resume = _pause_first_save_on("disarm", monkeypatch)
+    rc: list[int] = []
+    disarm = threading.Thread(
+        name="disarm", target=lambda: rc.append(run.disarm_pack(venue=VENUE, pair=PAIR, home=home))
+    )
+    disarm.start()
+    assert paused.wait(10), "the disarm read the paper run and is about to save"
+
+    save_config(home, Config(armed=[replace(_armed(home, mode="live"), armed_at_ts=2)]))
+    armed_again = _config_bytes(home)
+    resume.set()
+    disarm.join(10)
+
+    assert rc == [1]
+    assert f"not disarmed: {VENUE} {PAIR} was armed again meanwhile" in capsys.readouterr().out
+    assert _config_bytes(home) == armed_again
+
+
+def test_a_stale_edit_never_lands_on_a_run_armed_again(home):
+    other = _armed(home, mode="paper", venue=OTHER_VENUE, pair=PAPER_PAIR, pack_id=PAPER_PACK)
+    save_config(home, Config(armed=[_armed(home, mode="paper"), other]))
+    stale, untouched, rearming = load_config(home), load_config(home), load_config(home)
+
+    rearming.armed[0] = replace(_armed(home, mode="live"), armed_at_ts=2)
+    save_config(home, rearming)
+    armed_again = _config_bytes(home)
+
+    stale.armed[0].entries_paused = True
+    with pytest.raises(ConfigConflict) as refused:
+        save_config(home, stale)
+    assert (refused.value.venue, refused.value.pair) == (VENUE, PAIR)
+    assert _config_bytes(home) == armed_again, "nothing is written"
+
+    untouched.armed[1].entries_paused = True
+    save_config(home, untouched)
+    arms = _arms(home)
+    assert (arms[(VENUE, "live")].armed_at_ts, arms[(VENUE, "live")].entries_paused) == (2, False)
+    assert arms[(OTHER_VENUE, "paper")].entries_paused is True, "a change to another run still saves"
+
+
+class _ArmedAgainDuringEntry(_Venue):
+    """A venue during whose entry another writer arms the tick's venue and pair again."""
+
+    def __init__(self, home: Path, armed_again: ArmedPack, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.home = home
+        self.armed_again = armed_again
+        self.done = False
+
+    def place_entry_with_stop(self, coid: str, qty: Decimal, stop: Decimal, *, pair: str) -> OrderRef:
+        save_config(self.home, Config(armed=[self.armed_again]))
+        self.done = True
+        return super().place_entry_with_stop(coid, qty, stop, pair=pair)
+
+
+def test_a_tick_never_gives_its_holdings_to_a_run_armed_again_during_it(home):
+    paper = _armed(home, mode="paper", venue=OTHER_VENUE, pair=PAPER_PAIR)
+    save_config(home, Config(armed=[paper]))
+    venue = _ArmedAgainDuringEntry(home, replace(paper, armed_at_ts=2), pair=PAPER_PAIR)
+
+    assert _tick(home, venue, ENTRY, venue=OTHER_VENUE) == 0
+
+    assert venue.done, "the tick entered, and the run was armed again meanwhile"
+    [record] = load_config(home).armed
+    assert (record.armed_at_ts, record.owned_qty) == (2, Decimal(0))
+
+
+def test_a_tick_never_saves_onto_a_run_armed_again_before_its_save(home, monkeypatch, capsys):
+    paper = _armed(home, mode="paper", venue=OTHER_VENUE, pair=PAPER_PAIR)
+    save_config(home, Config(armed=[paper]))
+    paused, resume = _pause_first_save_on("paper-tick", monkeypatch)
+    rc: list[int] = []
+    tick = threading.Thread(
+        name="paper-tick",
+        target=lambda: rc.append(_tick(home, _Venue(pair=PAPER_PAIR), ENTRY, venue=OTHER_VENUE)),
+    )
+    tick.start()
+    assert paused.wait(10), "the tick read the config again and is about to save it"
+
+    save_config(home, Config(armed=[replace(paper, armed_at_ts=2)]))
+    armed_again = _config_bytes(home)
+    resume.set()
+    tick.join(10)
+
+    assert rc == [0]
+    assert f"config not saved: {OTHER_VENUE} {PAPER_PAIR} was armed again meanwhile" in capsys.readouterr().out
+    assert _config_bytes(home) == armed_again
 
 
 def test_a_config_save_in_another_process_holds_the_file_until_it_is_done(home, monkeypatch):
