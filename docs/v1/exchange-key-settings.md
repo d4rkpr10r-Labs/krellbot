@@ -1,5 +1,7 @@
 # Polish exchange connection and recovery in Settings
 
+> **Internal.** This page is a working spec for Krellbot's developers, not user documentation. To use Krellbot, start with [Getting started](../getting-started.md).
+
 Make the Kraken and Coinbase key connection usable and diagnosable from the local workstation, with real and simulated balances clearly separated.
 
 ## Implementation
