@@ -61,7 +61,8 @@ if ($PSVersionTable.Platform -and $PSVersionTable.Platform -ne 'Win32NT') {
 # equals 1.0.0rc1 and sorts before 1.0.0. A build at or above the marker's
 # version must also manage live state: the archive's own executable answers
 # `krellbot --live-capability` with `live`, or `paper` for a build whose
-# PAPER_ONLY_RELEASE is True. Any other answer is refused too.
+# PAPER_ONLY_RELEASE is True. Any other answer, or a launcher that does not
+# exit 0, is refused too.
 
 function Get-KrellbotVersionKey([string]$Text) {
     if (-not $Text) { return $null }
@@ -121,10 +122,11 @@ if (Test-Path -LiteralPath $LiveMarker) {
     if (-not $NeededBuild -or $null -eq (Get-KrellbotVersionKey $NeededBuild)) {
         Fail "this Krellbot home ($DataRoot) holds live trading state, and $LiveMarker, which names the build that can manage it, cannot be read. Restore that file from a home backup, then install again. Any stop resting at $Where stays there."
     }
+    # Each answer counts only when the launcher also exits 0.
     $ThisBuild = $null
     try {
-        $ThisBuild = & $Exe --version | Select-Object -First 1
-        if ($ThisBuild) { $ThisBuild = ([string]$ThisBuild).Trim() }
+        $VersionOut = @(& $Exe --version)
+        if ($LASTEXITCODE -eq 0 -and $VersionOut.Count -ge 1) { $ThisBuild = ([string]$VersionOut[0]).Trim() }
     } catch {
         $ThisBuild = $null
     }
@@ -137,8 +139,8 @@ if (Test-Path -LiteralPath $LiveMarker) {
     }
     $Capability = $null
     try {
-        $Capability = & $Exe --live-capability | Select-Object -First 1
-        if ($Capability) { $Capability = ([string]$Capability).Trim() }
+        $CapabilityOut = @(& $Exe --live-capability)
+        if ($LASTEXITCODE -eq 0 -and $CapabilityOut.Count -eq 1) { $Capability = [string]$CapabilityOut[0] }
     } catch {
         $Capability = $null
     }

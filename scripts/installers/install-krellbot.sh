@@ -85,7 +85,8 @@ esac
 # equals 1.0.0rc1 and sorts before 1.0.0. A build at or above the marker's
 # version must also manage live state: the archive's own executable answers
 # `krellbot --live-capability` with `live`, or `paper` for a build whose
-# PAPER_ONLY_RELEASE is True. Any other answer is refused too.
+# PAPER_ONLY_RELEASE is True. Any other answer, or a launcher that does not
+# exit 0, is refused too.
 
 # Sets kb_rel (release numbers, trailing zeros dropped), kb_rank and kb_num;
 # returns 1 when $1 is not a version in that form.
@@ -149,12 +150,13 @@ if [ -e "$live_marker" ] || [ -L "$live_marker" ]; then
     if [ -z "$needed" ]; then
         fail "this Krellbot home ($data_home) holds live trading state, and $live_marker, which names the build that can manage it, cannot be read. Restore that file from a home backup, then install again. Any stop resting at $where stays there."
     fi
+    # Each answer counts only when the launcher also exits 0.
     if command -v timeout >/dev/null 2>&1; then
-        this_build=$(timeout 60 "$SOURCE/krellbot" --version 2>/dev/null | head -n 1)
+        this_build=$(timeout 60 "$SOURCE/krellbot" --version 2>/dev/null) || this_build=
     else
-        this_build=$("$SOURCE/krellbot" --version 2>/dev/null | head -n 1)
+        this_build=$("$SOURCE/krellbot" --version 2>/dev/null) || this_build=
     fi
-    this_build=$(printf '%s' "$this_build" | tr -d '[:space:]')
+    this_build=$(printf '%s\n' "$this_build" | head -n 1 | tr -d '[:space:]')
     kb_version_older "$this_build" "$needed"
     case $? in
         0) fail "this Krellbot home ($data_home) holds live trading state on $where that only Krellbot $needed or later can manage, and this archive is Krellbot $this_build. A downgrade would leave that position with no build that manages it. Keep or reinstall Krellbot $needed or later. Any stop resting at $where stays there." ;;
@@ -162,11 +164,10 @@ if [ -e "$live_marker" ] || [ -L "$live_marker" ]; then
         *) fail "this Krellbot home ($data_home) holds live trading state on $where that only Krellbot $needed or later can manage, and this archive's version (${this_build:-unknown}) could not be read. Keep or reinstall Krellbot $needed or later. Any stop resting at $where stays there." ;;
     esac
     if command -v timeout >/dev/null 2>&1; then
-        capability=$(timeout 60 "$SOURCE/krellbot" --live-capability 2>/dev/null | head -n 1)
+        capability=$(timeout 60 "$SOURCE/krellbot" --live-capability 2>/dev/null) || capability=
     else
-        capability=$("$SOURCE/krellbot" --live-capability 2>/dev/null | head -n 1)
+        capability=$("$SOURCE/krellbot" --live-capability 2>/dev/null) || capability=
     fi
-    capability=$(printf '%s' "$capability" | tr -d '[:space:]')
     case $capability in
         live) : ;;
         paper) fail "this Krellbot home ($data_home) holds live trading state on $where that only Krellbot $needed or later, with live trading on, can manage, and this archive is Krellbot $this_build, a build that cannot trade live. Installing it would leave that position with no build that manages it. Keep or reinstall Krellbot $needed or later with live trading on. Any stop resting at $where stays there." ;;

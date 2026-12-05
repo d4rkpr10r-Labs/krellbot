@@ -12,7 +12,8 @@ A build that cannot manage the marker (older than it, or paper-only, or the
 file cannot be read) is read-only for those venues: it never ticks, arms,
 reconciles, cancels, edits or re-places a live order there, and never
 rewrites their records: a save for a paper arm writes a record it did not
-change back as stored, and keeps what it cannot read. It says which build to
+change back as stored, and keeps what it cannot read. Overlapping config
+writers keep each other's changes. It says which build to
 reinstall and that the stop resting at the venue stays there. Paper and
 prediction runs carry on.
 
@@ -930,22 +931,29 @@ UNKNOWN_FIELDS = {
     "venue_guard": {"max_slippage_bps": "5", "ladder": [{"at": "1.5", "qty": "0.25"}]},
     "requires_license": {"tier": "pro", "seats": 2},
 }
+# A newer build's top-level setting this build does not read.
+UNKNOWN_SETTING = {"live_guard": {"max_open_positions": 2, "since": "1.1.0"}}
 # A newer build's record this build cannot read at all.
 UNREADABLE_RECORD = {"venue": "bybit", "pair": "SOLUSD", "mode": "live", "armed_at_ts": "next build"}
 
 
 def _newer_live_records(home: Path) -> tuple[dict, dict]:
-    """Give the home's live record fields this build does not read, and add a record it cannot read."""
+    """Give the home's live record fields this build does not read, add a record it cannot read and a setting it does not read."""
     raw = json.loads((home / "config.json").read_text(encoding="utf-8"))
     [live] = [e for e in raw["armed"] if e["mode"] == "live"]
     live.update(json.loads(json.dumps(UNKNOWN_FIELDS)))
     raw["armed"].append(dict(UNREADABLE_RECORD))
+    raw.update(json.loads(json.dumps(UNKNOWN_SETTING)))
     (home / "config.json").write_text(json.dumps(raw, sort_keys=True) + "\n", encoding="utf-8")
     return live, dict(UNREADABLE_RECORD)
 
 
 def _stored_records(home: Path) -> list[dict]:
     return json.loads((home / "config.json").read_text(encoding="utf-8"))["armed"]
+
+
+def _stored_setting(home: Path) -> object:
+    return json.loads((home / "config.json").read_text(encoding="utf-8")).get("live_guard")
 
 
 def test_paper_writes_keep_a_newer_builds_live_records_as_stored(home, monkeypatch, cannot_manage):
@@ -959,6 +967,7 @@ def test_paper_writes_keep_a_newer_builds_live_records_as_stored(home, monkeypat
     def kept() -> None:
         stored = _stored_records(home)
         assert live in stored and unreadable in stored, stored
+        assert _stored_setting(home) == UNKNOWN_SETTING["live_guard"]
 
     assert _tick(home, _Venue(pair=PAPER_PAIR), ENTRY, venue=OTHER_VENUE) == 0
     kept()
@@ -987,6 +996,146 @@ def test_a_record_this_build_changes_keeps_the_fields_it_does_not_read(home):
         k: v for k, v in live.items() if k not in {"entries_paused", "requires_license"}
     }
     assert UNREADABLE_RECORD in _stored_records(home)
+    assert _stored_setting(home) == UNKNOWN_SETTING["live_guard"]
+
+
+# ---- writers that overlap keep each other's changes ------------------------------------------
+
+
+def _pause_first_save_on(thread_name: str, monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, threading.Event]:
+    """Pause the first config save made on ``thread_name`` until ``resume`` is set."""
+    from krellbot import config as kb_config
+
+    paused, resume = threading.Event(), threading.Event()
+    real_save = kb_config.save_config
+
+    def save(h, cfg):
+        if threading.current_thread().name == thread_name and not paused.is_set():
+            paused.set()
+            assert resume.wait(10)
+        real_save(h, cfg)
+
+    monkeypatch.setattr(kb_config, "save_config", save)
+    return paused, resume
+
+
+def _arm_live(home: Path) -> int:
+    return run.arm_pack(
+        _write_pack(home / "packs"),
+        venue=VENUE,
+        mode="live",
+        key_check=lambda _venue: KeyPerms(can_trade=True, can_withdraw=False),
+        home=home,
+        skip_confirm=True,
+    )
+
+
+def _arms(home: Path) -> dict[tuple[str, str], ArmedPack]:
+    return {(a.venue, a.mode): a for a in load_config(home).armed}
+
+
+def test_a_paper_tick_saving_last_keeps_a_live_arm_saved_meanwhile(home, fresh_keyring, managing, monkeypatch):
+    from krellbot import secrets
+
+    _authorize_live(home, monkeypatch)
+    secrets.store(VENUE, KRAKEN_KEY, KRAKEN_SECRET)
+    save_config(home, Config(armed=[_armed(home, mode="paper", venue=OTHER_VENUE, pair=PAPER_PAIR)]))
+    paused, resume = _pause_first_save_on("paper-tick", monkeypatch)
+    rc: list[int] = []
+    tick = threading.Thread(
+        name="paper-tick",
+        target=lambda: rc.append(_tick(home, _Venue(pair=PAPER_PAIR), ENTRY, venue=OTHER_VENUE)),
+    )
+    tick.start()
+    assert paused.wait(10), "the paper tick read the config and is about to save it"
+
+    assert _arm_live(home) == 0
+    resume.set()
+    tick.join(10)
+
+    assert rc == [0]
+    arms = _arms(home)
+    assert (VENUE, "live") in arms, "the live arm saved meanwhile survives the paper tick's save"
+    assert arms[(OTHER_VENUE, "paper")].owned_qty > 0, "and the paper tick's own change is saved"
+    assert _marker(home)["venues"] == {VENUE: ["arm"]}
+
+
+def test_a_live_arm_saving_last_keeps_a_paper_ticks_changes(home, fresh_keyring, managing, monkeypatch):
+    from krellbot import secrets
+
+    _authorize_live(home, monkeypatch)
+    secrets.store(VENUE, KRAKEN_KEY, KRAKEN_SECRET)
+    save_config(home, Config(armed=[_armed(home, mode="paper", venue=OTHER_VENUE, pair=PAPER_PAIR)]))
+    paused, resume = _pause_first_save_on("live-arm", monkeypatch)
+    rc: list[int] = []
+    arm = threading.Thread(name="live-arm", target=lambda: rc.append(_arm_live(home)))
+    arm.start()
+    assert paused.wait(10), "the live arm read the config long ago and is about to save it"
+
+    assert _tick(home, _Venue(pair=PAPER_PAIR), ENTRY, venue=OTHER_VENUE) == 0
+    resume.set()
+    arm.join(10)
+
+    assert rc == [0]
+    arms = _arms(home)
+    assert (VENUE, "live") in arms
+    assert arms[(OTHER_VENUE, "paper")].owned_qty > 0, "the paper tick's change survives the live arm's save"
+
+
+def test_two_writers_changing_different_fields_of_one_live_record_keep_both(home):
+    save_config(home, Config(armed=[_armed(home, mode="live"), _armed(home, mode="paper", venue=OTHER_VENUE)]))
+    ticking, operator = load_config(home), load_config(home)
+
+    operator.armed[0].entries_paused = True
+    save_config(home, operator)
+    ticking.armed[0].owned_qty = OWNED
+    save_config(home, ticking)
+
+    live = _arms(home)[(VENUE, "live")]
+    assert (live.entries_paused, live.owned_qty) == (True, OWNED)
+
+
+def test_a_record_another_writer_removed_is_not_brought_back(home):
+    save_config(home, Config(armed=[_armed(home, mode="live"), _armed(home, mode="paper", venue=OTHER_VENUE)]))
+    ticking, disarming = load_config(home), load_config(home)
+
+    disarming.armed = [a for a in disarming.armed if a.mode != "live"]
+    save_config(home, disarming)
+    ticking.armed[0].owned_qty = OWNED
+    save_config(home, ticking)
+
+    assert list(_arms(home)) == [(OTHER_VENUE, "paper")]
+
+
+def test_a_config_save_in_another_process_holds_the_file_until_it_is_done(home, monkeypatch):
+    from krellbot import config as kb_config
+
+    save_config(home, Config(armed=[_armed(home, mode="live")]))
+    before = (home / "config.json").read_bytes()
+    hold = (
+        "import sys\n"
+        "from krellbot import config\n"
+        "with config._save_lock(sys.argv[1]):\n"
+        "    print('held', flush=True)\n"
+        "    sys.stdin.read()\n"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", hold, str(home)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        monkeypatch.setattr(kb_config, "SAVE_LOCK_TIMEOUT_S", 0.3)
+        changed = load_config(home)
+        changed.armed[0].entries_paused = True
+        with pytest.raises(TimeoutError):
+            save_config(home, changed)
+        assert (home / "config.json").read_bytes() == before
+    finally:
+        holder.stdin.close()
+        assert holder.wait(10) == 0
+
+    save_config(home, changed)
+    assert _arms(home)[(VENUE, "live")].entries_paused is True
 
 
 def test_prediction_runs_carry_on_beside_read_only_live_state(home, monkeypatch, cannot_manage):
@@ -1108,17 +1257,26 @@ def _linux_host() -> None:
         pytest.skip("the Linux installer refuses other hosts at its platform check, before it reads live state")
 
 
-def _payload(dest: Path, *, version: str, capability: str | None = "live") -> Path:
+def _payload(
+    dest: Path,
+    *,
+    version: str,
+    capability: str | None = "live",
+    version_exit: int = 0,
+    capability_exit: int = 0,
+) -> Path:
     """A one-dir payload whose launcher answers ``--version`` and ``--live-capability``.
 
     With ``capability`` None the launcher does not know the probe, as a build
-    from before it would not.
+    from before it would not. Each answer exits with its ``*_exit`` status.
     """
     dest.mkdir(parents=True, exist_ok=True)
     launcher = dest / "krellbot"
-    script = f"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '%s\\n' '{version}'; fi\n"
+    script = f"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '%s\\n' '{version}'; exit {version_exit}; fi\n"
     if capability is not None:
-        script += f"if [ \"$1\" = \"--live-capability\" ]; then printf '%s\\n' '{capability}'; fi\n"
+        script += (
+            f"if [ \"$1\" = \"--live-capability\" ]; then printf '%s\\n' '{capability}'; exit {capability_exit}; fi\n"
+        )
     launcher.write_text(script + "exit 0\n", encoding="utf-8")
     launcher.chmod(0o755)
     (dest / "_internal").mkdir(exist_ok=True)
@@ -1260,6 +1418,32 @@ def test_the_linux_installer_refuses_a_build_that_cannot_say_it_manages_live_tra
     assert not (user / ".local" / "share" / "Krellbot").exists()
 
 
+@pytest.mark.parametrize(
+    ("probe", "words"),
+    [
+        ({"capability_exit": 1}, "could not say whether it manages live trading"),
+        ({"capability_exit": 124}, "could not say whether it manages live trading"),
+        ({"version_exit": 1}, "this archive's version (unknown) could not be read"),
+    ],
+)
+def test_an_answer_counts_only_when_the_launcher_exits_cleanly(tmp_path, probe, words):
+    """A launcher that prints the right answer and then fails, or times out, never replaces the install."""
+    _linux_host()
+    user = tmp_path / "user"
+    data = user / ".krellbot"
+    data.mkdir(parents=True)
+    _newer_marker(data)
+    assert _install(_payload(tmp_path / "live" / "krellbot", version=NEWER), user).returncode == 0
+    installed = _tree(user)
+    payload = _payload(tmp_path / "archive" / "krellbot", version="1.0.0", **probe)
+
+    proc = _install(payload, user)
+
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert words in proc.stderr
+    assert _tree(user) == installed, "nothing was copied, moved or written"
+
+
 @pytest.mark.parametrize(("paper_only", "answer"), [(True, "paper"), (False, "live")])
 def test_krellbot_answers_the_installers_live_capability_probe_from_its_release_flag(
     tmp_path, monkeypatch, capsys, paper_only, answer
@@ -1328,6 +1512,7 @@ def test_the_windows_installer_refuses_a_paper_only_build():
     probe = low.index("& $exe --live-capability")
     assert low.index("& $exe --version") < probe < low.index("robocopy"), "probed after the version, before copying"
     assert "$capability -ceq 'paper'" in low and "$capability -cne 'live'" in low
+    assert low.count("$lastexitcode -eq 0") == 2, "both answers count only on a clean exit"
     assert "a build that cannot trade live" in low and "could not say whether it manages live trading" in low
 
 

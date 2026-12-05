@@ -35,8 +35,21 @@ An `ArmedPack` record has:
 A save keeps what this build does not know. A record this build did not
 change is written back exactly as it was stored; a changed record keeps the
 keys this build does not read; an entry this build cannot read at all is
-written back as it was. So a build that saves for a paper arm never rewrites
+written back as it was, and so are top-level keys this build does not read.
+So a build that saves for a paper arm never rewrites
 a newer build's live record (``storage.live_marker``).
+
+A save also keeps what other writers saved since this config was loaded.
+Under the config save lock (``<home>/.config-save-lock``, across threads
+and processes) it reads the file again; when the file changed meanwhile,
+only this save's own changes are applied to it, field by field: the records
+it added, the fields it changed and the records it removed. A record another
+writer added stays, and one another writer removed is not brought back.
+After a save the config counts what it wrote as loaded, so its next save
+again applies only what changed since. A config built without loading
+(``Config(...)``) replaces the file, as before. The lock file's name keeps it
+out of the backup's ``.lock`` exclusion, so a restored home holds the same
+files; it holds one line saying what it is for.
 """
 
 from __future__ import annotations
@@ -45,6 +58,7 @@ import copy
 import errno
 import json
 import os
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -55,6 +69,10 @@ from pathlib import Path
 from krellbot import paths
 
 CONFIG_FILENAME = "config.json"
+SAVE_LOCK_FILENAME = ".config-save-lock"
+SAVE_LOCK_NOTE = b"Krellbot holds this file while it saves config.json.\n"
+# How long a save waits for another writer's save.
+SAVE_LOCK_TIMEOUT_S = 10.0
 
 
 def config_path(home: Path) -> Path:
@@ -160,16 +178,33 @@ class Config:
     live_first_armed: bool = False
     # Armed entries this build cannot read, written back as they were.
     unread: list = field(default_factory=list, compare=False, repr=False)
+    # The file as it was loaded, so a save applies only its own changes to what is there now.
+    loaded: LoadedFile | None = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class LoadedFile:
+    """``config.json`` as last loaded or saved ({} without a file), and the records this config read from it.
+
+    ``exact`` is True while the config in memory says everything the file
+    does; a save that kept another writer's changes leaves it False.
+    """
+
+    raw: dict
+    keys: frozenset
+    exact: bool = True
 
 
 _RECORD_FIELDS = tuple(f.name for f in fields(ArmedPack) if f.name != "stored")
+_FILE_FIELDS = ("armed", "live_first_armed")
+_MISSING = object()
 
 
 def load_config(home: Path) -> Config:
     """Load the armed-pack config. Returns an empty Config if the file is missing."""
     path = config_path(home)
     if not path.exists():
-        return Config()
+        return Config(loaded=LoadedFile(raw={}, keys=frozenset()))
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
@@ -217,17 +252,180 @@ def load_config(home: Path) -> Config:
         armed=armed,
         live_first_armed=bool(raw.get("live_first_armed", False)),
         unread=unread,
+        loaded=LoadedFile(raw=copy.deepcopy(raw), keys=frozenset(_record_key(a) for a in armed)),
     )
 
 
 def save_config(home: Path, config: Config) -> None:
-    """Persist the config atomically."""
+    """Persist the config atomically, keeping what other writers saved since it was loaded."""
     path = config_path(home)
-    payload = {
-        "armed": [_serialize_armed(a) for a in config.armed] + copy.deepcopy(config.unread),
-        "live_first_armed": config.live_first_armed,
-    }
-    paths.atomic_write(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+    with _save_lock(home):
+        payload = _unread_keys(config.loaded.raw if config.loaded is not None else {})
+        payload["armed"] = [_serialize_armed(a) for a in config.armed] + copy.deepcopy(config.unread)
+        payload["live_first_armed"] = config.live_first_armed
+        exact = True
+        keys = [_record_key(a) for a in config.armed]
+        if config.loaded is not None and len(set(keys)) == len(keys):
+            current = _read_file(path)
+            if current is not None and not (config.loaded.exact and current == config.loaded.raw):
+                payload = _apply_to(current, config)
+                exact = False
+        paths.atomic_write(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+        _now_loaded(config, payload, exact=exact)
+
+
+def _unread_keys(raw: dict) -> dict:
+    """The top-level keys of a stored config that this build does not read."""
+    return {k: copy.deepcopy(v) for k, v in raw.items() if k not in _FILE_FIELDS}
+
+
+def _now_loaded(config: Config, payload: dict, *, exact: bool) -> None:
+    """Count what was just written as loaded, so the next save applies only what changes after it."""
+    written = {_entry_key(e): e for e in payload["armed"] if _entry_key(e) is not None}
+    for record in config.armed:
+        entry = written.get(_record_key(record))
+        if entry is not None:
+            record.stored = StoredRecord(raw=copy.deepcopy(entry), read_as=_serialize_fields(record))
+    config.live_first_armed = bool(payload["live_first_armed"])
+    config.loaded = LoadedFile(
+        raw=copy.deepcopy(payload),
+        keys=frozenset(_record_key(a) for a in config.armed if _record_key(a) in written),
+        exact=exact,
+    )
+
+
+_SAVE_THREAD_LOCK = threading.Lock()
+
+
+@contextmanager
+def _save_lock(home: Path) -> Iterator[None]:
+    """One save at a time per home, in this process and across processes.
+
+    A save not started within ``SAVE_LOCK_TIMEOUT_S`` raises ``TimeoutError``
+    (an ``OSError``), so it fails as any failed write does.
+    """
+    if not _SAVE_THREAD_LOCK.acquire(timeout=SAVE_LOCK_TIMEOUT_S):
+        raise TimeoutError("another config save held the lock")
+    try:
+        deadline = time.monotonic() + SAVE_LOCK_TIMEOUT_S
+        fd = os.open(Path(home) / SAVE_LOCK_FILENAME, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            try:
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, SAVE_LOCK_NOTE)
+            except OSError:
+                pass  # another save wrote it first, and may hold it
+            while True:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as exc:
+                    if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                        raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("another config save held the lock")
+                time.sleep(min(0.02, remaining))
+            try:
+                yield
+            finally:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        finally:
+            os.close(fd)
+    finally:
+        _SAVE_THREAD_LOCK.release()
+
+
+def _read_file(path: Path) -> dict | None:
+    """The file as it is now: {} without one, None when it cannot be read as a config."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _record_key(a: ArmedPack) -> tuple[str, str]:
+    return a.venue, a.pair
+
+
+def _entry_key(entry: object) -> tuple[str, str] | None:
+    if not isinstance(entry, dict):
+        return None
+    return str(entry.get("venue", "")), str(entry.get("pair", ""))
+
+
+def _apply_to(current: dict, config: Config) -> dict:
+    """This save's own changes, applied to ``current``: what another writer saved meanwhile stays."""
+    assert config.loaded is not None
+    mine: dict[tuple[str, str], ArmedPack] = {}
+    for a in config.armed:
+        mine.setdefault(_record_key(a), a)
+    theirs = current.get("armed")
+    merged: list = []
+    seen: set[tuple[str, str]] = set()
+    for entry in theirs if isinstance(theirs, list) else []:
+        key = _entry_key(entry)
+        if key is None or key in seen:
+            merged.append(copy.deepcopy(entry))
+            continue
+        seen.add(key)
+        record = mine.get(key)
+        if record is None:
+            if key not in config.loaded.keys:
+                merged.append(copy.deepcopy(entry))  # another writer's, or one this build cannot read
+            continue  # else this save removed it
+        if record.stored is None:
+            merged.append(_serialize_armed(record))  # this save armed it
+            continue
+        merged.append(_changed_fields_onto(record, entry))
+    for key, record in mine.items():
+        if key not in seen and record.stored is None:
+            merged.append(_serialize_armed(record))
+        # A record this build loaded that another writer removed meanwhile stays removed.
+    loaded_flag = bool(config.loaded.raw.get("live_first_armed", False))
+    flag = config.live_first_armed if config.live_first_armed != loaded_flag else current.get("live_first_armed", False)
+    out = _unread_keys(current)
+    out["armed"] = merged
+    out["live_first_armed"] = bool(flag)
+    return out
+
+
+def _changed_fields_onto(record: ArmedPack, entry: dict) -> dict:
+    """``entry`` with the fields this build changed in ``record`` since it loaded it."""
+    assert record.stored is not None
+    out = copy.deepcopy(entry)
+    now = _serialize_fields(record)
+    for name in _RECORD_FIELDS:
+        value = now.get(name, _MISSING)
+        if value == record.stored.read_as.get(name, _MISSING):
+            continue
+        if value is _MISSING:
+            out.pop(name, None)
+        else:
+            out[name] = value
+    return out
 
 
 def _serialize_armed(a: ArmedPack) -> dict:
