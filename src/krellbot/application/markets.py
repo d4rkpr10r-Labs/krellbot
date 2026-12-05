@@ -120,6 +120,9 @@ def read_market(
         if received is not None:
             observed = min(observed, received)
         age = max(0, now - observed)
+        # Only a list can be the last one a busy provider left: true while the
+        # transport serves it in place of the provider's answer.
+        busy = {"provider_busy": getattr(transport, "provider_busy", False) is True} if market_id is None else {}
         return {
             **_clean(body),
             "origin": "Fixture" if offline else f"{PROVIDERS[provider]} public data",
@@ -127,6 +130,7 @@ def read_market(
             "age_ms": age,
             "stale_after_ms": STALE_AFTER_MS,
             "stale": observed > now or age > STALE_AFTER_MS,
+            **busy,
         }
     except (ValueError, TypeError, KeyError, OverflowError, ArithmeticError, RecursionError) as exc:
         raise PredictionReadError(502, "prediction_bad_response", "The provider returned invalid market data.") from exc
