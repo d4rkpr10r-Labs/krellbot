@@ -48,7 +48,7 @@ from fakes.live_grant import write_grant
 
 from krellbot import journal as kb_journal
 from krellbot import run
-from krellbot.config import ArmedPack, Config, save_config
+from krellbot.config import ArmedPack, Config, load_config, save_config
 from krellbot.execution.obligations import read_obligations
 from krellbot.pack.model import Candle
 from krellbot.run.reconcile import OwnershipIdentity, project_ownership
@@ -714,9 +714,19 @@ def test_a_close_sells_nothing_when_the_stop_fills_in_full_just_before_the_cance
     result = _close(arm)
 
     assert [c for c in arm.transport.calls if c.url.endswith("/CancelOrder")]
-    assert result.code == "nothing_to_close"
+    assert result.code == run.CLOSED_BY_STOP
+    assert result.ok is True
+    assert result.effect == "changed"
+    assert "stop sold" in result.message
     assert len(arm.adds()) == adds_before
     assert arm.sells() == []  # the whole position went with the stop; the XBT left is not the strategy's
+
+    # The operator's close stands: new buys stay held, even on a bar that would enter.
+    [armed] = load_config(arm.home).armed
+    assert armed.closed_by_operator_at is not None
+    arm.tick(_bars("8", "12"))  # close crosses above sma2 again on the last bar
+    assert [c for c in arm.adds()[adds_before:] if c.form.get("type") == "buy"] == []
+    assert project_ownership(arm.home, IDENTITY).attributable_qty == 0
 
 
 def test_a_close_sells_only_what_a_stop_fill_just_before_the_cancel_left(arm):

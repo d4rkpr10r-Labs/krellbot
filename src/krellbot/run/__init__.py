@@ -100,6 +100,8 @@ from .lock import TickLock
 OWNERSHIP_AMBIGUOUS = "ownership_ambiguous"
 # Close code when, after the stop was cancelled, a sell's pair cannot be checked.
 CLOSE_HELD = "close_held"
+# Close code when a stop fill first seen after the cancel sold the whole position.
+CLOSED_BY_STOP = "closed_by_stop"
 # Journal ``reason`` for a record that accounts a reconciled intent's outcome.
 RECONCILED_REASON = "reconciled"
 # Journal ``reason`` for the record an operator close writes (``close_position``).
@@ -1661,6 +1663,9 @@ _CLOSE_MESSAGES = {
         "Close sent for only this strategy's quantity, after its stop was cancelled. What executed is settled "
         "from the exchange's own record on the next tick. New buys stay off until the run is disarmed and armed again."
     ),
+    CLOSED_BY_STOP: (
+        "The stop sold this strategy's position as the close began, so nothing more was sold. New buys stay off."
+    ),
     CLOSE_HELD: (
         "The stop was cancelled, then the exchange showed a sale it could not place on a pair, so nothing was "
         "sold: it may have been this strategy's stop. The next tick checks it again and re-places the stop if "
@@ -1701,7 +1706,8 @@ _CLOSE_MESSAGES = {
 class ClosePositionResult:
     """What one operator close did. ``code`` is stable; see ``_CLOSE_MESSAGES``.
 
-    ``ok`` is true for ``position_closed`` and ``close_pending``. ``effect`` is
+    ``ok`` is true for ``position_closed``, ``close_pending`` and
+    ``closed_by_stop``. ``effect`` is
     ``changed`` once the stop was cancelled and entries held, ``refused``
     otherwise (a refusal writes nothing). ``sold_qty`` is the quantity
     journaled as executed (paper); a live close journals 0 and is settled
@@ -1754,7 +1760,8 @@ def close_position(
     marker is reverted and the close refused (``stop_cancel_failed``). What is
     sold never exceeds the owned quantity less any base the venue lost while
     the stop was cancelled, nor the owned quantity less any stop fill first
-    seen after the cancel. The exit is an Outbox intent of kind ``exit``
+    seen after the cancel. When such a fill sold everything, nothing more is
+    sent and the hold on new entries stays (``closed_by_stop``). The exit is an Outbox intent of kind ``exit``
     under a fresh coid, committed before the send and never resent, with the
     latest closed bar as its owner bar (the journal record's ``bar_ts``).
     Paper journals what its venue executed. Live marks the intent before the
@@ -1915,8 +1922,11 @@ def _close_locked(
         )
         owned = min(sellable, max(owned - new_stop_qty, Decimal(0)))
         if owned <= 0:
-            _clear_closed_marker(home, armed, int(now))  # the stop sold it all; a refusal writes nothing
-            return ClosePositionResult(code="nothing_to_close", mode=mode)
+            # The stop sold the position as the close began. The close the
+            # operator confirmed still stands: its hold on new buys is kept,
+            # and nothing more is sent. The next tick journals the stop fill.
+            print("close: the stop sold the position as the close began", flush=True)
+            return ClosePositionResult(code=CLOSED_BY_STOP, ok=True, effect="changed", mode=mode)
     stop_fill_ids, stop_fill_qty = _stop_fills_for(home, identity, after_fills)
     coid = coid_for(
         pack_id=armed.pack_id,
