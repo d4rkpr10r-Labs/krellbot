@@ -1,5 +1,7 @@
 # Prepare signed builds and clean-install release verification
 
+> **Internal.** This page is a working spec for Krellbot's developers, not user documentation. To use Krellbot, start with [Getting started](../getting-started.md).
+
 Prepare the public distribution pipeline for macOS notarization, Windows signing, and a verified exact-artifact install and rollback.
 
 ## Implementation

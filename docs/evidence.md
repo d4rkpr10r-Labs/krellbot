@@ -20,7 +20,7 @@ signature, or Linux publisher signature.
 
 Where to confirm:
 
-- Installer path and PATH notes: [getting-started.md](getting-started.md#install-the-free-client)
+- Installer path and PATH notes: [getting-started.md](getting-started.md#install-details)
 - Engine README install block: [README.md](../README.md#install)
 - Live site Security doc: https://krellbot.dev/docs/security.html
 

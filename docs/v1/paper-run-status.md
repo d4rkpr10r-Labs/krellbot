@@ -1,5 +1,7 @@
 # Show when a paper bot has actually checked the market
 
+> **Internal.** This page is a working spec for Krellbot's developers, not user documentation. To use Krellbot, start with [Getting started](../getting-started.md).
+
 Replace the first-run and Run status derived from arm configuration with one market- and revision-scoped status based on scheduler and tick evidence. Put the normal recovery action in Run.
 
 ## Implementation
