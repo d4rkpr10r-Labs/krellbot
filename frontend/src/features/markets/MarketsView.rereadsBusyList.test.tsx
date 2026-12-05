@@ -58,10 +58,37 @@ it("reads a stale list again every 15 s, updates its age line, and stops once a 
 
   await wait(REREAD_MS);
   expect(fetch).toHaveBeenCalledTimes(3);
-  // A fresh list that ages on screen is marked stale, but is not read again.
-  await wait(2 * lifetime);
-  expect(source.textContent).toMatch(/Stale snapshot/);
+  // The fresh list arrived at 30 s. It is read again once, when it ages past the fresh window.
+  await wait(lifetime - REREAD_MS - 1);
   expect(fetch).toHaveBeenCalledTimes(3);
+  await wait(1);
+  expect(fetch).toHaveBeenCalledTimes(4);
+});
+
+it("reads a busy provider's young last list again once it ages past the fresh window", async () => {
+  // The provider answered 429 and the server served a list it read 20 s earlier, still inside the fresh window.
+  const young = list(20_000);
+  const kept = list(lifetime + 1_000, NOW + 40_000);
+  const healthy = list(0, NOW + 55_000);
+  const fetch = serve([young], [kept], [healthy]);
+  await act(async () => { render(<MarketsView />); });
+  const source = screen.getByText(/Snapshot/);
+  expect(source.textContent).not.toMatch(/old/);
+
+  await wait(lifetime - 20_000 - 1);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await wait(1);
+  // Still inside the provider's retry_after: the server answers with the same list, now stale.
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls[1][0]).toBe(fetch.mock.calls[0][0]);
+  expect(source.textContent).toMatch(/Stale snapshot · .+ · 1 min old$/);
+
+  await wait(REREAD_MS);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(source.textContent).toMatch(/^Kalshi public data · Snapshot · /);
+  expect(source.textContent).not.toMatch(/old/);
+  expect(source.querySelector("time")?.getAttribute("dateTime")).toBe(new Date(healthy.observed_at_ms).toISOString());
+  expect(screen.getByRole("link", { name: market.title })).toBeDefined();
 });
 
 it("stops reading again when the view unmounts", async () => {

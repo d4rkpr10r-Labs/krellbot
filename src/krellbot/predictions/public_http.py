@@ -94,6 +94,43 @@ def _ttl(headers, now: float) -> int:
     return max(0, min(60, int(ages[0]) - age))
 
 
+class _Replay:
+    """Hands a page already read back to the provider's own parser."""
+
+    def __init__(self, body, date) -> None:
+        self._record = body, date
+
+    def get_json_with_metadata(self, url: str):
+        return self._record
+
+    def get_json(self, url: str):
+        return self._record[0]
+
+
+def _accepted_list(provider: str, url: str, body, date) -> bool:
+    """Whether the provider's adapter accepts this market list page as it was read.
+
+    Only an accepted page becomes the last list, so a 429 never replays a page
+    that failed validation in place of the last good one.
+    """
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    try:
+        (limit,) = query["limit"]
+        if provider == "kalshi":
+            from krellbot.predictions.kalshi import KalshiPublic
+
+            adapter = KalshiPublic(_Replay(body, date))
+            adapter.list_markets(limit=int(limit), cursor=query.get("cursor", [None])[0])
+        else:
+            from krellbot.predictions.polymarket import PolymarketPublic
+
+            adapter = PolymarketPublic(_Replay(body, date))
+            adapter.list_markets(limit=int(limit), cursor=query.get("after_cursor", [None])[0])
+    except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
+        return False
+    return True
+
+
 class PublicPredictionTransport:
     """Per-observation transport. Books and all paper reads use uncached instances.
 
@@ -222,7 +259,7 @@ class PublicPredictionTransport:
             else:
                 if cache and lifetime:
                     self._save(cache, [url, receipt, receipt + lifetime, date], raw)
-                if last is not None:
+                if last is not None and _accepted_list(self.provider, url, body, date):
                     self._save(last, [url, receipt, date], raw)
                 record = body, date, receipt
         body, date, receipt = record

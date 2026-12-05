@@ -32,15 +32,20 @@ it("shows the last list a busy provider left, marked with its age", async () => 
   expect(source.textContent).toMatch(/· 6 min old$/);
 });
 
-it("leaves a fresh list unmarked until it ages past the fresh window", async () => {
+it("leaves a fresh list unmarked until it ages past the fresh window, then keeps it while it is read again", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
-  serve(list(0));
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify(list(0))))
+    .mockReturnValue(new Promise<Response>(() => {}));
+  vi.stubGlobal("fetch", fetch);
   await act(async () => { render(<MarketsView />); });
   const source = screen.getByText(/Snapshot/);
   expect(source.textContent).not.toMatch(/old/);
   await act(async () => { await vi.advanceTimersByTimeAsync(lifetime + 1); });
+  expect(fetch).toHaveBeenCalledTimes(2);
   expect(source.textContent).toMatch(/Stale snapshot · .+ · 1 min old$/);
+  expect(screen.getByRole("link", { name: market.title })).toBeDefined();
 });
 
 it("shows today's plain message when a busy provider left no earlier list", async () => {

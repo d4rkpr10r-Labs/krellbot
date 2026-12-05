@@ -16,10 +16,13 @@ function servedStale(value: unknown): boolean {
  * Discard late responses, including the render between a path change and its effect.
  *
  * With `reread`, a reply the server called stale, or a 429, is read again every
- * REREAD_MS until a fresh reply comes back. The reply on screen stays until the
- * next one arrives. The server asks the provider nothing until its retry_after
- * has passed, so a re-read reaches the provider within REREAD_MS of the wait
- * ending. A new path or revision, or unmounting, ends the re-reads.
+ * REREAD_MS until a fresh reply comes back. A reply that is fresh when it arrives
+ * is read again as soon as it ages past its fresh window on screen: a busy
+ * provider's last list can still be inside that window, and the reply carries
+ * nothing else that says the provider was busy. The reply on screen stays until
+ * the next one arrives. The server asks the provider nothing until its
+ * retry_after has passed, so a re-read reaches the provider within REREAD_MS of
+ * the wait ending. A new path or revision, or unmounting, ends the re-reads.
  */
 export function useSnapshot<T>(path: string, revision: number, reread = false): Read<T> {
   const [last, setLast] = useState<{ path: string; revision: number; result: Read<T> } | null>(null);
@@ -44,8 +47,13 @@ export function useSnapshot<T>(path: string, revision: number, reread = false): 
             && "stale_after_ms" in value && typeof value.stale_after_ms === "number") {
           const remaining = value.stale_after_ms - value.age_ms - (performance.now() - started);
           const expire = () => { if (!controller.signal.aborted) update({ ...value, stale: true }); };
-          if (remaining <= 0) { expire(); return; }
-          timer = setTimeout(expire, remaining);
+          if (remaining <= 0) {
+            // Stale on arrival: read again after the usual REREAD_MS rather than at once.
+            expire();
+            if (reread) timer = setTimeout(read, REREAD_MS);
+            return;
+          }
+          timer = setTimeout(() => { expire(); if (reread && !controller.signal.aborted) read(); }, remaining);
         }
         update(value);
       }).catch((error: unknown) => {

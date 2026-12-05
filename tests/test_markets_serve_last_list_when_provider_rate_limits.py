@@ -45,6 +45,7 @@ class Provider:
         self.market = MARKETS[name][0]
         self.busy = False
         self.retry_after: str | None = None
+        self.body: bytes | None = None
 
     def page(self) -> bytes:
         if self.name == "kalshi":
@@ -59,7 +60,7 @@ class Provider:
             if self.retry_after is not None:
                 headers["Retry-After"] = self.retry_after
             raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", headers, io.BytesIO(b"slow"))
-        return Reply(self.page(), formatdate(self.clock.now, usegmt=True))
+        return Reply(self.page() if self.body is None else self.body, formatdate(self.clock.now, usegmt=True))
 
 
 @pytest.fixture(params=["kalshi", "polymarket"])
@@ -135,6 +136,31 @@ def test_the_provider_is_asked_again_only_after_its_retry_after(markets):
     status, fresh, _ = markets.read()
     assert status == 200 and listed(fresh) == [second]
     assert fresh["age_ms"] == 0 and not fresh["stale"]
+    assert len(provider.calls) == 3
+
+
+REJECTED_PAGES = {
+    "kalshi": (b"{}", b'{"markets": [7], "cursor": ""}'),
+    "polymarket": (b"{}", b'{"markets": [7], "next_cursor": null}'),
+}
+
+
+@pytest.mark.parametrize("rejected", [0, 1], ids=["not-a-page", "a-row-that-is-not-a-market"])
+def test_a_page_the_provider_adapter_rejects_never_replaces_the_last_list(markets, rejected):
+    provider, clock = markets.provider, markets.clock
+    first = MARKETS[provider.name][0]
+    markets.read()
+
+    clock.now += 10
+    provider.body = REJECTED_PAGES[provider.name][rejected]
+    status, body, _ = markets.read()
+    assert status == 502 and body["error"]["code"] == "prediction_bad_response"
+
+    clock.now += 290
+    provider.body, provider.busy, provider.retry_after = None, True, "30"
+    status, last, _ = markets.read()
+    assert status == 200 and listed(last) == [first]
+    assert last["observed_at_ms"] == NOW * 1000 and last["age_ms"] == 300_000 and last["stale"]
     assert len(provider.calls) == 3
 
 
