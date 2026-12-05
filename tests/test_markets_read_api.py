@@ -177,15 +177,16 @@ def test_credential_free_get_uses_only_configured_https_host_and_exact_json(tmp_
 
     monkeypatch.setattr(public_http.urllib.request, "build_opener", opener)
     monkeypatch.setattr(public_http.time, "time", lambda: 1000)
+    contract = URL + "/KXTEST-26DEC-T42"
     transport = PublicPredictionTransport("kalshi", cache_dir=tmp_path)
     expected = {"fee": Decimal("0.1234567890123456789")}
-    assert transport.get_json(URL) == expected
+    assert transport.get_json(contract) == expected
     monkeypatch.setattr(public_http.time, "time", lambda: 1010)
     again = PublicPredictionTransport("kalshi", cache_dir=tmp_path)
-    assert again.get_json(URL) == expected and again.oldest_receipt_ms == 1000000
-    assert calls == [(URL, 5)]
+    assert again.get_json(contract) == expected and again.oldest_receipt_ms == 1000000
+    assert calls == [(contract, 5)]
     monkeypatch.setattr(public_http.time, "time", lambda: 1021)
-    assert again.get_json(URL) == expected and len(calls) == 2
+    assert again.get_json(contract) == expected and len(calls) == 2
     with pytest.raises(ValueError, match="endpoint"):
         transport.get_json("https://example.org/markets")
     assert len(calls) == 2
