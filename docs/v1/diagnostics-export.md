@@ -1,5 +1,7 @@
 # Export a safe bug report from the workstation
 
+> **Internal.** This page is a working spec for Krellbot's developers, not user documentation. To use Krellbot, start with [Getting started](../getting-started.md).
+
 Add a local export that gives testers the exact build and recent paper and scheduler evidence without asking them to copy raw logs or keys.
 
 ## Implementation

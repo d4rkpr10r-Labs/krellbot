@@ -20,7 +20,13 @@ test("J5.1 I can arm a validated strategy in paper mode with a starting balance.
   expect(await row.getAttribute("data-venue")).toBe("kraken");
   expect(await row.getAttribute("data-pair")).toBe("SUIUSD");
   await expect(page.getByTestId("paper-position")).toBeVisible();
-  const visible = (await row.innerText())+" "+(await page.getByTestId("paper-position").innerText());
+  // The row reads its risk cap after the list, and again after every list refresh,
+  // so read the surface once its cap has settled instead of while it says "reading…".
+  let visible = "";
+  await expect.poll(async () => {
+    visible = (await row.innerText())+" "+(await page.getByTestId("paper-position").innerText());
+    return visible;
+  }, {message: "the armed row's risk cap settles"}).not.toContain("Risk cap: reading");
   // Do not run an unauthorized tick or move this assertion post-tick.
   // This scenario promises the starting balance on the newly armed surface.
   expect.soft(visible,"starting cash must be visible immediately after arming").toContain("2500");

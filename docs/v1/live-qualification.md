@@ -1,5 +1,7 @@
 # Live venue qualification evidence
 
+> **Internal.** This page is a working spec for Krellbot's developers, not user documentation. To use Krellbot, start with [Getting started](../getting-started.md).
+
 Use this runbook to reproduce the engineering checks for Kraken and Coinbase.
 Each venue needs its own evidence record. A successful fixture run records
 how Krellbot handled the response under test. A venue qualification also
