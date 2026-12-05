@@ -39,15 +39,27 @@ applies when someone represents the project elsewhere.
 
 ## How to report
 
-- **If money or a secret is at risk** (a leaked key, a scam that
-  impersonates Krellbot, someone asking people for keys): report it
-  privately from this repository's **Security** tab (**Report a
-  vulnerability**), so it is not made public while it is dealt with.
-- **Anything else:** use GitHub's **Report content** on the comment, issue
-  or pull request.
+- **A security problem in Krellbot** (a way a key could leak, a way past
+  the live gate, a way into the local API from another site or machine):
+  report it privately from this repository's **Security** tab (**Report a
+  vulnerability**). Only the maintainers see it, and it is not made public
+  while it is dealt with.
+- **A scam, harassment or anything else on the list above:** open the menu
+  on the comment, issue or pull request and choose **Report content**.
+  - **Report to repository admins** sends it to the maintainers. GitHub
+    offers it only where the repository accepts reported content.
+  - **Report abuse to GitHub Support** sends it to GitHub, not to the
+    maintainers. It is the route when the first option is not offered, or
+    when the problem is an account rather than one post. GitHub's
+    [report form](https://support.github.com/contact/report-abuse?category=report-abuse&report=other&report_type=unspecified)
+    takes the same reports. See GitHub's guide,
+    [Reporting abuse or spam](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam).
+- **If a key or secret was posted,** revoke it at the exchange first.
+  Hiding the post does not make the key safe again.
 
-Do not reply to a scam or argue with a harasser in public. Report it, and a
-maintainer will act on it.
+Do not reply to a scam or argue with a harasser in public: report it. The
+maintainers act on the reports that reach them. A report to GitHub Support
+is handled by GitHub.
 
 ## What the maintainers do
 

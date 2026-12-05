@@ -17,7 +17,9 @@ command line.
 - **A security problem** (a key that could leak, a way past the live gate,
   a way into the local API from another site or machine): do not open a
   public issue. Report it privately from this repository's **Security** tab
-  (**Report a vulnerability**). See [SECURITY.md](SECURITY.md).
+  (**Report a vulnerability**). This is the one route for a security
+  problem. GitHub's **Report content** is for scams and harassment, as the
+  [code of conduct](CODE_OF_CONDUCT.md#how-to-report) says.
 - **A bug:** open an issue. Say what you did, what you expected and what
   happened, with the version and your operating system. Never paste an
   exchange key, a secret, a licence key or an account id, in an issue, a
@@ -82,9 +84,12 @@ often through paths, line endings or file permissions.
 - **Name a test after the behaviour it pins:** `test_paper_buy_funding.py`,
   `test_a_failing_funnel_post_never_breaks_checkout`. Never name it after a
   task, an issue, a pull request or a CI run.
-- **Do not edit, skip or delete an existing test to get green.** If your
-  change has to alter what an existing test pins, say which test and why in
-  the pull request, so the reviewer can decide.
+- **Do not edit, skip or delete an existing test to get green.** The only
+  exception is a test that the task you are working on names. If your change
+  has to alter what any other existing test pins, ask first, in the issue or
+  a draft pull request, saying which test and why. Change it only once a
+  maintainer agrees, and list every such test edit in the pull request with
+  a link to that agreement.
 - **A bug fix comes with a test** that fails without the fix.
 
 ## The release flag
