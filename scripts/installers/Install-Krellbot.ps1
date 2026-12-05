@@ -11,9 +11,12 @@
 #     install only writes inside LOCALAPPDATA\Krellbot and the user's
 #     own Start menu folder. The prior installation is retained for rollback;
 #     "~/.krellbot" (KRELLBOT_HOME) is never written or deleted.
+#   - a downgrade never strands a live position: when the data home's
+#     live-state-marker.json names a newer build than this archive, the
+#     install is refused before anything is copied. That file is only read.
 #
-# Exit codes: 0 installed, 1 refused (unsafe source/destination or
-# missing payload).
+# Exit codes: 0 installed, 1 refused (unsafe source/destination, missing
+# payload, or a build older than the home's live state needs).
 
 $ErrorActionPreference = 'Stop'
 
@@ -42,6 +45,111 @@ if (-not (Test-Path -LiteralPath $Internal -PathType Container)) {
 
 if ($PSVersionTable.Platform -and $PSVersionTable.Platform -ne 'Win32NT') {
     Fail "this installer is for Windows. On Linux, run install-krellbot.sh from the Linux archive."
+}
+
+# --- live-state guard (reads the data home, never writes it) ----------------
+#
+# A home that holds live trading state (a live arm, an open live position, a
+# resting live stop or an unresolved live order) names, in
+# live-state-marker.json, the oldest Krellbot build that can manage it. The
+# engine writes that file (src/krellbot/storage/live_marker.py). Putting an
+# older build over that home would strand the position, so it is refused
+# before anything is copied. Without the file nothing here changes.
+#
+# Versions compare as the engine compares them: release numbers, then an
+# optional pre-release (a/alpha, b/beta, rc/c/pre/preview), so 1.0.0-rc.1
+# equals 1.0.0rc1 and sorts before 1.0.0. A build at or above the marker's
+# version must also manage live state: the archive's own executable answers
+# `krellbot --live-capability` with `live`, or `paper` for a build whose
+# PAPER_ONLY_RELEASE is True. Any other answer, or a launcher that does not
+# exit 0, is refused too.
+
+function Get-KrellbotVersionKey([string]$Text) {
+    if (-not $Text) { return $null }
+    $Match = [regex]::Match($Text.Trim().ToLowerInvariant(), '^v?([0-9]+(?:\.[0-9]+)*)(?:[-_.]?(alpha|a|beta|b|preview|pre|rc|c)[-_.]?([0-9]*))?$')
+    if (-not $Match.Success) { return $null }
+    $Release = @($Match.Groups[1].Value.Split('.') | ForEach-Object { [long]$_ })
+    $Count = $Release.Count
+    while ($Count -gt 1 -and $Release[$Count - 1] -eq 0) { $Count-- }
+    $Release = @($Release[0..($Count - 1)])
+    $Tag = $Match.Groups[2].Value
+    if (-not $Tag) { $Rank = 3 }
+    elseif ($Tag -eq 'a' -or $Tag -eq 'alpha') { $Rank = 0 }
+    elseif ($Tag -eq 'b' -or $Tag -eq 'beta') { $Rank = 1 }
+    else { $Rank = 2 }
+    $Number = 0
+    if ($Match.Groups[3].Value) { $Number = [long]$Match.Groups[3].Value }
+    return @{ Release = $Release; Rank = $Rank; Number = $Number }
+}
+
+# $true when $Version is older than $Than, $false when it is not, $null when either is not a version.
+function Test-KrellbotVersionOlder([string]$Version, [string]$Than) {
+    $Mine = Get-KrellbotVersionKey $Version
+    $Needed = Get-KrellbotVersionKey $Than
+    if ($null -eq $Mine -or $null -eq $Needed) { return $null }
+    $Length = [Math]::Max($Mine.Release.Count, $Needed.Release.Count)
+    for ($i = 0; $i -lt $Length; $i++) {
+        $x = 0
+        if ($i -lt $Mine.Release.Count) { $x = $Mine.Release[$i] }
+        $y = 0
+        if ($i -lt $Needed.Release.Count) { $y = $Needed.Release[$i] }
+        if ($x -lt $y) { return $true }
+        if ($x -gt $y) { return $false }
+    }
+    if ($Mine.Rank -ne $Needed.Rank) { return ($Mine.Rank -lt $Needed.Rank) }
+    return ($Mine.Number -lt $Needed.Number)
+}
+
+$DataRoot = [Environment]::GetEnvironmentVariable('KRELLBOT_HOME')
+if (-not $DataRoot) {
+    $DataRoot = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.krellbot'
+}
+$LiveMarker = Join-Path $DataRoot 'live-state-marker.json'
+if (Test-Path -LiteralPath $LiveMarker) {
+    $NeededBuild = $null
+    $LiveVenues = @()
+    try {
+        $Marker = Get-Content -LiteralPath $LiveMarker -Raw -Encoding UTF8 | ConvertFrom-Json
+        $NeededBuild = [string]$Marker.oldest_build
+        if ($Marker.venues) {
+            $LiveVenues = @($Marker.venues.PSObject.Properties | ForEach-Object { $_.Name })
+        }
+    } catch {
+        $NeededBuild = $null
+    }
+    $Where = 'your exchange'
+    if ($LiveVenues.Count -gt 0) { $Where = $LiveVenues -join ', ' }
+    if (-not $NeededBuild -or $null -eq (Get-KrellbotVersionKey $NeededBuild)) {
+        Fail "this Krellbot home ($DataRoot) holds live trading state, and $LiveMarker, which names the build that can manage it, cannot be read. Restore that file from a home backup, then install again. Any stop resting at $Where stays there."
+    }
+    # Each answer counts only when the launcher also exits 0.
+    $ThisBuild = $null
+    try {
+        $VersionOut = @(& $Exe --version)
+        if ($LASTEXITCODE -eq 0 -and $VersionOut.Count -ge 1) { $ThisBuild = ([string]$VersionOut[0]).Trim() }
+    } catch {
+        $ThisBuild = $null
+    }
+    $Older = Test-KrellbotVersionOlder $ThisBuild $NeededBuild
+    if ($null -eq $Older) {
+        Fail "this Krellbot home ($DataRoot) holds live trading state on $Where that only Krellbot $NeededBuild or later can manage, and this archive's version could not be read. Keep or reinstall Krellbot $NeededBuild or later. Any stop resting at $Where stays there."
+    }
+    if ($Older) {
+        Fail "this Krellbot home ($DataRoot) holds live trading state on $Where that only Krellbot $NeededBuild or later can manage, and this archive is Krellbot $ThisBuild. A downgrade would leave that position with no build that manages it. Keep or reinstall Krellbot $NeededBuild or later. Any stop resting at $Where stays there."
+    }
+    $Capability = $null
+    try {
+        $CapabilityOut = @(& $Exe --live-capability)
+        if ($LASTEXITCODE -eq 0 -and $CapabilityOut.Count -eq 1) { $Capability = [string]$CapabilityOut[0] }
+    } catch {
+        $Capability = $null
+    }
+    if ($Capability -ceq 'paper') {
+        Fail "this Krellbot home ($DataRoot) holds live trading state on $Where that only Krellbot $NeededBuild or later, with live trading on, can manage, and this archive is Krellbot $ThisBuild, a build that cannot trade live. Installing it would leave that position with no build that manages it. Keep or reinstall Krellbot $NeededBuild or later with live trading on. Any stop resting at $Where stays there."
+    }
+    if ($Capability -cne 'live') {
+        Fail "this Krellbot home ($DataRoot) holds live trading state on $Where that only Krellbot $NeededBuild or later, with live trading on, can manage, and this archive (Krellbot $ThisBuild) could not say whether it manages live trading. Keep or reinstall Krellbot $NeededBuild or later with live trading on. Any stop resting at $Where stays there."
+    }
 }
 
 # --- destination ------------------------------------------------------------

@@ -16,6 +16,10 @@
 #   - user data is preserved: KRELLBOT_HOME (~/.krellbot by default),
 #     packs, journal and settings are never written or deleted here.
 #     Re-running the installer replaces program files only.
+#   - a downgrade never strands a live position: when the data home's
+#     live-state-marker.json names a newer build than this archive, or this
+#     archive's build cannot trade live, the install is refused before
+#     anything is copied. That file is only read.
 #
 # Signing (Linux): Linux archives carry no platform code signature, and
 # this script verifies no publisher identity. The archive SHA-256 the
@@ -27,8 +31,8 @@
 # from the extracted archive; see the macOS section of INSTALL.txt). On
 # Windows, run Install-Krellbot.cmd from the Windows archive.
 #
-# Exit codes: 0 installed, 1 refused (unsafe source/destination or
-# missing payload), 2 usage.
+# Exit codes: 0 installed, 1 refused (unsafe source/destination, missing
+# payload, or a build older than the home's live state needs), 2 usage.
 
 set -u
 
@@ -66,6 +70,110 @@ case "$(uname -s)" in
     Darwin*) fail "this installer is for Linux (uname: Darwin). On macOS there is no installer script: run ./krellbot from the extracted archive, as the macOS section of INSTALL.txt describes." ;;
     *) fail "this installer is for Linux (uname: $(uname -s)). On Windows, run Install-Krellbot.cmd from the Windows archive." ;;
 esac
+
+# --- live-state guard (reads the data home, never writes it) ------------------
+#
+# A home that holds live trading state (a live arm, an open live position, a
+# resting live stop or an unresolved live order) names, in
+# live-state-marker.json, the oldest Krellbot build that can manage it. The
+# engine writes that file (src/krellbot/storage/live_marker.py). Putting an
+# older build over that home would strand the position, so it is refused
+# before anything is copied. Without the file nothing here changes.
+#
+# Versions compare as the engine compares them: release numbers, then an
+# optional pre-release (a/alpha, b/beta, rc/c/pre/preview), so 1.0.0-rc.1
+# equals 1.0.0rc1 and sorts before 1.0.0. A build at or above the marker's
+# version must also manage live state: the archive's own executable answers
+# `krellbot --live-capability` with `live`, or `paper` for a build whose
+# PAPER_ONLY_RELEASE is True. Any other answer, or a launcher that does not
+# exit 0, is refused too.
+
+# Sets kb_rel (release numbers, trailing zeros dropped), kb_rank and kb_num;
+# returns 1 when $1 is not a version in that form.
+kb_version_split() {
+    local v re rel tag num n i
+    v=$(printf '%s' "$1" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+    v=${v#v}
+    re='^([0-9]+(\.[0-9]+)*)([-_.]?(alpha|a|beta|b|preview|pre|rc|c)[-_.]?([0-9]*))?$'
+    [[ $v =~ $re ]] || return 1
+    rel=${BASH_REMATCH[1]}
+    tag=${BASH_REMATCH[4]}
+    num=${BASH_REMATCH[5]}
+    IFS=. read -r -a kb_parts <<< "$rel"
+    n=${#kb_parts[@]}
+    while [ "$n" -gt 1 ] && [ "$((10#${kb_parts[n-1]}))" -eq 0 ]; do
+        n=$((n - 1))
+    done
+    kb_rel=()
+    for ((i = 0; i < n; i++)); do
+        kb_rel+=("$((10#${kb_parts[i]}))")
+    done
+    case $tag in
+        '') kb_rank=3 ;;
+        a|alpha) kb_rank=0 ;;
+        b|beta) kb_rank=1 ;;
+        *) kb_rank=2 ;;
+    esac
+    kb_num=$((10#${num:-0}))
+    return 0
+}
+
+# Returns 0 when $1 is older than $2, 1 when it is not, 2 when either is not a version.
+kb_version_older() {
+    local -a a b
+    local a_rank a_num i len x y
+    kb_version_split "$1" || return 2
+    a=("${kb_rel[@]}")
+    a_rank=$kb_rank
+    a_num=$kb_num
+    kb_version_split "$2" || return 2
+    b=("${kb_rel[@]}")
+    len=${#a[@]}
+    [ "${#b[@]}" -le "$len" ] || len=${#b[@]}
+    for ((i = 0; i < len; i++)); do
+        x=${a[i]:-0}
+        y=${b[i]:-0}
+        [ "$x" -ge "$y" ] || return 0
+        [ "$x" -le "$y" ] || return 1
+    done
+    [ "$a_rank" -eq "$kb_rank" ] || { [ "$a_rank" -lt "$kb_rank" ] && return 0; return 1; }
+    [ "$a_num" -lt "$kb_num" ] && return 0
+    return 1
+}
+
+data_home=${KRELLBOT_HOME:-$HOME/.krellbot}
+live_marker=$data_home/live-state-marker.json
+if [ -e "$live_marker" ] || [ -L "$live_marker" ]; then
+    needed=$(grep -o '"oldest_build"[[:space:]]*:[[:space:]]*"[^"]*"' "$live_marker" 2>/dev/null | head -n 1 | sed 's/.*:[[:space:]]*"\([^"]*\)"$/\1/')
+    live_venues=$(grep -o '"[A-Za-z0-9_.-]*"[[:space:]]*:[[:space:]]*\[' "$live_marker" 2>/dev/null | sed 's/^"\([^"]*\)".*/\1/' | tr '\n' ' ' | sed 's/ *$//; s/ /, /g')
+    where=${live_venues:-your exchange}
+    if [ -z "$needed" ]; then
+        fail "this Krellbot home ($data_home) holds live trading state, and $live_marker, which names the build that can manage it, cannot be read. Restore that file from a home backup, then install again. Any stop resting at $where stays there."
+    fi
+    # Each answer counts only when the launcher also exits 0.
+    if command -v timeout >/dev/null 2>&1; then
+        this_build=$(timeout 60 "$SOURCE/krellbot" --version 2>/dev/null) || this_build=
+    else
+        this_build=$("$SOURCE/krellbot" --version 2>/dev/null) || this_build=
+    fi
+    this_build=$(printf '%s\n' "$this_build" | head -n 1 | tr -d '[:space:]')
+    kb_version_older "$this_build" "$needed"
+    case $? in
+        0) fail "this Krellbot home ($data_home) holds live trading state on $where that only Krellbot $needed or later can manage, and this archive is Krellbot $this_build. A downgrade would leave that position with no build that manages it. Keep or reinstall Krellbot $needed or later. Any stop resting at $where stays there." ;;
+        1) : ;;
+        *) fail "this Krellbot home ($data_home) holds live trading state on $where that only Krellbot $needed or later can manage, and this archive's version (${this_build:-unknown}) could not be read. Keep or reinstall Krellbot $needed or later. Any stop resting at $where stays there." ;;
+    esac
+    if command -v timeout >/dev/null 2>&1; then
+        capability=$(timeout 60 "$SOURCE/krellbot" --live-capability 2>/dev/null) || capability=
+    else
+        capability=$("$SOURCE/krellbot" --live-capability 2>/dev/null) || capability=
+    fi
+    case $capability in
+        live) : ;;
+        paper) fail "this Krellbot home ($data_home) holds live trading state on $where that only Krellbot $needed or later, with live trading on, can manage, and this archive is Krellbot $this_build, a build that cannot trade live. Installing it would leave that position with no build that manages it. Keep or reinstall Krellbot $needed or later with live trading on. Any stop resting at $where stays there." ;;
+        *) fail "this Krellbot home ($data_home) holds live trading state on $where that only Krellbot $needed or later, with live trading on, can manage, and this archive (Krellbot $this_build) could not say whether it manages live trading. Keep or reinstall Krellbot $needed or later with live trading on. Any stop resting at $where stays there." ;;
+    esac
+fi
 
 # --- destination -------------------------------------------------------------
 

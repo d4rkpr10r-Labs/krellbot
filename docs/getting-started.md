@@ -172,6 +172,25 @@ The installer does not touch the data home. Paper state, journal, and
 receipts survive install, update, and uninstall. Exchange keys connected
 through the workstation remain in your operating system's keychain.
 
+### Downgrades
+
+A downgrade never strands a live position. Once the data home holds live
+trading state (a live arm, an open live position, a resting live stop or an
+unresolved live order), it names the oldest build that can manage that
+state in `live-state-marker.json`:
+
+- The installers in the release archive (`install-krellbot.sh` and
+  `Install-Krellbot.cmd`) read that file and refuse to put an older build,
+  or one that cannot trade live, over the home. They never write it.
+- An older or paper-only build that is started anyway opens those venues
+  read-only. It does not tick, arm, reconcile, cancel or re-place a live
+  order there, and it does not rewrite their records. It says which build
+  to reinstall, and the stop resting at the exchange stays there. Paper and
+  prediction runs carry on.
+
+Builds before `0.10.0` lack this guard, so downgrading below `0.10.0` is
+unsupported.
+
 ### Code-signing / notarization status
 
 The downloaded artifact is verified against an HTTPS-pinned SHA-256
