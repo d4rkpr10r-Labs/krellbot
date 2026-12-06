@@ -578,7 +578,7 @@ class CoinbaseVenue:
         a caller never sells under it.
         """
         release_policy.ensure_live_orders_allowed()
-        order_ids = [order.id for order in self.own_stops(pair, own) if order.id]
+        order_ids = [order.id for order in self.own_stops(pair, own)]
         if not order_ids:
             return
         reply = self._post(CANCEL_ORDERS_PATH, {"order_ids": order_ids})
@@ -612,8 +612,13 @@ class CoinbaseVenue:
         ``_complete_order_rows``, which raises ``RuntimeError`` when a page
         is malformed or the list goes on past the bound, and a resting row
         whose size cannot be read raises too: any of them could hide the
-        arm's stop. ``cancel_stops`` reads through here before and after it
-        cancels, so a caller never sells on such a read.
+        arm's stop. So does a resting row of ``own`` that cannot be told
+        from the arm's stop or cancelled: one without a ``product_id``, one
+        whose ``order_configuration`` is missing or names a stop
+        (``_stop_configured``) without a readable ``stop_price``, and a
+        stop without an ``order_id`` for Cancel Orders. ``cancel_stops``
+        reads through here before and after it cancels, so a caller never
+        sells on such a read.
         """
         wanted = {coid for coid in own if coid}
         if not wanted:
@@ -629,11 +634,22 @@ class CoinbaseVenue:
             order = _open_from_coinbase(raw)
             if order is None:
                 raise RuntimeError("coinbase listed a resting order it cannot read")
-            if order.pair != pair or order.stop_price is None:
-                continue
             client = order.coid
-            if client in wanted or (client.endswith(STOP_COID_SUFFIX) and client[: -len(STOP_COID_SUFFIX)] in wanted):
-                mine.append(order)
+            if not (
+                client in wanted or (client.endswith(STOP_COID_SUFFIX) and client[: -len(STOP_COID_SUFFIX)] in wanted)
+            ):
+                continue  # someone else's order, whatever it is
+            if not order.pair:
+                raise RuntimeError("coinbase listed an order of the strategy without its product")
+            if order.pair != pair:
+                continue
+            if not _stop_configured(raw):
+                continue  # a readable market or limit order: not a stop
+            if order.stop_price is None:
+                raise RuntimeError("coinbase listed a stop of the strategy without a readable trigger price")
+            if not order.id:
+                raise RuntimeError("coinbase listed a stop of the strategy without an order id to cancel")
+            mine.append(order)
         return mine
 
     def raise_stop(self, pair: str, new_stop: Decimal) -> None:
@@ -941,6 +957,21 @@ def _coinbase_size(raw: dict) -> Any:
             if isinstance(box, dict) and "base_size" in box:
                 return box["base_size"]
     return raw.get("filled_size")
+
+
+def _stop_configured(raw: dict) -> bool:
+    """True unless the row's ``order_configuration`` is readable and names no stop.
+
+    The configuration is one object keyed by the order type
+    (https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/orders/list-orders):
+    a key with ``stop`` or ``trigger`` in it is a stop-limit or a bracket
+    with a trigger price. A row with no readable configuration could be any
+    of them, so it counts as one.
+    """
+    config = raw.get("order_configuration")
+    if not isinstance(config, dict) or not config:
+        return True
+    return any("stop" in str(key) or "trigger" in str(key) for key in config)
 
 
 def _coinbase_stop(raw: dict) -> Decimal | None:

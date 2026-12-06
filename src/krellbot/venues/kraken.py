@@ -627,8 +627,11 @@ class KrakenVenue:
         ``open`` object, a row that is not an object, a row without a
         readable ``vol`` or ``descr.pair``, and a stop on ``pair`` without a
         readable trigger price could each hide the arm's stop, so each raises
-        ``RuntimeError``. ``cancel_stops`` reads through here before and after
-        it cancels, so a caller never sells on such a read.
+        ``RuntimeError``. So does an order on ``pair`` that belongs to
+        ``own`` but shows neither a readable ``descr.ordertype`` nor a
+        trigger price: it may be the arm's stop, and nothing proves it is
+        not. ``cancel_stops`` reads through here before and after it
+        cancels, so a caller never sells on such a read.
         """
         wanted = {coid for coid in own if coid}
         if not wanted:
@@ -637,6 +640,7 @@ class KrakenVenue:
         if not isinstance(book, dict):
             raise RuntimeError("kraken did not return a readable open-orders list")  # noqa: TRY004 - a refusal the run maps
         stops: list[tuple[dict, OpenOrder]] = []
+        unclassified: list[dict] = []
         for order_id, raw in book.items():
             order = _open_order(str(order_id), raw)
             if order is None or not order.pair:
@@ -647,18 +651,25 @@ class KrakenVenue:
                 raise RuntimeError("kraken listed a stop without a readable trigger price")
             if order.stop_price is not None:
                 stops.append((raw, order))
-        self._read_orders({ref for raw, _order in stops if (ref := _referrer(raw)) is not None})
-        mine: list[OpenOrder] = []
-        for raw, order in stops:
-            client = _text(raw.get("cl_ord_id"))
-            if client is None:
-                referrer = _referrer(raw)
-                if referrer is None:
-                    continue  # no client reference and no creator: placed by someone else
-                client = self._creator_coid(referrer)
-            if client in wanted:
-                mine.append(order)
-        return mine
+            elif not _known_non_stop(raw):
+                unclassified.append(raw)
+        referrers = {ref for raw, _order in stops if (ref := _referrer(raw)) is not None}
+        self._read_orders(referrers | {ref for raw in unclassified if (ref := _referrer(raw)) is not None})
+        if any(self._client_of(raw) in wanted for raw in unclassified):
+            raise RuntimeError("kraken listed an order of the strategy it cannot tell from a stop")
+        return [order for raw, order in stops if self._client_of(raw) in wanted]
+
+    def _client_of(self, raw: dict) -> str | None:
+        """An open order's ``cl_ord_id``, else the first along its ``refid`` chain; see ``own_stops``.
+
+        None when the order has neither field (someone else placed it) or its
+        chain ends at an order without a ``cl_ord_id``.
+        """
+        client = _text(raw.get("cl_ord_id"))
+        if client is not None:
+            return client
+        referrer = _referrer(raw)
+        return None if referrer is None else self._creator_coid(referrer)
 
     def _creator_coid(self, txid: str) -> str | None:
         """The first ``cl_ord_id`` along the ``refid`` chain from order ``txid``; see ``own_stops``.

@@ -1272,13 +1272,26 @@ def tick(
                         pack_intent_refused[armed.pack_id] = cleared
                         print("exit held: the strategy's stop could not be confirmed cancelled", flush=True)
                         exit_sell = None
-                    elif cleared[0] <= 0:
-                        # The base the venue lost while the stop was cancelled
-                        # covers what is owned: that stop filled. It is
-                        # journaled from the venue's fills, never sold again.
-                        exit_sell = None
                     else:
-                        exit_sell = cleared[0]
+                        sellable, after = cleared
+                        stop_sold = _stop_sold_since_cancel(
+                            home, identity, arm_fills, *_fills_named_as(venue_obj, after.recent_fills or [], armed.pair)
+                        )
+                        if isinstance(stop_sold, str):
+                            # A sell since the cancel may be this arm's stop, and
+                            # neither the fills nor the balance can say: nothing
+                            # is sold. The next tick reads the sell again.
+                            pack_intent_refused[armed.pack_id] = OWNERSHIP_AMBIGUOUS
+                            print(f"exit held: {stop_sold}; checked again next tick", flush=True)
+                            exit_sell = None
+                        elif stop_sold >= owned or min(sellable, owned - stop_sold) <= 0:
+                            # The arm's stop sold what is owned as the exit began
+                            # (its fills say so even when other base arrived), or
+                            # the base the venue lost covers it. It is journaled
+                            # from the venue's fills, never sold again.
+                            exit_sell = None
+                        else:
+                            exit_sell = min(sellable, owned - stop_sold)
                 else:
                     try:
                         venue_obj.cancel_stops(armed.pair)
@@ -2012,7 +2025,7 @@ def _close_locked(
 
     base, _quote = _base_quote(pair)
     fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
-    seen_stop_ids, stop_fill_qty = _stop_fills_for(home, identity, fills)
+    _seen_stop_ids, stop_fill_qty = _stop_fills_for(home, identity, fills)
     journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
     if journal_qty > 0 and unresolved_sells:
         # The venue could not say which pair a sell was on, so it may be this
@@ -2043,21 +2056,15 @@ def _close_locked(
         sellable, after = cancelled
 
         after_fills, after_unresolved = _fills_named_as(venue_obj, after.recent_fills or [], pair)
-        if after_unresolved:
-            # A sell the venue could not place on a pair showed after the stop was
-            # cancelled. It may be this arm's stop filling first, and the base
-            # balance cannot tell it from base that arrived meanwhile, so nothing
-            # is sold. The stop stays cancelled and new buys stay off; the next
-            # tick checks the sell again and re-places the stop if it is needed.
-            print("close held: the venue could not say which pair a sell was on", flush=True)
+        new_stop_qty = _stop_sold_since_cancel(home, identity, fills, after_fills, after_unresolved)
+        if isinstance(new_stop_qty, str):
+            # A sell that showed after the stop was cancelled may be this arm's
+            # stop filling first, and the base balance cannot tell it from base
+            # that arrived meanwhile, so nothing is sold. The stop stays
+            # cancelled and new buys stay off; the next tick checks the sell
+            # again and re-places the stop if it is needed.
+            print(f"close held: {new_stop_qty}", flush=True)
             return ClosePositionResult(code=CLOSE_HELD, effect="changed", mode=mode)
-        # A stop fill first seen after the cancel sold units this arm owned, even
-        # when other base arrived meanwhile and the balance did not drop. Fills
-        # seen before the cancel are already off ``owned``, so they are not
-        # taken off again.
-        _new_ids, new_stop_qty = _stop_fills_for(
-            home, identity, [f for f in after_fills if getattr(f, "id", "") not in seen_stop_ids]
-        )
         if new_stop_qty > 0 and new_stop_qty >= owned and new_stop_qty < attributed:
             # The stop sold all the balance showed of the position, but the
             # journal attributes more. A balance short of the journal is no
@@ -2242,6 +2249,36 @@ def _sellable_after(after: Any, *, base: str, owned: Decimal, external: Decimal)
     """What may be sold once the stops are gone: ``owned``, less base the venue lost meanwhile."""
     sellable = min(owned, max(_snapshot_balances(after).get(base, Decimal(0)) - external, Decimal(0)))
     return sellable, after
+
+
+def _stop_sold_since_cancel(
+    home: Path, identity: OwnershipIdentity, before: list, after_fills: list, after_unresolved: list[str]
+) -> Decimal | str:
+    """What this arm's stops sold between the snapshots before and after the cancel, or why it is not known.
+
+    ``before`` holds the fills of the snapshot taken before the cancel, and
+    ``after_fills`` and ``after_unresolved`` those of the one after it, both
+    named as the pair (``_fills_named_as``). What ``before`` sold is already
+    off what the caller owns. A stop fill first seen after the cancel sold
+    units the arm owned even when other base arrived meanwhile and the
+    balance did not drop, or when the venue held base for the resting stop
+    and the cancel released it: its quantity is returned, so the caller
+    takes it off what it sells rather than trust the balance.
+
+    A sell after the cancel the venue could not place on a pair, or a new
+    sell on the pair it could not link to an order
+    (``_unrecorded_unlinked_sell``), may be that stop too, and nothing tells
+    how much it sold: the reason is returned instead, and the caller sells
+    nothing.
+    """
+    if after_unresolved:
+        return "the venue could not say which pair a sell was on"
+    seen = {getattr(f, "id", "") for f in before}
+    new_fills = [f for f in after_fills if getattr(f, "id", "") not in seen]
+    if _unrecorded_unlinked_sell(home, identity, new_fills):
+        return "a sell on the pair since the stop was cancelled is not linked to an order"
+    _ids, qty = _stop_fills_for(home, identity, new_fills)
+    return qty
 
 
 def _own_order_coids(

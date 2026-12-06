@@ -15,13 +15,20 @@ Kraken and Coinbase ``cancel_stops`` take the arm's order coids (``own``):
   gone;
 * a stop read that is not complete is never an empty book: a malformed
   Kraken OpenOrders reply, or a Coinbase list that is malformed or still
-  says ``has_next`` at its bound, raises before or after the cancel.
+  says ``has_next`` at its bound, raises before or after the cancel;
+* neither is a row of the arm's that cannot be told from a stop or
+  cancelled: a Kraken order with no order type and no trigger price, a
+  Coinbase stop with no ``order_id``, an unreadable ``stop_price`` or no
+  ``order_configuration``. Such a row of someone else's is left alone.
 
 ``run.tick``'s exit sells only after that confirmation. Otherwise it holds
 the exit, journals ``intent_refused: stop_cancel_failed`` and Operations
 raises a warning, as the close already did. Base the venue lost while the
-stop was cancelled comes off what is sold. The close leaves the person's
-stops too, and no longer refuses because of them.
+stop was cancelled comes off what is sold, and so does what the arm's stop
+sold since the snapshot before the cancel, even when base arrived
+meanwhile or the cancel released a hold Coinbase keeps out of
+``available_balance``. The close leaves the person's stops too, and no
+longer refuses because of them.
 
 Both adapters run over fake transports that answer as the venues document.
 The release gate is patched in-process (``live_capable_release``);
@@ -189,11 +196,16 @@ class _KrakenBook(FakeKrakenTransport):
     order to the closed book (``cancel``: ``accept``), answers an error body
     (``refuse``), or answers that the cancel is pending and leaves the order
     open (``pending``). With ``fills_on_cancel`` the stop first executes that
-    much, as a stop can between the tick's read and its cancel. A market sell
-    executes in full, moves the balance and adds a trade. ``incomplete``
-    makes Get Open Orders answer ``incomplete_reply`` instead of the book:
-    on every read (``always``) or once a cancel has been applied
-    (``after_cancel``).
+    much, as a stop can between the tick's read and its cancel; with
+    ``unlinked_fill`` that trade names an order Query Orders does not show.
+    A market sell executes in full, moves the balance and adds a trade. With
+    ``arrives_on_cancel`` that much base lands in the account as the cancel
+    is applied (a deposit, or another order settling), so the balance does
+    not show what the stop sold. ``incomplete`` makes Get Open Orders answer
+    ``incomplete_reply`` instead of the book: on every read (``always``) or
+    once a cancel has been applied (``after_cancel``). ``ambiguous`` makes
+    the unfiltered Get Open Orders show the arm's stop (``arm_txid``) open
+    and rewritten by ``ambiguous_shape``, at the same two moments.
     """
 
     def __init__(self, *, base: Decimal, open_rows: dict[str, dict], closed_rows: dict[str, dict]) -> None:
@@ -209,6 +221,11 @@ class _KrakenBook(FakeKrakenTransport):
         self.fills_on_cancel = Decimal(0)
         self.incomplete: str | None = None
         self.incomplete_reply: dict = {}
+        self.arrives_on_cancel = Decimal(0)
+        self.unlinked_fill = False
+        self.ambiguous: str | None = None
+        self.ambiguous_shape = "no_ordertype"
+        self.arm_txid = ""
         self._cancel_applied = False
         self._txids = 0
 
@@ -218,9 +235,13 @@ class _KrakenBook(FakeKrakenTransport):
             return super().post(url, form, headers)
         self.calls.append(KrakenCall(url=url, form=dict(form), headers=dict(headers)))
         if endpoint == "OpenOrders":
-            if self.incomplete == "always" or (self.incomplete == "after_cancel" and self._cancel_applied):
+            if self._now(self.incomplete):
                 return json.loads(json.dumps(self.incomplete_reply))
-            return {"error": [], "result": {"open": self._filtered(self.open_rows, form)}}
+            rows = self._filtered(self.open_rows, form)
+            if self._now(self.ambiguous) and "cl_ord_id" not in form and "userref" not in form:
+                arm = self.open_rows.get(self.arm_txid) or self.closed_rows[self.arm_txid]
+                rows[self.arm_txid] = KRAKEN_AMBIGUOUS[self.ambiguous_shape]({**arm, "status": "open"})
+            return {"error": [], "result": {"open": rows}}
         if endpoint == "ClosedOrders":
             rows = self._filtered(self.closed_rows, form)
             return {"error": [], "result": {"closed": rows, "count": len(rows)}}
@@ -233,6 +254,9 @@ class _KrakenBook(FakeKrakenTransport):
         if endpoint == "CancelOrder":
             return self._cancel(form["txid"])
         return self._add_order(form)
+
+    def _now(self, when: str | None) -> bool:
+        return when == "always" or (when == "after_cancel" and self._cancel_applied)
 
     def cancels(self) -> list[str]:
         return [c.form["txid"] for c in self.calls if c.url.endswith("/CancelOrder")]
@@ -253,7 +277,10 @@ class _KrakenBook(FakeKrakenTransport):
         if row is None:
             return {"error": ["EOrder:Unknown order"]}
         if self.fills_on_cancel > 0:
-            self._execute(txid, self.fills_on_cancel, ordertype="stop-loss")
+            self._execute(
+                "OUNSEEN-AAAAA-BBBBBB" if self.unlinked_fill else txid, self.fills_on_cancel, ordertype="stop-loss"
+            )
+        self.balances[K_BASE] = str(Decimal(self.balances[K_BASE]) + self.arrives_on_cancel)
         self.closed_rows[txid] = {**row, "status": "canceled", "vol_exec": str(self.fills_on_cancel)}
         self._cancel_applied = True
         return {"error": [], "result": {"count": 1}}
@@ -370,7 +397,8 @@ class _CoinbaseBook(FakeCoinbaseTransport):
     ``CANCEL_QUEUED``; ``omit`` answers no result for it; ``bare`` answers
     ``{"success": true}`` with no ``results``; any other value is a documented
     ``failure_reason`` (``ORDER_IS_FULLY_FILLED`` also executes the stop). With
-    ``fills_on_cancel`` the stop first executes that much. A market IOC sell
+    ``fills_on_cancel`` the stop first executes that much; with
+    ``unlinked_fill`` that fill names an order List Orders does not show. A market IOC sell
     executes in full, moves the balance and adds a fill. A request to the
     undocumented ``orders/cancel`` is recorded and answered as the generic
     fake answers any post, and changes nothing. ``incomplete`` makes List
@@ -378,7 +406,12 @@ class _CoinbaseBook(FakeCoinbaseTransport):
     (``incomplete_page``: ``more_pages`` says ``has_next`` with a cursor on
     every page, ``no_cursor`` says ``has_next`` without one, ``malformed``
     has no order list): on every such read (``always``) or once a cancel has
-    been applied (``after_cancel``).
+    been applied (``after_cancel``). ``ambiguous`` makes those reads show the
+    arm's stop (``arm_client``) as ``OPEN`` and rewritten by
+    ``ambiguous_shape``, at the same two moments. ``arrives_on_cancel`` lands
+    that much base as an accepted cancel is applied. With ``holds`` the
+    accounts answer the documented ``available_balance``: base held by a
+    resting sell order is not available.
     """
 
     def __init__(self, *, base: Decimal, rows: list[dict]) -> None:
@@ -399,6 +432,12 @@ class _CoinbaseBook(FakeCoinbaseTransport):
         self.fills_on_cancel = Decimal(0)
         self.incomplete: str | None = None
         self.incomplete_page = "more_pages"
+        self.ambiguous: str | None = None
+        self.ambiguous_shape = "no_order_id"
+        self.arm_client = ""
+        self.arrives_on_cancel = Decimal(0)
+        self.unlinked_fill = False
+        self.holds = False
         self._cancel_applied = False
 
     def get(self, url: str, headers: dict[str, str]) -> dict:
@@ -418,7 +457,11 @@ class _CoinbaseBook(FakeCoinbaseTransport):
                     if name in query
                 )
             ]
-            if "product_ids" in query and "order_status" in query and self._reads_incomplete():
+            if "product_ids" in query and "order_status" in query and self._now(self.ambiguous):
+                arm = next(dict(r) for r in self.order_rows if r["client_order_id"] == self.arm_client)
+                rows = [r for r in rows if r["client_order_id"] != self.arm_client]
+                rows.append(COINBASE_AMBIGUOUS[self.ambiguous_shape](json.loads(json.dumps(arm | {"status": "OPEN"}))))
+            if "product_ids" in query and "order_status" in query and self._now(self.incomplete):
                 return {
                     "more_pages": {"orders": rows, "has_next": True, "cursor": "next-page"},
                     "no_cursor": {"orders": rows, "has_next": True},
@@ -432,8 +475,8 @@ class _CoinbaseBook(FakeCoinbaseTransport):
             self.calls.append(CoinbaseCall(method="GET", url=url, headers=dict(headers)))
             return {
                 "accounts": [
-                    {"currency": asset, "available_balance": {"value": str(value), "currency": asset}}
-                    for asset, value in self.balances.items()
+                    {"currency": asset, "available_balance": {"value": str(self._available(asset)), "currency": asset}}
+                    for asset in self.balances
                 ]
             }
         return super().get(url, headers)
@@ -469,8 +512,26 @@ class _CoinbaseBook(FakeCoinbaseTransport):
             },
         }
 
-    def _reads_incomplete(self) -> bool:
-        return self.incomplete == "always" or (self.incomplete == "after_cancel" and self._cancel_applied)
+    def _now(self, when: str | None) -> bool:
+        return when == "always" or (when == "after_cancel" and self._cancel_applied)
+
+    def _available(self, asset: str) -> Decimal:
+        """The balance, less (with ``holds``) what resting sells on the pair hold of it."""
+        if not self.holds or asset != C_BASE:
+            return self.balances[asset]
+        held = sum(
+            (
+                Decimal(r["order_configuration"]["stop_limit_stop_limit_gtc"]["base_size"])
+                - Decimal(r.get("filled_size") or "0")
+                for r in self.order_rows
+                if r["product_id"] == C_PAIR
+                and r["side"] == "SELL"
+                and r["status"] not in {"FILLED", "CANCELLED", "EXPIRED", "FAILED"}
+                and "stop_limit_stop_limit_gtc" in r["order_configuration"]
+            ),
+            Decimal(0),
+        )
+        return self.balances[asset] - held
 
     def cancels(self) -> list[list[str]]:
         return [list(c.body["order_ids"]) for c in self.calls if c.method == "POST" and "cancel" in c.url]
@@ -499,7 +560,11 @@ class _CoinbaseBook(FakeCoinbaseTransport):
             if self.cancel in {"accept", "queued"}:
                 if self.fills_on_cancel > 0:
                     row["filled_size"] = str(self.fills_on_cancel)
-                    self._execute(row, self.fills_on_cancel)
+                    self._execute(
+                        row | {"order_id": "order-not-listed"} if self.unlinked_fill else row, self.fills_on_cancel
+                    )
+                if self.cancel == "accept":
+                    self.balances[C_BASE] += self.arrives_on_cancel
                 row["status"] = "CANCELLED" if self.cancel == "accept" else "CANCEL_QUEUED"
                 self._cancel_applied = self._cancel_applied or self.cancel == "accept"
                 results.append(
@@ -637,6 +702,7 @@ class _KrakenLive(_Live):
         super().__init__(home, arm_stop=arm_stop)
         self.book = _kraken_book(self.qty, arm_stop=arm_stop)
         self.arm_txid = K_ARM_STOP if arm_stop == "entry" else K_REPAIRED
+        self.book.arm_txid = self.arm_txid
         self.clock = _KrakenClock()
 
     def make_venue(self) -> KrakenVenue:
@@ -677,6 +743,20 @@ class _KrakenLive(_Live):
         self.book.incomplete = when
         self.book.incomplete_reply = KRAKEN_INCOMPLETE[shape]
 
+    def show_the_arms_stop_ambiguously(self, when: str, shape: str) -> None:
+        self.book.ambiguous = when
+        self.book.ambiguous_shape = shape
+
+    def arrive_on_cancel(self, qty: Decimal) -> None:
+        self.book.arrives_on_cancel = qty
+
+    def report_the_stop_fill_unlinked(self) -> None:
+        self.book.unlinked_fill = True
+
+    def rest_someone_elses_unclassifiable_order(self) -> None:
+        row = KRAKEN_AMBIGUOUS["no_ordertype"](_kraken_stop(Decimal(7)))
+        self.book.open_rows["OHAND4-AAAAA-BBBBBB"] = row
+
     def base(self) -> Decimal:
         return Decimal(self.book.balances[K_BASE])
 
@@ -689,6 +769,7 @@ class _CoinbaseLive(_Live):
         self.book = _coinbase_book(self.qty, arm_stop=arm_stop)
         entry_coid = _coid("coinbase", C_PAIR, "entry", ENTRY_BAR)
         self.arm_client = entry_coid + "_stop" if arm_stop == "entry" else _coid("coinbase", C_PAIR, "stop", 3 * H)
+        self.book.arm_client = self.arm_client
 
     def make_venue(self) -> CoinbaseVenue:
         return _coinbase_venue(self.book)
@@ -743,6 +824,23 @@ class _CoinbaseLive(_Live):
         self.book.incomplete = when
         self.book.incomplete_page = shape
 
+    def show_the_arms_stop_ambiguously(self, when: str, shape: str) -> None:
+        self.book.ambiguous = when
+        self.book.ambiguous_shape = shape
+
+    def arrive_on_cancel(self, qty: Decimal) -> None:
+        self.book.arrives_on_cancel = qty
+
+    def report_the_stop_fill_unlinked(self) -> None:
+        self.book.unlinked_fill = True
+
+    def rest_someone_elses_unclassifiable_order(self) -> None:
+        row = COINBASE_AMBIGUOUS["no_configuration"](_coinbase_stop("their-own-order", Decimal(7)))
+        self.book.order_rows.append(row)
+
+    def hold_resting_base(self) -> None:
+        self.book.holds = True
+
     def base(self) -> Decimal:
         return self.book.balances[C_BASE]
 
@@ -761,6 +859,52 @@ KRAKEN_INCOMPLETE = {
 INCOMPLETE_READS = [
     *(pytest.param("kraken", shape, id=f"kraken-{shape}") for shape in KRAKEN_INCOMPLETE),
     *(pytest.param("coinbase", shape, id=f"coinbase-{shape}") for shape in ("more_pages", "no_cursor", "malformed")),
+]
+
+
+def _kraken_without_ordertype(row: dict) -> dict:
+    row = json.loads(json.dumps(row))
+    del row["descr"]["ordertype"]
+    row["stopprice"] = row["descr"]["price"] = "0.00000000"
+    return row
+
+
+def _kraken_blank_ordertype(row: dict) -> dict:
+    row = json.loads(json.dumps(row))
+    row["descr"]["ordertype"] = ""
+    del row["stopprice"], row["descr"]["price"]
+    return row
+
+
+def _coinbase_without_order_id(row: dict) -> dict:
+    return {**row, "order_id": ""}
+
+
+def _coinbase_unreadable_trigger(row: dict) -> dict:
+    row = json.loads(json.dumps(row))
+    row["order_configuration"]["stop_limit_stop_limit_gtc"]["stop_price"] = ""
+    return row
+
+
+def _coinbase_without_configuration(row: dict) -> dict:
+    row = {key: value for key, value in row.items() if key != "order_configuration"}
+    return {**row, "filled_size": row.get("filled_size") or "0"}
+
+
+# A row that may be the arm's stop but cannot be told from one, or cancelled.
+# Kraken: an order of the arm's on the pair, with a readable volume, but no
+# order type (left out, or blank) and no trigger price. Coinbase: the arm's
+# stop without an ``order_id``, with a stop configuration whose ``stop_price``
+# cannot be read, or with no ``order_configuration`` at all.
+KRAKEN_AMBIGUOUS = {"no_ordertype": _kraken_without_ordertype, "blank_ordertype": _kraken_blank_ordertype}
+COINBASE_AMBIGUOUS = {
+    "no_order_id": _coinbase_without_order_id,
+    "unreadable_trigger": _coinbase_unreadable_trigger,
+    "no_configuration": _coinbase_without_configuration,
+}
+AMBIGUOUS_ROWS = [
+    *(pytest.param("kraken", shape, id=f"kraken-{shape}") for shape in KRAKEN_AMBIGUOUS),
+    *(pytest.param("coinbase", shape, id=f"coinbase-{shape}") for shape in COINBASE_AMBIGUOUS),
 ]
 
 
@@ -1146,3 +1290,175 @@ def test_a_complete_stop_read_with_no_stop_lets_the_close_sell_what_the_arm_owns
     assert (result.code, result.ok) == ("close_pending", True)
     assert live.cancelled() == []
     assert (live.sells(), live.base()) == ([live.qty], EXTERNAL)
+
+
+# ---- a row that could be the arm's stop is never "no stop" --------------------------------
+
+
+@pytest.mark.parametrize(("venue", "shape"), AMBIGUOUS_ROWS)
+def test_an_unclassifiable_row_of_the_arm_before_the_cancel_holds_the_exit_and_cancels_nothing(live_env, venue, shape):
+    live = _live(live_env, venue)
+    live.show_the_arms_stop_ambiguously("always", shape)
+
+    assert live.tick(EXIT) == 0
+
+    assert live.cancelled() == []
+    assert live.arm_stop_resting(), "the stop still protects what the arm owns"
+    _held_for_an_unconfirmed_stop(live, live_env)
+
+
+@pytest.mark.parametrize(("venue", "shape"), AMBIGUOUS_ROWS)
+def test_an_unclassifiable_row_of_the_arm_after_the_cancel_holds_the_exit(live_env, venue, shape):
+    live = _live(live_env, venue)
+    live.show_the_arms_stop_ambiguously("after_cancel", shape)
+
+    assert live.tick(EXIT) == 0
+
+    assert live.cancelled() == live.arm_cancel_ids(), "the cancel was applied, but the read after it is ambiguous"
+    _held_for_an_unconfirmed_stop(live, live_env)
+
+
+@pytest.mark.parametrize("when", ["always", "after_cancel"])
+@pytest.mark.parametrize(("venue", "shape"), AMBIGUOUS_ROWS)
+def test_an_unclassifiable_row_of_the_arm_refuses_the_close_and_sells_nothing(live_env, venue, shape, when):
+    live = _live(live_env, venue)
+    live.show_the_arms_stop_ambiguously(when, shape)
+
+    result = live.close()
+
+    assert (result.code, result.ok) == (run.STOP_CANCEL_FAILED, False)
+    assert live.cancelled() == ([] if when == "always" else live.arm_cancel_ids())
+    assert (live.sells(), live.base()) == ([], live.qty + EXTERNAL)
+    assert live.owned() == live.qty
+
+
+@VENUES
+def test_an_unclassifiable_order_of_someone_else_leaves_the_exit_selling_what_the_arm_owns(live_env, venue):
+    live = _live(live_env, venue)
+    live.rest_someone_elses_unclassifiable_order()
+
+    assert live.tick(EXIT) == 0
+
+    assert live.cancelled() == live.arm_cancel_ids()
+    assert (live.sells(), live.base()) == ([live.qty], EXTERNAL)
+    detail = _record_at(live_env, _bar_ts(EXIT))["detail"]
+    assert (detail["reason"], detail["intent_refused"]) == ("exit", None)
+
+
+@VENUES
+def test_an_unclassifiable_order_of_someone_else_leaves_the_close_selling_what_the_arm_owns(live_env, venue):
+    live = _live(live_env, venue)
+    live.rest_someone_elses_unclassifiable_order()
+
+    result = live.close()
+
+    assert (result.code, result.ok) == ("close_pending", True)
+    assert live.cancelled() == live.arm_cancel_ids()
+    assert (live.sells(), live.base()) == ([live.qty], EXTERNAL)
+
+
+# ---- a stop fill since the cancel comes off the sale, whatever the balance shows ----------
+
+
+@pytest.fixture
+def held_coinbase(live_env) -> _CoinbaseLive:
+    """Coinbase holds the base of a resting sell out of ``available_balance``.
+
+    The external units are free and all the arm owns is held by its stop. When the stop
+    executes part of it as it is cancelled, the cancel releases the rest: the available
+    balance rises, so only the stop's fill says how much is left to sell.
+    """
+    live = _live(live_env, "coinbase")
+    live.only_the_arms_stop_rests()
+    live.hold_resting_base()
+    return live
+
+
+def test_the_exit_sells_only_what_a_partial_stop_fill_left_when_the_cancel_releases_a_hold(held_coinbase):
+    live = held_coinbase
+    filled = live.qty * Decimal("0.4")
+    live.fill_on_cancel(filled)
+
+    assert live.tick(EXIT) == 0
+
+    assert live.sells() == [live.qty - filled]
+    assert live.base() == EXTERNAL, "the external units are untouched"
+
+    assert live.tick(AFTER) == 0  # the stop's fill and the exit settle from the venue's records
+
+    assert (live.owned(), live.sells(), live.base()) == (0, [live.qty - filled], EXTERNAL)
+
+
+def test_the_close_sells_only_what_a_partial_stop_fill_left_when_the_cancel_releases_a_hold(held_coinbase):
+    live = held_coinbase
+    filled = live.qty * Decimal("0.4")
+    live.fill_on_cancel(filled)
+
+    result = live.close()
+
+    assert (result.code, result.ok) == ("close_pending", True)
+    assert (live.sells(), live.base()) == ([live.qty - filled], EXTERNAL)
+
+
+@VENUES
+def test_a_full_stop_fill_masked_by_arriving_base_leaves_the_exit_nothing_to_sell(live_env, venue):
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    live.fill_on_cancel(live.qty)  # the stop executed all of it before its cancel landed
+    live.arrive_on_cancel(live.qty)  # and as much base arrived meanwhile: the balance did not drop
+
+    assert live.tick(EXIT) == 0
+
+    assert (live.sells(), live.base()) == ([], EXTERNAL + live.qty), "no second sell of the stop's units"
+
+    assert live.tick(AFTER) == 0  # the stop's fill settles from the venue's records
+
+    assert (live.owned(), live.sells(), live.base()) == (0, [], EXTERNAL + live.qty)
+
+
+@VENUES
+def test_a_full_stop_fill_masked_by_arriving_base_leaves_the_close_nothing_to_sell(live_env, venue):
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    live.fill_on_cancel(live.qty)
+    live.arrive_on_cancel(live.qty)
+
+    result = live.close()
+
+    assert (result.code, result.ok) == (run.CLOSED_BY_STOP, True)
+    assert (live.sells(), live.base()) == ([], EXTERNAL + live.qty)
+
+
+@VENUES
+def test_a_sell_since_the_cancel_that_names_no_known_order_holds_the_exit(live_env, venue):
+    """The stop executed all of it as it was cancelled, base arrived meanwhile, and the
+    venue cannot say which order the sell executed: nothing tells how much the arm sold."""
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    live.fill_on_cancel(live.qty)
+    live.arrive_on_cancel(live.qty)
+    live.report_the_stop_fill_unlinked()
+
+    assert live.tick(EXIT) == 0
+
+    assert (live.sells(), live.base()) == ([], EXTERNAL + live.qty), "nothing is sold on a sell it cannot place"
+    detail = _record_at(live_env, _bar_ts(EXIT))["detail"]
+    assert (detail["reason"], detail["intent_refused"], detail["exit_qty"]) == ("exit", run.OWNERSHIP_AMBIGUOUS, "0")
+
+    assert live.tick(AFTER) == 0  # the next tick holds the sell for an operator; still nothing is sold
+
+    assert (live.sells(), live.base()) == ([], EXTERNAL + live.qty)
+
+
+@VENUES
+def test_a_sell_since_the_cancel_that_names_no_known_order_holds_the_close(live_env, venue):
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    live.fill_on_cancel(live.qty)
+    live.arrive_on_cancel(live.qty)
+    live.report_the_stop_fill_unlinked()
+
+    result = live.close()
+
+    assert (result.code, result.ok) == (run.CLOSE_HELD, False)
+    assert (live.sells(), live.base()) == ([], EXTERNAL + live.qty)
