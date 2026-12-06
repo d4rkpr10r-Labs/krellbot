@@ -80,10 +80,23 @@ export type DeploymentRecordRow = {
   last_execution_summary: string;
 };
 
+/**
+ * A fill the engine keeps back because it names a stop the operator resolved
+ * without fill IDs: the earlier answer may already count some or all of it.
+ */
+export type HeldStopFill = {
+  fill_id: string;
+  stop_order_id: string;
+  /** The fill's quantity, a plain positive decimal string. */
+  qty: string;
+};
+
 export type UnresolvedOrderRow = {
   client_order_id: string;
   age_seconds: number | null;
   last_lookup_result: string;
+  /** Present only on the hold that keeps back a fill of a resolved stop. */
+  held_fill?: HeldStopFill;
 };
 
 /** One raw journal record from GET /api/v1/journal (CLI journal parity). */
@@ -478,11 +491,36 @@ function adaptUnresolvedOrder(raw: unknown): UnresolvedOrderRow | null {
       : typeof obj.age_seconds === "number" && Number.isFinite(obj.age_seconds)
         ? obj.age_seconds
         : null;
-  return {
+  const row: UnresolvedOrderRow = {
     client_order_id: obj.client_order_id,
     age_seconds: age,
     last_lookup_result: obj.last_lookup_result,
   };
+  const held = adaptHeldStopFill(obj.held_fill);
+  if (held !== null) {
+    row.held_fill = held;
+  }
+  return row;
+}
+
+const PLAIN_POSITIVE_DECIMAL = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
+
+function adaptHeldStopFill(raw: unknown): HeldStopFill | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const { fill_id, stop_order_id, qty } = obj;
+  if (typeof fill_id !== "string" || !fill_id) {
+    return null;
+  }
+  if (typeof stop_order_id !== "string" || !stop_order_id) {
+    return null;
+  }
+  if (typeof qty !== "string" || !PLAIN_POSITIVE_DECIMAL.test(qty) || !/[1-9]/.test(qty)) {
+    return null;
+  }
+  return { fill_id, stop_order_id, qty };
 }
 
 function adaptSubset(raw: unknown): Readonly<Record<string, string | number | boolean>> {
