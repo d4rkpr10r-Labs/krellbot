@@ -140,6 +140,17 @@
   white-space: nowrap;
 }
 
+/* A held stop fill (M46.F8): a plain tag under the hold ID, never caution-colored. */
+
+.kbot-ops__unresolved .kbot-ops__unresolved-kind {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--font-ui, "Manrope", system-ui, -apple-system, "Segoe UI", sans-serif);
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  color: var(--muted, #abc4d8);
+}
+
 /* Operator resolve (M28.22): neutral controls, never success-colored. */
 
 .kbot-ops__unresolved .kbot-ops__unresolved-feedback {
@@ -185,6 +196,37 @@
 .kbot-ops__unresolved .kbot-ops__unresolved-resolve-help {
   margin: 0;
   font-size: var(--font-size-sm);
+  line-height: 1.5;
+  color: var(--muted, #abc4d8);
+}
+
+.kbot-ops__unresolved .kbot-ops__unresolved-held-facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14ch, 1fr));
+  gap: 8px 16px;
+  min-width: 0;
+}
+
+.kbot-ops__unresolved .kbot-ops__unresolved-held-facts dt {
+  font-size: var(--font-size-xs);
+  color: var(--muted, #abc4d8);
+}
+
+.kbot-ops__unresolved .kbot-ops__unresolved-held-facts dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.kbot-ops__unresolved .kbot-ops__unresolved-held-facts code {
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
+  font-size: var(--font-size-sm);
+  color: var(--text, #e9f0f5);
+}
+
+.kbot-ops__unresolved .kbot-ops__unresolved-resolve-hint {
+  margin: -4px 0 0 26px;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
   color: var(--muted, #abc4d8);
 }
@@ -270,6 +312,14 @@
   .kbot-ops__unresolved .kbot-ops__unresolved-resolve-submit,
   .kbot-ops__unresolved .kbot-ops__unresolved-resolve-choice,
   .kbot-ops__unresolved .kbot-ops__unresolved-resolve-field input {
+    min-height: 44px;
+  }
+
+  /* The shell's `.kbot-shell input:not(...)` rule (0,3,1) sets 34px and beat
+     the rule above; the same :not() pair outranks it. */
+  .kbot-ops__unresolved
+    .kbot-ops__unresolved-resolve-field
+    input:not([type="checkbox"]):not([type="radio"]) {
     min-height: 44px;
   }
 }
