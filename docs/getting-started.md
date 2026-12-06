@@ -233,18 +233,22 @@ To roll back, install the previous archive again. When the home holds only
 paper and prediction state, the previous build reads it as it is, with one
 exception below. A home with live state follows [Downgrades](#downgrades).
 
-If you saved **Settings → Agents & limits** in the newer build, builds that
-predate its policy file format (v0.9.9 and earlier) keep the file but cannot
-use it:
+If you saved **Settings → Agents & limits** in the newer build and roll back
+to v0.9.9, v0.9.9 keeps the file but cannot read its format. Releases before
+v0.9.9 have not been checked.
 
-- Status and disarm still work, but a new paper arm is refused with "user
-  policy file is invalid; fail closed", and Settings will not save limits.
+- In v0.9.9, status and disarm still work, but a new paper arm is refused
+  with "user policy file is invalid; fail closed", and Settings will not save
+  limits.
 - Installing the newer build again, without resetting anything, reads the
   file as you saved it: your limits are kept and paper arming works. This is
   the tested path.
-- To arm in the older build instead, open **Settings → Agents & limits** and
-  press **Reset to default limits**. That replaces your limits with the older
-  build's defaults, so set them again there.
+- To arm in v0.9.9 instead, open **Settings → Agents & limits** and press
+  **Reset to default limits**. This rewrites the file with v0.9.9's default
+  limits (three agent arms at once, for example), so your own limits are
+  gone and you set them again there. After the reset, v0.9.9 arms on paper,
+  and the newer build, if you install it again, reads the reset file. This
+  was checked by hand on a copy of a home; the upgrade test does not cover it.
 
 ### Downgrades
 
