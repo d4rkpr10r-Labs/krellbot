@@ -301,19 +301,16 @@
   min-width: 0;
 }
 
+/* Editor actions are the shared pills (shell.css): secondary by default,
+ * Save the one primary. Height, shape, label size and fill come from there. */
 .kbot-strategy-editor .kbot-strategy-editor__action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 34px;
-  padding: 6px 14px;
-  border-radius: 7px;
-  font-size: var(--font-size-sm);
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
-  background: color-mix(in srgb, var(--panel, #18354a) 40%, var(--surface, #14222e));
   border: 1px solid var(--line, #22465d);
   color: var(--text, #e9f0f5);
 }
@@ -344,17 +341,17 @@
   border-color: color-mix(in srgb, var(--sage, #b3dda8) 92%, #ffffff);
 }
 
-/* Seafoam supports the secondary inspection action (Validate). */
+/* Seafoam supports the secondary inspection action (Validate): a ghost
+ * pill with a seafoam-tinted border. */
 .kbot-strategy-editor .kbot-strategy-editor__action--secondary {
-  background: color-mix(in srgb, var(--seafoam, #a8d8d1) 10%, var(--surface, #14222e));
   border-color: color-mix(in srgb, var(--seafoam, #a8d8d1) 45%, var(--line, #22465d));
   color: var(--text, #e9f0f5);
 }
 
-/* Arm is a deliberate activation step, never a success-colored button. */
+/* Arm is a deliberate activation step, never a success-colored button: a
+ * ghost pill with a coral-tinted border. */
 .kbot-strategy-editor .kbot-strategy-editor__action--arm {
   font-weight: 700;
-  background: color-mix(in srgb, var(--panel, #18354a) 60%, var(--surface, #14222e));
   border-color: color-mix(in srgb, var(--coral, #cc9689) 30%, var(--line, #22465d));
 }
 
@@ -592,6 +589,9 @@
   overflow-wrap: anywhere;
 }
 
+/* Use is a secondary pill (shell.css). The 34px floor keeps a crushed
+ * track from shrinking it; the pill's own padding and line make it the
+ * shared 44px: 12px + 18px + 12px + two 1px borders. */
 .kbot-strategy-editor .kbot-starter-picker__action {
   grid-area: action;
   display: inline-flex;
@@ -603,13 +603,11 @@
   width: max-content;
   max-width: none;
   min-height: 34px;
-  padding: 6px 12px;
-  border-radius: 7px;
-  font-size: var(--font-size-sm);
+  padding: var(--space-3) var(--space-5);
+  line-height: 18px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
-  background: color-mix(in srgb, var(--panel, #18354a) 40%, var(--surface, #14222e));
   border: 1px solid var(--line, #22465d);
   color: var(--text, #e9f0f5);
 }

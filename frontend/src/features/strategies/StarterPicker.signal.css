@@ -120,21 +120,23 @@
   color: var(--muted, #abc4d8);
 }
 
+/* Use is the shared primary pill (styles/shell.css): filled, 44px, with
+   the 15px/700 label. */
 .kbot-starter-picker--consumer .kbot-starter-picker__action {
   grid-area: action;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 44px;
+  min-height: var(--control-height, 44px);
   min-width: 72px;
-  padding: 8px 16px;
+  padding: 0 var(--space-5, 24px);
   border: 0;
-  border-radius: var(--radius-control, 7px);
+  border-radius: var(--radius-pill, 999px);
   background: var(--action-primary-bg, var(--sage, #b3dda8));
   color: var(--action-primary-text, #172a1d);
   font: inherit;
-  font-size: var(--font-size-sm);
-  font-weight: 650;
+  font-size: var(--control-font-size);
+  font-weight: var(--font-weight-action, 700);
   cursor: pointer;
 }
 

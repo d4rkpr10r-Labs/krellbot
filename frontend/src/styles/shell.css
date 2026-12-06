@@ -114,6 +114,12 @@
 .kbot-jobs__portal :focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+/* Text and links get a rounded ring; a button's ring follows its own
+   shape, so a focused pill stays a pill. */
+.kbot-shell :focus-visible:where(:not(button)),
+.kbot-jobs__portal :focus-visible:where(:not(button)) {
   border-radius: 4px;
 }
 
@@ -137,7 +143,7 @@
   background: color-mix(in srgb, var(--surface) 78%, var(--navy));
   border-bottom: 1px solid var(--line);
   border-radius: 0;
-  padding: 10px 22px;
+  padding: 9px 22px;
   backdrop-filter: blur(10px);
 }
 
@@ -182,13 +188,8 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-height: 34px;
-  padding: 5px 12px;
-  background: transparent;
   color: var(--muted);
   border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  font-size: var(--font-size-xs);
   font-weight: 600;
 }
 
@@ -205,6 +206,26 @@
   border-radius: 4px;
   padding: 1px 5px;
   letter-spacing: 0.04em;
+}
+
+/* Header controls are secondary pills: --control-height tall, no fill, a
+ * --control-font-size label. Doubling the shell class outranks the Krell
+ * button's own rule (krell.css) whatever the bundle order. A tighter side
+ * padding keeps every control on one row at laptop widths, and the brand
+ * bar's 9px padding keeps that row within 64px
+ * (e2e/shell-header-fit.spec.ts). */
+.kbot-shell .kbot-shell__brandbar :is(.kbot-shell__brand, .kbot-jobs__trigger, .kbot-krell__ask, .kbot-shell__palette-hint) {
+  min-height: var(--control-height);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font-size: var(--control-font-size);
+  font-weight: var(--font-weight-label);
+  padding: 0 var(--space-2);
+}
+
+/* The wordmark sits on no box: no line, no fill (M41.3). */
+.kbot-shell .kbot-shell__brandbar .kbot-shell__brand {
+  border: 0;
 }
 
 /* ============ status strip ============ */
@@ -328,6 +349,11 @@
   max-width: 56ch;
 }
 
+/* Strategies' Library toggle is a pill beside the page, not a full-width bar. */
+.kbot-shell__library-toggle {
+  justify-self: start;
+}
+
 .kbot-shell__workstation {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -428,25 +454,82 @@
   color: var(--sage);
 }
 
-/* ============ shared controls (buttons / inputs / selects) ============ */
+/* ============ buttons: one look, four variants (M41.6) ============
+ *
+ * Built on the M41.5 control tokens (docs/design-system.md, "Amendment
+ * 2026-11-30", Controls). Every button in the shell is a pill:
+ *
+ *   secondary    the default: a ghost pill, --control-height tall, with a
+ *                --control-font-size label;
+ *   primary      the one filled teal pill on a view, its label at
+ *                --font-weight-action;
+ *   destructive  a ghost pill in the danger tones;
+ *   compact      a --control-height-compact pill, only inside tables and
+ *                toolbars on Research, Studio, Operations and Deploy.
+ *
+ * The header's controls are secondary pills (header section). A
+ * button drawn as a text link keeps its link look at the secondary's
+ * height and label size. The first-run wizard sits outside the shell; its
+ * primary and secondary buttons take these same rules. Inputs, selects and
+ * textareas keep --radius-field. e2e/one-button-look.spec.ts counts the
+ * looks on the calm views.
+ */
 
-/* The base button look carries no specificity (:where), so any component
- * class, such as the wordmark's .kbot-shell__brand or a nav tab, wins over
- * it without !important (M41.3). The Jobs drawer is portaled to <body>, so
- * it names its own root. */
-:where(.kbot-shell, .kbot-jobs__portal) button {
-  background: color-mix(in srgb, var(--panel) 40%, var(--surface));
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  padding: 7px 13px;
-  min-height: 34px;
-  color: var(--text);
-  font-weight: 600;
-  font-size: var(--font-size-sm);
+/* secondary: the default ghost pill. The Jobs drawer is portaled to
+ * <body>, so it names its own root (M41.3). */
+:is(.kbot-shell, .kbot-jobs__portal) button,
+.kbot-first-run-wizard :is(.kbot-first-run-wizard__primary, .kbot-first-run-wizard__secondary) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-2);
+  min-height: var(--control-height);
+  padding: 0 var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--control-font-size);
+  font-weight: var(--font-weight-label);
+}
+
+/* AI connect's buttons drop their own 40px height for the shared one. */
+.kbot-shell .kbot-ai-connect :is(.kbot-ai-connect__btn, .kbot-ai-connect__btn--primary) {
+  min-height: var(--control-height);
+}
+
+/* primary: the one filled pill on a view */
+:is(.kbot-shell, .kbot-jobs__portal) :is(button[class*="--primary"], button[class*="__primary"], button.app-home__cta),
+.kbot-first-run-wizard .kbot-first-run-wizard__primary {
+  border-color: var(--action-primary-bg);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-text);
+  font-weight: var(--font-weight-action);
+}
+
+/* destructive: a ghost pill in the danger tones */
+:is(.kbot-shell, .kbot-jobs__portal) :is(button[class*="--danger"], button[class*="__danger"], button[class*="--destructive"]) {
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+/* compact: tables and toolbars on the power views only */
+.kbot-shell
+  :is(
+    .kbot-research__host,
+    .kbot-ops,
+    .kbot-graph-canvas,
+    .kbot-mode-pack-picker,
+    .kbot-studio-node-inspector,
+    .kbot-feature__live-preflight-root,
+    .kbot-feature__live-guardrails-root,
+    .kbot-feature__live-arm-confirm-root
+  )
+  :is(table, [class*="toolbar"])
+  button {
+  min-height: var(--control-height-compact);
+  padding: 0 var(--space-4);
+  font-size: var(--font-size-sm);
 }
 
 .kbot-shell button:hover:not(:disabled),
@@ -469,7 +552,7 @@
 /* Like the site, only filled primary actions lift on hover. A lift on every
  * button leaves fractional transforms mid-transition, so layout boxes read
  * 43.999px instead of 44px (the phone sheet's touch targets). */
-.kbot-shell button[class*="--primary"]:hover:not(:disabled) {
+.kbot-shell :is(button[class*="--primary"], button[class*="__primary"], button.app-home__cta):hover:not(:disabled) {
   transform: translateY(-1px);
 }
 
@@ -527,7 +610,7 @@
   background: var(--navy);
   color: var(--text);
   border: 1px solid var(--line);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-field);
   padding: 7px 10px;
   min-height: 34px;
 }
@@ -1049,11 +1132,36 @@
     max-width: 100%;
   }
 
-  /* Reachable controls with >=44px touch targets on narrow screens. */
+  /* Reachable controls with >=44px touch targets on narrow screens: the
+     power views' compact buttons too. */
   .kbot-shell__brand,
   .kbot-shell__palette-hint,
-  .kbot-shell button {
-    min-height: 44px;
+  .kbot-shell button,
+  .kbot-shell
+    :is(
+      .kbot-research__host,
+      .kbot-ops,
+      .kbot-graph-canvas,
+      .kbot-mode-pack-picker,
+      .kbot-studio-node-inspector,
+      .kbot-feature__live-preflight-root,
+      .kbot-feature__live-guardrails-root,
+      .kbot-feature__live-arm-confirm-root
+    )
+    :is(table, [class*="toolbar"])
+    button {
+    min-height: var(--control-height);
+  }
+
+  .kbot-shell__brandbar .kbot-shell__brand {
+    padding: 4px 6px;
+  }
+
+  /* Fields keep --radius-field and reach the touch height too. */
+  .kbot-shell input:not([type="checkbox"]):not([type="radio"]),
+  .kbot-shell select,
+  .kbot-shell textarea {
+    min-height: var(--control-height);
   }
 
   .kbot-nav {
@@ -1142,7 +1250,7 @@
     transition: none;
   }
 
-  .kbot-shell button[class*="--primary"]:hover:not(:disabled),
+  .kbot-shell :is(button[class*="--primary"], button[class*="__primary"], button.app-home__cta):hover:not(:disabled),
   .kbot-shell button:active:not(:disabled),
   .kbot-shell .kbot-shell__nav-root .kbot-shell__nav-item:active,
   .kbot-shell .kbot-shell__nav-root .kbot-nav__more-toggle:active {

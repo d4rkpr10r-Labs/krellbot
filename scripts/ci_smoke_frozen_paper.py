@@ -65,7 +65,10 @@ line and preserves captured output under ``--log`` / ``--workdir``.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import html
 import http.client
+import http.cookies
 import json
 import os
 import queue
@@ -78,7 +81,7 @@ import sys
 import threading
 import time
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
@@ -460,8 +463,13 @@ def _stop_process(proc: subprocess.Popen[str]) -> None:
             pass
 
 
-def _phase_workstation(ctx: _Context) -> None:
-    """Launch the bundled workstation and require the built shell."""
+@contextlib.contextmanager
+def _running_workstation(ctx: _Context, *, returncode: int) -> Iterator[int]:
+    """Launch ``ctx``'s workstation on a free loopback port and yield the port.
+
+    Failures raise :class:`SmokeFailure` with ``returncode``. The process
+    never outlives the ``with`` block.
+    """
     argv = [*_binary_argv(ctx.binary), "workstation", "--port", "0"]
     popen_kwargs: dict[str, object] = {
         "cwd": str(ctx.workdir),
@@ -482,7 +490,7 @@ def _phase_workstation(ctx: _Context) -> None:
     try:
         proc = subprocess.Popen(argv, **popen_kwargs)  # type: ignore[arg-type]
     except OSError as exc:
-        raise SmokeFailure(f"could not launch workstation: {exc}", returncode=_RC_WORKSTATION) from exc
+        raise SmokeFailure(f"could not launch workstation: {exc}", returncode=returncode) from exc
 
     lines: queue.Queue[str] = queue.Queue()
 
@@ -520,36 +528,55 @@ def _phase_workstation(ctx: _Context) -> None:
                 "workstation never printed a loopback URL within 25s. The shell is not built or the "
                 "launcher refused to bind; a 404 shell_not_built response is never a pass.\n"
                 f"See {ctx.log_path}",
-                returncode=_RC_WORKSTATION,
+                returncode=returncode,
             )
 
-        port = int(_WORKSTATION_URL_RE.search(url).group(1))  # type: ignore[union-attr]
-        body = ""
-        status = 0
-        # The launcher prints the URL once its listener is handed to the
-        # server runtime. On slower native runners that can still race the
-        # first connect; retry briefly on connection errors rather than
-        # turning a startup race into a false release failure.
-        deadline = time.monotonic() + 15.0
-        last_error: OSError | http.client.HTTPException | None = None
-        while time.monotonic() < deadline:
-            try:
-                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-                conn.request("GET", "/", headers={"Host": f"127.0.0.1:{port}"})
-                response = conn.getresponse()
-                status = response.status
-                body = response.read().decode("utf-8", errors="replace")
-                conn.close()
-                last_error = None
-                break
-            except (OSError, http.client.HTTPException) as exc:
-                last_error = exc
-                time.sleep(0.1)
-        if last_error is not None:
-            raise SmokeFailure(
-                f"workstation loopback GET failed: {last_error}", returncode=_RC_WORKSTATION
-            ) from last_error
+        yield int(_WORKSTATION_URL_RE.search(url).group(1))  # type: ignore[union-attr]
+    finally:
+        _stop_process(proc)
+        reader.join(timeout=5.0)
+        # Close the pipe explicitly: Windows keeps the handle open if the
+        # parent leaves it for the GC, which can make pytest's tmp-dir
+        # cleanup fail with WinError 32.
+        try:
+            if proc.stdout is not None:
+                proc.stdout.close()
+        except (OSError, ValueError):
+            pass
 
+
+def _get_shell(port: int, *, returncode: int) -> tuple[int, str]:
+    """GET the workstation's ``/`` and return ``(status, body)``."""
+    body = ""
+    status = 0
+    # The launcher prints the URL once its listener is handed to the
+    # server runtime. On slower native runners that can still race the
+    # first connect; retry briefly on connection errors rather than
+    # turning a startup race into a false release failure.
+    deadline = time.monotonic() + 15.0
+    last_error: OSError | http.client.HTTPException | None = None
+    while time.monotonic() < deadline:
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.request("GET", "/", headers={"Host": f"127.0.0.1:{port}"})
+            response = conn.getresponse()
+            status = response.status
+            body = response.read().decode("utf-8", errors="replace")
+            conn.close()
+            last_error = None
+            break
+        except (OSError, http.client.HTTPException) as exc:
+            last_error = exc
+            time.sleep(0.1)
+    if last_error is not None:
+        raise SmokeFailure(f"workstation loopback GET failed: {last_error}", returncode=returncode) from last_error
+    return status, body
+
+
+def _phase_workstation(ctx: _Context) -> None:
+    """Launch the bundled workstation and require the built shell."""
+    with _running_workstation(ctx, returncode=_RC_WORKSTATION) as port:
+        status, body = _get_shell(port, returncode=_RC_WORKSTATION)
         if status != 200:
             raise SmokeFailure(
                 f"workstation GET / returned HTTP {status}, not 200. The built workstation shell is "
@@ -564,18 +591,7 @@ def _phase_workstation(ctx: _Context) -> None:
                 f"body:\n{body[:2000]}",
                 returncode=_RC_WORKSTATION,
             )
-        print(f"ok: workstation -> 200 built shell with krellbot-bootstrap at {url}")
-    finally:
-        _stop_process(proc)
-        reader.join(timeout=5.0)
-        # Close the pipe explicitly: Windows keeps the handle open if the
-        # parent leaves it for the GC, which can make pytest's tmp-dir
-        # cleanup fail with WinError 32.
-        try:
-            if proc.stdout is not None:
-                proc.stdout.close()
-        except (OSError, ValueError):
-            pass
+        print(f"ok: workstation -> 200 built shell with krellbot-bootstrap at http://127.0.0.1:{port}/")
 
 
 def _write_live_authorization(home: Path) -> None:
@@ -930,6 +946,22 @@ def _is_test_shim(binary: Path) -> bool:
 # the signed macOS archive inside Krellbot.app. A ``.py`` test shim last.
 _PREVIOUS_LAUNCHERS = ("krellbot.exe", "krellbot", "Krellbot.app/Contents/MacOS/krellbot", "krellbot.py")
 
+# The agent limit the upgrade step saves in the new build's Settings. The
+# default is 3, so the file then holds the operator's own choice.
+_UPGRADE_AGENT_LIMIT = 2
+_POLICY_FILE = "user-policy.json"
+_POLICY_INVALID_MESSAGE = "user policy file is invalid; fail closed"
+# Whether the previous build arms after the new build saved Settings. A
+# Settings save in this build writes policy schema "3", and a build from
+# before that format (v0.9.9 and earlier) fails closed on it until the
+# policy is saved again from that build, so the step expects the refusal.
+# Set this to True when --previous-archive moves to a release that reads
+# schema "3".
+_PREVIOUS_ARMS_AFTER_SETTINGS_SAVE = False
+_BOOTSTRAP_META_RE = re.compile(r'<meta name="krellbot-bootstrap" content="([^"]*)">')
+_SESSION_COOKIE = "krellbot_session"
+_CSRF_HEADER = "X-Krellbot-CSRF"
+
 
 def _upgrade_fail(message: str) -> SmokeFailure:
     return SmokeFailure(message, returncode=_RC_UPGRADE)
@@ -987,19 +1019,116 @@ def _require_paper_arm(ctx: _Context, *, who: str) -> None:
         )
 
 
+class _Settings:
+    """The workstation API as the Settings screen uses it: one loopback session."""
+
+    def __init__(self, port: int) -> None:
+        self._port = port
+        self._cookie: str | None = None
+        self._csrf: str | None = None
+
+    def call(self, method: str, path: str, payload: object | None = None) -> tuple[int, dict]:
+        origin = f"http://127.0.0.1:{self._port}"
+        headers = {"Host": f"127.0.0.1:{self._port}", "Origin": origin}
+        if self._cookie is not None:
+            headers["Cookie"] = f"{_SESSION_COOKIE}={self._cookie}"
+        if self._csrf is not None and method != "GET":
+            headers[_CSRF_HEADER] = self._csrf
+        data = None
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", self._port, timeout=10)
+            conn.request(method, path, body=data, headers=headers)
+            response = conn.getresponse()
+            raw = response.read().decode("utf-8", errors="replace")
+            set_cookie = response.getheader("Set-Cookie")
+            conn.close()
+        except (OSError, http.client.HTTPException) as exc:
+            raise _upgrade_fail(f"the new build's workstation did not answer {method} {path}: {exc}") from exc
+        if set_cookie:
+            jar = http.cookies.SimpleCookie()
+            jar.load(set_cookie)
+            if _SESSION_COOKIE in jar:
+                self._cookie = jar[_SESSION_COOKIE].value
+        try:
+            body = json.loads(raw)
+        except json.JSONDecodeError:
+            body = None
+        if not isinstance(body, dict):
+            raise _upgrade_fail(f"{method} {path} answered HTTP {response.status} without a JSON object: {raw[:500]}")
+        return response.status, body
+
+    def open_session(self, shell: str) -> None:
+        match = _BOOTSTRAP_META_RE.search(shell)
+        if match is None:
+            raise _upgrade_fail("the new build's workstation shell has no krellbot-bootstrap token")
+        status, body = self.call("POST", "/api/v1/session/bootstrap", {"token": html.unescape(match.group(1))})
+        csrf = body.get("csrf_token")
+        if status != 200 or not isinstance(csrf, str) or self._cookie is None:
+            raise _upgrade_fail(f"the new build's workstation refused the bootstrap token (HTTP {status}): {body}")
+        self._csrf = csrf
+
+    def read_policy(self) -> dict:
+        status, body = self.call("GET", "/api/v1/user-policy")
+        if status != 200 or body.get("code") != "ok" or not isinstance(body.get("policy"), dict):
+            raise _upgrade_fail(f"the new build could not read the user policy (HTTP {status}): {body}")
+        return body
+
+    def save_agent_limit(self, limit: int) -> None:
+        """Change the agent limit and save, sending back the digest the read returned, as Settings does."""
+        read = self.read_policy()
+        policy = read["policy"]
+        agents = policy.get("agents")
+        if not isinstance(agents, dict) or agents.get("max_agent_arms") == limit:
+            raise _upgrade_fail(f"the new build's policy already holds an agent limit of {limit}: {policy}")
+        agents["max_agent_arms"] = limit
+        status, body = self.call("PUT", "/api/v1/user-policy", {"policy": policy, "expected_digest": read["digest"]})
+        if status != 200 or body.get("code") != "user_policy_updated":
+            raise _upgrade_fail(f"the new build did not save the agent limit (HTTP {status}): {body}")
+
+
+@contextlib.contextmanager
+def _settings(ctx: _Context) -> Iterator[_Settings]:
+    """Open ``ctx``'s workstation and a loopback session on it, as the browser does."""
+    with _running_workstation(ctx, returncode=_RC_UPGRADE) as port:
+        status, shell = _get_shell(port, returncode=_RC_UPGRADE)
+        if status != 200:
+            raise _upgrade_fail(f"the new build's workstation GET / returned HTTP {status}")
+        settings = _Settings(port)
+        settings.open_session(shell)
+        yield settings
+
+
+def _paper_arm(ctx: _Context) -> subprocess.CompletedProcess[str]:
+    return ctx.run(["arm", str(ctx.pack), "--venue", _VENUE, "--mode", "paper", "--paper-balance", _PAPER_BALANCE])
+
+
+def _require_upgrade_ok(proc: subprocess.CompletedProcess[str], what: str, *, needs: str | None = None) -> None:
+    if proc.returncode != 0 or (needs is not None and needs not in (proc.stdout or "")):
+        raise _upgrade_fail(
+            f"{what} (exit {proc.returncode}).\nstdout:\n{proc.stdout or ''}\nstderr:\n{proc.stderr or ''}"
+        )
+
+
 def _phase_upgrade(ctx: _Context, previous: Path) -> None:
-    """Install over the previous build: the new one keeps its home, and the old one still reads it."""
+    """Install over the previous build, save Settings in the new one, roll back, then roll forward.
+
+    The new build must keep the previous build's home and paper arm. After a
+    Settings save in the new build (the agent limit, through the workstation
+    API as the browser sends it), the previous build still lists and disarms
+    that arm. It then refuses to arm with ``user policy file is invalid``
+    while it predates the saved policy format
+    (``_PREVIOUS_ARMS_AFTER_SETTINGS_SAVE``), and leaves the saved file as it
+    is. Rolled forward, the new build arms again and still reads the limit.
+    """
     home = ctx.workdir / "upgrade-home"
     _prepare_fresh_dir(home, label="upgrade home")
     old = replace(ctx, binary=previous, home=home)
     new = replace(ctx, home=home)
 
-    proc = old.run(["arm", str(ctx.pack), "--venue", _VENUE, "--mode", "paper", "--paper-balance", _PAPER_BALANCE])
-    if proc.returncode != 0:
-        raise _upgrade_fail(
-            f"the previous build could not paper-arm the pack (exit {proc.returncode}).\n"
-            f"stdout:\n{proc.stdout or ''}\nstderr:\n{proc.stderr or ''}"
-        )
+    _require_upgrade_ok(_paper_arm(old), "the previous build could not paper-arm the pack")
     _require_paper_arm(old, who="the previous build")
     written = _home_files(home)
 
@@ -1007,17 +1136,64 @@ def _phase_upgrade(ctx: _Context, previous: Path) -> None:
     lost = sorted(written - _home_files(home))
     if lost:
         raise _upgrade_fail(f"the new build deleted files the previous build wrote: {lost!r}")
-    _require_paper_arm(old, who="the previous build, rolled back over the new build's home,")
+    with _settings(new) as settings:
+        settings.save_agent_limit(_UPGRADE_AGENT_LIMIT)
+    policy_path = home / _POLICY_FILE
+    if not policy_path.is_file():
+        raise _upgrade_fail(f"the new build's Settings save wrote no {_POLICY_FILE}")
+    saved = policy_path.read_bytes()
 
-    proc = new.run(["disarm", "--venue", _VENUE, "--pair", _PAIR], timeout=60)
-    if proc.returncode != 0 or "disarmed" not in (proc.stdout or ""):
+    # Roll back: the previous build over the home the new build just wrote.
+    _require_paper_arm(old, who="the previous build, rolled back over the new build's home,")
+    _require_upgrade_ok(
+        old.run(["disarm", "--venue", _VENUE, "--pair", _PAIR], timeout=60),
+        "the previous build, rolled back, could not disarm its paper arm",
+        needs="disarmed",
+    )
+    proc = _paper_arm(old)
+    if _PREVIOUS_ARMS_AFTER_SETTINGS_SAVE:
+        _require_upgrade_ok(
+            proc, "the previous build, rolled back, could not paper-arm after the new build's Settings save"
+        )
+        _require_upgrade_ok(
+            old.run(["disarm", "--venue", _VENUE, "--pair", _PAIR], timeout=60),
+            "the previous build, rolled back, could not disarm its paper arm",
+            needs="disarmed",
+        )
+    elif proc.returncode == 0 or _POLICY_INVALID_MESSAGE not in (proc.stdout or "") + (proc.stderr or ""):
         raise _upgrade_fail(
-            f"the new build could not disarm the previous build's arm (exit {proc.returncode}).\n"
+            "the previous build, rolled back over a policy the new build saved, was expected to refuse "
+            f"to paper-arm with {_POLICY_INVALID_MESSAGE!r} (exit {proc.returncode}). If the pinned "
+            "previous release reads that policy now, set _PREVIOUS_ARMS_AFTER_SETTINGS_SAVE.\n"
+            f"{_POLICY_FILE}: {saved.decode('utf-8', errors='replace')}\n"
             f"stdout:\n{proc.stdout or ''}\nstderr:\n{proc.stderr or ''}"
         )
+    if policy_path.read_bytes() != saved:
+        raise _upgrade_fail(f"the previous build changed the {_POLICY_FILE} the new build saved")
+
+    # Roll forward: the new build arms again and still reads the saved limit.
+    _require_upgrade_ok(_paper_arm(new), "the new build, rolled forward, could not paper-arm the pack")
+    _require_paper_arm(new, who="the new build, rolled forward,")
+    with _settings(new) as settings:
+        limit = settings.read_policy()["policy"]["agents"].get("max_agent_arms")
+    if limit != _UPGRADE_AGENT_LIMIT:
+        raise _upgrade_fail(
+            f"the new build, rolled forward, reads an agent limit of {limit!r}, not the {_UPGRADE_AGENT_LIMIT} it saved"
+        )
+    _require_upgrade_ok(
+        new.run(["disarm", "--venue", _VENUE, "--pair", _PAIR], timeout=60),
+        "the new build could not disarm its paper arm",
+        needs="disarmed",
+    )
+    rollback = (
+        "armed again"
+        if _PREVIOUS_ARMS_AFTER_SETTINGS_SAVE
+        else f"refused to arm with {_POLICY_INVALID_MESSAGE!r} as expected"
+    )
     print(
-        f"ok: upgrade -> the new build kept the previous build's home and its {_PACK_ID} paper arm, "
-        "the previous build read it again, and the new build disarmed it"
+        f"ok: upgrade -> the new build kept the previous build's home and its {_PACK_ID} paper arm; after a "
+        f"Settings save in the new build, the previous build listed and disarmed the arm and {rollback}; "
+        f"rolled forward, the new build armed again and read the agent limit of {_UPGRADE_AGENT_LIMIT}"
     )
 
 

@@ -95,19 +95,16 @@
   flex: none;
 }
 
-/* Secondary utility control: panel-tinted, seafoam on focus/hover. */
+/* Secondary utility control, seafoam on focus/hover: a secondary pill whose
+ * height, shape, label size and fill come from the shared button rule
+ * (shell.css). */
 .kbot-feature__strategy-explanation-root .kbot-strategy-explanation__action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 34px;
-  padding: 6px 14px;
-  border-radius: 7px;
-  font-size: var(--font-size-sm);
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
-  background: color-mix(in srgb, var(--panel, #18354a) 40%, var(--surface, #14222e));
   border: 1px solid var(--line, #22465d);
   color: var(--text, #e9f0f5);
 }

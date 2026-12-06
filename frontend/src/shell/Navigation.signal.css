@@ -91,11 +91,16 @@
   box-shadow: inset 2px 0 0 var(--seafoam, #a8d8d1);
 }
 
+/* Tabs take the header's compact pill look (shell.css): the hover tint is a
+ * pill and the strip stays one row tall. A tab draws no border, so it
+ * outranks the shared button rule's line without !important (M41.3). */
 .kbot-shell__nav-root .kbot-shell__nav-item,
 .kbot-shell__nav-root .kbot-nav__more-toggle {
   min-width: 0;
+  min-height: var(--control-height-compact, 36px);
   padding: 8px 12px;
-  border-radius: var(--radius-control, 7px);
+  border: 0;
+  border-radius: var(--radius-pill, 999px);
   font-family: inherit;
   font-size: var(--font-size-sm);
   font-weight: 600;
@@ -203,7 +208,8 @@
     min-width: 0;
   }
 
-  /* Reachable tabs + More overflow with >=44px touch targets in one compact row. */
+  /* Reachable tabs + More overflow with >=44px touch targets in one compact
+   * row. The static underline here needs square corners, not a pill. */
   .kbot-shell__nav-root .kbot-shell__nav-item,
   .kbot-shell__nav-root .kbot-nav__more-toggle,
   .kbot-shell__nav-root .kbot-nav__more .kbot-shell__nav-item {
@@ -211,6 +217,7 @@
     min-height: 44px;
     min-width: 44px;
     padding: 8px 10px;
+    border-radius: var(--radius-field, 7px);
     font-size: var(--font-size-sm);
   }
 }
