@@ -79,10 +79,12 @@
   outline-offset: 2px;
 }
 
+/* The current section is marked with a seafoam rule and a sage label,
+   never a fill (M41 owner decision 1: selection is not a fill). */
 .kbot-settings .kbot-settings__nav-item--active,
 .kbot-settings .kbot-settings__nav-item--active:hover {
   color: var(--text, #e9f0f5);
-  background: color-mix(in srgb, var(--seafoam, #a8d8d1) 9%, transparent);
+  background: transparent;
   box-shadow: inset 2px 0 0 var(--seafoam, #a8d8d1);
 }
 
@@ -218,14 +220,15 @@
   align-items: center;
 }
 
+/* A text link at the secondary pill's height and label size (shell.css). */
 .kbot-settings__link-btn {
   padding: 0;
-  min-height: 36px;
+  min-height: var(--control-height);
   border: 0;
   background: transparent;
   color: var(--seafoam, #a8d8d1);
   font-family: inherit;
-  font-size: var(--font-size-sm);
+  font-size: var(--control-font-size);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -370,16 +373,19 @@
   outline-offset: 2px;
 }
 
+/* A secondary pill, the shared button rule's look (shell.css). Spelled out
+   here too because the AI connect steps also render in the first-run
+   wizard, outside the shell. */
 .kbot-settings__btn {
   justify-self: start;
-  min-height: 40px;
-  padding: 8px 14px;
+  min-height: var(--control-height);
+  padding: 0 var(--space-5);
   border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-control, 6px);
-  background: var(--panel, #18354a);
+  border-radius: var(--radius-pill);
+  background: transparent;
   color: var(--text, #e9f0f5);
   font-family: inherit;
-  font-size: var(--font-size-sm);
+  font-size: var(--control-font-size);
   font-weight: 600;
   cursor: pointer;
 }

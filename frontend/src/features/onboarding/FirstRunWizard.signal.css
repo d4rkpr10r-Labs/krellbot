@@ -78,17 +78,12 @@
   color: var(--text, #e9f0f5);
 }
 
+/* The wizard's buttons are the shell's shared pills (styles/shell.css):
+ * this primary is the filled one, and Meet Krell below is a secondary. */
 .kbot-first-run-wizard__primary {
   appearance: none;
-  border: 0;
-  border-radius: var(--radius-control, 7px);
-  padding: 12px 22px;
-  min-height: 44px;
   min-width: 160px;
-  background: var(--action-primary-bg, var(--sage, #b3dda8));
-  color: var(--action-primary-text, #172a1d);
   font: inherit;
-  font-weight: 650;
   cursor: pointer;
   transition: transform var(--motion-duration-fast, 120ms)
     var(--motion-ease-standard, cubic-bezier(0.2, 0, 0, 1));
@@ -168,25 +163,19 @@
 }
 
 /*
- * Meet Krell (M38.19): the welcome step's secondary choice uses the Signal
- * control style (--panel fill, --line border) so the sage CTA stays the one
- * primary. Its connect frame is left-aligned, and the form's Connect is
+ * Meet Krell (M38.19): the welcome step's secondary choice is the shared
+ * secondary pill (a ghost pill, styles/shell.css) so the sage CTA stays the
+ * one primary. Its connect frame is left-aligned, and the form's Connect is
  * that frame's one sage primary.
  */
 .kbot-first-run-wizard__secondary {
   appearance: none;
-  border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-control, 7px);
-  padding: 10px 18px;
-  min-height: 44px;
-  background: var(--panel, #18354a);
-  color: var(--text, #e9f0f5);
   font: inherit;
-  font-weight: 600;
   cursor: pointer;
 }
 
-.kbot-first-run-wizard__secondary:hover {
+/* Scoped under the wizard so it outranks the shared pill's border. */
+.kbot-first-run-wizard .kbot-first-run-wizard__secondary:hover {
   border-color: var(--seafoam, #a8d8d1);
 }
 

@@ -63,10 +63,11 @@
   cursor: pointer;
 }
 
+/* The current step is marked with a seafoam border, never a fill (M41
+   owner decision 1). */
 .kbot-live-wizard__step-btn[aria-current="step"] {
   border-color: var(--seafoam, #a8d8d1);
   color: var(--text, #e9f0f5);
-  background: color-mix(in srgb, var(--seafoam, #a8d8d1) 12%, var(--surface, #14222e));
 }
 
 .kbot-live-wizard__panel {
