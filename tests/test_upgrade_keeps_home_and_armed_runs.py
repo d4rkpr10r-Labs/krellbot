@@ -443,11 +443,149 @@ raise SystemExit(2)
 """
 
 
-def _shim(path: Path, *, keeps: str = "armed.txt", fmt: str = "v1", status_deletes: str | None = None) -> Path:
-    """A build that answers arm, status and disarm, keeping its paper arm in ``keeps``."""
+# What a build does with ``user-policy.json``, shared by both kinds of shim.
+# ``READS`` is the policy schemas the build arms under; a paper arm over any
+# other refuses with the engine's message and journals ``user_policy_invalid``,
+# as v0.9.9 does over a schema "3" file. ``workstation`` serves the loopback
+# API the Settings screen uses: the shell's bootstrap token, the session, and
+# ``GET``/``PUT /api/v1/user-policy``. A save that sends back the digest it read
+# writes schema "3", as this build's engine does (D17).
+_POLICY_LAYER = """
+import hashlib as _hashlib
+import json as _json
+from http.server import BaseHTTPRequestHandler as _Handler, ThreadingHTTPServer as _Server
+
+READS = __READS__
+KEEPS_LIMIT = __KEEPS_LIMIT__
+STATUS_TOUCHES_POLICY = __STATUS_TOUCHES_POLICY__
+_POLICY = HOME / "user-policy.json"
+_DEFAULT = {"schema_version": "2", "allow_paper_arm": True, "allow_live": True, "allow_key_export": False,
+            "agents": {"max_agent_arms": 3}}
+
+if cmd == "status" and STATUS_TOUCHES_POLICY and _POLICY.exists():
+    _POLICY.write_text(_POLICY.read_text(encoding="utf-8") + " ", encoding="utf-8")
+
+if cmd == "arm" and "--mode" in args and args[args.index("--mode") + 1] == "paper" and _POLICY.exists():
+    if _json.loads(_POLICY.read_text(encoding="utf-8")).get("schema_version") not in READS:
+        with (HOME / "journal.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(_json.dumps({"kind": "refusal", "action": "paper_arm", "code": "user_policy_invalid"}) + "\\n")
+        print("user policy file is invalid; fail closed", file=sys.stderr)
+        raise SystemExit(2)
+
+if cmd == "workstation":
+    globals().get("_diag", lambda: None)()
+
+    def _read():
+        if not _POLICY.exists():
+            return _json.loads(_json.dumps(_DEFAULT)), "absent"
+        raw = _POLICY.read_bytes()
+        policy = _json.loads(raw)
+        if not KEEPS_LIMIT:
+            policy["agents"] = dict(_DEFAULT["agents"])
+        return policy, _hashlib.sha256(raw).hexdigest()
+
+    class _Api(_Handler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, status, body, cookie=None, ctype="application/json"):
+            data = body if isinstance(body, bytes) else _json.dumps(body).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            if cookie:
+                self.send_header("Set-Cookie", "krellbot_session=" + cookie + "; HttpOnly; Path=/; SameSite=strict")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _allowed(self, csrf):
+            if not self.headers.get("Origin", "").startswith("http://127.0.0.1:"):
+                return False
+            if "krellbot_session=s1" not in (self.headers.get("Cookie") or ""):
+                return False
+            return not csrf or self.headers.get("X-Krellbot-CSRF") == "c1"
+
+        def _json_body(self):
+            return _json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+
+        def do_GET(self):
+            if self.path == "/":
+                shell = b'<!doctype html><html><head><meta name="krellbot-bootstrap" content="tok&amp;1"></head></html>'
+                return self._send(200, shell, ctype="text/html")
+            if self.path == "/api/v1/user-policy" and self._allowed(False):
+                policy, digest = _read()
+                return self._send(200, {"ok": True, "code": "ok", "policy": dict(policy, schema_version="2"),
+                                        "digest": digest})
+            return self._send(403, {"detail": "session required"})
+
+        def do_POST(self):
+            body = self._json_body()
+            origin = self.headers.get("Origin", "").startswith("http://127.0.0.1:")
+            if self.path == "/api/v1/session/bootstrap" and origin and body.get("token") == "tok&1":
+                return self._send(200, {"csrf_token": "c1"}, cookie="s1")
+            return self._send(403, {"detail": "wrong token"})
+
+        def do_PUT(self):
+            if self.path != "/api/v1/user-policy" or not self._allowed(True):
+                return self._send(403, {"detail": "csrf required"})
+            body = self._json_body()
+            if body.get("expected_digest") != _read()[1]:
+                return self._send(409, {"ok": False, "code": "user_policy_changed"})
+            _POLICY.write_text(_json.dumps(dict(body["policy"], schema_version="3")), encoding="utf-8")
+            return self._send(200, {"ok": True, "code": "user_policy_updated"})
+
+    _srv = _Server(("127.0.0.1", int(args[args.index("--port") + 1])), _Api)
+    print("Workstation running at http://127.0.0.1:%d/" % _srv.server_address[1], flush=True)
+    try:
+        _srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    raise SystemExit(0)
+"""
+
+# The policy schemas a build from before schema "3" reads (v0.9.9), and this build's.
+OLD_READS = ("1", "2")
+NEW_READS = ("1", "2", "3")
+
+
+def _with_policy(text: str, marker: str, *, reads: tuple[str, ...], keeps_limit: bool, touches: bool) -> str:
+    assert marker in text, "the shim changed shape; put the policy layer back before its commands"
+    layer = (
+        _POLICY_LAYER.replace("__READS__", repr(reads))
+        .replace("__KEEPS_LIMIT__", repr(keeps_limit))
+        .replace("__STATUS_TOUCHES_POLICY__", repr(touches))
+    )
+    return text.replace(marker, layer + marker, 1)
+
+
+def _shim(
+    path: Path,
+    *,
+    keeps: str = "armed.txt",
+    fmt: str = "v1",
+    status_deletes: str | None = None,
+    reads: tuple[str, ...] = NEW_READS,
+    keeps_limit: bool = True,
+    status_touches_policy: bool = False,
+) -> Path:
+    """A build that answers arm, status, disarm and the Settings API, keeping its paper arm in ``keeps``."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(_SHIM.format(keeps=keeps, fmt=fmt, status_deletes=status_deletes), encoding="utf-8")
+    text = _SHIM.format(keeps=keeps, fmt=fmt, status_deletes=status_deletes)
+    text = _with_policy(
+        text, '\nif cmd == "arm":\n', reads=reads, keeps_limit=keeps_limit, touches=status_touches_policy
+    )
+    path.write_text(text, encoding="utf-8")
     return path
+
+
+def _bundle(tmp_path: Path, *, reads: tuple[str, ...]) -> Path:
+    """The frozen smoke's fake bundle, which also keeps a user policy and serves the Settings API."""
+    shim = _fake_bundle(tmp_path)
+    text = shim.read_text(encoding="utf-8")
+    shim.write_text(
+        _with_policy(text, '\nif cmd == "lint":\n', reads=reads, keeps_limit=True, touches=False), encoding="utf-8"
+    )
+    return shim
 
 
 def _context(helper, tmp_path: Path, new: Path):
@@ -468,12 +606,18 @@ def test_the_upgrade_step_passes_when_the_new_build_keeps_the_previous_builds_ho
     helper = _load_helper()
     ctx = _context(helper, tmp_path, _shim(tmp_path / "new" / "krellbot.py"))
 
-    helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py"))
+    helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", reads=OLD_READS))
 
-    assert "ok: upgrade" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "ok: upgrade" in out
+    assert "refused to arm with 'user policy file is invalid; fail closed' as expected" in out
     home = ctx.workdir / "upgrade-home"
     assert (home / "journal.jsonl").is_file()
-    assert not (home / "armed.txt").exists(), "the new build disarmed the previous build's arm"
+    assert not (home / "armed.txt").exists(), "the new build disarmed its arm"
+    policy = json.loads((home / "user-policy.json").read_text(encoding="utf-8"))
+    assert policy["schema_version"] == "3" and policy["agents"]["max_agent_arms"] == 2
+    refusals = [json.loads(row) for row in (home / "journal.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert {"kind": "refusal", "action": "paper_arm", "code": "user_policy_invalid"} in refusals
     log = ctx.log_path.read_text(encoding="utf-8")
     assert log.index(str(tmp_path / "previous")) < log.index(str(tmp_path / "new"))
 
@@ -495,10 +639,64 @@ def test_the_upgrade_step_fails_when_the_new_build_does_not_keep_the_home(tmp_pa
     ctx = _context(helper, tmp_path, _shim(tmp_path / "new" / "krellbot.py", **new))
 
     with pytest.raises(helper.SmokeFailure) as failure:
-        helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py"))
+        helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", reads=OLD_READS))
 
     assert failure.value.returncode == UPGRADE_RC
     assert words in str(failure.value)
+
+
+@pytest.mark.parametrize(
+    ("previous", "new", "words"),
+    [
+        (
+            {"reads": NEW_READS},
+            {},
+            "the previous build, rolled back over a policy the new build saved, was expected to refuse",
+        ),
+        (
+            {"reads": OLD_READS, "status_touches_policy": True},
+            {},
+            "the previous build changed the user-policy.json the new build saved",
+        ),
+        ({"reads": OLD_READS}, {"keeps_limit": False}, "reads an agent limit of 3, not the 2 it saved"),
+    ],
+    ids=["previous-arms-anyway", "previous-rewrites-the-policy", "limit-lost-on-roll-forward"],
+)
+def test_the_upgrade_step_fails_when_a_settings_save_does_not_survive_the_rollback(tmp_path, previous, new, words):
+    helper = _load_helper()
+    ctx = _context(helper, tmp_path, _shim(tmp_path / "new" / "krellbot.py", **new))
+
+    with pytest.raises(helper.SmokeFailure) as failure:
+        helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", **previous))
+
+    assert failure.value.returncode == UPGRADE_RC
+    assert words in str(failure.value)
+
+
+def test_the_upgrade_step_expects_a_rollback_arm_once_the_previous_release_reads_the_saved_policy(
+    tmp_path, capsys, monkeypatch
+):
+    helper = _load_helper()
+    monkeypatch.setattr(helper, "_PREVIOUS_ARMS_AFTER_SETTINGS_SAVE", True)
+    ctx = _context(helper, tmp_path, _shim(tmp_path / "new" / "krellbot.py"))
+
+    helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", reads=NEW_READS))
+
+    assert "the previous build listed and disarmed the arm and armed again" in capsys.readouterr().out
+
+
+def test_once_the_previous_release_should_read_the_saved_policy_a_refusal_fails_the_upgrade_step(tmp_path, monkeypatch):
+    helper = _load_helper()
+    monkeypatch.setattr(helper, "_PREVIOUS_ARMS_AFTER_SETTINGS_SAVE", True)
+    ctx = _context(helper, tmp_path, _shim(tmp_path / "new" / "krellbot.py"))
+
+    with pytest.raises(helper.SmokeFailure) as failure:
+        helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py", reads=OLD_READS))
+
+    assert failure.value.returncode == UPGRADE_RC
+    assert "the previous build, rolled back, could not paper-arm after the new build's Settings save" in str(
+        failure.value
+    )
 
 
 def _archive(path: Path, members: dict[str, Path]) -> Path:
@@ -537,8 +735,8 @@ def _run_smoke(tmp_path: Path, binary: Path, *extra: str) -> subprocess.Complete
 
 
 def test_the_frozen_smoke_upgrades_from_the_previous_published_archive(tmp_path):
-    new = _fake_bundle(tmp_path / "new")
-    previous = _fake_bundle(tmp_path / "previous")
+    new = _bundle(tmp_path / "new", reads=NEW_READS)
+    previous = _bundle(tmp_path / "previous", reads=OLD_READS)
     archive = _archive(tmp_path / "published" / "krellbot-linux-x86_64.zip", {"krellbot.py": previous})
 
     proc = _run_smoke(tmp_path, new, "--previous-archive", str(archive))

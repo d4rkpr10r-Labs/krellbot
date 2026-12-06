@@ -233,6 +233,12 @@ To roll back, install the previous archive again. When the home holds only
 paper and prediction state, the previous build reads it as it is. A home
 with live state follows [Downgrades](#downgrades).
 
+If you saved **Settings → Agents & limits** in the newer build, builds that
+predate its policy file format (v0.9.9 and earlier) refuse to arm with "user
+policy file is invalid; fail closed". Status and disarm still work. In the
+older build, open **Settings → Agents & limits**, press **Reset to default
+limits**, then set your limits again before arming.
+
 ### Downgrades
 
 A downgrade never strands a live position. Once the data home holds live
