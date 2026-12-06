@@ -35,12 +35,17 @@ when you run preflight, when you arm, and again on every live tick.
 **Kraken.** Create an API key with these permissions on:
 - Query Funds;
 - Query Open Orders & Trades;
+- Query Closed Orders & Trades;
 - Create & Modify Orders;
 - Cancel & Close Orders.
 
-Leave every withdrawal, deposit and Earn permission off, including managing
-withdrawal addresses. Krellbot also accepts the read-only Query Closed
-Orders & Trades, Query Ledger Entries and Export Data permissions, and
+Query Closed Orders & Trades is required: Krellbot reads your trade history
+and closed orders on every tick to see what filled. Without it, preflight
+stops when it reads your balance and says the venue is unreachable.
+
+Leave every funding permission off: every withdrawal, deposit and Earn
+permission, including managing withdrawal addresses. Krellbot also accepts
+the read-only Query Ledger Entries and Export Data permissions, and
 WebSocket access. It refuses any permission it does not recognise.
 
 **Coinbase.** Create a Coinbase Advanced API key with **View** and **Trade**
