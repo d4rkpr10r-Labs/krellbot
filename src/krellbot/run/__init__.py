@@ -608,11 +608,6 @@ def tick(
     uses that lock and leaves releasing it to the caller. Without one the
     tick takes the venue's lock itself, and refuses when another holder has it.
 
-    The armed records are saved at the end of the tick under the paper command
-    lock (``config._paper_command_transaction``), from a fresh read: a pause,
-    resume, disarm or daily-loss change saved while the tick ran is kept,
-    never overwritten by the tick's older copy.
-
     Refusal order (the brief):
       1. live gate (A1) — refuses BEFORE any ``venue_obj`` attribute.
       2. store open (C3) — refuses BEFORE any ``venue_obj`` attribute.
@@ -1325,41 +1320,32 @@ def tick(
                 # saved records it then.
                 print(f"daily loss state not saved: {type(exc).__name__}", flush=True)
 
-        # Under the paper command lock, from a fresh read: a command saved
-        # while this tick ran keeps its change. Only what the tick owns is
-        # written onto the stored records (the owned quantity, and a pending
-        # version once flat). A command holding the lock past its deadline
-        # leaves them for the next tick, which measures them again.
-        with kb_config._paper_command_transaction(home) as config_acquired:
-            if not config_acquired:
-                print("config busy: owned quantities are saved on the next tick", flush=True)
+        config = kb_config.load_config(home)
+        for armed in config.armed:
+            if armed.venue != venue:
+                continue
+            if guard.blocked and armed.mode == "live":
+                continue  # read-only: its record is saved back as it was loaded
+            # The same run only: a venue and pair armed again during the tick never takes its holdings.
+            held = next((a for a in armed_for_venue if _same_run(a, armed)), None)
+            if held is not None:
+                armed.owned_qty = held.owned_qty
+            if armed.pending_version and armed.owned_qty == Decimal(0):
+                armed.pack_version = armed.pending_version
+                armed.pending_version = None
+        try:
+            kb_config.save_config(home, config)
+        except kb_config.ConfigConflict as exc:
+            # Armed again since the reload: the next tick measures that run afresh.
+            print(f"config not saved: {exc}", flush=True)
+        except OSError as exc:
+            if getattr(exc, "errno", None) == errno.ENOSPC:
+                for _refused in armed_for_venue:
+                    pack_intent_refused[_refused.pack_id] = StoreFull.code
+                any_refused = True
+                print(f"intent refused: {StoreFull.code}", flush=True)
             else:
-                config = kb_config.load_config(home)
-                for armed in config.armed:
-                    if armed.venue != venue:
-                        continue
-                    if guard.blocked and armed.mode == "live":
-                        continue  # read-only: its record is saved back as it was loaded
-                    # The same run only: a venue and pair armed again during the tick never takes its holdings.
-                    held = next((a for a in armed_for_venue if _same_run(a, armed)), None)
-                    if held is not None:
-                        armed.owned_qty = held.owned_qty
-                    if armed.pending_version and armed.owned_qty == Decimal(0):
-                        armed.pack_version = armed.pending_version
-                        armed.pending_version = None
-                try:
-                    kb_config.save_config(home, config)
-                except kb_config.ConfigConflict as exc:
-                    # Armed again since the reload: the next tick measures that run afresh.
-                    print(f"config not saved: {exc}", flush=True)
-                except OSError as exc:
-                    if getattr(exc, "errno", None) == errno.ENOSPC:
-                        for _refused in armed_for_venue:
-                            pack_intent_refused[_refused.pack_id] = StoreFull.code
-                        any_refused = True
-                        print(f"intent refused: {StoreFull.code}", flush=True)
-                    else:
-                        raise
+                raise
 
         if any(a.mode == "paper" for a in armed_for_venue):
             _audit_paper_fault_fills(home=home, venue_obj=venue_obj)
