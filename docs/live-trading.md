@@ -2,9 +2,10 @@
 
 > **This build cannot trade live.** Every public Krellbot build so far is
 > paper-only: it refuses every live order, and no setting, key or file
-> changes that. Live trading on Kraken and Coinbase is planned for
-> Krellbot 1.0. Builds that allow it go to named testers first. Krellbot has
-> not yet placed a real order.
+> changes that. Krellbot 1.0 ships with live trading on both Kraken and
+> Coinbase, once both pass qualification; if either is not ready, 1.0 waits.
+> Builds that allow it go to named testers first. Krellbot has not yet
+> placed a real order.
 >
 > This page explains how live trading works, so you know what to expect
 > before your build allows it. Until then, every live control on this page
@@ -16,8 +17,8 @@ Read [The risks](#the-risks) before you start. For a simulated run, see the
 
 ## Venues
 
-- **Kraken and Coinbase** are the two venues that live trading is planned
-  for in 1.0.
+- **Kraken and Coinbase** are both live in 1.0. It ships once both pass
+  qualification, and waits if either is not ready.
 - **Binance** stays paper-only unless it passes its own qualification before
   1.0 is frozen.
 - **Every other venue** is paper-only.
@@ -40,8 +41,9 @@ when you run preflight, when you arm, and again on every live tick.
 - Cancel & Close Orders.
 
 Query Closed Orders & Trades is required: Krellbot reads your trade history
-and closed orders on every tick to see what filled. Without it, preflight
-stops when it reads your balance and says the venue is unreachable.
+on every tick to see what filled, and reads your closed orders when it needs
+an order's outcome. Without it, preflight stops when it reads your balance
+and says the venue is unreachable.
 
 Leave every funding permission off: every withdrawal, deposit and Earn
 permission, including managing withdrawal addresses. Krellbot also accepts
