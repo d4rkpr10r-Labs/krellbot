@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import gc
 import json
+import os
 import subprocess
 import sys
 import zipfile
@@ -455,7 +456,12 @@ def _context(helper, tmp_path: Path, new: Path):
     pack = workdir / "pack.json"
     pack.write_bytes(EXAMPLE_PACK.read_bytes())
     log = workdir / "smoke.log"
-    return helper._Context(binary=new, home=tmp_path / "home", workdir=workdir, pack=pack, log_path=log, base_env={})
+    # Python 3.10 on Windows cannot start without SYSTEMROOT, so keep the
+    # system variables the shims' interpreter needs and nothing else.
+    base_env = {k: v for k, v in os.environ.items() if k in {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"}}
+    return helper._Context(
+        binary=new, home=tmp_path / "home", workdir=workdir, pack=pack, log_path=log, base_env=base_env
+    )
 
 
 def test_the_upgrade_step_passes_when_the_new_build_keeps_the_previous_builds_home(tmp_path, capsys):
