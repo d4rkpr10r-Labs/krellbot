@@ -142,6 +142,8 @@ import { StatusStrip } from "./StatusStrip";
 import { WorkstationAlerts } from "./WorkstationAlerts";
 
 const WORKLOAD_NODE_COUNT = 200;
+const LIVE_TRADING_DOC_URL =
+  "https://github.com/d4rkpr10r-Labs/krellbot/blob/main/docs/live-trading.md";
 const STUDIO_SAVE_ERROR_MESSAGE =
   "save execution failed: see server response for status code";
 
@@ -1996,7 +1998,13 @@ export function WorkstationShell({
             <div className="kbot-shell__pagehead">
               <div className="kbot-shell__pagehead-copy">
                 <h1 className="kbot-shell__heading">Deploy</h1>
-                <p className="kbot-shell__pagesub">{releaseText.deployPageSub}</p>
+                <p className="kbot-shell__pagesub">
+                  {releaseText.deployPageSub}{" "}
+                  <a href={LIVE_TRADING_DOC_URL} target="_blank" rel="noreferrer">
+                    Read the live trading guide
+                  </a>
+                  .
+                </p>
               </div>
             </div>
             <LivePreflight />
