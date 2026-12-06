@@ -636,6 +636,10 @@ class _KrakenLive(_Live):
     def fill_on_cancel(self, qty: Decimal) -> None:
         self.book.fills_on_cancel = qty
 
+    def only_the_arms_stop_rests(self) -> None:
+        for txid in (K_HAND, K_HAND_TAGGED, K_HAND_CLOSE, K_OTHER_PAIR):
+            del self.book.open_rows[txid]
+
     def base(self) -> Decimal:
         return Decimal(self.book.balances[K_BASE])
 
@@ -686,6 +690,12 @@ class _CoinbaseLive(_Live):
 
     def fill_on_cancel(self, qty: Decimal) -> None:
         self.book.fills_on_cancel = qty
+
+    def only_the_arms_stop_rests(self) -> None:
+        arm_id = self._row(self.arm_client)["order_id"]
+        self.book.order_rows = [
+            r for r in self.book.order_rows if r["order_id"] not in self.all_hand_stops() - {arm_id}
+        ]
 
     def base(self) -> Decimal:
         return self.book.balances[C_BASE]
@@ -949,14 +959,33 @@ def test_a_stop_that_filled_in_full_while_it_was_cancelled_leaves_the_exit_nothi
 
     assert live.tick(EXIT) == 0
 
-    assert live.sells() == [], "no exit is sent for zero, and the stop's units are never sold twice"
-    assert live.base() == EXTERNAL, "the external units are untouched"
+    # No additional sell: the stop's units are never sold twice, so the external units stay.
+    assert (live.sells(), live.base()) == ([], EXTERNAL)
 
     assert live.tick(AFTER) == 0  # the stop's fill settles from the venue's records
 
     assert live.owned() == 0
-    assert live.sells() == []
-    assert live.base() == EXTERNAL
+    assert (live.sells(), live.base()) == ([], EXTERNAL)
+
+
+@VENUES
+def test_a_stop_that_fills_in_full_while_the_exit_cancels_it_sends_no_second_sell(live_env, venue):
+    """Only the arm's stop rests, and it executes in full as the exit cancels it.
+
+    Nothing of the arm is left to sell: a market sell of the arm's quantity now would sell
+    the account's external units.
+    """
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    live.fill_on_cancel(live.qty)
+
+    assert live.tick(EXIT) == 0
+
+    assert (live.sells(), live.base()) == ([], EXTERNAL)
+
+    assert live.tick(AFTER) == 0  # the stop's fill settles from the venue's records
+
+    assert (live.owned(), live.sells(), live.base()) == (0, [], EXTERNAL)
 
 
 # ---- the close: the person's stops stay and do not refuse it ------------------------------
