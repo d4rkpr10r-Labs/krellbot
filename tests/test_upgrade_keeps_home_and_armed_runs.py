@@ -453,7 +453,17 @@ raise SystemExit(2)
 _POLICY_LAYER = """
 import hashlib as _hashlib
 import json as _json
-from http.server import BaseHTTPRequestHandler as _Handler, ThreadingHTTPServer as _Server
+import socketserver as _socketserver
+from http.server import BaseHTTPRequestHandler as _Handler, ThreadingHTTPServer as _ThreadingServer
+
+
+class _Server(_ThreadingServer):
+    # HTTPServer.server_bind looks the host up with socket.getfqdn, which can
+    # stall for longer than the smoke waits on macOS runners. Name it instead.
+    def server_bind(self):
+        _socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
+
 
 READS = __READS__
 KEEPS_LIMIT = __KEEPS_LIMIT__
