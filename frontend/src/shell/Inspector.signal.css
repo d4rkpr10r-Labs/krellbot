@@ -229,9 +229,13 @@
 
 /* ============ any nested interactive control ============ */
 
-.kbot-shell__inspector-root button,
+/* Buttons take the shared pill's height (shell.css); links keep 34px. */
 .kbot-shell__inspector-root a {
   min-height: 34px;
+}
+
+.kbot-shell__inspector-root button,
+.kbot-shell__inspector-root a {
   font-family: inherit;
   color: var(--text, #e9f0f5);
 }
