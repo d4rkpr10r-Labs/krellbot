@@ -125,12 +125,26 @@ not set it.
 **Kill switch.** More → Operations. Give a reason, then press **Engage kill
 switch**.
 - New buys stop for every live run.
-- Strategy exits and protective stops keep running.
+- Strategy exits and protective stops keep running, except behind a home
+  restore's fence (below).
 - It does not sell and does not disarm.
 - **Release kill switch** lifts it.
 
-**Restoring a home backup** turns the kill switch on, with the reason "home
-restored", and pauses live buys. Only releasing the kill switch lifts it.
+**Restoring a home backup** fences every restored live run, which is
+stricter than the kill switch:
+- The restore turns the kill switch on, with the reason "home restored",
+  and pauses each live run's new buys.
+- While the fence holds, Krellbot sends nothing on that exchange: no buys,
+  no strategy exits, no stop repair or raise, and no check of orders whose
+  outcome it does not know. A stop already resting at the exchange stays
+  there and can still fill, but Krellbot is not managing the position.
+- Only **Release kill switch** lifts the fence. Releasing it is not a live
+  grant: the run still needs `KRELLBOT_ENABLE_LIVE=1` and an unexpired grant
+  for that exchange and pair, or every order stays refused.
+- After the release, exits and stops run again, but the run's new buys stay
+  paused, and the workstation cannot resume a live run. If you turn the kill
+  switch on again while that pause stands, the fence comes back: Krellbot
+  again sends nothing on that exchange, exits and stops included.
 
 **Pause new buys** works on paper runs only. It refuses a live run. To stop
 a live run's buys, use the kill switch.
