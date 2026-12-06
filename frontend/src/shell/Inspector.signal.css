@@ -68,7 +68,7 @@
   border-radius: var(--radius-control, 7px);
   background: transparent;
   color: var(--muted, #abc4d8);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }
@@ -81,7 +81,7 @@
 .kbot-shell__inspector-root .kbot-inspector__title {
   margin: 0;
   font-family: inherit;
-  font-size: 15px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   letter-spacing: 0.01em;
   color: var(--text, #e9f0f5);
@@ -103,7 +103,7 @@
   border-radius: var(--radius-control, 7px);
   background: color-mix(in srgb, var(--navy, #0e1c29) 30%, var(--surface, #14222e));
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.65;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -117,7 +117,7 @@
   border-radius: var(--radius-control, 7px);
   background: color-mix(in srgb, var(--navy, #0e1c29) 30%, var(--surface, #14222e));
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.65;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -132,7 +132,7 @@
   border-radius: var(--radius-control, 7px);
   background: color-mix(in srgb, var(--caution-bg, #2b271f) 55%, var(--surface, #14222e));
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   font-weight: 600;
   line-height: 1.6;
   color: var(--caution-text, #e2c193);
@@ -156,7 +156,7 @@
 .kbot-shell__inspector-root .kbot-inspector__selected-label {
   margin: 0;
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -166,7 +166,7 @@
 .kbot-shell__inspector-root .kbot-inspector__selected-id {
   margin: 0;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-variant-numeric: tabular-nums;
   color: var(--text, #e9f0f5);
   overflow-wrap: anywhere;
@@ -175,7 +175,7 @@
 .kbot-shell__inspector-root .kbot-inspector__selected-detail {
   margin: 0;
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.6;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -184,7 +184,7 @@
 .kbot-shell__inspector-root .kbot-inspector__selected-facts {
   margin: 0;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   font-variant-numeric: tabular-nums;
   line-height: 1.55;
   color: var(--muted, #abc4d8);
@@ -195,7 +195,7 @@
 .kbot-shell__inspector-root .kbot-inspector__selected-title {
   margin: 0;
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-weight: 600;
   line-height: 1.45;
   color: var(--text, #e9f0f5);
@@ -208,7 +208,7 @@
   width: fit-content;
   min-height: 28px;
   color: var(--muted, #abc4d8);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }
@@ -221,7 +221,7 @@
 .kbot-shell__inspector-root .kbot-inspector__exact-body {
   margin: 4px 0 0;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;

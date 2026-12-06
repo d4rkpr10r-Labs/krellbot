@@ -31,10 +31,23 @@ def paper_only_release_active() -> bool:
 
 
 def paper_only_message() -> str:
+    """The release's own words about live trading, for screens and API answers.
+
+    While ``PAPER_ONLY_RELEASE`` is True this is the paper-only copy. Once the
+    owner flips the flag, the same call returns the live risk disclosure and
+    the site's risk page instead, so nothing keeps claiming paper-only.
+    """
     # Bind the copy to the package version so UI/API text cannot drift
     # behind pyproject / krellbot.__version__ (honesty bug on 0.9.7+).
     from krellbot import __version__
 
+    if not PAPER_ONLY_RELEASE:
+        return (
+            f"v{__version__} allows live trading. A live arm places real orders on your own "
+            "exchange account with your own trade-only key, and it can lose money. Krellbot "
+            "never holds your funds or a key that can withdraw. Read the risks before your "
+            "first live arm: https://krellbot.dev/risk"
+        )
     return (
         f"v{__version__} is a paper-only release: live order send is disabled regardless of "
         "environment, stored keys, or authorization. This is temporary; an "

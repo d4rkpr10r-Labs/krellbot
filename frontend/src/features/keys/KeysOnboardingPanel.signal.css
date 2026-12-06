@@ -41,7 +41,7 @@
 .kbot-keys__title {
   margin: 0;
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 1.2px;
   text-transform: uppercase;
@@ -56,7 +56,7 @@
   padding: 6px 12px;
   border-radius: 7px;
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }
@@ -91,7 +91,7 @@
 .kbot-keys__feedback,
 .kbot-keys__error {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -100,7 +100,7 @@
 .kbot-keys__paper-only,
 .kbot-keys__absent {
   color: var(--muted, #abc4d8);
-  font-size: 12px;
+  font-size: var(--font-size-md);
 }
 
 .kbot-keys__error {
@@ -121,7 +121,7 @@
 }
 
 .kbot-keys__label {
-  font-size: 12.5px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
 }
 
@@ -137,7 +137,7 @@
   background: var(--navy, #0e1c29);
   color: var(--text, #e9f0f5);
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
 }
 
 .kbot-keys__secret-area {
@@ -163,7 +163,7 @@
 
 .kbot-keys__balances-title {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -183,7 +183,7 @@
   justify-content: space-between;
   gap: 10px;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-keys__balance-asset {

@@ -12,6 +12,8 @@ import type { ReconnectIssue } from "../../session";
 import { AboutPanel } from "../../shell/AboutPanel";
 import type { View } from "../../shell/Navigation";
 import { ReconnectQr } from "../../shell/ReconnectQr";
+import { releaseCopy } from "../../release/releaseCopy";
+import { useReleaseCopy } from "../../release/ReleasePolicyProvider";
 import type { SettingsSection } from "../../shell/route";
 import { AgentsSection } from "./AgentsSection";
 import { AiModelSection } from "./AiModelSection";
@@ -101,7 +103,8 @@ export const SETTINGS_NAV_ITEMS: ReadonlyArray<SectionMeta> = [
   {
     id: "safety",
     label: "Paper & safety",
-    shortNote: "Paper-only posture",
+    // Rendered from the release copy; this is the paper-only build's note.
+    shortNote: releaseCopy(true).settingsSafetyNav,
   },
   {
     id: "trust",
@@ -162,6 +165,7 @@ export function SettingsView({
   entitlementsClient,
 }: SettingsViewProps): JSX.Element {
   const sessionReady = !sessionPending && !sessionFailed;
+  const releaseText = useReleaseCopy();
 
   const fallbackKeysRef = useRef<KeysClient | null>(null);
   if (fallbackKeysRef.current === null && keysClient === undefined) {
@@ -461,8 +465,7 @@ export function SettingsView({
                 Paper &amp; safety
               </h2>
               <p className="kbot-settings__panel-note">
-                This release is paper-only. Strategies simulate on your computer
-                with pretend funds and never submit live orders.
+                {releaseText.settingsSafetyNote}
               </p>
             </header>
             <div className="kbot-settings__card">
@@ -867,10 +870,7 @@ export function SettingsView({
       <div className="kbot-shell__pagehead">
         <div className="kbot-shell__pagehead-copy">
           <h1 className="kbot-shell__heading">Settings</h1>
-          <p className="kbot-shell__pagesub">
-            Exchange keys, paper-only posture, disclosures, privacy, and local
-            session controls — stored on this computer only.
-          </p>
+          <p className="kbot-shell__pagesub">{releaseText.settingsPageSub}</p>
         </div>
       </div>
 
@@ -895,7 +895,9 @@ export function SettingsView({
                 onClick={() => onSectionChange(item.id)}
               >
                 <span className="kbot-settings__nav-label">{item.label}</span>
-                <span className="kbot-settings__nav-note">{item.shortNote}</span>
+                <span className="kbot-settings__nav-note">
+                  {item.id === "safety" ? releaseText.settingsSafetyNav : item.shortNote}
+                </span>
               </button>
             );
           })}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
+import { useReleaseCopy } from "../../release/ReleasePolicyProvider";
 import "./SchedulerPanel.signal.css";
 import type { ContainerScheduler, OperationsClient, SchedulerStatus } from "./client";
 
@@ -9,8 +10,6 @@ const LOAD_ERROR_PREFIX =
 const RETRY_TEXT = "Retry";
 const INSTALL_LABEL = "Install";
 const ENABLE_LABEL = "Enable";
-const HELPER_TEXT =
-  "Installs the OS hourly tick unit, then enables it on this machine. Paper ticks only in this release.";
 const UNAVAILABLE_HEADING = "Platform enable is unavailable on this machine.";
 const CLIENT_UNAVAILABLE =
   "Scheduler controls are unavailable in this build.";
@@ -80,6 +79,7 @@ export function SchedulerPanel({
   focusSetup = false,
   onSetupFocused,
 }: SchedulerPanelProps): JSX.Element {
+  const releaseText = useReleaseCopy();
   const [status, setStatus] = useState<SchedulerStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -345,7 +345,7 @@ export function SchedulerPanel({
             </p>
           ) : null}
 
-          <p className="kbot-ops__scheduler-helper">{HELPER_TEXT}</p>
+          <p className="kbot-ops__scheduler-helper">{releaseText.schedulerHelper}</p>
         </>
       ) : null}
     </div>

@@ -44,9 +44,31 @@ function Stamp({ time }: { time?: string | number | null }) {
   return value.iso ? <time dateTime={value.iso} title={value.iso}>{value.text}</time> : <>Unavailable</>;
 }
 
-function Source({ snapshot }: { snapshot: Snapshot }) {
+/** "45 s", "4 min", "3 h" or "2 days". */
+function ageText(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? `${hours} h` : `${Math.floor(hours / 24)} days`;
+}
+
+/** How long ago a snapshot was read, kept current while it stays on screen. */
+function Age({ observed }: { observed: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+  return <>{ageText(now - observed)} old</>;
+}
+
+/** With `aged`, a stale snapshot, or the last list a busy provider left (`busy`), also shows its age. */
+function Source({ snapshot, aged = false, busy = false }: { snapshot: Snapshot; aged?: boolean; busy?: boolean }) {
   return <p className={snapshot.stale ? "market-caution" : "market-source"}>
     {snapshot.origin} · {snapshot.stale ? "Stale snapshot" : "Snapshot"} · <Stamp time={snapshot.observed_at_ms} />
+    {aged && (snapshot.stale || busy) && <> · <Age key={snapshot.observed_at_ms} observed={snapshot.observed_at_ms} /></>}
   </p>;
 }
 
@@ -55,7 +77,8 @@ function Browse({ provider, navigate }: { provider: Provider; navigate: Navigate
   const [group, setGroup] = useState<string>("");
   const [pages, setPages] = useState<string[]>([""]);
   const [revision, setRevision] = useState(0);
-  const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1]), revision);
+  // While the server serves the last list a busy provider left, the list is read again on a timer.
+  const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1]), revision, true);
   const needle = search.trim().toLowerCase();
   const loaded = !page.loading && "value" in page ? page.value.markets : [];
   const groupNames = (market: MarketPage["markets"][number]) => [market.category, market.series_ticker, market.event_ticker].filter((name): name is string => Boolean(name));
@@ -77,7 +100,7 @@ function Browse({ provider, navigate }: { provider: Provider; navigate: Navigate
       </select>
     </label>}
     {page.loading ? <p role="status">Loading markets…</p> : "error" in page ? <p role="alert">{page.error}</p> : <>
-      <Source snapshot={page.value} />
+      <Source snapshot={page.value} aged busy={page.value.provider_busy === true} />
       {matches.length === 0
         ? <p role="status">{page.value.markets.length ? "No contracts on this page match your search." : "No contracts on this page."}</p>
         : <ul className="market-list">{matches.map(market =>

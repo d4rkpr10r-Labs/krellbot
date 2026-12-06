@@ -8,6 +8,11 @@ Deploy/Operations shows these rails before ``live.arm``:
 * grant expiry
 * paper-only rail when ``PAPER_ONLY_RELEASE`` is set
 
+Beside the rails, ``protective_stop`` says how the venue's adapter protects
+a position (``domain.capabilities.protective_stop_mechanism``). It is
+information, not a rail: it never blocks and is never journaled, and every
+mechanism is ``unqualified``.
+
 Refusals are journaled with closed reason codes under
 ``detail.reason == "live_refused"`` so Operations alerts can surface them.
 This module never places an order and does not mutate gate files.
@@ -25,6 +30,7 @@ from typing import Any
 from krellbot import journal as kb_journal
 from krellbot import release_policy
 from krellbot.application import live_gate
+from krellbot.domain import capabilities as domain_capabilities
 
 SCHEMA_VERSION = "1"
 
@@ -100,8 +106,14 @@ class GuardrailsSnapshot:
     rails: tuple[GuardrailRail, ...]
     blocking_codes: tuple[str, ...]
     ok: bool
+    # The venue's declared protective-stop mechanism; ``None`` reads it from
+    # ``domain.capabilities`` for ``venue``.
+    protective_stop: domain_capabilities.ProtectiveStopMechanism | None = None
 
     def to_dict(self) -> dict[str, object]:
+        stop = self.protective_stop
+        if stop is None:
+            stop = domain_capabilities.protective_stop_mechanism(self.venue)
         return {
             "schema_version": SCHEMA_VERSION,
             "venue": self.venue,
@@ -115,6 +127,7 @@ class GuardrailsSnapshot:
             "message": (
                 "live guardrails clear" if self.ok else f"live guardrails blocking: {', '.join(self.blocking_codes)}"
             ),
+            "protective_stop": stop.to_dict(),
         }
 
 
@@ -360,6 +373,7 @@ def snapshot(
         rails=tuple(rails),
         blocking_codes=blocking,
         ok=len(blocking) == 0,
+        protective_stop=domain_capabilities.protective_stop_mechanism(clean_venue),
     )
 
 

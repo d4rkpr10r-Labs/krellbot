@@ -3642,7 +3642,9 @@ def create_app(
             "paper_only_release": bool(paper_only),
             "release_policy": live.get("release_policy"),
             "release_policy_code": live.get("release_policy_code"),
-            "release_policy_message": (release_policy.paper_only_message() if paper_only else None),
+            # The release's own words: paper-only copy while the flag holds,
+            # the live risk disclosure and the risk page once it is flipped.
+            "release_policy_message": release_policy.paper_only_message(),
             # Distinct from paper-only: a grant file may exist and still
             # never make this surface claim the workstation is live-ready.
             "live_grant_active": bool(auth.get("active")),
@@ -3993,7 +3995,11 @@ def create_app(
                         "workstation home is not empty. Stop the workstation, "
                         "point KRELLBOT_HOME at an empty directory, then restore. "
                         "A successful restore engages the kill switch and pauses "
-                        "live entries; this paper-only release is never live-ready."
+                        + (
+                            "live entries; this paper-only release is never live-ready."
+                            if paper_only
+                            else "live entries, so the workstation is not live-ready until you release them."
+                        )
                     ),
                     ok=False,
                     status_code=409,
@@ -4143,13 +4149,12 @@ def create_app(
 
         now = _now_seconds()
         live = live_gate.live_status(s.home, now=now)
-        paper_only = live.get("release_policy") == "paper_only"
         body = {
             "schema_version": SCHEMA_VERSION,
             "authorization": live_gate.authorization_state(s.home, now=now).to_dict(),
             "release_policy": live.get("release_policy"),
             "release_policy_code": live.get("release_policy_code"),
-            "release_policy_message": (release_policy.paper_only_message() if paper_only else None),
+            "release_policy_message": release_policy.paper_only_message(),
             "confirmation_required": live_gate.CONFIRMATION_TEXT,
         }
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})

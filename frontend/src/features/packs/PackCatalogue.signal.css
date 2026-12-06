@@ -22,7 +22,7 @@
 
 .kbot-pack-catalogue__title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   color: var(--text);
 }
@@ -35,7 +35,7 @@
 .kbot-pack-catalogue__source {
   display: inline-block;
   margin: 0;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   font-weight: 700;
@@ -45,7 +45,7 @@
 .kbot-pack-catalogue__helper {
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   max-width: 52rem;
 }
@@ -61,7 +61,7 @@
   align-items: flex-start;
   gap: 8px;
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-xs);
   color: var(--text);
   line-height: 1.4;
 }
@@ -75,14 +75,14 @@
 .kbot-pack-catalogue__telemetry-status {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.4;
 }
 
 .kbot-pack-catalogue__meta {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
 }
 
@@ -127,13 +127,13 @@
 
 .kbot-pack-catalogue__id {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
 
 .kbot-pack-catalogue__tier {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   font-weight: 700;
@@ -147,7 +147,7 @@
 .kbot-pack-catalogue__description {
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
 }
 
@@ -156,7 +156,7 @@
   flex-wrap: wrap;
   gap: 8px 14px;
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
 }
 
@@ -209,14 +209,14 @@
 
 .kbot-pack-catalogue__status {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-md);
   color: var(--muted);
 }
 
 .kbot-pack-catalogue__error {
   margin: 0;
   color: var(--caution-text);
-  font-size: 13px;
+  font-size: var(--font-size-md);
 }
 
 /* The catalogue load failure (M41.16): a sentence, Try again, and the HTTP
@@ -237,7 +237,7 @@ div.kbot-pack-catalogue__error {
 
 .kbot-pack-catalogue__error-details {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-pack-catalogue__error-details > summary {

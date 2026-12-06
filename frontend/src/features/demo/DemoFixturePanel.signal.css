@@ -17,7 +17,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--caution-bg) 40%, var(--surface));
   color: var(--caution-text);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -29,7 +29,7 @@
 .kbot-demo-fixture__empty {
   margin: 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
 }
 
@@ -56,13 +56,13 @@
 }
 
 .kbot-demo-fixture__row-label {
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 700;
   color: var(--text);
 }
 
 .kbot-demo-fixture__row-meta {
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
   font-family: var(--font-mono);
 }
@@ -76,5 +76,5 @@
 .kbot-demo-fixture__error {
   margin: 0;
   color: var(--danger-text);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
 }

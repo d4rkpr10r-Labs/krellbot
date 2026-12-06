@@ -79,7 +79,7 @@
   );
   color: var(--seafoam, #a8d8d1);
   font-family: var(--font-ui, "Manrope", system-ui, sans-serif);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
@@ -109,7 +109,7 @@
   );
   color: var(--text, #e9f0f5);
   font-family: var(--font-ui, "Manrope", system-ui, sans-serif);
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   line-height: 1.4;
   cursor: pointer;

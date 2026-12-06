@@ -36,7 +36,7 @@
 
 .kbot-paper-starter-chooser__title {
   margin: 0;
-  font-size: 1.15rem;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   color: var(--text, #e9f0f5);
 }
@@ -45,7 +45,7 @@
   margin: 0;
   max-width: 58ch;
   color: var(--muted, #abc4d8);
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
 }
 
@@ -67,13 +67,13 @@
 .kbot-paper-starter-chooser__status {
   margin: 0;
   color: var(--seafoam, #a8d8d1);
-  font-size: 13px;
+  font-size: var(--font-size-md);
 }
 
 .kbot-paper-starter-chooser__error {
   margin: 0;
   color: var(--coral, #cc9689);
-  font-size: 13px;
+  font-size: var(--font-size-md);
 }
 
 .kbot-paper-starter-chooser__secondary {
@@ -86,7 +86,7 @@
   background: transparent;
   color: var(--seafoam, #a8d8d1);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;

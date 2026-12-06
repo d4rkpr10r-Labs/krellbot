@@ -69,7 +69,7 @@
   background: color-mix(in srgb, var(--surface, #14222e) 80%, var(--navy, #0e1c29));
   color: var(--muted, #abc4d8);
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
   white-space: nowrap;
   overflow: hidden;
@@ -85,7 +85,7 @@
   border: 1px solid color-mix(in srgb, var(--sage, #b3dda8) 35%, transparent);
   border-radius: 5px;
   padding: 1px 7px;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   letter-spacing: 0.03em;
 }
@@ -104,26 +104,26 @@
   border-radius: 5px;
   background: color-mix(in srgb, var(--coral, #cc9689) 12%, transparent);
   color: color-mix(in srgb, var(--coral, #cc9689) 35%, var(--text, #e9f0f5));
-  font-size: 11px;
+  font-size: var(--font-size-xs);
 }
 
 .kbot-status__kill-label {
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   color: var(--coral, #cc9689);
 }
 
 .kbot-status__kill-reason {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
 .kbot-status__kill-at {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
   white-space: nowrap;
 }

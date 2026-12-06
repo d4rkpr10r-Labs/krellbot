@@ -81,7 +81,7 @@
 }
 
 [data-theme="signal-night"] :is(.app-home__title, .kbot-shell__heading) {
-  font-size: clamp(1.65rem, 2.6vw, 2.4rem);
+  font-size: clamp(var(--font-size-xl), 2.6vw, var(--font-size-2xl));
   line-height: 1.12;
   letter-spacing: -.04em;
 }

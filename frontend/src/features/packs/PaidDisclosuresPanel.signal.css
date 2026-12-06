@@ -12,7 +12,7 @@
 .kbot-paid-disclosures__title {
   margin: 0;
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
@@ -20,19 +20,19 @@
 }
 
 .kbot-paid-disclosures--packs .kbot-paid-disclosures__title {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
 }
 
 .kbot-paid-disclosures__lede {
   margin: 0;
   max-width: 48rem;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
 }
 
 .kbot-paid-disclosures--packs .kbot-paid-disclosures__lede {
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
 }
 
@@ -48,13 +48,13 @@
 .kbot-paid-disclosures__list li {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.4;
 }
 
 .kbot-paid-disclosures__links {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
 }
 

@@ -82,7 +82,7 @@
 
 .kbot-paper-runs .kbot-paper-runs__title {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--text, #e9f0f5);
@@ -98,7 +98,7 @@
   background: color-mix(in srgb, var(--panel, #18354a) 45%, var(--surface, #14222e));
   color: var(--text, #e9f0f5);
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
@@ -124,7 +124,7 @@
 .kbot-paper-runs .kbot-paper-runs__export-status {
   flex: 1 1 16rem;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -137,7 +137,7 @@
 .kbot-paper-runs .kbot-paper-runs__export-details {
   flex: 1 1 100%;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--muted, #abc4d8);
 }
 
@@ -182,10 +182,8 @@
 
 .kbot-paper-runs .kbot-paper-runs__panel-title {
   margin: 0;
-  font-size: 10.5px;
+  font-size: var(--font-size-md);
   font-weight: 700;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
   color: var(--muted, #abc4d8);
 }
 
@@ -208,7 +206,7 @@
   background: color-mix(in srgb, var(--navy, #0e1c29) 35%, var(--surface, #14222e));
   border: 1px dashed color-mix(in srgb, var(--line, #22465d) 85%, transparent);
   border-radius: var(--radius-control, 7px);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -222,7 +220,7 @@
   background: color-mix(in srgb, var(--navy, #0e1c29) 35%, var(--surface, #14222e));
   border: 1px solid color-mix(in srgb, var(--coral, #cc9689) 45%, var(--line, #22465d));
   border-radius: var(--radius-control, 7px);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--danger-text, #e0a296);
   overflow-wrap: anywhere;
@@ -243,7 +241,7 @@
   width: 100%;
   min-width: 760px;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-paper-runs .kbot-paper-runs__table th,
@@ -256,9 +254,7 @@
 }
 
 .kbot-paper-runs .kbot-paper-runs__table th {
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   color: color-mix(in srgb, var(--muted, #abc4d8) 85%, transparent);
   white-space: nowrap;
@@ -289,7 +285,7 @@
 .kbot-paper-runs .kbot-paper-runs__venue,
 .kbot-paper-runs .kbot-paper-runs__num {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   font-variant-numeric: tabular-nums;
   color: var(--muted, #abc4d8);
 }
@@ -316,7 +312,7 @@
 }
 
 .kbot-paper-runs .kbot-paper-runs__result {
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.55;
   color: var(--muted, #abc4d8);
 }
@@ -327,7 +323,7 @@
 /* Plain words (M39.33), so the UI font; the exact code is in the title. */
 .kbot-paper-runs .kbot-paper-runs__refusal {
   font-family: var(--font-ui, "Manrope", sans-serif);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.55;
   color: var(--muted, #abc4d8);
 }
@@ -346,7 +342,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--navy, #0e1c29) 40%, var(--surface, #14222e));
   color: var(--muted, #abc4d8);
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -379,7 +375,7 @@
   display: block;
   max-width: 34ch;
   margin-top: 4px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
   color: var(--caution-text, #e2c193);
   white-space: normal;
@@ -392,7 +388,7 @@
   margin: 0;
   padding-left: 10px;
   border-left: 2px solid var(--caution-border, #736044);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--caution-text, #e2c193);
   overflow-wrap: anywhere;
@@ -403,7 +399,7 @@
   width: 26px;
   text-align: right;
   color: var(--muted, #abc4d8);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1;
 }
 
@@ -419,7 +415,7 @@
   background: color-mix(in srgb, var(--navy, #0e1c29) 40%, var(--surface, #14222e));
   border: 1px solid var(--line, #22465d);
   border-radius: var(--radius-control, 7px);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.6;
   color: var(--text, #e9f0f5);
   overflow-wrap: anywhere;
@@ -429,7 +425,7 @@
   width: 100%;
   min-width: 820px;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-paper-runs .kbot-paper-runs__fills th,
@@ -442,9 +438,7 @@
 }
 
 .kbot-paper-runs .kbot-paper-runs__fills th {
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   color: color-mix(in srgb, var(--muted, #abc4d8) 85%, transparent);
   white-space: nowrap;
@@ -479,7 +473,7 @@
 
 .kbot-paper-runs .kbot-paper-runs__coid {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   color: var(--text, #e9f0f5);
   overflow-wrap: anywhere;
 }
@@ -494,7 +488,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--navy, #0e1c29) 40%, var(--surface, #14222e));
   color: var(--muted, #abc4d8);
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -521,7 +515,7 @@
   background: color-mix(in srgb, var(--coral, #cc9689) 7%, var(--surface, #14222e));
   border: 1px dashed color-mix(in srgb, var(--coral, #cc9689) 50%, var(--line, #22465d));
   border-radius: var(--radius-control, 7px);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.6;
   color: var(--danger-text, #e0a296);
   overflow-wrap: anywhere;
@@ -637,10 +631,8 @@
     content: attr(data-label);
     content: attr(data-label) / "";
     font-family: var(--font-ui, "Manrope", sans-serif);
-    font-size: 10px;
+    font-size: var(--font-size-xs);
     font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
     color: color-mix(in srgb, var(--muted, #abc4d8) 85%, transparent);
   }
 
@@ -710,7 +702,7 @@
     gap: 4px;
     min-width: 0;
     color: var(--muted, #abc4d8);
-    font-size: 12px;
+    font-size: var(--font-size-xs);
   }
 
   & :is(input[type="text"], select) {

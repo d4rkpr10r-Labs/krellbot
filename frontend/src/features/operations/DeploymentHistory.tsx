@@ -7,6 +7,7 @@ import {
   type JSX,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { useReleaseCopy } from "../../release/ReleasePolicyProvider";
 import "./DeploymentHistory.signal.css";
 import type { DeploymentRecordRow, OperationsClient } from "./client";
 
@@ -14,8 +15,6 @@ const HISTORY_REFRESHING_LABEL = "Refreshing history…";
 const HISTORY_REFRESH_COMPLETE_LABEL = "Refresh complete";
 const LOADING_TEXT = "Loading deployments…";
 const DETAIL_LOADING_TEXT = "Loading deployment…";
-const EMPTY_TEXT =
-  "No deployment history yet. Active Deployments above are current; this list is past records only. Local preview only — live trading unavailable.";
 const LIST_ERROR_PREFIX = "Could not load deployments — check the workstation is running.";
 const DETAIL_ERROR_PREFIX = "Could not load deployment — check the workstation is running.";
 const RETRY_TEXT = "Retry";
@@ -107,6 +106,7 @@ function renderDetailPanel(
 }
 
 export function DeploymentHistory({ client }: DeploymentHistoryProps): JSX.Element {
+  const releaseText = useReleaseCopy();
   const [rows, setRows] = useState<DeploymentRecordRow[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -276,7 +276,7 @@ export function DeploymentHistory({ client }: DeploymentHistoryProps): JSX.Eleme
             {(rows ?? []).length === 0 ? (
               <tr>
                 <td colSpan={5} className="kbot-ops__empty" data-testid="ops-history-empty">
-                  {EMPTY_TEXT}
+                  {releaseText.deploymentHistoryEmpty}
                 </td>
               </tr>
             ) : (

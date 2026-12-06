@@ -25,7 +25,7 @@
 
 .kbot-first-win-celebrate__eyebrow {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--muted, #abc4d8);
@@ -33,14 +33,14 @@
 
 .kbot-first-win-celebrate__title {
   margin: 0;
-  font-size: 1.05rem;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--text, #e9f0f5);
 }
 
 .kbot-first-win-celebrate__body {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--muted, #abc4d8);
   max-width: 42ch;
@@ -54,7 +54,7 @@
   background: transparent;
   color: var(--seafoam, #a8d8d1);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;

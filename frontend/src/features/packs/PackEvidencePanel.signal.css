@@ -37,7 +37,7 @@
 .kbot-pack-evidence__basis,
 .kbot-pack-evidence__note,
 .kbot-pack-evidence__label {
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -47,7 +47,7 @@
 .kbot-pack-evidence__empty,
 .kbot-pack-evidence__status,
 .kbot-pack-evidence__refused {
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--text);
   overflow-wrap: anywhere;
@@ -59,7 +59,7 @@
 }
 
 .kbot-pack-evidence__error {
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--danger-text);
 }
@@ -68,7 +68,7 @@
 .kbot-pack-evidence__callout {
   padding-left: 10px;
   border-left: 2px solid var(--caution-border);
-  font-size: 12.5px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   line-height: 1.45;
   color: var(--caution-text);
@@ -96,7 +96,7 @@
    `section`, so the shell's panel chrome never nests a box in the row. */
 .kbot-pack-evidence__heading,
 .kbot-shell .kbot-pack-evidence h3.kbot-pack-evidence__heading {
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   color: var(--text);
 }
@@ -109,10 +109,8 @@
 
 .kbot-pack-evidence__subheading,
 .kbot-pack-evidence__run-kind {
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
   color: var(--muted);
 }
 
@@ -144,7 +142,7 @@
 
 .kbot-pack-evidence__market {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -181,16 +179,14 @@
 }
 
 .kbot-pack-evidence__term {
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
   color: color-mix(in srgb, var(--muted) 90%, transparent);
   overflow-wrap: anywhere;
 }
 
 .kbot-pack-evidence__value {
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
   color: var(--text);
   overflow-wrap: anywhere;
@@ -204,7 +200,7 @@
 
 .kbot-pack-evidence__digest {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   color: var(--text);
   overflow-wrap: anywhere;
   word-break: break-all;
@@ -215,7 +211,7 @@
   gap: 4px;
   margin: 0;
   padding-left: 18px;
-  font-size: 12px;
+  font-size: var(--font-size-md);
   line-height: 1.45;
   color: var(--muted);
 }

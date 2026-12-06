@@ -3,6 +3,7 @@ import {
   QUALIFIED_LIVE_VENUES,
   type QualifiedLiveVenue,
 } from "../../markets/qualifiedLiveVenues";
+import { useReleaseCopy } from "../../release/ReleasePolicyProvider";
 import { getCsrf } from "../../session";
 import { summarizePreflightCode } from "./preflightCodeLabel";
 import "./LivePreflight.signal.css";
@@ -80,6 +81,7 @@ const VENUE_LIVE_STATUS: ReadonlyArray<VenueLiveStatus> = VENUE_ROWS.map((row) =
 }));
 
 export function LivePreflight(): JSX.Element {
+  const releaseText = useReleaseCopy();
   const [venue, setVenue] = useState<PreflightVenue>("kraken");
   const [revisionId, setRevisionId] = useState("");
   const [mode, setMode] = useState<PreflightMode>("sandbox");
@@ -266,9 +268,8 @@ export function LivePreflight(): JSX.Element {
                 {row.qualified ? (
                   <>
                     Qualified for live trading on{" "}
-                    <span title={`Pack pair: ${row.packPair}`}>{row.market}</span>.
-                    Live orders still pass every live gate, and stay off while
-                    this release is paper-only.
+                    <span title={`Pack pair: ${row.packPair}`}>{row.market}</span>.{" "}
+                    {releaseText.preflightQualifiedNote}
                   </>
                 ) : (
                   <>

@@ -40,7 +40,7 @@
 }
 
 .kbot-portfolio__title {
-  font-size: 15px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   letter-spacing: 0.2px;
   font-family: var(--font-ui, "Manrope", sans-serif);
@@ -48,14 +48,14 @@
 }
 
 .kbot-portfolio__source {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
   letter-spacing: 0.3px;
   font-family: var(--font-ui, "Manrope", sans-serif);
 }
 
 .kbot-portfolio__count {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   letter-spacing: 0.4px;
   color: var(--muted, #abc4d8);
@@ -81,7 +81,7 @@
   background: var(--panel, #18354a);
   color: var(--text, #e9f0f5);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }
@@ -124,10 +124,8 @@
 }
 
 .kbot-portfolio__panel-title {
-  font-size: 10.5px;
+  font-size: var(--font-size-md);
   font-weight: 700;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
   color: var(--muted, #abc4d8);
   font-family: var(--font-ui, "Manrope", sans-serif);
 }
@@ -135,14 +133,14 @@
 .kbot-portfolio__empty {
   margin: 0;
   color: var(--muted, #abc4d8);
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-family: var(--font-ui, "Manrope", sans-serif);
 }
 
 .kbot-portfolio__note {
   margin: 0;
   color: var(--muted, #abc4d8);
-  font-size: 12px;
+  font-size: var(--font-size-md);
   font-family: var(--font-ui, "Manrope", sans-serif);
 }
 
@@ -171,7 +169,7 @@
 }
 
 .kbot-portfolio__equity-currency {
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 700;
   letter-spacing: 0.4px;
   font-family: var(--font-ui, "Manrope", sans-serif);
@@ -179,7 +177,7 @@
 }
 
 .kbot-portfolio__equity-latest {
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   font-family: var(--font-mono, "IBM Plex Mono", monospace);
   font-variant-numeric: tabular-nums;
   color: var(--muted, #abc4d8);
@@ -190,7 +188,7 @@
 .kbot-portfolio__axis-note {
   margin: 0;
   color: var(--muted, #abc4d8);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-family: var(--font-ui, "Manrope", sans-serif);
 }
 
@@ -224,7 +222,7 @@
 
 .kbot-portfolio__axis {
   fill: var(--muted, #abc4d8);
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   font-family: var(--font-mono, "IBM Plex Mono", monospace);
 }
 
@@ -247,7 +245,7 @@
 }
 
 .kbot-portfolio__card-pair {
-  font-size: 14px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   font-family: var(--font-ui, "Manrope", sans-serif);
   color: var(--text, #e9f0f5);
@@ -255,14 +253,14 @@
 }
 
 .kbot-portfolio__card-meta {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
   font-family: var(--font-mono, "IBM Plex Mono", monospace);
   overflow-wrap: anywhere;
 }
 
 .kbot-portfolio__card-pnl {
-  font-size: 13px;
+  font-size: var(--font-size-md);
   font-weight: 600;
   font-family: var(--font-mono, "IBM Plex Mono", monospace);
   font-variant-numeric: tabular-nums;
@@ -276,7 +274,7 @@
 
 .kbot-portfolio__status {
   display: inline-block;
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.6px;
   text-transform: uppercase;
@@ -307,7 +305,7 @@
   margin: 0;
   padding-left: 8px;
   border-left: 2px solid var(--caution-border, #736044);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   color: var(--caution-text, #e2c193);
   overflow-wrap: anywhere;

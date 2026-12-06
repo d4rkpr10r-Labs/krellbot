@@ -3,8 +3,14 @@
  * Contract: KRELL-SIGNAL-20261010.
  *
  * Shows active rails before arm: stop required, max account pct, kill
- * switch, grant expiry, paper-only rail. Evaluate posts `live.guardrails`
- * (journals refusals). Read path uses GET live-guardrails.
+ * switch, grant expiry, and the release rail (the paper-only rail while the
+ * engine reports one). Evaluate posts `live.guardrails` (journals
+ * refusals). Read path uses GET live-guardrails.
+ *
+ * Below the rails, one sentence says how the venue's protective stop works
+ * (`protective_stop`, declared in `domain/capabilities.py`) and that it is
+ * not yet proven on the real venue. It is not a rail and never blocks. The
+ * mechanism id stays in Details.
  */
 import {
   useCallback,
@@ -16,6 +22,7 @@ import {
   type JSX,
 } from "react";
 import { getCsrf } from "../../session";
+import { RELEASE_RAIL_LABELS } from "../../release/releaseCopy";
 import { guardrailCodeSentence } from "./preflightCodeLabel";
 import "./LiveGuardrails.signal.css";
 
@@ -26,6 +33,15 @@ export type LiveGuardrailRail = {
   code?: string | null;
   message?: string;
   detail?: Record<string, unknown>;
+};
+
+/** The venue's declared protective-stop mechanism (engine ids). */
+export type ProtectiveStopView = {
+  venue?: string;
+  mechanism?: string;
+  qualification?: string;
+  limit_buffer_bps?: number | null;
+  expiry_seconds?: number | null;
 };
 
 export type LiveGuardrailsView = {
@@ -46,6 +62,7 @@ export type LiveGuardrailsView = {
   effect?: string;
   message?: string;
   journaled_codes?: string[];
+  protective_stop?: ProtectiveStopView | null;
 };
 
 export type LiveGuardrailsClient = {
@@ -63,7 +80,7 @@ const HELPER_TEXT =
 const DEFAULT_VENUE = "kraken";
 
 const RAIL_LABELS: Record<string, string> = {
-  paper_only_rail: "Paper-only rail",
+  paper_only_rail: RELEASE_RAIL_LABELS.paperOnly,
   kill_switch: "Kill switch",
   grant_expiry: "Grant expiry",
   stop_required: "Stop required",
@@ -121,15 +138,20 @@ async function defaultEvaluate(
   return (await response.json()) as LiveGuardrailsView;
 }
 
-function railLabel(id: string | undefined): string {
+function railLabel(rail: LiveGuardrailRail): string {
+  const id = rail.id;
   if (!id) {
     return "Rail";
+  }
+  // The engine turns the paper-only rail off once the release allows live.
+  if (id === "paper_only_rail" && railState(rail) === "off") {
+    return RELEASE_RAIL_LABELS.live;
   }
   return RAIL_LABELS[id] ?? id;
 }
 
 const CLEAR_SENTENCES: Record<string, string> = {
-  paper_only_rail: "This release allows live trading",
+  paper_only_rail: RELEASE_RAIL_LABELS.liveSentence,
   kill_switch: "The kill switch is off",
   grant_expiry: "A live grant is active",
   stop_required: "The strategy has a stop",
@@ -159,12 +181,81 @@ function railSentence(rail: LiveGuardrailRail): string {
     return rail.code ? guardrailCodeSentence(rail.code) : "This guardrail blocks live arm";
   }
   if (state === "unchecked") return "Enter a revision ID to check it";
-  if (state === "off") return "Not set for this release";
+  if (state === "off") {
+    return rail.id === "paper_only_rail" ? RELEASE_RAIL_LABELS.liveSentence : RELEASE_RAIL_LABELS.offSentence;
+  }
   return (rail.id && CLEAR_SENTENCES[rail.id]) || "Clear";
 }
 
 function lowerFirst(text: string): string {
   return text.length === 0 ? text : text[0].toLowerCase() + text.slice(1);
+}
+
+/** 50 basis points read as "0.5%". */
+function bufferWords(bps: number | null | undefined): string | null {
+  return typeof bps === "number" && bps > 0 ? `${bps / 100}%` : null;
+}
+
+/** An expiry in seconds as whole days or hours when it divides evenly. */
+function expiryWords(seconds: number | null | undefined): string | null {
+  if (typeof seconds !== "number" || seconds <= 0) return null;
+  const plural = (count: number, unit: string): string =>
+    `${count} ${unit}${count === 1 ? "" : "s"}`;
+  if (seconds % 86_400 === 0) return plural(seconds / 86_400, "day");
+  if (seconds % 3_600 === 0) return plural(seconds / 3_600, "hour");
+  return plural(seconds, "second");
+}
+
+/**
+ * How the venue's protective stop works, as one sentence without a final
+ * full stop. An unknown mechanism never reads as a working stop.
+ */
+function protectiveStopSentence(stop: ProtectiveStopView): string {
+  const buffer = bufferWords(stop.limit_buffer_bps);
+  const by = buffer ? `${buffer} ` : "";
+  switch (stop.mechanism) {
+    case "attached_stop_loss":
+      return "The buy order carries the stop, and the venue sells at market once the price falls to it";
+    case "stop_limit_with_buffer":
+      return `After the buy fills, a stop-limit sell waits at the stop with its limit ${by}under it, so a fast fall can pass the limit unfilled`;
+    case "trigger_order": {
+      const expiry = expiryWords(stop.expiry_seconds);
+      const sells = buffer ? `places a limit sell ${by}under the stop` : "sells at market";
+      const lasts = expiry ? `. The trigger expires after ${expiry}` : "";
+      return `After the buy fills, a trigger order waits at the stop and then ${sells}${lasts}`;
+    }
+    case "resting_limit_sell":
+      return `This venue has no stop order, so the stop would be a plain limit sell ${by}under the stop, and a limit sell under the market price can fill straight away`;
+    case "orders_disabled":
+      return "This venue takes no orders from Krellbot, so no stop is placed there";
+    case "emulated_bar_low":
+      return "The stop is simulated: it fills when a price bar's low reaches the stop";
+    default:
+      return "How this venue's stop works isn't known";
+  }
+}
+
+const QUALIFICATION_SENTENCES: Record<string, string> = {
+  unqualified: "This hasn't been proven on the real venue yet",
+};
+
+function qualificationSentence(stop: ProtectiveStopView): string {
+  return (
+    (stop.qualification && QUALIFICATION_SENTENCES[stop.qualification]) ||
+    "Whether this was proven on the real venue isn't known"
+  );
+}
+
+/** The engine's ids for the stop mechanism, for Details. */
+function protectiveStopCodes(stop: ProtectiveStopView): string {
+  const parts = [stop.mechanism ?? "unknown", stop.qualification ?? "unknown"];
+  if (typeof stop.limit_buffer_bps === "number") {
+    parts.push(`limit_buffer_bps=${stop.limit_buffer_bps}`);
+  }
+  if (typeof stop.expiry_seconds === "number") {
+    parts.push(`expiry_seconds=${stop.expiry_seconds}`);
+  }
+  return parts.join(" · ");
 }
 
 type Verdict = "ready" | "unchecked" | "not_ready";
@@ -273,6 +364,7 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
   const rails = view?.rails ?? [];
   const blocking = view?.blocking_codes ?? [];
   const journaled = view?.journaled_codes ?? [];
+  const protectiveStop = view?.protective_stop ?? null;
 
   return (
     <section
@@ -420,7 +512,7 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
                   data-state={state}
                 >
                   <span className="kbot-feature__live-guardrails-root__rail-label">
-                    {railLabel(rail.id)}
+                    {railLabel(rail)}
                   </span>
                   <span className="kbot-feature__live-guardrails-root__rail-state">
                     {RAIL_STATE_WORDS[state]}
@@ -432,6 +524,15 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
               );
             })}
           </ul>
+          {protectiveStop !== null ? (
+            <div
+              className="kbot-feature__live-guardrails-root__result-line"
+              data-testid="live-guardrails-protective-stop"
+            >
+              <p>Protective stop: {lowerFirst(protectiveStopSentence(protectiveStop))}.</p>
+              <p>{qualificationSentence(protectiveStop)}.</p>
+            </div>
+          ) : null}
           <details
             className="kbot-feature__live-guardrails-root__details"
             data-testid="live-guardrails-details"
@@ -462,6 +563,14 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
                 <>
                   <dt>journaled</dt>
                   <dd data-testid="live-guardrails-journaled-codes">{journaled.join(", ")}</dd>
+                </>
+              ) : null}
+              {protectiveStop !== null ? (
+                <>
+                  <dt>protective_stop</dt>
+                  <dd data-testid="live-guardrails-protective-stop-code">
+                    {protectiveStopCodes(protectiveStop)}
+                  </dd>
                 </>
               ) : null}
               {rails.map((rail) => {
