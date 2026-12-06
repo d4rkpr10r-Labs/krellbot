@@ -1,0 +1,623 @@
+"""Upgrade keeps the home.
+
+Installing a newer build over an older one with the release archive's
+installer keeps ``KRELLBOT_HOME`` byte for byte: the armed runs (paper, live
+and prediction), the journal, the outbox, the licence, the live grants and the
+scheduler entry. The scheduler entry names the launcher in the install folder,
+so the next tick runs the new build, and the replaced build stays in
+``Krellbot.old``. The new build then reads everything the old one left.
+
+Rolling back to the previous build reads the same home when it holds only
+paper and prediction state; neither ever raises the live-state marker. A home
+with live state follows M46.C9: once the new build records it, the installer
+refuses the older build and leaves the install and the home as they were.
+
+The frozen smoke gains an upgrade step from the previous published archive:
+the previous build paper-arms, the new build lists that arm without deleting
+anything the previous build wrote, the previous build reads the home again,
+and the new build disarms the arm.
+
+The installer runs for real under bash with stub payloads, and the home is
+written through the engine's own APIs. A build is simulated in-process by
+patching ``krellbot.__version__`` and ``PAPER_ONLY_RELEASE``, as the downgrade
+suite does; ``PAPER_ONLY_RELEASE`` stays True in source. Every venue and
+provider is a fake.
+"""
+
+from __future__ import annotations
+
+import gc
+import json
+import os
+import subprocess
+import sys
+import zipfile
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from fakes.live_grant import write_grant
+
+import krellbot
+from krellbot import journal as kb_journal
+from krellbot import license as kb_license
+from krellbot import release_policy
+from krellbot import service as kb_service
+from krellbot.application import live_gate
+from krellbot.application.prediction_runs import PredictionRuns
+from krellbot.config import ArmedPack, Config, load_config, save_config
+from krellbot.execution.obligations import read_obligations
+from krellbot.service.supervise import resolve_owner
+from krellbot.storage import live_marker
+from krellbot.storage.database import OperationalStore
+from krellbot.storage.outbox import Outbox
+from tests.test_ci_smoke_frozen_paper import _fake_bundle, _load_helper
+from tests.test_downgrade_never_strands_a_live_position import _install, _linux_host, _payload, _tree
+from tests.test_event_paper_ledger import FEES, market
+from tests.test_event_paper_ledger import NOW as MARKET_NOW
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SMOKE = REPO_ROOT / "scripts" / "ci_smoke_frozen_paper.py"
+EXAMPLE_PACK = REPO_ROOT / "docs" / "example-pack.json"
+
+PREVIOUS = "1.0.0-rc.1"
+NEWER = "1.0.0"
+VENUE = "kraken"
+LIVE_PAIR = "SUIUSD"
+PAPER_PAIR = "ETHUSD"
+PACK = "upgrade-keeps-home"
+LOST_COID = "upgrade-lost-entry"
+RUN_ID = "forecast"
+NOW = 1_700_000_000
+UPGRADE_RC = 17
+
+
+# ---- builds -------------------------------------------------------------------------------
+
+
+def _build(monkeypatch: pytest.MonkeyPatch, *, version: str, paper_only: bool) -> None:
+    monkeypatch.setattr(release_policy, "PAPER_ONLY_RELEASE", paper_only)
+    monkeypatch.setattr(krellbot, "__version__", version)
+
+
+# ---- the home ------------------------------------------------------------------------------
+
+
+def _pack(home: Path) -> Path:
+    pack = {
+        "schema_version": 1,
+        "id": PACK,
+        "version": "1.0.0",
+        "label": "Upgrade keeps the home",
+        "author": "krellbot tests",
+        "timeframe": "1h",
+        "indicators": {"sma2": {"fn": "sma", "src": "close", "len": 2}},
+        "entry": ["close", "crosses_above", "sma2"],
+        "exit": ["close", "crosses_below", "sma2"],
+        "risk": {"max_account_pct": 100, "stop": {"type": "pct", "pct": 50}},
+        "markets": [{"venue": VENUE, "pair": LIVE_PAIR}, {"venue": VENUE, "pair": PAPER_PAIR}],
+    }
+    path = home / "packs" / f"{PACK}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(pack), encoding="utf-8")
+    return path
+
+
+def _armed(home: Path, *, mode: str, pair: str) -> ArmedPack:
+    return ArmedPack(
+        pack_path=str(_pack(home)),
+        pack_sha256="0" * 64,
+        pack_id=PACK,
+        pack_version="1.0.0",
+        venue=VENUE,
+        pair=pair,
+        cap=Decimal(100),
+        stop=Decimal(5),
+        mode=mode,
+        starting_cash=Decimal(1000) if mode == "paper" else None,
+        requires_license=False,
+        armed_at_ts=1,
+    )
+
+
+def _journal(mode: str, pair: str) -> None:
+    kb_journal.append(
+        {
+            "ts": 1,
+            "kind": "tick",
+            "venue": VENUE,
+            "pack": PACK,
+            "bar_ts": 3_600_000,
+            "detail": {"pair": pair, "mode": mode, "reason": "entry", "entry_qty": "5", "exit_qty": "0"},
+        }
+    )
+
+
+class _PublicData:
+    """A prediction provider's public data, read in-process."""
+
+    def get_paper_market(self, market_id):
+        return replace(market(ticker=market_id, observed_at_ms=MARKET_NOW + 17))
+
+    def get_paper_fees(self, market_id):
+        return FEES
+
+    def get_book(self, market_id):
+        return {
+            "provider": "kalshi",
+            "market_id": market_id,
+            "observed_at_ms": MARKET_NOW + 19,
+            "yes_bids": [{"price": "0.30", "quantity": "9"}],
+            "yes_asks": [{"price": "0.41", "quantity": "3"}],
+            "no_bids": [],
+            "no_asks": [],
+        }
+
+
+def _predictions(home: Path) -> PredictionRuns:
+    return PredictionRuns(home, {"kalshi": _PublicData()}, clock_ms=lambda: MARKET_NOW + 17)
+
+
+def _arm_prediction(home: Path) -> None:
+    (home / "run").mkdir(parents=True, exist_ok=True)
+    (home / "run" / "prediction-runs.enabled").write_text("", encoding="utf-8")
+    _predictions(home).command(
+        "arm",
+        {
+            "run_id": RUN_ID,
+            "provider": "kalshi",
+            "market_id": "BINARY",
+            "capital": "10.00",
+            "quantity": "2.31",
+            "minimum_edge": "0.02",
+            "probability_yes": "0.77",
+            "source": "Synthetic forecast",
+            "as_of_ms": MARKET_NOW,
+            "expires_at_ms": MARKET_NOW + 1_000_000,
+        },
+    )
+
+
+def _commit_lost_live_entry(home: Path) -> None:
+    """A live entry whose reply was lost: unresolved, so it is reconciled and never resent."""
+    body = json.dumps({"kind": "entry", "qty": "5", "stop": "6", "pair": LIVE_PAIR}, sort_keys=True)
+    store = OperationalStore(home / "ops.sqlite")
+    store.connect()
+
+    def reply_lost(_coid: str, _body: str) -> None:
+        raise OSError("connection reset before the reply")
+
+    with pytest.raises(OSError):
+        Outbox(store).dispatch(LOST_COID, body, reply_lost, mode="live", venue=VENUE)
+
+
+def _schedule(home: Path, user: Path, install: Path) -> None:
+    """The hourly scheduler entry, written as the workstation writes it from the installed build."""
+    assert kb_service.install(home, executable=str(install / "krellbot"), write_root=user) == 0
+
+
+def _paper_and_prediction_home(home: Path, user: Path, install: Path) -> None:
+    save_config(home, Config(armed=[_armed(home, mode="paper", pair=PAPER_PAIR)]))
+    _journal("paper", PAPER_PAIR)
+    _arm_prediction(home)
+    kb_license.write_cache(home, status="active", period_end=NOW + 86_400, grace_until=NOW + 172_800)
+    _schedule(home, user, install)
+
+
+def _full_home(home: Path, user: Path, install: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Everything a live-capable build leaves: paper, live and prediction runs and their records."""
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+    write_grant(home, venue=VENUE, pair=LIVE_PAIR)
+    # As run.arm and run's live commit do: the marker first, then the record.
+    live_marker.raise_marker(home, VENUE, {live_marker.REASON_ARM, live_marker.REASON_OUTBOX_INTENT})
+    save_config(
+        home,
+        Config(
+            armed=[_armed(home, mode="paper", pair=PAPER_PAIR), _armed(home, mode="live", pair=LIVE_PAIR)],
+            live_first_armed=True,
+        ),
+    )
+    _journal("paper", PAPER_PAIR)
+    _journal("live", LIVE_PAIR)
+    _commit_lost_live_entry(home)
+    _arm_prediction(home)
+    kb_license.write_cache(home, status="active", period_end=NOW + 86_400, grace_until=NOW + 172_800)
+    _schedule(home, user, install)
+
+
+def _arms(home: Path) -> list[tuple[str, str, str]]:
+    return sorted((a.pack_id, a.pair, a.mode) for a in load_config(home).armed)
+
+
+def _runs(home: Path) -> list[tuple[str, str]]:
+    return [(run["run_id"], run["market_id"]) for run in _predictions(home).status()["runs"]]
+
+
+def _settled(home: Path) -> dict[str, bytes]:
+    """Every file in the home, once every SQLite connection the test opened is closed.
+
+    A store closes its connection when it is collected, and closing the last
+    one folds the write-ahead log into ``ops.sqlite``. Collecting first keeps
+    that fold from landing between two snapshots of the home.
+    """
+    gc.collect()
+    assert not [p.name for p in home.rglob("*-wal")], "a store is still open"
+    return _tree(home)
+
+
+# ---- the install --------------------------------------------------------------------------
+
+
+def _homes(tmp_path: Path, where: str) -> tuple[Path, Path, Path | None]:
+    """The user's home, the data home and the KRELLBOT_HOME the installer sees."""
+    user = tmp_path / "user"
+    user.mkdir()
+    if where == "default":
+        data = user / ".krellbot"
+        data.mkdir()
+        return user, data, None
+    data = tmp_path / "elsewhere" / "data home"
+    data.mkdir(parents=True)
+    return user, data, data
+
+
+def _install_folder(user: Path) -> Path:
+    return user / ".local" / "share" / "Krellbot"
+
+
+def _version(launcher: Path) -> str:
+    proc = subprocess.run([str(launcher), "--version"], capture_output=True, text=True, check=True, timeout=30)
+    return proc.stdout.strip()
+
+
+def _ticks_with(user: Path) -> Path:
+    """The executable the hourly scheduler entry runs."""
+    service = (user / ".config" / "systemd" / "user" / "krellbot-tick.service").read_text(encoding="utf-8")
+    [line] = [line for line in service.splitlines() if line.startswith("ExecStart=")]
+    executable, command = line.removeprefix("ExecStart=").rsplit(" ", 1)
+    assert command == "tick"
+    return Path(executable)
+
+
+def _point_at(monkeypatch: pytest.MonkeyPatch, user: Path, data: Path) -> None:
+    monkeypatch.setenv("KRELLBOT_HOME", str(data))
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setattr("pathlib.Path.home", lambda: user)
+
+
+# ---- upgrade ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("where", ["default", "krellbot_home"])
+def test_an_upgrade_keeps_the_home_the_armed_runs_and_the_scheduler_entry(tmp_path, monkeypatch, where):
+    _linux_host()
+    user, data, krellbot_home = _homes(tmp_path, where)
+    _point_at(monkeypatch, user, data)
+    previous = _payload(tmp_path / "previous" / "krellbot", version=PREVIOUS)
+    assert _install(previous, user, krellbot_home=krellbot_home).returncode == 0
+    install = _install_folder(user)
+    _build(monkeypatch, version=PREVIOUS, paper_only=False)
+    _full_home(data, user, install, monkeypatch)
+    arms, runs = _arms(data), _runs(data)
+    home_before = _settled(data)
+    units_before = _tree(user / ".config")
+
+    proc = _install(_payload(tmp_path / "newer" / "krellbot", version=NEWER), user, krellbot_home=krellbot_home)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _settled(data) == home_before, "the installer never writes or deletes anything in the data home"
+    assert _tree(user / ".config") == units_before, "the scheduler entry is left as it was"
+    assert _version(install / "krellbot") == NEWER
+    assert _version(Path(f"{install}.old") / "krellbot") == PREVIOUS, "the replaced build stays beside it"
+    assert _ticks_with(user) == install / "krellbot", "the scheduler entry is the one written before the upgrade"
+    assert _version(_ticks_with(user)) == NEWER, "the existing scheduler entry now runs the new build"
+    owner = resolve_owner(data)
+    assert owner["executable"] == str(install / "krellbot") and owner["krellbot_home"] == str(data)
+
+    # The new build reads everything the previous one left.
+    _build(monkeypatch, version=NEWER, paper_only=False)
+    assert not live_marker.guard(data).blocked
+    assert arms == [(PACK, PAPER_PAIR, "paper"), (PACK, LIVE_PAIR, "live")]
+    assert _arms(data) == arms
+    assert _runs(data) == runs == [(RUN_ID, "BINARY")]
+    assert [o.coid for o in read_obligations(data).unresolved] == [LOST_COID]
+    modes = [r["detail"]["mode"] for r in kb_journal.read_records_lenient(data) if r.get("kind") == "tick"]
+    assert modes == ["paper", "live"]
+    assert live_gate.read_authorization(data, now=NOW) == [(VENUE, LIVE_PAIR)]
+    assert kb_license.read_cache(data)["status"] == "active"
+
+
+# ---- rollback -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("capability", ["live", "paper"])
+def test_a_rollback_reads_a_home_that_holds_only_paper_and_prediction_state(tmp_path, monkeypatch, capability):
+    _linux_host()
+    user, data, _ = _homes(tmp_path, "default")
+    _point_at(monkeypatch, user, data)
+    assert _install(_payload(tmp_path / "newer" / "krellbot", version=NEWER), user).returncode == 0
+    install = _install_folder(user)
+    _build(monkeypatch, version=NEWER, paper_only=False)
+    _paper_and_prediction_home(data, user, install)
+    assert _predictions(data).command("tick", {"run_id": RUN_ID, "request_id": "first"})
+    assert not live_marker.marker_path(data).exists(), "paper and prediction state never raise the marker"
+    arms, runs = _arms(data), _runs(data)
+    home_before = _settled(data)
+    assert arms == [(PACK, PAPER_PAIR, "paper")] and runs == [(RUN_ID, "BINARY")]
+
+    proc = _install(_payload(tmp_path / "previous" / "krellbot", version=PREVIOUS, capability=capability), user)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _settled(data) == home_before
+    assert _version(install / "krellbot") == PREVIOUS
+    assert _version(Path(f"{install}.old") / "krellbot") == NEWER
+    assert _ticks_with(user) == install / "krellbot", "the scheduler entry is unchanged"
+    assert _version(_ticks_with(user)) == PREVIOUS, "the existing scheduler entry now runs the previous build"
+
+    _build(monkeypatch, version=PREVIOUS, paper_only=capability == "paper")
+    assert not live_marker.guard(data).blocked
+    assert _arms(data) == arms
+    assert _runs(data) == runs
+    modes = [r["detail"]["mode"] for r in kb_journal.read_records_lenient(data) if r.get("kind") == "tick"]
+    assert modes == ["paper"]
+    assert kb_license.read_cache(data)["status"] == "active"
+
+
+def test_a_rollback_over_live_state_the_new_build_recorded_is_refused(tmp_path, monkeypatch):
+    _linux_host()
+    user, data, _ = _homes(tmp_path, "default")
+    _point_at(monkeypatch, user, data)
+    assert _install(_payload(tmp_path / "previous" / "krellbot", version=PREVIOUS), user).returncode == 0
+    install = _install_folder(user)
+    _build(monkeypatch, version=PREVIOUS, paper_only=False)
+    _full_home(data, user, install, monkeypatch)
+    assert _install(_payload(tmp_path / "newer" / "krellbot", version=NEWER), user).returncode == 0
+    # The new build's live tick sees the arm's open position: the marker now names it.
+    _build(monkeypatch, version=NEWER, paper_only=False)
+    live_marker.raise_marker(data, VENUE, {live_marker.REASON_POSITION})
+    assert json.loads(live_marker.marker_path(data).read_text(encoding="utf-8"))["oldest_build"] == NEWER
+    home_before = _settled(data)
+    installed = _tree(install)
+
+    proc = _install(_payload(tmp_path / "rollback" / "krellbot", version=PREVIOUS), user)
+
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "Install refused:" in proc.stderr
+    assert f"only Krellbot {NEWER} or later can manage" in proc.stderr
+    assert "stays there" in proc.stderr
+    assert _settled(data) == home_before
+    assert _tree(install) == installed
+    assert _version(install / "krellbot") == NEWER
+
+
+# ---- the frozen smoke's upgrade step ------------------------------------------------------
+
+_SHIM = """
+import os
+import sys
+from pathlib import Path
+
+KEEPS = {keeps!r}
+FORMAT = {fmt!r}
+STATUS_DELETES = {status_deletes!r}
+
+args = sys.argv[1:]
+cmd = args[0] if args else ""
+HOME = Path(os.environ["KRELLBOT_HOME"])
+arm = HOME / KEEPS
+LINE = "trend-follow 1.0.0 kraken SUIUSD cap=25 stop=5 mode=paper requires_license=False"
+
+if cmd == "arm":
+    arm.write_text("paper", encoding="utf-8")
+    with (HOME / "journal.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write("{{}}\\n")
+    print("armed trend-follow 1.0.0 on kraken SUIUSD")
+    raise SystemExit(0)
+
+if cmd == "status":
+    if STATUS_DELETES:
+        (HOME / STATUS_DELETES).unlink(missing_ok=True)
+    if not arm.exists():
+        print("no armed packs")
+        raise SystemExit(0)
+    stored = arm.read_text(encoding="utf-8")
+    if stored == "paper" or (FORMAT == "v2" and stored == "v2:paper"):
+        if FORMAT == "v2":
+            arm.write_text("v2:paper", encoding="utf-8")
+        print(LINE)
+        raise SystemExit(0)
+    print("config unreadable", file=sys.stderr)
+    raise SystemExit(1)
+
+if cmd == "disarm":
+    if not arm.exists():
+        print("not armed: kraken SUIUSD")
+        raise SystemExit(1)
+    arm.unlink()
+    print("disarmed kraken SUIUSD")
+    raise SystemExit(0)
+
+print("unexpected command: " + cmd)
+raise SystemExit(2)
+"""
+
+
+def _shim(path: Path, *, keeps: str = "armed.txt", fmt: str = "v1", status_deletes: str | None = None) -> Path:
+    """A build that answers arm, status and disarm, keeping its paper arm in ``keeps``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_SHIM.format(keeps=keeps, fmt=fmt, status_deletes=status_deletes), encoding="utf-8")
+    return path
+
+
+def _context(helper, tmp_path: Path, new: Path):
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    pack = workdir / "pack.json"
+    pack.write_bytes(EXAMPLE_PACK.read_bytes())
+    log = workdir / "smoke.log"
+    # Python 3.10 on Windows cannot start without SYSTEMROOT, so keep the
+    # system variables the shims' interpreter needs and nothing else.
+    base_env = {k: v for k, v in os.environ.items() if k in {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"}}
+    return helper._Context(
+        binary=new, home=tmp_path / "home", workdir=workdir, pack=pack, log_path=log, base_env=base_env
+    )
+
+
+def test_the_upgrade_step_passes_when_the_new_build_keeps_the_previous_builds_home(tmp_path, capsys):
+    helper = _load_helper()
+    ctx = _context(helper, tmp_path, _shim(tmp_path / "new" / "krellbot.py"))
+
+    helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py"))
+
+    assert "ok: upgrade" in capsys.readouterr().out
+    home = ctx.workdir / "upgrade-home"
+    assert (home / "journal.jsonl").is_file()
+    assert not (home / "armed.txt").exists(), "the new build disarmed the previous build's arm"
+    log = ctx.log_path.read_text(encoding="utf-8")
+    assert log.index(str(tmp_path / "previous")) < log.index(str(tmp_path / "new"))
+
+
+@pytest.mark.parametrize(
+    ("new", "words"),
+    [
+        ({"keeps": "armed-elsewhere.txt"}, "the new build did not list the paper arm the previous build saved"),
+        (
+            {"status_deletes": "journal.jsonl"},
+            "the new build deleted files the previous build wrote: ['journal.jsonl']",
+        ),
+        ({"fmt": "v2"}, "the previous build, rolled back over the new build's home, did not list the paper arm"),
+    ],
+    ids=["loses-the-arm", "deletes-a-file", "rewrites-it-for-itself"],
+)
+def test_the_upgrade_step_fails_when_the_new_build_does_not_keep_the_home(tmp_path, new, words):
+    helper = _load_helper()
+    ctx = _context(helper, tmp_path, _shim(tmp_path / "new" / "krellbot.py", **new))
+
+    with pytest.raises(helper.SmokeFailure) as failure:
+        helper._phase_upgrade(ctx, _shim(tmp_path / "previous" / "krellbot.py"))
+
+    assert failure.value.returncode == UPGRADE_RC
+    assert words in str(failure.value)
+
+
+def _archive(path: Path, members: dict[str, Path]) -> Path:
+    """A zip whose member names are kept exactly as given, as a hostile archive's would be."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, source in members.items():
+            info = zipfile.ZipInfo(name)
+            info.external_attr = (source.stat().st_mode & 0xFFFF) << 16
+            zf.writestr(info, source.read_bytes())
+    return path
+
+
+def _run_smoke(tmp_path: Path, binary: Path, *extra: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [
+            sys.executable,
+            str(SMOKE),
+            "--binary",
+            str(binary),
+            "--home",
+            str(tmp_path / "fresh-home"),
+            "--workdir",
+            str(tmp_path / "work"),
+            "--pack",
+            str(EXAMPLE_PACK),
+            *extra,
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=180,
+    )
+
+
+def test_the_frozen_smoke_upgrades_from_the_previous_published_archive(tmp_path):
+    new = _fake_bundle(tmp_path / "new")
+    previous = _fake_bundle(tmp_path / "previous")
+    archive = _archive(tmp_path / "published" / "krellbot-linux-x86_64.zip", {"krellbot.py": previous})
+
+    proc = _run_smoke(tmp_path, new, "--previous-archive", str(archive))
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "ok: upgrade" in proc.stdout
+    assert "PASS: frozen paper first-use gate" in proc.stdout
+    unpacked = tmp_path / "work" / "previous" / "krellbot.py"
+    assert unpacked.read_bytes() == previous.read_bytes()
+    diag = (tmp_path / "work" / "upgrade-home" / "diag.jsonl").read_text(encoding="utf-8").splitlines()
+    ran = [Path(json.loads(row)["bundle_dir"]).resolve() for row in diag]
+    assert unpacked.parent.resolve() in ran and (tmp_path / "work" / "runtime").resolve() in ran
+
+
+def test_the_frozen_smoke_skips_the_upgrade_step_without_a_previous_archive(tmp_path):
+    proc = _run_smoke(tmp_path, _fake_bundle(tmp_path / "new"))
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "skip: upgrade (no --previous-archive given)" in proc.stdout
+
+
+@pytest.mark.parametrize(
+    ("members", "words"),
+    [
+        ({"../escaped/krellbot.py": None}, "the previous archive holds an unsafe member: '../escaped/krellbot.py'"),
+        ({"/abs/krellbot.py": None}, "the previous archive holds an unsafe member: '/abs/krellbot.py'"),
+        ({"README.txt": None}, "has no Krellbot launcher"),
+    ],
+    ids=["parent-path", "absolute-path", "no-launcher"],
+)
+def test_the_frozen_smoke_refuses_a_previous_archive_it_cannot_use(tmp_path, members, words):
+    filler = tmp_path / "filler.txt"
+    filler.write_text("x", encoding="utf-8")
+    archive = _archive(tmp_path / "published" / "previous.zip", {name: filler for name in members})
+
+    proc = _run_smoke(tmp_path, _fake_bundle(tmp_path / "new"), "--previous-archive", str(archive))
+
+    assert proc.returncode == UPGRADE_RC, proc.stdout + proc.stderr
+    assert words in proc.stderr
+    assert not (tmp_path / "escaped").exists() and not (tmp_path / "work" / "escaped").exists()
+    assert not (tmp_path / "work" / "upgrade-home").exists(), "no build ran"
+
+
+def test_the_frozen_smoke_refuses_a_missing_previous_archive_before_any_launch(tmp_path):
+    proc = _run_smoke(tmp_path, _fake_bundle(tmp_path / "new"), "--previous-archive", str(tmp_path / "absent.zip"))
+
+    assert proc.returncode == UPGRADE_RC, proc.stdout + proc.stderr
+    assert "previous archive not found" in proc.stderr
+    assert not (tmp_path / "work").exists()
+
+
+def test_the_upgrade_step_runs_after_the_live_refusal_and_before_the_mcp_phase(tmp_path, monkeypatch):
+    helper = _load_helper()
+    calls: list[str] = []
+    phases = ("validate", "arm", "status", "disarm", "workstation", "live_refusal", "upgrade", "mcp")
+    for name in (f"_phase_{phase}" for phase in phases):
+        monkeypatch.setattr(helper, name, lambda *a, _name=name, **k: calls.append(_name))
+    monkeypatch.setattr(helper, "_extract_previous", lambda archive, workdir: archive)
+    archive = tmp_path / "previous.zip"
+    archive.write_bytes(b"not read: phases are recorded")
+    bundle = tmp_path / "dist" / "krellbot"
+    (bundle / "_internal").mkdir(parents=True)
+    binary = bundle / ("krellbot.exe" if sys.platform == "win32" else "krellbot")
+    binary.write_bytes(b"not run: phases are recorded")
+    args = helper._parse_args(
+        [
+            "--binary",
+            str(binary),
+            "--home",
+            str(tmp_path / "home"),
+            "--workdir",
+            str(tmp_path / "work"),
+            "--pack",
+            str(EXAMPLE_PACK),
+            "--previous-archive",
+            str(archive),
+        ]
+    )
+
+    assert helper._run(args) == 0
+
+    assert calls[-3:] == ["_phase_live_refusal", "_phase_upgrade", "_phase_mcp"]

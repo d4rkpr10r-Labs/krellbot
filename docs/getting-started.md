@@ -211,6 +211,29 @@ The installer does not touch the data home. Paper state, journal, and
 receipts survive install, update, and uninstall. Exchange keys connected
 through the workstation remain in your operating system's keychain.
 
+### Upgrades
+
+Installing a newer build over an older one keeps the data home. The
+installers in the release archive (`install-krellbot.sh` and
+`Install-Krellbot.cmd`) write only the install folder
+(`~/.local/share/Krellbot` on Linux, `%LOCALAPPDATA%\Krellbot` on Windows)
+and never write or delete anything in `$KRELLBOT_HOME`:
+
+- Your armed runs (paper, live and prediction), the journal, the outbox of
+  live orders, the licence and the live grants carry over unchanged.
+- The hourly scheduler entry names the `krellbot` in the install folder,
+  so the next tick runs the new build.
+- The build you replaced stays beside it in `Krellbot.old` until the next
+  install.
+
+The site installer at the top of this page works differently: it keeps each
+build in its own `versions/<ver>/` folder. Whether its hourly entry moves to
+the new build after an upgrade has not been verified yet.
+
+To roll back, install the previous archive again. When the home holds only
+paper and prediction state, the previous build reads it as it is. A home
+with live state follows [Downgrades](#downgrades).
+
 ### Downgrades
 
 A downgrade never strands a live position. Once the data home holds live
