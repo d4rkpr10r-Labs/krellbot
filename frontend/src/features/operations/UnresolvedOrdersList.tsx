@@ -1,6 +1,11 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./UnresolvedOrdersList.signal.css";
-import type { OperationsClient, ResolveOrderRequest, UnresolvedOrderRow } from "./client";
+import type {
+  HeldStopFill,
+  OperationsClient,
+  ResolveOrderRequest,
+  UnresolvedOrderRow,
+} from "./client";
 
 const LOADING_TEXT = "Loading unresolved orders…";
 const EMPTY_TEXT = "No unresolved orders.";
@@ -40,6 +45,28 @@ const SUBMITTING_LABEL = "Resolving…";
 const RESOLVED_FALLBACK = "Order resolved. Nothing was sent to the exchange.";
 const REFUSED_FALLBACK = "Krellbot refused to resolve this order. Nothing changed.";
 const RESOLVE_FAILED_PREFIX = "Could not resolve this order — nothing changed.";
+// A fill held back because it names a stop the operator resolved without fill
+// IDs (M46.F8). The earlier answer may already count some or all of it, so the
+// form asks what part is new, never whether an order executed.
+const HELD_TAG = "Held stop fill";
+const HELD_HELP =
+  "This exchange fill names a stop order you resolved earlier without fill IDs. Your earlier answer may already count some or all of it, so Krellbot holds the fill and has not taken it off this strategy's position. Until you answer, new buys on this exchange wait, and so do this strategy's exits, stop repair and stop raises. Compare the fill in your exchange history with the quantity you entered for that stop order. Nothing is sent to the exchange.";
+const HELD_FILL_ID = "Fill ID";
+const HELD_STOP_ID = "Stop order ID";
+const HELD_QTY = "Fill quantity";
+const HELD_LEGEND = "Did your earlier answer count this fill?";
+const HELD_ACCOUNTED_LABEL = "Already accounted for";
+const HELD_ACCOUNTED_HINT = "Your earlier answer counted all of it. Nothing more is taken off.";
+const HELD_UNACCOUNTED_LABEL = "Unaccounted quantity";
+const HELD_UNACCOUNTED_HINT = "Part or all of it is new. Enter only that part. It is taken off once.";
+const HELD_QTY_LABEL_PREFIX = "Unaccounted quantity, at most";
+const HELD_QTY_ABOVE_PREFIX = "Enter at most";
+const HELD_QTY_ABOVE_SUFFIX = ", the whole fill.";
+const HELD_QTY_ZERO =
+  "Enter more than 0, or choose Already accounted for if your earlier answer counted all of it.";
+const HELD_QTY_INVALID = "Enter a plain number, such as 0.25.";
+const HELD_CONFIRM_LABEL = "Type the hold ID to confirm:";
+const HELD_SUBMIT_LABEL = "Resolve held fill";
 
 type Assertion = "executed" | "not_executed";
 
@@ -85,6 +112,51 @@ const ASSERT_INSTEAD_CODES: ReadonlySet<string> = new Set([
 
 function settlesFromLookup(row: UnresolvedOrderRow): boolean {
   return SETTLED_LOOKUPS.has(row.last_lookup_result);
+}
+
+const TYPED_DECIMAL = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+/** Integer and fraction digits of a typed non-negative decimal, without padding zeros. */
+function decimalParts(value: string): [string, string] {
+  const [whole = "", fraction = ""] = value.split(".");
+  return [whole.replace(/^0+/, ""), fraction.replace(/0+$/, "")];
+}
+
+/** Compares two non-negative decimal strings exactly: -1, 0 or 1. */
+function compareDecimal(a: string, b: string): number {
+  const [aWhole, aFraction] = decimalParts(a);
+  const [bWhole, bFraction] = decimalParts(b);
+  if (aWhole.length !== bWhole.length) {
+    return aWhole.length < bWhole.length ? -1 : 1;
+  }
+  if (aWhole !== bWhole) {
+    return aWhole < bWhole ? -1 : 1;
+  }
+  const width = Math.max(aFraction.length, bFraction.length);
+  const aPadded = aFraction.padEnd(width, "0");
+  const bPadded = bFraction.padEnd(width, "0");
+  if (aPadded === bPadded) {
+    return 0;
+  }
+  return aPadded < bPadded ? -1 : 1;
+}
+
+/** Why a typed unaccounted quantity cannot be sent, or null when it can. */
+function heldQtyProblem(typed: string, held: HeldStopFill): string | null {
+  const value = typed.trim();
+  if (value === "") {
+    return null;
+  }
+  if (!TYPED_DECIMAL.test(value)) {
+    return HELD_QTY_INVALID;
+  }
+  if (compareDecimal(value, "0") === 0) {
+    return HELD_QTY_ZERO;
+  }
+  if (compareDecimal(value, held.qty) > 0) {
+    return `${HELD_QTY_ABOVE_PREFIX} ${held.qty}${HELD_QTY_ABOVE_SUFFIX}`;
+  }
+  return null;
 }
 
 export function UnresolvedOrdersList({ client }: UnresolvedOrdersListProps): JSX.Element {
@@ -179,7 +251,156 @@ export function UnresolvedOrdersList({ client }: UnresolvedOrdersListProps): JSX
     [client, load],
   );
 
+  const renderResolveError = (): JSX.Element | null =>
+    resolveError !== null ? (
+      <p className="kbot-ops__row-result" role="alert" data-testid="ops-unresolved-resolve-error">
+        {resolveError}
+      </p>
+    ) : null;
+
+  const renderHeldFillForm = (row: UnresolvedOrderRow, held: HeldStopFill): JSX.Element => {
+    const coid = row.client_order_id;
+    const qtyProblem = assertion === "executed" ? heldQtyProblem(executedQty, held) : null;
+    const ready =
+      confirmation === coid &&
+      (assertion === "not_executed" ||
+        (assertion === "executed" && executedQty.trim() !== "" && qtyProblem === null));
+    return (
+      <div className="kbot-ops__unresolved-resolve" data-testid="ops-unresolved-resolve-form">
+        <p className="kbot-ops__unresolved-resolve-help">{HELD_HELP}</p>
+        <dl className="kbot-ops__unresolved-held-facts" data-testid="ops-unresolved-held-fill">
+          <div>
+            <dt>{HELD_FILL_ID}</dt>
+            <dd>
+              <code data-testid="ops-unresolved-held-fill-id">{held.fill_id}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>{HELD_STOP_ID}</dt>
+            <dd>
+              <code data-testid="ops-unresolved-held-stop-id">{held.stop_order_id}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>{HELD_QTY}</dt>
+            <dd>
+              <code data-testid="ops-unresolved-held-qty">{held.qty}</code>
+            </dd>
+          </div>
+        </dl>
+        <fieldset className="kbot-ops__unresolved-resolve-outcome" disabled={pending}>
+          <legend>{HELD_LEGEND}</legend>
+          <label className="kbot-ops__unresolved-resolve-choice">
+            <input
+              type="radio"
+              name="ops-unresolved-held"
+              value="accounted"
+              aria-describedby="ops-unresolved-held-accounted-hint"
+              checked={assertion === "not_executed"}
+              onChange={() => setAssertion("not_executed")}
+            />
+            {HELD_ACCOUNTED_LABEL}
+          </label>
+          <p className="kbot-ops__unresolved-resolve-hint" id="ops-unresolved-held-accounted-hint">
+            {HELD_ACCOUNTED_HINT}
+          </p>
+          <label className="kbot-ops__unresolved-resolve-choice">
+            <input
+              type="radio"
+              name="ops-unresolved-held"
+              value="unaccounted"
+              aria-describedby="ops-unresolved-held-unaccounted-hint"
+              checked={assertion === "executed"}
+              onChange={() => setAssertion("executed")}
+            />
+            {HELD_UNACCOUNTED_LABEL}
+          </label>
+          <p
+            className="kbot-ops__unresolved-resolve-hint"
+            id="ops-unresolved-held-unaccounted-hint"
+          >
+            {HELD_UNACCOUNTED_HINT}
+          </p>
+          <div className="kbot-ops__unresolved-resolve-field">
+            <label htmlFor="ops-unresolved-unaccounted-qty">
+              {HELD_QTY_LABEL_PREFIX} <code>{held.qty}</code>
+            </label>
+            <input
+              id="ops-unresolved-unaccounted-qty"
+              data-testid="ops-unresolved-unaccounted-qty"
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              spellCheck={false}
+              value={executedQty}
+              disabled={assertion !== "executed"}
+              aria-invalid={qtyProblem !== null || undefined}
+              aria-describedby={qtyProblem !== null ? "ops-unresolved-unaccounted-problem" : undefined}
+              onChange={(event) => setExecutedQty(event.target.value)}
+            />
+            {qtyProblem !== null ? (
+              <p
+                className="kbot-ops__row-result"
+                id="ops-unresolved-unaccounted-problem"
+                data-testid="ops-unresolved-unaccounted-problem"
+              >
+                {qtyProblem}
+              </p>
+            ) : null}
+          </div>
+          <div className="kbot-ops__unresolved-resolve-field">
+            <label htmlFor="ops-unresolved-confirm">
+              {HELD_CONFIRM_LABEL} <code>{coid}</code>
+            </label>
+            <input
+              id="ops-unresolved-confirm"
+              data-testid="ops-unresolved-confirm"
+              className="kbot-ops__unresolved-resolve-confirm"
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={confirmation}
+              onChange={(event) => setConfirmation(event.target.value)}
+            />
+          </div>
+        </fieldset>
+        <div className="kbot-ops__unresolved-resolve-actions">
+          <button
+            type="button"
+            className="kbot-ops__unresolved-resolve-submit"
+            data-testid="ops-unresolved-submit"
+            disabled={pending || !ready}
+            aria-busy={pending || undefined}
+            onClick={() => {
+              if (assertion === null) {
+                return;
+              }
+              // "Already accounted for" takes nothing off: the server's
+              // not_executed. The unaccounted part is journaled once.
+              void submitResolve(
+                assertion === "executed"
+                  ? {
+                      client_order_id: coid,
+                      outcome: "executed",
+                      executed_qty: executedQty.trim(),
+                      confirmation,
+                    }
+                  : { client_order_id: coid, outcome: "not_executed", confirmation },
+              );
+            }}
+          >
+            {pending ? SUBMITTING_LABEL : HELD_SUBMIT_LABEL}
+          </button>
+        </div>
+        {renderResolveError()}
+      </div>
+    );
+  };
+
   const renderResolveForm = (row: UnresolvedOrderRow): JSX.Element => {
+    if (row.held_fill !== undefined) {
+      return renderHeldFillForm(row, row.held_fill);
+    }
     const coid = row.client_order_id;
     const assertReady =
       assertion !== null &&
@@ -293,15 +514,7 @@ export function UnresolvedOrdersList({ client }: UnresolvedOrdersListProps): JSX
             </div>
           </>
         )}
-        {resolveError !== null ? (
-          <p
-            className="kbot-ops__row-result"
-            role="alert"
-            data-testid="ops-unresolved-resolve-error"
-          >
-            {resolveError}
-          </p>
-        ) : null}
+        {renderResolveError()}
       </div>
     );
   };
@@ -377,7 +590,17 @@ export function UnresolvedOrdersList({ client }: UnresolvedOrdersListProps): JSX
                 return (
                   <Fragment key={row.client_order_id}>
                     <tr data-testid={rowTestId(row.client_order_id)}>
-                      <td className="kbot-ops__unresolved-coid">{row.client_order_id}</td>
+                      <td className="kbot-ops__unresolved-coid">
+                        {row.client_order_id}
+                        {row.held_fill !== undefined ? (
+                          <span
+                            className="kbot-ops__unresolved-kind"
+                            data-testid="ops-unresolved-held-tag"
+                          >
+                            {HELD_TAG}
+                          </span>
+                        ) : null}
+                      </td>
                       <td className="kbot-ops__unresolved-age">{formatAge(row.age_seconds)}</td>
                       <td className="kbot-ops__unresolved-lookup">
                         {lookupLabel(row.last_lookup_result)}

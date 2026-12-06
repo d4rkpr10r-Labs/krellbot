@@ -1,27 +1,33 @@
-# Live trading
+# Live trading: contributor notes
 
-## This release is paper-only
+This page is for engine contributors. It describes the live path, its gates
+and its invariants. To trade live yourself, read
+[Live trading](live-trading.md) instead.
 
-This release refuses every live order send regardless of environment,
-stored keys, authorization files, or live state armed before an upgrade.
-`KRELLBOT_ENABLE_LIVE=1` and a valid `live-authorization.json` do not change
-that: the gate refuses with `live_disabled_paper_only_release` before it
-reads either. Real-venue entry, exit, cancel, and stop-edit methods fail
-closed the same way. Paper trading and every read-only operation (status,
-snapshots, key permission checks) keep working.
+## Which builds allow live
 
-For a simulated run, follow the [paper trading guide](https://krellbot.dev/docs/paper). The implementation notes below describe the dormant live path for engine contributors. Its commands cannot enable live trading in the public build.
+* **Builds before `1.0.0-rc.1`**, including every `0.10.x` public beta, are
+  paper-only (`PAPER_ONLY_RELEASE = True`). They refuse every live order send
+  regardless of environment, stored keys, authorization files, or live state
+  armed before an upgrade. `KRELLBOT_ENABLE_LIVE=1` and a valid
+  `live-authorization.json` do not change that: the gate refuses with
+  `live_disabled_paper_only_release` before it reads either. Real-venue entry,
+  exit, cancel, and stop-edit methods fail closed the same way. Paper trading
+  and every read-only operation (status, snapshots, key permission checks)
+  keep working.
+* **`1.0.0-rc.N` builds** come from the owner's release branch, which is
+  `main` plus the owner's one commit setting `PAPER_ONLY_RELEASE = False`
+  (M46.E9). They go only to named testers. They allow live on the qualified
+  venues below, behind every gate on this page.
+* **`main`**, and every public build cut from it, keeps the flag `True` until
+  the owner moves the flip to `main` at the 1.0 gate (M46.E13).
 
-Live mode runs a pack against the real venue. The local engine still owns
-the lifecycle — licensing, locking, journaling, and stop placement — but
-orders hit the exchange. Live mode is off by default. Successful live arm
-is the workstation path: grant authorization (typed `LIVE` in the UI), then
-`live.arm`. The CLI does not prompt `Type LIVE to arm:` on stdin.
+For a simulated run, follow the [paper trading guide](https://krellbot.dev/docs/paper).
 
 ## Qualified live venues (distribution)
 
 The distribution product path qualifies **two** live venues behind the same
-gates and paper-only rail:
+gates and paper-only rail. They are the 1.0 live venues (M46 decision D16):
 
 | Venue id   | Wave pair spelling | Notes |
 |------------|--------------------|-------|
@@ -29,8 +35,12 @@ gates and paper-only rail:
 | `coinbase` | `BTC-USD`          | Second distribution venue (Coinbase Advanced) |
 
 `binance` is paper-only breadth (M14). The same applies to `gate`, `pionex`,
-`okx`, `bybit`, `kucoin`, `ourbit`, `toobit`, `xt`, `mexc`, `deepcoin`, `lbank`, `bitget`, `htx`, `btcc`, and `cryptocom`.
+`okx`, `bybit`, `kucoin`, `ourbit`, `toobit`, `xt`, `mexc`, `deepcoin`, `lbank`, `bitget`, `htx`, `btcc`, `cryptocom`,
+`binanceus`, `phemex`, `bingx`, `coinex`, `bitmart`, and `weex` (`PAPER_ONLY_VENUES` in
+`application/distribution_venues.py`).
 Live preflight and Ops live authorization offer only the two qualified ids.
+The workstation's live arm (`live.arm`) takes Kraken only
+(`WEB_LIVE_ARM_VENUES` in `application/live_gate.py`).
 
 `binance` is the third-venue candidate (M27.4). Its adapter has fake-only
 qualification coverage in `tests/test_binance_live_qualification_fakes.py`:
@@ -44,7 +54,8 @@ qualification coverage in `tests/test_binance_live_qualification_fakes.py`:
   order id and never resent.
 
 It stays out of the qualified registry until the owner reviews the evidence
-(M27.5).
+(M27.5). It joins the 1.0 live venues only if M27.5 and M32.1 pass before
+M46's Live Test A freeze (D16); otherwise it stays paper.
 Store a trade-only key with `krellbot keys add <venue> --file <key-file>`
 (or the workstation Keys panel) for the venue you grant.
 
@@ -62,7 +73,8 @@ KRELLBOT_ENABLE_LIVE=1 krellbot arm tests/fixtures/packs/sma_cross.json \
 
 Live arm refuses when:
 
-* `PAPER_ONLY_RELEASE` is active (this release): honest paper-only refusal.
+* `PAPER_ONLY_RELEASE` is active (every build before `1.0.0-rc.1`): honest
+  paper-only refusal.
 * `KRELLBOT_ENABLE_LIVE` is not `1`.
 * No operator live grant names the exact venue+pair (workstation grant).
 * No key is stored for the venue. Store one first with
@@ -116,13 +128,17 @@ build the live venue. A later operator kill does not lift the fence, and
 neither does clearing the entries pause. Only releasing the kill switch
 does.
 
-This release is paper-only, so every live tick is refused with
+A paper-only build refuses every live tick with
 `live_disabled_paper_only_release` before the kill switch is read.
 
 ## Close position
 
 `positions.close` (`POST /api/v1/commands`, the pair typed back as
 `confirmation`) sells a live arm's position now, without waiting for a bar.
+The workstation shows Close position only on paper runs, so for a live arm
+it is reachable only through the API today. Pause new buys
+(`paper.pause_entries`) refuses a live arm; the kill switch is the only way
+to stop a live arm's entries.
 It runs the tick's exit under the venue's tick lock:
 
 * It cancels the stops resting on the pair and reads the account again. If a
@@ -144,7 +160,7 @@ It runs the tick's exit under the venue's tick lock:
 
 It runs under the kill switch. It is refused, writing nothing, with
 `restore_fence` behind the restore fence, with the live gate's code
-otherwise refused (`live_disabled_paper_only_release` in this release),
+otherwise refused (`live_disabled_paper_only_release` in a paper-only build),
 and with `tick_running`, `obligations_unavailable`, `obligation_open` (a
 repeat close before its outcome is settled included), `ownership_ambiguous`
 or `nothing_to_close`.
