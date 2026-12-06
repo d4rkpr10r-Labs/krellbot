@@ -9,12 +9,14 @@
 
 /* ---------- Guided | Advanced switch (page head) ---------- */
 
+/* Two secondary pills in a pill track. The chosen mode is marked with a
+   seafoam border and label, never a fill (M41 owner decision 1). */
 .kbot-run-mode {
   display: inline-flex;
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-pill);
 }
 
 .kbot-shell .kbot-run-mode__option {
@@ -25,7 +27,6 @@
 }
 
 .kbot-shell .kbot-run-mode__option[aria-pressed="true"] {
-  background: var(--panel);
   border-color: var(--seafoam);
   color: var(--seafoam);
 }
