@@ -230,14 +230,21 @@ build in its own `versions/<ver>/` folder. Whether its hourly entry moves to
 the new build after an upgrade has not been verified yet.
 
 To roll back, install the previous archive again. When the home holds only
-paper and prediction state, the previous build reads it as it is. A home
-with live state follows [Downgrades](#downgrades).
+paper and prediction state, the previous build reads it as it is, with one
+exception below. A home with live state follows [Downgrades](#downgrades).
 
 If you saved **Settings → Agents & limits** in the newer build, builds that
-predate its policy file format (v0.9.9 and earlier) refuse to arm with "user
-policy file is invalid; fail closed". Status and disarm still work. In the
-older build, open **Settings → Agents & limits**, press **Reset to default
-limits**, then set your limits again before arming.
+predate its policy file format (v0.9.9 and earlier) keep the file but cannot
+use it:
+
+- Status and disarm still work, but a new paper arm is refused with "user
+  policy file is invalid; fail closed", and Settings will not save limits.
+- Installing the newer build again, without resetting anything, reads the
+  file as you saved it: your limits are kept and paper arming works. This is
+  the tested path.
+- To arm in the older build instead, open **Settings → Agents & limits** and
+  press **Reset to default limits**. That replaces your limits with the older
+  build's defaults, so set them again there.
 
 ### Downgrades
 
