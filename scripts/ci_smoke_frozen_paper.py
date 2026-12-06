@@ -6,7 +6,7 @@ isolated home. Nothing in this helper imports application modules or reads
 the checkout's resources at runtime; the binary is copied into a scratch
 runtime directory and launched with a stripped environment.
 
-The gate has seven phases, all mandatory for a real bundle:
+The gate has eight phases. All but ``upgrade`` are mandatory for a real bundle:
 
 1. ``validate`` — ``krellbot lint <example pack>`` exits 0 and prints
    ``ok``. This reads the bundled ``krellbot/pack/schema.json`` through
@@ -21,7 +21,13 @@ The gate has seven phases, all mandatory for a real bundle:
 6. ``live refusal`` — with ``KRELLBOT_ENABLE_LIVE=1`` and an operator
    authorization file naming the exact venue/pair, a live arm attempt
    must hard-refuse as paper-only and leave no live arm behind.
-7. ``mcp`` — start ``krellbot mcp`` and talk to it over stdio as an MCP
+7. ``upgrade`` — with ``--previous-archive`` (the previous published zip for
+   this platform), the previous build paper-arms the pack in a fresh home of
+   its own. The new build must then list that arm without deleting any file
+   the previous build wrote, and disarm it. Before the disarm the previous
+   build reads the same home again: a rollback over paper-only state. Without
+   the option the phase prints ``skip: upgrade``.
+8. ``mcp`` — start ``krellbot mcp`` and talk to it over stdio as an MCP
    client does: ``initialize``, ``notifications/initialized``, then
    ``tools/list``. The server must answer as ``krellbot`` with a version,
    list every tool ``docs/mcp.md`` documents, and exit 0 when the client
@@ -49,7 +55,8 @@ Usage (CI):
         --binary dist/krellbot/krellbot \
         --home "$RUNNER_TEMP/frozen-paper-home" \
         --workdir "$RUNNER_TEMP/frozen-paper-work" \
-        --pack docs/example-pack.json
+        --pack docs/example-pack.json \
+        --previous-archive "$RUNNER_TEMP/previous/krellbot-linux-x86_64.zip"
 
 Exit 0 only when every phase passes. Every failure prints a ``::error::``
 line and preserves captured output under ``--log`` / ``--workdir``.
@@ -65,13 +72,15 @@ import queue
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
 import time
+import zipfile
 from collections.abc import Mapping
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, replace
+from pathlib import Path, PurePosixPath
 
 PAPER_ONLY_RELEASE_MARKER = "paper-only release"
 PAPER_ONLY_RELEASE_CODE = "live_disabled_paper_only_release"
@@ -91,6 +100,7 @@ _RC_DISARM = 13
 _RC_WORKSTATION = 14
 _RC_LIVE = 15
 _RC_MCP = 16
+_RC_UPGRADE = 17
 
 # The newest MCP revision a client negotiates with ``initialize``. The
 # mcp 2.3.0 SDK names it ``LATEST_HANDSHAKE_VERSION``. Its newer
@@ -916,6 +926,101 @@ def _is_test_shim(binary: Path) -> bool:
     return binary.suffix.lower() == ".py"
 
 
+# Where a published zip keeps its launcher: the one-dir archive at its root,
+# the signed macOS archive inside Krellbot.app. A ``.py`` test shim last.
+_PREVIOUS_LAUNCHERS = ("krellbot.exe", "krellbot", "Krellbot.app/Contents/MacOS/krellbot", "krellbot.py")
+
+
+def _upgrade_fail(message: str) -> SmokeFailure:
+    return SmokeFailure(message, returncode=_RC_UPGRADE)
+
+
+def _extract_previous(archive: Path, workdir: Path) -> Path:
+    """Unpack the previous published zip under ``workdir`` and return its launcher.
+
+    Every member must stay inside the destination. The signed macOS archive
+    holds symlinks, which only ``ditto`` restores, so it is unpacked with
+    ``ditto`` on macOS; anywhere else a symlink member is refused.
+    """
+    dest = workdir / "previous"
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            members = zf.infolist()
+            links = False
+            for info in members:
+                name = PurePosixPath(info.filename)
+                if name.is_absolute() or ".." in name.parts or "\\" in info.filename or ":" in info.filename:
+                    raise _upgrade_fail(f"the previous archive holds an unsafe member: {info.filename!r}")
+                links = links or stat.S_ISLNK(info.external_attr >> 16)
+            dest.mkdir()
+            if sys.platform == "darwin" and shutil.which("ditto"):
+                subprocess.run(["ditto", "-x", "-k", str(archive), str(dest)], check=True, timeout=300)
+            elif links:
+                raise _upgrade_fail("the previous archive holds symlinks, which only macOS ditto can unpack")
+            else:
+                for info in members:
+                    target = Path(zf.extract(info, dest))
+                    mode = (info.external_attr >> 16) & 0o777
+                    if os.name == "posix" and mode and not info.is_dir():
+                        target.chmod(mode)
+    except (OSError, zipfile.BadZipFile, subprocess.SubprocessError) as exc:
+        raise _upgrade_fail(f"could not unpack the previous archive {archive}: {exc}") from exc
+    for relative in _PREVIOUS_LAUNCHERS:
+        launcher = dest / relative
+        if launcher.is_file():
+            return launcher
+    raise _upgrade_fail(f"the previous archive {archive} has no Krellbot launcher")
+
+
+def _home_files(home: Path) -> set[str]:
+    return {path.relative_to(home).as_posix() for path in home.rglob("*") if path.is_file()}
+
+
+def _require_paper_arm(ctx: _Context, *, who: str) -> None:
+    proc = ctx.run(["status", "--venue", _VENUE], timeout=60)
+    out = proc.stdout or ""
+    missing = [token for token in (_PACK_ID, "mode=paper", _VENUE, _PAIR) if token not in out]
+    if proc.returncode != 0 or missing:
+        raise _upgrade_fail(
+            f"{who} did not list the paper arm the previous build saved (exit {proc.returncode}; "
+            f"missing {missing!r}).\nstdout:\n{out}\nstderr:\n{proc.stderr or ''}"
+        )
+
+
+def _phase_upgrade(ctx: _Context, previous: Path) -> None:
+    """Install over the previous build: the new one keeps its home, and the old one still reads it."""
+    home = ctx.workdir / "upgrade-home"
+    _prepare_fresh_dir(home, label="upgrade home")
+    old = replace(ctx, binary=previous, home=home)
+    new = replace(ctx, home=home)
+
+    proc = old.run(["arm", str(ctx.pack), "--venue", _VENUE, "--mode", "paper", "--paper-balance", _PAPER_BALANCE])
+    if proc.returncode != 0:
+        raise _upgrade_fail(
+            f"the previous build could not paper-arm the pack (exit {proc.returncode}).\n"
+            f"stdout:\n{proc.stdout or ''}\nstderr:\n{proc.stderr or ''}"
+        )
+    _require_paper_arm(old, who="the previous build")
+    written = _home_files(home)
+
+    _require_paper_arm(new, who="the new build")
+    lost = sorted(written - _home_files(home))
+    if lost:
+        raise _upgrade_fail(f"the new build deleted files the previous build wrote: {lost!r}")
+    _require_paper_arm(old, who="the previous build, rolled back over the new build's home,")
+
+    proc = new.run(["disarm", "--venue", _VENUE, "--pair", _PAIR], timeout=60)
+    if proc.returncode != 0 or "disarmed" not in (proc.stdout or ""):
+        raise _upgrade_fail(
+            f"the new build could not disarm the previous build's arm (exit {proc.returncode}).\n"
+            f"stdout:\n{proc.stdout or ''}\nstderr:\n{proc.stderr or ''}"
+        )
+    print(
+        f"ok: upgrade -> the new build kept the previous build's home and its {_PACK_ID} paper arm, "
+        "the previous build read it again, and the new build disarmed it"
+    )
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="v0.9.6 frozen paper first-use release gate")
     parser.add_argument("--binary", required=True, help="path to the PyInstaller-frozen krellbot executable")
@@ -933,6 +1038,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="run the MCP handshake for a .py test shim too (a real bundle always runs it)",
     )
+    parser.add_argument(
+        "--previous-archive",
+        default=None,
+        help="the previous published zip for this platform; runs the upgrade phase from it",
+    )
     return parser.parse_args(argv)
 
 
@@ -943,11 +1053,16 @@ def _run(args: argparse.Namespace) -> int:
     workdir = Path(args.workdir).resolve() if args.workdir else home.parent / f"{home.name}-work"
     log_path = Path(args.log).resolve() if args.log else workdir / "frozen-paper-smoke.log"
     pack = Path(args.pack).resolve()
+    # Callers that build their own Namespace may leave the option out.
+    previous = getattr(args, "previous_archive", None)
+    previous_archive = Path(previous).resolve() if previous else None
 
     if not binary.is_file():
         raise SmokeFailure(f"frozen binary not found: {binary}")
     if not pack.is_file():
         raise SmokeFailure(f"example pack not found: {pack}")
+    if previous_archive is not None and not previous_archive.is_file():
+        raise _upgrade_fail(f"previous archive not found: {previous_archive}")
     _assert_outside_checkout(repo_root, home, workdir, log_path)
     _prepare_fresh_dir(home, label="home")
     _prepare_fresh_dir(workdir, label="workdir")
@@ -979,6 +1094,10 @@ def _run(args: argparse.Namespace) -> int:
     _phase_disarm(ctx)
     _phase_workstation(ctx)
     _phase_live_refusal(ctx)
+    if previous_archive is not None:
+        _phase_upgrade(ctx, _extract_previous(previous_archive, workdir))
+    else:
+        print("skip: upgrade (no --previous-archive given)")
     if args.mcp or not _is_test_shim(staged_binary):
         _phase_mcp(ctx)
     else:
