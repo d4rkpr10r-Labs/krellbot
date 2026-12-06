@@ -124,8 +124,9 @@ see [MCP](mcp.md). The client runs `krellbot mcp`.
 You do not need an exchange key for paper. If you add one, **Settings →
 Exchange keys** stores it in your operating system's keychain. Create it with
 trade permission on and withdraw permission off. Live trading stays blocked in
-this release, so a key does not let Krellbot place a live order. See
-[live trading](live.md).
+this release, so a key does not let Krellbot place a live order.
+[Live trading](live-trading.md) explains how live works in the builds that
+allow it, on Kraken and Coinbase.
 
 ## Always-on and cloud
 
