@@ -622,17 +622,30 @@ class KrakenVenue:
         Query Orders does not show cannot be told apart from the arm's own
         stop, so it raises ``RuntimeError`` rather than let a caller sell
         under it. With no ``own`` nothing is read.
+
+        An incomplete read is never an empty book. A reply without an
+        ``open`` object, a row that is not an object, a row without a
+        readable ``vol`` or ``descr.pair``, and a stop on ``pair`` without a
+        readable trigger price could each hide the arm's stop, so each raises
+        ``RuntimeError``. ``cancel_stops`` reads through here before and after
+        it cancels, so a caller never sells on such a read.
         """
         wanted = {coid for coid in own if coid}
         if not wanted:
             return []
         book = _result(self._private(OPEN_ORDERS, {})).get("open")
         if not isinstance(book, dict):
-            return []
+            raise RuntimeError("kraken did not return a readable open-orders list")  # noqa: TRY004 - a refusal the run maps
         stops: list[tuple[dict, OpenOrder]] = []
         for order_id, raw in book.items():
             order = _open_order(str(order_id), raw)
-            if order is not None and order.pair == pair and order.stop_price is not None:
+            if order is None or not order.pair:
+                raise RuntimeError("kraken listed an open order it cannot read")
+            if order.pair != pair:
+                continue
+            if order.stop_price is None and "stop" in str(raw["descr"].get("ordertype", "")):
+                raise RuntimeError("kraken listed a stop without a readable trigger price")
+            if order.stop_price is not None:
                 stops.append((raw, order))
         self._read_orders({ref for raw, _order in stops if (ref := _referrer(raw)) is not None})
         mine: list[OpenOrder] = []

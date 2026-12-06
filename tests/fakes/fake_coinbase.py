@@ -3,6 +3,14 @@
 Records every GET and POST. `product` is the public product payload. `orders`
 is the list-orders payload. `key_permissions` is what `check_key` sees.
 `order_record` builds one documented order row for that payload.
+
+Cancel Orders (`POST /api/v3/brokerage/orders/batch_cancel`) answers the next
+queued POST response when one is queued; otherwise it answers as documented,
+one `results` entry per order id: `success` true for a listed order that is
+not final, false with a `failure_reason` for any other. Either way, only the
+orders a `results` entry reports as cancelled (`success` true) become
+`CANCELLED` in the listed rows (`cancel_rows`), so the fake never lists a
+cancel it did not apply.
 """
 
 from __future__ import annotations
@@ -61,6 +69,10 @@ def order_record(
     return row
 
 
+CANCEL_ORDERS_PATH = "/api/v3/brokerage/orders/batch_cancel"
+_FINAL_STATUSES = frozenset({"FILLED", "CANCELLED", "EXPIRED", "FAILED"})
+
+
 @dataclass
 class RecordedCall:
     """One HTTP call the venue made through the transport."""
@@ -98,9 +110,46 @@ class FakeCoinbaseTransport:
 
     def post(self, url: str, body: dict, headers: dict[str, str]) -> dict:
         self.calls.append(RecordedCall(method="POST", url=url, headers=dict(headers), body=dict(body)))
+        if url.endswith(CANCEL_ORDERS_PATH):
+            ids = [str(order_id) for order_id in body.get("order_ids") or []]
+            reply = self._post_responses.pop(0) if self._post_responses else self._cancel_reply(ids)
+            self._apply_cancels(reply)
+            return reply
         if not self._post_responses:
             return {"success": True}
         return self._post_responses.pop(0)
+
+    def cancel_rows(self) -> list[dict]:
+        """The order rows List Orders shows; a subclass that keeps its own rows returns those."""
+        rows = self._orders.get("orders") if isinstance(self._orders, dict) else None
+        return rows if isinstance(rows, list) else []
+
+    def _cancel_reply(self, order_ids: list[str]) -> dict:
+        by_id = {str(row.get("order_id")): row for row in self.cancel_rows() if isinstance(row, dict)}
+        results = []
+        for order_id in order_ids:
+            row = by_id.get(order_id)
+            if row is None:
+                results.append({"success": False, "failure_reason": "UNKNOWN_CANCEL_ORDER", "order_id": order_id})
+            elif str(row.get("status") or "").upper() in _FINAL_STATUSES:
+                reason = "ORDER_IS_FULLY_FILLED" if row.get("status") == "FILLED" else "UNKNOWN_CANCEL_ORDER"
+                results.append({"success": False, "failure_reason": reason, "order_id": order_id})
+            else:
+                results.append(
+                    {"success": True, "failure_reason": "UNKNOWN_CANCEL_FAILURE_REASON", "order_id": order_id}
+                )
+        return {"results": results}
+
+    def _apply_cancels(self, reply: object) -> None:
+        results = reply.get("results") if isinstance(reply, dict) else None
+        done = {
+            str(result.get("order_id"))
+            for result in (results if isinstance(results, list) else [])
+            if isinstance(result, dict) and result.get("success") is True
+        }
+        for row in self.cancel_rows():
+            if isinstance(row, dict) and str(row.get("order_id")) in done:
+                row["status"] = "CANCELLED"
 
     def get(self, url: str, headers: dict[str, str]) -> dict:
         self.calls.append(RecordedCall(method="GET", url=url, headers=dict(headers)))

@@ -607,6 +607,13 @@ class CoinbaseVenue:
         ``place_entry_with_stop`` rests). A stop under any other
         ``client_order_id``, or none, is someone else's and is never returned.
         With no ``own`` nothing is read.
+
+        An incomplete read is never an empty list. The rows come from
+        ``_complete_order_rows``, which raises ``RuntimeError`` when a page
+        is malformed or the list goes on past the bound, and a resting row
+        whose size cannot be read raises too: any of them could hide the
+        arm's stop. ``cancel_stops`` reads through here before and after it
+        cancels, so a caller never sells on such a read.
         """
         wanted = {coid for coid in own if coid}
         if not wanted:
@@ -616,11 +623,13 @@ class CoinbaseVenue:
             + [f"order_status={status}" for status in _RESTING_ORDER_STATUSES]
         )
         mine: list[OpenOrder] = []
-        for raw in self._order_history_rows(query):
+        for raw in self._complete_order_rows(query):
             if str(raw.get("status") or "").upper() in _FINAL_ORDER_STATUSES:
                 continue
             order = _open_from_coinbase(raw)
-            if order is None or order.pair != pair or order.stop_price is None:
+            if order is None:
+                raise RuntimeError("coinbase listed a resting order it cannot read")
+            if order.pair != pair or order.stop_price is None:
                 continue
             client = order.coid
             if client in wanted or (client.endswith(STOP_COID_SUFFIX) and client[: -len(STOP_COID_SUFFIX)] in wanted):
@@ -767,6 +776,38 @@ class CoinbaseVenue:
             cursor = str(payload.get("cursor") or "")
             if not cursor:
                 return
+
+    def _complete_order_rows(self, query: str) -> list[dict]:
+        """Every List Orders row for ``query``, or ``RuntimeError`` when the list cannot be read in full.
+
+        List Orders pages with ``has_next`` and ``cursor``
+        (https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/orders/list-orders).
+        Unlike ``_order_history_rows``, which stops quietly, this raises when a
+        page is not an object, its ``orders`` is not a list of objects, its
+        ``has_next`` is not a boolean, ``has_next`` is true without a
+        ``cursor``, or ``has_next`` is still true after ``ORDER_HISTORY_PAGES``
+        pages. A short read is never taken for the whole list.
+        """
+        rows: list[dict] = []
+        cursor = ""
+        for _page in range(ORDER_HISTORY_PAGES):
+            path = f"/api/v3/brokerage/orders/historical/batch?{query}"
+            if cursor:
+                path = f"{path}&cursor={cursor}"
+            payload = self._get(path)
+            orders = payload.get("orders") if isinstance(payload, dict) else None
+            if not isinstance(orders, list) or not all(isinstance(raw, dict) for raw in orders):
+                raise RuntimeError("coinbase did not return a readable order list")
+            rows.extend(orders)
+            has_next = payload.get("has_next")
+            if has_next is False:
+                return rows
+            if has_next is not True:
+                raise RuntimeError("coinbase did not say whether the order list goes on")
+            cursor = str(payload.get("cursor") or "")
+            if not cursor:
+                raise RuntimeError("coinbase said the order list goes on but gave no cursor")
+        raise RuntimeError("coinbase lists more orders than krellbot reads")
 
     def _link_sell_fills(self, fills: list[tuple[Fill, str]]) -> list[Fill]:
         """Name the client order behind each sell fill, from documented fields only.

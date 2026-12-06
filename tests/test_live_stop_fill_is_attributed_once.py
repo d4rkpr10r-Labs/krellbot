@@ -317,7 +317,8 @@ class _CoinbaseBook(FakeCoinbaseTransport):
     """The Coinbase fake with order history, fills and balances that tests move.
 
     Every List Orders call returns ``order_rows`` (the adapter matches rows
-    itself); List Fills returns ``fill_rows``.
+    itself); List Fills returns ``fill_rows``. A cancel Coinbase reports as
+    done marks the row in ``order_rows`` ``CANCELLED``.
     """
 
     def __init__(self, **kwargs) -> None:
@@ -325,6 +326,9 @@ class _CoinbaseBook(FakeCoinbaseTransport):
         self.order_rows: list[dict] = []
         self.fill_rows: list[dict] = []
         self.balances: dict[str, Decimal] = {"USD": Decimal(1000)}
+
+    def cancel_rows(self) -> list[dict]:
+        return self.order_rows
 
     def get(self, url: str, headers: dict[str, str]) -> dict:
         if "orders/historical/batch" in url:
