@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from krellbot import config as kb_config
@@ -207,6 +208,8 @@ _LOOKUP_KIND_TO_RESULT = {
 }
 _LOOKUP_KINDS = frozenset(_LOOKUP_KIND_TO_RESULT)
 _OPS_DB_FILENAME = "ops.sqlite"
+# ``krellbot.run.UNLINKED_SELL_KIND``: the never-sent exit hold an unexplained sell gets.
+_EXIT_HOLD_KIND = "unlinked_sell"
 
 
 def _payload_coid(payload: object) -> str | None:
@@ -216,6 +219,39 @@ def _payload_coid(payload: object) -> str | None:
     if isinstance(coid, str) and coid:
         return coid
     return None
+
+
+def _held_stop_fill(payload: object) -> dict[str, str] | None:
+    """The fill an exit hold keeps back, when the hold names a stop the operator resolved.
+
+    A fill naming a stop the operator resolved without fill ids may be one the
+    assertion already counted, so the engine holds it instead of debiting it
+    (M46.F8). That hold's outbox body names the fill (``fill_id``), the stop's
+    client order id (``order_coid``) and the fill's quantity (``qty``). Any
+    other outbox row, or a body missing one of the three, gives ``None``.
+    """
+
+    if not isinstance(payload, dict):
+        return None
+    raw = payload.get("body")
+    if not isinstance(raw, str):
+        return None
+    try:
+        body = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(body, dict) or body.get("kind") != _EXIT_HOLD_KIND:
+        return None
+    fill_id, stop_order_id, qty = body.get("fill_id"), body.get("order_coid"), body.get("qty")
+    if not all(isinstance(value, str) and value for value in (fill_id, stop_order_id, qty)):
+        return None
+    try:
+        amount = Decimal(qty)
+    except (InvalidOperation, ValueError):
+        return None
+    if not amount.is_finite() or amount <= 0:
+        return None
+    return {"fill_id": fill_id, "stop_order_id": stop_order_id, "qty": format(amount, "f")}
 
 
 def _payload_ts_seconds(payload: object) -> int | None:
@@ -295,6 +331,11 @@ def list_unresolved_orders(home: Path, *, now: int) -> list[dict]:
     settled and not listed. The home directory is read, never created or
     written. Rows are oldest-first; ids with unknown age sort last.
 
+    A row whose id is an exit hold keeping back a fill of a stop the operator
+    resolved also carries ``held_fill``: ``fill_id``, ``stop_order_id`` and
+    ``qty``. The operator answers it with the part of that fill their earlier
+    assertion did not count. No other row has the key.
+
     Raises :class:`~krellbot.execution.obligations.ObligationsUnavailable`
     when the store cannot be read: an empty list would wrongly look clean.
     """
@@ -321,6 +362,7 @@ def list_unresolved_orders(home: Path, *, now: int) -> list[dict]:
 
     awaiting: dict[str, int | None] = {}
     last_lookup: dict[str, str] = {}
+    held_fills: dict[str, dict[str, str]] = {}
 
     for _row_id, kind, payload_raw in rows:
         try:
@@ -333,6 +375,10 @@ def list_unresolved_orders(home: Path, *, now: int) -> list[dict]:
         awaiting_row = kind == "needs_reconcile" or (
             kind == "outbox" and isinstance(payload, dict) and payload.get("sent") is False
         )
+        if kind == "outbox" and coid not in held_fills:
+            held = _held_stop_fill(payload)
+            if held is not None:
+                held_fills[coid] = held
         if awaiting_row:
             stamp = _payload_ts_seconds(payload)
             prev = awaiting.get(coid)
@@ -366,13 +412,14 @@ def list_unresolved_orders(home: Path, *, now: int) -> list[dict]:
             age_seconds = None
         else:
             age_seconds = max(0, int(now) - int(since))
-        out.append(
-            {
-                "client_order_id": coid,
-                "age_seconds": age_seconds,
-                "last_lookup_result": last_lookup.get(coid, "none"),
-            }
-        )
+        row: dict = {
+            "client_order_id": coid,
+            "age_seconds": age_seconds,
+            "last_lookup_result": last_lookup.get(coid, "none"),
+        }
+        if coid in held_fills:
+            row["held_fill"] = dict(held_fills[coid])
+        out.append(row)
 
     def _sort_key(row: dict) -> tuple[int, int, str]:
         age = row["age_seconds"]
