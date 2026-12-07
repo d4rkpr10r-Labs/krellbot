@@ -2,7 +2,9 @@
  * More is a dropdown menu (M41.3): it opens on the toggle, and a pick,
  * Escape or a press outside closes it. A pick and Escape return focus to
  * the toggle. While a More view is active and the menu is shut, the toggle
- * stands in for that view: it is current and in the tab order.
+ * stands in for that view: it is current and in the tab order. Opened from
+ * the keyboard, focus moves into the menu; focus leaving the toggle and the
+ * menu closes it; Escape pressed in another control leaves focus there.
  */
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -123,5 +125,100 @@ describe("a More view is marked on the toggle", () => {
     expect(onChange).toHaveBeenLastCalledWith("settings");
     rerender(<Navigation active="settings" onChange={onChange} />);
     expect(menuOpen()).toBe(false);
+  });
+});
+
+/** Enter on the focused toggle, as a browser delivers it: the key, then the click it makes. */
+function pressEnterOnToggle(): void {
+  toggle().focus();
+  fireEvent.keyDown(toggle(), { key: "Enter" });
+  fireEvent.click(toggle());
+}
+
+describe("the More menu from the keyboard", () => {
+  it("Enter on the toggle opens the menu with focus on the first destination", () => {
+    const onChange = vi.fn();
+    render(<Navigation active="home" onChange={onChange} />);
+    pressEnterOnToggle();
+    expect(menuOpen()).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Research" }));
+    // Focus enters the menu without opening a view.
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("with a More view open, Enter focuses that view inside the menu", () => {
+    render(<Navigation active="operations" onChange={() => {}} />);
+    pressEnterOnToggle();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Operations" }));
+  });
+
+  it("a pointer click opens the menu and leaves focus where it was", () => {
+    render(<Navigation active="home" onChange={() => {}} />);
+    toggle().focus();
+    fireEvent.click(toggle());
+    expect(menuOpen()).toBe(true);
+    expect(document.activeElement).toBe(toggle());
+  });
+
+  it("arrows still walk the menu after Enter, and Escape inside returns focus to the toggle", () => {
+    const onChange = vi.fn();
+    render(<Navigation active="home" onChange={onChange} />);
+    pressEnterOnToggle();
+    const research = screen.getByRole("button", { name: "Research" });
+    fireEvent.keyDown(research, { key: "ArrowRight" });
+    expect(onChange).toHaveBeenLastCalledWith("markets");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Markets" }));
+    expect(fireEvent.keyDown(document.activeElement!, { key: "Escape" })).toBe(false);
+    expect(menuOpen()).toBe(false);
+    expect(document.activeElement).toBe(toggle());
+  });
+
+  it("Tab or Shift+Tab off the menu closes it and leaves focus where it lands", () => {
+    render(
+      <div>
+        <button type="button">Before</button>
+        <Navigation active="home" onChange={() => {}} />
+        <button type="button">After</button>
+      </div>,
+    );
+    for (const name of ["After", "Workspace"]) {
+      pressEnterOnToggle();
+      const research = screen.getByRole("button", { name: "Research" });
+      const landing = screen.getByRole("button", { name });
+      fireEvent.focusOut(research, { relatedTarget: landing });
+      landing.focus();
+      expect(menuOpen()).toBe(false);
+      expect(document.activeElement).toBe(landing);
+      // A later Escape does nothing to focus.
+      expect(fireEvent.keyDown(landing, { key: "Escape" })).toBe(true);
+      expect(document.activeElement).toBe(landing);
+    }
+  });
+
+  it("moving between the toggle and the menu keeps it open", () => {
+    render(<Navigation active="home" onChange={() => {}} />);
+    pressEnterOnToggle();
+    const research = screen.getByRole("button", { name: "Research" });
+    fireEvent.focusOut(research, { relatedTarget: toggle() });
+    expect(menuOpen()).toBe(true);
+    fireEvent.focusOut(toggle(), { relatedTarget: research });
+    expect(menuOpen()).toBe(true);
+  });
+
+  it("Escape in another control shuts the menu and leaves focus and the key there", () => {
+    render(
+      <div>
+        <input aria-label="Elsewhere" />
+        <Navigation active="home" onChange={() => {}} />
+      </div>,
+    );
+    // Opened by a click that focused nothing, then focus moved to a field.
+    fireEvent.click(toggle());
+    const field = screen.getByRole("textbox", { name: "Elsewhere" });
+    field.focus();
+    expect(menuOpen()).toBe(true);
+    expect(fireEvent.keyDown(field, { key: "Escape" })).toBe(true);
+    expect(menuOpen()).toBe(false);
+    expect(document.activeElement).toBe(field);
   });
 });

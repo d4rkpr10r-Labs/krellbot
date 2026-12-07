@@ -44,11 +44,15 @@ test("a fresh install finishes the wizard paper path and opens a quiet shell wit
   await expect(page.getByTestId("first-win-celebrate")).toHaveCount(0);
 
   await clickNav(page, "Strategy studio");
+  // The Studio opens; More marks it as current and is shut after the pick.
   await expect(
-    page.getByRole("navigation", { name: "Workstation navigation" }).getByTestId(
-      "kbot-nav-more-toggle",
-    ),
-  ).toHaveAttribute("aria-expanded", "true");
+    page.getByRole("heading", { level: 1, name: "Strategy studio" }),
+  ).toBeVisible();
+  const moreToggle = page
+    .getByRole("navigation", { name: "Workstation navigation" })
+    .getByTestId("kbot-nav-more-toggle");
+  await expect(moreToggle).toHaveAttribute("aria-current", "true");
+  await expect(moreToggle).toHaveAttribute("aria-expanded", "false");
 
   await page.reload();
   await journey.waitForSessionReady(page);

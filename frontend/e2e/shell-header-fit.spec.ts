@@ -5,9 +5,11 @@
  * status pill, Jobs, Ask Krell and Search share one row: More never wraps
  * onto a row of its own. More is a dropdown menu (M41.3): opening it never
  * changes the header's height, Escape and a click outside close it, and a
- * More view's underline sits on the More toggle. The Jobs drawer opens full
- * height, the wordmark sits on no box, and the palette hint names this
- * platform's key.
+ * More view's underline sits on the More toggle. Opened from the keyboard,
+ * focus moves into the menu; Tab and Shift+Tab out of it close it where
+ * focus lands, and Escape pressed in another control never pulls focus
+ * back to More. The Jobs drawer opens full height, the wordmark sits on no
+ * box, and the palette hint names this platform's key.
  *
  * At 390px the tab strip scrolls sideways, and no tab is hidden from
  * keyboard or screen-reader users: each one is in the accessibility tree,
@@ -153,6 +155,73 @@ for (const width of [1280, 1366, 1440]) {
     journey.assertGuards();
   });
 }
+
+test("More opened from the keyboard takes focus, closes when focus leaves, and Escape elsewhere keeps focus", async ({
+  journey,
+}) => {
+  const page = journey.page;
+  await open(page, journey.workstation.baseURL, () => journey.waitForSessionReady(page), 1440, 900);
+  const nav = page.getByRole("navigation", { name: "Workstation navigation" });
+  const toggle = nav.getByTestId("kbot-nav-more-toggle");
+  const research = nav.getByRole("button", { name: "Research", exact: true });
+  const current = nav.locator('[aria-current="page"]');
+  await expect(current).toHaveCount(1);
+
+  // Enter on More opens it with focus on its first destination.
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(research).toBeFocused();
+
+  // Tab out of the menu closes it. Focus stays where Tab put it, and a
+  // later Escape leaves it there.
+  await page.keyboard.press("Tab");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  const landed = await page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el || el === document.body || document.querySelector('[data-testid="kbot-nav"]')?.contains(el)) {
+      return false;
+    }
+    el.dataset.e2eTabLanded = "1";
+    return true;
+  });
+  expect(landed, "Tab from the menu lands on a control outside the nav").toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[data-e2e-tab-landed="1"]')).toBeFocused();
+  await expect(toggle).not.toBeFocused();
+
+  // Shift+Tab out of the menu closes it too, on the strip's current tab.
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(research).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(current).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(current).toBeFocused();
+
+  // Escape inside the menu still closes it and returns focus to More.
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(research).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toBeFocused();
+
+  // Open, then focus another control without leaving through More (the
+  // click's focus dropped first): Escape there shuts the menu and leaves
+  // focus on that control.
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const ask = page.getByTestId("ask-krell");
+  await ask.focus();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(ask).toBeFocused();
+  journey.assertGuards();
+});
 
 for (const [width, height] of [[1440, 900], [390, 844]] as const) {
   test(`at ${width}px the Jobs drawer opens full height and the wordmark sits on no box`, async ({ journey }) => {

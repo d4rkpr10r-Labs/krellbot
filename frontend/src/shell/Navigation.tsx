@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type FocusEvent,
   type JSX,
   type KeyboardEvent,
 } from "react";
@@ -128,7 +129,11 @@ function markStripEdges(strip: HTMLElement): void {
  * Tiered nav: primary tabs + More. More is a dropdown menu (M41.3): it
  * floats under the strip, so the header never changes height. Picking a
  * destination, Escape or a click outside closes it, and Escape and a pick
- * return focus to the toggle. While a More view is active the toggle carries
+ * return focus to the toggle. Opened from the keyboard (Enter or Space on
+ * the toggle), focus moves into the menu, onto the open More view or else
+ * the first destination. Focus leaving the toggle and the menu (Tab,
+ * Shift+Tab) closes it where focus lands; Escape pressed in another
+ * control is that control's, and never pulls focus back to More. While a More view is active the toggle carries
  * the active-tab underline. Roving tabindex covers primary items, the More
  * toggle, and (when open) More destinations.
  */
@@ -140,6 +145,10 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
+  // Enter or Space went down on the toggle: the click it makes opens the
+  // menu with focus inside it, onto ``focusOnOpen`` once it shows.
+  const keyboardOpenRef = useRef(false);
+  const focusOnOpenRef = useRef<View | null>(null);
 
   const closeMore = useCallback((refocus: boolean): void => {
     setMoreOpen(false);
@@ -157,8 +166,22 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
     }
   }, [active]);
 
-  // While open: Escape closes it and returns focus to the toggle, and a
-  // press outside the toggle and menu closes it where the press lands.
+  // A menu opened from the keyboard takes focus once it shows.
+  useLayoutEffect(() => {
+    const target = focusOnOpenRef.current;
+    focusOnOpenRef.current = null;
+    if (!moreOpen || !target) {
+      return;
+    }
+    menuRef.current
+      ?.querySelector<HTMLButtonElement>(`[data-view="${target}"]`)
+      ?.focus();
+  }, [moreOpen]);
+
+  // While open: Escape closes it, and a press outside the toggle and menu
+  // closes it where the press lands. Escape returns focus to the toggle
+  // only from the toggle or the menu, or when nothing has focus: pressed in
+  // another control, it shuts the menu and leaves focus and the key there.
   useEffect(() => {
     if (!moreOpen) {
       return undefined;
@@ -173,6 +196,19 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
         event.metaKey ||
         event.shiftKey
       ) {
+        return;
+      }
+      const focused = document.activeElement;
+      const inMore =
+        focused !== null &&
+        (toggleRef.current?.contains(focused) === true ||
+          menuRef.current?.contains(focused) === true);
+      const nowhere =
+        focused === null ||
+        focused === document.body ||
+        focused === document.documentElement;
+      if (!inMore && !nowhere) {
+        closeMore(false);
         return;
       }
       event.preventDefault();
@@ -304,6 +340,21 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
       cancelled = true;
     };
   }, [active, activeInMore]);
+
+  // Focus moving off the toggle and the menu (Tab, Shift+Tab, a click on
+  // another control) closes the menu where focus lands. With no next
+  // element (the window lost focus, or a browser that does not focus a
+  // clicked button), the menu stays and a press outside still closes it.
+  const handleMoreBlur = (event: FocusEvent<HTMLElement>): void => {
+    const next = event.relatedTarget;
+    if (!moreOpen || !(next instanceof Node)) {
+      return;
+    }
+    if (toggleRef.current?.contains(next) || menuRef.current?.contains(next)) {
+      return;
+    }
+    setMoreOpen(false);
+  };
 
   const focusOrder: FocusTarget[] = [
     ...PRIMARY_VIEWS.map((view) => ({ kind: "view" as const, id: view.id })),
@@ -439,9 +490,26 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
           // stands in for that view in the tab order.
           tabIndex={activeInMore && !moreOpen ? 0 : -1}
           onClick={() => {
-            setMoreOpen((current) => !current);
+            const fromKeyboard = keyboardOpenRef.current;
+            keyboardOpenRef.current = false;
+            if (!moreOpen && fromKeyboard) {
+              focusOnOpenRef.current = activeInMore ? active : MORE_VIEWS[0].id;
+            }
+            setMoreOpen(!moreOpen);
           }}
-          onKeyDown={(event) => handleKeyDown(event, { kind: "more" })}
+          onKeyDown={(event) => {
+            keyboardOpenRef.current =
+              (event.key === "Enter" || event.key === " ") &&
+              !event.altKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.shiftKey;
+            handleKeyDown(event, { kind: "more" });
+          }}
+          onBlur={(event) => {
+            keyboardOpenRef.current = false;
+            handleMoreBlur(event);
+          }}
         >
           More
         </button>
@@ -455,6 +523,7 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
         hidden={!moreOpen}
         data-testid="kbot-nav-more"
         data-open={moreOpen ? "1" : "0"}
+        onBlur={handleMoreBlur}
       >
         {MORE_VIEWS.map((view) => renderViewButton(view))}
       </div>
