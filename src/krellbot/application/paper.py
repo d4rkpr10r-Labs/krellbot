@@ -4226,59 +4226,66 @@ class PaperService:
                 )
             return self._refusal(code, message, correlation_id, rev_before)
 
-        config = kb_config.load_config(self._home)
-        armed = kb_config.find_armed(config, venue, pair)
-        if armed is None:
-            return refuse(CODE_NOT_ARMED, f"not armed: {venue} {pair}", None)
+        # The paper command lock, as pause, resume and raise-stop take it: the
+        # record is read and removed in one step that no other command and
+        # no tick's end-of-tick save can interleave with.
+        with kb_config._paper_command_transaction(self._home) as acquired:
+            if not acquired:
+                return refuse(CODE_INVALID_REQUEST, _BUSY_MESSAGE, self._stored(venue, pair))
+            config = kb_config.load_config(self._home)
+            armed = kb_config.find_armed(config, venue, pair)
+            if armed is None:
+                return refuse(CODE_NOT_ARMED, f"not armed: {venue} {pair}", None)
 
-        # F01: paper commands read the stored record's mode and refuse to
-        # mutate a non-paper target. The caller payload does not override
-        # this check; live authority stays in the legacy CLI path.
-        if armed.mode != "paper":
-            return refuse(
-                CODE_STORED_MODE_NOT_PAPER,
-                f"stored mode is {armed.mode!r}; paper service only mutates paper targets",
-                armed,
-            )
+            # F01: paper commands read the stored record's mode and refuse to
+            # mutate a non-paper target. The caller payload does not override
+            # this check; live authority stays in the legacy CLI path.
+            if armed.mode != "paper":
+                return refuse(
+                    CODE_STORED_MODE_NOT_PAPER,
+                    f"stored mode is {armed.mode!r}; paper service only mutates paper targets",
+                    armed,
+                )
 
-        disarmed_pack_id = armed.pack_id
-        config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
-        kb_config.save_config(self._home, config)
-        if self._undoing_arm is not None:
-            # Not a stop: an agent's arm that must not stand, removed again. Never an arm row or an end time.
-            refused = self._undoing_arm if _REFUSAL_CODE.fullmatch(self._undoing_arm) else None
-            self._command_receipt(
-                COMMAND_UNDO_ARM,
-                venue,
-                pair,
-                armed,
-                outcome=OUTCOME_APPLIED,
-                code=CODE_AGENT_ARM_UNDONE,
-                values={"refusal_code": refused},
-            )
-        else:
-            # The stop names the arm it ended, so the ledger keeps that arm's row.
-            self._command_receipt(
-                COMMAND_DISARM,
-                venue,
-                pair,
-                armed,
-                outcome=OUTCOME_APPLIED,
-                code=CODE_DISARMED,
-                values={"armed_at_ts": int(armed.armed_at_ts), "pack_version": armed.pack_version or None},
-            )
+            disarmed_pack_id = armed.pack_id
+            config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
+            kb_config.save_config(self._home, config)
+            # Receipts land inside the lock, in the order the changes did.
+            if self._undoing_arm is not None:
+                # Not a stop: an agent's arm that must not stand, removed again. Never an arm row or an end time.
+                refused = self._undoing_arm if _REFUSAL_CODE.fullmatch(self._undoing_arm) else None
+                self._command_receipt(
+                    COMMAND_UNDO_ARM,
+                    venue,
+                    pair,
+                    armed,
+                    outcome=OUTCOME_APPLIED,
+                    code=CODE_AGENT_ARM_UNDONE,
+                    values={"refusal_code": refused},
+                )
+            else:
+                # The stop names the arm it ended, so the ledger keeps that arm's row.
+                self._command_receipt(
+                    COMMAND_DISARM,
+                    venue,
+                    pair,
+                    armed,
+                    outcome=OUTCOME_APPLIED,
+                    code=CODE_DISARMED,
+                    values={"armed_at_ts": int(armed.armed_at_ts), "pack_version": armed.pack_version or None},
+                )
 
-        # Still-armed copies of the same pack keep the deployed marker;
-        # only demote when this pack_id is no longer armed anywhere.
-        still_armed = any(a.pack_id == disarmed_pack_id for a in config.armed)
-        if not still_armed and isinstance(disarmed_pack_id, str) and disarmed_pack_id:
-            from krellbot.application import pack_library as pack_library_app
+            # Still-armed copies of the same pack keep the deployed marker;
+            # only demote when this pack_id is no longer armed anywhere.
+            still_armed = any(a.pack_id == disarmed_pack_id for a in config.armed)
+            if not still_armed and isinstance(disarmed_pack_id, str) and disarmed_pack_id:
+                from krellbot.application import pack_library as pack_library_app
 
-            pack_library_app.demote_deployed_to_configured(
-                self._home,
-                disarmed_pack_id,
-                now=int(self._clock()),
-            )
+                pack_library_app.demote_deployed_to_configured(
+                    self._home,
+                    disarmed_pack_id,
+                    now=int(self._clock()),
+                )
 
         rev_after = _revision(self._home)
 
