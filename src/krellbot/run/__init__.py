@@ -1260,10 +1260,12 @@ def tick(
                     # once the venue shows none of them open. Otherwise the
                     # exit is held: the stop still protects the position, and
                     # selling under it could sell the same units twice.
+                    baseline = _stops_on(snap_orders, armed.pair)
                     cleared = _cancel_own_stops(
                         venue_obj,
                         armed.pair,
                         own=_own_order_coids(home, armed, venue, identity, candles, obligations_view),
+                        seen=set(baseline),
                         base=base,
                         owned=owned,
                         external=venue_base - owned,
@@ -1273,9 +1275,14 @@ def tick(
                         print("exit held: the strategy's stop could not be confirmed cancelled", flush=True)
                         exit_sell = None
                     else:
-                        sellable, after = cleared
+                        sellable, after, executed = cleared
                         stop_sold = _stop_sold_since_cancel(
-                            home, identity, arm_fills, *_fills_named_as(venue_obj, after.recent_fills or [], armed.pair)
+                            home,
+                            identity,
+                            arm_fills,
+                            *_fills_named_as(venue_obj, after.recent_fills or [], armed.pair),
+                            executed=executed,
+                            baseline=baseline,
                         )
                         if isinstance(stop_sold, str):
                             # A sell since the cancel may be this arm's stop, and
@@ -2049,14 +2056,25 @@ def _close_locked(
         if not _set_closed_marker(home, armed, int(now)):
             return ClosePositionResult(code="config_busy", mode=mode)
         own = _own_order_coids(home, armed, venue, identity, candles, view)
-        cancelled = _cancel_stops_for_close(venue_obj, pair, own=own, base=base, owned=owned, external=external)
+        baseline = _stops_on(_snapshot_orders(snap), pair)
+        cancelled = _cancel_stops_for_close(
+            venue_obj,
+            pair,
+            own=own,
+            seen=set(baseline),
+            base=base,
+            owned=owned,
+            external=external,
+        )
         if isinstance(cancelled, str):
             _clear_closed_marker(home, armed, int(now))  # a refusal writes nothing
             return ClosePositionResult(code=cancelled, mode=mode)
-        sellable, after = cancelled
+        sellable, after, executed = cancelled
 
         after_fills, after_unresolved = _fills_named_as(venue_obj, after.recent_fills or [], pair)
-        new_stop_qty = _stop_sold_since_cancel(home, identity, fills, after_fills, after_unresolved)
+        new_stop_qty = _stop_sold_since_cancel(
+            home, identity, fills, after_fills, after_unresolved, executed=executed, baseline=baseline
+        )
         if isinstance(new_stop_qty, str):
             # A sell that showed after the stop was cancelled may be this arm's
             # stop filling first, and the base balance cannot tell it from base
@@ -2184,9 +2202,9 @@ def _default_close_venue(home: Path) -> Callable[[list[kb_config.ArmedPack]], An
 
 
 def _cancel_stops_for_close(
-    venue_obj: Any, pair: str, *, own: set[str], base: str, owned: Decimal, external: Decimal
-) -> tuple[Decimal, Any] | str:
-    """Cancel the pair's stops; return what may still be sold and the snapshot after, or a refusal code.
+    venue_obj: Any, pair: str, *, own: set[str], seen: set[str], base: str, owned: Decimal, external: Decimal
+) -> tuple[Decimal, Any, dict[str, tuple[str, Decimal]]] | str:
+    """Cancel the pair's stops; return what may still be sold, the snapshot after and what stops executed, or a refusal code.
 
     A venue that tells its own stops apart cancels only the arm's (``own``)
     and must then show none of them open (``_cancel_own_stops``): a stop the
@@ -2199,10 +2217,11 @@ def _cancel_stops_for_close(
     stop filling, so it comes off what is sold (``external`` is the base that
     was not the strategy's before the cancel). What may be sold can be zero;
     the snapshot is returned either way, so the caller can see whether a stop
-    fill took the base.
+    fill took the base. What the arm's stops executed (``_cancel_own_stops``)
+    is returned too; a venue that does not tell its own stops says nothing.
     """
     if _tells_own_stops(venue_obj):
-        return _cancel_own_stops(venue_obj, pair, own=own, base=base, owned=owned, external=external)
+        return _cancel_own_stops(venue_obj, pair, own=own, seen=seen, base=base, owned=owned, external=external)
     try:
         venue_obj.cancel_stops(pair)
         after = venue_obj.snapshot()
@@ -2212,7 +2231,7 @@ def _cancel_stops_for_close(
         getattr(o, "pair", None) == pair and getattr(o, "stop_price", None) is not None for o in _snapshot_orders(after)
     ):
         return STOP_CANCEL_FAILED
-    return _sellable_after(after, base=base, owned=owned, external=external)
+    return (*_sellable_after(after, base=base, owned=owned, external=external), {})
 
 
 def _tells_own_stops(venue_obj: Any) -> bool:
@@ -2227,22 +2246,36 @@ def _tells_own_stops(venue_obj: Any) -> bool:
 
 
 def _cancel_own_stops(
-    venue_obj: Any, pair: str, *, own: set[str], base: str, owned: Decimal, external: Decimal
-) -> tuple[Decimal, Any] | str:
+    venue_obj: Any, pair: str, *, own: set[str], seen: set[str], base: str, owned: Decimal, external: Decimal
+) -> tuple[Decimal, Any, dict[str, tuple[str, Decimal]]] | str:
     """Cancel the arm's stops on ``pair`` and confirm they are gone; see ``_cancel_stops_for_close``.
 
-    ``cancel_stops(pair, own=own)`` leaves the stops the person placed, and
-    returns only once the venue shows none of the arm's stops open. Anything
-    else (a refused cancel, a failed read, a stop still resting) raises and is
-    ``stop_cancel_failed``: nothing is sold. A fresh snapshot then bounds what
-    is sold, as for any close.
+    ``cancel_stops(pair, own=own, seen=seen)`` leaves the stops the person
+    placed, and returns only once the venue shows none of the arm's stops
+    open, with the coid and what each of the arm's stops executed in all,
+    by order id: those it cancelled and those of ``seen`` (the stop ids the
+    snapshot before showed) that left the book. Anything else (a
+    refused cancel, a failed read, a stop still resting, a record it cannot
+    read) raises and is ``stop_cancel_failed``: nothing is sold. A fresh
+    snapshot then bounds what is sold, as for any close.
     """
     try:
-        venue_obj.cancel_stops(pair, own=own)
+        executed = venue_obj.cancel_stops(pair, own=own, seen=seen)
         after = venue_obj.snapshot()
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
         return STOP_CANCEL_FAILED
-    return _sellable_after(after, base=base, owned=owned, external=external)
+    if not isinstance(executed, dict):
+        return STOP_CANCEL_FAILED
+    return (*_sellable_after(after, base=base, owned=owned, external=external), executed)
+
+
+def _stops_on(orders: list, pair: str) -> dict[str, Decimal | None]:
+    """The stops ``orders`` (a snapshot's open orders) show resting on ``pair``: id to what each had executed."""
+    return {
+        str(o.id): getattr(o, "filled_qty", None)
+        for o in orders
+        if getattr(o, "pair", None) == pair and getattr(o, "stop_price", None) is not None and getattr(o, "id", "")
+    }
 
 
 def _sellable_after(after: Any, *, base: str, owned: Decimal, external: Decimal) -> tuple[Decimal, Any] | str:
@@ -2252,18 +2285,38 @@ def _sellable_after(after: Any, *, base: str, owned: Decimal, external: Decimal)
 
 
 def _stop_sold_since_cancel(
-    home: Path, identity: OwnershipIdentity, before: list, after_fills: list, after_unresolved: list[str]
+    home: Path,
+    identity: OwnershipIdentity,
+    before: list,
+    after_fills: list,
+    after_unresolved: list[str],
+    *,
+    executed: dict[str, tuple[str, Decimal]],
+    baseline: dict[str, Decimal | None],
 ) -> Decimal | str:
     """What this arm's stops sold between the snapshots before and after the cancel, or why it is not known.
 
     ``before`` holds the fills of the snapshot taken before the cancel, and
     ``after_fills`` and ``after_unresolved`` those of the one after it, both
     named as the pair (``_fills_named_as``). What ``before`` sold is already
-    off what the caller owns. A stop fill first seen after the cancel sold
-    units the arm owned even when other base arrived meanwhile and the
-    balance did not drop, or when the venue held base for the resting stop
-    and the cancel released it: its quantity is returned, so the caller
-    takes it off what it sells rather than trust the balance.
+    off what the caller owns, so only what sold since counts, even when
+    other base arrived meanwhile and the balance did not drop, or when the
+    venue held base for the resting stop and the cancel released it: it is
+    returned, so the caller takes it off what it sells rather than trust
+    the balance.
+
+    A missing fill never reads as nothing sold. ``executed`` holds, for each
+    of the arm's stops that left the book, the order coid its fills name and
+    what it executed in all, from the venue's own record of that order
+    (``cancel_stops``); ``baseline`` holds what each stop the snapshot
+    before showed on the pair had executed then (``OpenOrder.filled_qty``).
+    The difference is what that stop sold since, whatever the fills list
+    (one that could not be read, or has not caught up, lists less). For each
+    coid the larger of that and the stop fills first seen after the cancel
+    counts. A stop with no baseline counts from nothing, so the caller can
+    only sell less. A record that shows less executed than the baseline
+    leaves what the stop sold not known: the reason is returned, and the
+    caller sells nothing.
 
     A sell after the cancel the venue could not place on a pair, or a new
     sell on the pair it could not link to an order
@@ -2273,12 +2326,26 @@ def _stop_sold_since_cancel(
     """
     if after_unresolved:
         return "the venue could not say which pair a sell was on"
+    by_record: dict[str, Decimal] = {}
+    for order_id, (coid, total) in executed.items():
+        # A stop the snapshot before did not show, or showed without saying
+        # what it had executed, counts from nothing: all it executed is taken
+        # as sold since, so the caller can only sell less.
+        then = baseline.get(order_id) or Decimal(0)
+        if total < then:
+            return "the venue's record of the strategy's stop shows less executed than the snapshot before"
+        by_record[coid] = by_record.get(coid, Decimal(0)) + total - then
     seen = {getattr(f, "id", "") for f in before}
     new_fills = [f for f in after_fills if getattr(f, "id", "") not in seen]
     if _unrecorded_unlinked_sell(home, identity, new_fills):
         return "a sell on the pair since the stop was cancelled is not linked to an order"
-    _ids, qty = _stop_fills_for(home, identity, new_fills)
-    return qty
+    by_fills: dict[str, Decimal] = {}
+    for row in _stop_fill_rows(home, identity, new_fills):
+        by_fills[row["coid"]] = by_fills.get(row["coid"], Decimal(0)) + Decimal(row["qty"])
+    return sum(
+        (max(by_record.get(coid, Decimal(0)), by_fills.get(coid, Decimal(0))) for coid in {*by_record, *by_fills}),
+        Decimal(0),
+    )
 
 
 def _own_order_coids(

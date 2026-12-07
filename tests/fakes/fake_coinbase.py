@@ -149,7 +149,10 @@ class FakeCoinbaseTransport:
         }
         for row in self.cancel_rows():
             if isinstance(row, dict) and str(row.get("order_id")) in done:
+                # A cancelled order's record states what it executed, as
+                # Coinbase's does; a row that never said executed nothing.
                 row["status"] = "CANCELLED"
+                row.setdefault("filled_size", "0")
 
     def get(self, url: str, headers: dict[str, str]) -> dict:
         self.calls.append(RecordedCall(method="GET", url=url, headers=dict(headers)))

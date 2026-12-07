@@ -206,6 +206,13 @@ class _KrakenBook(FakeKrakenTransport):
     once a cancel has been applied (``after_cancel``). ``ambiguous`` makes
     the unfiltered Get Open Orders show the arm's stop (``arm_txid``) open
     and rewritten by ``ambiguous_shape``, at the same two moments.
+    ``fills_before_cancel`` executes the arm's stop in full just before the
+    first unfiltered Get Open Orders that is not part of a snapshot (a
+    snapshot reads the balance first): the cancel's own read of the book, as
+    a stop can between the tick's read and its cancel. With ``hide_new_fills`` the
+    first Get Trades History after a stop executes has no ``trades`` object.
+    With ``hide_records`` Query Orders no longer shows the arm's stop once a
+    cancel has been applied.
     """
 
     def __init__(self, *, base: Decimal, open_rows: dict[str, dict], closed_rows: dict[str, dict]) -> None:
@@ -226,15 +233,25 @@ class _KrakenBook(FakeKrakenTransport):
         self.ambiguous: str | None = None
         self.ambiguous_shape = "no_ordertype"
         self.arm_txid = ""
+        self.fills_before_cancel = False
+        self.hide_new_fills = False
+        self.hide_records = False
+        self._hide_trades = False
+        self._after_balance = False
         self._cancel_applied = False
         self._txids = 0
 
     def post(self, url: str, form: dict[str, str], headers: dict[str, str]) -> dict:
         endpoint = url.rsplit("/", 1)[-1]
+        after_balance, self._after_balance = self._after_balance, endpoint == "Balance"
         if endpoint not in {"OpenOrders", "ClosedOrders", "TradesHistory", "QueryOrders", "AddOrder", "CancelOrder"}:
             return super().post(url, form, headers)
         self.calls.append(KrakenCall(url=url, form=dict(form), headers=dict(headers)))
         if endpoint == "OpenOrders":
+            unfiltered = "cl_ord_id" not in form and "userref" not in form
+            if self.fills_before_cancel and unfiltered and not after_balance:
+                self.fills_before_cancel = False
+                self._fill_the_arms_stop()
             if self._now(self.incomplete):
                 return json.loads(json.dumps(self.incomplete_reply))
             rows = self._filtered(self.open_rows, form)
@@ -246,9 +263,14 @@ class _KrakenBook(FakeKrakenTransport):
             rows = self._filtered(self.closed_rows, form)
             return {"error": [], "result": {"closed": rows, "count": len(rows)}}
         if endpoint == "TradesHistory":
+            if self._hide_trades:
+                self._hide_trades = False
+                return {"error": [], "result": {"count": len(self.trades)}}
             return {"error": [], "result": {"trades": dict(self.trades), "count": len(self.trades)}}
         if endpoint == "QueryOrders":
             known = {**self.open_rows, **self.closed_rows}
+            if self.hide_records and self._cancel_applied:
+                known.pop(self.arm_txid, None)
             asked = [txid for txid in str(form.get("txid", "")).split(",") if txid]
             return {"error": [], "result": {txid: dict(known[txid]) for txid in asked if txid in known}}
         if endpoint == "CancelOrder":
@@ -257,6 +279,12 @@ class _KrakenBook(FakeKrakenTransport):
 
     def _now(self, when: str | None) -> bool:
         return when == "always" or (when == "after_cancel" and self._cancel_applied)
+
+    def _fill_the_arms_stop(self) -> None:
+        row = self.open_rows.pop(self.arm_txid)
+        self._execute(self.arm_txid, Decimal(row["vol"]), ordertype="stop-loss")
+        self.balances[K_BASE] = str(Decimal(self.balances[K_BASE]) + self.arrives_on_cancel)
+        self.closed_rows[self.arm_txid] = {**row, "status": "closed", "vol_exec": row["vol"]}
 
     def cancels(self) -> list[str]:
         return [c.form["txid"] for c in self.calls if c.url.endswith("/CancelOrder")]
@@ -286,6 +314,7 @@ class _KrakenBook(FakeKrakenTransport):
         return {"error": [], "result": {"count": 1}}
 
     def _execute(self, txid: str, qty: Decimal, *, ordertype: str) -> None:
+        self._hide_trades = self.hide_new_fills and ordertype != "market"
         self.trades[f"T{txid}"] = {
             "ordertxid": txid,
             "pair": K_PAIR,
@@ -411,7 +440,12 @@ class _CoinbaseBook(FakeCoinbaseTransport):
     ``ambiguous_shape``, at the same two moments. ``arrives_on_cancel`` lands
     that much base as an accepted cancel is applied. With ``holds`` the
     accounts answer the documented ``available_balance``: base held by a
-    resting sell order is not available.
+    resting sell order is not available. ``fills_before_cancel`` executes
+    the arm's stop in full just before the first List Orders read by product
+    and status (the one before the cancel). With ``hide_new_fills`` the
+    first List Fills after a stop executes has no ``fills`` list. With
+    ``hide_records`` List Orders' ``order_ids`` filter no longer shows the
+    arm's stop once a cancel has been applied.
     """
 
     def __init__(self, *, base: Decimal, rows: list[dict]) -> None:
@@ -438,12 +472,19 @@ class _CoinbaseBook(FakeCoinbaseTransport):
         self.arrives_on_cancel = Decimal(0)
         self.unlinked_fill = False
         self.holds = False
+        self.fills_before_cancel = False
+        self.hide_new_fills = False
+        self.hide_records = False
+        self._hide_fills = False
         self._cancel_applied = False
 
     def get(self, url: str, headers: dict[str, str]) -> dict:
         if "orders/historical/batch" in url:
             self.calls.append(CoinbaseCall(method="GET", url=url, headers=dict(headers)))
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            if self.fills_before_cancel and "product_ids" in query and "order_status" in query:
+                self.fills_before_cancel = False
+                self._fill_the_arms_stop()
             rows = [
                 dict(row)
                 for row in self.order_rows
@@ -457,6 +498,8 @@ class _CoinbaseBook(FakeCoinbaseTransport):
                     if name in query
                 )
             ]
+            if "order_ids" in query and self.hide_records and self._cancel_applied:
+                rows = [r for r in rows if r["client_order_id"] != self.arm_client]
             if "product_ids" in query and "order_status" in query and self._now(self.ambiguous):
                 arm = next(dict(r) for r in self.order_rows if r["client_order_id"] == self.arm_client)
                 rows = [r for r in rows if r["client_order_id"] != self.arm_client]
@@ -470,6 +513,9 @@ class _CoinbaseBook(FakeCoinbaseTransport):
             return {"orders": rows, "has_next": False}
         if "orders/historical/fills" in url:
             self.calls.append(CoinbaseCall(method="GET", url=url, headers=dict(headers)))
+            if self._hide_fills:
+                self._hide_fills = False
+                return {"cursor": ""}
             return {"fills": [dict(row) for row in self.fill_rows], "cursor": ""}
         if "/brokerage/accounts" in url:
             self.calls.append(CoinbaseCall(method="GET", url=url, headers=dict(headers)))
@@ -514,6 +560,13 @@ class _CoinbaseBook(FakeCoinbaseTransport):
 
     def _now(self, when: str | None) -> bool:
         return when == "always" or (when == "after_cancel" and self._cancel_applied)
+
+    def _fill_the_arms_stop(self) -> None:
+        row = next(r for r in self.order_rows if r["client_order_id"] == self.arm_client)
+        size = Decimal(row["order_configuration"]["stop_limit_stop_limit_gtc"]["base_size"])
+        row["status"], row["filled_size"] = "FILLED", str(size)
+        self._execute(row, size)
+        self.balances[C_BASE] += self.arrives_on_cancel
 
     def _available(self, asset: str) -> Decimal:
         """The balance, less (with ``holds``) what resting sells on the pair hold of it."""
@@ -579,6 +632,11 @@ class _CoinbaseBook(FakeCoinbaseTransport):
         return {"results": results}
 
     def _execute(self, row: dict, qty: Decimal) -> None:
+        self._hide_fills = (
+            self.hide_new_fills
+            and row.get("side") == "SELL"
+            and "stop_limit_stop_limit_gtc" in row.get("order_configuration", {})
+        )
         self.fill_rows.append(
             {
                 "entry_id": f"fill-{row['order_id']}-{len(self.fill_rows)}",
@@ -753,6 +811,22 @@ class _KrakenLive(_Live):
     def report_the_stop_fill_unlinked(self) -> None:
         self.book.unlinked_fill = True
 
+    def fill_the_stop_before_the_cancel(self) -> None:
+        self.book.fills_before_cancel = True
+
+    def leave_the_next_stop_fill_out_of_the_first_fills_read(self) -> None:
+        self.book.hide_new_fills = True
+
+    def hide_the_stops_record_after_the_cancel(self) -> None:
+        self.book.hide_records = True
+
+    def mask_the_base_a_stop_fill_takes(self, qty: Decimal) -> None:
+        """As much base arrives as the stop takes, so the balance does not drop."""
+        self.book.arrives_on_cancel = qty
+
+    def base_after_the_stop_and_the_mask(self, filled: Decimal) -> Decimal:
+        return EXTERNAL + filled
+
     def rest_someone_elses_unclassifiable_order(self) -> None:
         row = KRAKEN_AMBIGUOUS["no_ordertype"](_kraken_stop(Decimal(7)))
         self.book.open_rows["OHAND4-AAAAA-BBBBBB"] = row
@@ -833,6 +907,22 @@ class _CoinbaseLive(_Live):
 
     def report_the_stop_fill_unlinked(self) -> None:
         self.book.unlinked_fill = True
+
+    def fill_the_stop_before_the_cancel(self) -> None:
+        self.book.fills_before_cancel = True
+
+    def leave_the_next_stop_fill_out_of_the_first_fills_read(self) -> None:
+        self.book.hide_new_fills = True
+
+    def hide_the_stops_record_after_the_cancel(self) -> None:
+        self.book.hide_records = True
+
+    def mask_the_base_a_stop_fill_takes(self, qty: Decimal) -> None:
+        """Coinbase holds the stop's base out of ``available_balance``; the cancel releases the rest."""
+        self.book.holds = True
+
+    def base_after_the_stop_and_the_mask(self, filled: Decimal) -> Decimal:
+        return EXTERNAL
 
     def rest_someone_elses_unclassifiable_order(self) -> None:
         row = COINBASE_AMBIGUOUS["no_configuration"](_coinbase_stop("their-own-order", Decimal(7)))
@@ -1462,3 +1552,107 @@ def test_a_sell_since_the_cancel_that_names_no_known_order_holds_the_close(live_
 
     assert (result.code, result.ok) == (run.CLOSE_HELD, False)
     assert (live.sells(), live.base()) == ([], EXTERNAL + live.qty)
+
+
+# ---- a missing execution read is never "the stop sold nothing" ----------------------------
+
+
+@VENUES
+def test_a_stop_fill_missing_from_the_first_fills_read_after_the_cancel_still_comes_off_the_exit(live_env, venue):
+    """The stop executes part of the position as it is cancelled, the balance does not show it
+    (Coinbase released the rest of its hold; on Kraken as much base arrived), and the first fills
+    read after the cancel has no fills list. The stop's own record says what it executed."""
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    filled = live.qty * Decimal("0.4")
+    live.fill_on_cancel(filled)
+    live.mask_the_base_a_stop_fill_takes(filled)
+    live.leave_the_next_stop_fill_out_of_the_first_fills_read()
+
+    assert live.tick(EXIT) == 0
+
+    assert live.sells() == [live.qty - filled], "only what the stop left is sold"
+    assert live.base() == live.base_after_the_stop_and_the_mask(filled), "the external units are untouched"
+
+    assert live.tick(AFTER) == 0  # the fill is listed now: the stop's fill and the exit settle once
+
+    assert (live.owned(), live.sells()) == (0, [live.qty - filled])
+    assert live.base() == live.base_after_the_stop_and_the_mask(filled)
+
+
+@VENUES
+def test_a_stop_fill_missing_from_the_first_fills_read_after_the_cancel_still_comes_off_the_close(live_env, venue):
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    filled = live.qty * Decimal("0.4")
+    live.fill_on_cancel(filled)
+    live.mask_the_base_a_stop_fill_takes(filled)
+    live.leave_the_next_stop_fill_out_of_the_first_fills_read()
+
+    result = live.close()
+
+    assert (result.code, result.ok) == ("close_pending", True)
+    assert live.sells() == [live.qty - filled]
+    assert live.base() == live.base_after_the_stop_and_the_mask(filled)
+
+    assert live.tick(AFTER) == 0  # the fill is listed now: the stop's fill and the close settle once
+
+    assert (live.owned(), live.sells()) == (0, [live.qty - filled])
+
+
+@VENUES
+def test_a_stop_that_filled_before_the_cancel_with_its_fill_not_listed_leaves_the_exit_nothing_to_sell(live_env, venue):
+    """The stop executes in full between the tick's read and the cancel, as much base arrives, and
+    the fills read after has no fills list. The stop is gone, so nothing is cancelled; its record
+    says it sold the position."""
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    live.arrive_on_cancel(live.qty)
+    live.fill_the_stop_before_the_cancel()
+    live.leave_the_next_stop_fill_out_of_the_first_fills_read()
+
+    assert live.tick(EXIT) == 0
+
+    assert (live.cancelled(), live.sells(), live.base()) == ([], [], EXTERNAL + live.qty)
+
+    assert live.tick(AFTER) == 0  # the stop's fill is listed now and settles once
+
+    assert (live.owned(), live.sells(), live.base()) == (0, [], EXTERNAL + live.qty)
+
+
+@VENUES
+def test_a_stop_that_filled_before_the_cancel_with_its_fill_not_listed_leaves_the_close_nothing_to_sell(
+    live_env, venue
+):
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    live.arrive_on_cancel(live.qty)
+    live.fill_the_stop_before_the_cancel()
+    live.leave_the_next_stop_fill_out_of_the_first_fills_read()
+
+    result = live.close()
+
+    assert (result.code, result.ok) == (run.CLOSED_BY_STOP, True)
+    assert (live.cancelled(), live.sells(), live.base()) == ([], [], EXTERNAL + live.qty)
+
+
+@VENUES
+def test_a_cancelled_stop_whose_record_cannot_be_read_holds_the_exit(live_env, venue):
+    live = _live(live_env, venue)
+    live.hide_the_stops_record_after_the_cancel()
+
+    assert live.tick(EXIT) == 0
+
+    assert live.cancelled() == live.arm_cancel_ids()
+    _held_for_an_unconfirmed_stop(live, live_env)
+
+
+@VENUES
+def test_a_cancelled_stop_whose_record_cannot_be_read_refuses_the_close(live_env, venue):
+    live = _live(live_env, venue)
+    live.hide_the_stops_record_after_the_cancel()
+
+    result = live.close()
+
+    assert (result.code, result.ok) == (run.STOP_CANCEL_FAILED, False)
+    assert (live.sells(), live.base()) == ([], live.qty + EXTERNAL)

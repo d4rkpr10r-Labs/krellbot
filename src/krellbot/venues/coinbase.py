@@ -559,13 +559,13 @@ class CoinbaseVenue:
             stop_price=price_stop,
         )
 
-    def cancel_stops(self, pair: str, *, own: Collection[str] = ()) -> None:
-        """Cancel the stops resting on ``pair`` that belong to ``own``, read the reply, confirm they are gone.
+    def cancel_stops(self, pair: str, *, own: Collection[str] = (), seen: Collection[str] = ()) -> dict[str, Decimal]:
+        """Cancel the stops resting on ``pair`` that belong to ``own``, confirm they are gone, say what they executed.
 
         ``own`` holds the arm's order coids: its entries and its repaired
         stops. Only the stops ``own_stops`` finds for them are cancelled, so a
         stop the person placed by hand stays, and with no ``own`` nothing is
-        sent. They go in one Cancel Orders request (``POST
+        read or sent. They go in one Cancel Orders request (``POST
         /api/v3/brokerage/orders/batch_cancel`` with ``order_ids``). Its reply
         has one ``results`` entry per order whose ``success`` says whether the
         cancel request was submitted. Unless every stop sent has a result with
@@ -576,22 +576,62 @@ class CoinbaseVenue:
         order, so the orders are read again: if one of the arm's stops is still
         resting (its cancel only queued, say), this raises ``RuntimeError``, so
         a caller never sells under it.
+
+        Returns, by order id, the order coid its fills name
+        (``_link_sell_fills``: ``<entry coid>_stop`` names the entry coid)
+        and the size it executed in all, for each stop cancelled here and
+        each order of ``seen`` (the stop order ids the caller's snapshot
+        showed on the pair) that no longer rests and proves to be the arm's.
+        Each record is read again through List Orders' ``order_ids`` filter
+        for its ``filled_size``. A record the bounded lookup does not show, one whose
+        status is not final, or one without a readable ``filled_size``
+        raises ``RuntimeError``: what that stop sold is not known, so a
+        caller sells nothing.
         """
         release_policy.ensure_live_orders_allowed()
-        order_ids = [order.id for order in self.own_stops(pair, own)]
+        wanted = {coid for coid in own if coid}
+        if not wanted:
+            return {}
+        stops, open_ids = self._own_stops(pair, wanted)
+        order_ids = [order.id for order, _coid in stops]
+        if order_ids:
+            reply = self._post(CANCEL_ORDERS_PATH, {"order_ids": order_ids})
+            results = reply.get("results") if isinstance(reply, dict) else None
+            submitted = {
+                str(result.get("order_id") or "")
+                for result in (results if isinstance(results, list) else [])
+                if isinstance(result, dict) and result.get("success") is True
+            }
+            if not set(order_ids) <= submitted:
+                raise RuntimeError("coinbase did not submit a cancel for every stop")
+            remaining, open_ids = self._own_stops(pair, wanted)
+            if remaining:
+                raise RuntimeError("coinbase still shows the strategy's stop resting after the cancel")
+        gone = {order.id: coid for order, coid in stops}
+        left = {oid for oid in seen if oid and oid not in open_ids and oid not in gone}
+        return self._executed(gone, left, wanted)
+
+    def _executed(self, gone: dict[str, str], left: set[str], wanted: set[str]) -> dict[str, tuple[str, Decimal]]:
+        """The arm's orders among ``gone`` and ``left``: order id to its coid and executed size; see ``cancel_stops``."""
+        order_ids = set(gone) | left
         if not order_ids:
-            return
-        reply = self._post(CANCEL_ORDERS_PATH, {"order_ids": order_ids})
-        results = reply.get("results") if isinstance(reply, dict) else None
-        submitted = {
-            str(result.get("order_id") or "")
-            for result in (results if isinstance(results, list) else [])
-            if isinstance(result, dict) and result.get("success") is True
-        }
-        if not set(order_ids) <= submitted:
-            raise RuntimeError("coinbase did not submit a cancel for every stop")
-        if self.own_stops(pair, own):
-            raise RuntimeError("coinbase still shows the strategy's stop resting after the cancel")
+            return {}
+        found = self._order_records_by_id(order_ids)
+        executed: dict[str, tuple[str, Decimal]] = {}
+        for order_id in sorted(order_ids):
+            raw = found.get(order_id)
+            if raw is None:
+                raise RuntimeError("coinbase does not show the record of a stop that left the book")
+            coid = gone.get(order_id) or _owning_coid(str(raw.get("client_order_id") or ""), wanted)
+            if coid is None:
+                continue  # an order of the person's that left the book
+            if str(raw.get("status") or "").upper() not in _FINAL_ORDER_STATUSES:
+                raise RuntimeError("coinbase shows the strategy's stop still working")
+            qty = _executed_qty(raw)
+            if qty is None:
+                raise RuntimeError("coinbase shows the strategy's stop without a readable executed size")
+            executed[order_id] = (coid, qty)
+        return executed
 
     def own_stops(self, pair: str, own: Collection[str]) -> list[OpenOrder]:
         """The stops still resting on ``pair`` whose ``client_order_id`` belongs to ``own``.
@@ -623,21 +663,25 @@ class CoinbaseVenue:
         wanted = {coid for coid in own if coid}
         if not wanted:
             return []
+        return [order for order, _coid in self._own_stops(pair, wanted)[0]]
+
+    def _own_stops(self, pair: str, wanted: set[str]) -> tuple[list[tuple[OpenOrder, str]], set[str]]:
+        """The arm's stops on ``pair`` with the coid their fills name, and every resting order id; see ``own_stops``."""
         query = "&".join(
             [f"product_ids={urllib.parse.quote(pair, safe='')}"]
             + [f"order_status={status}" for status in _RESTING_ORDER_STATUSES]
         )
-        mine: list[OpenOrder] = []
+        mine: list[tuple[OpenOrder, str]] = []
+        resting: set[str] = set()
         for raw in self._complete_order_rows(query):
             if str(raw.get("status") or "").upper() in _FINAL_ORDER_STATUSES:
                 continue
             order = _open_from_coinbase(raw)
             if order is None:
                 raise RuntimeError("coinbase listed a resting order it cannot read")
-            client = order.coid
-            if not (
-                client in wanted or (client.endswith(STOP_COID_SUFFIX) and client[: -len(STOP_COID_SUFFIX)] in wanted)
-            ):
+            resting.add(order.id)
+            coid = _owning_coid(order.coid, wanted)
+            if coid is None:
                 continue  # someone else's order, whatever it is
             if not order.pair:
                 raise RuntimeError("coinbase listed an order of the strategy without its product")
@@ -649,8 +693,8 @@ class CoinbaseVenue:
                 raise RuntimeError("coinbase listed a stop of the strategy without a readable trigger price")
             if not order.id:
                 raise RuntimeError("coinbase listed a stop of the strategy without an order id to cancel")
-            mine.append(order)
-        return mine
+            mine.append((order, coid))
+        return mine, resting
 
     def raise_stop(self, pair: str, new_stop: Decimal) -> None:
         release_policy.ensure_live_orders_allowed()
@@ -914,6 +958,7 @@ def _open_from_coinbase(raw: dict) -> OpenOrder | None:
         side=str(raw.get("side", "")).lower(),
         qty=qty,
         stop_price=_coinbase_stop(raw),
+        filled_qty=_executed_qty(raw),
     )
 
 
@@ -957,6 +1002,20 @@ def _coinbase_size(raw: dict) -> Any:
             if isinstance(box, dict) and "base_size" in box:
                 return box["base_size"]
     return raw.get("filled_size")
+
+
+def _owning_coid(client: str, wanted: set[str]) -> str | None:
+    """The arm coid a ``client_order_id`` belongs to, as its fills name it, or None when it is not the arm's.
+
+    A repaired stop's ``client_order_id`` is its own coid; an entry's
+    protective stop's is the entry coid plus ``STOP_COID_SUFFIX``, and its
+    fills name the entry coid (``_link_sell_fills``).
+    """
+    if client in wanted:
+        return client
+    if client.endswith(STOP_COID_SUFFIX) and client[: -len(STOP_COID_SUFFIX)] in wanted:
+        return client[: -len(STOP_COID_SUFFIX)]
+    return None
 
 
 def _stop_configured(raw: dict) -> bool:
