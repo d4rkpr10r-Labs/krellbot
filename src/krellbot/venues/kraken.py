@@ -53,11 +53,15 @@ GET_API_KEY_INFO = "GetApiKeyInfo"
 ADD_ORDER = "AddOrder"
 AMEND_ORDER = "AmendOrder"
 QUERY_ORDERS = "QueryOrders"
+OPEN_ORDERS = "OpenOrders"
+CANCEL_ORDER = "CancelOrder"
 # Query Orders Info takes a comma-delimited list of at most 50 txids.
 QUERY_ORDERS_MAX_TXIDS = 50
 # Orders followed through ``refid`` from a sell's own order towards the order
 # that created it. An entry's conditional close is one hop from the entry.
 MAX_REFERRAL_HOPS = 3
+# Query Orders Info statuses of an order that will execute no more.
+_KRAKEN_DONE_STATUSES = frozenset({"closed", "canceled", "expired"})
 NS_PER_US = 1_000
 US_PER_MS = 1_000
 US_PER_S = 1_000_000
@@ -422,6 +426,10 @@ class KrakenVenue:
     (seconds); tests inject all three.
     """
 
+    # ``cancel_stops`` takes the arm's coids, cancels only its stops and
+    # confirms they are gone (``run`` reads this to pass them).
+    cancels_own_stops = True
+
     def __init__(
         self,
         api_key: str,
@@ -466,7 +474,7 @@ class KrakenVenue:
     def snapshot(self) -> Truth:
         balances_data, open_orders_data, recent_trades_data = (
             self._private("Balance", {}),
-            self._private("OpenOrders", {}),
+            self._private(OPEN_ORDERS, {}),
             self._private("TradesHistory", {"trades": True}),
         )
         return Truth(
@@ -575,14 +583,200 @@ class KrakenVenue:
         form = build_stop_form(coid, lot, price, pair=pair)
         return self._place(ADD_ORDER, form, coid=coid, side="sell", qty=lot, stop=price)
 
-    def cancel_stops(self, pair: str) -> None:
+    def cancel_stops(
+        self,
+        pair: str,
+        *,
+        own: Collection[str] = (),
+        seen: Collection[str] = (),
+        record: Callable[[dict[str, Decimal | None]], None] | None = None,
+    ) -> dict[str, Decimal]:
+        """Cancel the stops resting on ``pair`` that belong to ``own``, confirm they are gone, say what they executed.
+
+        ``own`` holds the arm's order coids: its entries and its repaired
+        stops. Only the stops ``own_stops`` finds for them are cancelled, so a
+        stop the person placed by hand stays, and with no ``own`` nothing is
+        read or cancelled. ``record``, when given, is called once that read is
+        done and before any cancel is sent, with the txid and requested
+        volume of each stop about to be cancelled and each txid of ``seen``
+        that read no longer shows open (volume None): every order whose
+        execution this call goes on to read. If it raises, nothing is
+        cancelled. Cancel Order is sent for each txid
+        (https://docs.kraken.com/api-reference/trading/cancel-order), never for
+        the whole account. A refused cancel raises, as every private call does.
+        Then the open orders are read again: if one of the arm's stops is still
+        open (its cancel only pending, say), this raises ``RuntimeError``, so a
+        caller never sells under it.
+
+        Returns, by txid, the order coid its fills name (``_link_sell_fills``)
+        and the volume it executed in all, for each stop cancelled here and
+        each order of ``seen`` (the stop txids the caller's snapshot showed on
+        the pair) that is no longer open and proves to be the arm's. Each is
+        read afresh through Query Orders Info
+        (https://docs.kraken.com/api-reference/account-data/query-orders-info)
+        for its ``vol_exec``. A record Query Orders does not show, one still
+        working, or one without a readable ``vol_exec`` raises
+        ``RuntimeError``: what that stop sold is not known, so a caller sells
+        nothing.
+        """
         release_policy.ensure_live_orders_allowed()
-        # Refuse to cancel the whole account. Cancel open orders tagged as stop
-        # for this pair, by txid; the doc lists cancelOrder for one txid.
-        snapshot = self.snapshot()
-        for order in snapshot.open_orders:
-            if order.pair == pair and order.stop_price is not None:
-                self._private("CancelOrder", {"txid": order.id})
+        wanted = {coid for coid in own if coid}
+        if not wanted:
+            return {}
+        stops, open_txids = self._own_stops(pair, wanted)
+        if record is not None:
+            left_first = {oid: None for oid in seen if oid and oid not in open_txids}
+            record({**left_first, **{order.id: order.qty for order, _client in stops}})
+        for order, _client in stops:
+            self._private(CANCEL_ORDER, {"txid": order.id})
+        if stops:
+            remaining, open_txids = self._own_stops(pair, wanted)
+            if remaining:
+                raise RuntimeError("kraken still shows the strategy's stop open after the cancel")
+        gone = {order.id: client for order, client in stops}
+        left = {txid for txid in seen if txid and txid not in open_txids and txid not in gone}
+        return self._executed(gone, left, wanted)
+
+    def _executed(self, gone: dict[str, str], left: set[str], wanted: set[str]) -> dict[str, tuple[str, Decimal]]:
+        """The arm's orders among ``gone`` and ``left``: txid to its coid and executed volume; see ``cancel_stops``."""
+        txids = sorted(set(gone) | left)
+        if not txids:
+            return {}
+        rows: dict[str, Any] = {}
+        for start in range(0, len(txids), QUERY_ORDERS_MAX_TXIDS):
+            chunk = txids[start : start + QUERY_ORDERS_MAX_TXIDS]
+            result = _result(self._private(QUERY_ORDERS, {"txid": ",".join(chunk)}))
+            rows.update({txid: result.get(txid) for txid in chunk})
+        if any(not isinstance(rows[txid], dict) for txid in txids):
+            raise RuntimeError("kraken does not show the record of a stop that left the book")
+        self._read_orders({ref for txid in left if (ref := _referrer(rows[txid])) is not None})
+        executed: dict[str, tuple[str, Decimal]] = {}
+        for txid in txids:
+            row = rows[txid]
+            client = gone.get(txid) or self._client_of(row)
+            if client not in wanted:
+                continue  # an order of the person's that left the book
+            if str(row.get("status") or "") not in _KRAKEN_DONE_STATUSES:
+                raise RuntimeError("kraken shows the strategy's stop still working")
+            qty = _executed_volume(row)
+            if qty is None:
+                raise RuntimeError("kraken shows the strategy's stop without a readable executed volume")
+            executed[txid] = (client, qty)
+        return executed
+
+    def stop_records(
+        self, pair: str, *, own: Collection[str], order_ids: Collection[str]
+    ) -> dict[str, tuple[str, Decimal]]:
+        """What each of ``order_ids`` that proves to be the arm's executed in all; nothing is cancelled or sent.
+
+        For a run that stopped after it began cancelling the arm's stops on
+        ``pair`` and before it recorded what they executed: the caller passes
+        the stop txids its snapshot showed then that the book no longer shows.
+        Each is read through Query Orders Info, as ``cancel_stops`` reads the
+        orders that left the book, and is returned the same way: txid to the
+        order coid its fills name and its ``vol_exec``. One that is not the
+        arm's (its chain names no coid of ``own``) is left out. A record Query
+        Orders does not show, one still working, or one without a readable
+        ``vol_exec`` raises ``RuntimeError``: what that stop sold is not known.
+        """
+        wanted = {coid for coid in own if coid}
+        txids = {txid for txid in order_ids if txid}
+        if not wanted or not txids:
+            return {}
+        return self._executed({}, txids, wanted)
+
+    def own_stops(self, pair: str, own: Collection[str]) -> list[OpenOrder]:
+        """The stops still open on ``pair`` whose client reference is one of ``own``.
+
+        Get Open Orders shows each order's ``cl_ord_id`` and ``refid``, the
+        order that created it
+        (https://docs.kraken.com/api-reference/account-data/get-open-orders).
+        A repaired stop carries its own coid as ``cl_ord_id``. An entry's
+        protective stop is its conditional close: it has no ``cl_ord_id`` of
+        its own, and its ``refid`` leads to the entry, whose ``cl_ord_id`` is
+        the entry coid. So a stop is the arm's when its ``cl_ord_id``, or
+        otherwise the first ``cl_ord_id`` along its ``refid`` chain (read
+        through Query Orders Info, as ``_link_sell_fills`` reads it), is in
+        ``own``.
+
+        A stop with neither field, or whose chain ends at an order without a
+        ``cl_ord_id``, is not krellbot's and is never returned. A chain that
+        Query Orders does not show cannot be told apart from the arm's own
+        stop, so it raises ``RuntimeError`` rather than let a caller sell
+        under it. With no ``own`` nothing is read.
+
+        An incomplete read is never an empty book. A reply without an
+        ``open`` object, a row that is not an object, a row without a
+        readable ``vol`` or ``descr.pair``, and a stop on ``pair`` without a
+        readable trigger price could each hide the arm's stop, so each raises
+        ``RuntimeError``. So does an order on ``pair`` that belongs to
+        ``own`` but shows neither a readable ``descr.ordertype`` nor a
+        trigger price: it may be the arm's stop, and nothing proves it is
+        not. ``cancel_stops`` reads through here before and after it
+        cancels, so a caller never sells on such a read.
+        """
+        wanted = {coid for coid in own if coid}
+        if not wanted:
+            return []
+        return [order for order, _client in self._own_stops(pair, wanted)[0]]
+
+    def _own_stops(self, pair: str, wanted: set[str]) -> tuple[list[tuple[OpenOrder, str]], set[str]]:
+        """The arm's stops on ``pair`` with the coid each belongs to, and every open txid; see ``own_stops``."""
+        book = _result(self._private(OPEN_ORDERS, {})).get("open")
+        if not isinstance(book, dict):
+            raise RuntimeError("kraken did not return a readable open-orders list")  # noqa: TRY004 - a refusal the run maps
+        stops: list[tuple[dict, OpenOrder]] = []
+        unclassified: list[dict] = []
+        for order_id, raw in book.items():
+            order = _open_order(str(order_id), raw)
+            if order is None or not order.pair:
+                raise RuntimeError("kraken listed an open order it cannot read")
+            if order.pair != pair:
+                continue
+            if order.stop_price is None and "stop" in str(raw["descr"].get("ordertype", "")):
+                raise RuntimeError("kraken listed a stop without a readable trigger price")
+            if order.stop_price is not None:
+                stops.append((raw, order))
+            elif not _known_non_stop(raw):
+                unclassified.append(raw)
+        referrers = {ref for raw, _order in stops if (ref := _referrer(raw)) is not None}
+        self._read_orders(referrers | {ref for raw in unclassified if (ref := _referrer(raw)) is not None})
+        if any(self._client_of(raw) in wanted for raw in unclassified):
+            raise RuntimeError("kraken listed an order of the strategy it cannot tell from a stop")
+        mine = [(order, client) for raw, order in stops if (client := self._client_of(raw)) in wanted]
+        return mine, {str(txid) for txid in book}
+
+    def _client_of(self, raw: dict) -> str | None:
+        """An open order's ``cl_ord_id``, else the first along its ``refid`` chain; see ``own_stops``.
+
+        None when the order has neither field (someone else placed it) or its
+        chain ends at an order without a ``cl_ord_id``.
+        """
+        client = _text(raw.get("cl_ord_id"))
+        if client is not None:
+            return client
+        referrer = _referrer(raw)
+        return None if referrer is None else self._creator_coid(referrer)
+
+    def _creator_coid(self, txid: str) -> str | None:
+        """The first ``cl_ord_id`` along the ``refid`` chain from order ``txid``; see ``own_stops``.
+
+        None when the chain ends at an order with neither field. Raises
+        ``RuntimeError`` when Query Orders does not show an order on the chain,
+        or the chain runs past ``MAX_REFERRAL_HOPS``.
+        """
+        row = self._order_rows.get(txid)
+        for _hop in range(MAX_REFERRAL_HOPS + 1):
+            if row is None:
+                break
+            client = _text(row.get("cl_ord_id"))
+            if client is not None:
+                return client
+            referrer = _referrer(row)
+            if referrer is None:
+                return None
+            row = self._order_rows.get(referrer)
+        raise RuntimeError("kraken cannot tell whose stop is resting on the pair")
 
     def raise_stop(self, pair: str, new_stop: Decimal) -> None:
         """Amend nothing: without the arm's orders, no stop on ``pair`` is proven the arm's.
@@ -1117,7 +1311,16 @@ def _open_order(order_id: str, raw: Any) -> OpenOrder | None:
         side=str(descr.get("type", "")),
         qty=qty,
         stop_price=stop,
+        filled_qty=_executed_volume(raw),
     )
+
+
+def _executed_volume(raw: dict) -> Decimal | None:
+    """The order's executed volume (``vol_exec``), or None when it cannot be read."""
+    qty = _optional_decimal(raw.get("vol_exec"))
+    if qty is None or not qty.is_finite() or qty < 0:
+        return None
+    return qty
 
 
 def _match_userref(payload: Any, bucket: str, coid: str, userref: int, *, own_only: bool) -> tuple[str, dict] | None:

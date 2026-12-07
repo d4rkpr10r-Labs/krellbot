@@ -57,6 +57,7 @@ import dataclasses
 import errno
 import hashlib
 import json
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -110,6 +111,9 @@ CLOSE_HELD = "close_held"
 CLOSED_BY_STOP = "closed_by_stop"
 # Close code when such a fill sold all the balance showed, but less than the journal attributes.
 CLOSE_UNRESOLVED = "close_unresolved"
+# Tick ``intent_refused`` code (and close refusal) when the arm's stop could not
+# be confirmed cancelled: the exit is held and nothing is sold.
+STOP_CANCEL_FAILED = "stop_cancel_failed"
 # Journal ``reason`` for a record that accounts a reconciled intent's outcome.
 RECONCILED_REASON = "reconciled"
 # Journal ``reason`` for the record an operator close writes (``close_position``).
@@ -119,7 +123,46 @@ CLOSE_REASON = "close"
 # It holds the arm's exits and stop repair. No venue order carries its coid, so
 # only an operator resolve settles it; "executed N" journals ``stop_qty`` N.
 UNLINKED_SELL_KIND = "unlinked_sell"
-_QTY_FIELD_FOR_INTENT = {"entry": "entry_qty", "exit": "exit_qty", "stop": "stop_qty", UNLINKED_SELL_KIND: "stop_qty"}
+# Obligation kind of a stop hold: an arm's stop whose own order record, read once
+# an exit or a close cancelled it, shows execution that no fill the journal
+# debited or the venue listed explains. The exit sells only what the record
+# leaves; the hold then keeps the arm's exits, Close, stop repair and stop raise
+# (and entries on the venue and mode) back, because the journal still counts
+# those units as owned. It settles once fills naming that stop are debited by
+# id for all of it, or when an operator confirms the quantity the record showed
+# (nothing less: the venue already said it executed); that journals ``stop_qty``
+# under the stop, and a fill of that stop listed later is then held for the
+# operator rather than debited a second time.
+UNLISTED_STOP_KIND = "unlisted_stop_execution"
+# A stop cancel in progress is recorded in a write-ahead marker file, one per
+# identity under ``<home>/stop-cancels/``, before an exit or a close sends any
+# cancel: it names, with their requested sizes, the arm's stops the venue's
+# complete read found to cancel and the stops the snapshot showed on the pair
+# that the read no longer finds resting (``cancel_stops``' ``record``). It is removed once what those stops executed has
+# been read and anything no fill explains is held (``UNLISTED_STOP_KIND``). A
+# run that stopped in between, or a cancel, read or hold that failed, leaves
+# it: the arm's next tick, or a close, first reads the record of each of those
+# orders that left the book (``stop_records``). Until it can, the arm's exits,
+# Close, stop repair, stop raise and entries are held
+# (``STOP_CANCEL_UNRECONCILED``). One the snapshot still shows resting is not
+# proof its cancel never happened (one accepted can still show the order
+# open): it stays recorded, and stop raise and entries stay held, until it
+# leaves the book or an exit or a close cancels it again. No operator resolve
+# settles it: only the venue's record says what a cancelled stop executed.
+STOP_CANCEL_DIR = "stop-cancels"
+STOP_CANCEL_UNRECONCILED = "stop_cancel_unreconciled"
+# What ``_reconcile_stop_cancel`` leaves of a marker: a stop that left the book
+# whose record cannot be read yet (exits and Close are held too), or only stops
+# the snapshot still shows resting (an exit or a close may cancel them again).
+_CANCEL_UNREAD = "unread"
+_CANCEL_RESTING = "resting"
+_QTY_FIELD_FOR_INTENT = {
+    "entry": "entry_qty",
+    "exit": "exit_qty",
+    "stop": "stop_qty",
+    UNLINKED_SELL_KIND: "stop_qty",
+    UNLISTED_STOP_KIND: "stop_qty",
+}
 # Tick detail key (M30.6) for a paper entry signal that the tick's two sizing
 # gates refused, so nothing was sent. ``insufficient_cash``: ``cash_for_cap`` is
 # below the pair's ``costmin``, so nothing is sized. ``minimum_not_met``: the
@@ -814,11 +857,53 @@ def tick(
                 any_refused = True
                 hold_refused = asserted_refused = True
                 print(f"intent refused: {exc.code}", flush=True)
+            # A stop cancel this arm began without holding what it took off the
+            # book (the run stopped, or the cancel, a read or a hold failed) is
+            # read back from each stop's own record first; what no fill explains
+            # is then held below. Until it is, what the arm owns is not known.
+            cancel_state: str | None = None
+            if _stop_cancel_pending(home, identity):
+                try:
+                    cancel_state, _held_now = _reconcile_stop_cancel(
+                        home,
+                        armed,
+                        identity,
+                        venue_obj,
+                        snap_orders=snap_orders,
+                        own=_own_order_coids(home, armed, venue, identity, candles, obligations_view),
+                        ownership=ownership,
+                        bar_ts=bar_ts,
+                    )
+                except StoreError as exc:
+                    pack_intent_refused[armed.pack_id] = exc.code
+                    any_refused = True
+                    hold_refused = True
+                    cancel_state = _CANCEL_UNREAD if _stop_cancel_pending(home, identity) else None
+                    print(f"intent refused: {exc.code}", flush=True)
+                obligations_view = kb_obligations.read_obligations(home)
+                if cancel_state is not None:
+                    pack_intent_refused.setdefault(armed.pack_id, STOP_CANCEL_UNRECONCILED)
+            # A stop that left the book with its record unread holds exits too;
+            # one still resting holds the stop raise and entries, and an exit
+            # below may cancel it again.
+            stops_cancelling = cancel_state == _CANCEL_UNREAD
+            stops_cancel_resting = cancel_state == _CANCEL_RESTING
             exits_held_by = _exit_holds(obligations_view, identity)
             # While such a hold is unresolved, the stop is not raised either.
             # A resolved hold is settled: its fill is no longer reported.
             attribution = _attribution_holds(home, exits_held_by)
-            attribution_held = asserted_refused or bool(attribution)
+            # Execution of a cancelled stop that only its order record showed
+            # is still counted as owned by the journal: until fills naming the
+            # stop are debited for it, or an operator resolves it, nothing is
+            # sold, re-protected or raised for those units.
+            stops_unlisted = _unlisted_stop_holds(obligations_view, identity)
+            attribution_held = (
+                asserted_refused
+                or bool(attribution)
+                or bool(stops_unlisted)
+                or stops_cancelling
+                or stops_cancel_resting
+            )
             asserted_fills = [row for row in asserted_fills if row["hold"] in exits_held_by]
             # An earlier exit of this identity whose outcome is not settled may
             # have sold what the journal still records as owned, so nothing more
@@ -832,16 +917,24 @@ def tick(
             # this snapshot; the stop that rests stays, and the next tick checks
             # again.
             repaired_stops = _unsettled_stops(obligations_view, identity)
+            # The fills this tick debits are journaled with the order each
+            # executed (``stop_fill_explained``): a repaired stop's settle on
+            # them, and off paper so does a stop hold (``UNLISTED_STOP_KIND``).
+            # A paper record names only a repaired stop's, as it always has.
+            journaled_fills = (
+                stop_fills
+                if armed.mode != "paper"
+                else [row for row in stop_fills if row["coid"] in {o.coid for o in repaired_stops}]
+            )
             stops_unexplained = _unexplained_stops(home, repaired_stops, identity, arm_fills, stop_fills, stops_seen)
-            # The fills this tick debits of a repaired stop still unsettled are
-            # journaled with the order each executed (``stop_fill_explained``).
-            repaired_fills = [row for row in stop_fills if row["coid"] in {o.coid for o in repaired_stops}]
             exits_held = (
                 hold_refused
                 or bool(pair_unresolved)
                 or bool(stops_unexplained)
                 or bool(exits_held_by)
                 or bool(exits_pending)
+                or bool(stops_unlisted)
+                or stops_cancelling
             )
             if pair_unresolved:
                 print(
@@ -863,13 +956,37 @@ def tick(
                 )
             if exits_pending:
                 print("exits held: an earlier exit's outcome is not settled yet", flush=True)
+            if stops_unlisted:
+                print(
+                    "exits held: a stop's order record showed execution no listed fill explains; "
+                    "held until the fill is listed or it is resolved in Operations",
+                    flush=True,
+                )
+            if stops_cancelling:
+                print(
+                    "exits held: what a cancelled stop executed cannot be read from its order record yet; "
+                    "read again next tick",
+                    flush=True,
+                )
+            if stops_cancel_resting:
+                print(
+                    "stop raise and entries held: a stop whose cancel began still rests; "
+                    "held until it leaves the book, or an exit or Close cancels it",
+                    flush=True,
+                )
             if stops_unexplained:
                 print(
                     "exits held: a repaired stop executed what its listed fills do not explain yet; "
                     "checked again next tick",
                     flush=True,
                 )
-            ambiguous = ownership.ambiguous or bool(pair_unresolved) or bool(stops_unexplained)
+            ambiguous = (
+                ownership.ambiguous
+                or bool(pair_unresolved)
+                or bool(stops_unexplained)
+                or stops_cancelling
+                or stops_cancel_resting
+            )
             if ambiguous:
                 # History that may belong to this arm cannot be attributed, so
                 # the strategy cannot be shown to be flat: hold new entries.
@@ -901,6 +1018,10 @@ def tick(
             stop_price_unavailable = False
             ensure_stop_entry = ""
             exit_qty = Decimal(0)
+            # Stop holds this tick's exit committed (``_commit_unlisted_stop_holds``).
+            unlisted_held: list[str] = []
+            # The stop cancel marker this tick's exit left (``_commit_stop_cancel``).
+            cancel_left: Path | None = None
             # Set when the repair below falls back to an exit: nothing else is
             # sent for this pack in this tick.
             repair_exited = False
@@ -1257,69 +1378,165 @@ def tick(
                             arm_order_index=arm_order_index,
                         )
             elif target.reason == "exit" and owned > Decimal(0) and not exits_held and not repair_exited:
-                try:
-                    venue_obj.cancel_stops(armed.pair)
-                except (RuntimeError, ValueError):
-                    pass
-                exit_coid = coid_for(
-                    pack_id=armed.pack_id,
-                    pack_version=armed.pack_version,
-                    venue=venue,
-                    pair=armed.pair,
-                    bar_ts=bar_ts,
-                    intent="exit",
-                )
-                close_price = Decimal(str(candles[-1].close))
-                exit_body = json.dumps(
-                    {"kind": "exit", "qty": str(owned), "pair": armed.pair},
-                    separators=(",", ":"),
-                    sort_keys=True,
-                )
-                # A live acknowledgement is not an executed quantity: Kraken's
-                # reports none and Coinbase's echoes the requested size. So a
-                # live exit is an obligation from its commit, before the send,
-                # and journals exit_qty 0 here. Ownership stays as recorded,
-                # which holds this identity's exits and stop repair (and entries
-                # on this venue and mode) until order_outcome reports what
-                # executed; _resolve_obligations journals that once by
-                # resolved_coid. A residual stays strategy-owned, and the repair
-                # above re-protects it on a later bar. The coid is never resent.
-                exit_tracked = armed.mode != "paper"
-                try:
-                    exit_state, _exit_ref = _dispatch_place(
-                        home=home,
-                        mode=armed.mode,
+                # What the exit sells, and whether it may sell at all.
+                exit_sell: Decimal | None = owned
+                if _tells_own_stops(venue_obj):
+                    # A live venue: cancel only this arm's stops, and sell only
+                    # once the venue shows none of them open. Otherwise the
+                    # exit is held: the stop still protects the position, and
+                    # selling under it could sell the same units twice.
+                    baseline = _stops_on(snap_orders, armed.pair)
+                    cleared: tuple | str | None = None
+                    # The stops the snapshot shows, and those the cancel's own
+                    # complete read finds, are recorded before any cancel is
+                    # sent: a run that stops before what they executed is held
+                    # reads them back.
+                    recorder = _StopCancelRecorder(home, identity, _stop_sizes(snap_orders, armed.pair), bar_ts=bar_ts)
+                    try:
+                        cleared = _cancel_own_stops(
+                            venue_obj,
+                            armed.pair,
+                            own=_own_order_coids(home, armed, venue, identity, candles, obligations_view),
+                            seen=set(baseline),
+                            base=base,
+                            owned=owned,
+                            external=venue_base - owned,
+                            record=recorder,
+                        )
+                    except StoreError as exc:
+                        pack_intent_refused[armed.pack_id] = exc.code
+                        any_refused = True
+                        print(f"intent refused: {exc.code}", flush=True)
+                        exit_sell = None
+                    cancel_left = recorder.path
+                    if cleared is None:
+                        pass
+                    elif isinstance(cleared, str):
+                        pack_intent_refused[armed.pack_id] = cleared
+                        print("exit held: the strategy's stop could not be confirmed cancelled", flush=True)
+                        exit_sell = None
+                    else:
+                        sellable, after, executed = cleared
+                        sale = _stop_sold_since_cancel(
+                            home,
+                            identity,
+                            arm_fills,
+                            *_fills_named_as(venue_obj, after.recent_fills or [], armed.pair),
+                            executed=executed,
+                            baseline=baseline,
+                            requested=_stop_sizes(snap_orders, armed.pair),
+                            debited_rows=stop_fills,
+                            position_debit=ownership.position_stop_qty,
+                            bound=ownership.attributable_qty,
+                        )
+                        stop_sold = Decimal(0)
+                        if isinstance(sale, str):
+                            # A sell since the cancel may be this arm's stop, and
+                            # neither the fills nor the balance can say: nothing
+                            # is sold. The next tick reads the sell again.
+                            pack_intent_refused[armed.pack_id] = OWNERSHIP_AMBIGUOUS
+                            print(f"exit held: {sale}; checked again next tick", flush=True)
+                            exit_sell = None
+                        else:
+                            stop_sold = sale.sold
+                            try:
+                                # What only a stop's record shows is taken off this
+                                # exit, but the journal still counts it as owned:
+                                # it is held until fills naming the stop are
+                                # debited for it, or an operator resolves it.
+                                unlisted_held = _commit_unlisted_stop_holds(
+                                    home, armed, identity, sale.unlisted, bar_ts=bar_ts
+                                )
+                                # Held: the cancel's marker is removed.
+                                _settle_stop_cancel(cancel_left)
+                                cancel_left = None
+                            except StoreError as exc:
+                                pack_intent_refused[armed.pack_id] = exc.code
+                                any_refused = True
+                                print(f"intent refused: {exc.code}", flush=True)
+                                exit_sell = None
+                            else:
+                                if unlisted_held:
+                                    print(
+                                        "exit: a stop's order record shows execution no listed fill explains; "
+                                        "it is held until the fill is listed or resolved in Operations",
+                                        flush=True,
+                                    )
+                                if stop_sold >= owned or min(sellable, owned - stop_sold) <= 0:
+                                    # The arm's stop sold what is owned as the exit
+                                    # began (its fills say so even when other base
+                                    # arrived), or the base the venue lost covers it.
+                                    # It is journaled from the venue's fills, never
+                                    # sold again.
+                                    exit_sell = None
+                                else:
+                                    exit_sell = min(sellable, owned - stop_sold)
+                else:
+                    try:
+                        venue_obj.cancel_stops(armed.pair)
+                    except (RuntimeError, ValueError):
+                        pass
+                if exit_sell is not None:
+                    exit_coid = coid_for(
+                        pack_id=armed.pack_id,
+                        pack_version=armed.pack_version,
                         venue=venue,
-                        identity=_intent_identity(armed, bar_ts),
-                        coid=exit_coid,
-                        body=exit_body,
-                        venue_obj=venue_obj,
-                        track=exit_tracked,
+                        pair=armed.pair,
+                        bar_ts=bar_ts,
+                        intent="exit",
                     )
-                    if exit_state == "sent" and not exit_tracked:
-                        # The paper venue sells exactly the quantity it is
-                        # asked to: its acknowledgement is its whole record.
-                        exit_qty = owned
-                        owned = Decimal(0)
-                    if exit_state == "sent":
-                        fill_context[exit_coid] = {
-                            "pack_id": armed.pack_id,
-                            "pack_version": armed.pack_version,
-                            "bar_ts": bar_ts,
-                            "modeled_px": str(close_price),
-                            "fee_bps": _fee_bps_for_venue(venue),
-                            "kind": "exit",
-                        }
-                except StoreError as exc:
-                    pack_intent_refused[armed.pack_id] = exc.code
-                    any_refused = True
-                    print(f"intent refused: {exc.code}", flush=True)
-                except VenueRejectedError as exc:
-                    pack_intent_refused[armed.pack_id] = _venue_refused(exc, exit_coid, venue_refusals)
-                except (RuntimeError, ValueError):
-                    pass
-                if exit_tracked:
-                    obligations_view = kb_obligations.read_obligations(home)
+                    close_price = Decimal(str(candles[-1].close))
+                    exit_body = json.dumps(
+                        {"kind": "exit", "qty": str(exit_sell), "pair": armed.pair},
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    )
+                    # A live acknowledgement is not an executed quantity: Kraken's
+                    # reports none and Coinbase's echoes the requested size. So a
+                    # live exit is an obligation from its commit, before the send,
+                    # and journals exit_qty 0 here. Ownership stays as recorded,
+                    # which holds this identity's exits and stop repair (and entries
+                    # on this venue and mode) until order_outcome reports what
+                    # executed; _resolve_obligations journals that once by
+                    # resolved_coid. A residual stays strategy-owned, and the repair
+                    # above re-protects it on a later bar. The coid is never resent.
+                    exit_tracked = armed.mode != "paper"
+                    try:
+                        exit_state, _exit_ref = _dispatch_place(
+                            home=home,
+                            mode=armed.mode,
+                            venue=venue,
+                            identity=_intent_identity(armed, bar_ts),
+                            coid=exit_coid,
+                            body=exit_body,
+                            venue_obj=venue_obj,
+                            track=exit_tracked,
+                        )
+                        if exit_state == "sent" and not exit_tracked:
+                            # The paper venue sells exactly the quantity it is
+                            # asked to: its acknowledgement is its whole record.
+                            exit_qty = exit_sell
+                            # A whole exit leaves exactly zero, written as main writes it.
+                            owned = Decimal(0) if exit_sell >= owned else owned - exit_sell
+                        if exit_state == "sent":
+                            fill_context[exit_coid] = {
+                                "pack_id": armed.pack_id,
+                                "pack_version": armed.pack_version,
+                                "bar_ts": bar_ts,
+                                "modeled_px": str(close_price),
+                                "fee_bps": _fee_bps_for_venue(venue),
+                                "kind": "exit",
+                            }
+                    except StoreError as exc:
+                        pack_intent_refused[armed.pack_id] = exc.code
+                        any_refused = True
+                        print(f"intent refused: {exc.code}", flush=True)
+                    except VenueRejectedError as exc:
+                        pack_intent_refused[armed.pack_id] = _venue_refused(exc, exit_coid, venue_refusals)
+                    except (RuntimeError, ValueError):
+                        pass
+                    if exit_tracked:
+                        obligations_view = kb_obligations.read_obligations(home)
             elif (
                 target.long
                 and owned > Decimal(0)
@@ -1356,12 +1573,18 @@ def tick(
                     "exit_qty": str(exit_qty),
                     "stop_qty": str(stop_fill_qty),
                     **({"stop_fill_ids": stop_fill_ids} if stop_fill_ids else {}),
-                    **({"stop_fills": repaired_fills} if repaired_fills else {}),
+                    **({"stop_fills": journaled_fills} if journaled_fills else {}),
                     **({"exits_held_by": exits_held_by} if exits_held_by else {}),
                     **({"stop_fills_held": asserted_fills} if asserted_fills else {}),
                     **({"exits_pending": exits_pending} if exits_pending else {}),
                     **({"sells_pair_unresolved": pair_unresolved} if pair_unresolved else {}),
                     **({"stops_unexplained": stops_unexplained} if stops_unexplained else {}),
+                    **(
+                        {"stops_unlisted": [*stops_unlisted, *(c for c in unlisted_held if c not in stops_unlisted)]}
+                        if stops_unlisted or unlisted_held
+                        else {}
+                    ),
+                    **({"stop_cancel_pending": True} if _stop_cancel_pending(home, identity) else {}),
                     "owned_qty_after": str(owned),
                     "entries_blocked": blocked,
                     "entries_paused": entries_suppressed,
@@ -1555,6 +1778,10 @@ _OPERATOR_RESOLVE_MESSAGES = {
     "executed_qty_above_requested": "Executed quantity cannot exceed the quantity the order requested.",
     "requested_qty_unknown": "The order's requested quantity cannot be read, so an executed quantity cannot be checked.",
     "executed_below_accounted": "The journal already records more executed quantity for this order than asserted.",
+    "executed_below_stop_record": (
+        "The exchange's record of this stop shows it executed the held quantity. Resolve it as executed with that "
+        "quantity: less would count units the stop already sold as still owned. Nothing changed."
+    ),
     live_marker.CODE_LIVE_READ_ONLY: (
         "This build cannot manage this home's live state, so it does not resolve its live orders. Nothing changed."
     ),
@@ -1618,6 +1845,10 @@ def resolve_order_by_operator(
     then the ``intent_resolved`` row. Quantity is attributed only to the owner
     recorded in the intent; without one it stays external and is not
     journaled. A resolved intent is left as it is (``order_already_resolved``).
+
+    A stop hold (``UNLISTED_STOP_KIND``) holds what its stop's own order record
+    showed executed, so only ``executed`` with that quantity settles it; less,
+    or ``not_executed``, is ``executed_below_stop_record``.
     """
     if not isinstance(coid, str) or not coid:
         return OperatorResolveResult(code="bad_input")
@@ -1697,11 +1928,25 @@ def _settle_by_operator(
     field = _QTY_FIELD_FOR_INTENT.get(intent.kind or "")
     attributed = field is not None and None not in (intent.venue, intent.pack_id, intent.mode)
     accounted = Decimal(0)
+    stop_coid: str | None = None
     if attributed and intent.kind == "stop":
         # A repaired stop's fills may have been debited by any tick, by id:
         # what is accounted is what the journal's fills explain for it.
         identity = OwnershipIdentity(pack_id=intent.pack_id, venue=intent.venue, pair=intent.pair, mode=intent.mode)
         accounted = stop_fill_explained(home, identity).get(intent.coid, Decimal(0))
+    elif attributed and intent.kind == UNLISTED_STOP_KIND:
+        # Fills naming the held stop that a tick debited by id since the hold
+        # count, and so does what an interrupted resolve already journaled.
+        listed = _unlisted_stop_listed(home, intent)
+        if listed is None:
+            return OperatorResolveResult(code="obligations_unavailable")
+        stop_coid = listed[0]
+        accounted = listed[2] + _accounted_for(home, intent.coid, field)[0]
+        if outcome is not None and (asserted is None or asserted < listed[1]):
+            # The stop's own order record showed it executed all it holds, so
+            # the operator only confirms that quantity: an answer of less (or
+            # "not executed") would count units the stop sold as still owned.
+            return OperatorResolveResult(code="executed_below_stop_record")
     elif attributed:
         accounted = _accounted_for(home, intent.coid, field)[0]
     store = OperationalStore(home / "ops.sqlite")
@@ -1735,6 +1980,10 @@ def _settle_by_operator(
         _journal_stop_record(
             intent, venue=intent.venue, journal=kb_journal.append, now=now, qty=filled - accounted, fill_ids=[]
         )
+    elif attributed and filled > accounted and stop_coid is not None:
+        # The same for a stop hold: the record names the stop, so a fill of it
+        # listed later is held for the operator, never debited a second time.
+        _journal_unlisted_stop_record(intent, stop_coid, journal=kb_journal.append, now=now, qty=filled - accounted)
     elif attributed and filled > accounted:
         _account_intent(
             home,
@@ -1806,7 +2055,15 @@ _CLOSE_MESSAGES = {
     "nothing_to_close": "This strategy owns nothing on this pair. Nothing was sent.",
     "venue_unavailable": "The venue could not be reached. Nothing was sent.",
     "candles_unavailable": "No closed candle could be read for this pair. Nothing was sent.",
-    "stop_cancel_failed": "The resting stop could not be cancelled, so nothing was sold. Check the stop at the venue.",
+    STOP_CANCEL_FAILED: "The resting stop could not be cancelled, so nothing was sold. Check the stop at the venue.",
+    STOP_CANCEL_UNRECONCILED: (
+        "Krellbot cancelled this strategy's stop earlier and has not yet read from the exchange what that stop "
+        "executed, so what the strategy owns is not known. Nothing was sent. Try again after the next tick."
+    ),
+    "stop_cancel_unwritable": (
+        "Krellbot could not record the strategy's stop before cancelling it, so nothing was cancelled or sold. "
+        "Check that the Krellbot home folder can be written."
+    ),
     "config_busy": "Another command is updating this run's settings. Try again in a moment. Nothing was sent.",
 }
 
@@ -1986,9 +2243,34 @@ def _close_locked(
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
         return ClosePositionResult(code="venue_unavailable", mode=mode)
 
+    if _stop_cancel_pending(home, identity):
+        # A cancel this arm began (a close or an exit that failed, or a run
+        # that stopped) is held first from each stop's own record: while it
+        # cannot be, or once it holds anything, the close is refused. Stops it
+        # names that still rest are cancelled again below.
+        try:
+            left, held = _reconcile_stop_cancel(
+                home,
+                armed,
+                identity,
+                venue_obj,
+                snap_orders=_snapshot_orders(snap),
+                own=_own_order_coids(home, armed, venue, identity, candles, view),
+                ownership=ownership,
+                bar_ts=bar_ts,
+            )
+        except StoreError as exc:
+            print(f"close refused: intent refused: {exc.code}", flush=True)
+            return ClosePositionResult(code=STOP_CANCEL_UNRECONCILED, mode=mode)
+        if left == _CANCEL_UNREAD:
+            return ClosePositionResult(code=STOP_CANCEL_UNRECONCILED, mode=mode)
+        if held:
+            return ClosePositionResult(code="obligation_open", mode=mode)
+
     base, _quote = _base_quote(pair)
     fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
-    seen_stop_ids, stop_fill_qty = _stop_fills_for(home, identity, fills)
+    debited_rows = _stop_fill_rows(home, identity, fills)
+    stop_fill_qty = sum((Decimal(row["qty"]) for row in debited_rows), Decimal(0))
     journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
     if journal_qty > 0 and unresolved_sells:
         # The venue could not say which pair a sell was on, so it may be this
@@ -2011,28 +2293,76 @@ def _close_locked(
             return ClosePositionResult(code="config_busy", mode=mode)
         if not _set_closed_marker(home, armed, int(now)):
             return ClosePositionResult(code="config_busy", mode=mode)
-        cancelled = _cancel_stops_for_close(venue_obj, pair, base=base, owned=owned, external=external)
+        own = _own_order_coids(home, armed, venue, identity, candles, view)
+        baseline = _stops_on(_snapshot_orders(snap), pair)
+        # The stops the snapshot shows, and those the cancel's own complete
+        # read finds, are recorded before any cancel is sent: if the close
+        # stops before what they executed is held, the next tick reads them.
+        recorder = _StopCancelRecorder(home, identity, _stop_sizes(_snapshot_orders(snap), pair), bar_ts=bar_ts)
+        try:
+            cancelled = _cancel_stops_for_close(
+                venue_obj,
+                pair,
+                own=own,
+                seen=set(baseline),
+                base=base,
+                owned=owned,
+                external=external,
+                record=recorder,
+            )
+        except StoreError as exc:
+            _clear_closed_marker(home, armed, int(now))  # a refusal writes nothing
+            print(f"close refused: intent refused: {exc.code}", flush=True)
+            return ClosePositionResult(code=StopCancelUnwritable.code, mode=mode)
+        cancel_left = recorder.path
         if isinstance(cancelled, str):
+            # The marker stays: a stop the cancel took off before it failed is
+            # read back before anything else is sold or re-protected.
             _clear_closed_marker(home, armed, int(now))  # a refusal writes nothing
             return ClosePositionResult(code=cancelled, mode=mode)
-        sellable, after = cancelled
+        sellable, after, executed = cancelled
 
         after_fills, after_unresolved = _fills_named_as(venue_obj, after.recent_fills or [], pair)
-        if after_unresolved:
-            # A sell the venue could not place on a pair showed after the stop was
-            # cancelled. It may be this arm's stop filling first, and the base
-            # balance cannot tell it from base that arrived meanwhile, so nothing
-            # is sold. The stop stays cancelled and new buys stay off; the next
-            # tick checks the sell again and re-places the stop if it is needed.
-            print("close held: the venue could not say which pair a sell was on", flush=True)
-            return ClosePositionResult(code=CLOSE_HELD, effect="changed", mode=mode)
-        # A stop fill first seen after the cancel sold units this arm owned, even
-        # when other base arrived meanwhile and the balance did not drop. Fills
-        # seen before the cancel are already off ``owned``, so they are not
-        # taken off again.
-        _new_ids, new_stop_qty = _stop_fills_for(
-            home, identity, [f for f in after_fills if getattr(f, "id", "") not in seen_stop_ids]
+        sale = _stop_sold_since_cancel(
+            home,
+            identity,
+            fills,
+            after_fills,
+            after_unresolved,
+            executed=executed,
+            baseline=baseline,
+            requested=_stop_sizes(_snapshot_orders(snap), pair),
+            debited_rows=debited_rows,
+            position_debit=ownership.position_stop_qty,
+            bound=ownership.attributable_qty,
         )
+        if isinstance(sale, str):
+            # A sell that showed after the stop was cancelled may be this arm's
+            # stop filling first, and the base balance cannot tell it from base
+            # that arrived meanwhile, so nothing is sold. The stop stays
+            # cancelled and new buys stay off; the next tick checks the sell
+            # again and re-places the stop if it is needed.
+            print(f"close held: {sale}", flush=True)
+            return ClosePositionResult(code=CLOSE_HELD, effect="changed", mode=mode)
+        try:
+            # What only a stop's record shows comes off this close, but the
+            # journal still counts it as owned: it is held until fills naming
+            # the stop are debited for it, or an operator resolves it.
+            held_now = _commit_unlisted_stop_holds(home, armed, identity, sale.unlisted, bar_ts=bar_ts)
+            # Held: the cancel's marker is removed.
+            _settle_stop_cancel(cancel_left)
+            if held_now:
+                print(
+                    "close: a stop's order record shows execution no listed fill explains; "
+                    "it is held until the fill is listed or resolved in Operations",
+                    flush=True,
+                )
+        except StoreError as exc:
+            # Nothing is sold: what the stop executed would not stay held. The
+            # stop stays cancelled and new buys stay off, as for a held close.
+            print(f"close held: intent refused: {exc.code}", flush=True)
+            return ClosePositionResult(code=CLOSE_HELD, effect="changed", mode=mode)
+        new_stop_qty = sale.sold
         if new_stop_qty > 0 and new_stop_qty >= owned and new_stop_qty < attributed:
             # The stop sold all the balance showed of the position, but the
             # journal attributes more. A balance short of the journal is no
@@ -2052,7 +2382,9 @@ def _close_locked(
             # Only the balance says nothing is left, and it cannot tell what took the base.
             _clear_closed_marker(home, armed, int(now))  # a refusal writes nothing
             return ClosePositionResult(code="nothing_to_close", mode=mode)
-    stop_fill_ids, stop_fill_qty = _stop_fills_for(home, identity, after_fills)
+    stop_fills = _stop_fill_rows(home, identity, after_fills)
+    stop_fill_ids = [row["id"] for row in stop_fills]
+    stop_fill_qty = sum((Decimal(row["qty"]) for row in stop_fills), Decimal(0))
     coid = coid_for(
         pack_id=armed.pack_id,
         pack_version=armed.pack_version,
@@ -2115,6 +2447,9 @@ def _close_locked(
             "exit_qty": str(sold),
             "stop_qty": str(stop_fill_qty),
             **({"stop_fill_ids": stop_fill_ids} if stop_fill_ids else {}),
+            # Which stop each fill executed (``stop_fill_explained``), for a
+            # stop hold to settle on. A paper close records none, as before.
+            **({"stop_fills": stop_fills} if stop_fills and mode != "paper" else {}),
             "owned_qty_after": str(owned - sold),
             "entries_paused": True,
             "kill_switch": live_gate.kill_state(home).engaged,
@@ -2152,29 +2487,314 @@ def _default_close_venue(home: Path) -> Callable[[list[kb_config.ArmedPack]], An
 
 
 def _cancel_stops_for_close(
-    venue_obj: Any, pair: str, *, base: str, owned: Decimal, external: Decimal
-) -> tuple[Decimal, Any] | str:
-    """Cancel the pair's stops; return what may still be sold and the snapshot after, or a refusal code.
+    venue_obj: Any,
+    pair: str,
+    *,
+    own: set[str],
+    seen: set[str],
+    base: str,
+    owned: Decimal,
+    external: Decimal,
+    record: Callable[[dict[str, Decimal | None]], None] | None = None,
+) -> tuple[Decimal, Any, dict[str, tuple[str, Decimal]]] | str:
+    """Cancel the pair's stops; return what may still be sold, the snapshot after and what stops executed, or a refusal code.
 
-    ``stop_cancel_failed`` when ``cancel_stops`` raises or a fresh snapshot
-    still shows a stop resting on the pair: selling under a resting stop could
-    sell the same units twice, and external ones after. Base the venue lost
-    meanwhile may be that stop filling, so it comes off what is sold
-    (``external`` is the base that was not the strategy's before the cancel).
-    What may be sold can be zero; the snapshot is returned either way, so the
-    caller can see whether a stop fill took the base.
+    A venue that tells its own stops apart cancels only the arm's (``own``)
+    and must then show none of them open (``_cancel_own_stops``): a stop the
+    person placed stays, and does not refuse the close. Any other venue
+    cancels the pair's stops, and a fresh snapshot must show none resting.
+
+    ``stop_cancel_failed`` when the cancel or a read raises, or a stop that
+    must be gone is still resting: selling under it could sell the same units
+    twice, and external ones after. Base the venue lost meanwhile may be that
+    stop filling, so it comes off what is sold (``external`` is the base that
+    was not the strategy's before the cancel). What may be sold can be zero;
+    the snapshot is returned either way, so the caller can see whether a stop
+    fill took the base. What the arm's stops executed (``_cancel_own_stops``)
+    is returned too; a venue that does not tell its own stops says nothing.
+    ``record`` goes to that venue's ``cancel_stops``; a ``StoreError`` it
+    raises propagates, and nothing is cancelled.
     """
+    if _tells_own_stops(venue_obj):
+        return _cancel_own_stops(
+            venue_obj, pair, own=own, seen=seen, base=base, owned=owned, external=external, record=record
+        )
     try:
         venue_obj.cancel_stops(pair)
         after = venue_obj.snapshot()
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
-        return "stop_cancel_failed"
+        return STOP_CANCEL_FAILED
     if any(
         getattr(o, "pair", None) == pair and getattr(o, "stop_price", None) is not None for o in _snapshot_orders(after)
     ):
-        return "stop_cancel_failed"
+        return STOP_CANCEL_FAILED
+    return (*_sellable_after(after, base=base, owned=owned, external=external), {})
+
+
+def _tells_own_stops(venue_obj: Any) -> bool:
+    """True for a venue whose ``cancel_stops`` takes the arm's coids (``cancels_own_stops``).
+
+    Kraken and Coinbase, the venues qualified for live orders, do: they
+    cancel only the arm's stops, leave every other stop, and raise unless the
+    venue then shows the arm's stops gone. The paper venue's book holds only
+    strategy stops, and its ``cancel_stops`` cancels them as before.
+    """
+    return getattr(venue_obj, "cancels_own_stops", False) is True
+
+
+def _cancel_own_stops(
+    venue_obj: Any,
+    pair: str,
+    *,
+    own: set[str],
+    seen: set[str],
+    base: str,
+    owned: Decimal,
+    external: Decimal,
+    record: Callable[[dict[str, Decimal | None]], None] | None = None,
+) -> tuple[Decimal, Any, dict[str, tuple[str, Decimal]]] | str:
+    """Cancel the arm's stops on ``pair`` and confirm they are gone; see ``_cancel_stops_for_close``.
+
+    ``cancel_stops(pair, own=own, seen=seen, record=record)`` leaves the
+    stops the person placed, and returns only once the venue shows none of
+    the arm's stops open, with the coid and what each of the arm's stops
+    executed in all, by order id: those it cancelled and those of ``seen``
+    (the stop ids the snapshot before showed) that left the book. It calls
+    ``record`` with the stops it is about to cancel before it sends any
+    cancel: a ``StoreError`` from it (``StopCancelUnwritable``) propagates,
+    and nothing is cancelled. Anything else (a refused cancel, a failed
+    read, a stop still resting, a record it cannot read) raises and is
+    ``stop_cancel_failed``: nothing is sold. A fresh snapshot then bounds
+    what is sold, as for any close.
+    """
+    try:
+        if record is None:
+            executed = venue_obj.cancel_stops(pair, own=own, seen=seen)
+        else:
+            executed = venue_obj.cancel_stops(pair, own=own, seen=seen, record=record)
+        after = venue_obj.snapshot()
+    except StoreError:
+        raise
+    except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
+        return STOP_CANCEL_FAILED
+    if not isinstance(executed, dict):
+        return STOP_CANCEL_FAILED
+    return (*_sellable_after(after, base=base, owned=owned, external=external), executed)
+
+
+def _stops_on(orders: list, pair: str) -> dict[str, Decimal | None]:
+    """The stops ``orders`` (a snapshot's open orders) show resting on ``pair``: id to what each had executed."""
+    return {
+        str(o.id): getattr(o, "filled_qty", None)
+        for o in orders
+        if getattr(o, "pair", None) == pair and getattr(o, "stop_price", None) is not None and getattr(o, "id", "")
+    }
+
+
+def _stop_sizes(orders: list, pair: str) -> dict[str, Decimal | None]:
+    """The same stops as ``_stops_on``: id to each one's requested size (``OpenOrder.qty``)."""
+    return {
+        str(o.id): getattr(o, "qty", None)
+        for o in orders
+        if getattr(o, "pair", None) == pair and getattr(o, "stop_price", None) is not None and getattr(o, "id", "")
+    }
+
+
+def _sellable_after(after: Any, *, base: str, owned: Decimal, external: Decimal) -> tuple[Decimal, Any] | str:
+    """What may be sold once the stops are gone: ``owned``, less base the venue lost meanwhile."""
     sellable = min(owned, max(_snapshot_balances(after).get(base, Decimal(0)) - external, Decimal(0)))
     return sellable, after
+
+
+@dataclass(frozen=True)
+class _UnlistedStop:
+    """Execution of one of the arm's stops that only its order record shows; see ``_stop_sold_since_cancel``.
+
+    ``coid`` is the order coid the stop's fills name, ``order_ids`` its
+    orders, ``qty`` what their records executed beyond everything the journal
+    can attribute to that coid and every fill listed for it, and
+    ``explained`` what ``stop_fill_explained`` gives for that coid once the
+    fills counted here are debited by id. A fill of it debited later takes
+    ``stop_fill_explained`` beyond ``explained``.
+    """
+
+    coid: str
+    order_ids: tuple[str, ...]
+    qty: Decimal
+    explained: Decimal
+
+
+@dataclass(frozen=True)
+class _StopSale:
+    """What the arm's stops sold since the snapshot before the cancel, and what of it no fill shows."""
+
+    sold: Decimal
+    unlisted: tuple[_UnlistedStop, ...] = ()
+
+
+def _stop_sold_since_cancel(
+    home: Path,
+    identity: OwnershipIdentity,
+    before: list,
+    after_fills: list,
+    after_unresolved: list[str],
+    *,
+    executed: dict[str, tuple[str, Decimal]],
+    baseline: dict[str, Decimal | None],
+    requested: dict[str, Decimal | None],
+    debited_rows: list[dict],
+    position_debit: Decimal,
+    bound: Decimal,
+) -> _StopSale | str:
+    """What this arm's stops sold between the snapshots before and after the cancel, or why it is not known.
+
+    ``before`` holds the fills of the snapshot taken before the cancel, and
+    ``after_fills`` and ``after_unresolved`` those of the one after it, both
+    named as the pair (``_fills_named_as``). What ``before`` sold is already
+    off what the caller owns, so only what sold since counts, even when
+    other base arrived meanwhile and the balance did not drop, or when the
+    venue held base for the resting stop and the cancel released it: it is
+    returned, so the caller takes it off what it sells rather than trust
+    the balance.
+
+    A missing fill never reads as nothing sold. ``executed`` holds, for each
+    of the arm's stops that left the book, the order coid its fills name and
+    what it executed in all, from the venue's own record of that order
+    (``cancel_stops``); ``baseline`` and ``requested`` hold what each stop
+    the snapshot before showed on the pair had executed then
+    (``OpenOrder.filled_qty``) and its requested size (``OpenOrder.qty``).
+    What a stop executed after that is sold since, whatever the fills list
+    (one that could not be read, or has not caught up, lists less).
+
+    What a stop had executed by then is off what the caller owns only as far
+    as the journal debited it for that stop. Two debits are matched to it:
+    - the stop fills this tick debits that name its coid (``debited_rows``,
+      from ``_stop_fill_rows``);
+    - a share of what the journal debited before, for the position held now
+      (``OwnershipProjection.position_stop_qty``, ``position_debit``). That
+      share is at most the stop's requested size less what the journal
+      attributes now (``bound``). The run places a stop for no more than the
+      journal attributed then, and only a stop's own debits lower the bound
+      while it rests (an exit cancels it first; an entry needs nothing
+      owned). So the share is never more than what the journal debited for
+      that stop, and another stop's debit never covers it. The position's
+      debit is shared once across the stops.
+    Execution by then beyond those is a fill no list has shown yet: it is
+    sold since too. For each coid the larger of what the records say it sold
+    since and the stop fills first seen after the cancel counts. A stop with
+    no baseline counts from nothing, and one with no requested size takes no
+    share, so the caller can only sell less. A record that shows less
+    executed than the baseline leaves what the stop sold not known: the
+    reason is returned, and the caller sells nothing.
+
+    What a stop's records executed beyond the debits matched to it and every
+    fill listed for it is returned as ``unlisted``. The journal debits a
+    stop's execution only by listed fill id, so it still counts those units
+    as owned: the caller holds them (``_commit_unlisted_stop_hold``) until
+    fills naming the stop are debited for all of it, or an operator resolves
+    it.
+
+    A sell after the cancel the venue could not place on a pair, or a new
+    sell on the pair it could not link to an order
+    (``_unrecorded_unlinked_sell``), may be that stop too, and nothing tells
+    how much it sold: the reason is returned instead, and the caller sells
+    nothing.
+    """
+    if after_unresolved:
+        return "the venue could not say which pair a sell was on"
+    by_then: dict[str, Decimal] = {}
+    by_total: dict[str, Decimal] = {}
+    by_size: dict[str, Decimal] = {}
+    orders: dict[str, list[str]] = {}
+    for order_id, (coid, total) in executed.items():
+        # A stop the snapshot before did not show, or showed without saying
+        # what it had executed, counts from nothing: all it executed is taken
+        # as sold since, so the caller can only sell less.
+        then = baseline.get(order_id) or Decimal(0)
+        if total < then:
+            return "the venue's record of the strategy's stop shows less executed than the snapshot before"
+        by_then[coid] = by_then.get(coid, Decimal(0)) + then
+        by_total[coid] = by_total.get(coid, Decimal(0)) + total
+        size = requested.get(order_id)
+        if size is not None:
+            by_size[coid] = max(by_size.get(coid, Decimal(0)), size)
+        orders.setdefault(coid, []).append(order_id)
+    seen = {getattr(f, "id", "") for f in before}
+    new_fills = [f for f in after_fills if getattr(f, "id", "") not in seen]
+    if _unrecorded_unlinked_sell(home, identity, new_fills):
+        return "a sell on the pair since the stop was cancelled is not linked to an order"
+    by_tick: dict[str, Decimal] = {}
+    for row in debited_rows:
+        by_tick[row["coid"]] = by_tick.get(row["coid"], Decimal(0)) + Decimal(row["qty"])
+    by_fills: dict[str, Decimal] = {}
+    for row in _stop_fill_rows(home, identity, new_fills):
+        by_fills[row["coid"]] = by_fills.get(row["coid"], Decimal(0)) + Decimal(row["qty"])
+    pool = max(position_debit, Decimal(0))
+    sold = Decimal(0)
+    unlisted: list[_UnlistedStop] = []
+    explained: dict[str, Decimal] | None = None
+    for coid in sorted({*by_total, *by_fills}):
+        total, then = by_total.get(coid, Decimal(0)), by_then.get(coid, Decimal(0))
+        tick, listed = by_tick.get(coid, Decimal(0)), by_fills.get(coid, Decimal(0))
+        share = max(by_size[coid] - bound, Decimal(0)) if coid in by_size else Decimal(0)
+        earlier = min(max(then - tick, Decimal(0)), share, pool)
+        pool -= earlier
+        sold += max(total - min(then, tick) - earlier, listed)
+        missing = total - tick - earlier - listed
+        if coid in by_total and missing > 0:
+            if explained is None:
+                explained = stop_fill_explained(home, identity)
+            unlisted.append(
+                _UnlistedStop(
+                    coid=coid,
+                    order_ids=tuple(sorted(orders[coid])),
+                    qty=missing,
+                    explained=explained.get(coid, Decimal(0)) + tick + listed,
+                )
+            )
+    return _StopSale(sold=sold, unlisted=tuple(unlisted))
+
+
+def _own_order_coids(
+    home: Path,
+    armed: kb_config.ArmedPack,
+    venue: str,
+    identity: OwnershipIdentity,
+    candles: list,
+    view: kb_obligations.ObligationsView,
+) -> set[str]:
+    """Every order coid this arm may have at the venue: its stops rest only under these.
+
+    The coids its journal records (``stop_fill_history``: its entries and
+    repaired stops), those of its unresolved intents (a send whose reply was
+    lost), and the entry and stop coids it derives for the bars in
+    ``candles`` (a send whose journal write was lost). Each coid hashes the
+    pack, version, venue and pair, so another arm's orders and the person's
+    never match.
+    """
+    coids, _accounted = stop_fill_history(home, identity)
+    coids.update(
+        o.coid
+        for o in view.unresolved
+        if o.coid
+        and o.venue == identity.venue
+        and o.mode == identity.mode
+        and o.pair == identity.pair
+        and o.pack_id == identity.pack_id
+    )
+    coids.update(
+        coid_for(
+            pack_id=armed.pack_id,
+            pack_version=armed.pack_version,
+            venue=venue,
+            pair=armed.pair,
+            bar_ts=int(candle.ts_ms),
+            intent=intent,
+        )
+        for candle in candles
+        for intent in ("entry", "stop")
+    )
+    return coids
 
 
 def _set_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> bool:
@@ -2276,6 +2896,19 @@ def _resolve_obligations(
             # No venue order carries an exit hold's coid, so no lookup is made:
             # only an operator resolve settles it. It stays audited, once.
             if not intent.marked:
+                audit_needs_reconcile(store, coid=intent.coid)
+            continue
+        if intent.kind == UNLISTED_STOP_KIND:
+            # The stop's record is final and no lookup adds to it: the hold
+            # settles once the journal has debited fills naming the stop, by
+            # id, for all it holds (``_unlisted_stop_listed``). Otherwise it
+            # stays audited, once, for the operator.
+            listed = _unlisted_stop_listed(home, intent)
+            if listed is not None and listed[2] >= listed[1]:
+                kb_obligations.record_resolution(
+                    store, coid=intent.coid, outcome="filled", filled_qty=listed[1], evidence="stop_fill_listed"
+                )
+            elif not intent.marked:
                 audit_needs_reconcile(store, coid=intent.coid)
             continue
         outcome: OrderOutcome | None = None
@@ -2432,6 +3065,34 @@ def _journal_stop_record(intent, *, venue: str, journal, now: float, qty: Decima
             "pack": intent.pack_id,
             "bar_ts": int(intent.bar_ts or 0),
             "detail": detail,
+        }
+    )
+
+
+def _journal_unlisted_stop_record(intent, stop_coid: str, *, journal, now: float, qty: Decimal) -> None:
+    """Journal ``qty`` an operator asserted of a stop hold, under the hold (``resolved_coid``) and the stop.
+
+    No fill id backs it, so the record names the stop as ``stop_order_coid``
+    and ``asserted_stop_coids`` holds a fill of that stop listed later for
+    the operator instead of debiting it again.
+    """
+    journal(
+        {
+            "ts": int(now),
+            "kind": "tick",
+            "venue": intent.venue,
+            "pack": intent.pack_id,
+            "bar_ts": int(intent.bar_ts or 0),
+            "detail": {
+                "pair": intent.pair,
+                "mode": intent.mode,
+                "reason": RECONCILED_REASON,
+                "resolved_coid": intent.coid,
+                "entry_qty": "0",
+                "exit_qty": "0",
+                "stop_qty": str(qty),
+                "stop_order_coid": stop_coid,
+            },
         }
     )
 
@@ -3052,6 +3713,379 @@ def _commit_exit_hold(
         audit_needs_reconcile(store, coid=coid)
         return True
     return False
+
+
+def _unlisted_stop_coid(identity: OwnershipIdentity, stop_coid: str) -> str:
+    """The stop hold's coid: one per identity and stop order coid, stable across restarts.
+
+    A stop's coid names one order of it (the run never resends a coid), and
+    the hold is committed once that order is gone, so its record is final.
+    """
+    raw = f"{identity.pack_id}|{identity.venue}|{identity.pair}|{identity.mode}|{stop_coid}|{UNLISTED_STOP_KIND}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:18]
+
+
+def _commit_unlisted_stop_holds(
+    home: Path,
+    armed: kb_config.ArmedPack,
+    identity: OwnershipIdentity,
+    unlisted: tuple[_UnlistedStop, ...],
+    *,
+    bar_ts: int,
+) -> list[str]:
+    """Commit the never-sent stop hold (``UNLISTED_STOP_KIND``) of each stop in ``unlisted``; return their coids.
+
+    The body names the stop's coid and orders, the quantity only its record
+    shows (which bounds what an operator may assert executed), and what
+    ``stop_fill_explained`` gives for that coid without it: the hold settles
+    once fills naming the stop take that beyond it by the quantity
+    (``_unlisted_stop_listed``). A ``needs_reconcile`` marker lists it in
+    Operations and raises the critical alert once. A hold already
+    committed, resolved or not, is left as it is. ``StoreError`` propagates:
+    the caller then sells nothing.
+    """
+    if not unlisted:
+        return []
+    store = OperationalStore(home / "ops.sqlite")
+    if identity.mode == "live":
+        # A live hold is a live intent in the outbox; it holds, so it is
+        # committed even when the marker cannot be updated.
+        try:
+            live_marker.raise_marker(home, identity.venue, {live_marker.REASON_OUTBOX_INTENT})
+        except StoreError as exc:
+            print(f"live-state marker not updated: {exc.code}", flush=True)
+    coids: list[str] = []
+    for stop in unlisted:
+        coid = _unlisted_stop_coid(identity, stop.coid)
+        body = json.dumps(
+            {
+                "kind": UNLISTED_STOP_KIND,
+                "pair": identity.pair,
+                "qty": str(stop.qty),
+                "order_coid": stop.coid,
+                "order_ids": list(stop.order_ids),
+                "explained": str(stop.explained),
+                **_intent_identity(armed, bar_ts),
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        try:
+            Outbox(store).dispatch(coid, body, _never_send, mode=identity.mode, venue=identity.venue)
+        except _HoldNotSent:
+            audit_needs_reconcile(store, coid=coid)
+        coids.append(coid)
+    return coids
+
+
+class StopCancelUnwritable(StoreError):
+    """The stop cancel marker could not be written or removed: nothing is cancelled, or nothing is sold."""
+
+    code = "stop_cancel_unwritable"
+
+
+def _stop_cancel_path(home: Path, identity: OwnershipIdentity) -> Path:
+    """The identity's stop cancel marker: one per identity, so a second cancel never overwrites the first."""
+    raw = f"{identity.pack_id}|{identity.venue}|{identity.pair}|{identity.mode}|stop_cancel"
+    return home / STOP_CANCEL_DIR / f"{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:18]}.json"
+
+
+def _fsync_dir(path: Path) -> None:
+    """Flush a folder's entries, as ``paths.atomic_write`` does; Windows refuses ``os.open`` on a folder, so not there."""
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _commit_stop_cancel(
+    home: Path,
+    identity: OwnershipIdentity,
+    sizes: dict[str, Decimal | None],
+    *,
+    bar_ts: int,
+) -> Path | None:
+    """Write or extend the identity's stop cancel marker before a cancel is sent; return its path.
+
+    ``sizes`` holds the stop order ids a cancel may take off the book, each
+    with its requested size or None. They are written, and synced to disk,
+    before any cancel is sent, so a run that stops before what they executed
+    is held still knows which orders to read (``_reconcile_stop_cancel``). A
+    marker already there keeps every order it names (only stops still
+    resting are left in one an exit or a close reaches), with its size where
+    this call has none. None when neither names a stop: there is nothing to
+    read back. A marker that is there but cannot be read, or any failure,
+    raises ``StopCancelUnwritable``, a ``StoreError``: the caller then
+    cancels nothing.
+    """
+    path = _stop_cancel_path(home, identity)
+    merged = dict(sizes)
+    if path.exists():
+        terms = _stop_cancel_terms(path)
+        if terms is None:
+            raise StopCancelUnwritable
+        for oid, size in terms[1].items():
+            if merged.get(oid) is None:
+                merged[oid] = size
+    if not merged:
+        return None
+    return _write_stop_cancel(path, identity, merged, bar_ts=bar_ts)
+
+
+def _write_stop_cancel(
+    path: Path, identity: OwnershipIdentity, sizes: dict[str, Decimal | None], *, bar_ts: int
+) -> Path:
+    """Write the marker at ``path`` naming exactly ``sizes``' orders, atomically and synced; ``StopCancelUnwritable`` on failure."""
+    order_ids = sorted(sizes)
+    data = json.dumps(
+        {
+            "pack_id": identity.pack_id,
+            "venue": identity.venue,
+            "pair": identity.pair,
+            "mode": identity.mode,
+            "bar_ts": bar_ts,
+            "order_ids": order_ids,
+            "sizes": {oid: (str(sizes[oid]) if sizes.get(oid) is not None else None) for oid in order_ids},
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        with tmp.open("wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+        _fsync_dir(path.parent)
+    except OSError as exc:
+        raise StopCancelUnwritable from exc
+    return path
+
+
+class _StopCancelRecorder:
+    """``cancel_stops``' ``record``: writes the marker before any cancel is sent.
+
+    The venue calls it, once its complete read is done, with every order
+    whose execution the cancel goes on to read: each of the arm's stops about
+    to be cancelled, and each stop the snapshot showed on the pair (``seen``)
+    that the read no longer shows resting, which may be the arm's and have
+    left the book by itself. A stop the person placed that still rests is not
+    named: it is never cancelled. A size the venue does not give is the one
+    the snapshot showed. After the cancel, ``path`` is the marker, or None
+    when it named nothing or was never called (no cancel was sent).
+    """
+
+    def __init__(self, home: Path, identity: OwnershipIdentity, seen: dict[str, Decimal | None], *, bar_ts: int):
+        self.home, self.identity, self.seen, self.bar_ts = home, identity, dict(seen), bar_ts
+        self.path: Path | None = None
+
+    def __call__(self, orders: dict[str, Decimal | None]) -> None:
+        sizes = {oid: size if size is not None else self.seen.get(oid) for oid, size in orders.items()}
+        self.path = _commit_stop_cancel(self.home, self.identity, sizes, bar_ts=self.bar_ts)
+
+
+def _settle_stop_cancel(path: Path | None) -> None:
+    """Remove a stop cancel marker once what its stops executed is read and held; ``StopCancelUnwritable`` on failure."""
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+        _fsync_dir(path.parent)
+    except OSError as exc:
+        raise StopCancelUnwritable from exc
+
+
+def _stop_cancel_pending(home: Path, identity: OwnershipIdentity) -> bool:
+    """True while the identity's stop cancel marker is there (``_reconcile_stop_cancel`` removes it)."""
+    return _stop_cancel_path(home, identity).exists()
+
+
+def _stop_cancel_terms(path: Path) -> tuple[list[str], dict[str, Decimal | None]] | None:
+    """A stop cancel marker's stop order ids and requested sizes; None when they cannot be read."""
+    try:
+        body = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(body, dict):
+        return None
+    order_ids, raw_sizes = body.get("order_ids"), body.get("sizes")
+    if not isinstance(order_ids, list) or not isinstance(raw_sizes, dict):
+        return None
+    if not order_ids or not all(isinstance(oid, str) and oid for oid in order_ids):
+        return None
+    sizes: dict[str, Decimal | None] = {}
+    for oid in order_ids:
+        raw = raw_sizes.get(oid)
+        try:
+            size = Decimal(raw) if isinstance(raw, str) else None
+        except (InvalidOperation, ValueError):
+            size = None
+        # A size that cannot be read takes no share of earlier debits, so more is held.
+        sizes[oid] = size if size is not None and size.is_finite() and size >= 0 else None
+    return list(order_ids), sizes
+
+
+def _stop_records_read(raw: object) -> dict[str, tuple[str, Decimal]] | None:
+    """``stop_records``' answer when it has the shape ``cancel_stops`` returns; None otherwise."""
+    if not isinstance(raw, dict):
+        return None
+    for order_id, value in raw.items():
+        if not isinstance(order_id, str) or not isinstance(value, tuple) or len(value) != 2:
+            return None
+        coid, qty = value
+        if not isinstance(coid, str) or not coid or not isinstance(qty, Decimal) or not qty.is_finite() or qty < 0:
+            return None
+    return raw
+
+
+def _reconcile_stop_cancel(
+    home: Path,
+    armed: kb_config.ArmedPack,
+    identity: OwnershipIdentity,
+    venue_obj: Any,
+    *,
+    snap_orders: list,
+    own: set[str],
+    ownership: Any,
+    bar_ts: int,
+) -> tuple[str | None, list[str]]:
+    """Hold what the identity's last stop cancel took off the book, from each stop's own record.
+
+    A marker still there means a cancel began and what it took off the book
+    may not be held: the run stopped first, or the cancel, the read or the
+    hold failed. Each stop it names that the snapshot (``snap_orders``) no
+    longer shows resting is read through the venue's ``stop_records``, which
+    reads the order's own record by id and leaves out one that is not the
+    arm's (``own``). A stop that left the book executed all its record shows
+    before this snapshot, so it is measured from the record, as
+    ``_stop_sold_since_cancel`` measures what a stop executed by the
+    snapshot before a cancel: what the journal's earlier debits for the
+    position cover (``ownership``) is off, and the rest is held
+    (``_commit_unlisted_stop_holds``) until fills naming the stop are debited
+    for it. The fills this tick debits are not counted here: they settle the
+    hold once journaled.
+
+    A stop the snapshot still shows resting is no proof its cancel never
+    happened: one the venue accepted can show the order open until it is
+    applied, and the order can execute first. So it stays in the marker
+    until it leaves the book and its record is read, or an exit or a close
+    cancels it again. Once every stop is read and held, the marker is
+    removed.
+
+    Returns what is left of the marker and the coids of the stop holds
+    committed: None once it is removed; ``_CANCEL_RESTING`` when only stops
+    the snapshot shows resting are left (the stop raise and entries stay
+    held, and an exit or a close may cancel them again);
+    ``_CANCEL_UNREAD`` when a marker that cannot be read, a venue without
+    ``stop_records``, or a read that raises or answers in another shape
+    leaves it (exits and Close are held too, and the next tick reads again).
+    ``StoreError`` (``StopCancelUnwritable`` among them) propagates.
+    """
+    path = _stop_cancel_path(home, identity)
+    if not path.exists():
+        return None, []
+    terms = _stop_cancel_terms(path)
+    if terms is None:
+        return _CANCEL_UNREAD, []
+    order_ids, sizes = terms
+    resting = set(_stops_on(snap_orders, identity.pair))
+    still = [oid for oid in order_ids if oid in resting]
+    gone = [oid for oid in order_ids if oid not in resting]
+    if not gone:
+        return _CANCEL_RESTING, []
+    read = getattr(venue_obj, "stop_records", None)
+    if not callable(read):
+        return _CANCEL_UNREAD, []
+    try:
+        records = _stop_records_read(read(identity.pair, own=own, order_ids=gone))
+    except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
+        records = None
+    if records is None:
+        return _CANCEL_UNREAD, []
+    sale = _stop_sold_since_cancel(
+        home,
+        identity,
+        [],
+        [],
+        [],
+        executed=records,
+        baseline={oid: total for oid, (_coid, total) in records.items()},
+        requested={oid: sizes.get(oid) for oid in records},
+        debited_rows=[],
+        position_debit=ownership.position_stop_qty,
+        bound=ownership.attributable_qty,
+    )
+    if not isinstance(sale, _StopSale):
+        return _CANCEL_UNREAD, []
+    held = _commit_unlisted_stop_holds(home, armed, identity, sale.unlisted, bar_ts=bar_ts)
+    if still:
+        # What left the book is held; the stops still resting stay recorded.
+        _write_stop_cancel(path, identity, {oid: sizes.get(oid) for oid in still}, bar_ts=bar_ts)
+        return _CANCEL_RESTING, held
+    _settle_stop_cancel(path)
+    return None, held
+
+
+def _unlisted_stop_holds(view: kb_obligations.ObligationsView, identity: OwnershipIdentity) -> list[str]:
+    """Coids of the unresolved stop holds (``UNLISTED_STOP_KIND``) of ``identity``."""
+    return [
+        o.coid
+        for o in view.unresolved
+        if o.kind == UNLISTED_STOP_KIND
+        and o.venue == identity.venue
+        and o.mode == identity.mode
+        and o.pair == identity.pair
+        and o.pack_id == identity.pack_id
+    ]
+
+
+def _hold_body(home: Path, coid: str) -> dict | None:
+    """The committed Outbox body of the never-sent hold ``coid``; None when it cannot be read."""
+    try:
+        rows = OperationalStore(home / "ops.sqlite").read_ledger()
+    except (StoreError, OSError):
+        return None
+    for _row_id, kind, payload in rows:
+        if kind != "outbox":
+            continue
+        try:
+            record = json.loads(payload)
+            body = json.loads(record.get("body") or "{}")
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            continue
+        if isinstance(record, dict) and record.get("coid") == coid and isinstance(body, dict):
+            return body
+    return None
+
+
+def _unlisted_stop_terms(body: dict | None) -> tuple[str, Decimal, Decimal] | None:
+    """A stop hold body's stop coid, held quantity and explained base; None when any cannot be read."""
+    if not isinstance(body, dict) or body.get("kind") != UNLISTED_STOP_KIND:
+        return None
+    stop_coid = body.get("order_coid")
+    try:
+        qty, base = Decimal(str(body.get("qty"))), Decimal(str(body.get("explained")))
+    except (InvalidOperation, ValueError):
+        return None
+    if not isinstance(stop_coid, str) or not stop_coid or not qty.is_finite() or not base.is_finite() or qty <= 0:
+        return None
+    return stop_coid, qty, base
+
+
+def _unlisted_stop_listed(home: Path, intent) -> tuple[str, Decimal, Decimal] | None:
+    """For a stop hold: its stop coid, held quantity, and how much of it fills debited by id since; None unread."""
+    terms = _unlisted_stop_terms(_hold_body(home, intent.coid))
+    if terms is None or None in (intent.pack_id, intent.venue, intent.mode, intent.pair):
+        return None
+    stop_coid, qty, base = terms
+    identity = OwnershipIdentity(pack_id=intent.pack_id, venue=intent.venue, pair=intent.pair, mode=intent.mode)
+    listed = stop_fill_explained(home, identity).get(stop_coid, Decimal(0)) - base
+    return stop_coid, qty, max(listed, Decimal(0))
 
 
 def _attribution_holds(home: Path, hold_coids: list[str]) -> list[str]:

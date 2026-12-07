@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./UnresolvedOrdersList.signal.css";
 import type {
+  HeldStopExecution,
   HeldStopFill,
   OperationsClient,
   ResolveOrderRequest,
@@ -67,6 +68,23 @@ const HELD_QTY_ZERO =
 const HELD_QTY_INVALID = "Enter a plain number, such as 0.25.";
 const HELD_CONFIRM_LABEL = "Type the hold ID to confirm:";
 const HELD_SUBMIT_LABEL = "Resolve held fill";
+// What a cancelled stop's own exchange order record showed it sold, that no
+// listed fill explains yet (M46.F6). The record is the evidence: the operator
+// confirms that quantity, never "did not execute" or less.
+const STOP_HOLD_TAG = "Held stop execution";
+const STOP_HOLD_HELP =
+  "Krellbot cancelled this strategy's stop to exit or close. The stop's own order record at the exchange showed it had already sold the quantity below, but no exchange fill lists that sale yet, so Krellbot still counts it as the strategy's. Until the fill is listed or you confirm it here, new buys on this exchange wait, and so do this strategy's exits, Close, stop repair and stop raises. Nothing is sent to the exchange.";
+const STOP_HOLD_STOP_ID = "Stop order ID";
+const STOP_HOLD_ORDER_IDS = "Exchange order IDs";
+const STOP_HOLD_QTY = "Sold, by its order record";
+const STOP_HOLD_PROTECTION = "Protection";
+const STOP_HOLD_PROTECTION_VALUE =
+  "Cancelled. Krellbot places no replacement stop while this is held.";
+const STOP_HOLD_CONFIRM_HELP_PREFIX =
+  "Check the stop order in your exchange history. Confirming takes";
+const STOP_HOLD_CONFIRM_HELP_SUFFIX =
+  "off this strategy's position once. Only the quantity its record showed can be confirmed.";
+const STOP_HOLD_SUBMIT_PREFIX = "Confirm stop sold";
 
 type Assertion = "executed" | "not_executed";
 
@@ -397,9 +415,92 @@ export function UnresolvedOrdersList({ client }: UnresolvedOrdersListProps): JSX
     );
   };
 
+  const renderHeldStopForm = (row: UnresolvedOrderRow, stop: HeldStopExecution): JSX.Element => {
+    const coid = row.client_order_id;
+    return (
+      <div className="kbot-ops__unresolved-resolve" data-testid="ops-unresolved-resolve-form">
+        <p className="kbot-ops__unresolved-resolve-help">{STOP_HOLD_HELP}</p>
+        <dl className="kbot-ops__unresolved-held-facts" data-testid="ops-unresolved-stop-hold">
+          <div>
+            <dt>{STOP_HOLD_STOP_ID}</dt>
+            <dd>
+              <code data-testid="ops-unresolved-stop-hold-stop-id">{stop.stop_order_id}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>{STOP_HOLD_ORDER_IDS}</dt>
+            <dd data-testid="ops-unresolved-stop-hold-order-ids">
+              {stop.order_ids.map((id, index) => (
+                <Fragment key={id}>
+                  {index > 0 ? ", " : null}
+                  <code>{id}</code>
+                </Fragment>
+              ))}
+            </dd>
+          </div>
+          <div>
+            <dt>{STOP_HOLD_QTY}</dt>
+            <dd>
+              <code data-testid="ops-unresolved-stop-hold-qty">{stop.qty}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>{STOP_HOLD_PROTECTION}</dt>
+            <dd data-testid="ops-unresolved-stop-hold-protection">{STOP_HOLD_PROTECTION_VALUE}</dd>
+          </div>
+        </dl>
+        <p className="kbot-ops__unresolved-resolve-hint">
+          {STOP_HOLD_CONFIRM_HELP_PREFIX} <code>{stop.qty}</code> {STOP_HOLD_CONFIRM_HELP_SUFFIX}
+        </p>
+        <fieldset className="kbot-ops__unresolved-resolve-outcome" disabled={pending}>
+          <div className="kbot-ops__unresolved-resolve-field">
+            <label htmlFor="ops-unresolved-confirm">
+              {HELD_CONFIRM_LABEL} <code>{coid}</code>
+            </label>
+            <input
+              id="ops-unresolved-confirm"
+              data-testid="ops-unresolved-confirm"
+              className="kbot-ops__unresolved-resolve-confirm"
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={confirmation}
+              onChange={(event) => setConfirmation(event.target.value)}
+            />
+          </div>
+        </fieldset>
+        <div className="kbot-ops__unresolved-resolve-actions">
+          <button
+            type="button"
+            className="kbot-ops__unresolved-resolve-submit"
+            data-testid="ops-unresolved-submit"
+            disabled={pending || confirmation !== coid}
+            aria-busy={pending || undefined}
+            onClick={() => {
+              // The one answer the server takes for a stop hold: executed,
+              // with the quantity the stop's record showed.
+              void submitResolve({
+                client_order_id: coid,
+                outcome: "executed",
+                executed_qty: stop.qty,
+                confirmation,
+              });
+            }}
+          >
+            {pending ? SUBMITTING_LABEL : `${STOP_HOLD_SUBMIT_PREFIX} ${stop.qty}`}
+          </button>
+        </div>
+        {renderResolveError()}
+      </div>
+    );
+  };
+
   const renderResolveForm = (row: UnresolvedOrderRow): JSX.Element => {
     if (row.held_fill !== undefined) {
       return renderHeldFillForm(row, row.held_fill);
+    }
+    if (row.held_stop !== undefined) {
+      return renderHeldStopForm(row, row.held_stop);
     }
     const coid = row.client_order_id;
     const assertReady =
@@ -598,6 +699,13 @@ export function UnresolvedOrdersList({ client }: UnresolvedOrdersListProps): JSX
                             data-testid="ops-unresolved-held-tag"
                           >
                             {HELD_TAG}
+                          </span>
+                        ) : row.held_stop !== undefined ? (
+                          <span
+                            className="kbot-ops__unresolved-kind"
+                            data-testid="ops-unresolved-stop-hold-tag"
+                          >
+                            {STOP_HOLD_TAG}
                           </span>
                         ) : null}
                       </td>

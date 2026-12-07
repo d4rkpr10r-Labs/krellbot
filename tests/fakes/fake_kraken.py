@@ -17,6 +17,12 @@ exercise the "permission denied" branch directly.
 can move the account and the order books (`set_order_books`) between
 ticks while one transport keeps the whole call log. `order_info` builds
 one documented OpenOrders / ClosedOrders row, including `vol_exec`.
+
+Once order books are set, Query Orders Info answers from them (open and
+closed rows, by txid), and a Cancel Order that the venue answers as done
+(no `error`, not `pending`) moves that order from the open book to the
+closed book as `canceled`. A cancel answered with an error, or as pending,
+leaves the order open: the fake never shows a cancel it did not apply.
 """
 
 from __future__ import annotations
@@ -106,6 +112,14 @@ class FakeKrakenTransport:
             return self._open_orders or {"error": [], "result": {"open": {}}}
         if endpoint == "ClosedOrders":
             return self._closed_orders or {"error": [], "result": {"closed": {}}}
+        if endpoint == "QueryOrders" and self._has_books():
+            asked = [txid for txid in str(form.get("txid", "")).split(",") if txid]
+            known = {**self._book("closed"), **self._book("open")}
+            return {"error": [], "result": {txid: dict(known[txid]) for txid in asked if txid in known}}
+        if endpoint == "CancelOrder":
+            reply = self._responses.pop(0) if self._responses else {"error": [], "result": {"count": 1}}
+            self._apply_cancel(str(form.get("txid", "")), reply)
+            return reply
         if endpoint == "AddOrder" and self._rate_limit_first > 0:
             self._rate_limit_first -= 1
             return {"error": ["EAPI:Rate limit exceeded"]}
@@ -128,6 +142,31 @@ class FakeKrakenTransport:
             "error": [],
             "result": {"closed": dict(closed_rows or {}), "count": len(closed_rows or {})},
         }
+
+    def _has_books(self) -> bool:
+        return self._open_orders is not None or self._closed_orders is not None
+
+    def _book(self, bucket: str) -> dict:
+        payload = self._open_orders if bucket == "open" else self._closed_orders
+        result = payload.get("result") if isinstance(payload, dict) else None
+        book = result.get(bucket) if isinstance(result, dict) else None
+        return book if isinstance(book, dict) else {}
+
+    def _apply_cancel(self, txid: str, reply: object) -> None:
+        """Move ``txid`` to the closed book when ``reply`` says the cancel was done."""
+        if not isinstance(reply, dict) or reply.get("error"):
+            return
+        result = reply.get("result")
+        if isinstance(result, dict) and result.get("pending"):
+            return
+        open_book = self._book("open")
+        if txid not in open_book:
+            return
+        row = open_book.pop(txid)
+        if self._closed_orders is None:
+            self._closed_orders = {"error": [], "result": {"closed": {}, "count": 0}}
+        closed = self._closed_orders.setdefault("result", {}).setdefault("closed", {})
+        closed[txid] = {**row, "status": "canceled"}
 
     def _api_key_info_response(self) -> dict:
         if self._api_key_info_error is not None:

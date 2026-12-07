@@ -210,6 +210,9 @@ _LOOKUP_KINDS = frozenset(_LOOKUP_KIND_TO_RESULT)
 _OPS_DB_FILENAME = "ops.sqlite"
 # ``krellbot.run.UNLINKED_SELL_KIND``: the never-sent exit hold an unexplained sell gets.
 _EXIT_HOLD_KIND = "unlinked_sell"
+# ``krellbot.run.UNLISTED_STOP_KIND``: the never-sent stop hold for what a cancelled
+# stop's order record showed it executed beyond every fill listed for it.
+_STOP_HOLD_KIND = "unlisted_stop_execution"
 
 
 def _payload_coid(payload: object) -> str | None:
@@ -252,6 +255,45 @@ def _held_stop_fill(payload: object) -> dict[str, str] | None:
     if not amount.is_finite() or amount <= 0:
         return None
     return {"fill_id": fill_id, "stop_order_id": stop_order_id, "qty": format(amount, "f")}
+
+
+def _held_stop_execution(payload: object) -> dict | None:
+    """What a stop hold keeps back: the stop, its exchange orders and what their records showed executed.
+
+    An exit or a close cancelled the stop, and the stop's own order record
+    showed it executed ``qty`` that no fill listed (M46.F6). The engine holds
+    that quantity: the journal still counts it as owned, so the strategy's
+    exits, Close, stop repair and stop raise wait, and nothing protects it.
+    The hold's outbox body names the stop's client order id
+    (``order_coid``), its exchange order ids (``order_ids``) and ``qty``.
+    Any other outbox row, or a body missing one of them, gives ``None``.
+    """
+
+    if not isinstance(payload, dict):
+        return None
+    raw = payload.get("body")
+    if not isinstance(raw, str):
+        return None
+    try:
+        body = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(body, dict) or body.get("kind") != _STOP_HOLD_KIND:
+        return None
+    stop_coid, order_ids, qty = body.get("order_coid"), body.get("order_ids"), body.get("qty")
+    if not isinstance(stop_coid, str) or not stop_coid or not isinstance(qty, str):
+        return None
+    if not isinstance(order_ids, list) or not order_ids:
+        return None
+    if not all(isinstance(order_id, str) and order_id for order_id in order_ids):
+        return None
+    try:
+        amount = Decimal(qty)
+    except (InvalidOperation, ValueError):
+        return None
+    if not amount.is_finite() or amount <= 0:
+        return None
+    return {"stop_order_id": stop_coid, "order_ids": list(order_ids), "qty": format(amount, "f")}
 
 
 def _payload_ts_seconds(payload: object) -> int | None:
@@ -336,6 +378,12 @@ def list_unresolved_orders(home: Path, *, now: int) -> list[dict]:
     ``qty``. The operator answers it with the part of that fill their earlier
     assertion did not count. No other row has the key.
 
+    A row whose id is a stop hold also carries ``held_stop``:
+    ``stop_order_id`` (the cancelled stop's client order id), ``order_ids``
+    (its exchange order ids) and ``qty``, what their records showed it
+    executed that no fill lists. The operator can only confirm that quantity.
+    No other row has the key.
+
     Raises :class:`~krellbot.execution.obligations.ObligationsUnavailable`
     when the store cannot be read: an empty list would wrongly look clean.
     """
@@ -363,6 +411,7 @@ def list_unresolved_orders(home: Path, *, now: int) -> list[dict]:
     awaiting: dict[str, int | None] = {}
     last_lookup: dict[str, str] = {}
     held_fills: dict[str, dict[str, str]] = {}
+    held_stops: dict[str, dict] = {}
 
     for _row_id, kind, payload_raw in rows:
         try:
@@ -379,6 +428,10 @@ def list_unresolved_orders(home: Path, *, now: int) -> list[dict]:
             held = _held_stop_fill(payload)
             if held is not None:
                 held_fills[coid] = held
+        if kind == "outbox" and coid not in held_stops:
+            stop = _held_stop_execution(payload)
+            if stop is not None:
+                held_stops[coid] = stop
         if awaiting_row:
             stamp = _payload_ts_seconds(payload)
             prev = awaiting.get(coid)
@@ -419,6 +472,8 @@ def list_unresolved_orders(home: Path, *, now: int) -> list[dict]:
         }
         if coid in held_fills:
             row["held_fill"] = dict(held_fills[coid])
+        if coid in held_stops:
+            row["held_stop"] = {**held_stops[coid], "order_ids": list(held_stops[coid]["order_ids"])}
         out.append(row)
 
     def _sort_key(row: dict) -> tuple[int, int, str]:

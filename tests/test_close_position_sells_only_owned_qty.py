@@ -327,6 +327,9 @@ class _KrakenExchange(FakeKrakenTransport):
     closes with that ``vol_exec`` and adds a trade. CancelOrder moves a
     resting order to the closed book; ``cancel`` = ``refuse`` answers with an
     error body and ``ignore`` answers success but leaves the order resting.
+    The resting stop is the arm's entry's conditional close: its ``refid``
+    names the filled entry, whose ``cl_ord_id`` is the entry coid, and Query
+    Orders shows both books.
     """
 
     def __init__(self, *, base: Decimal, stop_qty: Decimal) -> None:
@@ -344,9 +347,20 @@ class _KrakenExchange(FakeKrakenTransport):
                 side="sell",
                 ordertype="stop-loss",
                 stopprice=STOP,
+                refid="OENTRY-AAAAA-BBBBBB",
             )
         }
-        self.closed_rows: dict[str, dict] = {}
+        self.closed_rows: dict[str, dict] = {
+            "OENTRY-AAAAA-BBBBBB": order_info(
+                vol=str(stop_qty),
+                vol_exec=str(stop_qty),
+                status="closed",
+                pair="SUIUSD",
+                side="buy",
+                ordertype="market",
+                cl_ord_id=_coid("kraken", "SUIUSD", "entry", ENTRY_BAR),
+            )
+        }
         self.trades: dict[str, dict] = {}
         self.exit_executes: Decimal | None = None
         self.cancel = "accept"
@@ -473,8 +487,9 @@ class _CoinbaseExchange(FakeCoinbaseTransport):
     ones for a snapshot) and List Fills the recorded fills. A market IOC sell
     executes ``exit_executes`` of its size (all by default) and is recorded
     ``FILLED`` (or ``CANCELLED`` with the executed ``filled_size``). Cancel
-    Orders marks the named orders ``CANCELLED``; ``cancel`` = ``refuse``
-    loses the connection and ``ignore`` answers success but leaves them open.
+    Orders (``/orders/batch_cancel``) answers one successful result per named
+    order and marks them ``CANCELLED``; ``cancel`` = ``refuse`` loses the
+    connection and ``ignore`` answers success but leaves them open.
     """
 
     def __init__(self, *, base: Decimal, stop_qty: Decimal) -> None:
@@ -522,7 +537,7 @@ class _CoinbaseExchange(FakeCoinbaseTransport):
         return super().get(url, headers)
 
     def post(self, url: str, body: dict, headers: dict[str, str]) -> dict:
-        if url.endswith("/api/v3/brokerage/orders/cancel"):
+        if url.endswith("/api/v3/brokerage/orders/batch_cancel"):
             self.calls.append(CoinbaseCall(method="POST", url=url, headers=dict(headers), body=dict(body)))
             if self.cancel == "refuse":
                 raise OSError("connection reset before Coinbase answered")
