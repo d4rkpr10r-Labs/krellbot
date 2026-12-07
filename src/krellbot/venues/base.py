@@ -41,6 +41,9 @@ class OpenOrder:
     side: str  # "buy" or "sell"
     qty: Decimal
     stop_price: Decimal | None = None
+    # What the order had executed when it was read, or None when the venue
+    # did not say: the baseline a later read of the same order is measured from.
+    filled_qty: Decimal | None = None
 
 
 @dataclass(frozen=True)

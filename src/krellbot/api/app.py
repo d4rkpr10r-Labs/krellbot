@@ -4105,7 +4105,9 @@ def create_app(
         required for the read. Each row carries ``client_order_id``,
         ``age_seconds``, and ``last_lookup_result``; a hold keeping back a
         fill of a stop the operator resolved adds ``held_fill``
-        (``fill_id``, ``stop_order_id``, ``qty``). An empty list is a
+        (``fill_id``, ``stop_order_id``, ``qty``), and a hold keeping back
+        what a cancelled stop's record showed it executed adds
+        ``held_stop`` (``stop_order_id``, ``order_ids``, ``qty``). An empty list is a
         successful 200 with ``orders: []``. The body never carries
         ``cap``, ``stop``, ``starting_cash``, ``owned_qty``,
         ``pack_path``, ``pack_sha256``, balance, or key material.

@@ -353,8 +353,9 @@ def test_coinbase_snapshot_sees_open_stop_and_cancel_is_pair_scoped():
     venue = CoinbaseVenue("orgs/abc/keys/xyz", secret, transport)
     truth = venue.snapshot()
     assert {o.id for o in truth.open_orders} == {"STOP-BTC", "STOP-ETH"}
-    venue.cancel_stops("BTC-USD")
-    cancels = [c for c in transport.calls if c.method == "POST" and c.url.endswith("/cancel")]
+    # Both stops carry this arm's client references; only the one on BTC-USD is cancelled.
+    venue.cancel_stops("BTC-USD", own={"c1", "c2"})
+    cancels = [c for c in transport.calls if c.method == "POST" and c.url.endswith("/orders/batch_cancel")]
     assert len(cancels) == 1
     assert cancels[0].body["order_ids"] == ["STOP-BTC"]
 

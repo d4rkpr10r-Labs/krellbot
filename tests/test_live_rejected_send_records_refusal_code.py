@@ -109,6 +109,8 @@ def _kraken_transport(responses=(), *, base_qty=Decimal(0), resting_stop=False, 
         balances={"USD": "100", "SUI": str(base_qty)},
     )
     if resting_stop:
+        # The arm's protective stop: the conditional close of its bar-0 entry,
+        # which Query Orders shows with the entry coid as its ``cl_ord_id``.
         stop = order_info(
             vol=str(base_qty),
             vol_exec="0",
@@ -117,8 +119,16 @@ def _kraken_transport(responses=(), *, base_qty=Decimal(0), resting_stop=False, 
             side="sell",
             ordertype="stop-loss",
             stopprice="6.0000",
+            refid="OENTRY-RESTING",
         )
-        transport.set_order_books(open_rows={"OSTOP-RESTING": stop})
+        entry = order_info(
+            vol=str(base_qty),
+            vol_exec=str(base_qty),
+            status="closed",
+            pair=KRAKEN_PAIR,
+            cl_ord_id=_coid(KRAKEN, 0, "entry"),
+        )
+        transport.set_order_books(open_rows={"OSTOP-RESTING": stop}, closed_rows={"OENTRY-RESTING": entry})
     return transport
 
 
@@ -139,9 +149,10 @@ def _kraken_sent(transport) -> list[str]:
 
 
 def _coinbase_transport(responses=(), *, base_qty=Decimal(0), resting_stop=False, times_out=False):
+    # The arm's protective stop for its bar-0 entry.
     resting = {
         "order_id": "STOP-RESTING",
-        "client_order_id": "",
+        "client_order_id": _coid(COINBASE, 0, "entry") + "_stop",
         "product_id": COINBASE_PAIR,
         "side": "SELL",
         "status": "OPEN",

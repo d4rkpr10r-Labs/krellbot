@@ -139,6 +139,14 @@ class _KrakenBook(FakeKrakenTransport):
             self.calls.append(KrakenCall(url=url, form=dict(form), headers=dict(headers)))
             asked = [txid for txid in str(form.get("txid", "")).split(",") if txid]
             return {"error": [], "result": {txid: self.orders[txid] for txid in asked if txid in self.orders}}
+        if endpoint == "CancelOrder":
+            txid = str(form.get("txid", ""))
+            was_open = txid in self._book("open")
+            reply = super().post(url, form, headers)
+            if was_open and txid not in self._book("open") and txid in self.orders:
+                # A cancel the book applied shows in the order's own record too, as on Kraken.
+                self.orders[txid] = {**self.orders[txid], "status": "canceled"}
+            return reply
         return super().post(url, form, headers)
 
 
@@ -317,7 +325,8 @@ class _CoinbaseBook(FakeCoinbaseTransport):
     """The Coinbase fake with order history, fills and balances that tests move.
 
     Every List Orders call returns ``order_rows`` (the adapter matches rows
-    itself); List Fills returns ``fill_rows``.
+    itself); List Fills returns ``fill_rows``. A cancel Coinbase reports as
+    done marks the row in ``order_rows`` ``CANCELLED``.
     """
 
     def __init__(self, **kwargs) -> None:
@@ -325,6 +334,9 @@ class _CoinbaseBook(FakeCoinbaseTransport):
         self.order_rows: list[dict] = []
         self.fill_rows: list[dict] = []
         self.balances: dict[str, Decimal] = {"USD": Decimal(1000)}
+
+    def cancel_rows(self) -> list[dict]:
+        return self.order_rows
 
     def get(self, url: str, headers: dict[str, str]) -> dict:
         if "orders/historical/batch" in url:

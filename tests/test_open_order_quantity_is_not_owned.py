@@ -400,7 +400,19 @@ class _KrakenAccount:
 
     def hold(self, base: Decimal, orders: dict[str, dict]) -> None:
         self.transport.balances = {"USD": "100", self.base: str(base)}
-        self.transport.set_order_books(open_rows=orders)
+        # Once the entry no longer rests it is in the closed book, where Query
+        # Orders shows its ``cl_ord_id`` to the conditional close that names it.
+        closed = {}
+        if "OENTRY-AAAAA-BBBBBB" not in orders:
+            closed["OENTRY-AAAAA-BBBBBB"] = order_info(
+                vol=str(base),
+                vol_exec=str(base),
+                status="closed",
+                pair=self.pair,
+                cl_ord_id=self.entry,
+                userref=coid_userref(self.entry),
+            )
+        self.transport.set_order_books(open_rows=orders, closed_rows=closed)
 
     def unfilled_entry(self, qty: Decimal) -> dict[str, dict]:
         row = order_info(
@@ -441,12 +453,18 @@ class _KrakenAccount:
 
 
 class _CoinbaseBook(FakeCoinbaseTransport):
-    """The Coinbase fake with order rows and balances the test sets."""
+    """The Coinbase fake with order rows and balances the test sets.
+
+    A cancel Coinbase reports as done marks the row in ``order_rows`` ``CANCELLED``.
+    """
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self.order_rows: list[dict] = []
         self.balances: dict[str, Decimal] = {"USD": Decimal(100)}
+
+    def cancel_rows(self) -> list[dict]:
+        return self.order_rows
 
     def get(self, url: str, headers: dict[str, str]) -> dict:
         if "orders/historical/batch" in url:

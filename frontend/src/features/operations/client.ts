@@ -91,12 +91,27 @@ export type HeldStopFill = {
   qty: string;
 };
 
+/**
+ * What a stop hold keeps back: the strategy's stop was cancelled, and its own
+ * exchange order record showed it executed this quantity, which no listed fill
+ * explains yet.
+ */
+export type HeldStopExecution = {
+  stop_order_id: string;
+  /** The exchange order IDs of the cancelled stop. */
+  order_ids: string[];
+  /** What the stop's order record showed executed, a plain positive decimal string. */
+  qty: string;
+};
+
 export type UnresolvedOrderRow = {
   client_order_id: string;
   age_seconds: number | null;
   last_lookup_result: string;
   /** Present only on the hold that keeps back a fill of a resolved stop. */
   held_fill?: HeldStopFill;
+  /** Present only on the hold for execution a cancelled stop's record showed. */
+  held_stop?: HeldStopExecution;
 };
 
 /** One raw journal record from GET /api/v1/journal (CLI journal parity). */
@@ -500,6 +515,10 @@ function adaptUnresolvedOrder(raw: unknown): UnresolvedOrderRow | null {
   if (held !== null) {
     row.held_fill = held;
   }
+  const stop = adaptHeldStopExecution(obj.held_stop);
+  if (stop !== null) {
+    row.held_stop = stop;
+  }
   return row;
 }
 
@@ -521,6 +540,28 @@ function adaptHeldStopFill(raw: unknown): HeldStopFill | null {
     return null;
   }
   return { fill_id, stop_order_id, qty };
+}
+
+function adaptHeldStopExecution(raw: unknown): HeldStopExecution | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const { stop_order_id, order_ids, qty } = obj;
+  if (typeof stop_order_id !== "string" || !stop_order_id) {
+    return null;
+  }
+  if (
+    !Array.isArray(order_ids) ||
+    order_ids.length === 0 ||
+    !order_ids.every((id): id is string => typeof id === "string" && id.length > 0)
+  ) {
+    return null;
+  }
+  if (typeof qty !== "string" || !PLAIN_POSITIVE_DECIMAL.test(qty) || !/[1-9]/.test(qty)) {
+    return null;
+  }
+  return { stop_order_id, order_ids: [...order_ids], qty };
 }
 
 function adaptSubset(raw: unknown): Readonly<Record<string, string | number | boolean>> {
