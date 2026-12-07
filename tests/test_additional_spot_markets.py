@@ -98,9 +98,15 @@ def test_native_spot_cache_and_scheduled_paper_wallet(home, workstation, monkeyp
     assert parse_qs(urlsplit(candle_transport.urls[0]).query)[wire_key] == [wire_symbol]
 
     _arm(workstation, venue, pack_pair, _validate_pack(workstation, venue, pack_pair))
-    from time import time_ns
+    import time
 
-    current = time_ns() // 1_000_000 // TF_MS["1h"] * TF_MS["1h"]
+    # One fixed instant: the bars below and the scheduled tick's clock (its
+    # stale-candle check and its decision time) all read it, so a run that
+    # crosses the top of an hour still ticks on the bars it was built for.
+    instant_ns = time.time_ns()
+    monkeypatch.setattr(time, "time_ns", lambda: instant_ns)
+    monkeypatch.setattr(time, "time", lambda: instant_ns / 1_000_000_000)
+    current = instant_ns // 1_000_000 // TF_MS["1h"] * TF_MS["1h"]
     rows = [
         row(venue, current - (3 - i) * TF_MS["1h"], close=c, forming=i == 3)
         for i, c in enumerate(["11", "10", "13", "13"])
