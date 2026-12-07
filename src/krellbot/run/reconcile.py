@@ -64,10 +64,17 @@ class OwnershipProjection:
     over *recorded* history only: fills the engine never journaled are not
     in it. ``ambiguous_records`` counts records for this pack whose identity
     or quantities could not be established and that may belong to it.
+    ``position_stop_qty`` is the ``stop_qty`` that established records took
+    off since the bound was last zero: what the journal has already debited
+    for the stops of the position held now (an identity holds one position
+    at a time). A readable stop decrease from a record whose identity is not
+    established lowers the bound but is not counted here, so it can only
+    leave a stop's execution counted as not yet debited.
     """
 
     attributable_qty: Decimal
     ambiguous_records: int = 0
+    position_stop_qty: Decimal = Decimal(0)
 
     @property
     def ambiguous(self) -> bool:
@@ -145,8 +152,11 @@ def project_ownership(home: Path, identity: OwnershipIdentity) -> OwnershipProje
     * An unusable decrease could have consumed everything held at that point,
       so the bound drops to zero there; later established entries still count.
     * The bound never goes below zero.
+
+    ``position_stop_qty`` restarts from zero whenever the bound is zero.
     """
     bound = Decimal(0)
+    position_stop = Decimal(0)
     ambiguous_records = 0
     expected = (identity.venue, identity.pair, identity.mode)
     for rec in _tick_records(home):
@@ -173,7 +183,14 @@ def project_ownership(home: Path, identity: OwnershipIdentity) -> OwnershipProje
         else:
             bound -= sum(decreases, Decimal(0))
         bound = max(bound, Decimal(0))
-    return OwnershipProjection(attributable_qty=bound, ambiguous_records=ambiguous_records)
+        stop = decreases[_DECREASE_KEYS.index("stop_qty")]
+        if bound == 0:
+            position_stop = Decimal(0)
+        elif established and stop is not None:
+            position_stop += stop
+    return OwnershipProjection(
+        attributable_qty=bound, ambiguous_records=ambiguous_records, position_stop_qty=position_stop
+    )
 
 
 def stop_fill_history(home: Path, identity: OwnershipIdentity) -> tuple[set[str], set[str]]:

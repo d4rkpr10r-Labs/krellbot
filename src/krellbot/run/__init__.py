@@ -1283,6 +1283,7 @@ def tick(
                             *_fills_named_as(venue_obj, after.recent_fills or [], armed.pair),
                             executed=executed,
                             baseline=baseline,
+                            debited=ownership.position_stop_qty + stop_fill_qty,
                         )
                         if isinstance(stop_sold, str):
                             # A sell since the cancel may be this arm's stop, and
@@ -2073,7 +2074,14 @@ def _close_locked(
 
         after_fills, after_unresolved = _fills_named_as(venue_obj, after.recent_fills or [], pair)
         new_stop_qty = _stop_sold_since_cancel(
-            home, identity, fills, after_fills, after_unresolved, executed=executed, baseline=baseline
+            home,
+            identity,
+            fills,
+            after_fills,
+            after_unresolved,
+            executed=executed,
+            baseline=baseline,
+            debited=ownership.position_stop_qty + stop_fill_qty,
         )
         if isinstance(new_stop_qty, str):
             # A sell that showed after the stop was cancelled may be this arm's
@@ -2293,6 +2301,7 @@ def _stop_sold_since_cancel(
     *,
     executed: dict[str, tuple[str, Decimal]],
     baseline: dict[str, Decimal | None],
+    debited: Decimal,
 ) -> Decimal | str:
     """What this arm's stops sold between the snapshots before and after the cancel, or why it is not known.
 
@@ -2310,13 +2319,23 @@ def _stop_sold_since_cancel(
     what it executed in all, from the venue's own record of that order
     (``cancel_stops``); ``baseline`` holds what each stop the snapshot
     before showed on the pair had executed then (``OpenOrder.filled_qty``).
-    The difference is what that stop sold since, whatever the fills list
-    (one that could not be read, or has not caught up, lists less). For each
-    coid the larger of that and the stop fills first seen after the cancel
-    counts. A stop with no baseline counts from nothing, so the caller can
-    only sell less. A record that shows less executed than the baseline
-    leaves what the stop sold not known: the reason is returned, and the
-    caller sells nothing.
+    What a stop executed after that is sold since, whatever the fills list
+    (one that could not be read, or has not caught up, lists less).
+
+    What the stops had executed by then is off what the caller owns only as
+    far as the journal took it off. ``debited`` is that: the stop quantity
+    the journal debited for the position held now
+    (``OwnershipProjection.position_stop_qty``) plus what this tick debits
+    from the fills the snapshot before listed. An identity holds one
+    position at a time, and its stops are raised in place, so that is
+    execution of these stops or of stops the position held before them.
+    Execution by then beyond ``debited`` is a fill no list has shown yet:
+    it is sold since too. For each coid the larger of what the records say
+    it sold since and the stop fills first seen after the cancel counts. A
+    stop with no baseline counts from nothing, so the caller can only sell
+    less. A record that shows less executed than the baseline leaves what
+    the stop sold not known: the reason is returned, and the caller sells
+    nothing.
 
     A sell after the cancel the venue could not place on a pair, or a new
     sell on the pair it could not link to an order
@@ -2326,7 +2345,8 @@ def _stop_sold_since_cancel(
     """
     if after_unresolved:
         return "the venue could not say which pair a sell was on"
-    by_record: dict[str, Decimal] = {}
+    by_then: dict[str, Decimal] = {}
+    by_total: dict[str, Decimal] = {}
     for order_id, (coid, total) in executed.items():
         # A stop the snapshot before did not show, or showed without saying
         # what it had executed, counts from nothing: all it executed is taken
@@ -2334,7 +2354,16 @@ def _stop_sold_since_cancel(
         then = baseline.get(order_id) or Decimal(0)
         if total < then:
             return "the venue's record of the strategy's stop shows less executed than the snapshot before"
-        by_record[coid] = by_record.get(coid, Decimal(0)) + total - then
+        by_then[coid] = by_then.get(coid, Decimal(0)) + then
+        by_total[coid] = by_total.get(coid, Decimal(0)) + total
+    # Only what the journal debited covers what the stops had executed before
+    # the snapshot; the rest of it is execution no fill has shown yet.
+    uncovered = max(debited, Decimal(0))
+    by_record: dict[str, Decimal] = {}
+    for coid in sorted(by_total):
+        covered = min(by_then[coid], uncovered)
+        uncovered -= covered
+        by_record[coid] = by_total[coid] - covered
     seen = {getattr(f, "id", "") for f in before}
     new_fills = [f for f in after_fills if getattr(f, "id", "") not in seen]
     if _unrecorded_unlinked_sell(home, identity, new_fills):

@@ -309,12 +309,18 @@ class _KrakenBook(FakeKrakenTransport):
                 "OUNSEEN-AAAAA-BBBBBB" if self.unlinked_fill else txid, self.fills_on_cancel, ordertype="stop-loss"
             )
         self.balances[K_BASE] = str(Decimal(self.balances[K_BASE]) + self.arrives_on_cancel)
-        self.closed_rows[txid] = {**row, "status": "canceled", "vol_exec": str(self.fills_on_cancel)}
+        executed = Decimal(row.get("vol_exec") or "0") + self.fills_on_cancel
+        self.closed_rows[txid] = {**row, "status": "canceled", "vol_exec": str(executed)}
         self._cancel_applied = True
         return {"error": [], "result": {"count": 1}}
 
     def _execute(self, txid: str, qty: Decimal, *, ordertype: str) -> None:
         self._hide_trades = self.hide_new_fills and ordertype != "market"
+        self.list_trade(txid, qty, ordertype=ordertype)
+        self.balances[K_BASE] = str(Decimal(self.balances[K_BASE]) - qty)
+
+    def list_trade(self, txid: str, qty: Decimal, *, ordertype: str) -> None:
+        """Trades History lists a trade of ``txid``; the balance is left as it is."""
         self.trades[f"T{txid}"] = {
             "ordertxid": txid,
             "pair": K_PAIR,
@@ -328,7 +334,6 @@ class _KrakenBook(FakeKrakenTransport):
             "margin": "0.00000",
             "misc": "",
         }
-        self.balances[K_BASE] = str(Decimal(self.balances[K_BASE]) - qty)
 
     @staticmethod
     def _filtered(rows: dict[str, dict], form: dict[str, str]) -> dict[str, dict]:
@@ -612,7 +617,7 @@ class _CoinbaseBook(FakeCoinbaseTransport):
                 continue
             if self.cancel in {"accept", "queued"}:
                 if self.fills_on_cancel > 0:
-                    row["filled_size"] = str(self.fills_on_cancel)
+                    row["filled_size"] = str(Decimal(row.get("filled_size") or "0") + self.fills_on_cancel)
                     self._execute(
                         row | {"order_id": "order-not-listed"} if self.unlinked_fill else row, self.fills_on_cancel
                     )
@@ -637,6 +642,11 @@ class _CoinbaseBook(FakeCoinbaseTransport):
             and row.get("side") == "SELL"
             and "stop_limit_stop_limit_gtc" in row.get("order_configuration", {})
         )
+        self.list_fill(row, qty)
+        self.balances[C_BASE] -= qty
+
+    def list_fill(self, row: dict, qty: Decimal) -> None:
+        """List Fills shows a fill of ``row``'s order; the balance is left as it is."""
         self.fill_rows.append(
             {
                 "entry_id": f"fill-{row['order_id']}-{len(self.fill_rows)}",
@@ -651,7 +661,6 @@ class _CoinbaseBook(FakeCoinbaseTransport):
                 "side": "SELL",
             }
         )
-        self.balances[C_BASE] -= qty
 
 
 def _coinbase_stop(client_order_id: str, qty: Decimal, *, product_id: str = C_PAIR, status: str = "OPEN") -> dict:
@@ -831,6 +840,14 @@ class _KrakenLive(_Live):
         row = KRAKEN_AMBIGUOUS["no_ordertype"](_kraken_stop(Decimal(7)))
         self.book.open_rows["OHAND4-AAAAA-BBBBBB"] = row
 
+    def sell_part_of_the_stop_before_the_tick(self, qty: Decimal) -> None:
+        """The stop sold ``qty`` and still rests for the rest; Trades History does not list it yet."""
+        self.book.open_rows[self.arm_txid]["vol_exec"] = str(qty)
+        self.book.balances[K_BASE] = str(Decimal(self.book.balances[K_BASE]) - qty)
+
+    def list_the_stops_earlier_fill(self, qty: Decimal) -> None:
+        self.book.list_trade(self.arm_txid, qty, ordertype="stop-loss")
+
     def base(self) -> Decimal:
         return Decimal(self.book.balances[K_BASE])
 
@@ -930,6 +947,15 @@ class _CoinbaseLive(_Live):
 
     def hold_resting_base(self) -> None:
         self.book.holds = True
+
+    def sell_part_of_the_stop_before_the_tick(self, qty: Decimal) -> None:
+        """The stop sold ``qty`` and still rests, holding the rest; List Fills does not list it yet."""
+        self._row(self.arm_client)["filled_size"] = str(qty)
+        self.book.balances[C_BASE] -= qty
+        self.book.holds = True
+
+    def list_the_stops_earlier_fill(self, qty: Decimal) -> None:
+        self.book.list_fill(self._row(self.arm_client), qty)
 
     def base(self) -> Decimal:
         return self.book.balances[C_BASE]
@@ -1634,6 +1660,103 @@ def test_a_stop_that_filled_before_the_cancel_with_its_fill_not_listed_leaves_th
 
     assert (result.code, result.ok) == (run.CLOSED_BY_STOP, True)
     assert (live.cancelled(), live.sells(), live.base()) == ([], [], EXTERNAL + live.qty)
+
+
+@VENUES
+def test_a_stop_that_sold_part_before_the_tick_with_no_fill_listed_leaves_the_exit_only_the_rest(live_env, venue):
+    """The stop sold 40% before the tick's first read and still rests for the rest (Coinbase holds
+    that rest out of the available balance). Neither fills read lists the sale, and the journal has
+    not debited it. Both of the stop's records show it executed: only the rest is sold."""
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    sold = live.qty * Decimal("0.4")
+    live.sell_part_of_the_stop_before_the_tick(sold)
+
+    assert live.tick(EXIT) == 0
+
+    assert live.sells() == [live.qty - sold], "only what the stop left is sold"
+    assert live.base() == EXTERNAL, "the external units are untouched"
+
+    live.list_the_stops_earlier_fill(sold)
+    assert live.tick(AFTER) == 0  # the stop's fill is listed now: the stop and the exit settle once
+
+    assert (live.owned(), live.sells(), live.base()) == (0, [live.qty - sold], EXTERNAL)
+
+
+@VENUES
+def test_a_stop_that_sold_part_before_the_tick_with_no_fill_listed_leaves_the_close_only_the_rest(live_env, venue):
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    sold = live.qty * Decimal("0.4")
+    live.sell_part_of_the_stop_before_the_tick(sold)
+
+    result = live.close()
+
+    assert (result.code, result.ok) == ("close_pending", True)
+    assert live.sells() == [live.qty - sold]
+    assert live.base() == EXTERNAL
+
+    live.list_the_stops_earlier_fill(sold)
+    assert live.tick(AFTER) == 0
+
+    assert (live.owned(), live.sells(), live.base()) == (0, [live.qty - sold], EXTERNAL)
+
+
+@VENUES
+def test_a_stop_sale_an_earlier_tick_journaled_is_not_taken_off_the_exit_again(live_env, venue):
+    """The same sale, listed and debited by the tick before: the exit takes it off once."""
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    sold = live.qty * Decimal("0.4")
+    live.sell_part_of_the_stop_before_the_tick(sold)
+    live.list_the_stops_earlier_fill(sold)
+    assert live.tick(HOLD) == 0
+    assert live.owned() == live.qty - sold
+
+    assert live.tick(EXIT) == 0
+
+    assert live.sells() == [live.qty - sold]
+    assert live.base() == EXTERNAL
+
+
+@VENUES
+def test_a_stop_sale_an_earlier_tick_journaled_is_not_taken_off_the_close_again(live_env, venue):
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    sold = live.qty * Decimal("0.4")
+    live.sell_part_of_the_stop_before_the_tick(sold)
+    live.list_the_stops_earlier_fill(sold)
+    assert live.tick(HOLD) == 0
+
+    result = live.close()
+
+    assert (result.code, result.ok) == ("close_pending", True)
+    assert live.sells() == [live.qty - sold]
+    assert live.base() == EXTERNAL
+
+
+def test_the_stop_quantity_debited_for_the_position_restarts_when_the_strategy_is_flat(home):
+    """``position_stop_qty`` counts only what the journal debited for the position held now, and
+    only from records whose identity is established."""
+
+    def record(detail: dict) -> None:
+        kb_journal.append(
+            {"ts": 1, "kind": "tick", "venue": "kraken", "pack": PACK, "bar_ts": ENTRY_BAR, "detail": detail}
+        )
+
+    def established(**fields: str) -> dict:
+        return {"pair": K_PAIR, "mode": "live", "entry_qty": "0", "exit_qty": "0", "stop_qty": "0", **fields}
+
+    record(established(entry_qty="5"))
+    record(established(stop_qty="2"))
+    record(established(stop_qty="3"))  # the stop sold the rest: flat
+    record(established(entry_qty="4"))
+    record(established(stop_qty="1"))
+    record({"pair": K_PAIR, "entry_qty": "0", "exit_qty": "0", "stop_qty": "1"})  # no mode: not established
+
+    projection = project_ownership(home, OwnershipIdentity(pack_id=PACK, venue="kraken", pair=K_PAIR, mode="live"))
+
+    assert (projection.attributable_qty, projection.position_stop_qty) == (2, 1)
 
 
 @VENUES
