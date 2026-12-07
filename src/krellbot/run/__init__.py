@@ -122,7 +122,23 @@ CLOSE_REASON = "close"
 # It holds the arm's exits and stop repair. No venue order carries its coid, so
 # only an operator resolve settles it; "executed N" journals ``stop_qty`` N.
 UNLINKED_SELL_KIND = "unlinked_sell"
-_QTY_FIELD_FOR_INTENT = {"entry": "entry_qty", "exit": "exit_qty", "stop": "stop_qty", UNLINKED_SELL_KIND: "stop_qty"}
+# Obligation kind of a stop hold: an arm's stop whose own order record, read once
+# an exit or a close cancelled it, shows execution that no fill the journal
+# debited or the venue listed explains. The exit sells only what the record
+# leaves; the hold then keeps the arm's exits, Close, stop repair and stop raise
+# (and entries on the venue and mode) back, because the journal still counts
+# those units as owned. It settles once fills naming that stop are debited by
+# id for all of it, or by an operator resolve; "executed N" journals ``stop_qty``
+# N under the stop, and a fill of that stop listed later is then held for the
+# operator rather than debited a second time.
+UNLISTED_STOP_KIND = "unlisted_stop_execution"
+_QTY_FIELD_FOR_INTENT = {
+    "entry": "entry_qty",
+    "exit": "exit_qty",
+    "stop": "stop_qty",
+    UNLINKED_SELL_KIND: "stop_qty",
+    UNLISTED_STOP_KIND: "stop_qty",
+}
 # Tick detail key (M30.6) for a paper entry signal that the tick's two sizing
 # gates refused, so nothing was sent. ``insufficient_cash``: ``cash_for_cap`` is
 # below the pair's ``costmin``, so nothing is sized. ``minimum_not_met``: the
@@ -814,7 +830,12 @@ def tick(
             # While such a hold is unresolved, the stop is not raised either.
             # A resolved hold is settled: its fill is no longer reported.
             attribution = _attribution_holds(home, exits_held_by)
-            attribution_held = asserted_refused or bool(attribution)
+            # Execution of a cancelled stop that only its order record showed
+            # is still counted as owned by the journal: until fills naming the
+            # stop are debited for it, or an operator resolves it, nothing is
+            # sold, re-protected or raised for those units.
+            stops_unlisted = _unlisted_stop_holds(obligations_view, identity)
+            attribution_held = asserted_refused or bool(attribution) or bool(stops_unlisted)
             asserted_fills = [row for row in asserted_fills if row["hold"] in exits_held_by]
             # An earlier exit of this identity whose outcome is not settled may
             # have sold what the journal still records as owned, so nothing more
@@ -829,15 +850,13 @@ def tick(
             # again.
             repaired_stops = _unsettled_stops(obligations_view, identity)
             stops_unexplained = _unexplained_stops(home, repaired_stops, identity, arm_fills, stop_fills, stops_seen)
-            # The fills this tick debits of a repaired stop still unsettled are
-            # journaled with the order each executed (``stop_fill_explained``).
-            repaired_fills = [row for row in stop_fills if row["coid"] in {o.coid for o in repaired_stops}]
             exits_held = (
                 hold_refused
                 or bool(pair_unresolved)
                 or bool(stops_unexplained)
                 or bool(exits_held_by)
                 or bool(exits_pending)
+                or bool(stops_unlisted)
             )
             if pair_unresolved:
                 print(
@@ -859,6 +878,12 @@ def tick(
                 )
             if exits_pending:
                 print("exits held: an earlier exit's outcome is not settled yet", flush=True)
+            if stops_unlisted:
+                print(
+                    "exits held: a stop's order record showed execution no listed fill explains; "
+                    "held until the fill is listed or it is resolved in Operations",
+                    flush=True,
+                )
             if stops_unexplained:
                 print(
                     "exits held: a repaired stop executed what its listed fills do not explain yet; "
@@ -897,6 +922,8 @@ def tick(
             stop_price_unavailable = False
             ensure_stop_entry = ""
             exit_qty = Decimal(0)
+            # Stop holds this tick's exit committed (``_commit_unlisted_stop_holds``).
+            unlisted_held: list[str] = []
             # Set when the repair below falls back to an exit: nothing else is
             # sent for this pack in this tick.
             repair_exited = False
@@ -1276,30 +1303,57 @@ def tick(
                         exit_sell = None
                     else:
                         sellable, after, executed = cleared
-                        stop_sold = _stop_sold_since_cancel(
+                        sale = _stop_sold_since_cancel(
                             home,
                             identity,
                             arm_fills,
                             *_fills_named_as(venue_obj, after.recent_fills or [], armed.pair),
                             executed=executed,
                             baseline=baseline,
-                            debited=ownership.position_stop_qty + stop_fill_qty,
+                            requested=_stop_sizes(snap_orders, armed.pair),
+                            debited_rows=stop_fills,
+                            position_debit=ownership.position_stop_qty,
+                            bound=ownership.attributable_qty,
                         )
-                        if isinstance(stop_sold, str):
+                        stop_sold = Decimal(0)
+                        if isinstance(sale, str):
                             # A sell since the cancel may be this arm's stop, and
                             # neither the fills nor the balance can say: nothing
                             # is sold. The next tick reads the sell again.
                             pack_intent_refused[armed.pack_id] = OWNERSHIP_AMBIGUOUS
-                            print(f"exit held: {stop_sold}; checked again next tick", flush=True)
-                            exit_sell = None
-                        elif stop_sold >= owned or min(sellable, owned - stop_sold) <= 0:
-                            # The arm's stop sold what is owned as the exit began
-                            # (its fills say so even when other base arrived), or
-                            # the base the venue lost covers it. It is journaled
-                            # from the venue's fills, never sold again.
+                            print(f"exit held: {sale}; checked again next tick", flush=True)
                             exit_sell = None
                         else:
-                            exit_sell = min(sellable, owned - stop_sold)
+                            stop_sold = sale.sold
+                            try:
+                                # What only a stop's record shows is taken off this
+                                # exit, but the journal still counts it as owned:
+                                # it is held until fills naming the stop are
+                                # debited for it, or an operator resolves it.
+                                unlisted_held = _commit_unlisted_stop_holds(
+                                    home, armed, identity, sale.unlisted, bar_ts=bar_ts
+                                )
+                            except StoreError as exc:
+                                pack_intent_refused[armed.pack_id] = exc.code
+                                any_refused = True
+                                print(f"intent refused: {exc.code}", flush=True)
+                                exit_sell = None
+                            else:
+                                if unlisted_held:
+                                    print(
+                                        "exit: a stop's order record shows execution no listed fill explains; "
+                                        "it is held until the fill is listed or resolved in Operations",
+                                        flush=True,
+                                    )
+                                if stop_sold >= owned or min(sellable, owned - stop_sold) <= 0:
+                                    # The arm's stop sold what is owned as the exit
+                                    # began (its fills say so even when other base
+                                    # arrived), or the base the venue lost covers it.
+                                    # It is journaled from the venue's fills, never
+                                    # sold again.
+                                    exit_sell = None
+                                else:
+                                    exit_sell = min(sellable, owned - stop_sold)
                 else:
                     try:
                         venue_obj.cancel_stops(armed.pair)
@@ -1402,12 +1456,18 @@ def tick(
                     "exit_qty": str(exit_qty),
                     "stop_qty": str(stop_fill_qty),
                     **({"stop_fill_ids": stop_fill_ids} if stop_fill_ids else {}),
-                    **({"stop_fills": repaired_fills} if repaired_fills else {}),
+                    # Which stop each fill debited here executed (``stop_fill_explained``).
+                    **({"stop_fills": stop_fills} if stop_fills else {}),
                     **({"exits_held_by": exits_held_by} if exits_held_by else {}),
                     **({"stop_fills_held": asserted_fills} if asserted_fills else {}),
                     **({"exits_pending": exits_pending} if exits_pending else {}),
                     **({"sells_pair_unresolved": pair_unresolved} if pair_unresolved else {}),
                     **({"stops_unexplained": stops_unexplained} if stops_unexplained else {}),
+                    **(
+                        {"stops_unlisted": [*stops_unlisted, *(c for c in unlisted_held if c not in stops_unlisted)]}
+                        if stops_unlisted or unlisted_held
+                        else {}
+                    ),
                     "owned_qty_after": str(owned),
                     "entries_blocked": blocked,
                     "entries_paused": entries_suppressed,
@@ -1742,11 +1802,20 @@ def _settle_by_operator(
     field = _QTY_FIELD_FOR_INTENT.get(intent.kind or "")
     attributed = field is not None and None not in (intent.venue, intent.pack_id, intent.mode)
     accounted = Decimal(0)
+    stop_coid: str | None = None
     if attributed and intent.kind == "stop":
         # A repaired stop's fills may have been debited by any tick, by id:
         # what is accounted is what the journal's fills explain for it.
         identity = OwnershipIdentity(pack_id=intent.pack_id, venue=intent.venue, pair=intent.pair, mode=intent.mode)
         accounted = stop_fill_explained(home, identity).get(intent.coid, Decimal(0))
+    elif attributed and intent.kind == UNLISTED_STOP_KIND:
+        # Fills naming the held stop that a tick debited by id since the hold
+        # count, and so does what an interrupted resolve already journaled.
+        listed = _unlisted_stop_listed(home, intent)
+        if listed is None:
+            return OperatorResolveResult(code="obligations_unavailable")
+        stop_coid = listed[0]
+        accounted = listed[2] + _accounted_for(home, intent.coid, field)[0]
     elif attributed:
         accounted = _accounted_for(home, intent.coid, field)[0]
     store = OperationalStore(home / "ops.sqlite")
@@ -1780,6 +1849,10 @@ def _settle_by_operator(
         _journal_stop_record(
             intent, venue=intent.venue, journal=kb_journal.append, now=now, qty=filled - accounted, fill_ids=[]
         )
+    elif attributed and filled > accounted and stop_coid is not None:
+        # The same for a stop hold: the record names the stop, so a fill of it
+        # listed later is held for the operator, never debited a second time.
+        _journal_unlisted_stop_record(intent, stop_coid, journal=kb_journal.append, now=now, qty=filled - accounted)
     elif attributed and filled > accounted:
         _account_intent(
             home,
@@ -2033,7 +2106,8 @@ def _close_locked(
 
     base, _quote = _base_quote(pair)
     fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
-    _seen_stop_ids, stop_fill_qty = _stop_fills_for(home, identity, fills)
+    debited_rows = _stop_fill_rows(home, identity, fills)
+    stop_fill_qty = sum((Decimal(row["qty"]) for row in debited_rows), Decimal(0))
     journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
     if journal_qty > 0 and unresolved_sells:
         # The venue could not say which pair a sell was on, so it may be this
@@ -2073,7 +2147,7 @@ def _close_locked(
         sellable, after, executed = cancelled
 
         after_fills, after_unresolved = _fills_named_as(venue_obj, after.recent_fills or [], pair)
-        new_stop_qty = _stop_sold_since_cancel(
+        sale = _stop_sold_since_cancel(
             home,
             identity,
             fills,
@@ -2081,16 +2155,35 @@ def _close_locked(
             after_unresolved,
             executed=executed,
             baseline=baseline,
-            debited=ownership.position_stop_qty + stop_fill_qty,
+            requested=_stop_sizes(_snapshot_orders(snap), pair),
+            debited_rows=debited_rows,
+            position_debit=ownership.position_stop_qty,
+            bound=ownership.attributable_qty,
         )
-        if isinstance(new_stop_qty, str):
+        if isinstance(sale, str):
             # A sell that showed after the stop was cancelled may be this arm's
             # stop filling first, and the base balance cannot tell it from base
             # that arrived meanwhile, so nothing is sold. The stop stays
             # cancelled and new buys stay off; the next tick checks the sell
             # again and re-places the stop if it is needed.
-            print(f"close held: {new_stop_qty}", flush=True)
+            print(f"close held: {sale}", flush=True)
             return ClosePositionResult(code=CLOSE_HELD, effect="changed", mode=mode)
+        try:
+            # What only a stop's record shows comes off this close, but the
+            # journal still counts it as owned: it is held until fills naming
+            # the stop are debited for it, or an operator resolves it.
+            if _commit_unlisted_stop_holds(home, armed, identity, sale.unlisted, bar_ts=bar_ts):
+                print(
+                    "close: a stop's order record shows execution no listed fill explains; "
+                    "it is held until the fill is listed or resolved in Operations",
+                    flush=True,
+                )
+        except StoreError as exc:
+            # Nothing is sold: what the stop executed would not stay held. The
+            # stop stays cancelled and new buys stay off, as for a held close.
+            print(f"close held: intent refused: {exc.code}", flush=True)
+            return ClosePositionResult(code=CLOSE_HELD, effect="changed", mode=mode)
+        new_stop_qty = sale.sold
         if new_stop_qty > 0 and new_stop_qty >= owned and new_stop_qty < attributed:
             # The stop sold all the balance showed of the position, but the
             # journal attributes more. A balance short of the journal is no
@@ -2110,7 +2203,9 @@ def _close_locked(
             # Only the balance says nothing is left, and it cannot tell what took the base.
             _clear_closed_marker(home, armed, int(now))  # a refusal writes nothing
             return ClosePositionResult(code="nothing_to_close", mode=mode)
-    stop_fill_ids, stop_fill_qty = _stop_fills_for(home, identity, after_fills)
+    stop_fills = _stop_fill_rows(home, identity, after_fills)
+    stop_fill_ids = [row["id"] for row in stop_fills]
+    stop_fill_qty = sum((Decimal(row["qty"]) for row in stop_fills), Decimal(0))
     coid = coid_for(
         pack_id=armed.pack_id,
         pack_version=armed.pack_version,
@@ -2173,6 +2268,8 @@ def _close_locked(
             "exit_qty": str(sold),
             "stop_qty": str(stop_fill_qty),
             **({"stop_fill_ids": stop_fill_ids} if stop_fill_ids else {}),
+            # Which stop each fill executed (``stop_fill_explained``).
+            **({"stop_fills": stop_fills} if stop_fills else {}),
             "owned_qty_after": str(owned - sold),
             "entries_paused": True,
             "kill_switch": live_gate.kill_state(home).engaged,
@@ -2286,10 +2383,45 @@ def _stops_on(orders: list, pair: str) -> dict[str, Decimal | None]:
     }
 
 
+def _stop_sizes(orders: list, pair: str) -> dict[str, Decimal | None]:
+    """The same stops as ``_stops_on``: id to each one's requested size (``OpenOrder.qty``)."""
+    return {
+        str(o.id): getattr(o, "qty", None)
+        for o in orders
+        if getattr(o, "pair", None) == pair and getattr(o, "stop_price", None) is not None and getattr(o, "id", "")
+    }
+
+
 def _sellable_after(after: Any, *, base: str, owned: Decimal, external: Decimal) -> tuple[Decimal, Any] | str:
     """What may be sold once the stops are gone: ``owned``, less base the venue lost meanwhile."""
     sellable = min(owned, max(_snapshot_balances(after).get(base, Decimal(0)) - external, Decimal(0)))
     return sellable, after
+
+
+@dataclass(frozen=True)
+class _UnlistedStop:
+    """Execution of one of the arm's stops that only its order record shows; see ``_stop_sold_since_cancel``.
+
+    ``coid`` is the order coid the stop's fills name, ``order_ids`` its
+    orders, ``qty`` what their records executed beyond everything the journal
+    can attribute to that coid and every fill listed for it, and
+    ``explained`` what ``stop_fill_explained`` gives for that coid once the
+    fills counted here are debited by id. A fill of it debited later takes
+    ``stop_fill_explained`` beyond ``explained``.
+    """
+
+    coid: str
+    order_ids: tuple[str, ...]
+    qty: Decimal
+    explained: Decimal
+
+
+@dataclass(frozen=True)
+class _StopSale:
+    """What the arm's stops sold since the snapshot before the cancel, and what of it no fill shows."""
+
+    sold: Decimal
+    unlisted: tuple[_UnlistedStop, ...] = ()
 
 
 def _stop_sold_since_cancel(
@@ -2301,8 +2433,11 @@ def _stop_sold_since_cancel(
     *,
     executed: dict[str, tuple[str, Decimal]],
     baseline: dict[str, Decimal | None],
-    debited: Decimal,
-) -> Decimal | str:
+    requested: dict[str, Decimal | None],
+    debited_rows: list[dict],
+    position_debit: Decimal,
+    bound: Decimal,
+) -> _StopSale | str:
     """What this arm's stops sold between the snapshots before and after the cancel, or why it is not known.
 
     ``before`` holds the fills of the snapshot taken before the cancel, and
@@ -2317,25 +2452,39 @@ def _stop_sold_since_cancel(
     A missing fill never reads as nothing sold. ``executed`` holds, for each
     of the arm's stops that left the book, the order coid its fills name and
     what it executed in all, from the venue's own record of that order
-    (``cancel_stops``); ``baseline`` holds what each stop the snapshot
-    before showed on the pair had executed then (``OpenOrder.filled_qty``).
+    (``cancel_stops``); ``baseline`` and ``requested`` hold what each stop
+    the snapshot before showed on the pair had executed then
+    (``OpenOrder.filled_qty``) and its requested size (``OpenOrder.qty``).
     What a stop executed after that is sold since, whatever the fills list
     (one that could not be read, or has not caught up, lists less).
 
-    What the stops had executed by then is off what the caller owns only as
-    far as the journal took it off. ``debited`` is that: the stop quantity
-    the journal debited for the position held now
-    (``OwnershipProjection.position_stop_qty``) plus what this tick debits
-    from the fills the snapshot before listed. An identity holds one
-    position at a time, and its stops are raised in place, so that is
-    execution of these stops or of stops the position held before them.
-    Execution by then beyond ``debited`` is a fill no list has shown yet:
-    it is sold since too. For each coid the larger of what the records say
-    it sold since and the stop fills first seen after the cancel counts. A
-    stop with no baseline counts from nothing, so the caller can only sell
-    less. A record that shows less executed than the baseline leaves what
-    the stop sold not known: the reason is returned, and the caller sells
-    nothing.
+    What a stop had executed by then is off what the caller owns only as far
+    as the journal debited it for that stop. Two debits are matched to it:
+    - the stop fills this tick debits that name its coid (``debited_rows``,
+      from ``_stop_fill_rows``);
+    - a share of what the journal debited before, for the position held now
+      (``OwnershipProjection.position_stop_qty``, ``position_debit``). That
+      share is at most the stop's requested size less what the journal
+      attributes now (``bound``). The run places a stop for no more than the
+      journal attributed then, and only a stop's own debits lower the bound
+      while it rests (an exit cancels it first; an entry needs nothing
+      owned). So the share is never more than what the journal debited for
+      that stop, and another stop's debit never covers it. The position's
+      debit is shared once across the stops.
+    Execution by then beyond those is a fill no list has shown yet: it is
+    sold since too. For each coid the larger of what the records say it sold
+    since and the stop fills first seen after the cancel counts. A stop with
+    no baseline counts from nothing, and one with no requested size takes no
+    share, so the caller can only sell less. A record that shows less
+    executed than the baseline leaves what the stop sold not known: the
+    reason is returned, and the caller sells nothing.
+
+    What a stop's records executed beyond the debits matched to it and every
+    fill listed for it is returned as ``unlisted``. The journal debits a
+    stop's execution only by listed fill id, so it still counts those units
+    as owned: the caller holds them (``_commit_unlisted_stop_hold``) until
+    fills naming the stop are debited for all of it, or an operator resolves
+    it.
 
     A sell after the cancel the venue could not place on a pair, or a new
     sell on the pair it could not link to an order
@@ -2347,6 +2496,8 @@ def _stop_sold_since_cancel(
         return "the venue could not say which pair a sell was on"
     by_then: dict[str, Decimal] = {}
     by_total: dict[str, Decimal] = {}
+    by_size: dict[str, Decimal] = {}
+    orders: dict[str, list[str]] = {}
     for order_id, (coid, total) in executed.items():
         # A stop the snapshot before did not show, or showed without saying
         # what it had executed, counts from nothing: all it executed is taken
@@ -2356,25 +2507,44 @@ def _stop_sold_since_cancel(
             return "the venue's record of the strategy's stop shows less executed than the snapshot before"
         by_then[coid] = by_then.get(coid, Decimal(0)) + then
         by_total[coid] = by_total.get(coid, Decimal(0)) + total
-    # Only what the journal debited covers what the stops had executed before
-    # the snapshot; the rest of it is execution no fill has shown yet.
-    uncovered = max(debited, Decimal(0))
-    by_record: dict[str, Decimal] = {}
-    for coid in sorted(by_total):
-        covered = min(by_then[coid], uncovered)
-        uncovered -= covered
-        by_record[coid] = by_total[coid] - covered
+        size = requested.get(order_id)
+        if size is not None:
+            by_size[coid] = max(by_size.get(coid, Decimal(0)), size)
+        orders.setdefault(coid, []).append(order_id)
     seen = {getattr(f, "id", "") for f in before}
     new_fills = [f for f in after_fills if getattr(f, "id", "") not in seen]
     if _unrecorded_unlinked_sell(home, identity, new_fills):
         return "a sell on the pair since the stop was cancelled is not linked to an order"
+    by_tick: dict[str, Decimal] = {}
+    for row in debited_rows:
+        by_tick[row["coid"]] = by_tick.get(row["coid"], Decimal(0)) + Decimal(row["qty"])
     by_fills: dict[str, Decimal] = {}
     for row in _stop_fill_rows(home, identity, new_fills):
         by_fills[row["coid"]] = by_fills.get(row["coid"], Decimal(0)) + Decimal(row["qty"])
-    return sum(
-        (max(by_record.get(coid, Decimal(0)), by_fills.get(coid, Decimal(0))) for coid in {*by_record, *by_fills}),
-        Decimal(0),
-    )
+    pool = max(position_debit, Decimal(0))
+    sold = Decimal(0)
+    unlisted: list[_UnlistedStop] = []
+    explained: dict[str, Decimal] | None = None
+    for coid in sorted({*by_total, *by_fills}):
+        total, then = by_total.get(coid, Decimal(0)), by_then.get(coid, Decimal(0))
+        tick, listed = by_tick.get(coid, Decimal(0)), by_fills.get(coid, Decimal(0))
+        share = max(by_size[coid] - bound, Decimal(0)) if coid in by_size else Decimal(0)
+        earlier = min(max(then - tick, Decimal(0)), share, pool)
+        pool -= earlier
+        sold += max(total - min(then, tick) - earlier, listed)
+        missing = total - tick - earlier - listed
+        if coid in by_total and missing > 0:
+            if explained is None:
+                explained = stop_fill_explained(home, identity)
+            unlisted.append(
+                _UnlistedStop(
+                    coid=coid,
+                    order_ids=tuple(sorted(orders[coid])),
+                    qty=missing,
+                    explained=explained.get(coid, Decimal(0)) + tick + listed,
+                )
+            )
+    return _StopSale(sold=sold, unlisted=tuple(unlisted))
 
 
 def _own_order_coids(
@@ -2518,6 +2688,19 @@ def _resolve_obligations(
             # No venue order carries an exit hold's coid, so no lookup is made:
             # only an operator resolve settles it. It stays audited, once.
             if not intent.marked:
+                audit_needs_reconcile(store, coid=intent.coid)
+            continue
+        if intent.kind == UNLISTED_STOP_KIND:
+            # The stop's record is final and no lookup adds to it: the hold
+            # settles once the journal has debited fills naming the stop, by
+            # id, for all it holds (``_unlisted_stop_listed``). Otherwise it
+            # stays audited, once, for the operator.
+            listed = _unlisted_stop_listed(home, intent)
+            if listed is not None and listed[2] >= listed[1]:
+                kb_obligations.record_resolution(
+                    store, coid=intent.coid, outcome="filled", filled_qty=listed[1], evidence="stop_fill_listed"
+                )
+            elif not intent.marked:
                 audit_needs_reconcile(store, coid=intent.coid)
             continue
         outcome: OrderOutcome | None = None
@@ -2674,6 +2857,34 @@ def _journal_stop_record(intent, *, venue: str, journal, now: float, qty: Decima
             "pack": intent.pack_id,
             "bar_ts": int(intent.bar_ts or 0),
             "detail": detail,
+        }
+    )
+
+
+def _journal_unlisted_stop_record(intent, stop_coid: str, *, journal, now: float, qty: Decimal) -> None:
+    """Journal ``qty`` an operator asserted of a stop hold, under the hold (``resolved_coid``) and the stop.
+
+    No fill id backs it, so the record names the stop as ``stop_order_coid``
+    and ``asserted_stop_coids`` holds a fill of that stop listed later for
+    the operator instead of debiting it again.
+    """
+    journal(
+        {
+            "ts": int(now),
+            "kind": "tick",
+            "venue": intent.venue,
+            "pack": intent.pack_id,
+            "bar_ts": int(intent.bar_ts or 0),
+            "detail": {
+                "pair": intent.pair,
+                "mode": intent.mode,
+                "reason": RECONCILED_REASON,
+                "resolved_coid": intent.coid,
+                "entry_qty": "0",
+                "exit_qty": "0",
+                "stop_qty": str(qty),
+                "stop_order_coid": stop_coid,
+            },
         }
     )
 
@@ -3294,6 +3505,126 @@ def _commit_exit_hold(
         audit_needs_reconcile(store, coid=coid)
         return True
     return False
+
+
+def _unlisted_stop_coid(identity: OwnershipIdentity, stop_coid: str) -> str:
+    """The stop hold's coid: one per identity and stop order coid, stable across restarts.
+
+    A stop's coid names one order of it (the run never resends a coid), and
+    the hold is committed once that order is gone, so its record is final.
+    """
+    raw = f"{identity.pack_id}|{identity.venue}|{identity.pair}|{identity.mode}|{stop_coid}|{UNLISTED_STOP_KIND}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:18]
+
+
+def _commit_unlisted_stop_holds(
+    home: Path,
+    armed: kb_config.ArmedPack,
+    identity: OwnershipIdentity,
+    unlisted: tuple[_UnlistedStop, ...],
+    *,
+    bar_ts: int,
+) -> list[str]:
+    """Commit the never-sent stop hold (``UNLISTED_STOP_KIND``) of each stop in ``unlisted``; return their coids.
+
+    The body names the stop's coid and orders, the quantity only its record
+    shows (which bounds what an operator may assert executed), and what
+    ``stop_fill_explained`` gives for that coid without it: the hold settles
+    once fills naming the stop take that beyond it by the quantity
+    (``_unlisted_stop_listed``). A ``needs_reconcile`` marker lists it in
+    Operations and raises the critical alert once. A hold already
+    committed, resolved or not, is left as it is. ``StoreError`` propagates:
+    the caller then sells nothing.
+    """
+    if not unlisted:
+        return []
+    store = OperationalStore(home / "ops.sqlite")
+    if identity.mode == "live":
+        # A live hold is a live intent in the outbox; it holds, so it is
+        # committed even when the marker cannot be updated.
+        try:
+            live_marker.raise_marker(home, identity.venue, {live_marker.REASON_OUTBOX_INTENT})
+        except StoreError as exc:
+            print(f"live-state marker not updated: {exc.code}", flush=True)
+    coids: list[str] = []
+    for stop in unlisted:
+        coid = _unlisted_stop_coid(identity, stop.coid)
+        body = json.dumps(
+            {
+                "kind": UNLISTED_STOP_KIND,
+                "pair": identity.pair,
+                "qty": str(stop.qty),
+                "order_coid": stop.coid,
+                "order_ids": list(stop.order_ids),
+                "explained": str(stop.explained),
+                **_intent_identity(armed, bar_ts),
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        try:
+            Outbox(store).dispatch(coid, body, _never_send, mode=identity.mode, venue=identity.venue)
+        except _HoldNotSent:
+            audit_needs_reconcile(store, coid=coid)
+        coids.append(coid)
+    return coids
+
+
+def _unlisted_stop_holds(view: kb_obligations.ObligationsView, identity: OwnershipIdentity) -> list[str]:
+    """Coids of the unresolved stop holds (``UNLISTED_STOP_KIND``) of ``identity``."""
+    return [
+        o.coid
+        for o in view.unresolved
+        if o.kind == UNLISTED_STOP_KIND
+        and o.venue == identity.venue
+        and o.mode == identity.mode
+        and o.pair == identity.pair
+        and o.pack_id == identity.pack_id
+    ]
+
+
+def _hold_body(home: Path, coid: str) -> dict | None:
+    """The committed Outbox body of the never-sent hold ``coid``; None when it cannot be read."""
+    try:
+        rows = OperationalStore(home / "ops.sqlite").read_ledger()
+    except (StoreError, OSError):
+        return None
+    for _row_id, kind, payload in rows:
+        if kind != "outbox":
+            continue
+        try:
+            record = json.loads(payload)
+            body = json.loads(record.get("body") or "{}")
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            continue
+        if isinstance(record, dict) and record.get("coid") == coid and isinstance(body, dict):
+            return body
+    return None
+
+
+def _unlisted_stop_terms(body: dict | None) -> tuple[str, Decimal, Decimal] | None:
+    """A stop hold body's stop coid, held quantity and explained base; None when any cannot be read."""
+    if not isinstance(body, dict) or body.get("kind") != UNLISTED_STOP_KIND:
+        return None
+    stop_coid = body.get("order_coid")
+    try:
+        qty, base = Decimal(str(body.get("qty"))), Decimal(str(body.get("explained")))
+    except (InvalidOperation, ValueError):
+        return None
+    if not isinstance(stop_coid, str) or not stop_coid or not qty.is_finite() or not base.is_finite() or qty <= 0:
+        return None
+    return stop_coid, qty, base
+
+
+def _unlisted_stop_listed(home: Path, intent) -> tuple[str, Decimal, Decimal] | None:
+    """For a stop hold: its stop coid, held quantity, and how much of it fills debited by id since; None unread."""
+    terms = _unlisted_stop_terms(_hold_body(home, intent.coid))
+    if terms is None or None in (intent.pack_id, intent.venue, intent.mode, intent.pair):
+        return None
+    stop_coid, qty, base = terms
+    identity = OwnershipIdentity(pack_id=intent.pack_id, venue=intent.venue, pair=intent.pair, mode=intent.mode)
+    listed = stop_fill_explained(home, identity).get(stop_coid, Decimal(0)) - base
+    return stop_coid, qty, max(listed, Decimal(0))
 
 
 def _attribution_holds(home: Path, hold_coids: list[str]) -> list[str]:

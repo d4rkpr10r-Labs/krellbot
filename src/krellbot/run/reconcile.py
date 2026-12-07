@@ -225,17 +225,19 @@ def stop_fill_history(home: Path, identity: OwnershipIdentity) -> tuple[set[str]
 
 
 def asserted_stop_coids(home: Path, identity: OwnershipIdentity) -> set[str]:
-    """Return the repaired stops of ``identity`` whose journaled quantity no fill id backs.
+    """Return the stops of ``identity`` whose journaled quantity no fill id backs.
 
     A repaired stop's own record names it twice (``resolved_coid`` and
     ``entry_coid``). The record ``run._settle_by_operator`` writes for what
     an operator asserted beyond the stop's debited fills carries a positive
     ``stop_qty`` and no ``stop_fill_ids``: no fill tells which execution that
-    quantity covers. A later fill naming such a stop may be one the assertion
-    already counted, or a new one, so it is held for the operator instead of
-    being debited. The journal is durable, so the answer survives a restart.
-    Only records whose identity is established count, as in
-    ``stop_fill_history``.
+    quantity covers. What an operator asserted of a stop hold (execution of
+    a cancelled stop that only its order record showed) names the stop as
+    ``stop_order_coid`` the same way. A later fill naming such a stop may be
+    one the assertion already counted, or a new one, so it is held for the
+    operator instead of being debited. The journal is durable, so the answer
+    survives a restart. Only records whose identity is established count, as
+    in ``stop_fill_history``.
     """
     asserted: set[str] = set()
     expected = (identity.venue, identity.pair, identity.mode)
@@ -247,6 +249,14 @@ def asserted_stop_coids(home: Path, identity: OwnershipIdentity) -> set[str]:
             continue
         recorded = (_text(rec.get("venue")), _text(detail.get("pair")), _record_mode(detail))
         if recorded != expected:
+            continue
+        held = _text(detail.get("stop_order_coid"))
+        if held is not None:
+            # What an operator asserted of a stop hold (``run.UNLISTED_STOP_KIND``)
+            # names the stop the same way, with no fill id behind it.
+            qty = _qty(detail, "stop_qty")
+            if qty is not None and qty > 0 and not detail.get("stop_fill_ids") and detail.get("stop_fills") is None:
+                asserted.add(held)
             continue
         coid = _text(detail.get("resolved_coid"))
         if coid is None or coid != _text(detail.get("entry_coid")):
@@ -264,10 +274,10 @@ def stop_fill_explained(home: Path, identity: OwnershipIdentity) -> dict[str, De
 
     A repaired stop's own record (``resolved_coid``) explains its
     ``stop_qty`` for that coid: the fills it debited by id, or what the
-    operator asserted with no fill to name. A tick that debits a fill of a
-    repaired stop still unsettled lists it in ``detail.stop_fills`` as
-    ``{"id", "coid", "qty"}``: the fill id, the order it names and its
-    quantity. Each listed fill id counts once.
+    operator asserted with no fill to name. A tick or a close that debits
+    stop fills lists them in ``detail.stop_fills`` as ``{"id", "coid",
+    "qty"}``: the fill id, the order it names and its quantity. Each listed
+    fill id counts once.
 
     This is compared with what the venue's order record says executed, only
     to tell whether that execution is explained; nothing is debited from it.

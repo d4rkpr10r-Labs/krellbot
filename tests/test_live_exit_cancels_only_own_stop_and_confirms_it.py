@@ -53,6 +53,7 @@ from krellbot import journal as kb_journal
 from krellbot import run
 from krellbot.application import alerts
 from krellbot.config import ArmedPack, Config, save_config
+from krellbot.execution import obligations as kb_obligations
 from krellbot.pack.model import Candle
 from krellbot.release_policy import PaperOnlyReleaseError
 from krellbot.run.reconcile import OwnershipIdentity, project_ownership
@@ -198,7 +199,8 @@ class _KrakenBook(FakeKrakenTransport):
     open (``pending``). With ``fills_on_cancel`` the stop first executes that
     much, as a stop can between the tick's read and its cancel; with
     ``unlinked_fill`` that trade names an order Query Orders does not show.
-    A market sell executes in full, moves the balance and adds a trade. With
+    A market sell executes in full, moves the balance and adds a trade; a
+    stop-loss sell (a repaired stop) rests unexecuted. With
     ``arrives_on_cancel`` that much base lands in the account as the cancel
     is applied (a deposit, or another order settling), so the balance does
     not show what the stop sold. ``incomplete`` makes Get Open Orders answer
@@ -343,10 +345,25 @@ class _KrakenBook(FakeKrakenTransport):
             return {t: dict(r) for t, r in rows.items() if int(r.get("userref") or 0) == int(form["userref"])}
         return {t: dict(r) for t, r in rows.items()}
 
+    def stop_placements(self) -> list[Decimal]:
+        return [
+            Decimal(c.form["volume"])
+            for c in self.calls
+            if c.url.endswith("/AddOrder") and c.form.get("ordertype") == "stop-loss"
+        ]
+
     def _add_order(self, form: dict[str, str]) -> dict:
         self._txids += 1
         txid = f"OADD{self._txids:02d}-AAAAA-BBBBBB"
-        assert form.get("ordertype") == "market", "this suite only ever exits"
+        if form.get("ordertype") == "stop-loss":
+            # A repaired stop rests, unexecuted, under its cl_ord_id.
+            assert form.get("type") == "sell"
+            self.open_rows[txid] = {
+                **_kraken_stop(Decimal(form["volume"]), cl_ord_id=form.get("cl_ord_id")),
+                "stopprice": form["price"],
+            }
+            return {"error": [], "result": {"descr": {"order": f"sell {form['volume']}"}, "txid": [txid]}}
+        assert form.get("ordertype") == "market", "this suite only exits and re-protects"
         qty = Decimal(form["volume"])
         self.closed_rows[txid] = order_info(
             vol=form["volume"],
@@ -433,7 +450,8 @@ class _CoinbaseBook(FakeCoinbaseTransport):
     ``failure_reason`` (``ORDER_IS_FULLY_FILLED`` also executes the stop). With
     ``fills_on_cancel`` the stop first executes that much; with
     ``unlinked_fill`` that fill names an order List Orders does not show. A market IOC sell
-    executes in full, moves the balance and adds a fill. A request to the
+    executes in full, moves the balance and adds a fill; a stop-limit GTC sell
+    (a repaired stop) rests unexecuted. A request to the
     undocumented ``orders/cancel`` is recorded and answered as the generic
     fake answers any post, and changes nothing. ``incomplete`` makes List
     Orders filtered by product and status answer an incomplete page
@@ -542,6 +560,23 @@ class _CoinbaseBook(FakeCoinbaseTransport):
             CoinbaseCall(method="POST", url=url, headers=dict(headers), body=json.loads(json.dumps(body)))
         )
         coid = body["client_order_id"]
+        stop = body["order_configuration"].get("stop_limit_stop_limit_gtc")
+        if stop is not None:
+            # A repaired stop rests, unexecuted, under its client_order_id.
+            row = order_record(
+                client_order_id=coid,
+                status="OPEN",
+                filled_size="0",
+                base_size=stop["base_size"],
+                product_id=C_PAIR,
+                side="SELL",
+                stop_price=stop["stop_price"],
+            )
+            self.order_rows.append(row)
+            return {
+                "success": True,
+                "success_response": {"order_id": row["order_id"], "product_id": C_PAIR, "side": "SELL"},
+            }
         size = Decimal(body["order_configuration"]["market_market_ioc"]["base_size"])
         row = order_record(
             client_order_id=coid,
@@ -601,7 +636,19 @@ class _CoinbaseBook(FakeCoinbaseTransport):
         return [
             Decimal(c.body["order_configuration"]["market_market_ioc"]["base_size"])
             for c in self.calls
-            if c.method == "POST" and c.url.endswith("/orders") and c.body.get("side") == "SELL"
+            if c.method == "POST"
+            and c.url.endswith("/orders")
+            and c.body.get("side") == "SELL"
+            and "market_market_ioc" in c.body.get("order_configuration", {})
+        ]
+
+    def stop_placements(self) -> list[Decimal]:
+        return [
+            Decimal(c.body["order_configuration"]["stop_limit_stop_limit_gtc"]["base_size"])
+            for c in self.calls
+            if c.method == "POST"
+            and c.url.endswith("/orders")
+            and "stop_limit_stop_limit_gtc" in c.body.get("order_configuration", {})
         ]
 
     def status_of(self, client_order_id: str) -> str:
@@ -761,6 +808,35 @@ class _Live:
         identity = OwnershipIdentity(pack_id=PACK, venue=self.venue, pair=self.pair, mode="live")
         return project_ownership(self.home, identity).attributable_qty
 
+    def journal_the_entry_stops_sale(self, qty: Decimal) -> None:
+        """The entry's stop sold ``qty``; an earlier tick listed the fill and debited it by id."""
+        kb_journal.append(
+            {
+                "ts": 3,
+                "kind": "tick",
+                "venue": self.venue,
+                "pack": PACK,
+                "bar_ts": 3 * H,
+                "detail": {
+                    "pair": self.pair,
+                    "mode": "live",
+                    "reason": "flat",
+                    "entry_qty": "0",
+                    "exit_qty": "0",
+                    "stop_qty": str(qty),
+                    "stop_fill_ids": ["T-ENTRY-STOP-SALE"],
+                },
+            }
+        )
+        self.take_base(qty)
+
+    def take_base(self, qty: Decimal) -> None:
+        raise NotImplementedError
+
+    def stops_placed(self) -> list[Decimal]:
+        """What every stop the run sent (a repair) was for."""
+        return self.book.stop_placements()
+
 
 class _KrakenLive(_Live):
     venue, pair, qty = "kraken", K_PAIR, Decimal(5)
@@ -847,6 +923,12 @@ class _KrakenLive(_Live):
 
     def list_the_stops_earlier_fill(self, qty: Decimal) -> None:
         self.book.list_trade(self.arm_txid, qty, ordertype="stop-loss")
+
+    def size_the_arms_stop(self, qty: Decimal) -> None:
+        self.book.open_rows[self.arm_txid]["vol"] = str(qty)
+
+    def take_base(self, qty: Decimal) -> None:
+        self.book.balances[K_BASE] = str(Decimal(self.book.balances[K_BASE]) - qty)
 
     def base(self) -> Decimal:
         return Decimal(self.book.balances[K_BASE])
@@ -956,6 +1038,12 @@ class _CoinbaseLive(_Live):
 
     def list_the_stops_earlier_fill(self, qty: Decimal) -> None:
         self.book.list_fill(self._row(self.arm_client), qty)
+
+    def size_the_arms_stop(self, qty: Decimal) -> None:
+        self._row(self.arm_client)["order_configuration"]["stop_limit_stop_limit_gtc"]["base_size"] = str(qty)
+
+    def take_base(self, qty: Decimal) -> None:
+        self.book.balances[C_BASE] -= qty
 
     def base(self) -> Decimal:
         return self.book.balances[C_BASE]
@@ -1583,6 +1671,25 @@ def test_a_sell_since_the_cancel_that_names_no_known_order_holds_the_close(live_
 # ---- a missing execution read is never "the stop sold nothing" ----------------------------
 
 
+def _stop_holds(home: Path) -> list[kb_obligations.Obligation]:
+    return [o for o in kb_obligations.read_obligations(home).unresolved if o.kind == run.UNLISTED_STOP_KIND]
+
+
+def _held_for(home: Path, qty: Decimal) -> str:
+    """One stop hold (``run.UNLISTED_STOP_KIND``) is open, for ``qty``; its coid."""
+    [hold] = _stop_holds(home)
+    assert hold.qty == qty
+    return hold.coid
+
+
+def _settled_by_its_listed_fill(live: _Live, home: Path, hold: str, qty: Decimal) -> None:
+    """The fill was debited by id: the next tick settles the hold on it."""
+    assert live.tick((*AFTER, "9")) == 0
+    assert _stop_holds(home) == []
+    resolution = kb_obligations.read_resolution(home, hold)
+    assert (Decimal(resolution["filled_qty"]), resolution["evidence"]) == (qty, "stop_fill_listed")
+
+
 @VENUES
 def test_a_stop_fill_missing_from_the_first_fills_read_after_the_cancel_still_comes_off_the_exit(live_env, venue):
     """The stop executes part of the position as it is cancelled, the balance does not show it
@@ -1599,11 +1706,13 @@ def test_a_stop_fill_missing_from_the_first_fills_read_after_the_cancel_still_co
 
     assert live.sells() == [live.qty - filled], "only what the stop left is sold"
     assert live.base() == live.base_after_the_stop_and_the_mask(filled), "the external units are untouched"
+    hold = _held_for(live_env, filled)
 
     assert live.tick(AFTER) == 0  # the fill is listed now: the stop's fill and the exit settle once
 
     assert (live.owned(), live.sells()) == (0, [live.qty - filled])
     assert live.base() == live.base_after_the_stop_and_the_mask(filled)
+    _settled_by_its_listed_fill(live, live_env, hold, filled)
 
 
 @VENUES
@@ -1620,10 +1729,12 @@ def test_a_stop_fill_missing_from_the_first_fills_read_after_the_cancel_still_co
     assert (result.code, result.ok) == ("close_pending", True)
     assert live.sells() == [live.qty - filled]
     assert live.base() == live.base_after_the_stop_and_the_mask(filled)
+    hold = _held_for(live_env, filled)
 
     assert live.tick(AFTER) == 0  # the fill is listed now: the stop's fill and the close settle once
 
     assert (live.owned(), live.sells()) == (0, [live.qty - filled])
+    _settled_by_its_listed_fill(live, live_env, hold, filled)
 
 
 @VENUES
@@ -1640,10 +1751,12 @@ def test_a_stop_that_filled_before_the_cancel_with_its_fill_not_listed_leaves_th
     assert live.tick(EXIT) == 0
 
     assert (live.cancelled(), live.sells(), live.base()) == ([], [], EXTERNAL + live.qty)
+    hold = _held_for(live_env, live.qty)
 
     assert live.tick(AFTER) == 0  # the stop's fill is listed now and settles once
 
     assert (live.owned(), live.sells(), live.base()) == (0, [], EXTERNAL + live.qty)
+    _settled_by_its_listed_fill(live, live_env, hold, live.qty)
 
 
 @VENUES
@@ -1660,6 +1773,7 @@ def test_a_stop_that_filled_before_the_cancel_with_its_fill_not_listed_leaves_th
 
     assert (result.code, result.ok) == (run.CLOSED_BY_STOP, True)
     assert (live.cancelled(), live.sells(), live.base()) == ([], [], EXTERNAL + live.qty)
+    _held_for(live_env, live.qty)
 
 
 @VENUES
@@ -1676,11 +1790,13 @@ def test_a_stop_that_sold_part_before_the_tick_with_no_fill_listed_leaves_the_ex
 
     assert live.sells() == [live.qty - sold], "only what the stop left is sold"
     assert live.base() == EXTERNAL, "the external units are untouched"
+    hold = _held_for(live_env, sold)
 
     live.list_the_stops_earlier_fill(sold)
     assert live.tick(AFTER) == 0  # the stop's fill is listed now: the stop and the exit settle once
 
     assert (live.owned(), live.sells(), live.base()) == (0, [live.qty - sold], EXTERNAL)
+    _settled_by_its_listed_fill(live, live_env, hold, sold)
 
 
 @VENUES
@@ -1695,11 +1811,13 @@ def test_a_stop_that_sold_part_before_the_tick_with_no_fill_listed_leaves_the_cl
     assert (result.code, result.ok) == ("close_pending", True)
     assert live.sells() == [live.qty - sold]
     assert live.base() == EXTERNAL
+    hold = _held_for(live_env, sold)
 
     live.list_the_stops_earlier_fill(sold)
     assert live.tick(AFTER) == 0
 
     assert (live.owned(), live.sells(), live.base()) == (0, [live.qty - sold], EXTERNAL)
+    _settled_by_its_listed_fill(live, live_env, hold, sold)
 
 
 @VENUES
@@ -1717,6 +1835,8 @@ def test_a_stop_sale_an_earlier_tick_journaled_is_not_taken_off_the_exit_again(l
 
     assert live.sells() == [live.qty - sold]
     assert live.base() == EXTERNAL
+    assert _stop_holds(live_env) == [], "the debited sale is not held"
+    assert "stops_unlisted" not in _record_at(live_env, _bar_ts(EXIT))["detail"]
 
 
 @VENUES
@@ -1733,6 +1853,7 @@ def test_a_stop_sale_an_earlier_tick_journaled_is_not_taken_off_the_close_again(
     assert (result.code, result.ok) == ("close_pending", True)
     assert live.sells() == [live.qty - sold]
     assert live.base() == EXTERNAL
+    assert _stop_holds(live_env) == []
 
 
 def test_the_stop_quantity_debited_for_the_position_restarts_when_the_strategy_is_flat(home):
@@ -1779,3 +1900,150 @@ def test_a_cancelled_stop_whose_record_cannot_be_read_refuses_the_close(live_env
 
     assert (result.code, result.ok) == (run.STOP_CANCEL_FAILED, False)
     assert (live.sells(), live.base()) == ([], live.qty + EXTERNAL)
+
+
+# ---- execution only a stop's record shows is held until its fill is listed ---------------
+
+# The journal debits a stop's execution only by listed fill id. What a cancelled stop's
+# order record shows it executed beyond every fill listed for it, and beyond what the
+# journal debited for it, comes off the exit, but the journal still counts it as owned.
+# The run holds it (``run.UNLISTED_STOP_KIND``): nothing is sold, re-protected or raised
+# for the arm, and nothing enters, until fills naming the stop are debited for all of it
+# or an operator resolves it in Operations.
+
+LATER = (*AFTER, "9")  # neither enters nor exits
+LATER_STILL = (*LATER, "9")
+
+
+def _held_stop_coid(home: Path, hold: kb_obligations.Obligation) -> str:
+    return run._hold_body(home, hold.coid)["order_coid"]
+
+
+def _sell_part_of_the_stop_and_exit(live: _Live, home: Path) -> tuple[Decimal, kb_obligations.Obligation]:
+    """The stop sold 40% unlisted before the tick; the exit sells the rest and holds that 40%."""
+    live.only_the_arms_stop_rests()
+    sold = live.qty * Decimal("0.4")
+    live.sell_part_of_the_stop_before_the_tick(sold)
+    assert live.tick(EXIT) == 0
+    assert (live.sells(), live.base()) == ([live.qty - sold], EXTERNAL)
+    [hold] = _stop_holds(home)
+    assert (hold.qty, hold.pair, hold.venue, hold.mode) == (sold, live.pair, live.venue, "live")
+    return sold, hold
+
+
+@VENUES
+def test_a_stop_sale_no_fill_lists_holds_the_arm_until_an_operator_resolves_it(live_env, venue):
+    live = _live(live_env, venue)
+    sold, hold = _sell_part_of_the_stop_and_exit(live, live_env)
+
+    for closes in (AFTER, LATER):
+        assert live.tick(closes) == 0
+        detail = _record_at(live_env, _bar_ts(closes))["detail"]
+        assert detail["stops_unlisted"] == [hold.coid]
+    assert live.owned() == sold, "the journal still counts the stop's unlisted sale as owned"
+    assert live.stops_placed() == [], "no stop is placed for units the stop already sold"
+    assert (live.sells(), live.base()) == ([live.qty - sold], EXTERNAL), "nothing is sold twice"
+    assert [h.coid for h in _stop_holds(live_env)] == [hold.coid]
+    assert kb_obligations.read_obligations(live_env).blocks_entries(venue=venue, mode="live")
+
+    resolved = run.resolve_order_by_operator(
+        coid=hold.coid, outcome=run.OPERATOR_EXECUTED, executed_qty=str(sold), confirmation=hold.coid, home=live_env
+    )
+
+    assert resolved.code == "order_resolved"
+    assert live.owned() == 0
+    assert _stop_holds(live_env) == []
+    assert live.tick(LATER_STILL) == 0
+    assert "stops_unlisted" not in _record_at(live_env, _bar_ts(LATER_STILL))["detail"]
+    assert (live.sells(), live.stops_placed(), live.base()) == ([live.qty - sold], [], EXTERNAL)
+
+
+@VENUES
+def test_an_operator_may_not_assert_a_held_stop_sold_more_than_its_record_showed(live_env, venue):
+    live = _live(live_env, venue)
+    sold, hold = _sell_part_of_the_stop_and_exit(live, live_env)
+
+    resolved = run.resolve_order_by_operator(
+        coid=hold.coid,
+        outcome=run.OPERATOR_EXECUTED,
+        executed_qty=str(sold * 2),
+        confirmation=hold.coid,
+        home=live_env,
+    )
+
+    assert resolved.code == "executed_qty_above_requested"
+    assert [h.coid for h in _stop_holds(live_env)] == [hold.coid]
+
+
+@VENUES
+def test_a_held_stop_sale_settles_once_a_tick_debits_its_listed_fill(live_env, venue):
+    live = _live(live_env, venue)
+    sold, hold = _sell_part_of_the_stop_and_exit(live, live_env)
+    live.list_the_stops_earlier_fill(sold)
+
+    assert live.tick(AFTER) == 0  # the fill is listed: the tick debits it by id
+    assert live.owned() == 0
+    assert live.tick(LATER) == 0
+
+    assert _stop_holds(live_env) == []
+    resolution = kb_obligations.read_resolution(live_env, hold.coid)
+    assert (resolution["outcome"], Decimal(resolution["filled_qty"]), resolution["evidence"]) == (
+        "filled",
+        sold,
+        "stop_fill_listed",
+    )
+    assert (live.sells(), live.stops_placed(), live.base()) == ([live.qty - sold], [], EXTERNAL)
+
+
+@VENUES
+def test_a_fill_listed_after_an_operator_resolved_a_held_stop_sale_is_held_not_debited_again(live_env, venue):
+    live = _live(live_env, venue)
+    sold, hold = _sell_part_of_the_stop_and_exit(live, live_env)
+    stop_coid = _held_stop_coid(live_env, hold)
+    assert live.tick(AFTER) == 0
+    resolved = run.resolve_order_by_operator(
+        coid=hold.coid, outcome=run.OPERATOR_EXECUTED, executed_qty=str(sold), confirmation=hold.coid, home=live_env
+    )
+    assert resolved.code == "order_resolved"
+    live.list_the_stops_earlier_fill(sold)
+
+    assert live.tick(LATER) == 0
+
+    detail = _record_at(live_env, _bar_ts(LATER))["detail"]
+    assert [(row["coid"], Decimal(row["qty"])) for row in detail["stop_fills_held"]] == [(stop_coid, sold)]
+    assert not detail.get("stop_fill_ids"), "the fill the operator already counted is not debited again"
+    assert detail["exits_held_by"] == [row["hold"] for row in detail["stop_fills_held"]]
+    assert (live.sells(), live.stops_placed(), live.base()) == ([live.qty - sold], [], EXTERNAL)
+
+
+@VENUES
+def test_close_is_refused_while_a_stop_sale_is_held(live_env, venue):
+    live = _live(live_env, venue)
+    sold, _hold = _sell_part_of_the_stop_and_exit(live, live_env)
+    assert live.tick(AFTER) == 0  # the exit settles; the stop's sale stays held
+
+    result = live.close(AFTER)
+
+    assert (result.code, result.ok) == ("obligation_open", False)
+    assert (live.sells(), live.stops_placed(), live.base()) == ([live.qty - sold], [], EXTERNAL)
+
+
+@VENUES
+def test_an_earlier_stops_debit_never_covers_what_a_repaired_stop_sold_unlisted(live_env, venue):
+    """The entry's stop sold 40% of the position, listed and debited by an earlier tick. The stop
+    repaired after it rested for the 60% left and sold another 40% that no fill lists. The earlier
+    debit was for the entry's stop: the exit sells only the 20% left, and holds the repaired stop's."""
+    live = _live(live_env, venue, arm_stop="repaired")
+    live.only_the_arms_stop_rests()
+    part = live.qty * Decimal("0.4")
+    live.journal_the_entry_stops_sale(part)
+    live.size_the_arms_stop(live.qty - part)
+    live.sell_part_of_the_stop_before_the_tick(part)
+    assert live.owned() == live.qty - part
+
+    assert live.tick(EXIT) == 0
+
+    assert live.sells() == [live.qty - 2 * part]
+    assert live.base() == EXTERNAL, "the external units are untouched"
+    [hold] = _stop_holds(live_env)
+    assert (hold.qty, _held_stop_coid(live_env, hold)) == (part, _coid(venue, live.pair, "stop", 3 * H))
