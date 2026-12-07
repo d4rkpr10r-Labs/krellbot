@@ -598,6 +598,7 @@ def tick(
     home: Path | None = None,
     transport: Any | None = None,
     on_pack_completed: Callable[[str, str], None] | None = None,
+    tick_lock: TickLock | None = None,
 ) -> int:
     """Run one tick. Returns 0 on success, 1 on refusal.
 
@@ -606,6 +607,12 @@ def tick(
     keys). Tests inject a recording sink. `transport` defaults to a no-op
     so the CLI does not need to wire one; tests inject a spy to assert that
     telemetry calls happen (or do not happen) when expected.
+
+    `tick_lock` is the venue's `TickLock` when the caller already holds it:
+    `cli._tick_one_venue` takes it before it builds the venue, so the paper
+    wallet it loads cannot change before the tick saves it. The tick then
+    uses that lock and leaves releasing it to the caller. Without one the
+    tick takes the venue's lock itself, and refuses when another holder has it.
 
     Refusal order (the brief):
       1. live gate (A1) — refuses BEFORE any ``venue_obj`` attribute.
@@ -617,7 +624,7 @@ def tick(
     journal = journal_sink if journal_sink is not None else kb_journal.append
     now = clock() if clock is not None else _now_seconds()
 
-    lock = TickLock(home, venue)
+    lock = tick_lock if tick_lock is not None else TickLock(home, venue)
     if not lock.acquire():
         print("another tick running", flush=True)
         return 0
@@ -1431,7 +1438,8 @@ def tick(
             return 1
         return 0
     finally:
-        lock.release()
+        if tick_lock is None:
+            lock.release()
 
 
 # ---- status / journal tail ------------------------------------------------
