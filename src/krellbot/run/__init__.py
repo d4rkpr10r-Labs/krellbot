@@ -3732,6 +3732,9 @@ def _stop_cancel_path(home: Path, identity: OwnershipIdentity) -> Path:
 
 
 def _fsync_dir(path: Path) -> None:
+    """Flush a folder's entries, as ``paths.atomic_write`` does; Windows refuses ``os.open`` on a folder, so not there."""
+    if os.name == "nt":
+        return
     fd = os.open(path, os.O_RDONLY)
     try:
         os.fsync(fd)
