@@ -178,14 +178,15 @@ try {
   await page.getByRole('button', {name: 'Stop paper run', exact: true}).click();
   await expect(page.getByTestId('paper-status-empty')).toBeVisible();
   check('Stop updates the real paper run state', true);
-  await navigation.getByTestId('kbot-nav-more-toggle').click();
-  await expect(navigation.getByTestId('kbot-nav-more')).toBeVisible();
   for (const [view, label] of [
     ['research', 'Research'],
     ['studio', 'Strategy studio'],
     ['operations', 'Operations'],
     ['deployments', 'Deploy'],
   ]) {
+    // Picking a More destination closes the menu (M41.3), so open it before each one.
+    await navigation.getByTestId('kbot-nav-more-toggle').click();
+    await expect(navigation.getByTestId('kbot-nav-more')).toBeVisible();
     const button = navigation.locator(`[data-view="${view}"]`);
     await button.click();
     await expect(button).toHaveAttribute('aria-pressed', 'true');
