@@ -559,13 +559,25 @@ class CoinbaseVenue:
             stop_price=price_stop,
         )
 
-    def cancel_stops(self, pair: str, *, own: Collection[str] = (), seen: Collection[str] = ()) -> dict[str, Decimal]:
+    def cancel_stops(
+        self,
+        pair: str,
+        *,
+        own: Collection[str] = (),
+        seen: Collection[str] = (),
+        record: Callable[[dict[str, Decimal | None]], None] | None = None,
+    ) -> dict[str, Decimal]:
         """Cancel the stops resting on ``pair`` that belong to ``own``, confirm they are gone, say what they executed.
 
         ``own`` holds the arm's order coids: its entries and its repaired
         stops. Only the stops ``own_stops`` finds for them are cancelled, so a
         stop the person placed by hand stays, and with no ``own`` nothing is
-        read or sent. They go in one Cancel Orders request (``POST
+        read or sent. ``record``, when given, is called once that complete read
+        is done and before any cancel is sent, with the order id and requested
+        size of each stop about to be cancelled and each id of ``seen`` that
+        read no longer shows resting (size None): every order whose execution
+        this call goes on to read. If it raises, nothing is sent. They go in
+        one Cancel Orders request (``POST
         /api/v3/brokerage/orders/batch_cancel`` with ``order_ids``). Its reply
         has one ``results`` entry per order whose ``success`` says whether the
         cancel request was submitted. Unless every stop sent has a result with
@@ -593,6 +605,9 @@ class CoinbaseVenue:
         if not wanted:
             return {}
         stops, open_ids = self._own_stops(pair, wanted)
+        if record is not None:
+            left_first = {oid: None for oid in seen if oid and oid not in open_ids}
+            record({**left_first, **{order.id: order.qty for order, _coid in stops}})
         order_ids = [order.id for order, _coid in stops]
         if order_ids:
             reply = self._post(CANCEL_ORDERS_PATH, {"order_ids": order_ids})

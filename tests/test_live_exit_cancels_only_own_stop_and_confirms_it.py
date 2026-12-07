@@ -215,7 +215,10 @@ class _KrakenBook(FakeKrakenTransport):
     a stop can between the tick's read and its cancel. With ``hide_new_fills`` the
     first Get Trades History after a stop executes has no ``trades`` object.
     With ``hide_records`` Query Orders no longer shows the arm's stop once a
-    cancel has been applied.
+    cancel has been applied. A snapshot's Get Open Orders (the one that
+    follows a balance read) leaves out the txids in ``off_snapshot``, as a
+    stop that comes onto the book after the snapshot. A ``pending`` cancel is
+    remembered, and ``apply_pending_cancels`` applies it later.
     """
 
     def __init__(self, *, base: Decimal, open_rows: dict[str, dict], closed_rows: dict[str, dict]) -> None:
@@ -239,6 +242,8 @@ class _KrakenBook(FakeKrakenTransport):
         self.fills_before_cancel = False
         self.hide_new_fills = False
         self.hide_records = False
+        self.off_snapshot: set[str] = set()
+        self.pending_cancels: list[str] = []
         self._hide_trades = False
         self._after_balance = False
         self._cancel_applied = False
@@ -258,6 +263,8 @@ class _KrakenBook(FakeKrakenTransport):
             if self._now(self.incomplete):
                 return json.loads(json.dumps(self.incomplete_reply))
             rows = self._filtered(self.open_rows, form)
+            if unfiltered and after_balance:
+                rows = {txid: row for txid, row in rows.items() if txid not in self.off_snapshot}
             if self._now(self.ambiguous) and "cl_ord_id" not in form and "userref" not in form:
                 arm = self.open_rows.get(self.arm_txid) or self.closed_rows[self.arm_txid]
                 rows[self.arm_txid] = KRAKEN_AMBIGUOUS[self.ambiguous_shape]({**arm, "status": "open"})
@@ -303,6 +310,7 @@ class _KrakenBook(FakeKrakenTransport):
         if self.cancel == "refuse":
             return {"error": ["EService:Unavailable"]}
         if self.cancel == "pending":
+            self.pending_cancels.append(txid)
             return {"error": [], "result": {"count": 1, "pending": True}}
         row = self.open_rows.pop(txid, None)
         if row is None:
@@ -316,6 +324,14 @@ class _KrakenBook(FakeKrakenTransport):
         self.closed_rows[txid] = {**row, "status": "canceled", "vol_exec": str(executed)}
         self._cancel_applied = True
         return {"error": [], "result": {"count": 1}}
+
+    def apply_pending_cancels(self) -> None:
+        """Kraken applies each cancel it answered as pending: the order closes as cancelled."""
+        for txid in self.pending_cancels:
+            row = self.open_rows.pop(txid)
+            self.closed_rows[txid] = {**row, "status": "canceled"}
+        self.pending_cancels = []
+        self._cancel_applied = True
 
     def _execute(self, txid: str, qty: Decimal, *, ordertype: str) -> None:
         self._hide_trades = self.hide_new_fills and ordertype != "market"
@@ -469,7 +485,11 @@ class _CoinbaseBook(FakeCoinbaseTransport):
     and status (the one before the cancel). With ``hide_new_fills`` the
     first List Fills after a stop executes has no ``fills`` list. With
     ``hide_records`` List Orders' ``order_ids`` filter no longer shows the
-    arm's stop once a cancel has been applied.
+    arm's stop once a cancel has been applied. The snapshot's List Orders
+    (``OPEN``, no product) answers the stops whose ``client_order_id`` is in
+    ``off_page_one`` on a second page, which a snapshot does not read.
+    ``accepted_open`` submits a cancel but leaves the order ``OPEN``, as one
+    Coinbase has not applied yet; ``apply_pending_cancels`` applies it.
     """
 
     def __init__(self, *, base: Decimal, rows: list[dict]) -> None:
@@ -499,6 +519,8 @@ class _CoinbaseBook(FakeCoinbaseTransport):
         self.fills_before_cancel = False
         self.hide_new_fills = False
         self.hide_records = False
+        self.off_page_one: set[str] = set()
+        self.pending_cancels: list[str] = []
         self._hide_fills = False
         self._cancel_applied = False
 
@@ -528,6 +550,10 @@ class _CoinbaseBook(FakeCoinbaseTransport):
                 arm = next(dict(r) for r in self.order_rows if r["client_order_id"] == self.arm_client)
                 rows = [r for r in rows if r["client_order_id"] != self.arm_client]
                 rows.append(COINBASE_AMBIGUOUS[self.ambiguous_shape](json.loads(json.dumps(arm | {"status": "OPEN"}))))
+            if "order_status" in query and "product_ids" not in query and "order_ids" not in query:
+                later = [r for r in rows if r["client_order_id"] in self.off_page_one]
+                if later:
+                    return {"orders": [r for r in rows if r not in later], "has_next": True, "cursor": "page-2"}
             if "product_ids" in query and "order_status" in query and self._now(self.incomplete):
                 return {
                     "more_pages": {"orders": rows, "has_next": True, "cursor": "next-page"},
@@ -663,6 +689,12 @@ class _CoinbaseBook(FakeCoinbaseTransport):
             row = next((r for r in self.order_rows if r["order_id"] == order_id), None)
             if row is None or self.cancel == "omit":
                 continue
+            if self.cancel == "accepted_open":
+                self.pending_cancels.append(order_id)
+                results.append(
+                    {"success": True, "failure_reason": "UNKNOWN_CANCEL_FAILURE_REASON", "order_id": order_id}
+                )
+                continue
             if self.cancel in {"accept", "queued"}:
                 if self.fills_on_cancel > 0:
                     row["filled_size"] = str(Decimal(row.get("filled_size") or "0") + self.fills_on_cancel)
@@ -683,6 +715,13 @@ class _CoinbaseBook(FakeCoinbaseTransport):
                 self._execute(row, size)
             results.append({"success": False, "failure_reason": self.cancel, "order_id": order_id})
         return {"results": results}
+
+    def apply_pending_cancels(self) -> None:
+        """Coinbase applies each cancel it submitted but left open: the order is cancelled."""
+        for order_id in self.pending_cancels:
+            next(r for r in self.order_rows if r["order_id"] == order_id)["status"] = "CANCELLED"
+        self.pending_cancels = []
+        self._cancel_applied = True
 
     def _execute(self, row: dict, qty: Decimal) -> None:
         self._hide_fills = (
@@ -928,6 +967,17 @@ class _KrakenLive(_Live):
     def size_the_arms_stop(self, qty: Decimal) -> None:
         self.book.open_rows[self.arm_txid]["vol"] = str(qty)
 
+    def leave_the_arms_stop_off_the_snapshot(self) -> None:
+        """The snapshot does not show the arm's stop; the cancel's own complete read does."""
+        self.book.off_snapshot.add(self.arm_txid)
+
+    def accept_the_cancel_but_leave_the_stop_open(self) -> None:
+        self.book.cancel = "pending"
+
+    def apply_the_accepted_cancel(self) -> None:
+        self.book.apply_pending_cancels()
+        self.book.cancel = "accept"
+
     def take_base(self, qty: Decimal) -> None:
         self.book.balances[K_BASE] = str(Decimal(self.book.balances[K_BASE]) - qty)
 
@@ -1042,6 +1092,17 @@ class _CoinbaseLive(_Live):
 
     def size_the_arms_stop(self, qty: Decimal) -> None:
         self._row(self.arm_client)["order_configuration"]["stop_limit_stop_limit_gtc"]["base_size"] = str(qty)
+
+    def leave_the_arms_stop_off_the_snapshot(self) -> None:
+        """The snapshot reads only page one of ``OPEN`` orders; the arm's stop is on page two."""
+        self.book.off_page_one.add(self.arm_client)
+
+    def accept_the_cancel_but_leave_the_stop_open(self) -> None:
+        self.book.cancel = "accepted_open"
+
+    def apply_the_accepted_cancel(self) -> None:
+        self.book.apply_pending_cancels()
+        self.book.cancel = "accept"
 
     def take_base(self, qty: Decimal) -> None:
         self.book.balances[C_BASE] -= qty
@@ -2229,20 +2290,169 @@ def test_a_cancelled_stop_whose_record_still_cannot_be_read_keeps_the_arm_held(l
     assert (live.sells(), live.base()) == ([], live.qty + EXTERNAL)
 
 
+def _recorded_ids(home: Path) -> list[str]:
+    """The stop order ids the identity's stop cancel record names (none when there is none)."""
+    records = _cancel_records(home)
+    return json.loads(records[0].read_text())["order_ids"] if records else []
+
+
+def _record_ids_at_each_cancel(live: _Live, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """What the record named each time the venue was asked to cancel."""
+    seen: list[list[str]] = []
+    cancel = live.book._cancel
+
+    def recorded_then_cancel(*args, **kwargs):
+        seen.append(_recorded_ids(live.home))
+        return cancel(*args, **kwargs)
+
+    monkeypatch.setattr(live.book, "_cancel", recorded_then_cancel)
+    return seen
+
+
 @VENUES
-def test_a_stop_cancel_that_was_refused_leaves_nothing_held_once_the_stop_is_seen_resting(live_env, venue):
+def test_a_stop_only_the_cancels_own_read_finds_is_recorded_before_its_cancel_and_held_on_restart(
+    live_env, venue, monkeypatch
+):
+    live = _live(live_env, venue)
+    sold = _sell_part_of_the_stop(live)
+    live.leave_the_arms_stop_off_the_snapshot()
+    at_cancel = _record_ids_at_each_cancel(live, monkeypatch)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(run, "_commit_unlisted_stop_holds", _stop_here)
+        with pytest.raises(_Stopped):
+            live.tick(EXIT)
+    assert live.cancelled() == live.arm_cancel_ids()
+    assert at_cancel == [live.arm_cancel_ids()], "the stop is recorded before its cancel is sent"
+    assert (live.sells(), _stop_holds(live_env)) == ([], [])
+
+    assert live.tick(EXIT) == 0  # the run starts again on the same bar
+
+    hold = _held_for(live_env, sold)
+    assert _cancel_records(live_env) == []
+    assert (live.sells(), live.stops_placed()) == ([], []), "nothing is sold or re-protected while it is held"
+    assert live.base() == live.qty - sold + EXTERNAL
+    resolved = run.resolve_order_by_operator(
+        coid=hold, outcome=run.OPERATOR_EXECUTED, executed_qty=str(sold), confirmation=hold, home=live_env
+    )
+    assert resolved.code == "order_resolved"
+    assert live.tick(AFTER) == 0
+    assert live.stops_placed() == [live.qty - sold], "only what the arm still owns is re-protected"
+    assert (live.sells(), live.base()) == ([], live.qty - sold + EXTERNAL)
+
+
+@VENUES
+def test_a_close_that_stops_after_cancelling_a_stop_only_its_own_read_found_holds_it_when_retried(
+    live_env, venue, monkeypatch
+):
+    live = _live(live_env, venue)
+    sold = _sell_part_of_the_stop(live)
+    live.leave_the_arms_stop_off_the_snapshot()
+    at_cancel = _record_ids_at_each_cancel(live, monkeypatch)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(run, "_commit_unlisted_stop_holds", _stop_here)
+        with pytest.raises(_Stopped):
+            live.close()
+    assert at_cancel == [live.arm_cancel_ids()]
+    assert (live.sells(), _stop_holds(live_env)) == ([], [])
+
+    result = live.close()
+
+    assert (result.code, result.ok) == ("obligation_open", False)
+    _held_for(live_env, sold)
+    assert _cancel_records(live_env) == []
+    assert (live.sells(), live.base()) == ([], live.qty - sold + EXTERNAL)
+
+
+@VENUES
+def test_the_record_never_names_a_stop_the_person_placed(live_env, venue, monkeypatch):
+    live = _live(live_env, venue)
+    live.fail_cancel("refuse" if venue == "kraken" else "DUPLICATE_CANCEL_REQUEST")
+    at_cancel = _record_ids_at_each_cancel(live, monkeypatch)
+
+    assert live.tick(EXIT) == 0
+
+    assert at_cancel == [live.arm_cancel_ids()]
+    assert _recorded_ids(live_env) == live.arm_cancel_ids()
+    assert live.hand_stops_resting() == live.all_hand_stops()
+
+
+@VENUES
+def test_a_stop_whose_accepted_cancel_still_shows_it_resting_stays_recorded_until_it_leaves_the_book(live_env, venue):
+    live = _live(live_env, venue)
+    sold = _sell_part_of_the_stop(live)
+    live.accept_the_cancel_but_leave_the_stop_open()
+    assert live.tick(EXIT) == 0  # the cancel is accepted, but the stop still shows resting: the exit is held
+    assert live.arm_stop_resting()
+    assert (live.sells(), _recorded_ids(live_env)) == ([], live.arm_cancel_ids())
+
+    assert live.tick(AFTER) == 0  # the first read after it still shows the stop resting
+
+    detail = _record_at(live_env, _bar_ts(AFTER))["detail"]
+    assert (detail["intent_refused"], detail["stop_cancel_pending"]) == (run.STOP_CANCEL_UNRECONCILED, True)
+    assert _recorded_ids(live_env) == live.arm_cancel_ids(), "a stop shown resting is no proof it was not cancelled"
+    assert (live.sells(), live.stops_placed(), _stop_holds(live_env)) == ([], [], [])
+
+    live.apply_the_accepted_cancel()  # the venue applies the cancel; the stop leaves the book having sold `sold`
+    assert live.tick(LATER) == 0
+
+    hold = _held_for(live_env, sold)
+    assert _cancel_records(live_env) == []
+    assert (live.sells(), live.stops_placed()) == ([], []), "nothing is sold or re-protected for what it sold"
+    assert live.base() == live.qty - sold + EXTERNAL
+    resolved = run.resolve_order_by_operator(
+        coid=hold, outcome=run.OPERATOR_EXECUTED, executed_qty=str(sold), confirmation=hold, home=live_env
+    )
+    assert resolved.code == "order_resolved"
+    assert live.tick(LATER_STILL) == 0
+    assert live.stops_placed() == [live.qty - sold], "only what the arm still owns is re-protected"
+    assert (live.sells(), live.base()) == ([], live.qty - sold + EXTERNAL)
+
+
+@VENUES
+def test_a_stop_whose_cancel_was_refused_stays_recorded_while_it_rests_until_close_cancels_it(live_env, venue):
     live = _live(live_env, venue)
     live.fail_cancel("refuse" if venue == "kraken" else "DUPLICATE_CANCEL_REQUEST")
     assert live.tick(EXIT) == 0
-    assert len(_cancel_records(live_env)) == 1
+    assert _recorded_ids(live_env) == live.arm_cancel_ids()
 
     assert live.tick(AFTER) == 0
 
-    assert _cancel_records(live_env) == []
+    detail = _record_at(live_env, _bar_ts(AFTER))["detail"]
+    assert (detail["intent_refused"], detail["stop_cancel_pending"]) == (run.STOP_CANCEL_UNRECONCILED, True)
+    assert _recorded_ids(live_env) == live.arm_cancel_ids()
     assert _stop_holds(live_env) == []
-    assert "stop_cancel_pending" not in _record_at(live_env, _bar_ts(AFTER))["detail"]
-    assert live.arm_stop_resting()
+    assert live.arm_stop_resting(), "the stop still protects the position"
     assert (live.sells(), live.stops_placed(), live.base()) == ([], [], live.qty + EXTERNAL)
+
+    live.fail_cancel("accept")
+    result = live.close(AFTER)
+
+    assert (result.code, result.ok) == ("close_pending", True)
+    assert _cancel_records(live_env) == []
+    assert not live.arm_stop_resting()
+    assert live.hand_stops_resting() == live.all_hand_stops()
+    assert (live.sells(), live.base()) == ([live.qty], EXTERNAL)
+
+
+NEXT_EXIT = (*AFTER, "13", "10")  # the exit signal again, on bar 7
+
+
+@VENUES
+def test_the_next_exit_cancels_again_a_recorded_stop_that_still_rests_and_sells_only_what_it_left(live_env, venue):
+    live = _live(live_env, venue)
+    sold = _sell_part_of_the_stop(live)
+    live.accept_the_cancel_but_leave_the_stop_open()
+    assert live.tick(EXIT) == 0
+    assert live.tick(AFTER) == 0
+    assert _recorded_ids(live_env) == live.arm_cancel_ids()
+
+    live.fail_cancel("accept")  # the stop still rests; the venue now applies a cancel at once
+    assert live.tick(NEXT_EXIT) == 0
+
+    _held_for(live_env, sold)
+    assert _cancel_records(live_env) == []
+    assert live.sells() == [live.qty - sold], "the exit sells only what the stop left"
+    assert live.base() == EXTERNAL
 
 
 @VENUES

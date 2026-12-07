@@ -583,13 +583,25 @@ class KrakenVenue:
         form = build_stop_form(coid, lot, price, pair=pair)
         return self._place(ADD_ORDER, form, coid=coid, side="sell", qty=lot, stop=price)
 
-    def cancel_stops(self, pair: str, *, own: Collection[str] = (), seen: Collection[str] = ()) -> dict[str, Decimal]:
+    def cancel_stops(
+        self,
+        pair: str,
+        *,
+        own: Collection[str] = (),
+        seen: Collection[str] = (),
+        record: Callable[[dict[str, Decimal | None]], None] | None = None,
+    ) -> dict[str, Decimal]:
         """Cancel the stops resting on ``pair`` that belong to ``own``, confirm they are gone, say what they executed.
 
         ``own`` holds the arm's order coids: its entries and its repaired
         stops. Only the stops ``own_stops`` finds for them are cancelled, so a
         stop the person placed by hand stays, and with no ``own`` nothing is
-        read or cancelled. Cancel Order is sent for each txid
+        read or cancelled. ``record``, when given, is called once that read is
+        done and before any cancel is sent, with the txid and requested
+        volume of each stop about to be cancelled and each txid of ``seen``
+        that read no longer shows open (volume None): every order whose
+        execution this call goes on to read. If it raises, nothing is
+        cancelled. Cancel Order is sent for each txid
         (https://docs.kraken.com/api-reference/trading/cancel-order), never for
         the whole account. A refused cancel raises, as every private call does.
         Then the open orders are read again: if one of the arm's stops is still
@@ -612,6 +624,9 @@ class KrakenVenue:
         if not wanted:
             return {}
         stops, open_txids = self._own_stops(pair, wanted)
+        if record is not None:
+            left_first = {oid: None for oid in seen if oid and oid not in open_txids}
+            record({**left_first, **{order.id: order.qty for order, _client in stops}})
         for order, _client in stops:
             self._private(CANCEL_ORDER, {"txid": order.id})
         if stops:
