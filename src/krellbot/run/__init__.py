@@ -856,6 +856,15 @@ def tick(
             # this snapshot; the stop that rests stays, and the next tick checks
             # again.
             repaired_stops = _unsettled_stops(obligations_view, identity)
+            # The fills this tick debits are journaled with the order each
+            # executed (``stop_fill_explained``): a repaired stop's settle on
+            # them, and off paper so does a stop hold (``UNLISTED_STOP_KIND``).
+            # A paper record names only a repaired stop's, as it always has.
+            journaled_fills = (
+                stop_fills
+                if armed.mode != "paper"
+                else [row for row in stop_fills if row["coid"] in {o.coid for o in repaired_stops}]
+            )
             stops_unexplained = _unexplained_stops(home, repaired_stops, identity, arm_fills, stop_fills, stops_seen)
             exits_held = (
                 hold_refused
@@ -1463,8 +1472,7 @@ def tick(
                     "exit_qty": str(exit_qty),
                     "stop_qty": str(stop_fill_qty),
                     **({"stop_fill_ids": stop_fill_ids} if stop_fill_ids else {}),
-                    # Which stop each fill debited here executed (``stop_fill_explained``).
-                    **({"stop_fills": stop_fills} if stop_fills else {}),
+                    **({"stop_fills": journaled_fills} if journaled_fills else {}),
                     **({"exits_held_by": exits_held_by} if exits_held_by else {}),
                     **({"stop_fills_held": asserted_fills} if asserted_fills else {}),
                     **({"exits_pending": exits_pending} if exits_pending else {}),
@@ -2276,8 +2284,9 @@ def _close_locked(
             "exit_qty": str(sold),
             "stop_qty": str(stop_fill_qty),
             **({"stop_fill_ids": stop_fill_ids} if stop_fill_ids else {}),
-            # Which stop each fill executed (``stop_fill_explained``).
-            **({"stop_fills": stop_fills} if stop_fills else {}),
+            # Which stop each fill executed (``stop_fill_explained``), for a
+            # stop hold to settle on. A paper close records none, as before.
+            **({"stop_fills": stop_fills} if stop_fills and mode != "paper" else {}),
             "owned_qty_after": str(owned - sold),
             "entries_paused": True,
             "kill_switch": live_gate.kill_state(home).engaged,

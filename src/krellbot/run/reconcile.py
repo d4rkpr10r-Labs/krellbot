@@ -274,10 +274,10 @@ def stop_fill_explained(home: Path, identity: OwnershipIdentity) -> dict[str, De
 
     A repaired stop's own record (``resolved_coid``) explains its
     ``stop_qty`` for that coid: the fills it debited by id, or what the
-    operator asserted with no fill to name. A tick or a close that debits
-    stop fills lists them in ``detail.stop_fills`` as ``{"id", "coid",
-    "qty"}``: the fill id, the order it names and its quantity. Each listed
-    fill id counts once.
+    operator asserted with no fill to name. A tick or a close off paper
+    that debits stop fills lists them in ``detail.stop_fills`` as ``{"id",
+    "coid", "qty"}``: the fill id, the order it names and its quantity. A
+    paper tick lists only a repaired stop's. Each listed fill id counts once.
 
     This is compared with what the venue's order record says executed, only
     to tell whether that execution is explained; nothing is debited from it.
