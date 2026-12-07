@@ -649,6 +649,27 @@ class KrakenVenue:
             executed[txid] = (client, qty)
         return executed
 
+    def stop_records(
+        self, pair: str, *, own: Collection[str], order_ids: Collection[str]
+    ) -> dict[str, tuple[str, Decimal]]:
+        """What each of ``order_ids`` that proves to be the arm's executed in all; nothing is cancelled or sent.
+
+        For a run that stopped after it began cancelling the arm's stops on
+        ``pair`` and before it recorded what they executed: the caller passes
+        the stop txids its snapshot showed then that the book no longer shows.
+        Each is read through Query Orders Info, as ``cancel_stops`` reads the
+        orders that left the book, and is returned the same way: txid to the
+        order coid its fills name and its ``vol_exec``. One that is not the
+        arm's (its chain names no coid of ``own``) is left out. A record Query
+        Orders does not show, one still working, or one without a readable
+        ``vol_exec`` raises ``RuntimeError``: what that stop sold is not known.
+        """
+        wanted = {coid for coid in own if coid}
+        txids = {txid for txid in order_ids if txid}
+        if not wanted or not txids:
+            return {}
+        return self._executed({}, txids, wanted)
+
     def own_stops(self, pair: str, own: Collection[str]) -> list[OpenOrder]:
         """The stops still open on ``pair`` whose client reference is one of ``own``.
 

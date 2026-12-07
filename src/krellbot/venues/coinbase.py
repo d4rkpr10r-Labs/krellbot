@@ -633,6 +633,28 @@ class CoinbaseVenue:
             executed[order_id] = (coid, qty)
         return executed
 
+    def stop_records(
+        self, pair: str, *, own: Collection[str], order_ids: Collection[str]
+    ) -> dict[str, tuple[str, Decimal]]:
+        """What each of ``order_ids`` that proves to be the arm's executed in all; nothing is cancelled or sent.
+
+        For a run that stopped after it began cancelling the arm's stops on
+        ``pair`` and before it recorded what they executed: the caller passes
+        the stop order ids its snapshot showed then that no longer rest. Each
+        record is read through List Orders' ``order_ids`` filter, as
+        ``cancel_stops`` reads the orders that left the book, and is returned
+        the same way: order id to the order coid its fills name and its
+        ``filled_size``. One whose ``client_order_id`` belongs to no coid of
+        ``own`` is left out. A record the bounded lookup does not show, one
+        whose status is not final, or one without a readable ``filled_size``
+        raises ``RuntimeError``: what that stop sold is not known.
+        """
+        wanted = {coid for coid in own if coid}
+        ids = {oid for oid in order_ids if oid}
+        if not wanted or not ids:
+            return {}
+        return self._executed({}, ids, wanted)
+
     def own_stops(self, pair: str, own: Collection[str]) -> list[OpenOrder]:
         """The stops still resting on ``pair`` whose ``client_order_id`` belongs to ``own``.
 

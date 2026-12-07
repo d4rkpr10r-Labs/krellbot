@@ -139,6 +139,14 @@ class _KrakenBook(FakeKrakenTransport):
             self.calls.append(KrakenCall(url=url, form=dict(form), headers=dict(headers)))
             asked = [txid for txid in str(form.get("txid", "")).split(",") if txid]
             return {"error": [], "result": {txid: self.orders[txid] for txid in asked if txid in self.orders}}
+        if endpoint == "CancelOrder":
+            txid = str(form.get("txid", ""))
+            was_open = txid in self._book("open")
+            reply = super().post(url, form, headers)
+            if was_open and txid not in self._book("open") and txid in self.orders:
+                # A cancel the book applied shows in the order's own record too, as on Kraken.
+                self.orders[txid] = {**self.orders[txid], "status": "canceled"}
+            return reply
         return super().post(url, form, headers)
 
 

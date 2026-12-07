@@ -51,12 +51,13 @@ from fakes.live_grant import write_grant
 
 from krellbot import journal as kb_journal
 from krellbot import run
-from krellbot.application import alerts
+from krellbot.application import alerts, operations
 from krellbot.config import ArmedPack, Config, save_config
 from krellbot.execution import obligations as kb_obligations
 from krellbot.pack.model import Candle
 from krellbot.release_policy import PaperOnlyReleaseError
 from krellbot.run.reconcile import OwnershipIdentity, project_ownership
+from krellbot.storage.database import StoreFull
 from krellbot.venues.coinbase import CoinbaseVenue
 from krellbot.venues.kraken import KrakenVenue
 
@@ -2047,3 +2048,224 @@ def test_an_earlier_stops_debit_never_covers_what_a_repaired_stop_sold_unlisted(
     assert live.base() == EXTERNAL, "the external units are untouched"
     [hold] = _stop_holds(live_env)
     assert (hold.qty, _held_stop_coid(live_env, hold)) == (part, _coid(venue, live.pair, "stop", 3 * H))
+
+
+# ---- an operator confirms only what a held stop's record showed --------------------------
+
+# A stop hold keeps back what the stop's own order record showed it executed. Resolving it
+# as not executed, or as less, would count units the stop already sold as owned again: the
+# next tick would place a stop for them and Close would sell them out of the external units.
+
+
+@VENUES
+@pytest.mark.parametrize("answer", ["not_executed", "less"])
+def test_an_operator_may_not_retire_a_held_stop_sale_as_not_executed_or_below_its_record(live_env, venue, answer):
+    live = _live(live_env, venue)
+    sold, hold = _sell_part_of_the_stop_and_exit(live, live_env)
+
+    if answer == "not_executed":
+        resolved = run.resolve_order_by_operator(
+            coid=hold.coid, outcome=run.OPERATOR_NOT_EXECUTED, confirmation=hold.coid, home=live_env
+        )
+    else:
+        resolved = run.resolve_order_by_operator(
+            coid=hold.coid,
+            outcome=run.OPERATOR_EXECUTED,
+            executed_qty=str(sold / 2),
+            confirmation=hold.coid,
+            home=live_env,
+        )
+
+    assert resolved.code == "executed_below_stop_record"
+    assert [h.coid for h in _stop_holds(live_env)] == [hold.coid], "the hold stays"
+    for closes in (AFTER, LATER):
+        assert live.tick(closes) == 0
+    assert live.owned() == sold, "the journal still counts the held sale as owned, and the hold stays"
+    assert [h.coid for h in _stop_holds(live_env)] == [hold.coid]
+    assert live.stops_placed() == [], "no stop is placed for units the stop already sold"
+    assert (live.sells(), live.base()) == ([live.qty - sold], EXTERNAL)
+    result = live.close(LATER)
+    assert (result.code, result.ok) == ("obligation_open", False)
+    assert (live.sells(), live.base()) == ([live.qty - sold], EXTERNAL), "Close sells none of the external units"
+
+
+@VENUES
+def test_operations_shows_a_held_stop_sale_with_its_stop_orders_and_the_quantity_its_record_showed(live_env, venue):
+    live = _live(live_env, venue)
+    sold, hold = _sell_part_of_the_stop_and_exit(live, live_env)
+
+    rows = {row["client_order_id"]: row for row in operations.list_unresolved_orders(live_env, now=NOW)}
+
+    assert rows[hold.coid]["held_stop"] == {
+        "stop_order_id": _held_stop_coid(live_env, hold),
+        "order_ids": live.arm_cancel_ids(),
+        "qty": format(sold, "f"),
+    }
+    assert "held_fill" not in rows[hold.coid]
+    assert [coid for coid, row in rows.items() if "held_stop" in row] == [hold.coid]
+
+
+# ---- the stops a cancel takes off the book are recorded before it --------------------------
+
+# Before an exit or Close cancels the arm's stops it records them, one file per identity
+# under ``run.STOP_CANCEL_DIR``, and removes the record once what they executed is held.
+# A run that stops in between, or a hold that cannot be written, leaves the record: the
+# next tick (or Close) reads each recorded stop's own order record and holds what it
+# executed before anything is sold, re-protected or raised for the arm.
+
+
+class _Stopped(BaseException):
+    """The process stops here: none of the run's handlers catches it."""
+
+
+def _stop_here(*_args, **_kwargs):
+    raise _Stopped
+
+
+def _no_store(*_args, **_kwargs):
+    raise StoreFull("disk full")
+
+
+def _cancel_records(home: Path) -> list[Path]:
+    folder = home / run.STOP_CANCEL_DIR
+    return sorted(folder.iterdir()) if folder.is_dir() else []
+
+
+def _sell_part_of_the_stop(live: _Live) -> Decimal:
+    """The stop sold 40% before the tick and still rests for the rest; no fill lists the sale."""
+    live.only_the_arms_stop_rests()
+    sold = live.qty * Decimal("0.4")
+    live.sell_part_of_the_stop_before_the_tick(sold)
+    return sold
+
+
+@VENUES
+def test_a_run_that_stops_after_the_exit_cancels_the_stop_holds_what_it_sold_on_restart(live_env, venue, monkeypatch):
+    live = _live(live_env, venue)
+    sold = _sell_part_of_the_stop(live)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(run, "_commit_unlisted_stop_holds", _stop_here)
+        with pytest.raises(_Stopped):
+            live.tick(EXIT)
+    assert live.cancelled() == live.arm_cancel_ids()
+    assert not live.arm_stop_resting(), "the stop is off the book and its sale is not held"
+    assert (live.sells(), _stop_holds(live_env)) == ([], [])
+    assert len(_cancel_records(live_env)) == 1
+
+    assert live.tick(EXIT) == 0  # the run starts again on the same bar
+
+    hold = _held_for(live_env, sold)
+    assert run._hold_body(live_env, hold)["order_coid"] == _coid(venue, live.pair, "entry", ENTRY_BAR)
+    assert _cancel_records(live_env) == []
+    assert (live.sells(), live.stops_placed()) == ([], []), "nothing is sold or re-protected while it is held"
+    assert live.base() == live.qty - sold + EXTERNAL
+    assert _record_at(live_env, _bar_ts(EXIT))["detail"]["stops_unlisted"] == [hold]
+
+    resolved = run.resolve_order_by_operator(
+        coid=hold, outcome=run.OPERATOR_EXECUTED, executed_qty=str(sold), confirmation=hold, home=live_env
+    )
+    assert resolved.code == "order_resolved"
+    assert live.tick(AFTER) == 0
+    assert live.owned() == live.qty - sold
+    assert live.stops_placed() == [live.qty - sold], "only what the arm still owns is re-protected"
+    assert (live.sells(), live.base()) == ([], live.qty - sold + EXTERNAL)
+
+
+@VENUES
+def test_a_close_that_stops_after_it_cancels_the_stop_holds_what_it_sold_when_retried(live_env, venue, monkeypatch):
+    live = _live(live_env, venue)
+    sold = _sell_part_of_the_stop(live)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(run, "_commit_unlisted_stop_holds", _stop_here)
+        with pytest.raises(_Stopped):
+            live.close()
+    assert live.cancelled() == live.arm_cancel_ids()
+    assert (live.sells(), _stop_holds(live_env)) == ([], [])
+
+    result = live.close()
+
+    assert (result.code, result.ok) == ("obligation_open", False)
+    _held_for(live_env, sold)
+    assert _cancel_records(live_env) == []
+    assert (live.sells(), live.base()) == ([], live.qty - sold + EXTERNAL)
+
+
+@VENUES
+def test_a_stop_sale_whose_hold_cannot_be_written_is_held_by_the_next_tick(live_env, venue, monkeypatch):
+    live = _live(live_env, venue)
+    sold = _sell_part_of_the_stop(live)
+    with monkeypatch.context() as broken:
+        broken.setattr(run, "_commit_unlisted_stop_holds", _no_store)
+        assert live.tick(EXIT) == 1
+    detail = _record_at(live_env, _bar_ts(EXIT))["detail"]
+    assert (detail["intent_refused"], detail["stop_cancel_pending"], detail["exit_qty"]) == ("store_full", True, "0")
+    assert (live.sells(), _stop_holds(live_env)) == ([], [])
+    assert len(_cancel_records(live_env)) == 1
+
+    assert live.tick(AFTER) == 0
+
+    hold = _held_for(live_env, sold)
+    assert _cancel_records(live_env) == []
+    assert live.stops_placed() == [], "no stop is placed for the units the cancelled stop sold"
+    assert (live.sells(), live.base()) == ([], live.qty - sold + EXTERNAL)
+    assert _record_at(live_env, _bar_ts(AFTER))["detail"]["stops_unlisted"] == [hold]
+
+
+@VENUES
+def test_a_cancelled_stop_whose_record_still_cannot_be_read_keeps_the_arm_held(live_env, venue):
+    live = _live(live_env, venue)
+    live.hide_the_stops_record_after_the_cancel()
+    assert live.tick(EXIT) == 0
+    assert len(_cancel_records(live_env)) == 1
+
+    assert live.tick(AFTER) == 0
+
+    detail = _record_at(live_env, _bar_ts(AFTER))["detail"]
+    assert (detail["intent_refused"], detail["stop_cancel_pending"]) == (run.STOP_CANCEL_UNRECONCILED, True)
+    assert len(_cancel_records(live_env)) == 1
+    assert (live.sells(), live.stops_placed(), _stop_holds(live_env)) == ([], [], [])
+    result = live.close(AFTER)
+    assert (result.code, result.ok) == (run.STOP_CANCEL_UNRECONCILED, False)
+    assert (live.sells(), live.base()) == ([], live.qty + EXTERNAL)
+
+
+@VENUES
+def test_a_stop_cancel_that_was_refused_leaves_nothing_held_once_the_stop_is_seen_resting(live_env, venue):
+    live = _live(live_env, venue)
+    live.fail_cancel("refuse" if venue == "kraken" else "DUPLICATE_CANCEL_REQUEST")
+    assert live.tick(EXIT) == 0
+    assert len(_cancel_records(live_env)) == 1
+
+    assert live.tick(AFTER) == 0
+
+    assert _cancel_records(live_env) == []
+    assert _stop_holds(live_env) == []
+    assert "stop_cancel_pending" not in _record_at(live_env, _bar_ts(AFTER))["detail"]
+    assert live.arm_stop_resting()
+    assert (live.sells(), live.stops_placed(), live.base()) == ([], [], live.qty + EXTERNAL)
+
+
+@VENUES
+def test_an_exit_that_cannot_record_the_stops_it_would_cancel_cancels_and_sells_nothing(live_env, venue):
+    live = _live(live_env, venue)
+    (live_env / run.STOP_CANCEL_DIR).write_text("")  # a file where the record's folder goes
+
+    assert live.tick(EXIT) == 1
+
+    assert _record_at(live_env, _bar_ts(EXIT))["detail"]["intent_refused"] == run.StopCancelUnwritable.code
+    assert live.cancelled() == []
+    assert live.arm_stop_resting(), "the stop still protects the position"
+    assert (live.sells(), live.base()) == ([], live.qty + EXTERNAL)
+
+
+@VENUES
+def test_a_close_that_cannot_record_the_stops_it_would_cancel_cancels_and_sells_nothing(live_env, venue):
+    live = _live(live_env, venue)
+    (live_env / run.STOP_CANCEL_DIR).write_text("")
+
+    result = live.close()
+
+    assert (result.code, result.ok) == (run.StopCancelUnwritable.code, False)
+    assert live.cancelled() == []
+    assert live.arm_stop_resting()
+    assert (live.sells(), live.base()) == ([], live.qty + EXTERNAL)
