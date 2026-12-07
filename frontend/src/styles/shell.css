@@ -93,28 +93,33 @@
 .kbot-shell button,
 .kbot-shell input,
 .kbot-shell select,
-.kbot-shell textarea {
+.kbot-shell textarea,
+.kbot-jobs__portal button {
   font: inherit;
   color: inherit;
 }
 
-.kbot-shell button {
+.kbot-shell button,
+.kbot-jobs__portal button {
   cursor: pointer;
 }
 
-.kbot-shell button:disabled {
+.kbot-shell button:disabled,
+.kbot-jobs__portal button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.kbot-shell :focus-visible {
+.kbot-shell :focus-visible,
+.kbot-jobs__portal :focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
 /* Text and links get a rounded ring; a button's ring follows its own
    shape, so a focused pill stays a pill. */
-.kbot-shell :focus-visible:where(:not(button)) {
+.kbot-shell :focus-visible:where(:not(button)),
+.kbot-jobs__portal :focus-visible:where(:not(button)) {
   border-radius: 4px;
 }
 
@@ -218,6 +223,11 @@
   padding: 0 var(--space-2);
 }
 
+/* The wordmark sits on no box: no line, no fill (M41.3). */
+.kbot-shell .kbot-shell__brandbar .kbot-shell__brand {
+  border: 0;
+}
+
 /* ============ status strip ============ */
 
 .kbot-status {
@@ -266,9 +276,9 @@
 }
 
 .kbot-nav__item {
-  background: transparent !important;
+  background: transparent;
   color: var(--muted);
-  border: 0 !important;
+  border: 0;
   border-radius: var(--radius-control);
   padding: 8px 14px;
   min-height: 36px;
@@ -280,12 +290,12 @@
 
 .kbot-nav__item:hover {
   color: var(--text);
-  background: color-mix(in srgb, var(--panel) 40%, transparent) !important;
+  background: color-mix(in srgb, var(--panel) 40%, transparent);
 }
 
 .kbot-nav__item--active {
   color: var(--text);
-  background: transparent !important;
+  background: transparent;
   box-shadow: inset 0 -2px 0 var(--seafoam);
 }
 
@@ -465,8 +475,9 @@
  * looks on the calm views.
  */
 
-/* secondary: the default ghost pill */
-.kbot-shell button,
+/* secondary: the default ghost pill. The Jobs drawer is portaled to
+ * <body>, so it names its own root (M41.3). */
+:is(.kbot-shell, .kbot-jobs__portal) button,
 .kbot-first-run-wizard :is(.kbot-first-run-wizard__primary, .kbot-first-run-wizard__secondary) {
   display: inline-flex;
   align-items: center;
@@ -488,7 +499,7 @@
 }
 
 /* primary: the one filled pill on a view */
-.kbot-shell :is(button[class*="--primary"], button[class*="__primary"], button.app-home__cta),
+:is(.kbot-shell, .kbot-jobs__portal) :is(button[class*="--primary"], button[class*="__primary"], button.app-home__cta),
 .kbot-first-run-wizard .kbot-first-run-wizard__primary {
   border-color: var(--action-primary-bg);
   background: var(--action-primary-bg);
@@ -497,7 +508,7 @@
 }
 
 /* destructive: a ghost pill in the danger tones */
-.kbot-shell :is(button[class*="--danger"], button[class*="__danger"], button[class*="--destructive"]) {
+:is(.kbot-shell, .kbot-jobs__portal) :is(button[class*="--danger"], button[class*="__danger"], button[class*="--destructive"]) {
   border-color: var(--danger-border);
   color: var(--danger-text);
 }
@@ -521,7 +532,8 @@
   font-size: var(--font-size-sm);
 }
 
-.kbot-shell button:hover:not(:disabled) {
+.kbot-shell button:hover:not(:disabled),
+.kbot-jobs__portal button:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--seafoam) 40%, var(--line));
 }
 
@@ -1110,13 +1122,14 @@
     font-size: var(--font-size-xs);
   }
 
+  /* The strip scrolls inside itself; the nav stays unclipped so More's
+   * menu can open under it. */
   .kbot-shell__brandbar .kbot-shell__nav-root {
     order: 5;
     flex: 0 0 auto;
     width: 100%;
     min-width: 0;
     max-width: 100%;
-    overflow: hidden;
   }
 
   /* Reachable controls with >=44px touch targets on narrow screens: the

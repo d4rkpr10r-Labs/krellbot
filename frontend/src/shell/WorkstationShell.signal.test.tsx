@@ -201,6 +201,11 @@ describe("WorkstationShell — Signal shell composition (KRELL-SIGNAL-20261010)"
     renderShell();
     expect(screen.queryByTestId("app-home")).toBeNull();
     expect(screen.getByTestId("studio-node-count").textContent).toBe("200");
+    // More stays shut on a deep link; its toggle marks the More view.
+    const more = screen.getByTestId("kbot-nav-more-toggle");
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(more.getAttribute("aria-current")).toBe("true");
+    fireEvent.click(more);
     expect(
       screen
         .getByRole("button", { name: "Strategy studio" })

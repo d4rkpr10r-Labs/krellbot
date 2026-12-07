@@ -3,12 +3,18 @@
  *
  * At laptop widths (1280px and up) the brand, every nav tab, More, the
  * status pill, Jobs, Ask Krell and Search share one row: More never wraps
- * onto a row of its own. With More open, its destinations take a second
- * row under the tabs, and nothing else moves below them.
+ * onto a row of its own. More is a dropdown menu (M41.3): opening it never
+ * changes the header's height, Escape and a click outside close it, and a
+ * More view's underline sits on the More toggle. Opened from the keyboard,
+ * focus moves into the menu; Tab and Shift+Tab out of it close it where
+ * focus lands, and Escape pressed in another control never pulls focus
+ * back to More. The Jobs drawer opens full height, the wordmark sits on no
+ * box, and the palette hint names this platform's key.
  *
  * At 390px the tab strip scrolls sideways, and no tab is hidden from
  * keyboard or screen-reader users: each one is in the accessibility tree,
- * the arrow keys reach it, and focusing it brings all of it into view.
+ * the arrow keys reach it, and focusing it brings all of it into view. The
+ * strip fades at an edge only while more tabs sit past it.
  */
 import type { Page, Route } from "@playwright/test";
 import { test, expect } from "./journey-harness/journey-harness";
@@ -99,21 +105,165 @@ for (const width of [1280, 1366, 1440]) {
     expect(closed.height, `${width}px: the brand bar is one row tall`).toBeLessThanOrEqual(64);
     expect(await sidewaysOverflow(page)).toBeLessThanOrEqual(0);
 
-    // More open: its destinations take the row under the tabs; nothing else drops below them.
-    await clickNav(page, "Research");
+    // More open: a menu under the tabs. The header keeps its height and
+    // nothing in it moves.
+    const nav = page.getByRole("navigation", { name: "Workstation navigation" });
+    const toggle = nav.getByTestId("kbot-nav-more-toggle");
+    const mainTop = await page.locator("main.kbot-shell__main").evaluate((el) => el.getBoundingClientRect().top);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
     const opened = await header(page);
     expect(opened.more.map((m) => m.label)).toEqual([...MORE]);
-    expectSameRow(opened.tabs, `${width}px, More open`);
+    expect(Math.abs(opened.height - closed.height), `${width}px: More open keeps the header's height`).toBeLessThanOrEqual(0.5);
+    expectSameRow([...opened.tabs, ...opened.others], `${width}px, More open`);
     const tabsBottom = Math.max(...opened.tabs.map((t) => t.bottom));
     const moreTop = Math.min(...opened.more.map((m) => m.top));
     expect(moreTop, `${width}px: More's destinations sit under the tabs`).toBeGreaterThanOrEqual(tabsBottom - 1);
-    for (const other of opened.others) {
-      expect(other.top, `${width}px, More open: ${other.label} stays above More's row`).toBeLessThan(moreTop);
-    }
+    expect(
+      await page.locator("main.kbot-shell__main").evaluate((el) => el.getBoundingClientRect().top),
+      `${width}px: More open does not push the page down`,
+    ).toBeCloseTo(mainTop, 0);
     expect(await sidewaysOverflow(page)).toBeLessThanOrEqual(0);
+
+    // Escape closes it and focus goes back to the toggle.
+    await nav.getByRole("button", { name: "Research", exact: true }).focus();
+    await page.keyboard.press("Escape");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toBeFocused();
+
+    // A click outside closes it.
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await page.mouse.click(width / 2, 600);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    // Picking a destination closes it, and the underline marks More.
+    await clickNav(page, "Research");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toHaveAttribute("aria-current", "true");
+    const after = await header(page);
+    expect(Math.abs(after.height - closed.height), `${width}px: a More view keeps the header's height`).toBeLessThanOrEqual(0.5);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const i = document.querySelector('[data-testid="kbot-nav-indicator"]')?.getBoundingClientRect();
+          const t = document.querySelector('[data-testid="kbot-nav-more-toggle"]')!.getBoundingClientRect();
+          return i ? Math.abs(i.left - t.left) + Math.abs(i.width - t.width) + Math.abs(i.bottom - t.bottom) : 99;
+        }),
+      )
+      .toBeLessThan(2);
     journey.assertGuards();
   });
 }
+
+test("More opened from the keyboard takes focus, closes when focus leaves, and Escape elsewhere keeps focus", async ({
+  journey,
+}) => {
+  const page = journey.page;
+  await open(page, journey.workstation.baseURL, () => journey.waitForSessionReady(page), 1440, 900);
+  const nav = page.getByRole("navigation", { name: "Workstation navigation" });
+  const toggle = nav.getByTestId("kbot-nav-more-toggle");
+  const research = nav.getByRole("button", { name: "Research", exact: true });
+  const current = nav.locator('[aria-current="page"]');
+  await expect(current).toHaveCount(1);
+
+  // Enter on More opens it with focus on its first destination.
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(research).toBeFocused();
+
+  // Tab out of the menu closes it. Focus stays where Tab put it, and a
+  // later Escape leaves it there.
+  await page.keyboard.press("Tab");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  const landed = await page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el || el === document.body || document.querySelector('[data-testid="kbot-nav"]')?.contains(el)) {
+      return false;
+    }
+    el.dataset.e2eTabLanded = "1";
+    return true;
+  });
+  expect(landed, "Tab from the menu lands on a control outside the nav").toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[data-e2e-tab-landed="1"]')).toBeFocused();
+  await expect(toggle).not.toBeFocused();
+
+  // Shift+Tab out of the menu closes it too, on the strip's current tab.
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(research).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(current).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(current).toBeFocused();
+
+  // Escape inside the menu still closes it and returns focus to More.
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(research).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toBeFocused();
+
+  // Open, then focus another control without leaving through More (the
+  // click's focus dropped first): Escape there shuts the menu and leaves
+  // focus on that control.
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const ask = page.getByTestId("ask-krell");
+  await ask.focus();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(ask).toBeFocused();
+  journey.assertGuards();
+});
+
+for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+  test(`at ${width}px the Jobs drawer opens full height and the wordmark sits on no box`, async ({ journey }) => {
+    const page = journey.page;
+    await open(page, journey.workstation.baseURL, () => journey.waitForSessionReady(page), width, height);
+
+    const brand = await page.getByTestId("kbot-shell-brand").evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { border: style.borderTopWidth, background: style.backgroundColor };
+    });
+    expect(brand.border).toBe("0px");
+    expect(brand.background).toBe("rgba(0, 0, 0, 0)");
+
+    const trigger = page.getByRole("button", { name: "Jobs", exact: true });
+    await trigger.click();
+    const dialog = page.getByTestId("kbot-jobs-dialog");
+    await expect(dialog).toBeVisible();
+    const boxes = await page.evaluate(() => {
+      const scrim = document.querySelector("#kbot-jobs-drawer")!.getBoundingClientRect();
+      const panel = document.querySelector('[data-testid="kbot-jobs-dialog"]')!.getBoundingClientRect();
+      const inHeader = Boolean(document.querySelector(".kbot-shell__header #kbot-jobs-drawer"));
+      return { scrimHeight: scrim.height, scrimTop: scrim.top, panelHeight: panel.height, inHeader };
+    });
+    expect(boxes.inHeader).toBe(false);
+    expect(boxes.scrimTop).toBe(0);
+    expect(boxes.scrimHeight).toBe(height);
+    expect(boxes.panelHeight, `${width}px: the drawer is more than a sliver`).toBeGreaterThan(120);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    journey.assertGuards();
+  });
+}
+
+test("the palette hint names the key this platform uses", async ({ journey }) => {
+  const page = journey.page;
+  await open(page, journey.workstation.baseURL, () => journey.waitForSessionReady(page), 1600, 900);
+  const platform = await page.evaluate(() => navigator.platform);
+  const keys = page.getByTestId("kbot-shell-palette-hint").locator(".kbot-shell__palette-keys");
+  await expect(keys).toHaveText(/mac|iphone|ipad/i.test(platform) ? "⌘K" : "Ctrl K");
+  journey.assertGuards();
+});
 
 test("at 390px every nav tab stays reachable by keyboard and screen reader", async ({ journey }) => {
   const page = journey.page;
@@ -147,6 +297,25 @@ test("at 390px every nav tab stays reachable by keyboard and screen reader", asy
   }
   await expect(nav.getByTestId("kbot-nav-more-toggle")).toHaveAttribute("aria-expanded", "true");
   expect(await sidewaysOverflow(page)).toBeLessThanOrEqual(0);
+  journey.assertGuards();
+});
+
+test("at 390px the strip fades only at an edge with more tabs past it", async ({ journey }) => {
+  const page = journey.page;
+  await open(page, journey.workstation.baseURL, () => journey.waitForSessionReady(page), 390, 844);
+  const strip = page.getByTestId("kbot-nav-primary");
+  // Six tabs and More do not fit in 390px, so the strip scrolls.
+  expect(await strip.evaluate((el) => el.scrollWidth > el.clientWidth + 1)).toBe(true);
+  await strip.evaluate((el) => {
+    el.scrollLeft = 0;
+  });
+  await expect(strip).toHaveAttribute("data-fade", "end");
+  const fadeAtStart = await strip.evaluate((el) => getComputedStyle(el).maskImage);
+  expect(fadeAtStart).toContain("linear-gradient");
+  await strip.evaluate((el) => {
+    el.scrollLeft = el.scrollWidth;
+  });
+  await expect(strip).toHaveAttribute("data-fade", "start");
   journey.assertGuards();
 });
 

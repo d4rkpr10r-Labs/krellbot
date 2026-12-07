@@ -43,6 +43,7 @@ describe("Navigation Signal presentation (KRELL-SIGNAL-20261010)", () => {
 
   it("marks only the active tab with the scoped active class and ARIA state", () => {
     render(<Navigation active="research" onChange={() => {}} />);
+    fireEvent.click(screen.getByTestId("kbot-nav-more-toggle"));
     const nav = screen.getByTestId("kbot-nav");
     const active = screen.getByRole("button", { name: "Research" });
     expect(active.classList.contains("kbot-shell__nav-item--active")).toBe(
@@ -69,8 +70,9 @@ describe("Navigation Signal presentation (KRELL-SIGNAL-20261010)", () => {
     for (const view of PRIMARY_VIEWS) {
       fireEvent.click(screen.getByRole("button", { name: view.label }));
     }
-    fireEvent.click(screen.getByTestId("kbot-nav-more-toggle"));
     for (const view of MORE_VIEWS) {
+      // Picking a destination closes the menu, so open it for each one.
+      fireEvent.click(screen.getByTestId("kbot-nav-more-toggle"));
       fireEvent.click(screen.getByRole("button", { name: view.label }));
     }
     expect(onChange.mock.calls).toEqual(
