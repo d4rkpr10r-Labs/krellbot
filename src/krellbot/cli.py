@@ -1714,64 +1714,77 @@ def _tick_one_venue(
         return 1
     armed = armed_list[0]
 
-    if offline is not None:
-        price_reader = _build_offline_reader(offline)
-        if armed.mode == "paper":
-            from krellbot.run import _now_seconds as _run_now_seconds
+    # The venue's tick lock comes first: the paper wallet is loaded only once
+    # it is held, so a stop raise or Close position cannot land between that
+    # load and the tick's save of it. ``run.tick`` uses this lock.
+    from krellbot.run.lock import TickLock
 
-            # `--offline-candles` must not contact public metadata endpoints.
-            # Journey harnesses refuse off-loopback DNS; SUIUSD still falls
-            # back to labeled `default_rules`. Online ticks (no offline CSV)
-            # call `_ensure_paper_instrument_rules` via `venue_for_tick`.
-            # Offline CSVs may include a forming tail; signal path drops it.
-            reader = _closed_signal_reader(price_reader, armed_list, clock=_run_now_seconds)
-            venue_obj = PaperVenue(
-                armed.venue,
-                rules_provider=_build_paper_rules_provider(home, armed.venue),
-                candle_reader=price_reader,
-                home=home,
-                starting_cash=armed.starting_cash,
-                clock=_run_now_seconds,
-                timeframe_for_pair=_timeframe_for_armed(armed_list),
-            )
-            return _tick_and_summarize(home, venue, venue_obj, reader, armed.mode)
-        reader = price_reader
-        venue_obj = _build_live_venue_for_offline(armed, transport=transport)
-        if isinstance(venue_obj, str):
-            print(venue_obj, flush=True)
-            return 1
-        return _tick_and_summarize(home, venue, venue_obj, reader, armed.mode)
-
-    result = venue_for_tick(home=home, armed_list=armed_list, transport=transport, fetch=fetch)
-    if isinstance(result, str):
-        print(result, flush=True)
-        return 1
-    venue_obj, reader = result
-    completed: set[tuple[str, str]] = set()
+    tick_lock = TickLock(home, venue)
+    if not tick_lock.acquire():
+        print("another tick running", flush=True)
+        return 0
     try:
-        return _tick_and_summarize(
-            home,
-            venue,
-            venue_obj,
-            reader,
-            armed.mode,
-            on_pack_completed=lambda pack_id, pair: completed.add((pack_id, pair)),
-        )
-    except CandleFetchError as exc:
-        print(exc.exc_type_name, flush=True)
-        failure_code = exc.failure_code
-        for affected in armed_list:
-            if (affected.pack_id, affected.pair) in completed:
-                continue
-            reason = "fetch_error" if exc.pair is None or affected.pair == exc.pair else "check_incomplete"
-            _record_fetch_error(
-                venue=venue,
-                armed=affected,
-                exc_type_name=exc.exc_type_name,
-                reason=reason,
-                failure_code=failure_code,
+        if offline is not None:
+            price_reader = _build_offline_reader(offline)
+            if armed.mode == "paper":
+                from krellbot.run import _now_seconds as _run_now_seconds
+
+                # `--offline-candles` must not contact public metadata endpoints.
+                # Journey harnesses refuse off-loopback DNS; SUIUSD still falls
+                # back to labeled `default_rules`. Online ticks (no offline CSV)
+                # call `_ensure_paper_instrument_rules` via `venue_for_tick`.
+                # Offline CSVs may include a forming tail; signal path drops it.
+                reader = _closed_signal_reader(price_reader, armed_list, clock=_run_now_seconds)
+                venue_obj = PaperVenue(
+                    armed.venue,
+                    rules_provider=_build_paper_rules_provider(home, armed.venue),
+                    candle_reader=price_reader,
+                    home=home,
+                    starting_cash=armed.starting_cash,
+                    clock=_run_now_seconds,
+                    timeframe_for_pair=_timeframe_for_armed(armed_list),
+                )
+                return _tick_and_summarize(home, venue, venue_obj, reader, armed.mode, tick_lock=tick_lock)
+            reader = price_reader
+            venue_obj = _build_live_venue_for_offline(armed, transport=transport)
+            if isinstance(venue_obj, str):
+                print(venue_obj, flush=True)
+                return 1
+            return _tick_and_summarize(home, venue, venue_obj, reader, armed.mode, tick_lock=tick_lock)
+
+        result = venue_for_tick(home=home, armed_list=armed_list, transport=transport, fetch=fetch)
+        if isinstance(result, str):
+            print(result, flush=True)
+            return 1
+        venue_obj, reader = result
+        completed: set[tuple[str, str]] = set()
+        try:
+            return _tick_and_summarize(
+                home,
+                venue,
+                venue_obj,
+                reader,
+                armed.mode,
+                on_pack_completed=lambda pack_id, pair: completed.add((pack_id, pair)),
+                tick_lock=tick_lock,
             )
-        return 1
+        except CandleFetchError as exc:
+            print(exc.exc_type_name, flush=True)
+            failure_code = exc.failure_code
+            for affected in armed_list:
+                if (affected.pack_id, affected.pair) in completed:
+                    continue
+                reason = "fetch_error" if exc.pair is None or affected.pair == exc.pair else "check_incomplete"
+                _record_fetch_error(
+                    venue=venue,
+                    armed=affected,
+                    exc_type_name=exc.exc_type_name,
+                    reason=reason,
+                    failure_code=failure_code,
+                )
+            return 1
+    finally:
+        tick_lock.release()
 
 
 def _tick_summary_line(rec: dict, mode: str) -> str | None:
@@ -1802,12 +1815,17 @@ def _tick_summary_line(rec: dict, mode: str) -> str | None:
     return f"{head} no signal, staying flat"
 
 
-def _tick_and_summarize(home, venue, venue_obj, reader, mode, *, on_pack_completed=None) -> int:
-    """Run the tick, then print one line per journal record it wrote."""
+def _tick_and_summarize(home, venue, venue_obj, reader, mode, *, on_pack_completed=None, tick_lock=None) -> int:
+    """Run the tick, then print one line per journal record it wrote.
+
+    ``tick_lock`` is the venue's ``TickLock`` when the caller already holds it.
+    """
     from krellbot.run import tick as run_tick
 
     before = len(_read_journal_records(home))
-    rc = run_tick(venue=venue, venue_obj=venue_obj, reader=reader, on_pack_completed=on_pack_completed)
+    rc = run_tick(
+        venue=venue, venue_obj=venue_obj, reader=reader, on_pack_completed=on_pack_completed, tick_lock=tick_lock
+    )
     for rec in _read_journal_records(home)[before:]:
         line = _tick_summary_line(rec, mode)
         if line:
