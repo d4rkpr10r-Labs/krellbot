@@ -187,7 +187,7 @@ test("home and workstation first-viewports stay dense at 1440×900", async ({
     page.getByRole("navigation", { name: "Workstation navigation" }).getByTestId(
       "kbot-nav-more-toggle",
     ),
-  ).toHaveAttribute("aria-expanded", "true");
+  ).toHaveAttribute("aria-current", "true");
 });
 
 test("no beginnerMode or powerMode flags in the shipped shell", async ({

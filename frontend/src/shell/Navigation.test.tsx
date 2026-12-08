@@ -86,14 +86,16 @@ describe("Navigation — workstation views", () => {
     }
   });
 
-  it("keeps More open and marks aria-current when a More view is active", () => {
+  it("marks the More toggle as current and keeps the menu shut when a More view is active", () => {
     render(<Navigation active="studio" onChange={() => {}} />);
+    const toggle = screen.getByTestId("kbot-nav-more-toggle");
     expect(screen.getByTestId("kbot-nav-more").getAttribute("data-open")).toBe(
-      "1",
+      "0",
     );
-    expect(screen.getByTestId("kbot-nav-more-toggle").getAttribute("aria-expanded")).toBe(
-      "true",
-    );
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-current")).toBe("true");
+    expect(toggle.className).toContain("kbot-nav__more-toggle--current");
+    openMore();
     expect(
       screen.getByRole("button", { name: "Strategy studio" }).getAttribute(
         "aria-current",
@@ -128,6 +130,7 @@ describe("Navigation — scoped Signal presentation", () => {
 
   it("keeps the shared strip classes, data-testid and ARIA on the active item", () => {
     render(<Navigation active="research" onChange={() => {}} />);
+    openMore();
     const nav = screen.getByTestId("kbot-nav");
     expect(nav.className).toContain("kbot-nav");
     const active = screen.getByRole("button", { name: "Research" });
@@ -148,6 +151,8 @@ describe("Navigation — scoped Signal presentation", () => {
     openMore();
     fireEvent.click(screen.getByRole("button", { name: "Deploy" }));
     expect(onChange).toHaveBeenCalledWith("deployments");
+    // Picking a destination closes the menu; open it again for the next.
+    openMore();
     fireEvent.click(screen.getByRole("button", { name: "Strategy studio" }));
     expect(onChange).toHaveBeenCalledWith("studio");
   });
@@ -157,6 +162,7 @@ describe("Navigation — scoped Signal presentation", () => {
     const { rerender } = render(
       <Navigation active="research" onChange={onChange} />,
     );
+    openMore();
     expect(screen.getByTestId("kbot-nav-more").getAttribute("data-open")).toBe(
       "1",
     );

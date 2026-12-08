@@ -81,6 +81,26 @@ def test_installed_preview_smoke_watches_the_paper_run_in_advanced():
     assert smoke.index(watch) < smoke.index(stop)
 
 
+def test_installed_preview_smoke_opens_more_before_each_more_view():
+    """Picking a More destination closes the menu (M41.3), so the smoke opens More before each pick.
+
+    The smoke opened More once, then clicked Research, Strategy studio,
+    Operations and Deploy in turn. Once a pick closed the menu, the second
+    click found Strategy studio hidden, and the Linux and Windows
+    release-frozen runs timed out on it.
+    """
+    import re
+
+    repo = FROZEN_MAIN.parent.parent
+    smoke = (repo / "scripts" / "ci_smoke_installed_preview.mjs").read_text(encoding="utf-8")
+    navigation = (repo / "frontend" / "src" / "shell" / "Navigation.tsx").read_text(encoding="utf-8")
+    assert re.search(r"if \(isMoreView\(view\.id\)\) \{[^}]*closeMore\(true\);", navigation)
+    views = smoke.index("['research', 'Research'],")
+    loop_body = smoke[smoke.index("]) {", views) : smoke.index('navigation.locator(`[data-view="${view}"]`)', views)]
+    assert "await navigation.getByTestId('kbot-nav-more-toggle').click();" in loop_body
+    assert "await expect(navigation.getByTestId('kbot-nav-more')).toBeVisible();" in loop_body
+
+
 def test_frozen_main_module_imports_entry_from_krellbot_cli():
     """Static check: the module wires `from krellbot.cli import entry` directly."""
     module = _load_frozen_main_module()

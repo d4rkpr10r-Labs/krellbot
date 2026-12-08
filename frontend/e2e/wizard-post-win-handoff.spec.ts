@@ -69,7 +69,7 @@ test("wizard paper path opens the shell without a second celebrate and keeps Adv
     page.getByRole("navigation", { name: "Workstation navigation" }).getByTestId(
       "kbot-nav-more-toggle",
     ),
-  ).toHaveAttribute("aria-expanded", "true");
+  ).toHaveAttribute("aria-current", "true");
 
   const flagged = await page.evaluate(() => {
     const html = document.documentElement.outerHTML;

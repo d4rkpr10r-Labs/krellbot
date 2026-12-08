@@ -130,6 +130,7 @@ import {
   type InspectorSelection,
 } from "./Inspector";
 import { JobsDrawer } from "./JobsDrawer";
+import { paletteShortcutLabel } from "./paletteShortcut";
 import { Navigation, type View } from "./Navigation";
 import {
   resolveSettingsSectionFromSearch,
@@ -1438,7 +1439,7 @@ export function WorkstationShell({
               }}
             >
               <span aria-hidden="true">Search</span>
-              <span className="kbot-shell__palette-keys" aria-hidden="true">⌘K</span>
+              <span className="kbot-shell__palette-keys" aria-hidden="true">{paletteShortcutLabel()}</span>
               <span className="kbot-palette__label">Open command palette</span>
             </button>
           </div>

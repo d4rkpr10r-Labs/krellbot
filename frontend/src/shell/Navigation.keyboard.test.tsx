@@ -83,6 +83,7 @@ describe("Navigation — arrow key navigation", () => {
     const { rerender } = render(
       <Navigation active="research" onChange={onChange} />,
     );
+    fireEvent.click(tab("More"));
     tab("Research").focus();
     fireEvent.keyDown(tab("Research"), { key: "ArrowLeft" });
     // Left of Research is the More toggle (not a view change).
@@ -104,6 +105,7 @@ describe("Navigation — arrow key navigation", () => {
     expect(onChange).not.toHaveBeenCalled();
     expect(focusedLabel()).toBe("Krell");
     rerender(<Navigation active="deployments" onChange={onChange} />);
+    fireEvent.click(tab("More"));
     tab("Deploy").focus();
     fireEvent.keyDown(tab("Deploy"), { key: "ArrowRight" });
     expect(onChange).not.toHaveBeenCalled();
@@ -115,6 +117,7 @@ describe("Navigation — arrow key navigation", () => {
     const { rerender } = render(
       <Navigation active="research" onChange={onChange} />,
     );
+    fireEvent.click(tab("More"));
     tab("Research").focus();
     fireEvent.keyDown(tab("Research"), { key: "End" });
     expect(onChange).toHaveBeenCalledWith("deployments");

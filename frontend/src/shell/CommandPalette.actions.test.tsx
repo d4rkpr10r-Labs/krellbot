@@ -141,8 +141,16 @@ describe("CommandPalette — keyboard open from shell (M7.3)", () => {
     fireEvent.click(screen.getByTestId("command-palette-action-view-operations"));
 
     expect(screen.queryByTestId("command-palette")).toBeNull();
+    expect(screen.getByTestId("operations-view")).toBeDefined();
+    // More marks the open view as current and stays shut; the Operations
+    // button inside it keeps aria-current="page".
+    const more = screen.getByTestId("kbot-nav-more-toggle");
+    expect(more.getAttribute("aria-current")).toBe("true");
+    expect(more.getAttribute("aria-expanded")).toBe("false");
     expect(
-      screen.getByRole("button", { name: "Operations" }).getAttribute("aria-current"),
+      screen
+        .getByRole("button", { name: "Operations", hidden: true })
+        .getAttribute("aria-current"),
     ).toBe("page");
   });
 });

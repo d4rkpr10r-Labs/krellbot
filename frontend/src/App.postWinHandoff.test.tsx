@@ -221,9 +221,13 @@ describe("wizard win mounts WorkstationShell and stays silent", () => {
     expect(screen.queryByTestId("activation-checklist")).toBeNull();
 
     clickShellNav("Strategy studio");
+    // The Studio opens; More marks it as current and is shut after the pick.
     expect(
-      screen.getByTestId("kbot-nav-more-toggle").getAttribute("aria-expanded"),
-    ).toBe("true");
+      screen.getByRole("heading", { level: 1, name: "Strategy studio" }),
+    ).toBeDefined();
+    const more = screen.getByTestId("kbot-nav-more-toggle");
+    expect(more.getAttribute("aria-current")).toBe("true");
+    expect(more.getAttribute("aria-expanded")).toBe("false");
 
     unmount();
     render(<App />);

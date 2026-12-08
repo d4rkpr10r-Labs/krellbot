@@ -133,9 +133,13 @@ test("J5.6 After the first paper arm, a brief celebrate shows once and the coach
   await expect(page.getByTestId("first-run-coach")).toHaveCount(0);
   // Power path still reachable via More / Advanced after silence.
   await clickNav(page, "Strategy studio");
+  // The Studio opens; More marks it as current and is shut after the pick.
   await expect(
-    page.getByRole("navigation", { name: "Workstation navigation" }).getByTestId(
-      "kbot-nav-more-toggle",
-    ),
-  ).toHaveAttribute("aria-expanded", "true");
+    page.getByRole("heading", { level: 1, name: "Strategy studio" }),
+  ).toBeVisible();
+  const moreToggle = page
+    .getByRole("navigation", { name: "Workstation navigation" })
+    .getByTestId("kbot-nav-more-toggle");
+  await expect(moreToggle).toHaveAttribute("aria-current", "true");
+  await expect(moreToggle).toHaveAttribute("aria-expanded", "false");
 });

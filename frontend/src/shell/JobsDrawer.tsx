@@ -6,6 +6,7 @@ import {
   type JSX,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import "./JobsDrawer.signal.css";
 import { JobsDrawerCsvExport } from "../features/studio/JobsDrawerCsvExport";
 import { getCsrf } from "../session";
@@ -248,95 +249,102 @@ export function JobsDrawer({ client, onOpenResult }: JobsDrawerProps = {}): JSX.
       >
         Jobs
       </button>
-      {open ? (
-        <div
-          id="kbot-jobs-drawer"
-          className="kbot-jobs__scrim"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Jobs"
-          onKeyDown={onKeyDown}
-        >
-          <div className="kbot-jobs__dialog" data-testid="kbot-jobs-dialog">
-            <div className="kbot-jobs__head">
-              <h2 className="kbot-jobs__title">Jobs</h2>
-              <button
-                type="button"
-                className="kbot-jobs__close"
-                aria-label="Close jobs drawer"
-                onClick={closeAndRefocusTrigger}
-              >
-                Close
-              </button>
-            </div>
-            <div className="kbot-jobs__toolbar">
-              <button
-                type="button"
-                className="kbot-jobs__refresh"
-                data-testid="jobs-refresh"
-                onClick={load}
-              >
-                Refresh jobs
-              </button>
-              <JobsDrawerCsvExport jobs={jobs ?? []} />
-            </div>
-            {error ? (
-              <div className="kbot-jobs__row-result" role="alert" data-testid="jobs-error">
-                <p className="kbot-jobs__row-result-text">
-                  {error.blocked ? BLOCKED_TEXT : LIST_ERROR_TEXT}
-                </p>
-                <p className="kbot-jobs__row-result-detail">{error.detail}</p>
-                <button type="button" className="kbot-jobs__retry" onClick={load}>
-                  {RETRY_TEXT}
+      {/* The drawer is portaled to <body> (M41.3): the brand bar's
+          backdrop-filter makes it the containing block for fixed children,
+          which squeezed the drawer into a 56px sliver. Its own root class
+          keeps the scoped Signal styles. */}
+      {open && typeof document !== "undefined" ? createPortal(
+        <div className="kbot-shell__jobs-root kbot-jobs__portal">
+          <div
+            id="kbot-jobs-drawer"
+            className="kbot-jobs__scrim"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Jobs"
+            onKeyDown={onKeyDown}
+          >
+            <div className="kbot-jobs__dialog" data-testid="kbot-jobs-dialog">
+              <div className="kbot-jobs__head">
+                <h2 className="kbot-jobs__title">Jobs</h2>
+                <button
+                  type="button"
+                  className="kbot-jobs__close"
+                  aria-label="Close jobs drawer"
+                  onClick={closeAndRefocusTrigger}
+                >
+                  Close
                 </button>
               </div>
-            ) : null}
-            {jobs === null && !error ? (
-              <p className="kbot-jobs__loading" data-testid="jobs-loading">
-                {LOADING_TEXT}
-              </p>
-            ) : null}
-            {jobs !== null && !error ? (
-              jobs.length === 0 ? (
-                <div className="kbot-jobs__empty" data-testid="jobs-empty">
-                  <p className="kbot-jobs__empty-title">{EMPTY_TITLE}</p>
-                  <p className="kbot-jobs__empty-detail">{EMPTY_TEXT}</p>
+              <div className="kbot-jobs__toolbar">
+                <button
+                  type="button"
+                  className="kbot-jobs__refresh"
+                  data-testid="jobs-refresh"
+                  onClick={load}
+                >
+                  Refresh jobs
+                </button>
+                <JobsDrawerCsvExport jobs={jobs ?? []} />
+              </div>
+              {error ? (
+                <div className="kbot-jobs__row-result" role="alert" data-testid="jobs-error">
+                  <p className="kbot-jobs__row-result-text">
+                    {error.blocked ? BLOCKED_TEXT : LIST_ERROR_TEXT}
+                  </p>
+                  <p className="kbot-jobs__row-result-detail">{error.detail}</p>
+                  <button type="button" className="kbot-jobs__retry" onClick={load}>
+                    {RETRY_TEXT}
+                  </button>
                 </div>
-              ) : (
-                <ul className="kbot-jobs__list">
-                  {jobs.map((job) => (
-                    <li
-                      key={job.id}
-                      className="kbot-jobs__row"
-                      data-testid="job-row"
-                      tabIndex={0}
-                      role={onOpenResult && job.kind === "research.backtest" && job.state === "succeeded" ? "button" : undefined}
-                      aria-label={onOpenResult && job.kind === "research.backtest" && job.state === "succeeded" ? `Open research result ${job.id}` : undefined}
-                      onClick={() => {
-                        if (onOpenResult && job.kind === "research.backtest" && job.state === "succeeded") {
-                          closeAndRefocusTrigger();
-                          onOpenResult(job.id);
-                        }
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
-                          event.preventDefault();
-                          event.currentTarget.click();
-                        }
-                      }}
-                    >
-                      <span className="kbot-jobs__id">{job.id}</span>{" "}
-                      <span className="kbot-jobs__kind">
-                        {summarizeJobsKind(job.kind).label}
-                      </span>{" "}
-                      <span className="kbot-jobs__state">({job.state})</span>
-                    </li>
-                  ))}
-                </ul>
-              )
-            ) : null}
+              ) : null}
+              {jobs === null && !error ? (
+                <p className="kbot-jobs__loading" data-testid="jobs-loading">
+                  {LOADING_TEXT}
+                </p>
+              ) : null}
+              {jobs !== null && !error ? (
+                jobs.length === 0 ? (
+                  <div className="kbot-jobs__empty" data-testid="jobs-empty">
+                    <p className="kbot-jobs__empty-title">{EMPTY_TITLE}</p>
+                    <p className="kbot-jobs__empty-detail">{EMPTY_TEXT}</p>
+                  </div>
+                ) : (
+                  <ul className="kbot-jobs__list">
+                    {jobs.map((job) => (
+                      <li
+                        key={job.id}
+                        className="kbot-jobs__row"
+                        data-testid="job-row"
+                        tabIndex={0}
+                        role={onOpenResult && job.kind === "research.backtest" && job.state === "succeeded" ? "button" : undefined}
+                        aria-label={onOpenResult && job.kind === "research.backtest" && job.state === "succeeded" ? `Open research result ${job.id}` : undefined}
+                        onClick={() => {
+                          if (onOpenResult && job.kind === "research.backtest" && job.state === "succeeded") {
+                            closeAndRefocusTrigger();
+                            onOpenResult(job.id);
+                          }
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                            event.preventDefault();
+                            event.currentTarget.click();
+                          }
+                        }}
+                      >
+                        <span className="kbot-jobs__id">{job.id}</span>{" "}
+                        <span className="kbot-jobs__kind">
+                          {summarizeJobsKind(job.kind).label}
+                        </span>{" "}
+                        <span className="kbot-jobs__state">({job.state})</span>
+                      </li>
+                    ))}
+                  </ul>
+                )
+              ) : null}
+            </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       ) : null}
     </div>
   );
