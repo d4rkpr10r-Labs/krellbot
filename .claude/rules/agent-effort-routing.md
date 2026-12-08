@@ -172,7 +172,7 @@ and review findings over volume of code, agent count, or quota compliance.
 | CI triage | `implementer` | n/a | `high`; `xhigh` if unclear; `max` for persistent nondeterminism |
 | Debugger | `implementer` | n/a | `xhigh`; `max` when difficult, unresolved or correctness-critical |
 | Auditor | `reviewer`, or a workflow of reviewers | n/a | `max` for one auditor; workflow investigators `xhigh`, adjudicators `max` |
-| Docs and mechanical cleanup | `implementer` | n/a | `medium`; `high` when it needs technical judgment |
+| Docs and mechanical cleanup | `implementer` | n/a | `medium`; `high` as row 10 below says |
 
 Built-in helpers (`Explore`, `claude-code-guide`, `general-purpose`, `Plan`)
 keep their own model assignments for lookups (`claude-code-guide` runs on
@@ -186,16 +186,20 @@ come before the broad ones on purpose. The risk paths are the ones
 `AGENTS.md` lists.
 
 - **Row 1 goes by invariants, not paths.** Work off the risk paths
-  (installers, release gates, tests) is row 1 if its acceptance depends on a
-  row 1 concern, for example the outbox, live grants or armed live runs
-  surviving a restart, upgrade, rollback or restore. Prose that describes
-  such code changes nothing, so it is not row 1.
+  (installers, release gates, tests) is row 1 if what it changes or newly
+  asserts depends on a row 1 concern, for example the outbox, live grants or
+  armed live runs surviving a restart, upgrade, rollback or restore. Tests
+  it leaves untouched do not count. Paper-only state (paper arms, paper
+  balances, agent limits) is not a row 1 concern. Prose that describes such
+  code changes nothing, so it is not row 1.
 - **Mixed packages take the strictest row.** When parts of one package match
   different rows, give it the highest implementer effort and the strictest
   review among them.
 - **An audit and its result are separate packages.** A milestone proposal
-  built from a repository-wide audit is two packages: the audit (row 3),
-  then the proposal (row 4).
+  built from a repository-wide audit is two packages, even when one PR
+  carries both, and the mixed-package rule never joins them: the audit
+  (row 3), then the proposal (row 4). The PR that adds the milestone file is
+  classified as the proposal.
 
 | # | Work | Implementer effort | Independent review |
 | --- | --- | --- | --- |
@@ -203,12 +207,12 @@ come before the broad ones on purpose. The risk paths are the ones
 | 2 | A bounded mechanical edit on a risk path that changes no decision (rename, copy, logging, types) | high | reviewer at xhigh |
 | 3 | A repository-wide audit, multi-venue correctness review, cross-module migration, or investigation needing competing hypotheses | workflow (see below) | adjudicate at max |
 | 4 | Deciding product scope: milestone proposals and conflicts with `docs/product-direction.md` | steward at xhigh; max if consequential | owner decides |
-| 5 | A failing CI job | CI triage row above | reviewer if the fix changes behaviour or a gate's pass/fail |
+| 5 | A failing CI job | CI triage row above | reviewer at xhigh if the fix changes behaviour or edits what a gate checks, even to follow an approved change |
 | 6 | Release-gate, smoke, installer and freeze scripts and their tests | xhigh | reviewer at xhigh when a gate's pass/fail expectations change |
 | 7 | A presentation-only frontend change off the risk paths: CSS, type or spacing tokens, with no markup, logic or copy change | high | optional |
 | 8 | A scoped change whose contract is already pinned by tests (small UI copy, a deterministic fix) | high | optional |
 | 9 | Engine, API or application behaviour off the risk paths; frontend features (new or changed functionality); journeys | xhigh | reviewer at xhigh when behaviour changes |
-| 10 | Docs, changelog, copy-only, formatting, including recording a decision the owner has already made | medium; high when it must state what risk-path code does | none |
+| 10 | Docs, changelog, copy-only, formatting, including recording a decision the owner has already made | medium; high when it must explain how risk-path code behaves (not when it only names a risk-path flag or restates who may change it) | none |
 
 ### Dispatch mechanics
 
