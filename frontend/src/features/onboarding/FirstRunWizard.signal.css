@@ -511,6 +511,45 @@
 }
 
 /*
+ * Start step: the hourly check (M41.12), ticked by default. A real choice,
+ * so it reads as a plain sentence beside its box; "on" is seafoam, never the
+ * primary's sage fill. The whole row is the 44px target.
+ */
+.kbot-first-run-wizard__hourly-check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  box-sizing: border-box;
+  max-width: 46ch;
+  min-height: 44px;
+  padding-block: var(--space-2);
+  color: var(--text, #e9f0f5);
+  font-size: var(--font-size-md);
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kbot-first-run-wizard__hourly-check input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 2px 0 0;
+  accent-color: var(--seafoam, #a8d8d1);
+  cursor: pointer;
+}
+
+.kbot-first-run-wizard__hourly-check input:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--seafoam, #a8d8d1));
+  outline-offset: 2px;
+}
+
+.kbot-first-run-wizard__hourly-check:has(input:disabled),
+.kbot-first-run-wizard__hourly-check input:disabled {
+  cursor: default;
+}
+
+/*
  * Status step: what the paper run assumes (F11). A resting --surface panel
  * with a --line border; values are read from the backend, never invented.
  * Plain words first; the exact values wait in a closed Details. The

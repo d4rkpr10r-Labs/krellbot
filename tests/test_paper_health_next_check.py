@@ -1,0 +1,197 @@
+"""Paper health says when the hourly check next runs (``next_check_at``).
+
+The installed scheduler's cadence decides it. The OS units fire at minute 1
+of every local hour (``service.render``), and a container scheduler reports
+its own next tick. It is null while nothing would check the run: no
+scheduler installed, installed but not enabled, or a container scheduler
+gone stale. Reading it never installs or enables anything.
+
+Every test uses an isolated home, a frozen app clock, a ``FakeSupervisor``
+and the scheduler routes' own install and enable. No ``systemctl``,
+``launchctl`` or ``schtasks`` process is spawned.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from krellbot.service import container as kb_container
+from krellbot.service.supervise import FakeSupervisor
+from tests.test_multi_venue_paper_status import _arm, _write_pack
+from tests.test_ns06_api import TEST_PORT, _build_app, _post_json, asgi_call
+
+BOOT_TOKEN = "boot-next-check"
+# 2026-12-08 13:30:00 UTC: not on an hour, so the next slot is unambiguous.
+NOW = 1796736600
+NEXT_UTC_SLOT = 1796738460  # 14:01:00 UTC
+
+
+class _Workstation:
+    """One armed paper run behind a session, with a fake OS scheduler."""
+
+    def __init__(self, home: Path, supervisor: FakeSupervisor) -> None:
+        _arm(
+            home,
+            _write_pack(home, pack_id="wave", venue="kraken", pair="SUIUSD"),
+            venue="kraken",
+            paper_balance=Decimal(1000),
+        )
+        self.supervisor = supervisor
+        self.app = _build_app(home, bootstrap_token=BOOT_TOKEN)
+        state = self.app.state.krellbot
+        state.clock = lambda: NOW
+        state.scheduler_supervisor = supervisor
+        state.scheduler_write_root = home / "user-home"
+        state.scheduler_executable = sys.executable
+        origin = ("Origin", f"http://127.0.0.1:{TEST_PORT}")
+        status, _headers, body, cookies = _post_json(
+            self.app, "/api/v1/session/bootstrap", {"token": BOOT_TOKEN}, headers=[origin]
+        )
+        assert status == 200, body
+        cookie = next(c for c in cookies if c.startswith("krellbot_session=")).split(";", 1)[0]
+        self.read_headers = [("Host", f"127.0.0.1:{TEST_PORT}"), origin, ("Cookie", cookie)]
+        self.write_headers = [*self.read_headers, ("X-Krellbot-CSRF", json.loads(body)["csrf_token"])]
+
+    def health(self) -> dict:
+        status, _headers, body, _cookies = asgi_call(
+            self.app, method="GET", path="/api/v1/paper/health", headers=self.read_headers
+        )
+        assert status == 200, body
+        return json.loads(body)
+
+    def scheduler(self, action: str) -> dict:
+        status, _headers, body, _cookies = asgi_call(
+            self.app,
+            method="POST",
+            path=f"/api/v1/scheduler/{action}",
+            body=b"{}",
+            headers=[*self.write_headers, ("Content-Type", "application/json")],
+        )
+        assert status == 200, body
+        return json.loads(body)
+
+
+@pytest.fixture
+def workstation(home: Path, fresh_keyring) -> _Workstation:
+    return _Workstation(home, FakeSupervisor())
+
+
+@pytest.fixture
+def local_zone():
+    """Run with a POSIX TZ string, then restore the process zone."""
+    if not hasattr(time, "tzset"):
+        pytest.skip("time.tzset is POSIX-only")
+    saved = os.environ.get("TZ")
+
+    def use(zone: str) -> None:
+        os.environ["TZ"] = zone
+        time.tzset()
+
+    yield use
+    if saved is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = saved
+    time.tzset()
+
+
+def test_it_is_null_while_no_scheduler_is_installed(workstation):
+    body = workstation.health()
+
+    assert body["scheduler_installed"] is False
+    assert body["next_check_at"] is None
+
+
+def test_it_is_null_while_the_scheduler_is_installed_but_not_enabled(workstation):
+    assert workstation.scheduler("install")["installed"] is True
+
+    body = workstation.health()
+
+    assert (body["scheduler_installed"], body["scheduler_enabled"]) == (True, False)
+    assert body["next_check_at"] is None
+
+
+def test_it_is_the_next_minute_past_a_local_hour_once_the_scheduler_is_on(workstation):
+    workstation.scheduler("install")
+    assert workstation.scheduler("enable")["enabled"] is True
+
+    body = workstation.health()
+
+    assert (body["scheduler_installed"], body["scheduler_enabled"]) == (True, True)
+    next_check = body["next_check_at"]
+    assert isinstance(next_check, int)
+    assert NOW < next_check <= NOW + 3600
+    local = time.localtime(next_check)
+    assert (local.tm_min, local.tm_sec) == (1, 0), "the OS units fire at minute 1 of every local hour"
+
+
+@pytest.mark.parametrize(
+    ("zone", "expected"),
+    [
+        ("UTC0", NEXT_UTC_SLOT),  # 13:30 -> 14:01
+        ("IST-5:30", 1796736660),  # 19:00 local -> 19:01 local, 13:31 UTC
+        ("NPT-5:45", 1796739360),  # 19:15 local -> 20:01 local, 14:16 UTC
+    ],
+)
+def test_the_hour_is_the_computers_own_local_hour(workstation, local_zone, zone, expected):
+    local_zone(zone)
+    workstation.scheduler("install")
+    workstation.scheduler("enable")
+
+    assert workstation.health()["next_check_at"] == expected
+
+
+def test_a_check_due_this_very_second_is_not_the_next_one(workstation, local_zone):
+    local_zone("UTC0")
+    workstation.scheduler("install")
+    workstation.scheduler("enable")
+    workstation.app.state.krellbot.clock = lambda: NEXT_UTC_SLOT
+
+    assert workstation.health()["next_check_at"] == NEXT_UTC_SLOT + 3600
+
+
+def test_a_fresh_container_scheduler_reports_its_own_next_tick(home, workstation):
+    kb_container.write_heartbeat(home, kb_container.SchedulerHeartbeat(updated_at=NOW - 60, last_tick=NOW - 60))
+
+    body = workstation.health()
+
+    assert (body["scheduler_installed"], body["scheduler_enabled"]) == (True, True)
+    assert body["next_check_at"] == kb_container.next_tick_at(NOW) == NEXT_UTC_SLOT
+
+
+def test_a_stale_container_scheduler_has_no_next_check(home, workstation):
+    stale = NOW - kb_container.FRESH_SECONDS
+    kb_container.write_heartbeat(home, kb_container.SchedulerHeartbeat(updated_at=stale, last_tick=stale))
+
+    body = workstation.health()
+
+    assert (body["scheduler_installed"], body["scheduler_enabled"]) == (True, False)
+    assert body["next_check_at"] is None
+
+
+def test_reading_it_never_installs_or_enables_the_scheduler(workstation):
+    first = workstation.health()
+    second = workstation.health()
+
+    assert first["next_check_at"] is None and second["next_check_at"] is None
+    assert workstation.supervisor.enable_calls == []
+    assert workstation.supervisor.enabled is False
+    assert not (workstation.app.state.krellbot.scheduler_write_root).exists()
+
+
+def test_no_paper_run_has_no_next_check(home, fresh_keyring):
+    app = _Workstation(home, FakeSupervisor(enabled=True))
+    from krellbot import config
+
+    saved = config.load_config(home)
+    saved.armed = []
+    config.save_config(home, saved)
+
+    assert app.health() == {"schema_version": "1", "armed": False}

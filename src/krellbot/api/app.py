@@ -4574,7 +4574,14 @@ def create_app(
 
     @app.get("/api/v1/paper/health")
     async def paper_health(request: Request) -> Response:
-        """Report current-arm paper evidence and scheduler state."""
+        """Report current-arm paper evidence and scheduler state.
+
+        ``next_check_at`` (unix seconds) is when the hourly check next runs,
+        from the installed scheduler's cadence: a container scheduler's own
+        next tick, else minute 1 of the next local hour, when the OS units
+        fire. It is None unless a scheduler is installed and enabled.
+        """
+        from krellbot.service import container as kb_container
         from krellbot.service import supervise as kb_supervise
 
         s = _state(request.app)
@@ -4653,6 +4660,15 @@ def create_app(
             state = "filled" if has_fill else "checked"
         else:
             state = "waiting"
+        next_check_at: int | None = None
+        if scheduler["installed"] and scheduler["enabled"]:
+            if scheduler.get("kind") == kb_container.KIND:
+                next_check_at = (scheduler.get("container") or {}).get("next_tick")
+            else:
+                # The OS units' calendar (minute 1 of every hour) is local time.
+                now = _app_now(s)
+                offset = time.localtime(now).tm_gmtoff or 0
+                next_check_at = kb_container.next_tick_at(now + offset) - offset
         return JSONResponse(
             {
                 "schema_version": SCHEMA_VERSION,
@@ -4668,6 +4684,7 @@ def create_app(
                 "scheduler_installed": scheduler["installed"],
                 "scheduler_enabled": scheduler["enabled"],
                 "scheduler_error": bool(scheduler["last_error"]),
+                "next_check_at": next_check_at,
             },
             headers={"Cache-Control": "no-store"},
         )

@@ -40,6 +40,17 @@
  * first run. The win step recaps what is paper trading, read from paper
  * status for the chosen market, and claims nothing that read does not show.
  *
+ * The hourly check (M41.12, owner decision 3): the Start step shows a box,
+ * ticked by default, "Check the market every hour while this computer is on
+ * (adds a background task you can turn off in Settings)". Once the run has
+ * started (or Check status finds it started), a ticked box turns on the
+ * existing scheduler through `/api/v1/scheduler*`: it reads it, installs it
+ * when not installed and enables it when not enabled, then shows the run. A
+ * run that did not start gets none. Unticked, Start only starts the run. A
+ * turn-on that fails is said plainly on the status step, which also keeps
+ * saying nothing checks the run while paper health says so; with the check
+ * on, the status sentence says when the first market check will be.
+ *
  * Meet Krell (M38.19): the welcome step's secondary choice opens the
  * connect wizard (M39.11) in the wizard frame. Only Finish, which leaves the
  * new connection active and usable (`onConnected`), marks the wizard
@@ -70,6 +81,10 @@ import type {
 import { paperMarketAvailability } from "../paper/marketAvailability";
 import { paperHealthSentence, usePaperHealth } from "../paper/paperHealth";
 import { ConnectWizard } from "../ai-connect/ConnectWizard";
+import {
+  createHttpClient as createOperationsHttpClient,
+  type SchedulerStatus,
+} from "../operations/client";
 import type { StrategyClient } from "../strategies/client";
 import {
   CONSUMER_STARTER_CARD_ORDER,
@@ -139,6 +154,63 @@ export const DEFAULT_FIRST_RUN_WIZARD_STEPS: ReadonlyArray<FirstRunWizardStep> =
 /** Same initial paper-arm defaults as the Run panel. Paper mode only. */
 const WIZARD_MARKETS = { kraken: "XXBTZUSD", coinbase: "BTC-USD" } as const;
 const WIZARD_PAPER_BALANCE = "1000";
+
+/** The Start step's hourly check, in the owner's words (owner decision 3). */
+export const HOURLY_CHECK_LABEL =
+  "Check the market every hour while this computer is on (adds a background task you can turn off in Settings)";
+
+/** The scheduler routes the hourly check uses (`/api/v1/scheduler*`). */
+export type HourlyCheckClient = {
+  getScheduler(): Promise<SchedulerStatus>;
+  installScheduler(): Promise<SchedulerStatus>;
+  enableScheduler(): Promise<SchedulerStatus>;
+};
+
+type HourlyCheckOutcome = { kind: "on" } | { kind: "failed"; reason: string };
+
+/** The Operations client's scheduler routes, for the App's wizard. */
+function defaultHourlyCheckClient(): HourlyCheckClient | null {
+  const operations = createOperationsHttpClient();
+  const { getScheduler, installScheduler, enableScheduler } = operations;
+  if (!getScheduler || !installScheduler || !enableScheduler) {
+    return null;
+  }
+  return {
+    getScheduler: () => getScheduler.call(operations),
+    installScheduler: () => installScheduler.call(operations),
+    enableScheduler: () => enableScheduler.call(operations),
+  };
+}
+
+/**
+ * Turn on the existing scheduler: read it, install it when it isn't
+ * installed, enable it when it isn't enabled. A scheduler already on (an OS
+ * one, or a container's) is left alone. Only installed and enabled is on;
+ * anything else is a failure with the engine's reason when it gives one.
+ */
+async function turnOnHourlyCheck(client: HourlyCheckClient): Promise<HourlyCheckOutcome> {
+  try {
+    let status = await client.getScheduler();
+    if (status.installed && status.enabled) {
+      return { kind: "on" };
+    }
+    if (!status.installed) {
+      status = await client.installScheduler();
+      if (!status.installed) {
+        return { kind: "failed", reason: status.last_error ?? "the background task wasn't installed" };
+      }
+    }
+    if (!status.enabled) {
+      status = await client.enableScheduler();
+      if (!status.installed || !status.enabled) {
+        return { kind: "failed", reason: status.last_error ?? "the background task wasn't turned on" };
+      }
+    }
+    return { kind: "on" };
+  } catch (reason) {
+    return { kind: "failed", reason: errorText(reason) };
+  }
+}
 
 /** The status chip in the paper-only build; the release copy has both forms. */
 export const WIZARD_LIVE_TRADING_UNAVAILABLE = releaseCopy(true).wizardLiveChip;
@@ -422,6 +494,11 @@ export type FirstRunWizardProps = {
   /** Existing paper client. Omit to advance Start paper run without arming. */
   paperClient?: PaperClient;
   /**
+   * The scheduler routes Start uses to turn on the hourly check. Defaults to
+   * `/api/v1/scheduler*` when a paper client is passed.
+   */
+  schedulerClient?: HourlyCheckClient;
+  /**
    * Loopback session started by App. Real starter and paper calls wait
    * for it so a fast Try click is not refused with 403.
    */
@@ -671,6 +748,7 @@ export function FirstRunWizard({
   strategyClient,
   loadStarters,
   paperClient,
+  schedulerClient,
   sessionReady,
   retrySession,
   loadPaperAssumptions,
@@ -691,6 +769,10 @@ export function FirstRunWizard({
   const [checkBusy, setCheckBusy] = useState(false);
   const [checkResult, setCheckResult] = useState<string | null>(null);
   const [alreadyRunning, setAlreadyRunning] = useState<string | null>(null);
+  // The Start step's hourly check: ticked by default, and why turning it
+  // on failed, for the status step to say.
+  const [hourlyCheck, setHourlyCheck] = useState(true);
+  const [hourlyCheckError, setHourlyCheckError] = useState<string | null>(null);
   const [statusPhase, setStatusPhase] = useState<WizardStatusPhase>({
     kind: "loading",
   });
@@ -1050,6 +1132,27 @@ export function FirstRunWizard({
     );
   }
 
+  /**
+   * The run is going: with the box ticked, turn on the hourly check first,
+   * keeping why it failed for the status step, then show the run.
+   */
+  async function finishStart(revisionId: string, recovered: boolean): Promise<void> {
+    setHourlyCheckError(null);
+    if (hourlyCheck && paperClient) {
+      const client = schedulerClient ?? defaultHourlyCheckClient();
+      const outcome: HourlyCheckOutcome = client
+        ? await turnOnHourlyCheck(client)
+        : { kind: "failed", reason: "this build can't turn it on" };
+      if (dismissedNow()) {
+        return;
+      }
+      if (outcome.kind === "failed") {
+        setHourlyCheckError(outcome.reason);
+      }
+    }
+    advancePastStart(revisionId, recovered);
+  }
+
   async function checkStatus(): Promise<void> {
     if (!paperClient || inFlight.current) {
       return;
@@ -1078,7 +1181,7 @@ export function FirstRunWizard({
         return;
       }
       if (found && state.revisionId) {
-        advancePastStart(state.revisionId, true);
+        await finishStart(state.revisionId, true);
         return;
       }
       // Confirmed absent: a new Start is a safe retry, not a duplicate.
@@ -1158,7 +1261,7 @@ export function FirstRunWizard({
           return;
         }
         if (found) {
-          advancePastStart(revisionId, true);
+          await finishStart(revisionId, true);
           return;
         }
         setArmUnknown(false);
@@ -1197,14 +1300,14 @@ export function FirstRunWizard({
             return;
           }
           if (found) {
-            advancePastStart(revisionId, true);
+            await finishStart(revisionId, true);
             return;
           }
         }
         setArmError(armRefusal(result));
         return;
       }
-      advancePastStart(revisionId, false);
+      await finishStart(revisionId, false);
     } finally {
       inFlight.current = false;
       setArmBusy(false);
@@ -1397,7 +1500,13 @@ export function FirstRunWizard({
               </p>
             ) : null}
 
-            {statusWired ? <FirstRunSchedulerNote health={health} storageKey={storageKey} /> : null}
+            {statusWired ? (
+              <FirstRunSchedulerNote
+                health={health}
+                storageKey={storageKey}
+                hourlyCheckError={hourlyCheckError}
+              />
+            ) : null}
 
             {statusWired ? (
               <section
@@ -1564,6 +1673,22 @@ export function FirstRunWizard({
                 {state.marketVenue === "kraken" ? "Kraken" : "Coinbase"} · BTC/USD · 1 hour · 1,000 USD paper balance.
                 {" "}{paperMarketAvailability(state.marketVenue, WIZARD_MARKETS[state.marketVenue], "1h")}
               </p>
+            ) : null}
+
+            {activeStep.id === "start_paper" && paperClient ? (
+              <label
+                className="kbot-first-run-wizard__hourly-check"
+                data-testid="first-run-wizard-hourly-check"
+              >
+                <input
+                  type="checkbox"
+                  data-testid="first-run-wizard-hourly-check-box"
+                  checked={hourlyCheck}
+                  disabled={armBusy || checkBusy}
+                  onChange={(event) => setHourlyCheck(event.target.checked)}
+                />
+                <span>{HOURLY_CHECK_LABEL}</span>
+              </label>
             ) : null}
           </WizardScrollBody>
 
