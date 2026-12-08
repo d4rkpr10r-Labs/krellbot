@@ -2,8 +2,9 @@
  * The stopped note takes focus after the panel's own Stop only if the Stop
  * interaction still holds it when the answer arrives (Chromium, real
  * workstation). Opening the header's More menu while Stop is answered keeps
- * the menu open and focus on its toggle; with nothing moved, focus goes to
- * the note. Stop is answered in two steps, the stop itself and then the
+ * the menu open and focus on its toggle; focus moved to another control and
+ * then to the page's background stays off the note; with nothing moved, focus
+ * goes to the note. Stop is answered in two steps, the stop itself and then the
  * reads that word the note, and each is held in turn: the installed-preview
  * smoke opens More between them.
  */
@@ -101,6 +102,30 @@ for (const held of ["stop", "reads"] as const) {
     const research = navigation.locator('[data-view="research"]');
     await research.click();
     await expect(research).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test(`focus moved to Settings and then to the page while Stop's ${held} answer is held stays off the note`, async ({
+    journey,
+  }) => {
+    const page = await openRunWithPaperRunGoing(journey);
+    const settings = page.getByTestId("kbot-nav").getByRole("button", { name: "Settings", exact: true });
+    const answer = await holdStopAnswer(page, held);
+
+    await page.getByRole("button", { name: "Stop paper run", exact: true }).click();
+    await answer.reached;
+    await settings.focus();
+    await expect(settings).toBeFocused();
+    // A click on the page's background, not a control: focus leaves Settings
+    // for the page itself.
+    await page.mouse.click(VIEWPORT.width - 4, VIEWPORT.height - 4);
+    await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+    answer.release();
+
+    const note = page.getByTestId("paper-status-stopped-note");
+    await expect(note).toBeVisible();
+    await expect(note).toContainText(/^Stopped /);
+    await expect(note).not.toBeFocused();
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
   });
 
   test(`with nothing moved while Stop's ${held} answer is held, focus goes to the stopped note`, async ({

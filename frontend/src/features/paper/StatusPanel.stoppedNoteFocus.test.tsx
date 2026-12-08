@@ -8,7 +8,9 @@
  * Stop is answered in two steps: the stop itself, then the reads that word
  * the note (the next status and what the run left in place). Each is held
  * here in turn; a browser click focuses the button it presses, so each
- * press below focuses its button first.
+ * press below focuses its button first. Focus that moved on and then fell
+ * back to the page still counts as moved; focus that only left the Stop
+ * button (disabled, or gone with its run) does not.
  */
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -157,12 +159,35 @@ describe.each<Held>(["stop", "reads"])("Stop's answer held at %s", (held) => {
     expect(document.activeElement).toBe(settings);
   });
 
-  it("moves focus to the note when nothing moved it after Stop", async () => {
+  it("leaves focus alone when it moved to another control and then left it for nothing focusable", async () => {
     const { client, release, waitUntilHeld } = heldClient(held);
     renderShellWithPanel(client);
     await pressStop();
     await waitUntilHeld();
 
+    const settings = within(screen.getByTestId("kbot-nav")).getByRole("button", { name: "Settings" });
+    settings.focus();
+    // A click on text, not a control: focus falls back to the page itself.
+    settings.blur();
+    expect(document.activeElement).toBe(document.body);
+    await release();
+
+    const note = await stoppedNote();
+    expect(document.activeElement).toBe(document.body);
+    expect(document.activeElement).not.toBe(note);
+  });
+
+  it("moves focus to the note when nothing moved it after Stop", async () => {
+    const { client, release, waitUntilHeld } = heldClient(held);
+    renderShellWithPanel(client);
+    const stop = await screen.findByRole("button", { name: /^stop paper run$/i });
+    press(stop);
+    await waitUntilHeld();
+
+    // Nothing else took focus. While the stop itself is answered, the Stop
+    // button keeps it, disabled; once the stop is confirmed the button has
+    // gone with its run, and focus is on the page itself.
+    expect(document.activeElement).toBe(held === "stop" ? stop : document.body);
     await release();
 
     const note = await stoppedNote();

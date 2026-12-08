@@ -796,17 +796,46 @@ function DailyLossLimitControl({
   );
 }
 
-/** What held keyboard focus when the panel's own Stop was pressed. */
-type StopFocus = { readonly owner: Element | null };
+/**
+ * What held keyboard focus when the panel's own Stop was pressed, and whether
+ * focus has gone anywhere else since, watched until the stop is answered.
+ */
+type StopFocus = {
+  readonly owner: Element | null;
+  /** Whether the last element to take focus since Stop was something other than ``owner``. */
+  readonly moved: () => boolean;
+  /** Stop watching; ``moved`` keeps its last answer. */
+  readonly release: () => void;
+};
+
+/** Start watching focus as the panel's own Stop is pressed. */
+function watchStopFocus(doc: Document): StopFocus {
+  const owner = doc.activeElement;
+  let moved = false;
+  const watching = new AbortController();
+  doc.addEventListener(
+    "focusin",
+    (event) => {
+      moved = event.target !== owner;
+    },
+    { capture: true, signal: watching.signal },
+  );
+  return { owner, moved: () => moved, release: () => watching.abort() };
+}
 
 /**
- * Whether the Stop interaction still holds keyboard focus: focus is still on
- * what had it when Stop was pressed, or on nothing because that button left
- * the page with the run it stopped. Focus anywhere else means the person
- * moved on while the stop was answered (opened the header's More menu, or
- * moved to another control), and it stays where they put it.
+ * Whether the Stop interaction still holds keyboard focus: nothing else has
+ * taken focus since Stop was pressed, and focus is still on what had it, or
+ * on nothing because that button was disabled or left the page with the run
+ * it stopped. Focus that went anywhere else means the person moved on while
+ * the stop was answered (opened the header's More menu, or moved to another
+ * control), and it stays where they put it, even if they then left that
+ * control for nothing focusable.
  */
 function stopStillHoldsFocus(stop: StopFocus, doc: Document): boolean {
+  if (stop.moved()) {
+    return false;
+  }
   const active = doc.activeElement;
   return active === stop.owner || active === null || active === doc.body || active === doc.documentElement;
 }
@@ -2560,24 +2589,29 @@ export function StatusPanel({
 
   const handleDisarm = async (): Promise<void> => {
     const current = state.status;
-    const focusFrom: StopFocus = { owner: document.activeElement };
-    let confirmed = false;
-    await runCommand(
-      "disarm",
-      () => client.disarm(current?.venue ?? "", current?.pair ?? ""),
-      () => {
-        confirmed = true;
-        return {
-          // The backend confirmed the disarm of this market.
-          status: { schema_version: "1", armed: false },
-          sentence: "Entries active" as EntriesSentence,
-        };
-      },
-    );
-    if (!confirmed) {
-      return;
+    const focusFrom = watchStopFocus(document);
+    try {
+      let confirmed = false;
+      await runCommand(
+        "disarm",
+        () => client.disarm(current?.venue ?? "", current?.pair ?? ""),
+        () => {
+          confirmed = true;
+          return {
+            // The backend confirmed the disarm of this market.
+            status: { schema_version: "1", armed: false },
+            sentence: "Entries active" as EntriesSentence,
+          };
+        },
+      );
+      if (!confirmed) {
+        return;
+      }
+      await followAfterStop(current, ++epochRef.current, focusFrom);
+    } finally {
+      // The stop is answered: what the person did with focus meanwhile is known.
+      focusFrom.release();
     }
-    await followAfterStop(current, ++epochRef.current, focusFrom);
   };
 
   const [raiseStopValue, setRaiseStopValue] = useState("");
