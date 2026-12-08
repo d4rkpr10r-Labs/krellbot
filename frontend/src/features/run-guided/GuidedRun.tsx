@@ -29,9 +29,23 @@
  *   (`GET /api/v1/paper/fleet`), read when Guided opens, after an arm, and
  *   whenever the shell's operations read counts a different number of runs.
  *   One run is shown in full; several are listed, each linked to Advanced.
- * - Pausing, resuming and stopping stay in Advanced.
+ * - M41, "Run's controls where a person looks": one run's watch step offers
+ *   Pause new buys as its secondary action (`GuidedWatch.tsx`, the Advanced
+ *   panel's own request and reading of the answer), and reaches Advanced
+ *   through a link, "See every detail in Advanced". Resuming and stopping
+ *   stay in Advanced. What the step shows is reported to the shell
+ *   (`onPhaseChange`), so the Run page's subtitle follows it.
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type JSX,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import {
   PaperCommandRefusalError,
   type FleetArmedClient,
@@ -81,7 +95,8 @@ import {
   type GuidedViewId,
 } from "./guidedSteps";
 import { paperRunsGoing } from "./watchFacts";
-import { RunsList, WatchRunFacts, type LossLimitOutcome } from "./GuidedWatch";
+import { RunsList, WatchRunFacts, plainClick, useGuidedPauses, type LossLimitOutcome } from "./GuidedWatch";
+import type { GuidedPhase } from "./guidedPhase";
 import "./RunGuided.signal.css";
 
 /**
@@ -97,9 +112,10 @@ export type GuidedRunProps = {
   /**
    * With `getDailyLossLimit` (the shell's client has it), the watch step
    * reads the run's loss limit and any hold from the engine; without it, it
-   * shows what this screen armed, as before.
+   * shows what this screen armed, as before. With `pauseEntries`, one run's
+   * watch step offers Pause new buys.
    */
-  paperClient: GuidedPaperClient & Partial<PaperDailyLossLimitClient>;
+  paperClient: GuidedPaperClient & Partial<PaperDailyLossLimitClient> & Partial<Pick<PaperClient, "pauseEntries">>;
   packsClient: Pick<PackLibraryClient, "listInstalled">;
   libraryClient: Pick<LibraryClient, "getJson">;
   /** Defaults to the Settings → Agents & limits client. */
@@ -124,6 +140,10 @@ export type GuidedRunProps = {
   onPaperArmed?(): void;
   /** Opens one of several runs in Advanced; without it, its link navigates to that run. */
   onOpenRunInAdvanced?(href: string, venue: string, pair: string): void;
+  /** What Guided shows, for the Run page's subtitle; null once Guided is gone. */
+  onPhaseChange?(phase: GuidedPhase | null): void;
+  /** Fired after a pause the engine confirms on the watch step, as the Advanced panel's `onStatusMutated`. */
+  onStatusMutated?(): void;
 };
 
 /**
@@ -225,6 +245,11 @@ function errorText(reason: unknown): string {
 
 function trimEnd(message: string): string {
   return message.replace(/[.\s]+$/, "");
+}
+
+/** A run's address in Advanced, written the way the engine writes a runs row's `detail_href`. */
+function runDetailHref(market: GuidedMarket): string {
+  return `/?${new URLSearchParams({ view: "workstation", venue: market.venue, pair: market.pair }).toString()}`;
 }
 
 /** Titles and explanations for the watch step; each run trades pretend money. */
@@ -335,6 +360,8 @@ export function GuidedRun({
   onOpenRehearsal,
   onPaperArmed,
   onOpenRunInAdvanced,
+  onPhaseChange,
+  onStatusMutated,
 }: GuidedRunProps): JSX.Element {
   const ids = useId();
   const canListRuns = typeof paperClient.listFleet === "function";
@@ -353,6 +380,8 @@ export function GuidedRun({
   const [stepIndex, setStepIndex] = useState(0);
   /** The person pressed Start another paper run: the setup steps show while runs go. */
   const [addingRun, setAddingRun] = useState(false);
+  /** Pause new buys per market, kept here so leaving the watch and coming back forgets nothing. */
+  const pauses = useGuidedPauses();
   const [choices, setChoices] = useState<GuidedChoices>(() => ({
     revisionId: null,
     market: null,
@@ -537,6 +566,28 @@ export function GuidedRun({
       titleRef.current?.focus();
     }
   }, [viewId]);
+
+  // What this screen shows, for the Run page's subtitle: reported in the
+  // commit that shows it (before paint), and null once Guided is gone.
+  const phaseKind: GuidedPhase["kind"] = showChecking
+    ? "checking"
+    : showWatch
+      ? "watch"
+      : addingRun && watch !== null
+        ? "another"
+        : "setup";
+  const phaseRuns = watch === null ? 0 : watch.kind === "many" ? watch.rows.length : watch.kind === "count" ? watch.count : 1;
+  const onPhaseChangeRef = useRef(onPhaseChange);
+  onPhaseChangeRef.current = onPhaseChange;
+  useLayoutEffect(() => {
+    onPhaseChangeRef.current?.(phaseKind === "watch" ? { kind: "watch", runs: phaseRuns } : { kind: phaseKind });
+  }, [phaseKind, phaseRuns]);
+  useLayoutEffect(
+    () => () => {
+      onPhaseChangeRef.current?.(null);
+    },
+    [],
+  );
 
   useLayoutEffect(() => {
     // "Check the run" found nothing started: focus goes back to Arm.
@@ -1219,7 +1270,18 @@ export function GuidedRun({
   };
 
   const watchRow = watch?.kind === "one" ? watch.row : null;
-  const watchInAdvanced = (): void => {
+  /**
+   * The run's own address in Advanced, so the link also opens in a new tab:
+   * the runs row's, or, before a runs read lists a run just armed, the same
+   * address built from its market.
+   */
+  const advancedHref =
+    watchRow?.detail_href ?? (watch?.kind === "one" ? runDetailHref(watch.market) : "/?view=workstation");
+  const watchInAdvanced = (event: MouseEvent<HTMLAnchorElement>): void => {
+    if (!plainClick(event)) {
+      return;
+    }
+    event.preventDefault();
     // With the run's own link, Advanced opens on this market.
     if (watchRow !== null && onOpenRunInAdvanced) {
       onOpenRunInAdvanced(watchRow.detail_href, watchRow.venue, watchRow.pair);
@@ -1227,6 +1289,13 @@ export function GuidedRun({
       onWatchInAdvanced();
     }
   };
+  /** Where the controls Guided doesn't offer are: one run's watch step pauses new buys itself. */
+  const advancedHint =
+    watch?.kind === "count" && watch.count > 1
+      ? "Pause new buys or stop a run in Advanced."
+      : watch?.kind === "one" && typeof paperClient.pauseEntries === "function"
+        ? "Resume new buys or stop the run in Advanced."
+        : "Pause new buys or stop the run in Advanced.";
 
   if (showWatch || showChecking) {
     const watchText = watch !== null ? watchCopy(watch) : null;
@@ -1244,6 +1313,8 @@ export function GuidedRun({
           strategies={drafts.status === "ready" ? drafts.value : null}
           loadTimeframe={loadTimeframe}
           onGone={onRunGone}
+          onStatusMutated={onStatusMutated}
+          pauses={pauses}
         />
       );
     } else if (watch?.kind === "many") {
@@ -1288,13 +1359,7 @@ export function GuidedRun({
             {watchBody}
             {watch.kind !== "many" || canArm ? (
               <div className="kbot-guided-run__nav">
-                {watch.kind !== "many" ? (
-                  <p className="kbot-guided-run__hint">
-                    {watch.kind === "count" && watch.count > 1
-                      ? "To pause new buys or stop a run, watch them in Advanced."
-                      : "To pause new buys or stop the run, watch it in Advanced."}
-                  </p>
-                ) : null}
+                {watch.kind !== "many" ? <p className="kbot-guided-run__hint">{advancedHint}</p> : null}
                 {canArm ? (
                   <button
                     type="button"
@@ -1306,9 +1371,14 @@ export function GuidedRun({
                   </button>
                 ) : null}
                 {watch.kind !== "many" ? (
-                  <button type="button" className="kbot-guided-run__primary" onClick={watchInAdvanced}>
-                    {watch.kind === "count" && watch.count > 1 ? "Watch them in Advanced" : "Watch it in Advanced"}
-                  </button>
+                  <a
+                    className="kbot-guided-run__link"
+                    href={advancedHref}
+                    data-testid="run-guided-advanced-link"
+                    onClick={watchInAdvanced}
+                  >
+                    See every detail in Advanced
+                  </a>
                 ) : null}
               </div>
             ) : null}

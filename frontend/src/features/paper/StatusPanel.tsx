@@ -2615,9 +2615,12 @@ export function StatusPanel({
   };
 
   const [raiseStopValue, setRaiseStopValue] = useState("");
+  // M41: the field's validation shows only once the person has typed in it.
+  const [raiseStopTyped, setRaiseStopTyped] = useState(false);
   const raiseStopValid = isValidPaperBalance(raiseStopValue);
   const raiseStopWarningId = useId();
   const runControlsDisclosureId = useId();
+  const runControlsTitleId = useId();
 
   const handleRaiseStop = (): Promise<void> => {
     const current = state.status;
@@ -2852,59 +2855,84 @@ export function StatusPanel({
               refreshKey={armEpoch + runRereads}
               market={chartMarket}
             />
-            <p
-              className="kbot-paper-status__empty"
-              id={runControlsDisclosureId}
-              data-testid="paper-stop-run-disclosure"
-            >
-              {PAUSE_NEW_BUYS_DISCLOSURE} {STOP_RUN_DISCLOSURE}
-            </p>
-            <div className="kbot-paper-status__actions">
-              <button
-                type="button"
-                className="kbot-paper-status__action"
-                disabled={busy}
-                aria-describedby={runControlsDisclosureId}
-                onClick={() => {
-                  void handlePause();
-                }}
+            {/* M41: the run's controls are one "Control the run" group, Stop
+                in the destructive style, with what Pause and Stop do inside
+                it. The panel's own tools (Export, Refresh status) sit apart,
+                under a hairline. Labels, requests and disclosures are as
+                before; only their placement changes. */}
+            <div className="kbot-paper-status__actions kbot-paper-status__run-actions">
+              <div
+                className="kbot-paper-status__control"
+                role="group"
+                aria-labelledby={runControlsTitleId}
+                data-testid="paper-run-controls"
               >
-                {state.pending === "pause"
-                  ? "Pausing…"
-                  : "Pause new buys (doesn't sell)"}
-              </button>
-              <button
-                type="button"
-                className="kbot-paper-status__action"
-                disabled={busy}
-                onClick={() => {
-                  void handleResume();
-                }}
+                <h3
+                  id={runControlsTitleId}
+                  className="kbot-paper-status__control-title"
+                >
+                  Control the run
+                </h3>
+                <div className="kbot-paper-status__control-buttons">
+                  <button
+                    type="button"
+                    className="kbot-paper-status__action"
+                    disabled={busy}
+                    aria-describedby={runControlsDisclosureId}
+                    onClick={() => {
+                      void handlePause();
+                    }}
+                  >
+                    {state.pending === "pause"
+                      ? "Pausing…"
+                      : "Pause new buys (doesn't sell)"}
+                  </button>
+                  <button
+                    type="button"
+                    className="kbot-paper-status__action"
+                    disabled={busy}
+                    onClick={() => {
+                      void handleResume();
+                    }}
+                  >
+                    {state.pending === "resume" ? "Resuming…" : "Resume new buys"}
+                  </button>
+                  <button
+                    type="button"
+                    className="kbot-paper-status__action kbot-paper-status__action--danger"
+                    disabled={busy}
+                    aria-describedby={runControlsDisclosureId}
+                    onClick={() => {
+                      void handleDisarm();
+                    }}
+                  >
+                    {state.pending === "disarm" ? "Stopping…" : "Stop paper run"}
+                  </button>
+                </div>
+                <p
+                  className="kbot-paper-status__empty"
+                  id={runControlsDisclosureId}
+                  data-testid="paper-stop-run-disclosure"
+                >
+                  {PAUSE_NEW_BUYS_DISCLOSURE} {STOP_RUN_DISCLOSURE}
+                </p>
+              </div>
+              <div
+                className="kbot-paper-status__tools"
+                data-testid="paper-status-tools"
               >
-                {state.pending === "resume" ? "Resuming…" : "Resume new buys"}
-              </button>
-              <button
-                type="button"
-                className="kbot-paper-status__action"
-                disabled={busy}
-                aria-describedby={runControlsDisclosureId}
-                onClick={() => {
-                  void handleDisarm();
-                }}
-              >
-                {state.pending === "disarm" ? "Stopping…" : "Stop paper run"}
-              </button>
-              <PaperStatusCsvExport status={state.status} />
-              <button
-                type="button"
-                className="kbot-paper-status__action"
-                disabled={busy}
-                onClick={() => {
-                  void refreshStatus();
-                }}
-              >
-                Refresh status
-              </button>
+                <PaperStatusCsvExport status={state.status} />
+                <button
+                  type="button"
+                  className="kbot-paper-status__action"
+                  disabled={busy}
+                  onClick={() => {
+                    void refreshStatus();
+                  }}
+                >
+                  Refresh status
+                </button>
+              </div>
             </div>
             {/* Raise the resting stop. Mounted only in the armed paper
                 branch. The current stop is shown read-only above
@@ -2931,6 +2959,7 @@ export function StatusPanel({
                   value={raiseStopValue}
                   onChange={(event) => {
                     setRaiseStopValue(event.target.value);
+                    setRaiseStopTyped(true);
                   }}
                   disabled={busy}
                   aria-describedby={raiseStopWarningId}
@@ -2958,7 +2987,7 @@ export function StatusPanel({
               >
                 {RAISE_STOP_AT_PRICE_WARNING}
               </p>
-              {!raiseStopValid ? (
+              {raiseStopTyped && !raiseStopValid ? (
                 <p
                   className="kbot-paper-status__error"
                   data-testid="paper-raise-stop-error"

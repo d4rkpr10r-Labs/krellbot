@@ -65,17 +65,20 @@ def test_installed_preview_smoke_uses_current_navigation_labels():
 def test_installed_preview_smoke_watches_the_paper_run_in_advanced():
     """Run opens in Guided mode for a new user (M39.12), so the smoke must follow its link to Advanced.
 
-    Guided Run has no Stop control. With a paper run going, it shows a
-    "Watch it in Advanced" link, and the smoke has to click that before it
-    can stop the run. Without the click, every Linux and Windows
+    Guided Run has no Stop control. With a paper run going, it shows the
+    link "See every detail in Advanced", and the smoke has to click that
+    before it can stop the run. Without the click, every Linux and Windows
     release-frozen run times out waiting for "Stop paper run".
     """
     repo = FROZEN_MAIN.parent.parent
     smoke = (repo / "scripts" / "ci_smoke_installed_preview.mjs").read_text(encoding="utf-8")
     guided = (repo / "frontend" / "src" / "features" / "run-guided" / "GuidedRun.tsx").read_text(encoding="utf-8")
     assert 'data-testid="run-guided-running"' in guided
-    assert "Watch it in Advanced" in guided
-    watch = "getByTestId('run-guided-running').getByRole('button', {name: 'Watch it in Advanced', exact: true}).click()"
+    assert "See every detail in Advanced" in guided
+    watch = (
+        "getByTestId('run-guided-running')"
+        ".getByRole('link', {name: 'See every detail in Advanced', exact: true}).click()"
+    )
     stop = "getByRole('button', {name: 'Stop paper run', exact: true}).click()"
     assert watch in smoke
     assert smoke.index(watch) < smoke.index(stop)
