@@ -211,7 +211,7 @@ test("J11.1 From a fresh home I can check a free starter, arm it on paper from G
   await expect(fact(page, "entries")).toHaveText(/New buys\s*On$/);
 
   // Advanced shows the same run.
-  await watch.getByRole("button", { name: "Watch it in Advanced", exact: true }).click();
+  await watch.getByRole("link", { name: "See every detail in Advanced", exact: true }).click();
   const advanced = page.getByTestId("paper-status-panel");
   await expect(advanced).toBeVisible();
   await expect(page.getByTestId("paper-status-pack")).toContainText(`${STARTER_ID} on kraken SUIUSD`);
@@ -276,7 +276,7 @@ test("J11.2 At phone width, with the keyboard alone, I can arm a checked starter
   await noSidewaysScroll(page);
   const watchInAdvanced = page
     .getByTestId("run-guided-running")
-    .getByRole("button", { name: "Watch it in Advanced", exact: true });
+    .getByRole("link", { name: "See every detail in Advanced", exact: true });
   expect((await watchInAdvanced.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   await tabTo(page, watchInAdvanced);
   await page.keyboard.press("Enter");

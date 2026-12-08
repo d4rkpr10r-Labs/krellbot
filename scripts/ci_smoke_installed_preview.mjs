@@ -174,7 +174,7 @@ try {
   }
   await navigation.getByRole('button', {name: 'Run', exact: true}).click();
   // Run opens in Guided mode for a new user (M39.12); with a paper run going it links to Advanced.
-  await page.getByTestId('run-guided-running').getByRole('button', {name: 'Watch it in Advanced', exact: true}).click();
+  await page.getByTestId('run-guided-running').getByRole('link', {name: 'See every detail in Advanced', exact: true}).click();
   await page.getByRole('button', {name: 'Stop paper run', exact: true}).click();
   await expect(page.getByTestId('paper-status-empty')).toBeVisible();
   check('Stop updates the real paper run state', true);

@@ -347,7 +347,7 @@ describe("hand-offs that arrive with their choices made", () => {
     await bootstrapped();
     clickShellNav("Run");
     const note = await screen.findByTestId("run-guided-running");
-    fireEvent.click(within(note).getByRole("button", { name: "Watch it in Advanced" }));
+    fireEvent.click(within(note).getByRole("link", { name: "See every detail in Advanced" }));
     expect(await screen.findByTestId("paper-status-panel")).toBeTruthy();
     expect(pressed("Advanced")).toBe(true);
     expect(readRunMode()).toBe("guided");

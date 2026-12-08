@@ -230,11 +230,13 @@ describe("StatusPanel raise-stop (paper armed surface)", () => {
     const input = await screen.findByTestId("paper-raise-stop-input");
     const apply = screen.getByTestId("paper-raise-stop-apply");
 
-    // Empty on mount is already invalid: the affordance is inert.
+    // Empty on mount is already invalid: the affordance is inert, but the
+    // error waits for the first input.
     expect(apply.getAttribute("disabled")).toBe("");
-    expect(screen.getByTestId("paper-raise-stop-error")).toBeDefined();
+    expect(screen.queryByTestId("paper-raise-stop-error")).toBeNull();
 
-    for (const bad of ["NaN", "Infinity", "abc", "1e3", ".5", "-1"]) {
+    // Once typed in, a field emptied again is rejected like the others.
+    for (const bad of ["NaN", "Infinity", "abc", "1e3", ".5", "-1", ""]) {
       fireEvent.change(input, { target: { value: bad } });
       expect(apply.getAttribute("disabled")).toBe("");
       const error = screen.getByTestId("paper-raise-stop-error");
