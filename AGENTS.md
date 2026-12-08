@@ -9,7 +9,7 @@ Krellbot is an open-source local crypto workstation: a Python engine plus a loca
 - Tasks marked `[owner]` are for the human. Skip them.
 - Work on the lowest-numbered unchecked task that has no open PR and does not depend on an unmerged task. Skip [owner] tasks. Do not start a new task while three agent PRs are awaiting the owner.
 - To propose a new milestone file, open a PR that adds it and request the owner's review. Never enable auto-merge on a PR that adds or edits milestone tasks, other than ticking the checkbox of the task that PR completes.
-- After CI is green, enable squash auto-merge through GitHub's merge queue for eligible PRs. Follow all required GitHub checks and reviews. The owner merges changes to `AGENTS.md` or files under `.github/`.
+- After CI is green, enable squash auto-merge through GitHub's merge queue for eligible PRs. Follow all required GitHub checks and reviews. The owner merges changes to `AGENTS.md`, or to files under `.github/` or `.claude/`.
 
 ## Done
 
