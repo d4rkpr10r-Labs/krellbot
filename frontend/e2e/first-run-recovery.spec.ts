@@ -132,7 +132,7 @@ test("a failed session start is retried and keeps the chosen starter and venue",
   await page.getByTestId("first-run-wizard-market").selectOption("coinbase");
   const use = page.getByTestId("first-run-wizard-use-starter-mean-reversion-band");
   await use.click();
-  await expect(page.getByTestId("first-run-wizard-choose-error")).toContainText("Press Use again to retry");
+  await expect(page.getByTestId("first-run-wizard-choose-error")).toContainText("Press Try Mean reversion again to retry");
   await expect(page.getByTestId("first-run-wizard-market")).toHaveValue("coinbase");
   expect(bootstraps).toBe(2);
 

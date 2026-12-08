@@ -71,6 +71,11 @@ import { StudioNodeInspector } from "../features/studio/StudioNodeInspector";
 import "./StudioGraphAuthoring.signal.css";
 import { GuidedRun } from "../features/run-guided/GuidedRun";
 import { RunModeSwitch } from "../features/run-guided/RunModeSwitch";
+import {
+  RUN_SUBTITLE_NEUTRAL,
+  guidedRunSubtitle,
+  type GuidedPhase,
+} from "../features/run-guided/guidedPhase";
 import type { RunMode } from "../features/run-guided/runModePersistence";
 import { useRunMode } from "../features/run-guided/useRunMode";
 import { OperationsView } from "../features/operations/OperationsView";
@@ -1379,6 +1384,8 @@ export function WorkstationShell({
   });
   const runMode: RunMode | null = runVisitAdvanced ? "advanced" : runModeState.mode;
   const chooseRunMode = runModeState.choose;
+  /** What Guided shows (M41), so the Run subtitle follows it; null while Guided isn't shown. */
+  const [guidedPhase, setGuidedPhase] = useState<GuidedPhase | null>(null);
   const handleRunModeChange = useCallback(
     (mode: RunMode): void => {
       tourOpenedAdvanced.current = false;
@@ -1505,19 +1512,20 @@ export function WorkstationShell({
               <div className="kbot-shell__pagehead-copy">
                 <h1 className="kbot-shell__heading">Run</h1>
                 {runMode === "advanced" ? (
-                  <p className="kbot-shell__pagesub">
+                  <p className="kbot-shell__pagesub" data-testid="run-page-subtitle">
                     Start a paper run with simulated funds, watch last runs, and
                     pause or stop. Pause new buys (doesn&apos;t sell) — it does
                     not stop the paper run.
                   </p>
                 ) : runMode === "guided" ? (
-                  <p className="kbot-shell__pagesub">
-                    Set up a paper run one step at a time. It trades pretend
-                    money on this computer.
+                  // M41: it follows what Guided shows, and never offers to set
+                  // up a paper run while one is going.
+                  <p className="kbot-shell__pagesub" data-testid="run-page-subtitle">
+                    {guidedRunSubtitle(guidedPhase)}
                   </p>
                 ) : (
-                  <p className="kbot-shell__pagesub">
-                    Start, watch and stop paper runs with pretend money.
+                  <p className="kbot-shell__pagesub" data-testid="run-page-subtitle">
+                    {RUN_SUBTITLE_NEUTRAL}
                   </p>
                 )}
               </div>
@@ -1537,6 +1545,8 @@ export function WorkstationShell({
                   onOpenRehearsal={openRunAdvanced}
                   onPaperArmed={handlePaperArmed}
                   onOpenRunInAdvanced={handleFleetOpenDetail}
+                  onPhaseChange={setGuidedPhase}
+                  onStatusMutated={handlePaperStatusMutated}
                 />
               ) : (
                 <p

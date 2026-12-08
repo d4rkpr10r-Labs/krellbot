@@ -491,7 +491,7 @@ describe("a paper run that is already going", () => {
     const onWatchInAdvanced = vi.fn();
     render(<GuidedRun {...props({ armedRunCount: 1, onWatchInAdvanced })} />);
     const note = screen.getByTestId("run-guided-running");
-    fireEvent.click(within(note).getByRole("button", { name: "Watch it in Advanced" }));
+    fireEvent.click(within(note).getByRole("link", { name: "See every detail in Advanced" }));
     expect(onWatchInAdvanced).toHaveBeenCalledTimes(1);
   });
 });

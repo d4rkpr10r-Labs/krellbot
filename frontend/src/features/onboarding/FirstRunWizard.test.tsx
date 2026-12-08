@@ -57,7 +57,7 @@ describe("FirstRunWizard — welcome opens full-screen paper setup", () => {
 });
 
 describe("FirstRunWizard — choose stubs three starter tiles", () => {
-  it("renders Dual moving average, Mean reversion, and Range breakout Use tiles", () => {
+  it("renders Dual moving average, Mean reversion, and Range breakout Try tiles", () => {
     writeFirstRunWizardState(
       { status: "active", stepId: "choose", selectedStarterId: null },
       STORAGE,
@@ -67,22 +67,22 @@ describe("FirstRunWizard — choose stubs three starter tiles", () => {
     expect(
       screen.getByTestId("first-run-wizard-use-starter-dual-ma-crossover")
         .textContent,
-    ).toBe("Use");
+    ).toBe("Try Dual moving average");
     expect(
       screen.getByTestId("first-run-wizard-use-starter-mean-reversion-band")
         .textContent,
-    ).toBe("Use");
+    ).toBe("Try Mean reversion");
     expect(
       screen.getByTestId("first-run-wizard-use-starter-range-breakout")
         .textContent,
-    ).toBe("Use");
+    ).toBe("Try Range breakout");
     expect(screen.getByText("Dual moving average")).toBeTruthy();
     expect(screen.getByText("Mean reversion")).toBeTruthy();
     expect(screen.getByText("Range breakout")).toBeTruthy();
     expect(screen.queryByTestId("first-run-wizard-primary")).toBeNull();
   });
 
-  it("selecting Use advances to start_paper and stores the starter id", () => {
+  it("selecting Try advances to start_paper and stores the starter id", () => {
     writeFirstRunWizardState(
       { status: "active", stepId: "choose", selectedStarterId: null },
       STORAGE,
