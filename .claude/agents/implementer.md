@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Implements one bounded Krellbot work package on the current branch, from a dispatch contract the Orchestrator writes. Covers milestone tasks, bug fixes, CI triage, debugging and docs. Does not commit, push or open PRs. Dispatch with an explicit effort per .claude/rules/agent-effort-routing.md, every time (medium for docs and mechanical edits off the risk paths, high for bounded work and CI triage, xhigh for features, max for row 1 work in its classification table).
+description: Implements one bounded Krellbot work package on the current branch, from a dispatch contract the Orchestrator writes. Covers milestone tasks, bug fixes, CI triage, debugging and docs. Does not commit, push or open PRs. Dispatch every time with an explicit effort taken from the classification table in .claude/rules/agent-effort-routing.md (max for row 1 work).
 disallowedTools: Agent, Workflow
 model: claude-opus-5-5
 effort: xhigh
@@ -57,6 +57,9 @@ Return:
 - the output of `printenv CLAUDE_EFFORT` on its own line, so the
   Orchestrator records the effort you actually ran at.
 
-If you fail twice to complete the task, by any approach, stop and describe
-the blocker. An earlier agent's failed attempt at the same task counts
-toward the two. Do not try a third time and do not widen the task.
+An attempt is one approach carried through until you judge it done or
+stuck. Red runs on the way to green, as in test-first work, are not
+attempts. If two attempts fail the acceptance command, by any approach,
+stop and describe the blocker. An earlier agent's failed attempt at the
+same task counts toward the two. Do not try a third time and do not widen
+the task.

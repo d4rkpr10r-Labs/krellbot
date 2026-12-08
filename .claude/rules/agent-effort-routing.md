@@ -4,8 +4,9 @@ This is a standing operational policy for every Claude Code session in this
 repository. It is the explicit instruction to set reasoning effort on every
 agent dispatch: the session applies it without being told an effort level
 for each agent. `AGENTS.md` still decides what work exists, how it is done
-and how it merges. This file decides only who does it, on which model, at
-which effort, and how.
+and how it merges. This file decides who does it, on which model, at which
+effort, and how. It adds one merge restriction of its own: no agent enables
+auto-merge on a PR that edits `.claude/`.
 
 ## Policy
 
@@ -161,6 +162,10 @@ and review findings over volume of code, agent count, or quota compliance.
 
 ## How this repository applies it
 
+The tables below apply sections 2 and 4 to Krellbot's paths and invariants.
+Where they give the same work a different effort than section 2's defaults,
+they decide.
+
 ### Roles and where they live
 
 | Role | Runs as | Default (frontmatter) | Dispatch with |
@@ -172,15 +177,17 @@ and review findings over volume of code, agent count, or quota compliance.
 | CI triage | `implementer` | n/a | `high`; `xhigh` if unclear; `max` for persistent nondeterminism |
 | Debugger | `implementer` | n/a | `xhigh`; `max` when difficult, unresolved or correctness-critical |
 | Auditor | `reviewer`, or a workflow of reviewers | n/a | `max` for one auditor; workflow investigators `xhigh`, adjudicators `max` |
-| Docs and mechanical cleanup | `implementer` | n/a | `medium` off the risk paths (`high` as row 10 says); on a risk path, row 2 |
+| Docs and mechanical cleanup | `implementer` | n/a | `effort` from the table below, like any other work: row 10 for docs, row 8 for code off the risk paths, row 2 on a risk path, and row 1 whenever it can affect a row 1 concern |
 
 The steward and reviewer keep Bash for `git`, `gh api` and tests, so they
 are read-only by instruction, not by tool restriction.
 
 This rule decides the model and effort of every dispatch. When a skill
 advises otherwise, for example to use the least powerful model or always to
-pass `model`, this rule wins. Never pass `model` to a role agent: the Agent
-tool's `model` beats the agent's pinned `claude-opus-5-5`.
+pass `model`, this rule wins. Implementation and review always go to the
+role agents, never to `general-purpose` or a skill's own prompt template.
+Never pass `model` to a role agent: the Agent tool's `model` beats the
+agent's pinned `claude-opus-5-5`.
 
 Built-in helpers (`Explore`, `claude-code-guide`, `general-purpose`, `Plan`)
 keep their own model assignments for lookups (`claude-code-guide` runs on
@@ -196,33 +203,44 @@ come before the broad ones on purpose. The risk paths are the ones
 - **Row 1 goes by what the work can affect, not only by its paths.** Any
   change to a risk-path file is row 1 unless it is a row 2 edit. Work off
   the risk paths (the API, installers, release gates, tests) is row 1 if
-  what it changes or newly asserts can affect a row 1 concern. Examples are
-  the loopback API's checks, and the outbox, live grants or armed live runs
-  surviving a restart, upgrade, rollback or restore. Tests it leaves
-  untouched do not count. Paper state surviving those events (paper arms,
-  paper balances, the user policy's `agents` limits) is not a row 1
-  concern; `allow_live` and `allow_key_export` are. Prose, or a descriptive
-  table that no code path acts on, changes nothing, so it is not row 1.
+  what it changes or newly asserts can affect a row 1 concern, even when it
+  only pins behaviour that already exists. Examples are the loopback API's
+  checks; the outbox, live grants or armed live runs surviving a restart,
+  upgrade, rollback or restore; and a new test of the requests a venue
+  adapter sends, with no adapter changed. Tests it leaves untouched do not
+  count. `allow_live` and `allow_key_export` are row 1 concerns. Paper
+  state surviving those events (paper arms, paper balances, the user
+  policy's `agents` limits) is not, but only when the change cannot reach
+  code that live state shares. Two such places: the run tick settles
+  unresolved intents by venue, not mode (`PARKING.md`), and a malformed
+  `agents` block makes the whole user policy fail closed, `allow_live`
+  included. Prose, or a descriptive table that no code path acts on,
+  changes nothing, so it is not row 1.
 - **Mixed packages take the strictest row.** When parts of one package match
   different rows, give it the highest implementer effort and the strictest
   review among them.
-- **Classify again from the diff.** Before choosing the reviewer, run
-  `git diff --name-only origin/main...HEAD` and classify the change that was
-  actually made. If it reaches a stricter row than the dispatch did, the
-  stricter row decides the review. Row 1 work done below max goes to a fresh
-  implementer at max, with the evidence so far, before review.
+- **Classify again from the diff.** Before choosing the reviewer, read the
+  full `git diff origin/main...HEAD`, not only the file names, and classify
+  the change that was actually made. If it reaches a stricter row than the
+  dispatch did, the stricter row decides the review. Row 1 work done below
+  max goes to a fresh implementer at max before review. That implementer
+  works on the same branch, re-checks the whole diff against row 1, and
+  owns it from then on.
 - **An audit and its result are separate packages.** A milestone proposal
   built from a repository-wide audit is two packages, even when one PR
   carries both, and the mixed-package rule never joins them: the audit
   (row 3), then the proposal (row 4). The PR that adds the milestone file is
   classified as the proposal.
+- **A workflow can carry row 1 writes.** A migration or audit that row 3
+  fits can still run as a workflow when it also writes code that row 1 or 2
+  covers. Each stage that writes such code then follows that row.
 - **Risk paths keep the owner's review.** Row 1 and 2 work on a risk path
   also gets the `risk-path` label and waits for the owner's Codex review, as
   `AGENTS.md` says. An agent review at max does not replace it.
 
 | # | Work | Implementer effort | Independent review |
 | --- | --- | --- | --- |
-| 1 | Any change to a risk path except a row 2 edit, or work that can affect: live order placement, duplicate orders, the order lifecycle, reconciliation, balances or fees, capital exposure, Decimal accounting or the precision of amounts the engine records or sends, exchange-specific contract semantics, credentials or authorization (including the loopback API's authentication, session, CSRF, origin and host checks), the live gate, preflight or `PAPER_ONLY_RELEASE`, strategy-owned versus external inventory, durable state recovery, or concurrency | max | reviewer at max, required |
+| 1 | Any change to a risk path except a row 2 edit, or work that can affect: live order placement, duplicate orders, the order lifecycle, reconciliation, balances or fees, capital exposure, Decimal accounting or the precision of amounts the engine records or sends, exchange-specific contract semantics, credentials or authorization (including the loopback API's authentication, session, CSRF, origin and host checks), the live gate, preflight or `PAPER_ONLY_RELEASE`, strategy-owned versus external inventory, deterministic execution, durable state recovery, or concurrency | max | reviewer at max, required |
 | 2 | A bounded mechanical edit on a risk path that changes no decision (rename, copy, logging, types) | high | reviewer at xhigh |
 | 3 | A repository-wide audit, multi-venue correctness review, cross-module migration, or investigation needing competing hypotheses | workflow (see below) | adjudicate at max |
 | 4 | Deciding product scope: milestone proposals and conflicts with `docs/product-direction.md` | steward decides at xhigh (max if consequential); the Orchestrator or an implementer at high writes the file | owner decides |
@@ -236,10 +254,14 @@ come before the broad ones on purpose. The risk paths are the ones
 ### Dispatch mechanics
 
 - **Before the first dispatch:** run `printenv CLAUDE_EFFORT` for the
-  session's own effort, and check the settings below. If the session runs
-  below xhigh, say so before classifying. If an override or cap would hold
-  row 1 work below max, stop and tell the user before dispatching it. Do not
-  dispatch and only flag it.
+  session's own effort, and check the settings below. Classification decides
+  what gets max, so if the session runs below xhigh, ask the user to raise
+  it with `/effort` before classifying. If an override or cap would hold
+  row 1 work or max adjudication below max, stop and tell the user before
+  dispatching it. Do not dispatch and only flag it.
+- **After each dispatch:** compare the effort the agent reports with the one
+  it was dispatched at. If it ran lower, stop and tell the user. Do not
+  re-dispatch into the same cap.
 - **Agent tool:** set `subagent_type` to the role agent and always pass
   `effort`. Leave `model` out so the agent's pinned `claude-opus-5-5` holds.
   The Agent tool's `model` field takes aliases only (`opus`, `sonnet`,
@@ -281,8 +303,11 @@ An agent's effort resolves as: `CLAUDE_CODE_EFFORT_LEVEL`, then the Agent
 tool's `effort`, then the agent's `effort` frontmatter, all clamped by any
 cap. Its model resolves as: the Agent tool's `model` alias, then the
 agent's `model` frontmatter, then `CLAUDE_CODE_SUBAGENT_MODEL`, then the
-session's model. Both orders were checked at runtime on Claude Code
-2.1.339. Check these with
+session's model. Checked at runtime on Claude Code 2.1.339: the Agent
+tool's `effort` beats frontmatter `effort`; frontmatter `effort` beats the
+session's effort; the Agent tool's `model` beats frontmatter `model`; and
+frontmatter `model` beats `CLAUDE_CODE_SUBAGENT_MODEL` and the session's
+model. The rest of both orders comes from the docs. Check these with
 `env | grep -E '^CLAUDE_CODE_(EFFORT_LEVEL|SUBAGENT_|WORKFLOW_SUBAGENT_MODEL)'`
 and `/status` for settings files:
 
@@ -321,9 +346,11 @@ Distinguish requested from observed:
 - The transcripts record what ran, although the docs do not describe these
   fields, so recheck them after an upgrade:
   `~/.claude/projects/<project>/<session>/subagents/agent-<id>.meta.json`
-  holds each subagent's `agentType`, resolved `model` and `effort`, and
-  every assistant entry in the matching `agent-<id>.jsonl` carries the
-  `effort` that request used and the `message.model` that served it. The
+  holds each subagent's `agentType` and the model and effort it was
+  *requested* with (an alias such as `haiku`, and no `effort` when the
+  frontmatter decided). The observed values are in the matching
+  `agent-<id>.jsonl`: every assistant entry carries the `effort` that
+  request used and the `message.model` that served it. Record those. The
   session's own `<session>.jsonl` does the same for the Orchestrator.
 
 ### The dispatch record

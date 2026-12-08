@@ -16,11 +16,14 @@ files.
   `gh api`), not a summary of it. Read the task text it claims to complete.
 - Check scope: does the diff do what the task says, only that, and in the
   task's named files? Did it edit any existing test the task does not name?
-- Check invariants: risk paths (`AGENTS.md`), live order placement and
-  duplicate orders, order lifecycle, reconciliation, balances and fees,
-  Decimal precision, credentials and authorization, durable state recovery,
-  concurrency, the loopback API's auth, session, CSRF, origin and host
-  checks, and `PAPER_ONLY_RELEASE`.
+- Check invariants: risk paths (`AGENTS.md`) and every row 1 concern in
+  `.claude/rules/agent-effort-routing.md`. These are: live order placement
+  and duplicate orders; the order lifecycle; reconciliation; balances and
+  fees; capital exposure; Decimal precision; exchange-specific contract
+  semantics; credentials and authorization, including the loopback API's
+  auth, session, CSRF, origin and host checks; the live gate, preflight and
+  `PAPER_ONLY_RELEASE`; strategy-owned versus external inventory;
+  deterministic execution; durable state recovery; and concurrency.
 - Check the evidence: run the acceptance command and any test that would
   expose a regression you suspect. A claim of green that you could not
   reproduce is a finding.
