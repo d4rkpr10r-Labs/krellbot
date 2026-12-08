@@ -142,7 +142,7 @@ function expectNoJargonOrPnl(text: string): void {
 }
 
 describe("FirstRunWizard choose saves a free starter through the strategy client", () => {
-  it("shows three plain Use tiles and saves the catalogue pack before start paper", async () => {
+  it("shows three plain Try tiles and saves the catalogue pack before start paper", async () => {
     const strategyClient = fakeStrategy();
     const paperClient = fakePaper();
     writeFirstRunWizardState(
@@ -161,7 +161,7 @@ describe("FirstRunWizard choose saves a free starter through the strategy client
       const card = CONSUMER_STARTER_CARDS[id]!;
       expect(screen.getByText(card.title)).toBeTruthy();
       expect(screen.getByTestId(`first-run-wizard-use-${id}`).textContent).toBe(
-        "Use",
+        `Try ${card.title}`,
       );
     }
     expectNoJargonOrPnl(surfaceText());
