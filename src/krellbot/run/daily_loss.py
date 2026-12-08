@@ -22,14 +22,19 @@ Prices come from the venue fills that name a record's orders: by fill id
 or the Outbox exit intent of a tick record's bar), or by ``order_coid``.
 A quantity that no fill names has no price, and equity is then uncomputable
 (``entry_fill_unlinked`` for a buy, ``fill_price_unknown`` for a sell).
+A buy is priced only once the fills that name it cover its whole journaled
+quantity: a few of an entry's fills, at prices that need not match the rest,
+are not its cost, so until the venue shows fills for all of it the buy has
+no price (``entry_fill_unlinked``) and nothing of it is cached.
 Paper fills always name their orders. Live adapters name a fill's order
 from the venue's own record of it: Kraken follows a trade's ``ordertxid`` to
 the order's ``cl_ord_id``, Coinbase a fill's ``order_id`` to the order's
 ``client_order_id``, for buys as for sells. So a live entry is priced from
-the fills that name its coid. A live buy that no fill names (its fills have
-left the venue's recent window before it was first priced, or the venue
-shows no record of its order) leaves equity uncomputable, and an arm with a
-limit then holds entries with ``loss_limit_unavailable``. This fails closed
+the fills that name its coid. A live buy that no fill names, or whose named
+fills cover only part of it (some or all of its fills have left the venue's
+recent window before it was first priced, or the venue shows no record of
+its order), leaves equity uncomputable, and an arm with a limit then holds
+entries with ``loss_limit_unavailable``. This fails closed
 on live by the owner's decision; no modelled price stands in.
 
 Each record's net cash is cached by a digest of the record the first time it
@@ -345,8 +350,9 @@ def _record_cash(
 ) -> tuple[Decimal | None, str | None]:
     """The net cash of one attributed record, or ``(None, reason)`` when a quantity in it has no price.
 
-    Only a fill that names the record's order prices it: a buy no fill names
-    is ``entry_fill_unlinked``, never a modelled price.
+    Only a fill that names the record's order prices it: a buy no fill names,
+    or whose named fills cover less than its quantity, is
+    ``entry_fill_unlinked``, never a modelled or partial price.
     """
     detail = record["detail"]
     bar_ts = record.get("bar_ts")
@@ -371,7 +377,7 @@ def _record_cash(
             coids, fill_ids = exit_coids(bar_ts), set()
         else:
             coids, fill_ids = set(), ids
-        value = _cash(identity.pair, side, qty, fills, coids, fill_ids, hold_coid, fee)
+        value = _cash(identity.pair, side, qty, fills, coids, fill_ids, hold_coid, fee, whole=side == "buy")
         if value is None:
             return None, "entry_fill_unlinked" if side == "buy" else "fill_price_unknown"
         total += value
@@ -387,8 +393,14 @@ def _cash(
     ids: set[str],
     hold_coid: Callable[[str], str],
     fee: Decimal,
+    *,
+    whole: bool = False,
 ) -> Decimal | None:
-    """Signed net cash of ``qty`` at the volume-weighted price of the fills that name it."""
+    """Signed net cash of ``qty`` at the volume-weighted price of the fills that name it.
+
+    With ``whole``, None unless those fills cover all of ``qty``: the fills
+    a venue still shows may be only some of an order's, at other prices.
+    """
     coids = {coid for coid in coids if coid}
     if not coids and not ids:
         return None
@@ -413,7 +425,7 @@ def _cash(
             price,
         )
     volume = sum((q for q, _p in matched.values()), Decimal(0))
-    if volume <= 0:
+    if volume <= 0 or (whole and volume < qty):
         return None
     notional = qty * sum((q * p for q, p in matched.values()), Decimal(0)) / volume
     return notional * (1 - fee) if side == "sell" else -(notional * (1 + fee))

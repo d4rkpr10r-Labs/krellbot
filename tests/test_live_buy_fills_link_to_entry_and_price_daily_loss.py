@@ -217,6 +217,14 @@ class _KrakenLive:
         tick(self, ENTRY_BARS, at=T0 + 60)  # order_outcome settles what the entry executed
         return self.qty
 
+    def show_buy_fill(self, fill_id: str, qty: Decimal, price: Decimal) -> None:
+        """One more of the entry's trades in the history."""
+        self.book.trades[fill_id] = _kraken_trade(ENTRY_TXID, qty, side="buy", price=price)
+
+    def drop_fills(self) -> None:
+        """Every trade has left the history's recent window."""
+        self.book.trades.clear()
+
 
 # ---- Coinbase --------------------------------------------------------------------------
 
@@ -350,6 +358,14 @@ class _CoinbaseLive:
             self.book.fill_rows.append(_coinbase_fill("fill-buy-0", f"order-{self.entry_coid}", self.qty, side="BUY"))
         self.book.balances[self.base] = self.qty + EXTERNAL
         return self.qty
+
+    def show_buy_fill(self, fill_id: str, qty: Decimal, price: Decimal) -> None:
+        """One more of the entry's fills on the List Fills page."""
+        self.book.fill_rows.append(_coinbase_fill(fill_id, f"order-{self.entry_coid}", qty, side="BUY", price=price))
+
+    def drop_fills(self) -> None:
+        """Every fill has left the List Fills page."""
+        self.book.fill_rows.clear()
 
 
 # ---- shared ----------------------------------------------------------------------------
@@ -527,3 +543,69 @@ def test_a_live_entry_no_fill_names_still_fails_closed(live):
 
     state = _state(live)
     assert (state["equity"], state["unavailable"]) == (None, "entry_fill_unlinked")
+
+
+# ---- a live entry is priced only from fills covering all of it ---------------------------
+
+
+CHEAP, DEAR = Decimal(12), Decimal(13)
+
+
+def _loss_view(live, *, now: int) -> dict:
+    armed = ArmedPack(
+        pack_path="",
+        pack_sha256="0" * 64,
+        pack_id=PACK,
+        pack_version="1.0.0",
+        venue=live.venue,
+        pair=live.pair,
+        cap=Decimal(100),
+        stop=Decimal(5),
+        mode="live",
+        starting_cash=STARTING_CASH,
+        requires_license=False,
+        armed_at_ts=1,
+        daily_loss_limit_pct=LIMIT_PCT,
+    )
+    return daily_loss.project(live.home, armed, now=now)
+
+
+def test_a_live_entry_whose_shown_fills_cover_only_part_of_it_is_priced_once_all_are_shown(live):
+    qty = live.enter(buy_fill_shown=False)
+    cheap_qty = (qty * Decimal("0.4")).quantize(Decimal("0.00000001"))
+    dear_qty = qty - cheap_qty
+    assert 0 < cheap_qty < qty
+
+    # Only the cheaper fill is shown: the dearer one has already left the
+    # venue's recent window. It names the entry, but covers only part of it.
+    live.show_buy_fill("fill-buy-cheap", cheap_qty, CHEAP)
+    [shown] = [f for f in live.venue_obj().snapshot().recent_fills if f.side == "buy"]
+    assert (shown.order_coid, shown.qty) == (live.entry_coid, cheap_qty)
+
+    tick(live, _bars("13"), at=T0 + 3_600)
+
+    state = _state(live)
+    assert (state["equity"], state.get("unavailable")) == (None, "entry_fill_unlinked")
+    assert daily_loss.cached_cash_flows(state) == {}  # nothing priced from the part, so nothing cached
+    view = _loss_view(live, now=T0 + 3_600)
+    assert (view["code"], view["reason"]) == ("loss_limit_unavailable", "entry_fill_unlinked")
+
+    # The venue shows the rest: the entry is priced at all of its fills.
+    live.show_buy_fill("fill-buy-dear", dear_qty, DEAR)
+    tick(live, _bars("13", "13"), at=T0 + 7_200)
+
+    cost = (cheap_qty * CHEAP + dear_qty * DEAR) * (1 + FEE[live.venue])
+    state = _state(live)
+    assert state.get("unavailable") is None
+    assert list(map(Decimal, state["cash_flows"].values())) == [-cost]
+    assert Decimal(state["equity"]) == STARTING_CASH - cost + qty * Decimal(13)
+    assert cost > qty * CHEAP * (1 + FEE[live.venue])  # not the cheaper fill's price for all of it
+
+    # Once priced whole, the entry keeps that cost after its fills leave the window.
+    live.drop_fills()
+    tick(live, _bars("13", "13", "13"), at=T0 + 10_800)
+
+    state = _state(live)
+    assert state.get("unavailable") is None
+    assert list(map(Decimal, state["cash_flows"].values())) == [-cost]
+    assert Decimal(state["equity"]) == STARTING_CASH - cost + qty * Decimal(13)
