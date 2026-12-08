@@ -121,17 +121,23 @@ type HeldRead = {
 type Fakes = {
   listOwnedDrafts: ReturnType<typeof vi.fn>;
   listFleet: ReturnType<typeof vi.fn>;
+  arm: ReturnType<typeof vi.fn>;
   getStatus: ReturnType<typeof vi.fn>;
   pauseEntries: ReturnType<typeof vi.fn>;
   getHealth?: ReturnType<typeof vi.fn>;
 };
 
-/** One paper run going on kraken SUIUSD; its status reads wait for the test. */
+/**
+ * One paper run going on kraken SUIUSD; its status reads wait for the test.
+ * Like the shell's client it can arm, so the watch offers Start another
+ * paper run (never pressed through to an arm here).
+ */
 function engine(): { client: GuidedPaperClient; fakes: Fakes; reads: HeldRead[] } {
   const reads: HeldRead[] = [];
   const fakes: Fakes = {
     listOwnedDrafts: vi.fn().mockResolvedValue([DRAFT]),
     listFleet: vi.fn(async () => FLEET),
+    arm: vi.fn(),
     getStatus: vi.fn(
       (select: PaperStatusSelect) =>
         new Promise<PaperStatus>((resolve, reject) => {
@@ -159,7 +165,7 @@ function health(lastCheck: number): PaperHealth {
   };
 }
 
-function props(client: GuidedPaperClient): GuidedRunProps {
+function props(client: GuidedPaperClient, over: Partial<GuidedRunProps> = {}): GuidedRunProps {
   return {
     paperClient: client,
     packsClient: { listInstalled: vi.fn().mockResolvedValue([]) },
@@ -177,6 +183,7 @@ function props(client: GuidedPaperClient): GuidedRunProps {
     onOpenAgentLimits: vi.fn(),
     onWatchInAdvanced: vi.fn(),
     onOpenRehearsal: vi.fn(),
+    ...over,
   };
 }
 
@@ -224,8 +231,12 @@ function outcome(): string | null {
 const MARKET = { venue: "kraken", pair: "SUIUSD" };
 
 /** The watch step is open, and its first status read has said new buys are on. */
-async function watching(client: GuidedPaperClient, reads: HeldRead[]): Promise<void> {
-  render(<GuidedRun {...props(client)} />);
+async function watching(
+  client: GuidedPaperClient,
+  reads: HeldRead[],
+  over: Partial<GuidedRunProps> = {},
+): Promise<void> {
+  render(<GuidedRun {...props(client, over)} />);
   await settle();
   expect(reads).toHaveLength(1);
   await answer(reads[0], status());
@@ -233,19 +244,68 @@ async function watching(client: GuidedPaperClient, reads: HeldRead[]): Promise<v
   expect(pauseButton().disabled).toBe(false);
 }
 
+const UNKNOWN =
+  "Pause new buys outcome unknown: connection reset. Check the run to see whether new buys are paused before you press it again.";
+
 /** A pause whose reply never came: its outcome is unknown. */
 async function unknownOutcome(fakes: Fakes): Promise<void> {
   fakes.pauseEntries.mockRejectedValue(new Error("connection reset"));
   await pressPause();
-  expect(outcome()).toBe(
-    "Pause new buys outcome unknown: connection reset. Check the run to see whether new buys are paused before you press it again.",
-  );
+  expect(outcome()).toBe(UNKNOWN);
   expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
+}
+
+/** Leave the watch for step 1 of a new run, and come back: the run's facts are read anew. */
+async function startAnotherAndBack(between: () => Promise<void> = async () => undefined): Promise<void> {
+  fireEvent.click(within(watch()).getByRole("button", { name: "Start another paper run" }));
+  await settle();
+  expect(screen.queryByTestId("run-guided-running")).toBeNull();
+  await between();
+  fireEvent.click(screen.getByRole("button", { name: "Back to your runs" }));
+  await settle();
+  expect(screen.getByTestId("run-guided-running")).toBeDefined();
+}
+
+/** A pause request held until the test answers it. */
+function heldPause(fakes: Fakes): { reply(result: PaperCommandResult): Promise<void> } {
+  let resolve: (result: PaperCommandResult) => void = () => undefined;
+  fakes.pauseEntries.mockImplementation(
+    () =>
+      new Promise<PaperCommandResult>((done) => {
+        resolve = done;
+      }),
+  );
+  return {
+    async reply(result) {
+      await act(async () => {
+        resolve(result);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    },
+  };
 }
 
 function checkButton(): HTMLButtonElement {
   return within(watch()).getByRole("button", { name: "Check the run" }) as HTMLButtonElement;
 }
+
+describe("before the watch's first status read answers", () => {
+  it("can't be pressed, though the runs row says new buys are on", async () => {
+    const { client, fakes, reads } = engine();
+    fakes.pauseEntries.mockResolvedValue(PAUSED_OK);
+    render(<GuidedRun {...props(client)} />);
+    await settle();
+    expect(reads).toHaveLength(1);
+    expect(entries()).toContain("On");
+
+    expect(pauseButton().disabled).toBe(true);
+    await pressPause();
+    expect(fakes.pauseEntries).not.toHaveBeenCalled();
+
+    await answer(reads[0], status({ entries_paused: false }));
+    expect(pauseButton().disabled).toBe(false);
+  });
+});
 
 describe("after the engine confirms a pause", () => {
   it("stays disabled while the read after it is out and the facts still say On, and comes back only when a later read says new buys are on", async () => {
@@ -290,18 +350,21 @@ describe("after the engine confirms a pause", () => {
 
   it("isn't brought back by a read sent before the confirmation that answers after it, saying On", async () => {
     const { client, fakes, reads } = engine();
-    render(<GuidedRun {...props(client)} />);
-    await settle();
-    // The step's first read is still out; the runs row says new buys are on.
-    expect(reads).toHaveLength(1);
+    const lastCheck = { value: 100 };
+    fakes.getHealth = vi.fn(async () => health(lastCheck.value));
+    await watching(client, reads);
+    // A market check sends a read that is still out when Pause is pressed.
+    lastCheck.value = 200;
+    await settle(30_000);
+    expect(reads).toHaveLength(2);
     expect(pauseButton().disabled).toBe(false);
     fakes.pauseEntries.mockResolvedValue(PAUSED_OK);
 
     await pressPause();
     expect(outcome()).toBe("New buys paused.");
-    expect(reads).toHaveLength(2);
+    expect(reads).toHaveLength(3);
 
-    await answer(reads[0], status({ entries_paused: false }));
+    await answer(reads[1], status({ entries_paused: false }));
     expect(pauseButton().disabled).toBe(true);
     await pressPause();
     expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
@@ -337,12 +400,15 @@ describe("after a pause whose reply never came", () => {
     expect(reads).toHaveLength(2);
     expect(reads[1]?.select).toEqual(MARKET);
 
-    // While the check's read is out, Pause stays disabled and the check
-    // can't be sent again.
+    // While the check's read is out, a status note says so, Pause stays
+    // disabled and the check can't be sent again.
     expect(pauseButton().disabled).toBe(true);
-    const checking = within(watch()).getByRole("button", { name: "Checking…" }) as HTMLButtonElement;
-    expect(checking.disabled).toBe(true);
-    fireEvent.click(checking);
+    const note = screen.getByTestId("run-guided-pause-checking");
+    expect(note.getAttribute("role")).toBe("status");
+    expect(note.textContent).toBe("Checking the run…");
+    expect(outcome()).toBeNull();
+    expect(checkButton().disabled).toBe(true);
+    fireEvent.click(checkButton());
     await settle();
     expect(reads).toHaveLength(2);
     await pressPause();
@@ -351,6 +417,7 @@ describe("after a pause whose reply never came", () => {
     await answer(reads[1], status({ entries_paused: false }));
     expect(entries()).toContain("On");
     expect(outcome()).toBeNull();
+    expect(screen.queryByTestId("run-guided-pause-checking")).toBeNull();
     expect(within(watch()).queryByRole("button", { name: /^Check/ })).toBeNull();
     expect(pauseButton().disabled).toBe(false);
     expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
@@ -397,6 +464,26 @@ describe("after a pause whose reply never came", () => {
     expect(reads).toHaveLength(3);
     await answer(reads[2], status({ entries_paused: false }));
     expect(pauseButton().disabled).toBe(false);
+    expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a check whose read says the run is no longer armed", () => {
+  it("says so, keeps Pause disabled and offers Check the run again", async () => {
+    const { client, fakes, reads } = engine();
+    await watching(client, reads);
+    await unknownOutcome(fakes);
+
+    fireEvent.click(checkButton());
+    await settle();
+    await answer(reads[1], { schema_version: "1", armed: false, venue: "kraken", pair: "SUIUSD" });
+
+    expect(outcome()).toBe(
+      "Pause new buys outcome unknown: the status read says no run is armed on kraken SUIUSD. Check the run to see whether new buys are paused before you press it again.",
+    );
+    expect(checkButton().disabled).toBe(false);
+    expect(pauseButton().disabled).toBe(true);
+    await pressPause();
     expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
   });
 });
@@ -449,6 +536,105 @@ describe("a status read that fails after one said new buys are paused", () => {
     await settle(30_000);
     await fail(reads[2], new Error("paper status failed: 503"));
 
+    expect(pauseButton().disabled).toBe(true);
+    await pressPause();
+    expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("leaving the watch for Start another paper run and coming back", () => {
+  // The watch's facts mount anew on the way back, with only the runs row
+  // (which still says new buys are on) until their first status read answers.
+  it("keeps an unknown outcome: Pause stays disabled and Check the run is offered", async () => {
+    const { client, fakes, reads } = engine();
+    await watching(client, reads);
+    await unknownOutcome(fakes);
+
+    await startAnotherAndBack();
+
+    await pressPause();
+    expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
+    expect(reads).toHaveLength(2);
+    expect(entries()).toContain("On");
+    expect(outcome()).toBe(UNKNOWN);
+    expect(pauseButton().disabled).toBe(true);
+
+    // The new mount's own read is not a check: the outcome stays unknown.
+    await answer(reads[1], status({ entries_paused: false }));
+    expect(outcome()).toBe(UNKNOWN);
+    expect(checkButton().disabled).toBe(false);
+    expect(pauseButton().disabled).toBe(true);
+    await pressPause();
+    expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a confirmed pause: Pause stays disabled until a read after it says new buys are on", async () => {
+    const { client, fakes, reads } = engine();
+    await watching(client, reads);
+    fakes.pauseEntries.mockResolvedValue(PAUSED_OK);
+    await pressPause();
+    expect(outcome()).toBe("New buys paused.");
+
+    await startAnotherAndBack();
+
+    await pressPause();
+    expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
+    const remountRead = reads.at(-1);
+    expect(remountRead?.select).toEqual(MARKET);
+    expect(entries()).toContain("On");
+    expect(outcome()).toBe("New buys paused.");
+    expect(pauseButton().disabled).toBe(true);
+
+    await answer(remountRead, status({ entries_paused: true }));
+    expect(outcome()).toBe("New buys paused.");
+    expect(pauseButton().disabled).toBe(true);
+    await pressPause();
+    expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a pause in flight: still Pausing…, never sent twice, and its reply lands", async () => {
+    const { client, fakes, reads } = engine();
+    await watching(client, reads);
+    const held = heldPause(fakes);
+    await pressPause();
+    expect(pauseButton().textContent).toBe("Pausing…");
+
+    await startAnotherAndBack();
+
+    await pressPause();
+    expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
+    expect(pauseButton().textContent).toBe("Pausing…");
+    expect(pauseButton().disabled).toBe(true);
+    // The new mount's read says On; the request is still unanswered.
+    await answer(reads.at(-1), status({ entries_paused: false }));
+    expect(pauseButton().disabled).toBe(true);
+    await pressPause();
+    expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
+
+    await held.reply(PAUSED_OK);
+    expect(outcome()).toBe("New buys paused.");
+    expect(pauseButton().disabled).toBe(true);
+    await pressPause();
+    expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it("records a reply that lands while the watch is away, and tells the shell once", async () => {
+    const { client, fakes, reads } = engine();
+    const onStatusMutated = vi.fn();
+    await watching(client, reads, { onStatusMutated });
+    const held = heldPause(fakes);
+    await pressPause();
+
+    await startAnotherAndBack(async () => {
+      await held.reply(PAUSED_OK);
+    });
+
+    await pressPause();
+    expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);
+    expect(onStatusMutated).toHaveBeenCalledTimes(1);
+    expect(outcome()).toBe("New buys paused.");
+    expect(pauseButton().disabled).toBe(true);
+    await answer(reads.at(-1), status({ entries_paused: true }));
     expect(pauseButton().disabled).toBe(true);
     await pressPause();
     expect(fakes.pauseEntries).toHaveBeenCalledTimes(1);

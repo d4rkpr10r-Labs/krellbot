@@ -95,7 +95,7 @@ import {
   type GuidedViewId,
 } from "./guidedSteps";
 import { paperRunsGoing } from "./watchFacts";
-import { RunsList, WatchRunFacts, plainClick, type LossLimitOutcome } from "./GuidedWatch";
+import { RunsList, WatchRunFacts, plainClick, useGuidedPauses, type LossLimitOutcome } from "./GuidedWatch";
 import type { GuidedPhase } from "./guidedPhase";
 import "./RunGuided.signal.css";
 
@@ -380,6 +380,8 @@ export function GuidedRun({
   const [stepIndex, setStepIndex] = useState(0);
   /** The person pressed Start another paper run: the setup steps show while runs go. */
   const [addingRun, setAddingRun] = useState(false);
+  /** Pause new buys per market, kept here so leaving the watch and coming back forgets nothing. */
+  const pauses = useGuidedPauses();
   const [choices, setChoices] = useState<GuidedChoices>(() => ({
     revisionId: null,
     market: null,
@@ -1312,6 +1314,7 @@ export function GuidedRun({
           loadTimeframe={loadTimeframe}
           onGone={onRunGone}
           onStatusMutated={onStatusMutated}
+          pauses={pauses}
         />
       );
     } else if (watch?.kind === "many") {
