@@ -168,7 +168,7 @@ and review findings over volume of code, agent count, or quota compliance.
 | Orchestrator | The top-level session. Not an agent file: subagents cannot spawn subagents, so only the top level can dispatch. | The session's own effort (`/effort`); xhigh by default | Not dispatched |
 | Steward | `.claude/agents/steward.md` (read-only) | `claude-opus-5-5`, xhigh | `effort: "max"` for consequential product or architecture conflicts |
 | Implementer | `.claude/agents/implementer.md` | `claude-opus-5-5`, xhigh | `effort` from the table below, every time |
-| Reviewer | `.claude/agents/reviewer.md` (read-only) | `claude-opus-5-5`, xhigh | `effort: "max"` for risk-path behaviour or disputed findings |
+| Reviewer | `.claude/agents/reviewer.md` (read-only) | `claude-opus-5-5`, xhigh | `effort: "max"` for row 1 work (below) or disputed findings |
 | CI triage | `implementer` | n/a | `high`; `xhigh` if unclear; `max` for persistent nondeterminism |
 | Debugger | `implementer` | n/a | `xhigh`; `max` when difficult, unresolved or correctness-critical |
 | Auditor | `reviewer`, or a workflow of reviewers | n/a | `max` for one auditor; workflow investigators `xhigh`, adjudicators `max` |
@@ -181,19 +181,34 @@ Haiku). When their answer will decide something, verify it, or dispatch with
 
 ### Classify Krellbot work
 
-Match the first row that applies. The risk paths are the ones `AGENTS.md`
-lists.
+Go down the table and stop at the first row that applies. The narrow rows
+come before the broad ones on purpose. The risk paths are the ones
+`AGENTS.md` lists.
 
-| Work | Implementer effort | Independent review |
-| --- | --- | --- |
-| Behaviour change on a risk path, or anything touching live order placement, duplicate orders, order lifecycle, reconciliation, balances or fees, credentials, the live gate or preflight, durable state recovery or concurrency | max | reviewer at max, required |
-| A bounded mechanical edit on a risk path (rename, copy, logging, types) | high | reviewer at xhigh |
-| Engine, API or application behaviour off the risk paths; frontend features; journeys | xhigh | reviewer at xhigh when behaviour changes |
-| A scoped change whose contract is already pinned by tests (small UI copy, a deterministic fix) | high | optional |
-| Docs, changelog, copy-only, formatting | medium | none |
-| A failing CI job | CI triage row above | reviewer if the fix changes behaviour |
-| Product scope, milestone proposals, conflicts with `docs/product-direction.md` | steward at xhigh; max if consequential | owner decides |
-| Repository-wide audit, multi-venue correctness review, cross-module migration, competing hypotheses | workflow (see below) | adjudicate at max |
+- **Row 1 goes by invariants, not paths.** Work off the risk paths
+  (installers, release gates, tests) is row 1 if its acceptance depends on a
+  row 1 concern, for example the outbox, live grants or armed live runs
+  surviving a restart, upgrade, rollback or restore. Prose that describes
+  such code changes nothing, so it is not row 1.
+- **Mixed packages take the strictest row.** When parts of one package match
+  different rows, give it the highest implementer effort and the strictest
+  review among them.
+- **An audit and its result are separate packages.** A milestone proposal
+  built from a repository-wide audit is two packages: the audit (row 3),
+  then the proposal (row 4).
+
+| # | Work | Implementer effort | Independent review |
+| --- | --- | --- | --- |
+| 1 | A behaviour change on a risk path, or work whose acceptance depends on live order placement, duplicate orders, the order lifecycle, reconciliation, balances or fees, credentials or authorization, the live gate or preflight, durable state recovery, or concurrency | max | reviewer at max, required |
+| 2 | A bounded mechanical edit on a risk path that changes no decision (rename, copy, logging, types) | high | reviewer at xhigh |
+| 3 | A repository-wide audit, multi-venue correctness review, cross-module migration, or investigation needing competing hypotheses | workflow (see below) | adjudicate at max |
+| 4 | Deciding product scope: milestone proposals and conflicts with `docs/product-direction.md` | steward at xhigh; max if consequential | owner decides |
+| 5 | A failing CI job | CI triage row above | reviewer if the fix changes behaviour or a gate's pass/fail |
+| 6 | Release-gate, smoke, installer and freeze scripts and their tests | xhigh | reviewer at xhigh when a gate's pass/fail expectations change |
+| 7 | A presentation-only frontend change off the risk paths: CSS, type or spacing tokens, with no markup, logic or copy change | high | optional |
+| 8 | A scoped change whose contract is already pinned by tests (small UI copy, a deterministic fix) | high | optional |
+| 9 | Engine, API or application behaviour off the risk paths; frontend features (new or changed functionality); journeys | xhigh | reviewer at xhigh when behaviour changes |
+| 10 | Docs, changelog, copy-only, formatting, including recording a decision the owner has already made | medium; high when it must state what risk-path code does | none |
 
 ### Dispatch mechanics
 

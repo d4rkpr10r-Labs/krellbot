@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Independent review of a Krellbot diff, PR or design before it merges, and the read-only auditor role. Required for consequential behaviour changes. Reads the actual diff and test evidence and looks for concrete regressions and counterexamples. Never edits files. Dispatch with an explicit effort per .claude/rules/agent-effort-routing.md (xhigh by default, max for risk-path behaviour or disputed findings).
+description: Independent review of a Krellbot diff, PR or design before it merges, and the read-only auditor role. Required for consequential behaviour changes. Reads the actual diff and test evidence and looks for concrete regressions and counterexamples. Never edits files. Dispatch with an explicit effort per .claude/rules/agent-effort-routing.md (xhigh by default, max for row 1 work in its classification table or disputed findings).
 tools: Read, Grep, Glob, Bash
 model: claude-opus-5-5
 effort: xhigh

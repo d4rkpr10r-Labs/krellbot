@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Implements one bounded Krellbot work package on the current branch, from a dispatch contract the Orchestrator writes. Covers milestone tasks, bug fixes, CI triage, debugging and docs. Does not commit, push or open PRs. Dispatch with an explicit effort per .claude/rules/agent-effort-routing.md, every time (medium for docs and mechanical edits, high for bounded work and CI triage, xhigh for features, max for risk-path behaviour).
+description: Implements one bounded Krellbot work package on the current branch, from a dispatch contract the Orchestrator writes. Covers milestone tasks, bug fixes, CI triage, debugging and docs. Does not commit, push or open PRs. Dispatch with an explicit effort per .claude/rules/agent-effort-routing.md, every time (medium for docs and mechanical edits, high for bounded work and CI triage, xhigh for features, max for row 1 work in its classification table).
 disallowedTools: Agent, Workflow
 model: claude-opus-5-5
 effort: xhigh
