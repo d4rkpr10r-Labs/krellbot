@@ -77,7 +77,7 @@ const VENUE_ROWS: ReadonlyArray<Omit<VenueLiveStatus, "qualified">> = [
 ];
 
 /** What Deploy's live section holds while live trading is not confirmed (M46.A3). */
-const LIVE_SECTION_CONTENTS = "The preflight check: venue, revision ID and mode.";
+const LIVE_SECTION_CONTENTS = "The preflight form: venue, revision ID and mode.";
 
 const VENUE_LIVE_STATUS: ReadonlyArray<VenueLiveStatus> = VENUE_ROWS.map((row) => ({
   ...row,
@@ -86,9 +86,10 @@ const VENUE_LIVE_STATUS: ReadonlyArray<VenueLiveStatus> = VENUE_ROWS.map((row) =
 
 export function LivePreflight(): JSX.Element {
   const releaseText = useReleaseCopy();
-  // While the release is paper-only, or not yet answered for this session,
-  // the form sits in a collapsed section; its reasons (what preflight is,
-  // which venues can trade live) stay in view.
+  // While the release is paper-only (as the build ships, until the engine
+  // answers), or from a reconnect until the engine answers again, the form
+  // sits in a collapsed section; its reasons (what preflight is, which venues
+  // can trade live) and its answer or error stay in view.
   const release = useReleasePolicy();
   const livePosture = liveSectionPosture(undefined, release);
   const [venue, setVenue] = useState<PreflightVenue>("kraken");

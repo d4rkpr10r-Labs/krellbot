@@ -83,8 +83,9 @@ const PAGE_SUB_LIVE_IN_PLACE =
 const PAGE_SUB_LIVE_GROUPED =
   "Live status, kill switch, and deployment controls first. Scheduler, notifications, and journal stay under Advanced.";
 const PROMOTE_LABEL = "Promote to live candidate";
-const LIVE_SECTION_CONTENTS =
-  "Promote to live candidate, Live authorization and the live preflight link.";
+// What the live section holds, named as the person sees it (M46.A3).
+const LIVE_SECTION_CONTENTS = "Promote to live candidate, Live authorization and the link to Deploy.";
+const LIVE_SECTION_CONTENTS_WITHOUT_DEPLOY = "Promote to live candidate and Live authorization.";
 const NO_PROMOTE_ROWS_TEXT = "No deployments to promote.";
 
 export type { OperationsClient } from "./client";
@@ -548,11 +549,16 @@ export function OperationsView({
   const releaseText = releaseCopy(paperOnly, releaseUnverified);
   // Where the live-only controls sit (M46.A3): in their normal place once the
   // engine says the release allows live trading; otherwise together in one
-  // collapsed section. The same engine read decides as for the copy above,
-  // except that a release not yet answered for this session is grouped under
-  // a heading that claims neither posture.
+  // collapsed section. The same engine read decides as for the copy above:
+  // this read's own answer when it carries one, else the release read, which
+  // is paper-only until the engine answers and claims neither posture from a
+  // reconnect until it answers again.
   const livePosture = liveSectionPosture(view.live.release_policy, outerRelease);
   const liveInPlace = livePosture === "live_allowed";
+  // A Promote error keeps the section open, so it is seen and announced.
+  const liveSectionHoldsError = view.deployments.some((deployment: DeploymentRow) =>
+    Boolean(promoteErrors[promoteButtonId(deployment.venue, deployment.pair)]),
+  );
 
   const promoteButton = (deployment: DeploymentRow, describedBy?: string): JSX.Element => {
     const promoKey = promoteButtonId(deployment.venue, deployment.pair);
@@ -957,8 +963,11 @@ export function OperationsView({
         {liveInPlace ? null : (
           <LiveSection
             posture={livePosture}
-            contents={LIVE_SECTION_CONTENTS}
+            contents={
+              deployHandoff !== null ? LIVE_SECTION_CONTENTS : LIVE_SECTION_CONTENTS_WITHOUT_DEPLOY
+            }
             storageKey="krellbot.disclosure.ops.live-section"
+            forceOpen={liveSectionHoldsError}
             data-testid="ops-live-section"
           >
             <div className="kbot-ops__live-section">

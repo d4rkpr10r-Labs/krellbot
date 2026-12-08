@@ -157,4 +157,40 @@ for (const viewport of VIEWPORTS) {
     expect(writes).toEqual([]);
     journey.assertGuards();
   });
+
+  test(`Deploy keeps the paper-only heading when the release read fails at ${viewport.name}`, async ({
+    journey,
+  }) => {
+    const { page, workstation } = journey;
+    // The engine cannot answer the release read: the page keeps the
+    // paper-only set this build ships, and says one thing throughout.
+    let trustReads = 0;
+    await page.route("**/api/v1/trust", async (route) => {
+      trustReads += 1;
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "engine unavailable" }),
+      });
+    });
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    await page.goto(workstation.baseURL);
+    await journey.waitForSessionReady(page);
+    await clickNav(page, "Deploy");
+    await expect.poll(() => trustReads).toBeGreaterThan(0);
+
+    const toggle = page.getByTestId("deploy-live-section-toggle");
+    await expect(toggle.locator(".kbot-disclosure__title")).toHaveText(HEADING);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("live-preflight-submit")).toBeHidden();
+    await expect(page.getByTestId("live-preflight-venue-kraken")).toContainText(
+      "stay off while this release is paper-only",
+    );
+    await expect(page.locator(".kbot-shell__pagesub")).toContainText(
+      "Paper-only releases stay read-only and refuse live arming.",
+    );
+    await expect(page.getByText("Krellbot is checking whether this build has live trading")).toHaveCount(0);
+    await expectNoSidewaysScroll(page);
+    journey.assertGuards();
+  });
 }
