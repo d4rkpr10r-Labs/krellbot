@@ -542,6 +542,47 @@ describe("a status read that fails after one said new buys are paused", () => {
   });
 });
 
+describe("once an outcome settles", () => {
+  it("sends one more request on a press after a refusal", async () => {
+    const { client, fakes, reads } = engine();
+    await watching(client, reads);
+    // The engine's busy refusal: it changed nothing.
+    fakes.pauseEntries.mockResolvedValueOnce({
+      schema_version: "1",
+      code: "invalid_request",
+      ok: false,
+      message: "another paper command is updating config",
+    } satisfies PaperCommandResult);
+    await pressPause();
+    expect(outcome()).toBe("another paper command is updating config");
+    expect(pauseButton().disabled).toBe(false);
+
+    fakes.pauseEntries.mockResolvedValueOnce(PAUSED_OK);
+    await pressPause();
+
+    expect(fakes.pauseEntries).toHaveBeenCalledTimes(2);
+    expect(fakes.pauseEntries).toHaveBeenLastCalledWith("kraken", "SUIUSD");
+    expect(outcome()).toBe("New buys paused.");
+  });
+
+  it("sends one more request on a press after Check the run's read says new buys are on", async () => {
+    const { client, fakes, reads } = engine();
+    await watching(client, reads);
+    await unknownOutcome(fakes);
+    fireEvent.click(checkButton());
+    await settle();
+    await answer(reads[1], status({ entries_paused: false }));
+    expect(pauseButton().disabled).toBe(false);
+
+    fakes.pauseEntries.mockResolvedValueOnce(PAUSED_OK);
+    await pressPause();
+
+    expect(fakes.pauseEntries).toHaveBeenCalledTimes(2);
+    expect(fakes.pauseEntries).toHaveBeenLastCalledWith("kraken", "SUIUSD");
+    expect(outcome()).toBe("New buys paused.");
+  });
+});
+
 describe("leaving the watch for Start another paper run and coming back", () => {
   // The watch's facts mount anew on the way back, with only the runs row
   // (which still says new buys are on) until their first status read answers.
