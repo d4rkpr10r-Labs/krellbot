@@ -7,6 +7,10 @@
  * engine reports one). Evaluate posts `live.guardrails` (journals
  * refusals). Read path uses GET live-guardrails.
  *
+ * The venue choice offers each qualified live venue (`QUALIFIED_LIVE_VENUES`),
+ * as the live arm does. Choosing another venue drops the rails shown for the
+ * last one and reads the new venue's.
+ *
  * Below the rails, one sentence says how the venue's protective stop works
  * (`protective_stop`, declared in `domain/capabilities.py`) and that it is
  * not yet proven on the real venue. It is not a rail and never blocks. The
@@ -21,6 +25,10 @@ import {
   type FormEvent,
   type JSX,
 } from "react";
+import {
+  QUALIFIED_LIVE_VENUES,
+  type QualifiedLiveVenue,
+} from "../../markets/qualifiedLiveVenues";
 import { getCsrf } from "../../session";
 import { RELEASE_RAIL_LABELS } from "../../release/releaseCopy";
 import { guardrailCodeSentence } from "./preflightCodeLabel";
@@ -77,7 +85,7 @@ export type LiveGuardrailsClient = {
 const PANEL_TITLE = "Live guardrails";
 const HELPER_TEXT =
   "Live arm checks every guardrail above first. Evaluate & journal checks them now and writes each refusal to the journal.";
-const DEFAULT_VENUE = "kraken";
+const DEFAULT_VENUE: QualifiedLiveVenue = "kraken";
 
 const RAIL_LABELS: Record<string, string> = {
   paper_only_rail: RELEASE_RAIL_LABELS.paperOnly,
@@ -286,6 +294,9 @@ const VERDICT_CLASS: Record<Verdict, string> = {
 };
 
 export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
+  const [venue, setVenue] = useState<QualifiedLiveVenue>(DEFAULT_VENUE);
+  // The chosen venue for a read that starts outside a handler (on mount).
+  const venueRef = useRef<QualifiedLiveVenue>(DEFAULT_VENUE);
   const [revisionId, setRevisionId] = useState("");
   const [view, setView] = useState<LiveGuardrailsView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -296,7 +307,7 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
   const intent = useRef(0);
 
   const load = useCallback(
-    async (revisionForLoad: string): Promise<void> => {
+    async (venueForLoad: QualifiedLiveVenue, revisionForLoad: string): Promise<void> => {
       const requestId = ++requestRef.current;
       setLoading(true);
       setLoadError(null);
@@ -305,7 +316,7 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
           client?.getLiveGuardrails !== undefined
             ? client.getLiveGuardrails.bind(client)
             : defaultGet;
-        const next = await getter(DEFAULT_VENUE, revisionForLoad);
+        const next = await getter(venueForLoad, revisionForLoad);
         if (requestId !== requestRef.current) {
           return;
         }
@@ -325,8 +336,23 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
   );
 
   useEffect(() => {
-    void load("");
+    void load(venueRef.current, "");
   }, [load]);
+
+  const handleVenueChange = (event: ChangeEvent<HTMLSelectElement>): void => {
+    const next = QUALIFIED_LIVE_VENUES.find((id) => id === event.target.value);
+    if (next === undefined) {
+      return;
+    }
+    // The rails shown, and any evaluation still on its way, are the last venue's.
+    intent.current += 1;
+    setPending(false);
+    setErrorMessage(null);
+    setView(null);
+    venueRef.current = next;
+    setVenue(next);
+    void load(next, revisionId);
+  };
 
   const handleRevisionChange = (event: ChangeEvent<HTMLInputElement>): void => {
     intent.current += 1;
@@ -344,7 +370,7 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
         client?.evaluateLiveGuardrails !== undefined
           ? client.evaluateLiveGuardrails.bind(client)
           : defaultEvaluate;
-      const next = await evaluate(DEFAULT_VENUE, revisionId, true);
+      const next = await evaluate(venue, revisionId, true);
       if (intent.current !== submittedIntent) {
         return;
       }
@@ -382,7 +408,7 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
           disabled={pending || loading}
           aria-busy={loading || undefined}
           onClick={() => {
-            void load(revisionId);
+            void load(venue, revisionId);
           }}
         >
           {loading ? "Loading…" : "Refresh"}
@@ -414,13 +440,15 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
             id="live-guardrails-venue"
             className="kbot-feature__live-guardrails-root__input"
             data-testid="live-guardrails-venue"
-            value={DEFAULT_VENUE}
+            value={venue}
             disabled={pending || loading}
-            onChange={() => {
-              /* Kraken-only for M20. */
-            }}
+            onChange={handleVenueChange}
           >
-            <option value="kraken">kraken</option>
+            {QUALIFIED_LIVE_VENUES.map((id) => (
+              <option key={id} value={id}>
+                {id}
+              </option>
+            ))}
           </select>
         </label>
         <label
