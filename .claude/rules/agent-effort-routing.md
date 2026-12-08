@@ -5,7 +5,8 @@ repository. It is the explicit instruction to set reasoning effort on every
 agent dispatch: the session applies it without being told an effort level
 for each agent. `AGENTS.md` still decides what work exists, how it is done
 and how it merges. This file decides who does it, on which model, at which
-effort, and how. It adds one merge restriction of its own: no agent enables
+effort, and how. It adds two merge conditions of its own. A review this
+rule requires finishes before auto-merge is enabled. No agent enables
 auto-merge on a PR that edits `.claude/`.
 
 ## Policy
@@ -177,7 +178,7 @@ they decide.
 | CI triage | `implementer` | n/a | `high`; `xhigh` if unclear; `max` for persistent nondeterminism |
 | Debugger | `implementer` | n/a | `xhigh`; `max` when difficult, unresolved or correctness-critical |
 | Auditor | `reviewer`, or a workflow of reviewers | n/a | `max` for one auditor; workflow investigators `xhigh`, adjudicators `max` |
-| Docs and mechanical cleanup | `implementer` | n/a | `effort` from the table below, like any other work: row 10 for docs, row 8 for code off the risk paths, row 2 on a risk path, and row 1 whenever it can affect a row 1 concern |
+| Docs and mechanical cleanup | `implementer` | n/a | `effort` from the table below, like any other work: the first row that fits, which is row 1 whenever it can affect a row 1 concern |
 
 The steward and reviewer keep Bash for `git`, `gh api` and tests, so they
 are read-only by instruction, not by tool restriction.
@@ -211,7 +212,7 @@ come before the broad ones on purpose. The risk paths are the ones
   count. `allow_live` and `allow_key_export` are row 1 concerns. Paper
   state surviving those events (paper arms, paper balances, the user
   policy's `agents` limits) is not, but only when the change cannot reach
-  code that live state shares. Two such places: the run tick settles
+  code that live state shares. For example, the run tick settles
   unresolved intents by venue, not mode (`PARKING.md`), and a malformed
   `agents` block makes the whole user policy fail closed, `allow_live`
   included. Prose, or a descriptive table that no code path acts on,
@@ -219,8 +220,9 @@ come before the broad ones on purpose. The risk paths are the ones
 - **Mixed packages take the strictest row.** When parts of one package match
   different rows, give it the highest implementer effort and the strictest
   review among them.
-- **Classify again from the diff.** Before choosing the reviewer, read the
-  full `git diff origin/main...HEAD`, not only the file names, and classify
+- **Classify again from the diff.** When the work is done, before choosing a
+  reviewer or deciding none is needed, read the full
+  `git diff origin/main...HEAD`, not only the file names, and classify
   the change that was actually made. If it reaches a stricter row than the
   dispatch did, the stricter row decides the review. Row 1 work done below
   max goes to a fresh implementer at max before review. That implementer
@@ -233,7 +235,9 @@ come before the broad ones on purpose. The risk paths are the ones
   classified as the proposal.
 - **A workflow can carry row 1 writes.** A migration or audit that row 3
   fits can still run as a workflow when it also writes code that row 1 or 2
-  covers. Each stage that writes such code then follows that row.
+  covers. Inside a workflow the mixed-package rule applies stage by stage:
+  each stage that writes such code follows that row, and the review of the
+  whole takes the strictest row any stage reached.
 - **Risk paths keep the owner's review.** Row 1 and 2 work on a risk path
   also gets the `risk-path` label and waits for the owner's Codex review, as
   `AGENTS.md` says. An agent review at max does not replace it.
@@ -293,9 +297,9 @@ come before the broad ones on purpose. The risk paths are the ones
   at the efforts a workflow would use (investigators xhigh, adjudication
   max, writers by the table) and report the fallback. Inside a workflow,
   set every `agent()` call's `effort` (and `agentType` to a role agent when
-  one fits): investigators at `xhigh`, adjudication at `max`. Mechanical
-  stages off the risk paths may use `medium`; a stage that writes a risk
-  path follows rows 1 and 2. Workflow children never launch workflows.
+  one fits): investigators at `xhigh`, adjudication at `max`, and writing
+  stages from the classification table like any other work (only a row 10
+  stage may use `medium`). Workflow children never launch workflows.
 
 ### Settings that defeat per-agent routing
 
@@ -347,8 +351,9 @@ Distinguish requested from observed:
   fields, so recheck them after an upgrade:
   `~/.claude/projects/<project>/<session>/subagents/agent-<id>.meta.json`
   holds each subagent's `agentType` and the model and effort it was
-  *requested* with (an alias such as `haiku`, and no `effort` when the
-  frontmatter decided). The observed values are in the matching
+  *requested* with: an alias such as `haiku`; the frontmatter's model with
+  `"modelNotNamed": true` when the dispatch named none; and no `effort` when
+  the frontmatter decided it. The observed values are in the matching
   `agent-<id>.jsonl`: every assistant entry carries the `effort` that
   request used and the `message.model` that served it. Record those. The
   session's own `<session>.jsonl` does the same for the Orchestrator.

@@ -59,7 +59,8 @@ Return:
 
 An attempt is one approach carried through until you judge it done or
 stuck. Red runs on the way to green, as in test-first work, are not
-attempts. If two attempts fail the acceptance command, by any approach,
-stop and describe the blocker. An earlier agent's failed attempt at the
+attempts. An attempt fails when it leaves the task incomplete: the
+acceptance command or the checks listed above still fail. If two attempts
+fail, by any approach, stop and describe the blocker. An earlier agent's failed attempt at the
 same task counts toward the two. Do not try a third time and do not widen
 the task.
