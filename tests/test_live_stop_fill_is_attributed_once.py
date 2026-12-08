@@ -752,7 +752,7 @@ def test_kraken_links_a_stop_fill_through_ordertxid_refid_and_cl_ord_id(home):
 
     assert {fid: (f.order_coid, f.order_unknown) for fid, f in fills.items()} == {
         "T-STOP": (coid, False),  # the entry's conditional close
-        "T-BUY": (None, False),  # a buy is never a protective stop: not looked up
+        "T-BUY": (coid, False),  # a buy names its own order's cl_ord_id: the entry coid
         "T-EXIT": ("exit-coid", False),  # an order that carries its own client order id
         "T-MANUAL": (None, False),  # a plain market sell is not a protective stop
         "T-EDITED": (None, True),  # a stop with no documented link
@@ -764,7 +764,7 @@ def test_kraken_links_a_stop_fill_through_ordertxid_refid_and_cl_ord_id(home):
     asked = [txid for c in queries for txid in c.form["txid"].split(",")]
     assert all(len(c.form["txid"].split(",")) <= 50 for c in queries)
     assert len(asked) == len(set(asked))  # each order is read once
-    # Every sell's order, then each order that created one with no client order id.
+    # Every fill's order (the buy's too), then each order that created a sell with no client order id.
     assert set(asked) == {*transport.orders, "OGONE-66666-666666", "OMISSING-3333-33333"}
 
     venue.snapshot()  # an order once read is not read again by this instance
@@ -779,7 +779,13 @@ def test_kraken_snapshot_without_sells_makes_no_extra_private_calls(home):
     [fill] = venue.snapshot().recent_fills
 
     assert (fill.order_coid, fill.order_unknown) == (None, False)
-    assert [c.url.rsplit("/", 1)[-1] for c in transport.calls] == ["Balance", "OpenOrders", "TradesHistory"]
+    assert [c.url.rsplit("/", 1)[-1] for c in transport.calls] == [
+        "Balance",
+        "OpenOrders",
+        "TradesHistory",
+        "QueryOrders",  # the buy's own order, once
+    ]
+    assert transport.calls[-1].form["txid"] == ENTRY_TXID
 
 
 def test_kraken_sell_that_names_no_order_is_unknown(home):
@@ -813,14 +819,14 @@ def test_coinbase_links_a_stop_fill_through_order_id_and_client_order_id():
 
     assert {fid: (f.side, f.order_coid, f.order_unknown) for fid, f in fills.items()} == {
         "f-stop": ("sell", coid, False),  # ``<entry coid>_stop`` names the entry
-        "f-buy": ("buy", None, False),  # a buy is never a protective stop: not looked up
+        "f-buy": ("buy", coid, False),  # a buy names its own order's client_order_id: the entry coid
         "f-manual": ("sell", "manual-0f6c", False),
         "f-unshown": ("sell", None, True),
     }
     lookups = [c.url for c in transport.calls if "orders/historical/batch?order_ids=" in c.url]
     [lookup] = lookups
     asked = parse_qs(urlsplit(lookup).query)["order_ids"]
-    assert sorted(asked) == sorted([f"order-{coid}_stop", "order-manual-0f6c", "order-not-in-history"])
+    assert sorted(asked) == sorted([f"order-{coid}_stop", f"order-{coid}", "order-manual-0f6c", "order-not-in-history"])
 
     venue.snapshot()  # an order once read is not read again by this instance
     assert [c.url for c in transport.calls if "orders/historical/batch?order_ids=" in c.url] == lookups
