@@ -22,8 +22,25 @@
  *
  * Status, position, P&L and the loss limit are read when the step opens and
  * again whenever the health read reports a new market check. Nothing here
- * polls on its own, and nothing here pauses, resumes or stops a run:
- * Advanced keeps those.
+ * polls on its own.
+ *
+ * With a client that can send it and read the run's status, a paper run's
+ * Pause new buys sits under its facts as a secondary action (M41, "Run's
+ * controls where a person looks"), with the Advanced status panel's
+ * semantics: it is offered only for a run whose status read (or, until that
+ * answers, its runs row) says paper; one `paper.pause_entries` request
+ * (`PaperClient.pauseEntries`) for this market per press; only `ok: true`
+ * confirms it, the shell is told (`onStatusMutated`) and the facts are read
+ * again; a refusal shows the engine's own message; a request that throws is
+ * an unknown outcome that is never sent again on its own, and Check the run
+ * reads the status. "New buys paused." stays until a later status read says
+ * new buys are on again. Pause can be pressed only once a status read for
+ * this market, since the facts mounted, says new buys are on (never from the
+ * runs row); after a confirmation, and while an outcome is in flight,
+ * unknown or being checked, it stays disabled until a status read sent after
+ * it settles it. GuidedRun keeps each market's outcome and its request in
+ * flight (`useGuidedPauses`), so leaving the watch and coming back forgets
+ * neither. Resuming and stopping stay in Advanced.
  *
  * `RunsList` lists several runs going in short form, from the fleet read,
  * and links each one to its market in Advanced.
@@ -34,13 +51,16 @@ import type {
   PaperArmDraftSummary,
   PaperChart,
   PaperClient,
+  PaperCommandResult,
   PaperDailyLossLimitClient,
   PaperPosition,
   PaperStatus,
   PaperStatusSelect,
 } from "../paper/client";
 import { lossLimitHold, marketKey, useDailyLossLimitRead, useLossLimitHolds } from "../paper/entriesHold";
+import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
 import { NothingChecksRunNote, paperHealthSentence, usePaperHealth } from "../paper/paperHealth";
+import { PAUSE_NEW_BUYS_DISCLOSURE } from "../paper/stopRunDisclosure";
 import type { LoadTimeframe } from "./guidedEngine";
 import { marketText, timeframeWords, type GuidedMarket } from "./guidedSteps";
 import {
@@ -56,7 +76,7 @@ import {
 } from "./watchFacts";
 
 export type WatchClient = Partial<
-  Pick<PaperClient, "getStatus" | "getHealth" | "getPosition" | "getChart" | "getDailyLossLimit">
+  Pick<PaperClient, "getStatus" | "getHealth" | "getPosition" | "getChart" | "getDailyLossLimit" | "pauseEntries">
 >;
 
 /** What became of the daily loss limit chosen in setup, sent after the arm. */
@@ -116,6 +136,251 @@ function lossLimitText(outcome: LossLimitOutcome): string {
   }
 }
 
+const PAUSE_LABEL = "Pause new buys";
+
+/**
+ * What became of the last Pause new buys for one market. `since` is the
+ * number of the last status read sent when the outcome was recorded: only a
+ * read with a larger number was sent after it.
+ */
+export type PauseOutcome =
+  | { kind: "idle" }
+  | { kind: "pending" }
+  /** The engine confirmed it. */
+  | { kind: "paused"; since: number }
+  | { kind: "refused"; message: string }
+  | { kind: "unknown"; message: string }
+  /** Check the run was pressed; its read hasn't answered. */
+  | { kind: "checking"; since: number };
+
+const IDLE_PAUSE: PauseOutcome = { kind: "idle" };
+
+/**
+ * Pause new buys for each market, kept by GuidedRun so it outlives the watch
+ * step's facts: Start another paper run unmounts them, and a reply can land
+ * while they are away. Status reads are numbered in the order they are sent,
+ * across mounts, so "a read sent after the outcome" holds across a remount.
+ */
+export type GuidedPauses = {
+  outcomes: ReadonlyMap<string, PauseOutcome>;
+  /** Moves one market's outcome on; returning `current` changes nothing. */
+  update(key: string, next: (current: PauseOutcome) => PauseOutcome): void;
+  /** Takes the market's one request in flight; false while one is out. */
+  claim(key: string): boolean;
+  release(key: string): void;
+  /** The number of a status read about to be sent. */
+  nextRead(): number;
+  /** The number of the last status read sent. */
+  readsSent(): number;
+};
+
+export function useGuidedPauses(): GuidedPauses {
+  const [outcomes, setOutcomes] = useState<ReadonlyMap<string, PauseOutcome>>(() => new Map());
+  const [book] = useState(() => {
+    const inFlight = new Set<string>();
+    let sent = 0;
+    return {
+      update(key: string, next: (current: PauseOutcome) => PauseOutcome): void {
+        setOutcomes((all) => {
+          const current = all.get(key) ?? IDLE_PAUSE;
+          const value = next(current);
+          return value === current ? all : new Map(all).set(key, value);
+        });
+      },
+      claim(key: string): boolean {
+        if (inFlight.has(key)) {
+          return false;
+        }
+        inFlight.add(key);
+        return true;
+      },
+      release(key: string): void {
+        inFlight.delete(key);
+      },
+      nextRead(): number {
+        sent += 1;
+        return sent;
+      },
+      readsSent(): number {
+        return sent;
+      },
+    };
+  });
+  return useMemo(() => ({ outcomes, ...book }), [outcomes, book]);
+}
+
+/** A status read for this market that answered, and its number. */
+type StatusReadAnswer = { read: number; entriesPaused: boolean };
+
+/** A status read that says nothing about this market's new buys: it failed, or didn't name this run. */
+type StatusReadMiss = { read: number; reason: string };
+
+function unknownOutcomeMessage(reason: string): string {
+  return (
+    `${PAUSE_LABEL} outcome unknown: ${trimEnd(reason)}. ` +
+    "Check the run to see whether new buys are paused before you press it again."
+  );
+}
+
+/**
+ * A confirmed pause waits for a read sent after it that says new buys are on;
+ * a check waits for the first read sent after the press, whatever it says.
+ */
+function settleOnRead(
+  current: PauseOutcome,
+  answered: StatusReadAnswer | null,
+  missed: StatusReadMiss | null,
+): PauseOutcome {
+  if (current.kind !== "paused" && current.kind !== "checking") {
+    return current;
+  }
+  const fresh = answered !== null && answered.read > current.since ? answered : null;
+  const freshMiss = missed !== null && missed.read > current.since ? missed : null;
+  if (current.kind === "paused") {
+    // New buys were resumed since (in Advanced, by Krell, in another tab):
+    // "New buys paused." no longer holds.
+    return fresh !== null && !fresh.entriesPaused ? IDLE_PAUSE : current;
+  }
+  if (freshMiss !== null && (fresh === null || freshMiss.read > fresh.read)) {
+    return { kind: "unknown", message: unknownOutcomeMessage(freshMiss.reason) };
+  }
+  return fresh !== null ? IDLE_PAUSE : current;
+}
+
+type PauseNewBuysProps = {
+  pauseEntries: NonNullable<WatchClient["pauseEntries"]>;
+  market: GuidedMarket;
+  /** This market's outcome, as GuidedRun keeps it. */
+  outcome: PauseOutcome;
+  pauses: Pick<GuidedPauses, "update" | "claim" | "release" | "readsSent">;
+  /** The last status read for this market that answered since the facts mounted. */
+  lastStatusRead: StatusReadAnswer | null;
+  /** The engine confirmed the pause: tell the shell. */
+  onConfirmed(): void;
+};
+
+/**
+ * The run's Pause new buys, read the way the Advanced status panel reads it
+ * (`StatusPanel`'s `runCommand`): no second request while one is in flight,
+ * only `ok: true` is a pause, a refusal is the engine's own message, and a
+ * thrown request is an unknown outcome that is never sent again on its own.
+ *
+ * It can be pressed only while the last outcome is settled (none yet, or a
+ * refusal: the engine changed nothing) and a status read for this market,
+ * since the facts mounted, says new buys are on; never from the runs row.
+ * After a confirmation it stays disabled until a status read sent after it
+ * says, for this market, that new buys are on. While a request is in flight
+ * or its outcome is unknown it stays disabled; Check the run reads the
+ * status once (no second check while that read is out), and the first read
+ * sent after the press decides: one for this market settles it (on brings
+ * Pause back, paused keeps it disabled), and one that fails or doesn't name
+ * this run leaves the outcome unknown, with Check the run offered again. The
+ * request finishes into GuidedRun's record even if these facts have
+ * unmounted by then.
+ */
+function PauseNewBuys({
+  pauseEntries,
+  market,
+  outcome,
+  pauses,
+  lastStatusRead,
+  onConfirmed,
+}: PauseNewBuysProps): JSX.Element {
+  const ids = useId();
+  const disclosureId = `${ids}-pause-disclosure`;
+  const key = marketKey(market);
+  const { update, claim, release, readsSent } = pauses;
+
+  // Settled: nothing sent yet, or the engine refused and changed nothing.
+  const settled = outcome.kind === "idle" || outcome.kind === "refused";
+  const pressable = settled && lastStatusRead !== null && !lastStatusRead.entriesPaused;
+
+  const pause = async (): Promise<void> => {
+    if (!pressable || !claim(key)) {
+      return;
+    }
+    update(key, () => ({ kind: "pending" }));
+    try {
+      let result: PaperCommandResult;
+      try {
+        result = await pauseEntries(market.venue, market.pair);
+      } catch (reason) {
+        update(key, () => ({ kind: "unknown", message: unknownOutcomeMessage(errorText(reason)) }));
+        return;
+      }
+      if (result?.ok !== true) {
+        update(key, () => ({ kind: "refused", message: summarizePaperCommandRefusal(PAUSE_LABEL, result).label }));
+        return;
+      }
+      const since = readsSent();
+      update(key, () => ({ kind: "paused", since }));
+      onConfirmed();
+    } finally {
+      release(key);
+    }
+  };
+
+  const checkRun = (): void => {
+    if (outcome.kind !== "unknown") {
+      return;
+    }
+    const since = readsSent();
+    update(key, (current) => (current.kind === "unknown" ? { kind: "checking", since } : current));
+  };
+
+  return (
+    <div className="kbot-guided-run__pause" data-testid="run-guided-pause">
+      <button
+        type="button"
+        className="kbot-guided-run__pause-action"
+        aria-describedby={disclosureId}
+        disabled={!pressable}
+        onClick={() => {
+          void pause();
+        }}
+      >
+        {outcome.kind === "pending" ? "Pausing…" : PAUSE_LABEL}
+      </button>
+      {/* The extra class goes first: the shell styles by the class ending (__hint, __error). */}
+      <p className="kbot-guided-run__pause-note kbot-guided-run__hint" id={disclosureId}>
+        {PAUSE_NEW_BUYS_DISCLOSURE}
+      </p>
+      {outcome.kind === "paused" ? (
+        <p
+          className="kbot-guided-run__pause-outcome kbot-guided-run__hint"
+          role="status"
+          data-testid="run-guided-pause-outcome"
+        >
+          New buys paused.
+        </p>
+      ) : null}
+      {outcome.kind === "refused" || outcome.kind === "unknown" ? (
+        <p
+          className="kbot-guided-run__pause-outcome kbot-guided-run__error"
+          role="alert"
+          data-testid="run-guided-pause-outcome"
+        >
+          {outcome.message}
+        </p>
+      ) : null}
+      {outcome.kind === "checking" ? (
+        <p
+          className="kbot-guided-run__pause-outcome kbot-guided-run__hint"
+          role="status"
+          data-testid="run-guided-pause-checking"
+        >
+          Checking the run…
+        </p>
+      ) : null}
+      {outcome.kind === "unknown" || outcome.kind === "checking" ? (
+        <button type="button" disabled={outcome.kind === "checking"} onClick={checkRun}>
+          Check the run
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export type WatchRunFactsProps = {
   client: WatchClient;
   market: GuidedMarket;
@@ -130,6 +395,10 @@ export type WatchRunFactsProps = {
   loadTimeframe: LoadTimeframe;
   /** The status read says this market has no run going any more. */
   onGone(market: GuidedMarket): void;
+  /** Fired after a pause the engine confirms, as the Advanced panel's `onStatusMutated`. */
+  onStatusMutated?(): void;
+  /** Pause new buys per market, kept by GuidedRun across remounts; without it, kept here. */
+  pauses?: GuidedPauses;
 };
 
 type LossLimitRow = { text: string; caution: boolean };
@@ -143,6 +412,8 @@ export function WatchRunFacts({
   strategies = null,
   loadTimeframe,
   onGone,
+  onStatusMutated,
+  pauses: keptPauses,
 }: WatchRunFactsProps): JSX.Element {
   const { venue, pair } = market;
   const select = useMemo<PaperStatusSelect>(() => ({ venue, pair }), [venue, pair]);
@@ -159,6 +430,20 @@ export function WatchRunFacts({
   const [timeframe, setTimeframe] = useState<Read<string | null>>({ status: "loading" });
   const onGoneRef = useRef(onGone);
   onGoneRef.current = onGone;
+  const onStatusMutatedRef = useRef(onStatusMutated);
+  onStatusMutatedRef.current = onStatusMutated;
+  const [lastStatusRead, setLastStatusRead] = useState<StatusReadAnswer | null>(null);
+  const [lastStatusMiss, setLastStatusMiss] = useState<StatusReadMiss | null>(null);
+  const { pauseEntries } = client;
+  // Pause is offered only where its outcome can be read back.
+  const canReadStatus = typeof client.getStatus === "function";
+  const ownPauses = useGuidedPauses();
+  const pauses = keptPauses ?? ownPauses;
+  const { update: updatePause, nextRead } = pauses;
+  const pauseKey = marketKey(select);
+  const pauseOutcome = pauses.outcomes.get(pauseKey) ?? IDLE_PAUSE;
+  /** The number of the last status read these facts sent. */
+  const lastSentRead = useRef(0);
 
   // The Advanced panel's own health hook: one read now, then every 30 seconds.
   const health = usePaperHealth(client.getHealth ? (client as PaperClient) : undefined, select);
@@ -167,18 +452,35 @@ export function WatchRunFacts({
     let cancelled = false;
     // A re-read keeps the last value on screen until the new one lands.
     const { getStatus, getPosition, getChart } = client;
-    getStatus?.call(client, select).then(
-      (next) => {
-        if (cancelled) return;
-        setStatus({ status: "ready", value: next });
-        if (next.armed !== true) {
-          onGoneRef.current({ venue: select.venue, pair: select.pair });
-        }
-      },
-      (reason: unknown) => {
-        if (!cancelled) setStatus({ status: "failed", message: errorText(reason) });
-      },
-    );
+    if (getStatus) {
+      const read = nextRead();
+      lastSentRead.current = read;
+      getStatus.call(client, select).then(
+        (next) => {
+          if (cancelled) return;
+          setStatus({ status: "ready", value: next });
+          if (forMarket(next, select)) {
+            setLastStatusRead({ read, entriesPaused: next.entries_paused === true });
+          } else {
+            setLastStatusMiss({
+              read,
+              reason:
+                next.armed !== true
+                  ? `the status read says no run is armed on ${select.venue} ${select.pair}`
+                  : `the status read didn't name ${select.venue} ${select.pair}`,
+            });
+          }
+          if (next.armed !== true) {
+            onGoneRef.current({ venue: select.venue, pair: select.pair });
+          }
+        },
+        (reason: unknown) => {
+          if (cancelled) return;
+          setStatus({ status: "failed", message: errorText(reason) });
+          setLastStatusMiss({ read, reason: errorText(reason) });
+        },
+      );
+    }
     getPosition?.call(client, select).then(
       (next) => {
         if (!cancelled) setPosition({ status: "ready", value: next });
@@ -198,7 +500,21 @@ export function WatchRunFacts({
     return () => {
       cancelled = true;
     };
-  }, [client, select, readEpoch]);
+  }, [client, select, readEpoch, nextRead]);
+
+  // Each status read that answers moves this market's pause outcome on.
+  useEffect(() => {
+    updatePause(pauseKey, (current) => settleOnRead(current, lastStatusRead, lastStatusMiss));
+  }, [updatePause, pauseKey, lastStatusRead, lastStatusMiss]);
+
+  // An outcome that waits for a read sent after it gets one: after a
+  // confirmation, and for Check the run. A remount's first read already is.
+  useEffect(() => {
+    const waiting = pauseOutcome.kind === "paused" || pauseOutcome.kind === "checking";
+    if (waiting && lastSentRead.current <= pauseOutcome.since) {
+      setReadEpoch((epoch) => epoch + 1);
+    }
+  }, [pauseOutcome]);
 
   useEffect(() => {
     let cancelled = false;
@@ -244,6 +560,9 @@ export function WatchRunFacts({
   const strategyLabel = engineStrategyLabel(strategies, packId, select) ?? label;
   const paused =
     statusValue !== null ? statusValue.entries_paused === true : row !== null ? row.entries_paused : null;
+  // Advanced offers its controls only for a paper run; the status read
+  // decides, and the runs row stands in until it answers.
+  const paperRun = (statusValue?.mode ?? row?.mode) === "paper";
 
   // The engine's limit wins; what this screen sent explains a limit that isn't set.
   let lossLimitRow: LossLimitRow | null = null;
@@ -359,11 +678,24 @@ export function WatchRunFacts({
       <p className="kbot-guided-run__hint" data-testid="run-guided-watch-honesty">
         {PAPER_HONESTY}
       </p>
+      {pauseEntries && canReadStatus && paperRun ? (
+        <PauseNewBuys
+          pauseEntries={(pauseVenue, pausePair) => pauseEntries.call(client, pauseVenue, pausePair)}
+          market={market}
+          outcome={pauseOutcome}
+          pauses={pauses}
+          lastStatusRead={lastStatusRead}
+          onConfirmed={() => {
+            onStatusMutatedRef.current?.();
+          }}
+        />
+      ) : null}
     </>
   );
 }
 
-function plainClick(event: MouseEvent<HTMLAnchorElement>): boolean {
+/** A plain primary-button click with no modifier: one the page handles in place, not a new tab. */
+export function plainClick(event: MouseEvent<HTMLAnchorElement>): boolean {
   return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 }
 

@@ -519,7 +519,7 @@ describe("the watch step", () => {
     render(<GuidedRun {...props(client, { onWatchInAdvanced })} />);
     const watch = await screen.findByTestId("run-guided-running");
     expect(watch.textContent).toMatch(/pause new buys or stop the run/i);
-    fireEvent.click(within(watch).getByRole("button", { name: "Watch it in Advanced" }));
+    fireEvent.click(within(watch).getByRole("link", { name: "See every detail in Advanced" }));
     expect(onWatchInAdvanced).toHaveBeenCalledTimes(1);
   });
 
@@ -630,7 +630,7 @@ describe("paper runs already going when Run opens", () => {
     render(<GuidedRun {...props(client, { armedRunCount: 1, onWatchInAdvanced })} />);
     expect(step()).toBe("watch");
     const watch = screen.getByTestId("run-guided-running");
-    fireEvent.click(within(watch).getByRole("button", { name: "Watch it in Advanced" }));
+    fireEvent.click(within(watch).getByRole("link", { name: "See every detail in Advanced" }));
     expect(onWatchInAdvanced).toHaveBeenCalledTimes(1);
   });
 });
@@ -867,7 +867,7 @@ describe("slow reads", () => {
 });
 
 describe("watching one run in Advanced", () => {
-  it("opens Advanced on the watched market when the shell can, with the same button", async () => {
+  it("opens Advanced on the watched market when the shell can, with the same link", async () => {
     const { client, fakes } = engine();
     fakes.listFleet.mockResolvedValue(fleet([fleetRow()]));
     fakes.getStatus.mockResolvedValue(status());
@@ -875,7 +875,7 @@ describe("watching one run in Advanced", () => {
     const onWatchInAdvanced = vi.fn();
     render(<GuidedRun {...props(client, { onOpenRunInAdvanced, onWatchInAdvanced })} />);
     const watch = await screen.findByTestId("run-guided-running");
-    fireEvent.click(within(watch).getByRole("button", { name: "Watch it in Advanced" }));
+    fireEvent.click(within(watch).getByRole("link", { name: "See every detail in Advanced" }));
     expect(onOpenRunInAdvanced).toHaveBeenCalledWith("/?view=workstation&venue=kraken&pair=SUIUSD", "kraken", "SUIUSD");
     expect(onWatchInAdvanced).not.toHaveBeenCalled();
   });
