@@ -796,19 +796,45 @@ function DailyLossLimitControl({
   );
 }
 
+/** What held keyboard focus when the panel's own Stop was pressed. */
+type StopFocus = { readonly owner: Element | null };
+
+/**
+ * Whether the Stop interaction still holds keyboard focus: focus is still on
+ * what had it when Stop was pressed, or on nothing because that button left
+ * the page with the run it stopped. Focus anywhere else means the person
+ * moved on while the stop was answered (opened the header's More menu, or
+ * moved to another control), and it stays where they put it.
+ */
+function stopStillHoldsFocus(stop: StopFocus, doc: Document): boolean {
+  const active = doc.activeElement;
+  return active === stop.owner || active === null || active === doc.body || active === doc.documentElement;
+}
+
 /**
  * What a stop did, in a polite live region at the top of the panel. After the
  * panel's own Stop it takes focus, so a second press never lands on another
- * run's Stop button; a stop made elsewhere (the fleet, the armed records)
- * leaves focus where it is.
+ * run's Stop button, but only if the Stop interaction still holds focus when
+ * the note is shown: focus the person moved meanwhile, and a menu they
+ * opened, are left as they are, and the note is still announced. A stop
+ * made elsewhere (the fleet, the armed records) leaves focus where it is.
  */
-function StoppedNote({ text, title, focus }: { text: string; title?: string; focus: boolean }): JSX.Element {
+function StoppedNote({
+  text,
+  title,
+  focusFrom,
+}: {
+  text: string;
+  title?: string;
+  focusFrom: StopFocus | null;
+}): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (focus) {
-      ref.current?.focus();
+    const note = ref.current;
+    if (note !== null && focusFrom !== null && stopStillHoldsFocus(focusFrom, note.ownerDocument)) {
+      note.focus();
     }
-  }, [text, focus]);
+  }, [text, focusFrom]);
   return (
     <div
       ref={ref}
@@ -1996,7 +2022,11 @@ export function StatusPanel({
   // has asked for a market since.
   const propKey = `${propSelect ? `${propSelect.venue}\0${propSelect.pair}` : ""}\0${selectRequest}`;
   const [followed, setFollowed] = useState<{ propKey: string; market: PaperStatusSelect } | null>(null);
-  const [stoppedNote, setStoppedNote] = useState<{ text: string; title?: string; focus: boolean } | null>(null);
+  const [stoppedNote, setStoppedNote] = useState<{
+    text: string;
+    title?: string;
+    focusFrom: StopFocus | null;
+  } | null>(null);
   useEffect(() => {
     setStoppedNote(null);
   }, [propKey]);
@@ -2273,12 +2303,14 @@ export function StatusPanel({
    * one; the start form appears only when nothing is running. The note says
    * what stopped and what it left in its paper wallet, read once the stop is
    * known. "none" means nothing else runs (the note is set); "stale" means a
-   * newer read took over and nothing was applied.
+   * newer read took over and nothing was applied. ``focusFrom`` is what held
+   * focus as this panel's own Stop was pressed (null for a stop made
+   * elsewhere): the note takes focus only if that still holds it.
    */
   const followAfterStop = async (
     stopped: PaperStatus | null,
     epoch: number,
-    focus: boolean,
+    focusFrom: StopFocus | null,
   ): Promise<"followed" | "none" | "stale"> => {
     const [next, left] = await Promise.all([
       (async (): Promise<PaperStatus | null> => {
@@ -2303,13 +2335,17 @@ export function StatusPanel({
       !next.pair ||
       (next.venue === stopped?.venue && next.pair === stopped?.pair)
     ) {
-      setStoppedNote({ text: note, title: exactNote, focus });
+      setStoppedNote({ text: note, title: exactNote, focusFrom });
       return "none";
     }
     setFollowed({ propKey, market: { venue: next.venue, pair: next.pair } });
     dispatch({ type: "status", status: next });
     const still = ` Showing ${marketLabel(next)}, still running.`;
-    setStoppedNote({ text: `${note}${still}`, title: exactNote !== undefined ? `${exactNote}${still}` : undefined, focus });
+    setStoppedNote({
+      text: `${note}${still}`,
+      title: exactNote !== undefined ? `${exactNote}${still}` : undefined,
+      focusFrom,
+    });
     return "followed";
   };
 
@@ -2336,7 +2372,7 @@ export function StatusPanel({
       if (stoppedSinceShown(shown, next, statusSelect)) {
         // Stopped from the fleet or the armed records: follow another
         // running strategy, as after this panel's own Stop.
-        if ((await followAfterStop(shown, epoch, false)) !== "none") {
+        if ((await followAfterStop(shown, epoch, null)) !== "none") {
           return;
         }
       }
@@ -2524,6 +2560,7 @@ export function StatusPanel({
 
   const handleDisarm = async (): Promise<void> => {
     const current = state.status;
+    const focusFrom: StopFocus = { owner: document.activeElement };
     let confirmed = false;
     await runCommand(
       "disarm",
@@ -2540,7 +2577,7 @@ export function StatusPanel({
     if (!confirmed) {
       return;
     }
-    await followAfterStop(current, ++epochRef.current, true);
+    await followAfterStop(current, ++epochRef.current, focusFrom);
   };
 
   const [raiseStopValue, setRaiseStopValue] = useState("");
@@ -2643,7 +2680,7 @@ export function StatusPanel({
         </p>
       </header>
       {stoppedNote !== null ? (
-        <StoppedNote text={stoppedNote.text} title={stoppedNote.title} focus={stoppedNote.focus} />
+        <StoppedNote text={stoppedNote.text} title={stoppedNote.title} focusFrom={stoppedNote.focusFrom} />
       ) : null}
       {/* M31.1: a confirmed stop whose new revision then didn't start. */}
       {replaceNotice !== null ? (
