@@ -161,11 +161,32 @@
 }
 
 /* The watch's hint takes its own line (without its 62ch measure, which
-   would leave room beside it); Start another and Watch it in Advanced sit
-   under it on one row, as Back and Next do on the steps. */
+   would leave room beside it); Start another and the "See every detail in
+   Advanced" link sit under it on one row, as Back and Next do on the steps.
+   The watch step has no filled primary: Advanced is a link (M41). */
 .kbot-guided-run__watch .kbot-guided-run__nav > p {
   flex: 1 1 100%;
   max-width: none;
+}
+
+/* One run's Pause new buys: the watch step's secondary action, a ghost
+   pill under a hairline, with what pausing does beside it. An outcome, and
+   Check the run after an unknown one, take their own line. */
+.kbot-guided-run__pause {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+.kbot-guided-run__pause > .kbot-guided-run__pause-note {
+  flex: 1 1 260px;
+}
+
+.kbot-guided-run__pause > .kbot-guided-run__pause-outcome {
+  flex: 1 1 100%;
 }
 
 /* Choices: radio rows split by lines, no boxes of their own. */
@@ -348,6 +369,10 @@
 
   .kbot-guided-run__nav > button {
     flex: 1 1 0;
+  }
+
+  .kbot-guided-run__pause > button {
+    flex: 1 1 100%;
   }
 
   /* When one watch action's label wraps, both keep the same height. */

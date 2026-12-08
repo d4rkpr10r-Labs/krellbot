@@ -22,8 +22,19 @@
  *
  * Status, position, P&L and the loss limit are read when the step opens and
  * again whenever the health read reports a new market check. Nothing here
- * polls on its own, and nothing here pauses, resumes or stops a run:
- * Advanced keeps those.
+ * polls on its own.
+ *
+ * With a client that can send it, a paper run's Pause new buys sits under
+ * its facts as a secondary action (M41, "Run's controls where a person
+ * looks"), with the Advanced status panel's semantics: it is offered only
+ * for a run whose status read (or, until that answers, its runs row) says
+ * paper; one `paper.pause_entries` request (`PaperClient.pauseEntries`) for
+ * this market per press; only `ok: true` confirms it, the shell is told
+ * (`onStatusMutated`) and the facts are read again; a refusal shows the
+ * engine's own message; a request that throws is an unknown outcome that is
+ * never sent again on its own, and Check the run reads the status. "New buys
+ * paused." stays until a later status read says new buys are on again.
+ * Resuming and stopping stay in Advanced.
  *
  * `RunsList` lists several runs going in short form, from the fleet read,
  * and links each one to its market in Advanced.
@@ -34,13 +45,16 @@ import type {
   PaperArmDraftSummary,
   PaperChart,
   PaperClient,
+  PaperCommandResult,
   PaperDailyLossLimitClient,
   PaperPosition,
   PaperStatus,
   PaperStatusSelect,
 } from "../paper/client";
 import { lossLimitHold, marketKey, useDailyLossLimitRead, useLossLimitHolds } from "../paper/entriesHold";
+import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
 import { NothingChecksRunNote, paperHealthSentence, usePaperHealth } from "../paper/paperHealth";
+import { PAUSE_NEW_BUYS_DISCLOSURE } from "../paper/stopRunDisclosure";
 import type { LoadTimeframe } from "./guidedEngine";
 import { marketText, timeframeWords, type GuidedMarket } from "./guidedSteps";
 import {
@@ -56,7 +70,7 @@ import {
 } from "./watchFacts";
 
 export type WatchClient = Partial<
-  Pick<PaperClient, "getStatus" | "getHealth" | "getPosition" | "getChart" | "getDailyLossLimit">
+  Pick<PaperClient, "getStatus" | "getHealth" | "getPosition" | "getChart" | "getDailyLossLimit" | "pauseEntries">
 >;
 
 /** What became of the daily loss limit chosen in setup, sent after the arm. */
@@ -116,6 +130,152 @@ function lossLimitText(outcome: LossLimitOutcome): string {
   }
 }
 
+const PAUSE_LABEL = "Pause new buys";
+
+type PauseState =
+  | { kind: "idle" }
+  | { kind: "pending" }
+  | { kind: "paused" }
+  | { kind: "refused"; message: string }
+  | { kind: "unknown"; message: string };
+
+/** A status read for this market that answered, and the read it belongs to. */
+type StatusReadAnswer = { epoch: number; entriesPaused: boolean };
+
+type PauseNewBuysProps = {
+  pauseEntries: NonNullable<WatchClient["pauseEntries"]>;
+  market: GuidedMarket;
+  /** What the run's last read says; true can't be paused again here. */
+  paused: boolean | null;
+  /** The read the facts are on now; each re-read is a later one. */
+  readEpoch: number;
+  /** The last status read for this market that answered. */
+  lastStatusRead: StatusReadAnswer | null;
+  /** The engine confirmed the pause: tell the shell and read the run's facts again. */
+  onConfirmed(): void;
+  /** Read the run's facts again, to check an unknown outcome. */
+  onReadAgain(): void;
+};
+
+/**
+ * The run's Pause new buys, read the way the Advanced status panel reads it
+ * (`StatusPanel`'s `runCommand`): no second request while one is in flight,
+ * only `ok: true` is a pause, a refusal is the engine's own message, and a
+ * thrown request is an unknown outcome that is never sent again on its own.
+ */
+function PauseNewBuys({
+  pauseEntries,
+  market,
+  paused,
+  readEpoch,
+  lastStatusRead,
+  onConfirmed,
+  onReadAgain,
+}: PauseNewBuysProps): JSX.Element {
+  const ids = useId();
+  const disclosureId = `${ids}-pause-disclosure`;
+  const [state, setState] = useState<PauseState>({ kind: "idle" });
+  const inFlight = useRef(false);
+  const readEpochRef = useRef(readEpoch);
+  readEpochRef.current = readEpoch;
+  // The read the facts were on when the engine confirmed the pause: only a
+  // status read sent after it can say new buys are on again.
+  const confirmedAtEpoch = useRef<number | null>(null);
+
+  // New buys were resumed since (in Advanced, by Krell, in another tab):
+  // "New buys paused." no longer holds.
+  useEffect(() => {
+    if (
+      state.kind === "paused" &&
+      lastStatusRead !== null &&
+      confirmedAtEpoch.current !== null &&
+      lastStatusRead.epoch > confirmedAtEpoch.current &&
+      !lastStatusRead.entriesPaused
+    ) {
+      setState({ kind: "idle" });
+    }
+  }, [lastStatusRead, state.kind]);
+
+  const pause = async (): Promise<void> => {
+    if (inFlight.current) {
+      return;
+    }
+    inFlight.current = true;
+    setState({ kind: "pending" });
+    try {
+      let result: PaperCommandResult;
+      try {
+        result = await pauseEntries(market.venue, market.pair);
+      } catch (reason) {
+        setState({
+          kind: "unknown",
+          message:
+            `${PAUSE_LABEL} outcome unknown: ${trimEnd(errorText(reason))}. ` +
+            "Check the run to see whether new buys are paused before you press it again.",
+        });
+        return;
+      }
+      if (result?.ok !== true) {
+        setState({ kind: "refused", message: summarizePaperCommandRefusal(PAUSE_LABEL, result).label });
+        return;
+      }
+      confirmedAtEpoch.current = readEpochRef.current;
+      setState({ kind: "paused" });
+      onConfirmed();
+    } finally {
+      inFlight.current = false;
+    }
+  };
+
+  const checkRun = (): void => {
+    setState({ kind: "idle" });
+    onReadAgain();
+  };
+
+  return (
+    <div className="kbot-guided-run__pause" data-testid="run-guided-pause">
+      <button
+        type="button"
+        className="kbot-guided-run__pause-action"
+        aria-describedby={disclosureId}
+        disabled={state.kind === "pending" || paused === true}
+        onClick={() => {
+          void pause();
+        }}
+      >
+        {state.kind === "pending" ? "Pausing…" : PAUSE_LABEL}
+      </button>
+      {/* The extra class goes first: the shell styles by the class ending (__hint, __error). */}
+      <p className="kbot-guided-run__pause-note kbot-guided-run__hint" id={disclosureId}>
+        {PAUSE_NEW_BUYS_DISCLOSURE}
+      </p>
+      {state.kind === "paused" ? (
+        <p
+          className="kbot-guided-run__pause-outcome kbot-guided-run__hint"
+          role="status"
+          data-testid="run-guided-pause-outcome"
+        >
+          New buys paused.
+        </p>
+      ) : null}
+      {state.kind === "refused" || state.kind === "unknown" ? (
+        <p
+          className="kbot-guided-run__pause-outcome kbot-guided-run__error"
+          role="alert"
+          data-testid="run-guided-pause-outcome"
+        >
+          {state.message}
+        </p>
+      ) : null}
+      {state.kind === "unknown" ? (
+        <button type="button" onClick={checkRun}>
+          Check the run
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export type WatchRunFactsProps = {
   client: WatchClient;
   market: GuidedMarket;
@@ -130,6 +290,8 @@ export type WatchRunFactsProps = {
   loadTimeframe: LoadTimeframe;
   /** The status read says this market has no run going any more. */
   onGone(market: GuidedMarket): void;
+  /** Fired after a pause the engine confirms, as the Advanced panel's `onStatusMutated`. */
+  onStatusMutated?(): void;
 };
 
 type LossLimitRow = { text: string; caution: boolean };
@@ -143,6 +305,7 @@ export function WatchRunFacts({
   strategies = null,
   loadTimeframe,
   onGone,
+  onStatusMutated,
 }: WatchRunFactsProps): JSX.Element {
   const { venue, pair } = market;
   const select = useMemo<PaperStatusSelect>(() => ({ venue, pair }), [venue, pair]);
@@ -159,18 +322,26 @@ export function WatchRunFacts({
   const [timeframe, setTimeframe] = useState<Read<string | null>>({ status: "loading" });
   const onGoneRef = useRef(onGone);
   onGoneRef.current = onGone;
+  const onStatusMutatedRef = useRef(onStatusMutated);
+  onStatusMutatedRef.current = onStatusMutated;
+  const [lastStatusRead, setLastStatusRead] = useState<StatusReadAnswer | null>(null);
+  const { pauseEntries } = client;
 
   // The Advanced panel's own health hook: one read now, then every 30 seconds.
   const health = usePaperHealth(client.getHealth ? (client as PaperClient) : undefined, select);
 
   useEffect(() => {
     let cancelled = false;
+    const epoch = readEpoch;
     // A re-read keeps the last value on screen until the new one lands.
     const { getStatus, getPosition, getChart } = client;
     getStatus?.call(client, select).then(
       (next) => {
         if (cancelled) return;
         setStatus({ status: "ready", value: next });
+        if (forMarket(next, select)) {
+          setLastStatusRead({ epoch, entriesPaused: next.entries_paused === true });
+        }
         if (next.armed !== true) {
           onGoneRef.current({ venue: select.venue, pair: select.pair });
         }
@@ -244,6 +415,9 @@ export function WatchRunFacts({
   const strategyLabel = engineStrategyLabel(strategies, packId, select) ?? label;
   const paused =
     statusValue !== null ? statusValue.entries_paused === true : row !== null ? row.entries_paused : null;
+  // Advanced offers its controls only for a paper run; the status read
+  // decides, and the runs row stands in until it answers.
+  const paperRun = (statusValue?.mode ?? row?.mode) === "paper";
 
   // The engine's limit wins; what this screen sent explains a limit that isn't set.
   let lossLimitRow: LossLimitRow | null = null;
@@ -359,11 +533,28 @@ export function WatchRunFacts({
       <p className="kbot-guided-run__hint" data-testid="run-guided-watch-honesty">
         {PAPER_HONESTY}
       </p>
+      {pauseEntries && paperRun ? (
+        <PauseNewBuys
+          pauseEntries={(pauseVenue, pausePair) => pauseEntries.call(client, pauseVenue, pausePair)}
+          market={market}
+          paused={paused}
+          readEpoch={readEpoch}
+          lastStatusRead={lastStatusRead}
+          onConfirmed={() => {
+            onStatusMutatedRef.current?.();
+            setReadEpoch((epoch) => epoch + 1);
+          }}
+          onReadAgain={() => {
+            setReadEpoch((epoch) => epoch + 1);
+          }}
+        />
+      ) : null}
     </>
   );
 }
 
-function plainClick(event: MouseEvent<HTMLAnchorElement>): boolean {
+/** A plain primary-button click with no modifier: one the page handles in place, not a new tab. */
+export function plainClick(event: MouseEvent<HTMLAnchorElement>): boolean {
   return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 }
 
