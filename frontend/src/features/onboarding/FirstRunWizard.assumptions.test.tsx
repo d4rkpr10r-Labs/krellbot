@@ -2,10 +2,11 @@
  * The first-run status step states what the paper run assumes (F11).
  *
  * Every value on the card is the one the backend serves from the paper
- * engine for the chosen venue and pair: the taker fee with the research
- * fee-model label, the slippage, the decision timeframe, the stop rule and
- * the pretend balance. A value the backend does not give reads
- * 'unavailable'. The card never shows a return or a performance figure.
+ * engine for the chosen venue and pair: the taker fee (per trade, with its
+ * exact basis points and the research fee-model label in Details), the
+ * slippage, the decision timeframe, the stop rule and the pretend balance.
+ * A value the backend does not give reads 'unavailable'. The card never
+ * shows a return or a performance figure.
  */
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -113,6 +114,13 @@ function row(id: (typeof ROWS)[number]): string {
   );
 }
 
+/** The exact fee, with the research fee-model label, as Details holds it. */
+function detailFee(): string {
+  return (
+    screen.getByTestId("first-run-wizard-assumption-detail-fee-value").textContent ?? ""
+  );
+}
+
 async function settledRows(): Promise<void> {
   await waitFor(() => {
     for (const id of ROWS) {
@@ -131,7 +139,7 @@ function expectNoPerformanceClaim(text: string): void {
 }
 
 describe("FirstRunWizard status step states what the paper run assumes", () => {
-  it("shows fee and slippage with the research fee label, hourly closed-candle decisions, the stop and the pretend balance", async () => {
+  it("shows fee and slippage with the research fee label, decisions on finished hourly price bars, the stop and the pretend balance", async () => {
     onStatus("kraken");
     const load = vi.fn().mockResolvedValue(engineAssumptions());
     render(
@@ -140,9 +148,10 @@ describe("FirstRunWizard status step states what the paper run assumes", () => {
 
     await settledRows();
     expect(load).toHaveBeenCalledWith({ venue: "kraken", pair: "XXBTZUSD" });
-    expect(row("fee")).toBe("40 bps (0.40%) · taker, per side");
+    expect(row("fee")).toBe("0.40% per trade");
+    expect(detailFee()).toBe("40 bps · taker, per side");
     expect(row("slippage")).toBe("5 bps (0.05%) against each simulated fill");
-    expect(row("decisions")).toBe("Hourly, on closed candles only");
+    expect(row("decisions")).toBe("Hourly, on finished hourly price bars only");
     expect(row("stop")).toBe(
       "5% below the close of the candle that signals the buy, then only raised, never lowered",
     );
@@ -177,9 +186,10 @@ describe("FirstRunWizard status step states what the paper run assumes", () => {
 
     await settledRows();
     expect(load).toHaveBeenCalledWith({ venue: "coinbase", pair: "BTC-USD" });
-    expect(row("fee")).toBe("37 bps (0.37%) · taker, per side");
+    expect(row("fee")).toBe("0.37% per trade");
+    expect(detailFee()).toBe("37 bps · taker, per side");
     expect(row("slippage")).toBe("9 bps (0.09%) against each simulated fill");
-    expect(row("decisions")).toBe("Every 4 hours, on closed candles only");
+    expect(row("decisions")).toBe("Every 4 hours, on finished 4-hour price bars only");
     expect(row("stop")).toBe(
       "1.75 × the 21-candle average true range below the close of the candle that signals the buy, then only raised, never lowered",
     );
@@ -217,7 +227,8 @@ describe("FirstRunWizard status step states what the paper run assumes", () => {
     await settledRows();
     expect(row("decisions")).toBe("unavailable");
     expect(row("stop")).toBe("unavailable");
-    expect(row("fee")).toBe("40 bps (0.40%) · taker, per side");
+    expect(row("fee")).toBe("0.40% per trade");
+    expect(detailFee()).toBe("40 bps · taker, per side");
   });
 
   it("shows unavailable when the read fails and keeps the honesty line and next actions", async () => {
@@ -276,9 +287,10 @@ describe("FirstRunWizard status step states what the paper run assumes", () => {
     const init = (call as unknown as [string, RequestInit])[1];
     expect(init.method).toBe("GET");
     expect(init.credentials).toBe("include");
-    expect(row("fee")).toBe("37 bps (0.37%) · taker, per side");
+    expect(row("fee")).toBe("0.37% per trade");
+    expect(detailFee()).toBe("37 bps · taker, per side");
     expect(row("slippage")).toBe("9 bps (0.09%) against each simulated fill");
-    expect(row("decisions")).toBe("Daily, on closed candles only");
+    expect(row("decisions")).toBe("Daily, on finished daily price bars only");
     expect(row("stop")).toMatch(/^4\.5% below the close/);
   });
 

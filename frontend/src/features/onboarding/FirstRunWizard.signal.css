@@ -2,9 +2,16 @@
  * Full-screen FirstRunWizard — Signal (KRELL-SIGNAL-20261010).
  * Navy canvas; sage primary CTA only; Manrope; honor prefers-reduced-motion.
  * No neon effects, particles, or cockpit chrome.
+ *
+ * The card holds still (M41.13): one frame size on every step, never taller
+ * or wider than the viewport. Inside it, the step's content scrolls in its
+ * own body and the step's actions sit in a row pinned to the frame's
+ * bottom, so the primary is always on screen without scrolling.
  */
 
 .kbot-first-run-wizard {
+  --wizard-frame-width: 880px;
+  --wizard-frame-height: 800px;
   position: fixed;
   inset: 0;
   z-index: 90;
@@ -12,7 +19,7 @@
   flex-direction: column;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 24px 20px 28px;
+  padding: var(--space-5);
   box-sizing: border-box;
   background: var(--navy, #0e1c29);
   color: var(--text, #e9f0f5);
@@ -20,17 +27,23 @@
 }
 
 .kbot-first-run-wizard__chrome {
-  width: min(100%, 520px);
+  box-sizing: border-box;
+  flex: none;
+  width: min(100%, var(--wizard-frame-width));
+  height: min(100%, var(--wizard-frame-height));
+  min-height: 0;
   margin: auto;
-  display: grid;
-  gap: 20px;
-  justify-items: center;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  overflow: hidden;
   text-align: center;
 }
 
 .kbot-first-run-wizard__progress {
+  flex: none;
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
   justify-content: center;
 }
@@ -47,16 +60,86 @@
 }
 
 .kbot-first-run-wizard__stage {
-  display: grid;
-  gap: 18px;
-  justify-items: center;
+  flex: 1 1 auto;
+  min-height: 0;
   width: 100%;
+  display: flex;
+  flex-direction: column;
   animation: kbot-first-run-wizard-enter var(--motion-duration-enter, 180ms)
     var(--motion-ease-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 
 .kbot-first-run-wizard--win .kbot-first-run-wizard__stage {
   animation-name: kbot-first-run-wizard-win-enter;
+}
+
+/* The step's content scrolls in the body; the scroller around it holds the
+ * edge fades. The small inset keeps focus rings on full-width controls
+ * clear of the scroll clip. */
+.kbot-first-run-wizard__scroller {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: calc(-1 * var(--space-1));
+}
+
+.kbot-first-run-wizard__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1);
+  /* A control the keyboard scrolls into view lands clear of the fades. */
+  scroll-padding-block: var(--space-6);
+}
+
+/* More of the step is out of sight past this edge: the content fades into
+ * the card's surface. Neutral, never the selection colour; it takes no
+ * pointer events, so whatever it covers can still be pressed. */
+.kbot-first-run-wizard__scroll-cue {
+  position: absolute;
+  inset-inline: 0;
+  height: var(--space-6);
+  pointer-events: none;
+}
+
+.kbot-first-run-wizard__scroll-cue--above {
+  top: 0;
+  background: linear-gradient(to top, transparent, var(--surface, #14222e));
+}
+
+.kbot-first-run-wizard__scroll-cue--below {
+  bottom: 0;
+  background: linear-gradient(to bottom, transparent, var(--surface, #14222e));
+}
+
+/* Centred while it fits; from the top once it scrolls (auto margins). */
+.kbot-first-run-wizard__content {
+  margin-block: auto;
+  display: grid;
+  gap: var(--space-4);
+  justify-items: center;
+  width: 100%;
+}
+
+/* The step's actions: pills side by side, links beside them, and any
+ * alert or answer on its own line above. */
+.kbot-first-run-wizard__actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2) var(--space-3);
+  padding-top: var(--space-4);
+}
+
+.kbot-first-run-wizard__actions > p {
+  flex-basis: 100%;
 }
 
 .kbot-first-run-wizard__visual {
@@ -76,6 +159,17 @@
   font-weight: 600;
   line-height: 1.4;
   color: var(--text, #e9f0f5);
+}
+
+/* Win: what is paper trading, read from paper status. It keeps one line
+ * while the read is out, so nothing moves when it arrives. */
+.kbot-first-run-wizard__recap {
+  margin: 0;
+  max-width: 40ch;
+  min-height: 1.45em;
+  font-size: var(--font-size-md);
+  line-height: 1.45;
+  color: var(--muted, #abc4d8);
 }
 
 /* The wizard's buttons are the shell's shared pills (styles/shell.css):
@@ -103,21 +197,18 @@
   opacity: 0.72;
 }
 
+/* "Live trading unavailable": a neutral chip, muted text on a hairline,
+ * never the selection colour (M41.13). */
 .kbot-first-run-wizard__chip {
   margin: 0;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 13px;
-  border: 1px solid
-    color-mix(in srgb, var(--seafoam, #a8d8d1) 36%, var(--line, #22465d));
-  border-radius: 999px;
-  background: color-mix(
-    in srgb,
-    var(--panel, #18354a) 55%,
-    var(--surface, #14222e)
-  );
-  color: var(--seafoam, #a8d8d1);
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--line, #22465d);
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  color: var(--muted, #abc4d8);
   font-size: var(--font-size-xs);
   font-weight: 600;
   line-height: 1.3;
@@ -128,7 +219,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--seafoam, #a8d8d1);
+  background: currentColor;
   flex: none;
 }
 
@@ -139,6 +230,10 @@
   font-size: var(--font-size-md);
   font-weight: 600;
   line-height: 1.4;
+}
+
+.kbot-first-run-wizard__actions > .kbot-first-run-wizard__alert {
+  max-width: none;
 }
 
 .kbot-first-run-wizard__skip {
@@ -153,7 +248,7 @@
   text-underline-offset: 3px;
   cursor: pointer;
   min-height: 44px;
-  padding: 8px 4px;
+  padding: var(--space-2) var(--space-1);
 }
 
 .kbot-first-run-wizard__skip:focus-visible {
@@ -213,7 +308,7 @@
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 12px;
+  gap: var(--space-3);
   width: 100%;
 }
 
@@ -231,10 +326,29 @@
   );
 }
 
+/* The recommended tile is ringed in the selection colour, never filled. */
+.kbot-first-run-wizard__tile--recommended {
+  border-color: color-mix(in srgb, var(--seafoam, #a8d8d1) 45%, var(--line, #22465d));
+}
+
 .kbot-first-run-wizard__tile-copy {
   display: grid;
   gap: 5px;
+  justify-items: start;
   min-width: 0;
+}
+
+.kbot-first-run-wizard__tile-badge {
+  margin: 0 0 var(--space-1);
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--seafoam, #a8d8d1) 45%, var(--line, #22465d));
+  border-radius: var(--radius-pill, 999px);
+  color: var(--seafoam, #a8d8d1);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  line-height: 1.3;
 }
 
 .kbot-first-run-wizard__tile-title {
@@ -251,18 +365,18 @@
   color: var(--muted, #abc4d8);
 }
 
-.kbot-first-run-wizard__tile .kbot-first-run-wizard__primary {
-  min-width: 120px;
-  width: min(100%, 200px);
-}
-
-.kbot-first-run-wizard--choose .kbot-first-run-wizard__chrome {
-  width: min(100%, 780px);
-  gap: 16px;
-}
-
-.kbot-first-run-wizard--choose .kbot-first-run-wizard__stage {
-  gap: 16px;
+/* "Try Dual moving average" is long: tighter inline padding, and a label
+ * that may wrap rather than overflow its tile. Scoped under the wizard so
+ * it outranks the shared pill's padding (styles/shell.css). */
+.kbot-first-run-wizard
+  .kbot-first-run-wizard__tile
+  :is(.kbot-first-run-wizard__primary, .kbot-first-run-wizard__secondary) {
+  min-width: 0;
+  max-width: 100%;
+  padding-inline: var(--space-4);
+  white-space: normal;
+  text-wrap: balance;
+  line-height: 1.25;
 }
 
 .kbot-first-run-wizard--choose .kbot-first-run-wizard__visual {
@@ -282,29 +396,23 @@
   justify-content: space-between;
   align-items: stretch;
   gap: 14px;
-  padding: 16px 16px 14px;
+  padding: var(--space-4) var(--space-4) 14px;
   text-align: left;
 }
 
 .kbot-first-run-wizard--choose
   .kbot-first-run-wizard__tile
-  .kbot-first-run-wizard__primary {
+  :is(.kbot-first-run-wizard__primary, .kbot-first-run-wizard__secondary) {
   width: 100%;
-  min-width: 0;
 }
 
 @media (max-width: 719px) {
-  .kbot-first-run-wizard--choose {
-    padding: 18px 16px 20px;
+  .kbot-first-run-wizard {
+    padding: var(--space-4);
   }
 
-  .kbot-first-run-wizard--choose .kbot-first-run-wizard__chrome {
-    width: min(100%, 520px);
-    gap: 12px;
-  }
-
-  .kbot-first-run-wizard--choose .kbot-first-run-wizard__stage {
-    gap: 12px;
+  .kbot-first-run-wizard__content {
+    gap: var(--space-3);
   }
 
   .kbot-first-run-wizard--choose .kbot-first-run-wizard__visual {
@@ -317,14 +425,19 @@
     gap: 10px;
   }
 
+  /* Copy across the tile, then its button at the trailing edge. */
   .kbot-first-run-wizard--choose .kbot-first-run-wizard__tile {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     justify-items: stretch;
-    gap: 12px;
-    padding: 12px 14px;
+    gap: 10px var(--space-3);
+    padding: var(--space-3) 14px;
     text-align: left;
+  }
+
+  .kbot-first-run-wizard--choose .kbot-first-run-wizard__tile-copy {
+    grid-column: 1 / -1;
   }
 
   .kbot-first-run-wizard--choose .kbot-first-run-wizard__tile-title {
@@ -338,10 +451,9 @@
 
   .kbot-first-run-wizard--choose
     .kbot-first-run-wizard__tile
-    .kbot-first-run-wizard__primary {
+    :is(.kbot-first-run-wizard__primary, .kbot-first-run-wizard__secondary) {
+    grid-column: 2;
     width: auto;
-    min-width: 76px;
-    padding: 10px 16px;
     min-height: 44px;
   }
 }
@@ -385,12 +497,12 @@
 
 .kbot-first-run-wizard__market {
   display: grid;
-  gap: 8px;
+  gap: var(--space-2);
   font-weight: 600;
 }
 .kbot-first-run-wizard__market select {
   min-height: 44px;
-  padding: 8px 12px;
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--line, #22465d);
   border-radius: var(--radius-control, 7px);
   color: var(--text, #e9f0f5);
@@ -401,19 +513,24 @@
 /*
  * Status step: what the paper run assumes (F11). A resting --surface panel
  * with a --line border; values are read from the backend, never invented.
- * The portrait shrinks here so the card and the sage CTA share the viewport.
+ * Plain words first; the exact values wait in a closed Details. The
+ * portrait shrinks here so the card has the room.
  */
 .kbot-first-run-wizard[data-wizard-step="status"] .kbot-first-run-wizard__visual {
-  width: min(48vw, 180px);
-  max-height: 24vh;
+  width: min(40vw, 150px);
+  max-height: min(16vh, 140px);
+}
+
+.kbot-first-run-wizard[data-wizard-step="status"] .kbot-first-run-wizard__content {
+  gap: var(--space-3);
 }
 
 .kbot-first-run-wizard__assumptions {
   display: grid;
-  gap: 10px;
+  gap: var(--space-2);
   width: 100%;
   box-sizing: border-box;
-  padding: 14px 16px;
+  padding: var(--space-3) var(--space-4);
   border: 1px solid var(--line, #22465d);
   border-radius: var(--radius-panel, 11px);
   background: var(--surface, #14222e);
@@ -430,7 +547,7 @@
 .kbot-first-run-wizard__assumptions-list {
   margin: 0;
   display: grid;
-  gap: 6px;
+  gap: var(--space-1);
 }
 
 .kbot-first-run-wizard__assumption {
@@ -451,6 +568,29 @@
   overflow-wrap: anywhere;
 }
 
+/* Details: the exact values behind the plain words, closed until asked. */
+.kbot-first-run-wizard__assumptions-details summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height-compact, 36px);
+  color: var(--muted, #abc4d8);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.kbot-first-run-wizard__assumptions-details summary:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--seafoam, #a8d8d1));
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.kbot-first-run-wizard__assumptions-details .kbot-first-run-wizard__assumptions-list {
+  padding-block: var(--space-1) var(--space-2);
+}
+
 .kbot-first-run-wizard__assumptions-honesty {
   margin: 0;
   font-size: var(--font-size-md);
@@ -469,7 +609,7 @@
   margin: 0;
   padding-left: 1.1rem;
   display: grid;
-  gap: 4px;
+  gap: var(--space-1);
   font-size: var(--font-size-sm);
   line-height: 1.4;
   color: var(--muted, #abc4d8);
@@ -479,5 +619,11 @@
   .kbot-first-run-wizard__assumption {
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
+  }
+}
+
+@media (max-width: 719px) {
+  .kbot-first-run-wizard__assumptions-details summary {
+    min-height: 44px;
   }
 }
