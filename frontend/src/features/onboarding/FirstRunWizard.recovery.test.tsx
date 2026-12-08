@@ -349,7 +349,7 @@ describe("FirstRunWizard retries a failed loopback session", () => {
     fireEvent.click(screen.getByTestId(use));
     expect(
       (await screen.findByTestId("first-run-wizard-choose-error")).textContent,
-    ).toMatch(/session is unavailable\. Press Use again to retry/);
+    ).toMatch(/session is unavailable\. Press Try Mean reversion again to retry/);
     expect(retrySession).toHaveBeenCalledTimes(1);
     expect(strategyClient.create).not.toHaveBeenCalled();
     expect(step()).toBe("choose");

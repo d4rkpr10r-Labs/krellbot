@@ -907,6 +907,7 @@ export function FirstRunWizard({
 
   async function requireSession(
     kind: "choose" | "arm" | "check" | "meet",
+    starterId?: string,
   ): Promise<boolean> {
     const current = session.current;
     if (current === undefined) {
@@ -922,9 +923,12 @@ export function FirstRunWizard({
         return true;
       }
     }
+    const chosenTitle = starterTitle(starterId);
     const control =
       kind === "choose"
-        ? "Use"
+        ? chosenTitle === null
+          ? "the strategy's Try button"
+          : `Try ${chosenTitle}`
         : kind === "arm"
           ? "Start paper run"
           : kind === "check"
@@ -999,7 +1003,7 @@ export function FirstRunWizard({
     setChooseError(null);
     setChooseBusyId(starterId);
     try {
-      if (!(await requireSession("choose"))) {
+      if (!(await requireSession("choose", starterId))) {
         return;
       }
       const saved = await validateStarter(
