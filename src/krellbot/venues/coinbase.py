@@ -400,7 +400,7 @@ class CoinbaseVenue:
         return Truth(
             balances=_parse_coinbase_balances(accounts),
             open_orders=_parse_coinbase_orders(orders),
-            recent_fills=self._link_sell_fills(_parse_coinbase_fills(fills)),
+            recent_fills=self._link_fills(_parse_coinbase_fills(fills)),
         )
 
     def place_entry_with_stop(self, coid: str, qty: Decimal, stop: Decimal, *, pair: str) -> OrderRef:
@@ -511,7 +511,7 @@ class CoinbaseVenue:
         with ``stop_limit_stop_limit_gtc``: the same order the entry's protective
         stop is, limit ``STOP_BUFFER`` under the stop, ``STOP_DIRECTION_STOP_DOWN``.
         The coid itself is the ``client_order_id``, so ``order_outcome`` finds it
-        by exact match and ``_link_sell_fills`` names its fills by it. An order the
+        by exact match and ``_link_fills`` names its fills by it. An order the
         bounded history already shows under the coid is returned and nothing is
         sent. Only ``base_min_size`` is checked here. A documented create-order
         refusal raises ``VenueRejectedError``; any other failure ``RuntimeError``.
@@ -590,7 +590,7 @@ class CoinbaseVenue:
         a caller never sells under it.
 
         Returns, by order id, the order coid its fills name
-        (``_link_sell_fills``: ``<entry coid>_stop`` names the entry coid)
+        (``_link_fills``: ``<entry coid>_stop`` names the entry coid)
         and the size it executed in all, for each stop cancelled here and
         each order of ``seen`` (the stop order ids the caller's snapshot
         showed on the pair) that no longer rests and proves to be the arm's.
@@ -906,8 +906,8 @@ class CoinbaseVenue:
                 raise RuntimeError("coinbase said the order list goes on but gave no cursor")
         raise RuntimeError("coinbase lists more orders than krellbot reads")
 
-    def _link_sell_fills(self, fills: list[tuple[Fill, str]]) -> list[Fill]:
-        """Name the client order behind each sell fill, from documented fields only.
+    def _link_fills(self, fills: list[tuple[Fill, str]]) -> list[Fill]:
+        """Name the client order behind each buy and sell fill, from documented fields only.
 
         A List Fills row names the order it executed by ``order_id`` and
         carries no client order id
@@ -915,26 +915,38 @@ class CoinbaseVenue:
         The order record, read through the documented ``order_ids`` filter of
         List Orders within the same five-page bound as ``_find_order``
         (https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/orders/list-orders),
-        carries ``client_order_id``. ``place_entry_with_stop`` gives the
-        protective stop ``<entry coid>_stop``, and Edit Order keeps the order
-        and its ids, so the fill's ``order_coid`` is the entry coid. Any other
-        order is named by its own ``client_order_id``. An order the bounded
-        lookup does not show, or a record without a ``client_order_id``, is
-        ``order_unknown``. Buys are never a protective stop and are not looked
-        up. Each order is read once per adapter instance; a failed read raises,
-        as any other snapshot read does.
+        carries ``client_order_id``.
+
+        A buy is named by its own order's ``client_order_id``: an entry's is
+        the entry coid, so the entry's fills name it and the daily-loss gate
+        prices the entry from them. A buy whose order the bounded lookup does
+        not show, or whose record has no ``client_order_id``, names no order;
+        ``order_unknown`` stays False, because a buy is never a protective stop.
+
+        A sell: ``place_entry_with_stop`` gives the protective stop
+        ``<entry coid>_stop``, and Edit Order keeps the order and its ids, so
+        the fill's ``order_coid`` is the entry coid. Any other order is named
+        by its own ``client_order_id``. An order the bounded lookup does not
+        show, or a record without a ``client_order_id``, is ``order_unknown``.
+
+        Buys' and sells' orders are read in one lookup. Each order is read
+        once per adapter instance; a failed read raises, as any other snapshot
+        read does.
         """
-        wanted = {oid for fill, oid in fills if fill.side == "sell" and oid and oid not in self._fill_orders}
+        wanted = {oid for fill, oid in fills if fill.side in ("buy", "sell") and oid and oid not in self._fill_orders}
         if wanted:
             found = self._order_records_by_id(wanted)
             self._fill_orders.update({oid: found.get(oid) for oid in wanted})
         linked: list[Fill] = []
         for fill, order_id in fills:
-            if fill.side != "sell":
+            if fill.side not in ("buy", "sell"):
                 linked.append(fill)
                 continue
             raw = self._fill_orders.get(order_id) if order_id else None
             client = str(raw.get("client_order_id") or "") if raw is not None else ""
+            if fill.side == "buy":
+                linked.append(replace(fill, order_coid=client) if client else fill)
+                continue
             if not client:
                 linked.append(replace(fill, order_unknown=True))
                 continue
@@ -1046,7 +1058,7 @@ def _owning_coid(client: str, wanted: set[str]) -> str | None:
 
     A repaired stop's ``client_order_id`` is its own coid; an entry's
     protective stop's is the entry coid plus ``STOP_COID_SUFFIX``, and its
-    fills name the entry coid (``_link_sell_fills``).
+    fills name the entry coid (``_link_fills``).
     """
     if client in wanted:
         return client
