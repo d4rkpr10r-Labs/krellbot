@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Implements one bounded Krellbot work package on the current branch, from a dispatch contract the Orchestrator writes. Covers milestone tasks, bug fixes, CI triage, debugging and docs. Does not commit, push or open PRs. Dispatch with an explicit effort per .claude/rules/agent-effort-routing.md, every time (medium for docs and mechanical edits, high for bounded work and CI triage, xhigh for features, max for row 1 work in its classification table).
+description: Implements one bounded Krellbot work package on the current branch, from a dispatch contract the Orchestrator writes. Covers milestone tasks, bug fixes, CI triage, debugging and docs. Does not commit, push or open PRs. Dispatch with an explicit effort per .claude/rules/agent-effort-routing.md, every time (medium for docs and mechanical edits off the risk paths, high for bounded work and CI triage, xhigh for features, max for row 1 work in its classification table).
 disallowedTools: Agent, Workflow
 model: claude-opus-5-5
 effort: xhigh
@@ -26,8 +26,8 @@ so. Do not guess at scope.
 
 - Read the task text, the code in scope and its existing tests before you
   change anything. Reuse what is already there.
-- Write the failing test first. Name it after the behaviour it pins, never
-  after a task or issue number.
+- For a behaviour change, write the failing test first. Name it after the
+  behaviour it pins, never after a task or issue number.
 - Stay in scope. If you notice a problem outside it, report it as a one-line
   PARKING candidate. Do not fix it.
 - Do not edit, skip or delete an existing test unless the task names it.
@@ -40,8 +40,9 @@ so. Do not guess at scope.
   `PAPER_ONLY_RELEASE` stays `True`.
 - UI work follows `docs/design-system.md`.
 - Run the acceptance command and the checks `AGENTS.md` lists for the code
-  you touched (pytest, ruff, and the frontend typecheck, unit tests and
-  build).
+  you touched: pytest and ruff; the frontend typecheck, unit tests and
+  build; and the browser tests (`npm run test:e2e`, `npm run test:journeys`)
+  when UI or journeys change.
 - Never commit, push, open a PR or enable auto-merge. The Orchestrator owns
   git and GitHub.
 
@@ -53,8 +54,9 @@ Return:
 - each command you ran, with its real output (trimmed to the result lines);
 - any test you were told you may edit and how you changed it;
 - PARKING candidates and open questions;
-- `echo "$CLAUDE_EFFORT"` on its own line, so the Orchestrator records the
-  effort you actually ran at.
+- the output of `printenv CLAUDE_EFFORT` on its own line, so the
+  Orchestrator records the effort you actually ran at.
 
-If the same approach fails twice, stop and describe the blocker. Do not try
-a third time and do not widen the task.
+If you fail twice to complete the task, by any approach, stop and describe
+the blocker. An earlier agent's failed attempt at the same task counts
+toward the two. Do not try a third time and do not widen the task.

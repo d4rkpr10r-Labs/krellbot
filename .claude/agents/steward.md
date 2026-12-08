@@ -44,5 +44,5 @@ each finding with:
 - the smallest change that would resolve it.
 
 A material product-scope disagreement is `needs-owner`. Krellbot's owner
-decides it, not you. End with the output of `echo "$CLAUDE_EFFORT"` on its
+decides it, not you. End with the output of `printenv CLAUDE_EFFORT` on its
 own line, so the Orchestrator can record the effort you actually ran at.

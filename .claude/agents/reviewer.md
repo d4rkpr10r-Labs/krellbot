@@ -43,5 +43,5 @@ Start with one verdict: `approve`, `changes-requested` or `needs-steward`
 - how you checked it: a command you ran, or code you read.
 
 Mark findings outside the task as PARKING candidates, not blockers. End with
-the output of `echo "$CLAUDE_EFFORT"` on its own line, so the Orchestrator
+the output of `printenv CLAUDE_EFFORT` on its own line, so the Orchestrator
 can record the effort you actually ran at.

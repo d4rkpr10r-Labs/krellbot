@@ -165,14 +165,22 @@ and review findings over volume of code, agent count, or quota compliance.
 
 | Role | Runs as | Default (frontmatter) | Dispatch with |
 | --- | --- | --- | --- |
-| Orchestrator | The top-level session. Not an agent file: subagents cannot spawn subagents, so only the top level can dispatch. | The session's own effort (`/effort`); xhigh by default | Not dispatched |
-| Steward | `.claude/agents/steward.md` (read-only) | `claude-opus-5-5`, xhigh | `effort: "max"` for consequential product or architecture conflicts |
+| Orchestrator | The top-level session. Not an agent file. Only the top level dispatches: the role agents cannot, and cloud sessions turn nesting off. | The session's own effort (`/effort`); xhigh by default. Check it before the first dispatch. | Not dispatched |
+| Steward | `.claude/agents/steward.md` (no Edit or Write) | `claude-opus-5-5`, xhigh | `effort: "max"` for consequential product or architecture conflicts |
 | Implementer | `.claude/agents/implementer.md` | `claude-opus-5-5`, xhigh | `effort` from the table below, every time |
-| Reviewer | `.claude/agents/reviewer.md` (read-only) | `claude-opus-5-5`, xhigh | `effort: "max"` for row 1 work (below) or disputed findings |
+| Reviewer | `.claude/agents/reviewer.md` (no Edit or Write) | `claude-opus-5-5`, xhigh | `effort: "max"` for row 1 work (below) or disputed findings |
 | CI triage | `implementer` | n/a | `high`; `xhigh` if unclear; `max` for persistent nondeterminism |
 | Debugger | `implementer` | n/a | `xhigh`; `max` when difficult, unresolved or correctness-critical |
 | Auditor | `reviewer`, or a workflow of reviewers | n/a | `max` for one auditor; workflow investigators `xhigh`, adjudicators `max` |
-| Docs and mechanical cleanup | `implementer` | n/a | `medium`; `high` as row 10 below says |
+| Docs and mechanical cleanup | `implementer` | n/a | `medium` off the risk paths (`high` as row 10 says); on a risk path, row 2 |
+
+The steward and reviewer keep Bash for `git`, `gh api` and tests, so they
+are read-only by instruction, not by tool restriction.
+
+This rule decides the model and effort of every dispatch. When a skill
+advises otherwise, for example to use the least powerful model or always to
+pass `model`, this rule wins. Never pass `model` to a role agent: the Agent
+tool's `model` beats the agent's pinned `claude-opus-5-5`.
 
 Built-in helpers (`Explore`, `claude-code-guide`, `general-purpose`, `Plan`)
 keep their own model assignments for lookups (`claude-code-guide` runs on
@@ -185,60 +193,87 @@ Go down the table and stop at the first row that applies. The narrow rows
 come before the broad ones on purpose. The risk paths are the ones
 `AGENTS.md` lists.
 
-- **Row 1 goes by invariants, not paths.** Work off the risk paths
-  (installers, release gates, tests) is row 1 if what it changes or newly
-  asserts depends on a row 1 concern, for example the outbox, live grants or
-  armed live runs surviving a restart, upgrade, rollback or restore. Tests
-  it leaves untouched do not count. Paper-only state (paper arms, paper
-  balances, agent limits) is not a row 1 concern. Prose that describes such
-  code changes nothing, so it is not row 1.
+- **Row 1 goes by what the work can affect, not only by its paths.** Any
+  change to a risk-path file is row 1 unless it is a row 2 edit. Work off
+  the risk paths (the API, installers, release gates, tests) is row 1 if
+  what it changes or newly asserts can affect a row 1 concern. Examples are
+  the loopback API's checks, and the outbox, live grants or armed live runs
+  surviving a restart, upgrade, rollback or restore. Tests it leaves
+  untouched do not count. Paper state surviving those events (paper arms,
+  paper balances, the user policy's `agents` limits) is not a row 1
+  concern; `allow_live` and `allow_key_export` are. Prose, or a descriptive
+  table that no code path acts on, changes nothing, so it is not row 1.
 - **Mixed packages take the strictest row.** When parts of one package match
   different rows, give it the highest implementer effort and the strictest
   review among them.
+- **Classify again from the diff.** Before choosing the reviewer, run
+  `git diff --name-only origin/main...HEAD` and classify the change that was
+  actually made. If it reaches a stricter row than the dispatch did, the
+  stricter row decides the review. Row 1 work done below max goes to a fresh
+  implementer at max, with the evidence so far, before review.
 - **An audit and its result are separate packages.** A milestone proposal
   built from a repository-wide audit is two packages, even when one PR
   carries both, and the mixed-package rule never joins them: the audit
   (row 3), then the proposal (row 4). The PR that adds the milestone file is
   classified as the proposal.
+- **Risk paths keep the owner's review.** Row 1 and 2 work on a risk path
+  also gets the `risk-path` label and waits for the owner's Codex review, as
+  `AGENTS.md` says. An agent review at max does not replace it.
 
 | # | Work | Implementer effort | Independent review |
 | --- | --- | --- | --- |
-| 1 | A behaviour change on a risk path, or work whose acceptance depends on live order placement, duplicate orders, the order lifecycle, reconciliation, balances or fees, credentials or authorization, the live gate or preflight, durable state recovery, or concurrency | max | reviewer at max, required |
+| 1 | Any change to a risk path except a row 2 edit, or work that can affect: live order placement, duplicate orders, the order lifecycle, reconciliation, balances or fees, capital exposure, Decimal accounting or the precision of amounts the engine records or sends, exchange-specific contract semantics, credentials or authorization (including the loopback API's authentication, session, CSRF, origin and host checks), the live gate, preflight or `PAPER_ONLY_RELEASE`, strategy-owned versus external inventory, durable state recovery, or concurrency | max | reviewer at max, required |
 | 2 | A bounded mechanical edit on a risk path that changes no decision (rename, copy, logging, types) | high | reviewer at xhigh |
 | 3 | A repository-wide audit, multi-venue correctness review, cross-module migration, or investigation needing competing hypotheses | workflow (see below) | adjudicate at max |
-| 4 | Deciding product scope: milestone proposals and conflicts with `docs/product-direction.md` | steward at xhigh; max if consequential | owner decides |
-| 5 | A failing CI job | CI triage row above | reviewer at xhigh if the fix changes behaviour or edits what a gate checks, even to follow an approved change |
+| 4 | Deciding product scope: milestone proposals and conflicts with `docs/product-direction.md` | steward decides at xhigh (max if consequential); the Orchestrator or an implementer at high writes the file | owner decides |
+| 5 | A failing CI job whose fix stays off the risk paths (a fix on a risk path is row 1 or 2) | CI triage row above | reviewer at xhigh if the fix changes behaviour or edits what a gate checks, even to follow an approved change |
 | 6 | Release-gate, smoke, installer and freeze scripts and their tests | xhigh | reviewer at xhigh when a gate's pass/fail expectations change |
 | 7 | A presentation-only frontend change off the risk paths: CSS, type or spacing tokens, with no markup, logic or copy change | high | optional |
-| 8 | A scoped change whose contract is already pinned by tests (small UI copy, a deterministic fix) | high | optional |
+| 8 | A scoped change off the risk paths whose contract is already pinned by tests (small UI copy, a deterministic fix) | high | optional |
 | 9 | Engine, API or application behaviour off the risk paths; frontend features (new or changed functionality); journeys | xhigh | reviewer at xhigh when behaviour changes |
 | 10 | Docs, changelog, copy-only, formatting, including recording a decision the owner has already made | medium; high when it must explain how risk-path code behaves (not when it only names a risk-path flag or restates who may change it) | none |
 
 ### Dispatch mechanics
 
+- **Before the first dispatch:** run `printenv CLAUDE_EFFORT` for the
+  session's own effort, and check the settings below. If the session runs
+  below xhigh, say so before classifying. If an override or cap would hold
+  row 1 work below max, stop and tell the user before dispatching it. Do not
+  dispatch and only flag it.
 - **Agent tool:** set `subagent_type` to the role agent and always pass
   `effort`. Leave `model` out so the agent's pinned `claude-opus-5-5` holds.
   The Agent tool's `model` field takes aliases only (`opus`, `sonnet`,
   `haiku`, `fable`), never a full model ID.
 - **Escalation:** a resumed agent keeps its effort. To escalate, dispatch a
-  fresh agent with the higher effort and the evidence so far.
+  fresh agent with the higher effort and the evidence so far. An escalated
+  re-dispatch counts as an attempt: two failed attempts at a task, by any
+  approach or agent, end it, as `AGENTS.md` says.
 - **Orchestrator at max:** the session cannot raise its own effort mid-turn.
   Hand max-level adjudication to a fresh `reviewer` or `steward` at `max`,
   or ask the user to run `/effort max`.
+- **Agent files load at session start.** After an edit under
+  `.claude/agents/`, the new definition applies from the next session.
+- **This rule and the agent files are the owner's.** A PR that edits
+  `.claude/` changes how every agent works: never enable auto-merge on it.
 - **Unrelated findings:** record each as one line in
   `docs/milestones/PARKING.md`, as `AGENTS.md` says. They are not work.
 - **Writes:** one owner per writable scope. Parallel writers use
-  `isolation: "worktree"`. Only the Orchestrator commits, pushes, opens PRs
-  and enables auto-merge, as `AGENTS.md` allows.
+  `isolation: "worktree"`, each with its own environment: PARKING records a
+  full-suite run in one worktree repointing a virtualenv that others share.
+  Only the Orchestrator commits, pushes, opens PRs and enables auto-merge, as
+  `AGENTS.md` allows.
 - **Workflows (Ultracode):** the harness runs the Workflow tool only after
   the user opts in, either with the keyword `ultracode` or by asking for a
   workflow in their own words. When a task qualifies under section 5 and
-  there is no opt-in, say what a workflow would add and what it would cost,
-  and ask. Otherwise use two or three independently briefed role agents and
-  report the fallback. Inside a workflow, set every `agent()` call's
-  `effort` (and `agentType` to a role agent when one fits): investigators at
-  `xhigh`, adjudication at `max`. Mechanical stages may use `medium`.
-  Workflow children never launch workflows.
+  there is no opt-in, say what a workflow would add and what it would cost.
+  If the user can answer, ask. If no one can (a headless or scheduled run),
+  or the user declines, use two or three independently briefed role agents
+  at the efforts a workflow would use (investigators xhigh, adjudication
+  max, writers by the table) and report the fallback. Inside a workflow,
+  set every `agent()` call's `effort` (and `agentType` to a role agent when
+  one fits): investigators at `xhigh`, adjudication at `max`. Mechanical
+  stages off the risk paths may use `medium`; a stage that writes a risk
+  path follows rows 1 and 2. Workflow children never launch workflows.
 
 ### Settings that defeat per-agent routing
 
@@ -246,8 +281,10 @@ An agent's effort resolves as: `CLAUDE_CODE_EFFORT_LEVEL`, then the Agent
 tool's `effort`, then the agent's `effort` frontmatter, all clamped by any
 cap. Its model resolves as: the Agent tool's `model` alias, then the
 agent's `model` frontmatter, then `CLAUDE_CODE_SUBAGENT_MODEL`, then the
-session's model. Check these before trusting an assignment (`env | grep
-CLAUDE_`, and `/status` for settings), and flag any that are set:
+session's model. Both orders were checked at runtime on Claude Code
+2.1.339. Check these with
+`env | grep -E '^CLAUDE_CODE_(EFFORT_LEVEL|SUBAGENT_|WORKFLOW_SUBAGENT_MODEL)'`
+and `/status` for settings files:
 
 - `CLAUDE_CODE_EFFORT_LEVEL` beats every agent's own effort. While it is set,
   routing by effort does nothing.
@@ -264,8 +301,8 @@ CLAUDE_`, and `/status` for settings), and flag any that are set:
   `opus` alias).
 - `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` is 1 in cloud sessions and 3 by
   default elsewhere. The role agents cannot dispatch at any depth: the
-  read-only ones have no `Agent` tool and the implementer disallows `Agent`
-  and `Workflow`.
+  steward and reviewer have no `Agent` tool, and the implementer disallows
+  `Agent` and `Workflow`.
 - `CLAUDE_EFFORT` is not an input. Claude Code sets it in Bash and hooks to
   report the effort of the turn that runs them.
 - Do not set `"ultracode": true` in a settings file: section 5 keeps it off
@@ -277,8 +314,10 @@ Distinguish requested from observed:
 
 - `/tasks` names each subagent's model and the effort set for it
   (documented).
-- `echo "$CLAUDE_EFFORT"` in an agent's shell prints the effort of the turn
-  that runs it (documented). Each role agent ends its answer with it.
+- `printenv CLAUDE_EFFORT` in an agent's shell prints the effort of the turn
+  that runs it (documented). Each role agent ends its answer with it. Use
+  `printenv`: the permission check can refuse `echo "$CLAUDE_EFFORT"`
+  because it cannot see the variable's value in advance.
 - The transcripts record what ran, although the docs do not describe these
   fields, so recheck them after an upgrade:
   `~/.claude/projects/<project>/<session>/subagents/agent-<id>.meta.json`
@@ -290,11 +329,15 @@ Distinguish requested from observed:
 ### The dispatch record
 
 The PR body is the task record. Under a `Dispatch` heading, add one line per
-substantive work package, initial classification first and then any
-escalation or fallback on its own line:
+substantive work package, including each independent review and the
+Orchestrator's own classification and integration. Put the initial
+classification first and any escalation or fallback on its own line. Give
+the observed model and effort where the runtime shows them:
 
 ```text
-implementer | claude-opus-5-5 | max (observed max) | Agent tool | risk path: stop repair | acceptance passed, reviewer max: 0 blocking
+orchestrator | claude-opus-5-5 | xhigh (observed xhigh) | top-level session | row 1: stop repair, classify and integrate | done
+implementer | claude-opus-5-5 | max (observed max) | Agent tool | row 1: stop repair | acceptance passed
+reviewer | claude-opus-5-5 | max (observed max) | Agent tool | row 1 review | 0 blocking; risk-path label, waits for the owner's Codex review
 ```
 
 Measure the distribution from these lines across recently merged PRs. Until
