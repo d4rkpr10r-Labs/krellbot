@@ -22,9 +22,23 @@
  *
  * Assumptions (F11): the status step's card states what the paper run
  * assumes, each value read from `GET /api/v1/paper/assumptions` for the
- * chosen venue and pair: the taker fee with the research fee-model label,
- * the slippage, the decision timeframe, the stop rule and the pretend
- * balance. A value the backend does not give reads 'unavailable'.
+ * chosen venue and pair: the taker fee, the slippage, the decision
+ * timeframe, the stop rule and the pretend balance. A value the backend
+ * does not give reads 'unavailable'. The fee and the timeframe are said in
+ * plain words ("Fee: 0.40% per trade", "finished hourly price bars"); the
+ * exact basis points, the research fee-model label and the timeframe stay
+ * in the card's Details.
+ *
+ * Holds still (M41.13): the card keeps one size on every step and fits the
+ * viewport. The step's content scrolls inside it (`WizardScrollBody`, with
+ * a fade at an edge while more is out of sight) and its actions stay in a
+ * row at the card's foot, so the primary is on screen without scrolling.
+ * The status step's honesty line leads its assumptions card, so it is on
+ * screen before any figure. Tab stays inside the wizard
+ * (`wizardFocusTrap`). The choose step's tiles
+ * name their action ("Try Dual moving average") and recommend one for a
+ * first run. The win step recaps what is paper trading, read from paper
+ * status for the chosen market, and claims nothing that read does not show.
  *
  * Meet Krell (M38.19): the welcome step's secondary choice opens the
  * connect wizard (M39.11) in the wizard frame. Only Finish, which leaves the
@@ -77,12 +91,18 @@ import {
 import { markFirstWinCelebrateShown } from "./firstWinCelebratePersistence";
 import { FirstRunSchedulerNote } from "./FirstRunSchedulerNote";
 import { WIZARD_STEP_VISUALS } from "./wizardAssets";
+import { keepTabInside } from "./wizardFocusTrap";
+import { WizardScrollBody } from "./WizardScrollBody";
 import "./FirstRunWizard.signal.css";
 
 export type FirstRunWizardStep = {
   id: FirstRunWizardStepId;
   sentence: string;
-  primaryLabel: string;
+  /**
+   * The step's one filled button. The choose step has none: each starter
+   * tile carries its own "Try <starter>" button.
+   */
+  primaryLabel?: string;
 };
 
 export const DEFAULT_FIRST_RUN_WIZARD_STEPS: ReadonlyArray<FirstRunWizardStep> =
@@ -96,7 +116,6 @@ export const DEFAULT_FIRST_RUN_WIZARD_STEPS: ReadonlyArray<FirstRunWizardStep> =
     {
       id: "choose",
       sentence: "Pick one free strategy to try.",
-      primaryLabel: "Use",
     },
     {
       id: "start_paper",
@@ -238,19 +257,28 @@ export const WIZARD_NEXT_ACTIONS: ReadonlyArray<string> = [
   "Try the strategy on past candles in Research.",
 ];
 
-const DECISION_CADENCE: ReadonlyMap<string, string> = new Map([
-  ["1h", "Hourly"],
-  ["4h", "Every 4 hours"],
-  ["1d", "Daily"],
-]);
+/** How often decisions are made, and the price bars they wait for. */
+const DECISION_CADENCE: ReadonlyMap<string, { cadence: string; bars: string }> =
+  new Map([
+    ["1h", { cadence: "Hourly", bars: "hourly" }],
+    ["4h", { cadence: "Every 4 hours", bars: "4-hour" }],
+    ["1d", { cadence: "Daily", bars: "daily" }],
+  ]);
 
 const STOP_TAIL =
   "below the close of the candle that signals the buy, then only raised, never lowered";
 
+/**
+ * Whole basis points as an exact percent string, by integer division:
+ * 40 → "0.40", 1234 → "12.34". No floating point touches the figure.
+ */
+function bpsPercent(bps: number): string {
+  return `${Math.floor(bps / 100)}.${String(bps % 100).padStart(2, "0")}`;
+}
+
 /** Whole basis points as exact text, with the same figure in percent. */
 function bpsText(bps: number): string {
-  const percent = `${Math.floor(bps / 100)}.${String(bps % 100).padStart(2, "0")}`;
-  return `${bps} bps (${percent}%)`;
+  return `${bps} bps (${bpsPercent(bps)}%)`;
 }
 
 function groupedDecimal(text: string): string {
@@ -279,9 +307,7 @@ function assumptionRows(phase: WizardAssumptionsPhase): AssumptionRow[] {
     fee:
       a.fee_bps === null
         ? ASSUMPTION_UNAVAILABLE
-        : a.fee_model === null
-          ? bpsText(a.fee_bps)
-          : `${bpsText(a.fee_bps)} · ${a.fee_model}`,
+        : `${bpsPercent(a.fee_bps)}% per trade`,
     slippage:
       a.slippage_bps === null
         ? ASSUMPTION_UNAVAILABLE
@@ -289,7 +315,7 @@ function assumptionRows(phase: WizardAssumptionsPhase): AssumptionRow[] {
     decisions:
       cadence === undefined
         ? ASSUMPTION_UNAVAILABLE
-        : `${cadence}, on closed candles only`,
+        : `${cadence.cadence}, on finished ${cadence.bars} price bars only`,
     stop:
       a.stop === null
         ? ASSUMPTION_UNAVAILABLE
@@ -302,6 +328,37 @@ function assumptionRows(phase: WizardAssumptionsPhase): AssumptionRow[] {
         : a.quote === null
           ? groupedDecimal(a.starting_cash)
           : `${groupedDecimal(a.starting_cash)} ${a.quote}`,
+  };
+  return labels.map(([id, label]) => ({
+    id,
+    label,
+    value: values[id] ?? ASSUMPTION_UNAVAILABLE,
+  }));
+}
+
+/**
+ * The exact values behind the plain words, for the card's Details: the fee
+ * in basis points with the research fee-model label, and the timeframe as
+ * the backend serves it.
+ */
+function assumptionDetailRows(phase: WizardAssumptionsPhase): AssumptionRow[] {
+  const labels: Array<[string, string]> = [
+    ["fee", "Fee"],
+    ["timeframe", "Timeframe"],
+  ];
+  if (phase.kind !== "ready") {
+    const value = phase.kind === "loading" ? "Checking…" : ASSUMPTION_UNAVAILABLE;
+    return labels.map(([id, label]) => ({ id, label, value }));
+  }
+  const a = phase.assumptions;
+  const values: Record<string, string> = {
+    fee:
+      a.fee_bps === null
+        ? ASSUMPTION_UNAVAILABLE
+        : a.fee_model === null
+          ? `${a.fee_bps} bps`
+          : `${a.fee_bps} bps · ${a.fee_model}`,
+    timeframe: a.timeframe ?? ASSUMPTION_UNAVAILABLE,
   };
   return labels.map(([id, label]) => ({
     id,
@@ -349,7 +406,8 @@ export type FirstRunWizardProps = {
    */
   onPrimaryAction?: (stepId: FirstRunWizardStepId) => boolean | void;
   /**
-   * Fired when a starter tile Use is pressed on the choose step.
+   * Fired when a starter tile's "Try <starter>" button is pressed on the
+   * choose step.
    * Return false to keep the choose step.
    */
   onSelectStarter?: (starterId: string) => boolean | void;
@@ -365,7 +423,7 @@ export type FirstRunWizardProps = {
   paperClient?: PaperClient;
   /**
    * Loopback session started by App. Real starter and paper calls wait
-   * for it so a fast Use click is not refused with 403.
+   * for it so a fast Try click is not refused with 403.
    */
   sessionReady?: Promise<boolean>;
   /**
@@ -511,8 +569,51 @@ const WIZARD_VENUE_LABELS: Record<WizardVenue, string> = {
   coinbase: "Coinbase",
 };
 
+/** Both wizard markets are BTC/USD; each venue has its own symbol for it. */
+const WIZARD_PAIR_LABEL = "BTC/USD";
+
 function marketLabel(venue: WizardVenue): string {
-  return `${WIZARD_VENUE_LABELS[venue]} · BTC/USD`;
+  return `${WIZARD_VENUE_LABELS[venue]} · ${WIZARD_PAIR_LABEL}`;
+}
+
+/** The starter the choose step recommends for a first run. */
+const RECOMMENDED_STARTER_ID = "starter-dual-ma-crossover";
+const RECOMMENDED_LABEL = "Recommended for a first run";
+const RECOMMENDED_NOTE_ID = "kbot-first-run-wizard-recommended";
+
+function starterTitle(packId: string | undefined): string | null {
+  if (
+    typeof packId !== "string" ||
+    !Object.prototype.hasOwnProperty.call(CONSUMER_STARTER_CARDS, packId)
+  ) {
+    return null;
+  }
+  return CONSUMER_STARTER_CARDS[packId]?.title ?? null;
+}
+
+/**
+ * The win step's recap, from a paper status read for the chosen market. It
+ * names the starter, the market and the exchange only when the read shows a
+ * paper arm of a known starter on exactly that venue and pair; anything
+ * else is null, and the recap then claims nothing. Never a figure.
+ */
+function winRecapSentence(status: PaperStatus, venue: WizardVenue): string | null {
+  if (
+    status.armed !== true ||
+    status.mode !== "paper" ||
+    status.venue !== venue ||
+    status.pair !== WIZARD_MARKETS[venue]
+  ) {
+    return null;
+  }
+  const title = starterTitle(status.pack_id);
+  if (title === null) {
+    return null;
+  }
+  const running = `${title} is paper trading ${WIZARD_PAIR_LABEL} on ${WIZARD_VENUE_LABELS[venue]}`;
+  return status.entries_paused === true
+    ? `${running}, with new buys paused.`
+    : `${running}.`;
 }
 
 /**
@@ -595,6 +696,8 @@ export function FirstRunWizard({
   });
   const [assumptionsPhase, setAssumptionsPhase] =
     useState<WizardAssumptionsPhase>({ kind: "loading" });
+  // The win step's recap; null until (and unless) paper status confirms it.
+  const [winRecap, setWinRecap] = useState<string | null>(null);
   // Meet Krell's connect frame on the welcome step: the open's token, or
   // null when closed. Never persisted, so Cancel or Back leaves the wizard
   // exactly as it was.
@@ -605,6 +708,7 @@ export function FirstRunWizard({
   // (even after Meet Krell is opened again) is ignored.
   const meetKrellOpenGen = useRef(0);
   const inFlight = useRef(false);
+  const dialog = useRef<HTMLDivElement>(null);
   const stepPrompt = useRef<HTMLParagraphElement>(null);
   const session = useRef(sessionReady);
   const assumptionsLoader = useRef(loadPaperAssumptions ?? fetchPaperAssumptions);
@@ -643,6 +747,24 @@ export function FirstRunWizard({
   useEffect(() => {
     if (visible) stepPrompt.current?.focus({ preventScroll: true });
   }, [activeStep.id, visible, meetKrellGen]);
+
+  // Tab stays inside the wizard while it is up. Listening on the document
+  // also catches a Tab pressed after focus left it (a click on the canvas).
+  useEffect(() => {
+    if (!visible) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const root = dialog.current;
+      if (root !== null) {
+        keepTabInside(root, event, stepPrompt.current);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [visible]);
 
   useEffect(() => {
     if (!visible) {
@@ -699,6 +821,38 @@ export function FirstRunWizard({
       } catch {
         if (!cancelled) {
           setAssumptionsPhase({ kind: "unavailable" });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeStep.id, assumptionsVenue, paperClient, visible]);
+
+  // Win: read paper status for the chosen market and name what it reports
+  // armed. A failed or non-matching read leaves the recap empty.
+  useEffect(() => {
+    if (!visible || activeStep.id !== "win" || !paperClient) {
+      return;
+    }
+    let cancelled = false;
+    const venue = assumptionsVenue;
+    setWinRecap(null);
+    void (async () => {
+      try {
+        if (session.current !== undefined) {
+          await session.current;
+        }
+        const status = await paperClient.getStatus({
+          venue,
+          pair: WIZARD_MARKETS[venue],
+        });
+        if (!cancelled) {
+          setWinRecap(winRecapSentence(status, venue));
+        }
+      } catch {
+        if (!cancelled) {
+          setWinRecap(null);
         }
       }
     })();
@@ -1147,8 +1301,21 @@ export function FirstRunWizard({
         ? "kbot-first-run-wizard kbot-first-run-wizard--connect"
         : "kbot-first-run-wizard";
 
+  const primaryButton = (
+    <button
+      type="button"
+      className="kbot-first-run-wizard__primary"
+      data-testid="first-run-wizard-primary"
+      disabled={armBusy || checkBusy || statusLoading}
+      onClick={handlePrimary}
+    >
+      {primaryLabel}
+    </button>
+  );
+
   return (
     <div
+      ref={dialog}
       className={wizardClassName}
       data-testid="first-run-wizard"
       data-wizard-status={state.status}
@@ -1157,7 +1324,7 @@ export function FirstRunWizard({
       aria-modal="true"
       aria-labelledby="kbot-first-run-wizard-sentence"
     >
-      <div className="kbot-first-run-wizard__chrome">
+      <div className="kbot-first-run-wizard__chrome" data-testid="first-run-wizard-card">
         <div
           className="kbot-first-run-wizard__progress"
           data-testid="first-run-wizard-progress"
@@ -1181,89 +1348,121 @@ export function FirstRunWizard({
           key={`${activeStep.id}-${connecting ? "connect-" : ""}${enterKey}`}
           data-testid="first-run-wizard-stage"
         >
-          <img
-            className="kbot-first-run-wizard__visual"
-            data-testid="first-run-wizard-visual"
-            data-wizard-visual={visual.name}
-            src={visual.src}
-            alt=""
-          />
+          <WizardScrollBody>
+            <img
+              className="kbot-first-run-wizard__visual"
+              data-testid="first-run-wizard-visual"
+              data-wizard-visual={visual.name}
+              src={visual.src}
+              alt=""
+            />
 
-          <p
-            id="kbot-first-run-wizard-sentence"
-            ref={stepPrompt}
-            tabIndex={-1}
-            className="kbot-first-run-wizard__sentence"
-            data-testid="first-run-wizard-sentence"
-          >
-            {sentence}
-          </p>
-
-          {statusWired ? (
             <p
-              className="kbot-first-run-wizard__chip"
-              data-testid="first-run-wizard-status-chip"
-              data-paper-status={paperClient?.getHealth ? (health?.state === "checked" || health?.state === "filled" ? "running" : "waiting") : wizardStatusChipKind(statusPhase)}
+              id="kbot-first-run-wizard-sentence"
+              ref={stepPrompt}
+              tabIndex={-1}
+              className="kbot-first-run-wizard__sentence"
+              data-testid="first-run-wizard-sentence"
             >
-              {releaseText.wizardLiveChip}
+              {sentence}
             </p>
-          ) : null}
 
-          {activeStep.id === "status" && alreadyRunning !== null ? (
-            <p data-testid="first-run-wizard-already-running" role="status">
-              {alreadyRunning}
-            </p>
-          ) : null}
-
-          {statusWired ? <FirstRunSchedulerNote health={health} storageKey={storageKey} /> : null}
-
-          {statusWired ? (
-            <section
-              className="kbot-first-run-wizard__assumptions"
-              data-testid="first-run-wizard-assumptions"
-              aria-labelledby="kbot-first-run-wizard-assumptions-title"
-              aria-busy={assumptionsPhase.kind === "loading"}
-            >
-              <h2
-                className="kbot-first-run-wizard__assumptions-title"
-                id="kbot-first-run-wizard-assumptions-title"
-              >
-                What this paper run assumes
-              </h2>
-              <dl className="kbot-first-run-wizard__assumptions-list">
-                {assumptionRows(assumptionsPhase).map((row) => (
-                  <div
-                    key={row.id}
-                    className="kbot-first-run-wizard__assumption"
-                    data-testid={`first-run-wizard-assumption-${row.id}`}
-                  >
-                    <dt>{row.label}</dt>
-                    <dd data-testid={`first-run-wizard-assumption-${row.id}-value`}>
-                      {row.value}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
+            {isWin && paperClient ? (
               <p
-                className="kbot-first-run-wizard__assumptions-honesty"
-                data-testid="first-run-wizard-assumptions-honesty"
+                className="kbot-first-run-wizard__recap"
+                data-testid="first-run-wizard-recap"
+                role="status"
               >
-                {WIZARD_PAPER_HONESTY}
+                {winRecap ?? ""}
               </p>
-              <h3 className="kbot-first-run-wizard__assumptions-next">Next</h3>
-              <ul
-                className="kbot-first-run-wizard__next-actions"
-                data-testid="first-run-wizard-next-actions"
-              >
-                {WIZARD_NEXT_ACTIONS.map((action) => (
-                  <li key={action}>{action}</li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
+            ) : null}
 
-          {connectGen !== null ? (
-            <>
+            {statusWired ? (
+              <p
+                className="kbot-first-run-wizard__chip"
+                data-testid="first-run-wizard-status-chip"
+                data-paper-status={paperClient?.getHealth ? (health?.state === "checked" || health?.state === "filled" ? "running" : "waiting") : wizardStatusChipKind(statusPhase)}
+              >
+                {releaseText.wizardLiveChip}
+              </p>
+            ) : null}
+
+            {activeStep.id === "status" && alreadyRunning !== null ? (
+              <p data-testid="first-run-wizard-already-running" role="status">
+                {alreadyRunning}
+              </p>
+            ) : null}
+
+            {statusWired ? <FirstRunSchedulerNote health={health} storageKey={storageKey} /> : null}
+
+            {statusWired ? (
+              <section
+                className="kbot-first-run-wizard__assumptions"
+                data-testid="first-run-wizard-assumptions"
+                aria-labelledby="kbot-first-run-wizard-assumptions-title"
+                aria-busy={assumptionsPhase.kind === "loading"}
+              >
+                <h2
+                  className="kbot-first-run-wizard__assumptions-title"
+                  id="kbot-first-run-wizard-assumptions-title"
+                >
+                  What this paper run assumes
+                </h2>
+                {/* Ahead of every figure, so it is on screen without
+                    scrolling while Looks good is pressable. */}
+                <p
+                  className="kbot-first-run-wizard__assumptions-honesty"
+                  data-testid="first-run-wizard-assumptions-honesty"
+                >
+                  {WIZARD_PAPER_HONESTY}
+                </p>
+                <dl className="kbot-first-run-wizard__assumptions-list">
+                  {assumptionRows(assumptionsPhase).map((row) => (
+                    <div
+                      key={row.id}
+                      className="kbot-first-run-wizard__assumption"
+                      data-testid={`first-run-wizard-assumption-${row.id}`}
+                    >
+                      <dt>{row.label}</dt>
+                      <dd data-testid={`first-run-wizard-assumption-${row.id}-value`}>
+                        {row.value}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+                <details
+                  className="kbot-first-run-wizard__assumptions-details"
+                  data-testid="first-run-wizard-assumptions-details"
+                >
+                  <summary>Details</summary>
+                  <dl className="kbot-first-run-wizard__assumptions-list">
+                    {assumptionDetailRows(assumptionsPhase).map((row) => (
+                      <div
+                        key={row.id}
+                        className="kbot-first-run-wizard__assumption"
+                        data-testid={`first-run-wizard-assumption-detail-${row.id}`}
+                      >
+                        <dt>{row.label}</dt>
+                        <dd data-testid={`first-run-wizard-assumption-detail-${row.id}-value`}>
+                          {row.value}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </details>
+                <h3 className="kbot-first-run-wizard__assumptions-next">Next</h3>
+                <ul
+                  className="kbot-first-run-wizard__next-actions"
+                  data-testid="first-run-wizard-next-actions"
+                >
+                  {WIZARD_NEXT_ACTIONS.map((action) => (
+                    <li key={action}>{action}</li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
+            {connectGen !== null ? (
               <div className="kbot-first-run-wizard__connect">
                 <ConnectWizard
                   key={connectGen}
@@ -1271,6 +1470,125 @@ export function FirstRunWizard({
                   onSkip={closeMeetKrell}
                 />
               </div>
+            ) : null}
+
+            {isChoose ? (
+              <>
+                <label className="kbot-first-run-wizard__market" htmlFor="wizard-market">
+                  Exchange for simulated BTC/USD trades
+                  <select id="wizard-market" data-testid="first-run-wizard-market"
+                    value={state.marketVenue ?? "kraken"} disabled={chooseBusyId !== null}
+                    onChange={(event) => {
+                      const marketVenue = event.target.value === "coinbase" ? "coinbase" : "kraken";
+                      const next: FirstRunWizardPersisted = { ...state, marketVenue };
+                      writeFirstRunWizardState(next, storageKey);
+                      setState(next);
+                    }}>
+                    <option value="kraken">Kraken · BTC/USD</option>
+                    <option value="coinbase">Coinbase · BTC/USD</option>
+                  </select>
+                </label>
+                <ul
+                  className="kbot-first-run-wizard__tiles"
+                  data-testid="first-run-wizard-tiles"
+                >
+                  {CONSUMER_STARTER_CARD_ORDER.map((id) => {
+                    const card = CONSUMER_STARTER_CARDS[id]!;
+                    const busy = chooseBusyId === id;
+                    const recommended = id === RECOMMENDED_STARTER_ID;
+                    return (
+                      <li
+                        key={id}
+                        className={
+                          recommended
+                            ? "kbot-first-run-wizard__tile kbot-first-run-wizard__tile--recommended"
+                            : "kbot-first-run-wizard__tile"
+                        }
+                        data-testid={`first-run-wizard-tile-${id}`}
+                      >
+                        <div className="kbot-first-run-wizard__tile-copy">
+                          {recommended ? (
+                            <p
+                              className="kbot-first-run-wizard__tile-badge"
+                              id={RECOMMENDED_NOTE_ID}
+                            >
+                              {RECOMMENDED_LABEL}
+                            </p>
+                          ) : null}
+                          <p className="kbot-first-run-wizard__tile-title">
+                            {card.title}
+                          </p>
+                          <p
+                            className="kbot-first-run-wizard__tile-blurb"
+                            data-testid={`first-run-wizard-blurb-${id}`}
+                          >
+                            {card.description}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className={
+                            recommended
+                              ? "kbot-first-run-wizard__primary"
+                              : "kbot-first-run-wizard__secondary"
+                          }
+                          data-testid={`first-run-wizard-use-${id}`}
+                          aria-describedby={recommended ? RECOMMENDED_NOTE_ID : undefined}
+                          disabled={chooseBusyId !== null}
+                          onClick={() => handleSelectStarter(id)}
+                        >
+                          {busy ? "Saving…" : `Try ${card.title}`}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {chooseError !== null ? (
+                  <p
+                    className="kbot-first-run-wizard__alert"
+                    data-testid="first-run-wizard-choose-error"
+                    role="alert"
+                  >
+                    {chooseError}
+                  </p>
+                ) : null}
+              </>
+            ) : null}
+
+            {activeStep.id === "start_paper" && state.marketVenue ? (
+              <p data-testid="first-run-wizard-market-summary">
+                {state.marketVenue === "kraken" ? "Kraken" : "Coinbase"} · BTC/USD · 1 hour · 1,000 USD paper balance.
+                {" "}{paperMarketAvailability(state.marketVenue, WIZARD_MARKETS[state.marketVenue], "1h")}
+              </p>
+            ) : null}
+          </WizardScrollBody>
+
+          <div className="kbot-first-run-wizard__actions" data-testid="first-run-wizard-actions">
+            {activeStep.id === "welcome" && !connecting && meetKrellError !== null ? (
+              <p
+                className="kbot-first-run-wizard__alert"
+                data-testid="first-run-wizard-meet-krell-error"
+                role="alert"
+              >
+                {meetKrellError}
+              </p>
+            ) : null}
+            {activeStep.id === "start_paper" && armError !== null ? (
+              <p
+                className="kbot-first-run-wizard__alert"
+                data-testid="first-run-wizard-arm-error"
+                role="alert"
+              >
+                {armError}
+              </p>
+            ) : null}
+            {activeStep.id === "start_paper" && checkResult !== null ? (
+              <p data-testid="first-run-wizard-check-result" role="status">
+                {checkResult}
+              </p>
+            ) : null}
+
+            {connecting ? (
               <button
                 type="button"
                 className="kbot-first-run-wizard__skip"
@@ -1279,161 +1597,64 @@ export function FirstRunWizard({
               >
                 Back to welcome
               </button>
-            </>
-          ) : activeStep.id === "choose" ? (
-            <>
-              <label className="kbot-first-run-wizard__market" htmlFor="wizard-market">
-                Exchange for simulated BTC/USD trades
-                <select id="wizard-market" data-testid="first-run-wizard-market"
-                  value={state.marketVenue ?? "kraken"} disabled={chooseBusyId !== null}
-                  onChange={(event) => {
-                    const marketVenue = event.target.value === "coinbase" ? "coinbase" : "kraken";
-                    const next: FirstRunWizardPersisted = { ...state, marketVenue };
-                    writeFirstRunWizardState(next, storageKey);
-                    setState(next);
-                  }}>
-                  <option value="kraken">Kraken · BTC/USD</option>
-                  <option value="coinbase">Coinbase · BTC/USD</option>
-                </select>
-              </label>
-              <ul
-                className="kbot-first-run-wizard__tiles"
-                data-testid="first-run-wizard-tiles"
+            ) : isChoose ? null : (
+              primaryButton
+            )}
+
+            {activeStep.id === "win" && onShowMeAround ? (
+              <button
+                type="button"
+                className="kbot-first-run-wizard__secondary"
+                data-testid="first-run-wizard-show-me-around"
+                onClick={handleShowMeAround}
               >
-                {CONSUMER_STARTER_CARD_ORDER.map((id) => {
-                  const card = CONSUMER_STARTER_CARDS[id]!;
-                  const busy = chooseBusyId === id;
-                  return (
-                    <li key={id} className="kbot-first-run-wizard__tile">
-                      <div className="kbot-first-run-wizard__tile-copy">
-                        <p className="kbot-first-run-wizard__tile-title">
-                          {card.title}
-                        </p>
-                        <p
-                          className="kbot-first-run-wizard__tile-blurb"
-                          data-testid={`first-run-wizard-blurb-${id}`}
-                        >
-                          {card.description}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        className="kbot-first-run-wizard__primary"
-                        data-testid={`first-run-wizard-use-${id}`}
-                        aria-label={`Use ${card.title}`}
-                        disabled={chooseBusyId !== null}
-                        onClick={() => handleSelectStarter(id)}
-                      >
-                        {busy ? "Saving…" : "Use"}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-              {chooseError !== null ? (
-                <p
-                  className="kbot-first-run-wizard__alert"
-                  data-testid="first-run-wizard-choose-error"
-                  role="alert"
-                >
-                  {chooseError}
-                </p>
-              ) : null}
-            </>
-          ) : (
-            <button
-              type="button"
-              className="kbot-first-run-wizard__primary"
-              data-testid="first-run-wizard-primary"
-              disabled={armBusy || checkBusy || statusLoading}
-              onClick={handlePrimary}
-            >
-              {primaryLabel}
-            </button>
-          )}
+                Show me around
+              </button>
+            ) : null}
 
-          {activeStep.id === "win" && onShowMeAround ? (
-            <button
-              type="button"
-              className="kbot-first-run-wizard__secondary"
-              data-testid="first-run-wizard-show-me-around"
-              onClick={handleShowMeAround}
-            >
-              Show me around
-            </button>
-          ) : null}
+            {activeStep.id === "welcome" && !connecting ? (
+              <button
+                type="button"
+                className="kbot-first-run-wizard__secondary"
+                data-testid="first-run-wizard-meet-krell"
+                onClick={() => void openMeetKrell()}
+              >
+                {MEET_KRELL_LABEL}
+              </button>
+            ) : null}
 
-          {activeStep.id === "welcome" && !connecting ? (
-            <button
-              type="button"
-              className="kbot-first-run-wizard__secondary"
-              data-testid="first-run-wizard-meet-krell"
-              onClick={() => void openMeetKrell()}
-            >
-              {MEET_KRELL_LABEL}
-            </button>
-          ) : null}
-          {activeStep.id === "welcome" && !connecting && meetKrellError !== null ? (
-            <p
-              className="kbot-first-run-wizard__alert"
-              data-testid="first-run-wizard-meet-krell-error"
-              role="alert"
-            >
-              {meetKrellError}
-            </p>
-          ) : null}
+            {activeStep.id === "start_paper" && armUnknown && paperClient ? (
+              <button
+                type="button"
+                className="kbot-first-run-wizard__skip"
+                data-testid="first-run-wizard-check-status"
+                disabled={armBusy || checkBusy}
+                onClick={() => void checkStatus()}
+              >
+                {checkBusy ? "Checking…" : "Check status"}
+              </button>
+            ) : null}
+            {activeStep.id === "start_paper" && !armBusy && !checkBusy ? (
+              <button type="button" className="kbot-first-run-wizard__skip"
+                onClick={() => {
+                  setArmError(null);
+                  setCheckResult(null);
+                  persist(persisted("active", "choose", state.selectedStarterId ?? null));
+                }}>Back to strategies</button>
+            ) : null}
 
-          {activeStep.id === "start_paper" && !armBusy && !checkBusy ? (
-            <button type="button" className="kbot-first-run-wizard__skip"
-              onClick={() => {
-                setArmError(null);
-                setCheckResult(null);
-                persist(persisted("active", "choose", state.selectedStarterId ?? null));
-              }}>Back to strategies</button>
-          ) : null}
-          {activeStep.id === "start_paper" && state.marketVenue ? (
-            <p data-testid="first-run-wizard-market-summary">
-              {state.marketVenue === "kraken" ? "Kraken" : "Coinbase"} · BTC/USD · 1 hour · 1,000 USD paper balance.
-              {" "}{paperMarketAvailability(state.marketVenue, WIZARD_MARKETS[state.marketVenue], "1h")}
-            </p>
-          ) : null}
-          {activeStep.id === "start_paper" && armError !== null ? (
-            <p
-              className="kbot-first-run-wizard__alert"
-              data-testid="first-run-wizard-arm-error"
-              role="alert"
-            >
-              {armError}
-            </p>
-          ) : null}
-          {activeStep.id === "start_paper" && armUnknown && paperClient ? (
-            <button
-              type="button"
-              className="kbot-first-run-wizard__skip"
-              data-testid="first-run-wizard-check-status"
-              disabled={armBusy || checkBusy}
-              onClick={() => void checkStatus()}
-            >
-              {checkBusy ? "Checking…" : "Check status"}
-            </button>
-          ) : null}
-          {activeStep.id === "start_paper" && checkResult !== null ? (
-            <p data-testid="first-run-wizard-check-result" role="status">
-              {checkResult}
-            </p>
-          ) : null}
-
-          {showSkip ? (
-            <button
-              type="button"
-              className="kbot-first-run-wizard__skip"
-              data-testid="first-run-wizard-skip"
-              disabled={chooseBusyId !== null || armBusy || checkBusy}
-              onClick={handleSkip}
-            >
-              Skip setup
-            </button>
-          ) : null}
+            {showSkip ? (
+              <button
+                type="button"
+                className="kbot-first-run-wizard__skip"
+                data-testid="first-run-wizard-skip"
+                disabled={chooseBusyId !== null || armBusy || checkBusy}
+                onClick={handleSkip}
+              >
+                Skip setup
+              </button>
+            ) : null}
+          </div>
         </div>
       </div>
     </div>

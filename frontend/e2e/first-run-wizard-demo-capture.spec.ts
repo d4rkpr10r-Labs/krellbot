@@ -78,14 +78,14 @@ test("capture Krell first-run wizard demo frames", async ({ journey }) => {
   await settle(page);
   await shot(page, "01-welcome.png");
 
-  // 2. Choose — three consumer tiles, each with a sage Use.
+  // 2. Choose — three consumer tiles, each with a Try button that names it.
   await page.getByTestId("first-run-wizard-primary").click();
   await expectWizardOnly(page, "choose");
   await expect(page.getByTestId("first-run-wizard-tiles")).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Use / })).toHaveCount(3);
-  await expect(page.getByText("Dual moving average")).toBeVisible();
-  await expect(page.getByText("Mean reversion")).toBeVisible();
-  await expect(page.getByText("Range breakout")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Try / })).toHaveCount(3);
+  await expect(page.getByText("Dual moving average", { exact: true })).toBeVisible();
+  await expect(page.getByText("Mean reversion", { exact: true })).toBeVisible();
+  await expect(page.getByText("Range breakout", { exact: true })).toBeVisible();
   await settle(page);
   await shot(page, "02-choose-tiles.png");
 
