@@ -2,7 +2,9 @@
 
 Web ``live.arm`` takes every venue in ``QUALIFIED_LIVE_VENUES``: Kraken and
 Coinbase (D16). A venue outside it is refused with
-``live_arm_venue_unsupported``, as before.
+``live_arm_venue_unsupported``, as before. From a pack that lists both
+venues' markets, in either order, it arms the pair listed for the venue
+chosen.
 
 Taking a venue opens no other gate. Each case below changes exactly one thing
 from an arm that succeeds, and refuses a Coinbase arm exactly as it refuses a
@@ -12,6 +14,7 @@ Kraken arm:
 * ``allow_live`` off in the user policy;
 * a typed confirmation other than ``LIVE``;
 * a strategy without a stop;
+* a strategy whose ``max_account_pct`` is zero or missing;
 * the kill switch;
 * ``KRELLBOT_ENABLE_LIVE`` not ``"1"``;
 * no unexpired grant for that exact venue and pair;
@@ -232,6 +235,8 @@ class Gate:
     breaks: Callable[[Path, pytest.MonkeyPatch, LiveVenue], None] = _nothing
     confirmation: str = "LIVE"
     stop_pct: int = 50
+    # None leaves max_account_pct out of the pack.
+    max_account_pct: int | None = 100
     key_state: str = "trade_only"
     key_stored: bool = True
     # True when the refusal is the key probe's verdict on the venue.
@@ -244,6 +249,8 @@ GATES = (
     Gate("user_policy_denies_live", user_policy.CODE_POLICY_DENIED, breaks=_deny_live_in_user_policy),
     Gate("confirmation_is_not_LIVE", live_gate.CODE_CONFIRMATION_REQUIRED, confirmation="live"),
     Gate("strategy_has_no_stop", live_guardrails.CODE_STOP_REQUIRED, stop_pct=0),
+    Gate("max_account_pct_is_0", live_guardrails.CODE_MAX_ACCOUNT_PCT, max_account_pct=0),
+    Gate("max_account_pct_missing", live_guardrails.CODE_MAX_ACCOUNT_PCT, max_account_pct=None),
     Gate("kill_switch_engaged", live_gate.CODE_KILL_SWITCH, breaks=_engage_kill_switch),
     Gate("enable_live_unset", live_gate.CODE_LIVE_DISABLED, breaks=_unset_enable_live),
     Gate("enable_live_is_0", live_gate.CODE_LIVE_DISABLED, breaks=_enable_live_zero),
@@ -302,7 +309,22 @@ def _armed_state(home: Path) -> tuple[bytes | None, bytes | None]:
     return _read(home / "config.json"), _read(live_marker.marker_path(home))
 
 
-def _write_pack(home: Path, venue: LiveVenue, *, stop_pct: int = 50) -> Path:
+def _write_pack(
+    home: Path,
+    venue: LiveVenue,
+    *,
+    stop_pct: int = 50,
+    max_account_pct: int | None = 100,
+    markets: tuple[LiveVenue, ...] | None = None,
+) -> Path:
+    """Write a pack for ``venue`` that lists ``venue``'s market, or each of ``markets`` in that order.
+
+    ``max_account_pct=None`` leaves it out of the pack's risk block.
+    """
+    risk: dict[str, object] = {"max_account_pct": max_account_pct, "stop": {"type": "pct", "pct": stop_pct}}
+    if max_account_pct is None:
+        del risk["max_account_pct"]
+    listed = (venue,) if markets is None else markets
     body = {
         "schema_version": 1,
         "id": f"{venue.name}-live-arm",
@@ -313,8 +335,8 @@ def _write_pack(home: Path, venue: LiveVenue, *, stop_pct: int = 50) -> Path:
         "indicators": {"sma2": {"fn": "sma", "src": "close", "len": 2}},
         "entry": ["close", "crosses_above", "sma2"],
         "exit": ["close", "crosses_below", "sma2"],
-        "risk": {"max_account_pct": 100, "stop": {"type": "pct", "pct": stop_pct}},
-        "markets": [{"venue": venue.name, "pair": venue.pair}],
+        "risk": risk,
+        "markets": [{"venue": market.name, "pair": market.pair} for market in listed],
     }
     target = home / f"{venue.name}-live-arm.json"
     target.write_text(json.dumps(body), encoding="utf-8")
@@ -394,7 +416,7 @@ def _attempt(
     write_grant(home, venue=venue.name, pair=venue.pair)
     if gate.key_stored:
         _store_key(keyring, venue)
-    pack = _write_pack(home, venue, stop_pct=gate.stop_pct)
+    pack = _write_pack(home, venue, stop_pct=gate.stop_pct, max_account_pct=gate.max_account_pct)
     gate.breaks(home, monkeypatch, venue)
 
     transport = venue.transport(gate.key_state)
@@ -462,6 +484,44 @@ def test_the_workstation_arms_live_on_each_qualified_venue(
     # The key was checked on this venue, and arming sent no order.
     assert live_venue.probed(attempt.transport)
     assert live_venue.order_requests(attempt.transport) == []
+
+
+@pytest.mark.parametrize("listed_first", D16_LIVE_VENUES, ids=lambda name: f"{name}_listed_first")
+@pytest.mark.parametrize("venue", D16_LIVE_VENUES, ids=lambda name: f"arm_{name}")
+def test_a_pack_listing_both_venues_arms_the_pair_listed_for_the_chosen_venue(
+    home: Path,
+    fresh_keyring,
+    live_capable_release,
+    monkeypatch: pytest.MonkeyPatch,
+    venue: str,
+    listed_first: str,
+) -> None:
+    """Whichever venue's market the pack lists first, the arm takes the pair listed for the venue chosen."""
+    del live_capable_release
+    live_venue = LIVE_VENUES[venue]
+    first = LIVE_VENUES[listed_first]
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+    # The grant names the chosen venue's own pair, and only that.
+    write_grant(home, venue=live_venue.name, pair=live_venue.pair)
+    _store_key(fresh_keyring, live_venue)
+    pack = _write_pack(home, live_venue, markets=(first, _other(first)))
+    # The pack lists both venues' markets, ``first`` first, so the venue chosen cannot be read off the order.
+    markets = json.loads(pack.read_text(encoding="utf-8"))["markets"]
+    assert [market["venue"] for market in markets] == [first.name, _other(first).name]
+    transport = live_venue.transport("trade_only")
+    app = _workstation(home, transport)
+    session = _session(app)
+
+    status, body = _arm(app, session, venue=live_venue.name, pack=pack)
+
+    assert (status, body["code"]) == (200, "armed"), body
+    assert (body["venue"], body["pair"]) == (live_venue.name, live_venue.pair)
+    config = json.loads((home / "config.json").read_text(encoding="utf-8"))
+    assert [(arm["venue"], arm["pair"], arm["mode"]) for arm in config["armed"]] == [
+        (live_venue.name, live_venue.pair, "live")
+    ]
+    assert live_venue.probed(transport)
+    assert live_venue.order_requests(transport) == []
 
 
 @pytest.mark.parametrize("venue", D16_LIVE_VENUES)
