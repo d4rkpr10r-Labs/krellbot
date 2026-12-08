@@ -3,7 +3,8 @@ import {
   QUALIFIED_LIVE_VENUES,
   type QualifiedLiveVenue,
 } from "../../markets/qualifiedLiveVenues";
-import { useReleaseCopy } from "../../release/ReleasePolicyProvider";
+import { useReleaseCopy, useReleasePolicy } from "../../release/ReleasePolicyProvider";
+import { LiveSection, liveSectionPosture } from "../operations/LiveSection";
 import { getCsrf } from "../../session";
 import { summarizePreflightCode } from "./preflightCodeLabel";
 import "./LivePreflight.signal.css";
@@ -75,6 +76,9 @@ const VENUE_ROWS: ReadonlyArray<Omit<VenueLiveStatus, "qualified">> = [
   { id: "weex", name: "WEEX", market: "BTC/USDT", packPair: "BTCUSDT" },
 ];
 
+/** What Deploy's live section holds while live trading is not confirmed (M46.A3). */
+const LIVE_SECTION_CONTENTS = "The preflight check: venue, revision ID and mode.";
+
 const VENUE_LIVE_STATUS: ReadonlyArray<VenueLiveStatus> = VENUE_ROWS.map((row) => ({
   ...row,
   qualified: isPreflightVenue(row.id),
@@ -82,6 +86,11 @@ const VENUE_LIVE_STATUS: ReadonlyArray<VenueLiveStatus> = VENUE_ROWS.map((row) =
 
 export function LivePreflight(): JSX.Element {
   const releaseText = useReleaseCopy();
+  // While the release is paper-only, or not yet answered for this session,
+  // the form sits in a collapsed section; its reasons (what preflight is,
+  // which venues can trade live) stay in view.
+  const release = useReleasePolicy();
+  const livePosture = liveSectionPosture(undefined, release);
   const [venue, setVenue] = useState<PreflightVenue>("kraken");
   const [revisionId, setRevisionId] = useState("");
   const [mode, setMode] = useState<PreflightMode>("sandbox");
@@ -184,69 +193,77 @@ export function LivePreflight(): JSX.Element {
         <p>Check the selected account and strategy revision. A preflight check
           cannot place an order or enable live trading.</p>
       </header>
-      <form
-        className="kbot-feature__live-preflight-root__form"
-        onSubmit={(event) => {
-          void handleSubmit(event);
-        }}
+      <LiveSection
+        posture={livePosture}
+        contents={LIVE_SECTION_CONTENTS}
+        storageKey="krellbot.disclosure.deploy.live-section"
+        bare
+        data-testid="deploy-live-section"
       >
-        <label
-          className="kbot-feature__live-preflight-root__field"
-          htmlFor="live-preflight-venue-select"
+        <form
+          className="kbot-feature__live-preflight-root__form"
+          onSubmit={(event) => {
+            void handleSubmit(event);
+          }}
         >
-          Venue
-          <select
-            id="live-preflight-venue-select"
-            className="kbot-feature__live-preflight-root__input"
-            data-testid="live-preflight-account"
-            value={venue}
-            onChange={handleVenueChange}
+          <label
+            className="kbot-feature__live-preflight-root__field"
+            htmlFor="live-preflight-venue-select"
           >
-            {QUALIFIED_LIVE_VENUES.map((id) => (
-              <option key={id} value={id}>
-                {id}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label
-          className="kbot-feature__live-preflight-root__field"
-          htmlFor="live-preflight-revision-input"
-        >
-          Revision ID
-          <input
-            id="live-preflight-revision-input"
-            className="kbot-feature__live-preflight-root__input"
-            data-testid="live-preflight-revision"
-            value={revisionId}
-            onChange={handleRevisionChange}
-          />
-        </label>
-        <label
-          className="kbot-feature__live-preflight-root__field"
-          htmlFor="live-preflight-mode-select"
-        >
-          Mode
-          <select
-            id="live-preflight-mode-select"
-            className="kbot-feature__live-preflight-root__input"
-            data-testid="live-preflight-mode"
-            value={mode}
-            onChange={handleModeChange}
+            Venue
+            <select
+              id="live-preflight-venue-select"
+              className="kbot-feature__live-preflight-root__input"
+              data-testid="live-preflight-account"
+              value={venue}
+              onChange={handleVenueChange}
+            >
+              {QUALIFIED_LIVE_VENUES.map((id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label
+            className="kbot-feature__live-preflight-root__field"
+            htmlFor="live-preflight-revision-input"
           >
-            <option value="sandbox">sandbox</option>
-            <option value="live">live</option>
-          </select>
-        </label>
-        <button
-          type="submit"
-          className="kbot-feature__live-preflight-root__action"
-          data-testid="live-preflight-submit"
-          disabled={pending}
-        >
-          Run preflight
-        </button>
-      </form>
+            Revision ID
+            <input
+              id="live-preflight-revision-input"
+              className="kbot-feature__live-preflight-root__input"
+              data-testid="live-preflight-revision"
+              value={revisionId}
+              onChange={handleRevisionChange}
+            />
+          </label>
+          <label
+            className="kbot-feature__live-preflight-root__field"
+            htmlFor="live-preflight-mode-select"
+          >
+            Mode
+            <select
+              id="live-preflight-mode-select"
+              className="kbot-feature__live-preflight-root__input"
+              data-testid="live-preflight-mode"
+              value={mode}
+              onChange={handleModeChange}
+            >
+              <option value="sandbox">sandbox</option>
+              <option value="live">live</option>
+            </select>
+          </label>
+          <button
+            type="submit"
+            className="kbot-feature__live-preflight-root__action"
+            data-testid="live-preflight-submit"
+            disabled={pending}
+          >
+            Run preflight
+          </button>
+        </form>
+      </LiveSection>
       <table
         className="kbot-feature__live-preflight-root__venues"
         data-testid="live-preflight-paper-only-venues"
