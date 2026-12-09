@@ -236,18 +236,30 @@ def test_an_owner_file_that_cannot_be_decoded_names_no_time_and_changes_nothing_
 
 def test_an_owner_file_that_cannot_be_read_names_no_time_and_changes_nothing_else(workstation, local_zone, monkeypatch):
     claimed = _claimed_by_this_home(workstation, local_zone)
-    # As on a folder this user may not search: Path.exists() passes a stat
-    # error other than a missing file (here EACCES) on to its caller.
+    # As on a folder this user may not search: the owner file's stat fails
+    # with EACCES. Path.exists() reaches that stat through Path.stat up to
+    # Python 3.13 (3.10's pathlib bound os.stat at import) and through
+    # os.stat from 3.14, so both refuse.
     owner = os.path.join("service", "owners", "default.owner")
-    real_stat = os.stat
+    real_os_stat = os.stat
+    real_path_stat = Path.stat
 
-    def stat(path, *args, **kwargs):
+    def refused(name: str) -> PermissionError:
+        return PermissionError(errno.EACCES, os.strerror(errno.EACCES), name)
+
+    def os_stat(path, *args, **kwargs):
         name = os.fspath(path) if isinstance(path, (str, os.PathLike)) else None
         if isinstance(name, str) and name.endswith(owner):
-            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), name)
-        return real_stat(path, *args, **kwargs)
+            raise refused(name)
+        return real_os_stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "stat", stat)
+    def path_stat(self, *args, **kwargs):
+        if str(self).endswith(owner):
+            raise refused(str(self))
+        return real_path_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", os_stat)
+    monkeypatch.setattr(Path, "stat", path_stat)
 
     body = workstation.health()
 
