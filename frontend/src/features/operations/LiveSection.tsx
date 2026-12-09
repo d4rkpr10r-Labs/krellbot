@@ -9,13 +9,16 @@
  * Once the engine says the release allows live trading, the screen shows the
  * same controls in their normal place and draws no section.
  *
- * The heading follows the release copy (`releaseCopy.ts`). Before the
- * engine's first answer, when that read fails, and where no provider is
- * mounted, it is the paper-only heading: that is what this build ships, it
- * is what the rest of the page says, and it fails closed. From a reconnect
- * until the engine answers for the new session, the engine may be another
- * build, so the controls stay grouped and collapsed under a heading that
- * claims neither posture: it says Krellbot is still checking.
+ * Only an answer for the current session decides: the release read, once the
+ * engine has answered it for this session, or a screen's own read taken in
+ * this session, once that release answer is in. Before the engine's first
+ * answer, when that read fails, and where no provider is mounted, the
+ * heading is the paper-only one: that is what this build ships, it is what
+ * the rest of the page says, and it fails closed. From a reconnect until the
+ * engine answers for the new session, the engine may be another build, so
+ * the controls stay grouped and collapsed under a heading that claims
+ * neither posture, whatever a screen read before the reconnect: it says
+ * Krellbot is still checking.
  */
 import type { JSX, ReactNode } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
@@ -37,10 +40,23 @@ export const LIVE_SECTION_UNCONFIRMED_NOTE = "These controls stay here until Kre
  */
 export type LiveSectionPosture = "paper_only" | "live_allowed" | "unconfirmed";
 
+/** A screen's own engine answer, and the release session it was read in. */
+export type ScreenReleaseAnswer = {
+  /** `release_policy` on the screen's own answer, when it carries one. */
+  releasePolicy: string | null | undefined;
+  /** The release session the answer was read in; `null` before any answered. */
+  session: number | null;
+};
+
 /**
- * Where a screen's live-only controls go. A screen's own engine read
- * (`release_policy` on its answer) decides when it carries one. Otherwise the
- * release read decides, as it does for the release copy and the live panels:
+ * Where a screen's live-only controls go.
+ *
+ * A screen's own engine read (`release_policy` on its answer) decides only
+ * when it was read in the current release session and the engine has
+ * answered the release read for that session. A read from before a
+ * reconnect, or one taken while the release read is still unanswered, never
+ * places the controls. Otherwise the release read decides, as it does for the
+ * release copy and the live panels:
  * - from a reconnect until the engine answers for the new session
  *   (`session > 0 && !sessionVerified`, or a scope that says `unverified`),
  *   neither posture;
@@ -50,11 +66,17 @@ export type LiveSectionPosture = "paper_only" | "live_allowed" | "unconfirmed";
  *   where no provider is mounted.
  */
 export function liveSectionPosture(
-  screenAnswer: string | null | undefined,
+  screen: ScreenReleaseAnswer | null,
   release: Pick<ReleasePolicy, "paperOnly" | "unverified" | "session" | "sessionVerified">,
 ): LiveSectionPosture {
-  if (screenAnswer === "paper_only" || screenAnswer === "live_allowed") {
-    return screenAnswer;
+  const answeredThisSession = release.sessionVerified && !release.unverified;
+  if (
+    answeredThisSession &&
+    screen !== null &&
+    screen.session === release.session &&
+    (screen.releasePolicy === "paper_only" || screen.releasePolicy === "live_allowed")
+  ) {
+    return screen.releasePolicy;
   }
   if (release.unverified || (release.session > 0 && !release.sessionVerified)) {
     return "unconfirmed";
@@ -69,12 +91,11 @@ export type LiveSectionProps = {
   /** Remembers whether the person left it open (collapsed by default). */
   storageKey: string;
   /**
-   * Keeps the section open, with a caution badge, while it holds an error,
-   * so the error is seen and announced (`docs/design-guide-progressive-disclosure.md`).
+   * Keeps the section open, with a caution badge, while it holds an error or
+   * an answer the person sent for, so it is seen and announced
+   * (`docs/design-guide-progressive-disclosure.md`).
    */
   forceOpen?: boolean;
-  /** Inside an existing panel: no panel chrome of its own. */
-  bare?: boolean;
   "data-testid": string;
   children: ReactNode;
 };
@@ -89,7 +110,6 @@ export function LiveSection({
   contents,
   storageKey,
   forceOpen = false,
-  bare = false,
   "data-testid": testId,
   children,
 }: LiveSectionProps): JSX.Element {
@@ -104,7 +124,6 @@ export function LiveSection({
       defaultOpen={false}
       storageKey={storageKey}
       forceOpen={forceOpen}
-      bare={bare}
       className="kbot-live-section"
       data-testid={testId}
     >

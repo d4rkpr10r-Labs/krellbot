@@ -344,8 +344,8 @@ export function OperationsView({
     setSchedulerFocus(false);
   }, []);
 
-  const { view, fetchError, refreshing, lastSuccessAgeMs, refresh } =
-    useOperationsRefresh(client);
+  const { view, viewSession, fetchError, refreshing, lastSuccessAgeMs, refresh } =
+    useOperationsRefresh(client, { session: outerRelease.session });
 
   const handlePromote = useCallback(
     async (venue: string, pair: string): Promise<void> => {
@@ -548,12 +548,18 @@ export function OperationsView({
     outerRelease.unverified;
   const releaseText = releaseCopy(paperOnly, releaseUnverified);
   // Where the live-only controls sit (M46.A3): in their normal place once the
-  // engine says the release allows live trading; otherwise together in one
-  // collapsed section. The same engine read decides as for the copy above:
-  // this read's own answer when it carries one, else the release read, which
-  // is paper-only until the engine answers and claims neither posture from a
-  // reconnect until it answers again.
-  const livePosture = liveSectionPosture(view.live.release_policy, outerRelease);
+  // engine says, for the current session, that the release allows live
+  // trading; otherwise together in one collapsed section. This read's own
+  // answer decides only when it was read in the current release session and
+  // the engine has answered the release read for that session; else the
+  // release read decides, which is paper-only until the engine answers and
+  // claims neither posture from a reconnect until it answers again. The copy
+  // above keeps showing this read's facts, with the stale warning when a
+  // refresh fails.
+  const livePosture = liveSectionPosture(
+    { releasePolicy: view.live.release_policy, session: viewSession },
+    outerRelease,
+  );
   const liveInPlace = livePosture === "live_allowed";
   // A Promote error keeps the section open, so it is seen and announced.
   const liveSectionHoldsError = view.deployments.some((deployment: DeploymentRow) =>

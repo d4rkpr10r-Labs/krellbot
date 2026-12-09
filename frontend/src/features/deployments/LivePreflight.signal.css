@@ -78,19 +78,6 @@
   color: var(--text, #e9f0f5);
 }
 
-/* ============ live section (M46.A3) ============ */
-
-/* While live trading is not confirmed for this build, the request form sits
-   in a collapsed section inside this panel. It adds no second surface: only
-   its toggle keeps control chrome. The selector outspecifies the shell's
-   `.kbot-shell__main section[class^="kbot-"]` panel rule. */
-.kbot-feature__live-preflight-root section.kbot-disclosure.kbot-live-section {
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  padding: 0;
-}
-
 /* ============ request form ============ */
 
 .kbot-feature__live-preflight-root .kbot-feature__live-preflight-root__form {

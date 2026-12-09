@@ -3,34 +3,38 @@
  *
  * While the engine says the release is paper-only, Operations groups its
  * live-only controls (Promote to live candidate, Live authorization and the
- * live preflight link) in one collapsed section headed "Live trading is not
- * in this build", and Deploy puts its live preflight form in the same kind
- * of section. Opening a section shows today's controls with today's
- * reasons: the grouping moves them, it enables nothing and sends nothing.
+ * link to Deploy) in one collapsed section headed "Live trading is not in
+ * this build", and Deploy groups its live-only forms (the live preflight
+ * form and the live arm) in one section of the same kind. Opening a
+ * section shows today's controls with today's reasons: the grouping moves
+ * them, it enables nothing and sends nothing.
  *
- * Once the engine says the release allows live trading, the same controls
- * sit in their normal place and no section is drawn. Before the engine's
- * first answer, and when that read fails, the section is headed as
- * paper-only, as the rest of the page is: that is what this build ships, and
- * it fails closed. From a reconnect until the engine answers again, the
- * controls stay grouped and collapsed under a heading that claims neither
- * posture.
+ * Only an answer for the current session puts the controls in their normal
+ * place: the engine saying, in this session, that the release allows live
+ * trading. Before the engine's first answer, and when that read fails, the
+ * section is headed as paper-only, as the rest of the page is: that is what
+ * this build ships, and it fails closed. From a reconnect until the engine
+ * answers for the new session, the controls stay grouped and collapsed
+ * under a heading that claims neither posture, whatever a screen read
+ * before the reconnect.
  *
- * A Promote error forces the section open, so it is seen and announced.
+ * A Promote error forces Operations' section open, and an arm sent from
+ * Deploy's section keeps it open, so neither answer is hidden.
  *
- * Fake clients only: no network, no keys, no orders.
+ * Fake clients and a fake fetch only: no network, no keys, no orders.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { JSX } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { LiveGuardrails, type LiveGuardrailsView } from "../deployments/LiveGuardrails";
-import { LivePreflight } from "../deployments/LivePreflight";
+import type { LiveGuardrailsView } from "../deployments/LiveGuardrails";
 import type { LiveWizardHonesty } from "../onboarding/client";
 import {
   ReleasePolicyProvider,
   ReleasePolicyScope,
   useReleasePolicy,
 } from "../../release/ReleasePolicyProvider";
+import { clickShellNav } from "../../shell/navTestUtils";
+import { WorkstationShell } from "../../shell/WorkstationShell";
 import type { AgentActivityClient } from "./agentActivityClient";
 import type {
   CommandResult,
@@ -43,17 +47,35 @@ import { liveSectionPosture, type LiveSectionPosture } from "./LiveSection";
 import type { NotificationsClient } from "./notificationsClient";
 import { OperationsView } from "./OperationsView";
 
+// The shell starts its own loopback session; here it always comes up. Every
+// other export (the CSRF token the panels send) is the real one.
+vi.mock("../../session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../session")>()),
+  redeemBootstrap: vi.fn(async () => undefined),
+  recoverCsrf: vi.fn(async () => true),
+  issueReconnectToken: vi.fn(),
+  redeemReconnectToken: vi.fn(),
+}));
+
 const HEADING = "Live trading is not in this build";
 const UNCONFIRMED_HEADING = "Krellbot is checking whether this build has live trading";
 
 /** What each section says it holds, under its heading. */
 const OPS_CONTENTS = "Promote to live candidate, Live authorization and the link to Deploy.";
 const OPS_CONTENTS_WITHOUT_DEPLOY = "Promote to live candidate and Live authorization.";
-const DEPLOY_CONTENTS = "The preflight form: venue, revision ID and mode.";
+const DEPLOY_CONTENTS = "The live preflight form and the live arm.";
+/** The arm's own heading: "Kraken live arm" until M46.F17 renamed it "Live arm". */
+const ARM_HEADING = /^(Kraken live arm|Live arm)$/;
 /** Added under the heading that claims neither posture. */
 const UNCONFIRMED_NOTE = "These controls stay here until Krellbot knows.";
 /** Words that only the unconfirmed heading and its note use. */
 const CLAIMS_NEITHER = /checking whether|until Krellbot knows/i;
+
+/** Operations' subtitle says where Live authorization sits. */
+const OPS_SUB_IN_PLACE =
+  "Live status, kill switch, and deployment controls first. Scheduler, notifications, journal, and live authorization stay under Advanced.";
+const OPS_SUB_GROUPED =
+  "Live status, kill switch, and deployment controls first. Scheduler, notifications, and journal stay under Advanced.";
 
 const ENGINE_PAPER_MESSAGE =
   "v0.9.7 is a paper-only release: live order send is disabled regardless of environment, stored keys, or authorization.";
@@ -74,6 +96,13 @@ const PREFLIGHT_CONTROLS = [
   "live-preflight-revision",
   "live-preflight-mode",
   "live-preflight-submit",
+] as const;
+
+const ARM_CONTROLS = [
+  "live-arm-confirm-venue",
+  "live-arm-confirm-revision",
+  "live-arm-confirm-live",
+  "live-arm-confirm-submit",
 ] as const;
 
 let fetchSpy: MockInstance<typeof fetch>;
@@ -245,16 +274,6 @@ function guardrails(): LiveGuardrailsView {
   };
 }
 
-/** Deploy's live panels, in the order the shell mounts them. */
-function DeployPanels(): JSX.Element {
-  return (
-    <>
-      <LivePreflight />
-      <LiveGuardrails client={{ getLiveGuardrails: vi.fn().mockResolvedValue(guardrails()) }} />
-    </>
-  );
-}
-
 function sectionTitle(testId: string): string | null | undefined {
   return screen.getByTestId(`${testId}-toggle`).querySelector(".kbot-disclosure__title")?.textContent;
 }
@@ -263,30 +282,40 @@ function sectionSummary(testId: string): string | null | undefined {
   return screen.getByTestId(`${testId}-toggle`).querySelector(".kbot-disclosure__lede")?.textContent;
 }
 
+function opsSubtitle(): string | null | undefined {
+  return document.querySelector(".kbot-ops__pagesub")?.textContent;
+}
+
 function requestPath(input: unknown): string {
   if (typeof input === "string") return input;
   if (input instanceof URL) return input.pathname;
-  return (input as Request).url;
+  return new URL((input as Request).url).pathname;
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
 /** `GET /api/v1/trust` answers 503, as it does while the engine cannot answer. */
 function trustReadAnswers503(): void {
   fetchSpy.mockImplementation(async (input: unknown) => {
     if (requestPath(input) === "/api/v1/trust") {
-      return new Response(JSON.stringify({ detail: "engine unavailable" }), {
-        status: 503,
-        headers: { "Content-Type": "application/json" },
-      });
+      return json({ detail: "engine unavailable" }, 503);
     }
     throw new Error("no network in this test");
   });
 }
 
-/** Waits until the shell's first release read has been refused, and has settled. */
-async function firstTrustReadRefused(): Promise<void> {
-  await waitFor(() =>
-    expect(fetchSpy.mock.calls.filter((call) => requestPath(call[0]) === "/api/v1/trust")).toHaveLength(1),
-  );
+function trustReads(): number {
+  return fetchSpy.mock.calls.filter((call) => requestPath(call[0]) === "/api/v1/trust").length;
+}
+
+/** Waits until the release read has been refused, and the page has settled. */
+async function trustReadRefused(): Promise<void> {
+  await waitFor(() => expect(trustReads()).toBeGreaterThan(0));
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
@@ -322,12 +351,18 @@ function trust(paperOnly: boolean): LiveWizardHonesty {
   };
 }
 
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+function deferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: Error) => void;
+} {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 /** The shell starting a new session, as a reconnect or a recovery does. */
@@ -338,6 +373,107 @@ function Reconnect(): JSX.Element {
       Reconnect
     </button>
   );
+}
+
+/* ------------------------------------------------------------------ */
+/* Deploy: the workstation as the app mounts it, behind a fake engine */
+/* ------------------------------------------------------------------ */
+
+type DeployEngine = {
+  /** `GET /api/v1/operations/live-authorization`, which the live arm reads. */
+  liveAuthorization: () => Promise<Response>;
+  /** `POST /api/v1/commands`: a preflight or a live arm. Nothing else may send one. */
+  command?: (command: string) => Promise<Response>;
+  /** `GET /api/v1/trust`, when the release read goes over HTTP. */
+  trust?: () => Promise<Response>;
+};
+
+/** Deploy's panels read this engine through a fake fetch; nothing else answers. */
+function deployEngine(engine: DeployEngine): void {
+  fetchSpy.mockImplementation(async (input: unknown, init?: RequestInit) => {
+    const path = requestPath(input).split("?")[0];
+    const method = init?.method ?? "GET";
+    if (method === "GET" && path === "/api/v1/operations/live-authorization") {
+      return engine.liveAuthorization();
+    }
+    if (method === "GET" && path === "/api/v1/operations/live-guardrails") {
+      return json(guardrails());
+    }
+    if (method === "GET" && path === "/api/v1/trust" && engine.trust !== undefined) {
+      return engine.trust();
+    }
+    if (method === "POST" && path === "/api/v1/commands" && engine.command !== undefined) {
+      return engine.command((JSON.parse(String(init?.body)) as { command: string }).command);
+    }
+    throw new Error("no network in this test");
+  });
+}
+
+/** The commands the page posted, by name. */
+function commandsPosted(): string[] {
+  return fetchSpy.mock.calls
+    .filter(([input, init]) => requestPath(input) === "/api/v1/commands" && init?.method === "POST")
+    .map(([, init]) => (JSON.parse(String(init?.body)) as { command: string }).command);
+}
+
+/** The reads Deploy's panels make: the arm's authorization, the guardrails and the release. */
+function deployReads(): string[] {
+  return fetchSpy.mock.calls
+    .filter(([, init]) => (init?.method ?? "GET") === "GET")
+    .map(([input]) => requestPath(input).split("?")[0])
+    .filter((path) =>
+      [
+        "/api/v1/operations/live-authorization",
+        "/api/v1/operations/live-guardrails",
+        "/api/v1/trust",
+      ].includes(path),
+    );
+}
+
+/** Every request on the page that was not a read. */
+function writesSent(): string[] {
+  return fetchSpy.mock.calls
+    .filter(([, init]) => (init?.method ?? "GET") !== "GET")
+    .map(([input, init]) => `${init?.method} ${requestPath(input)}`);
+}
+
+/**
+ * Mounts the workstation under the release read, as the app does, and opens
+ * Deploy. Without `getTrust`, the release read goes over HTTP.
+ */
+async function openDeploy(getTrust?: () => Promise<LiveWizardHonesty>): Promise<void> {
+  render(
+    <ReleasePolicyProvider
+      sessionReady={Promise.resolve(true)}
+      client={getTrust === undefined ? undefined : { getTrust }}
+    >
+      <WorkstationShell />
+      <Reconnect />
+    </ReleasePolicyProvider>,
+  );
+  clickShellNav("Deploy");
+  await screen.findByTestId("live-guardrails-ok");
+}
+
+function deploySection(): {
+  section: HTMLElement;
+  toggle: HTMLButtonElement;
+  body: HTMLElement;
+} {
+  return {
+    section: screen.getByTestId("deploy-live-section"),
+    toggle: screen.getByTestId("deploy-live-section-toggle") as HTMLButtonElement,
+    body: screen.getByTestId("deploy-live-section-body"),
+  };
+}
+
+/** Both of Deploy's live-only forms, whole, inside the section's body and nowhere else. */
+function expectBothFormsIn(body: HTMLElement): void {
+  for (const id of [...PREFLIGHT_CONTROLS, ...ARM_CONTROLS]) {
+    expect(body.contains(screen.getByTestId(id)), id).toBe(true);
+    expect(screen.getAllByTestId(id), id).toHaveLength(1);
+  }
+  expect(body.contains(screen.getByTestId("live-arm-confirm-panel"))).toBe(true);
 }
 
 describe("Operations while the engine says the release is paper-only", () => {
@@ -368,6 +504,8 @@ describe("Operations while the engine says the release is paper-only", () => {
     expect(screen.queryByTestId("ops-live-authorization-panel")).toBeNull();
     // Pause and resume are paper controls: they stay on the card.
     expect(within(card).getByRole("button", { name: "Pause new buys" })).toBeDefined();
+    // The subtitle no longer sends anyone to Advanced for live authorization.
+    expect(opsSubtitle()).toBe(OPS_SUB_GROUPED);
 
     // Collapsed, none of them is in reach.
     expect(screen.queryByRole("button", { name: "Promote to live candidate" })).toBeNull();
@@ -472,9 +610,7 @@ describe("Operations while the engine says the release is paper-only", () => {
     // Other panels read on mount; opening and closing adds no request, and
     // nothing on this screen sent anything but a read.
     expect(fetchSpy.mock.calls.length).toBe(requests);
-    for (const [, init] of fetchSpy.mock.calls) {
-      expect((init as RequestInit | undefined)?.method ?? "GET").toBe("GET");
-    }
+    expect(writesSent()).toEqual([]);
   });
 
   it("names what it holds as the person sees it, and the link to Deploy only when there is one", async () => {
@@ -567,6 +703,8 @@ describe("Operations once the engine says the release allows live trading", () =
       "Live authorization",
     );
     expect(screen.queryByTestId("ops-live-promote-kraken-SUIUSD")).toBeNull();
+    // And the subtitle says where it is, as today.
+    expect(opsSubtitle()).toBe(OPS_SUB_IN_PLACE);
   });
 });
 
@@ -588,6 +726,34 @@ describe("Operations before the engine's first answer, and when that read fails"
     );
   });
 
+  it("before the first release read lands, Operations' own live answer does not place the controls", async () => {
+    const firstAnswer = deferred<LiveWizardHonesty>();
+    const getTrust = vi.fn(() => firstAnswer.promise);
+    const client = operationsClient("live_allowed");
+    render(
+      <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
+        <Operations client={client} onOpenDeploy={vi.fn()} />
+      </ReleasePolicyProvider>,
+    );
+    const card = await screen.findByTestId("ops-deployment-kraken-SUIUSD");
+    await waitFor(() => expect(getTrust).toHaveBeenCalled());
+    // Operations read "live allowed", but the engine has not answered the
+    // release read for this session: the controls stay grouped, collapsed.
+    expect(sectionTitle("ops-live-section")).toBe(HEADING);
+    expect(screen.getByTestId("ops-live-section-body").hidden).toBe(true);
+    expect(within(card).queryByRole("button", { name: "Promote to live candidate" })).toBeNull();
+    expect(opsSubtitle()).toBe(OPS_SUB_GROUPED);
+
+    // Once it answers for this session that live trading is allowed, they go to their normal place.
+    await act(async () => {
+      firstAnswer.resolve(trust(false));
+    });
+    await waitFor(() => expect(screen.queryByTestId("ops-live-section")).toBeNull());
+    expect(within(card).getByRole("button", { name: "Promote to live candidate" })).toBeDefined();
+    expect(opsSubtitle()).toBe(OPS_SUB_IN_PLACE);
+    expect(commandsSent(client)).toBe(0);
+  });
+
   it("when the first release read fails, keeps the paper-only heading, so the page says one thing", async () => {
     trustReadAnswers503();
     render(
@@ -596,7 +762,7 @@ describe("Operations before the engine's first answer, and when that read fails"
       </ReleasePolicyProvider>,
     );
     await screen.findByTestId("ops-live-section");
-    await firstTrustReadRefused();
+    await trustReadRefused();
 
     expect(sectionTitle("ops-live-section")).toBe(HEADING);
     expect(screen.getByTestId("ops-live-section-toggle").textContent).not.toMatch(CLAIMS_NEITHER);
@@ -627,37 +793,127 @@ describe("Operations after a reconnect, until the engine answers", () => {
     expect(body.contains(screen.getByTestId("ops-open-deploy"))).toBe(true);
     expect(body.contains(screen.getByTestId("ops-live-authorization"))).toBe(true);
   });
+
+  it("ignores a live answer Operations read before the reconnect, through a delayed and a failed refresh, then groups as paper-only once the new session says so", async () => {
+    const afterReconnect = deferred<LiveWizardHonesty>();
+    const getTrust = vi
+      .fn<() => Promise<LiveWizardHonesty>>()
+      .mockResolvedValueOnce(trust(false))
+      .mockReturnValueOnce(afterReconnect.promise);
+    const client = operationsClient("live_allowed");
+    // Operations' reads: answered at first, then slow from the refresh on,
+    // then failing. Its own five-second refresh may read in between.
+    const delayed = deferred<OperationsViewModel>();
+    let operationsReads: "answer" | "delay" | "fail" = "answer";
+    vi.mocked(client.getOperations).mockImplementation(() => {
+      if (operationsReads === "answer") return Promise.resolve(operationsView("live_allowed"));
+      if (operationsReads === "delay") return delayed.promise;
+      return Promise.reject(new Error("engine unavailable"));
+    });
+    render(
+      <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
+        <Operations client={client} onOpenDeploy={vi.fn()} />
+        <Reconnect />
+      </ReleasePolicyProvider>,
+    );
+    // The first engine allows live trading, and Operations read the same:
+    // the controls sit in their normal place.
+    await waitFor(() => expect(screen.queryByTestId("ops-live-section")).toBeNull());
+    const card = await screen.findByTestId("ops-deployment-kraken-SUIUSD");
+    expect(within(card).getByRole("button", { name: "Promote to live candidate" })).toBeDefined();
+    expect(opsSubtitle()).toBe(OPS_SUB_IN_PLACE);
+
+    // A refresh starts, and before it answers the shell reconnects.
+    operationsReads = "delay";
+    await waitFor(() => expect((screen.getByTestId("ops-refresh") as HTMLButtonElement).disabled).toBe(false));
+    const readsBefore = vi.mocked(client.getOperations).mock.calls.length;
+    fireEvent.click(screen.getByTestId("ops-refresh"));
+    expect(vi.mocked(client.getOperations).mock.calls.length).toBe(readsBefore + 1);
+    fireEvent.click(screen.getByTestId("reconnect"));
+    expect(getTrust).toHaveBeenCalledTimes(2);
+
+    // Operations' last answer is from the session before: it places nothing.
+    const expectNeutral = (): void => {
+      expect(sectionTitle("ops-live-section")).toBe(UNCONFIRMED_HEADING);
+      expect(sectionSummary("ops-live-section")).toBe(`${OPS_CONTENTS} ${UNCONFIRMED_NOTE}`);
+      expect(screen.getByTestId("ops-live-section-toggle").getAttribute("aria-expanded")).toBe("false");
+      const body = screen.getByTestId("ops-live-section-body");
+      expect(body.hidden).toBe(true);
+      expect(body.contains(screen.getByTestId("ops-promote-kraken-SUIUSD"))).toBe(true);
+      expect(body.contains(screen.getByTestId("ops-live-authorization"))).toBe(true);
+      expect(
+        within(screen.getByTestId("ops-deployment-kraken-SUIUSD")).queryByRole("button", {
+          name: "Promote to live candidate",
+        }),
+      ).toBeNull();
+      expect(screen.queryByTestId("ops-live-authorization-panel")).toBeNull();
+      expect(opsSubtitle()).toBe(OPS_SUB_GROUPED);
+    };
+    expectNeutral();
+
+    // The delayed refresh lands now. It was read before the reconnect, so it
+    // still places nothing.
+    await act(async () => {
+      delayed.resolve(operationsView("live_allowed"));
+    });
+    expectNeutral();
+
+    // The next refresh fails: the facts Operations last read stay on screen,
+    // marked stale, and still place nothing.
+    operationsReads = "fail";
+    await waitFor(() => expect((screen.getByTestId("ops-refresh") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("ops-refresh"));
+    expect((await screen.findByTestId("ops-stale-warning")).textContent).toContain("engine unavailable");
+    expect(screen.getByTestId("ops-live-status").textContent).toContain(
+      "Live trading is not turned on for this workstation.",
+    );
+    expectNeutral();
+
+    // The engine it reconnected to answers: a paper-only build. Operations'
+    // own read is still the stale one.
+    await act(async () => {
+      afterReconnect.resolve(trust(true));
+    });
+    expect(sectionTitle("ops-live-section")).toBe(HEADING);
+    expect(sectionSummary("ops-live-section")).toBe(OPS_CONTENTS);
+    expect(screen.getByTestId("ops-live-section-body").hidden).toBe(true);
+    expect(
+      within(screen.getByTestId("ops-deployment-kraken-SUIUSD")).queryByRole("button", {
+        name: "Promote to live candidate",
+      }),
+    ).toBeNull();
+    expect(screen.getByTestId("ops-stale-warning")).toBeDefined();
+    expect(commandsSent(client)).toBe(0);
+  });
 });
 
 describe("Deploy while the engine says the release is paper-only", () => {
-  it("puts the live preflight form in one collapsed section, and keeps its reasons in view", async () => {
-    render(
-      <ReleasePolicyScope paperOnly>
-        <DeployPanels />
-      </ReleasePolicyScope>,
-    );
-    await screen.findByTestId("live-guardrails-ok");
-    const panel = screen.getByTestId("live-preflight-panel");
-    const section = screen.getByTestId("deploy-live-section");
-    expect(panel.contains(section)).toBe(true);
-    const toggle = screen.getByTestId("deploy-live-section-toggle");
-    expect(toggle.querySelector(".kbot-disclosure__title")?.textContent).toBe(HEADING);
+  it("groups the live preflight form and the live arm in one collapsed section, and keeps the reasons in view", async () => {
+    deployEngine({ liveAuthorization: async () => json(liveAuthorization("paper_only")) });
+    await openDeploy(vi.fn(async () => trust(true)));
+    await screen.findByTestId("live-arm-confirm-paper-only");
+    const { section, toggle, body } = deploySection();
+    expect(sectionTitle("deploy-live-section")).toBe(HEADING);
     expect(sectionSummary("deploy-live-section")).toBe(DEPLOY_CONTENTS);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getAllByText(HEADING)).toHaveLength(1);
-    const body = screen.getByTestId("deploy-live-section-body");
+    expect(screen.getAllByTestId("deploy-live-section")).toHaveLength(1);
     expect(body.hidden).toBe(true);
-    for (const id of PREFLIGHT_CONTROLS) {
-      expect(body.contains(screen.getByTestId(id)), id).toBe(true);
-    }
-    expect(screen.queryByRole("button", { name: "Run preflight" })).toBeNull();
 
-    // What preflight is, which venues can trade live and why live is off
-    // stay in view; so do the guardrails beside it.
+    // Both forms sit in that one section, whole, and nowhere else.
+    expectBothFormsIn(body);
+    // Collapsed, neither is in reach.
+    expect(screen.queryByRole("button", { name: "Run preflight" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Arm live" })).toBeNull();
+
+    // What preflight is, which venues can trade live, the guardrails and why
+    // live is off stay in view, outside the section; the section comes last.
+    const panel = screen.getByTestId("live-preflight-panel");
+    expect(section.contains(panel)).toBe(false);
     expect(within(panel).getByRole("heading", { name: "Live preflight" })).toBeDefined();
     expect(panel.textContent).toContain("A preflight check cannot place an order or enable live trading.");
     const venues = screen.getByRole("table", { name: "Where live trading is possible" });
-    expect(body.contains(venues)).toBe(false);
+    expect(panel.contains(venues)).toBe(true);
     expect(within(venues).getByRole("row", { name: /Kraken/ }).textContent).toContain(
       "stay off while this release is paper-only",
     );
@@ -666,150 +922,270 @@ describe("Deploy while the engine says the release is paper-only", () => {
     expect(screen.getByTestId("live-guardrails-ok").textContent).toBe(
       "Not ready: live trading is off in this release.",
     );
+    expect(guardrailsPanel.nextElementSibling).toBe(section);
+    expect(document.querySelector(".kbot-shell__pagesub")?.textContent).toContain(
+      "Paper-only releases stay read-only and refuse live arming.",
+    );
   });
 
-  it("expands to today's preflight form, which sends nothing until a person runs it", async () => {
-    render(
-      <ReleasePolicyScope paperOnly>
-        <LivePreflight />
-      </ReleasePolicyScope>,
-    );
-    const toggle = screen.getByTestId("deploy-live-section-toggle") as HTMLButtonElement;
+  it("expands to today's forms and reasons, opens and closes from the keyboard, and sends nothing", async () => {
+    deployEngine({ liveAuthorization: async () => json(liveAuthorization("paper_only")) });
+    await openDeploy(vi.fn(async () => trust(true)));
+    await screen.findByTestId("live-arm-confirm-paper-only");
+    const { toggle, body } = deploySection();
+    expect(toggle.tagName).toBe("BUTTON");
+    expect(toggle.type).toBe("button");
+    expect(toggle.getAttribute("aria-controls")).toBe(body.id);
+    const writes = writesSent();
+    const reads = deployReads();
+
     toggle.focus();
     press("Enter");
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    const body = within(screen.getByTestId("deploy-live-section-body"));
-    expect(body.getByRole("combobox", { name: "Venue" })).toBeDefined();
-    expect(body.getByRole("textbox", { name: "Revision ID" })).toBeDefined();
-    expect(body.getByRole("combobox", { name: "Mode" })).toBeDefined();
-    const run = body.getByRole("button", { name: "Run preflight" }) as HTMLButtonElement;
-    // The same state as with the flag False: grouping neither enables nor disables it.
-    expect(run.disabled).toBe(false);
     expect(document.activeElement).toBe(toggle);
+    expect(body.hidden).toBe(false);
+
+    // The preflight form, as today: a dry run a person can run.
+    const form = within(screen.getByTestId("live-preflight-form"));
+    expect(form.getByRole("combobox", { name: "Venue" })).toBeDefined();
+    expect(form.getByRole("textbox", { name: "Revision ID" })).toBeDefined();
+    expect(form.getByRole("combobox", { name: "Mode" })).toBeDefined();
+    expect((form.getByRole("button", { name: "Run preflight" }) as HTMLButtonElement).disabled).toBe(false);
+    // The live arm, as today: every control disabled, with the engine's reason.
+    const arm = within(screen.getByTestId("live-arm-confirm-panel"));
+    expect(arm.getByRole("heading", { name: ARM_HEADING })).toBeDefined();
+    expect(screen.getByTestId("live-arm-confirm-paper-only-heading").textContent).toBe(
+      "Live arm is disabled in this paper-only release.",
+    );
+    expect(screen.getByTestId("live-arm-confirm-paper-only-reason").textContent).toBe(ENGINE_PAPER_MESSAGE);
+    expect(disabledStates(ARM_CONTROLS)).toEqual(ARM_CONTROLS.map(() => true));
+
     press(" ");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle);
     expect(screen.queryByRole("button", { name: "Run preflight" })).toBeNull();
-    for (let i = 0; i < 3; i += 1) fireEvent.click(toggle);
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Arm live" })).toBeNull();
+    for (let i = 0; i < 4; i += 1) {
+      fireEvent.click(toggle);
+      expect(disabledStates(ARM_CONTROLS)).toEqual(ARM_CONTROLS.map(() => true));
+    }
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Opening and closing sends nothing, and the forms read nothing again.
+    expect(writesSent()).toEqual(writes);
+    expect(deployReads()).toEqual(reads);
+    expect(commandsPosted()).toEqual([]);
   });
 
-  it("shows a preflight error outside the section, in view, even if the section closed while it ran", async () => {
-    let fail!: (error: Error) => void;
-    fetchSpy.mockImplementation(
-      () =>
-        new Promise<Response>((_, reject) => {
-          fail = reject;
-        }),
-    );
-    render(
-      <ReleasePolicyScope paperOnly>
-        <LivePreflight />
-      </ReleasePolicyScope>,
-    );
-    const toggle = screen.getByTestId("deploy-live-section-toggle");
-    const body = screen.getByTestId("deploy-live-section-body");
+  it("shows a preflight answer and a preflight error outside the section, in view, even if it closed while they ran", async () => {
+    const answers: Array<ReturnType<typeof deferred<Response>>> = [];
+    deployEngine({
+      liveAuthorization: async () => json(liveAuthorization("paper_only")),
+      command: () => {
+        const reply = deferred<Response>();
+        answers.push(reply);
+        return reply.promise;
+      },
+    });
+    await openDeploy(vi.fn(async () => trust(true)));
+    await screen.findByTestId("live-arm-confirm-paper-only");
+    const { toggle, body } = deploySection();
+    const panel = screen.getByTestId("live-preflight-panel");
     fireEvent.click(toggle);
-    fireEvent.change(screen.getByRole("textbox", { name: "Revision ID" }), { target: { value: "rev-1" } });
-    fireEvent.click(screen.getByRole("button", { name: "Run preflight" }));
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const form = within(screen.getByTestId("live-preflight-form"));
+    fireEvent.change(form.getByRole("textbox", { name: "Revision ID" }), { target: { value: "rev-1" } });
+
+    // A preflight answers while the section is closed.
+    fireEvent.click(form.getByRole("button", { name: "Run preflight" }));
+    expect(commandsPosted()).toEqual(["live.preflight"]);
     fireEvent.click(toggle);
     expect(body.hidden).toBe(true);
-
     await act(async () => {
-      fail(new Error("network unavailable"));
+      answers[0].resolve(
+        json({
+          schema_version: "1",
+          ok: false,
+          code: "live_disabled_paper_only_release",
+          message: "live trading is disabled in this build",
+        }),
+      );
     });
+    const answer = await screen.findByTestId("live-preflight-result");
+    expect(body.contains(answer)).toBe(false);
+    expect(panel.contains(answer)).toBe(true);
+    expect(answer.textContent).toContain("ok: false");
+    expect(body.hidden).toBe(true);
 
+    // A second one fails while the section is closed.
+    fireEvent.click(toggle);
+    fireEvent.click(form.getByRole("button", { name: "Run preflight" }));
+    expect(commandsPosted()).toEqual(["live.preflight", "live.preflight"]);
+    fireEvent.click(toggle);
+    expect(body.hidden).toBe(true);
+    await act(async () => {
+      answers[1].reject(new Error("network unavailable"));
+    });
     const error = await screen.findByTestId("live-preflight-error");
     expect(error.textContent).toBe("Preflight request failed");
     expect(body.contains(error)).toBe(false);
+    expect(panel.contains(error)).toBe(true);
     expect(screen.getAllByRole("alert")).toContain(error);
     expect(body.hidden).toBe(true);
+  });
+
+  it("keeps an arm sent from inside the section open for the rest of that session, so its answer is never hidden", async () => {
+    // The release read says paper-only, while the arm's own read says live
+    // trading is allowed: the arm can be sent from inside the section.
+    const armAnswer = deferred<Response>();
+    deployEngine({
+      liveAuthorization: async () => json(liveAuthorization("live_allowed")),
+      command: (command) =>
+        command === "live.arm" ? armAnswer.promise : Promise.reject(new Error("no network in this test")),
+    });
+    const getTrust = vi
+      .fn<() => Promise<LiveWizardHonesty>>()
+      .mockResolvedValueOnce(trust(true))
+      .mockReturnValueOnce(new Promise<never>(() => undefined));
+    await openDeploy(getTrust);
+    await waitFor(() =>
+      expect((screen.getByTestId("live-arm-confirm-revision") as HTMLInputElement).disabled).toBe(false),
+    );
+    const { toggle, body } = deploySection();
+    fireEvent.click(toggle);
+    fireEvent.change(screen.getByTestId("live-arm-confirm-revision"), { target: { value: "rev-1" } });
+    fireEvent.change(screen.getByTestId("live-arm-confirm-live"), { target: { value: "LIVE" } });
+    fireEvent.click(screen.getByRole("button", { name: "Arm live" }));
+    expect(commandsPosted()).toEqual(["live.arm"]);
+
+    // The person tries to close the section while the arm is on its way.
+    fireEvent.click(toggle);
+    expect(body.hidden).toBe(false);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toContain("Needs attention");
+    await act(async () => {
+      armAnswer.resolve(
+        json({
+          schema_version: "1",
+          ok: false,
+          code: "live_disabled_paper_only_release",
+          message: "live arm refused: this is a paper-only release",
+          effect: "refused",
+        }),
+      );
+    });
+    const answer = await screen.findByTestId("live-arm-confirm-result");
+    expect(body.contains(answer)).toBe(true);
+    expect(answer.textContent).toContain("code: live_disabled_paper_only_release");
+    fireEvent.click(toggle);
+    expect(body.hidden).toBe(false);
+
+    // A reconnect ends the session it was sent in: the arm drops its answer,
+    // and the section closes again when the person asks.
+    fireEvent.click(screen.getByTestId("reconnect"));
+    await waitFor(() => expect(screen.queryByTestId("live-arm-confirm-result")).toBeNull());
+    expect(sectionTitle("deploy-live-section")).toBe(UNCONFIRMED_HEADING);
+    expect(toggle.textContent).not.toContain("Needs attention");
+    fireEvent.click(toggle);
+    expect(body.hidden).toBe(true);
+    expect(commandsPosted()).toEqual(["live.arm"]);
   });
 });
 
 describe("Deploy once the engine says the release allows live trading", () => {
-  it("keeps the preflight form in its normal place, beside the venue's guardrails", async () => {
-    render(
-      <ReleasePolicyScope paperOnly={false}>
-        <DeployPanels />
-      </ReleasePolicyScope>,
-    );
-    await screen.findByTestId("live-guardrails-ok");
+  it("keeps both forms in their normal places, as today, and draws no section", async () => {
+    deployEngine({ liveAuthorization: async () => json(liveAuthorization("live_allowed")) });
+    await openDeploy(vi.fn(async () => trust(false)));
+    await screen.findByTestId("live-arm-confirm-live-risk");
     expect(screen.queryByTestId("deploy-live-section")).toBeNull();
     expect(screen.queryByText(HEADING)).toBeNull();
     expect(screen.queryByText(UNCONFIRMED_HEADING)).toBeNull();
+
+    // The preflight form in its panel, then the guardrails, then the live arm.
     const panel = screen.getByTestId("live-preflight-panel");
     const run = within(panel).getByRole("button", { name: "Run preflight" });
     expect(run.closest("form")?.parentElement).toBe(panel);
-    expect(panel.nextElementSibling).toBe(screen.getByTestId("live-guardrails-panel"));
-    expect(fetchSpy).not.toHaveBeenCalled();
+    const guardrailsPanel = screen.getByTestId("live-guardrails-panel");
+    expect(panel.nextElementSibling).toBe(guardrailsPanel);
+    expect(guardrailsPanel.nextElementSibling).toBe(screen.getByTestId("live-arm-confirm-panel"));
+    expect(screen.getByRole("button", { name: "Arm live" })).toBeDefined();
+    expect(commandsPosted()).toEqual([]);
   });
 });
 
 describe("Deploy before the engine's first answer, and when that read fails", () => {
-  it("before the first release read lands, keeps the form under the paper-only heading", async () => {
+  it("before the first release read lands, groups both forms under the paper-only heading", async () => {
+    deployEngine({ liveAuthorization: async () => json(liveAuthorization("paper_only")) });
     const getTrust = vi.fn(() => new Promise<never>(() => undefined));
-    render(
-      <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
-        <LivePreflight />
-      </ReleasePolicyProvider>,
-    );
+    await openDeploy(getTrust);
     await waitFor(() => expect(getTrust).toHaveBeenCalled());
-    const toggle = screen.getByTestId("deploy-live-section-toggle");
+    const { toggle, body } = deploySection();
     expect(sectionTitle("deploy-live-section")).toBe(HEADING);
     expect(sectionSummary("deploy-live-section")).toBe(DEPLOY_CONTENTS);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expectBothFormsIn(body);
     expect(screen.queryByRole("button", { name: "Run preflight" })).toBeNull();
+    // The arm stays disabled until the release read answers for this session.
+    expect(disabledStates(ARM_CONTROLS)).toEqual(ARM_CONTROLS.map(() => true));
   });
 
   it("when the first release read fails, says live trading is not in this build, as the venue table does", async () => {
-    trustReadAnswers503();
-    render(
-      <ReleasePolicyProvider sessionReady={Promise.resolve(true)}>
-        <DeployPanels />
-      </ReleasePolicyProvider>,
-    );
-    await screen.findByTestId("live-guardrails-ok");
-    await firstTrustReadRefused();
+    deployEngine({
+      liveAuthorization: async () => json(liveAuthorization("paper_only")),
+      trust: async () => json({ detail: "engine unavailable" }, 503),
+    });
+    await openDeploy();
+    await trustReadRefused();
 
-    const panel = screen.getByTestId("live-preflight-panel");
+    const { toggle, body } = deploySection();
     expect(sectionTitle("deploy-live-section")).toBe(HEADING);
-    expect(screen.getByTestId("deploy-live-section-toggle").getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expectBothFormsIn(body);
     expect(screen.getByTestId("live-preflight-venue-kraken").textContent).toContain(
       "stay off while this release is paper-only",
     );
-    expect(panel.textContent).not.toMatch(CLAIMS_NEITHER);
+    expect(screen.getByTestId("live-preflight-panel").textContent).not.toMatch(CLAIMS_NEITHER);
     expect(screen.queryByText(UNCONFIRMED_HEADING)).toBeNull();
     expect(screen.queryByRole("button", { name: "Run preflight" })).toBeNull();
+    expect(disabledStates(ARM_CONTROLS)).toEqual(ARM_CONTROLS.map(() => true));
   });
 });
 
 describe("Deploy after a reconnect, until the engine answers", () => {
-  it("pulls the form back into the section under a heading that claims neither posture", async () => {
+  it("pulls both forms back into the section under a heading that claims neither posture", async () => {
     const later = deferred<LiveWizardHonesty>();
     const getTrust = vi
       .fn<() => Promise<LiveWizardHonesty>>()
       .mockResolvedValueOnce(trust(false))
       .mockReturnValueOnce(later.promise);
-    render(
-      <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
-        <DeployPanels />
-        <Reconnect />
-      </ReleasePolicyProvider>,
-    );
-    // The first engine allows live trading: the form sits in its normal place.
+    deployEngine({ liveAuthorization: async () => json(liveAuthorization("live_allowed")) });
+    await openDeploy(getTrust);
+    // The first engine allows live trading: both forms sit in their normal places.
     await waitFor(() => expect(screen.queryByTestId("deploy-live-section")).toBeNull());
     expect(screen.getByRole("button", { name: "Run preflight" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Arm live" })).toBeDefined();
+    // The person has started filling in the preflight form in its normal place.
+    const preflightPanel = within(screen.getByTestId("live-preflight-panel"));
+    fireEvent.change(preflightPanel.getByRole("textbox", { name: "Revision ID" }), { target: { value: "rev-7" } });
+    fireEvent.change(preflightPanel.getByRole("combobox", { name: "Mode" }), { target: { value: "live" } });
 
     fireEvent.click(screen.getByTestId("reconnect"));
 
     expect(getTrust).toHaveBeenCalledTimes(2);
-    const toggle = screen.getByTestId("deploy-live-section-toggle");
+    const { toggle, body } = deploySection();
     expect(sectionTitle("deploy-live-section")).toBe(UNCONFIRMED_HEADING);
     expect(sectionSummary("deploy-live-section")).toBe(`${DEPLOY_CONTENTS} ${UNCONFIRMED_NOTE}`);
     expect(toggle.textContent).not.toMatch(/paper[- ]only|not in this build|allows live/i);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expectBothFormsIn(body);
     expect(screen.queryByRole("button", { name: "Run preflight" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Arm live" })).toBeNull();
+    // What they typed moved into the section with the form.
+    expect((within(body).getByTestId("live-preflight-revision") as HTMLInputElement).value).toBe("rev-7");
+    expect((within(body).getByTestId("live-preflight-mode") as HTMLSelectElement).value).toBe("live");
+    // Inside, the arm says it is waiting, with its controls disabled.
+    expect(await screen.findByTestId("live-arm-confirm-unverified")).toBeDefined();
+    expect(disabledStates(ARM_CONTROLS)).toEqual(ARM_CONTROLS.map(() => true));
     // The venue table beside it claims neither posture either.
     expect(screen.getByTestId("live-preflight-venue-kraken").textContent).not.toMatch(/paper[- ]only/i);
 
@@ -822,15 +1198,40 @@ describe("Deploy after a reconnect, until the engine answers", () => {
     expect(screen.getByTestId("live-preflight-venue-kraken").textContent).toContain(
       "stay off while this release is paper-only",
     );
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(commandsPosted()).toEqual([]);
+  });
+
+  it("keeps claiming neither posture when the new session's release read fails", async () => {
+    const later = deferred<LiveWizardHonesty>();
+    const getTrust = vi
+      .fn<() => Promise<LiveWizardHonesty>>()
+      .mockResolvedValueOnce(trust(true))
+      .mockReturnValueOnce(later.promise);
+    deployEngine({ liveAuthorization: async () => json(liveAuthorization("paper_only")) });
+    await openDeploy(getTrust);
+    await screen.findByTestId("live-arm-confirm-paper-only");
+    expect(sectionTitle("deploy-live-section")).toBe(HEADING);
+
+    fireEvent.click(screen.getByTestId("reconnect"));
+    await act(async () => {
+      later.reject(new Error("engine unavailable"));
+    });
+
+    const { toggle, body } = deploySection();
+    expect(sectionTitle("deploy-live-section")).toBe(UNCONFIRMED_HEADING);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expectBothFormsIn(body);
+    expect(await screen.findByTestId("live-arm-confirm-unverified")).toBeDefined();
+    expect(disabledStates(ARM_CONTROLS)).toEqual(ARM_CONTROLS.map(() => true));
+    expect(commandsPosted()).toEqual([]);
   });
 });
 
 describe("Where the live-only controls go, in every release state", () => {
   type ReleaseState = Parameters<typeof liveSectionPosture>[1];
   // What the release read reports in each state, as the provider and a
-  // screen's scope set it, and where the controls go when the screen's own
-  // answer carries no release policy.
+  // screen's scope set it, and where the controls go when no screen answer
+  // for this session counts.
   const STATES: ReadonlyArray<[string, ReleaseState, LiveSectionPosture]> = [
     ["no provider mounted", { paperOnly: true, unverified: false, session: 0, sessionVerified: true }, "paper_only"],
     ["first read on its way, or failed", { paperOnly: true, unverified: false, session: 0, sessionVerified: false }, "paper_only"],
@@ -843,24 +1244,70 @@ describe("Where the live-only controls go, in every release state", () => {
     ["a scope that says live, while reconnecting", { paperOnly: false, unverified: false, session: 1, sessionVerified: false }, "unconfirmed"],
     ["a scope that says live, before the first answer", { paperOnly: false, unverified: false, session: 0, sessionVerified: false }, "paper_only"],
   ];
+  const ANSWERS = ["paper_only", "live_allowed"] as const;
 
-  it.each(STATES)("with %s, follows the release read when the screen's answer says nothing", (_, release, expected) => {
-    for (const screenAnswer of [undefined, null, "", "unknown_policy"]) {
-      expect(liveSectionPosture(screenAnswer, release)).toBe(expected);
+  /** The release read has answered for its session, and no scope doubts it. */
+  function answeredNow(release: ReleaseState): boolean {
+    return release.sessionVerified && !release.unverified;
+  }
+
+  it.each(STATES)("with %s, follows the release read when the screen has no answer of its own", (_, release, expected) => {
+    expect(liveSectionPosture(null, release)).toBe(expected);
+    for (const releasePolicy of [undefined, null, "", "unknown_policy"]) {
+      expect(liveSectionPosture({ releasePolicy, session: release.session }, release)).toBe(expected);
     }
   });
 
-  it.each(STATES)("with %s, follows the screen's own answer when it carries one", (_, release) => {
-    expect(liveSectionPosture("paper_only", release)).toBe("paper_only");
-    expect(liveSectionPosture("live_allowed", release)).toBe("live_allowed");
+  it.each(STATES)("with %s, never follows an answer the screen read in another session", (_, release, expected) => {
+    for (const releasePolicy of ANSWERS) {
+      for (const session of [null, release.session - 1, release.session + 1]) {
+        expect(liveSectionPosture({ releasePolicy, session }, release)).toBe(expected);
+      }
+    }
   });
 
-  it("uses the normal place only when an engine answer for this session says live trading is allowed", () => {
-    const inPlace = STATES.filter(([, release]) => liveSectionPosture(undefined, release) === "live_allowed");
-    expect(inPlace.map(([name]) => name)).toEqual(["first read said live", "reconnected, said live"]);
-    for (const [, release] of inPlace) {
+  it.each(STATES)(
+    "with %s, follows the screen's own answer from this session only once the release read has answered for it",
+    (_, release, expected) => {
+      for (const releasePolicy of ANSWERS) {
+        expect(liveSectionPosture({ releasePolicy, session: release.session }, release)).toBe(
+          answeredNow(release) ? releasePolicy : expected,
+        );
+      }
+    },
+  );
+
+  it("uses the normal place only on an answer for this session that says live trading is allowed", () => {
+    const byRelease = STATES.filter(([, release]) => liveSectionPosture(null, release) === "live_allowed");
+    expect(byRelease.map(([name]) => name)).toEqual(["first read said live", "reconnected, said live"]);
+    for (const [, release] of byRelease) {
       expect(release.paperOnly).toBe(false);
       expect(release.sessionVerified).toBe(true);
+    }
+    // A screen's own live answer, read in this session, counts only where the
+    // release read has answered for the session (or no provider is mounted).
+    const byScreen = STATES.filter(
+      ([, release]) =>
+        liveSectionPosture({ releasePolicy: "live_allowed", session: release.session }, release) ===
+        "live_allowed",
+    );
+    expect(byScreen.map(([name]) => name)).toEqual([
+      "no provider mounted",
+      "first read said paper-only",
+      "first read said live",
+      "reconnected, said paper-only",
+      "reconnected, said live",
+    ]);
+    for (const [, release] of byScreen) {
+      expect(answeredNow(release)).toBe(true);
+    }
+    // From a reconnect until the engine answers, nothing a screen read puts them back.
+    for (const [, release] of STATES.filter(([, release]) => release.session > 0 && !release.sessionVerified)) {
+      for (const releasePolicy of ANSWERS) {
+        for (const session of [0, 1]) {
+          expect(liveSectionPosture({ releasePolicy, session }, release)).toBe("unconfirmed");
+        }
+      }
     }
   });
 });
