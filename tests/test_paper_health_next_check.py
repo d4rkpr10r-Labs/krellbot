@@ -6,6 +6,12 @@ its own next tick. It is null while nothing would check the run: no
 scheduler installed, installed but not enabled, or a container scheduler
 gone stale. Reading it never installs or enables anything.
 
+It names no time the scheduler might not keep. Within an hour of a clock
+change the platforms disagree about which minute 1 they keep (a repeated
+1:01 AM fires once or twice, a skipped hour moves), so it is null there.
+OS units another Krellbot folder installed check that folder's runs, not
+this one's, so they name no time either.
+
 Every test uses an isolated home, a frozen app clock, a ``FakeSupervisor``
 and the scheduler routes' own install and enable. No ``systemctl``,
 ``launchctl`` or ``schtasks`` process is spawned.
@@ -31,6 +37,13 @@ BOOT_TOKEN = "boot-next-check"
 # 2026-12-08 13:30:00 UTC: not on an hour, so the next slot is unambiguous.
 NOW = 1796736600
 NEXT_UTC_SLOT = 1796738460  # 14:01:00 UTC
+
+# America/New_York's and Australia/Lord_Howe's rules as POSIX TZ strings, so
+# no time zone database is needed. New York's clocks go back at 2:00 EDT on
+# 2026-11-01 (06:00 UTC) and forward at 2:00 EST on 2026-03-08 (07:00 UTC).
+# Lord Howe's go back half an hour at 2:00 on 2027-04-04 (15:00 UTC).
+NEW_YORK = "EST5EDT,M3.2.0,M11.1.0"
+LORD_HOWE = "<+1030>-10:30<+11>-11,M10.1.0,M4.1.0"
 
 
 class _Workstation:
@@ -146,6 +159,50 @@ def test_the_hour_is_the_computers_own_local_hour(workstation, local_zone, zone,
     workstation.scheduler("enable")
 
     assert workstation.health()["next_check_at"] == expected
+
+
+@pytest.mark.parametrize(
+    ("zone", "now", "expected"),
+    [
+        # New York, 2026-11-01: clocks go back from 2:00 EDT to 1:00 EST.
+        pytest.param(NEW_YORK, 1793503800, 1793505660, id="11:30 PM EDT, an ordinary hour: 12:01 AM EDT"),
+        pytest.param(NEW_YORK, 1793507400, None, id="12:30 AM EDT: 1:01 AM comes twice"),
+        pytest.param(NEW_YORK, 1793511000, None, id="1:30 AM EDT: the next 1:01 AM is the repeated one"),
+        pytest.param(NEW_YORK, 1793514600, 1793516460, id="1:30 AM EST, after the change: 2:01 AM EST"),
+        # New York, 2026-03-08: clocks go forward from 2:00 EST to 3:00 EDT.
+        pytest.param(NEW_YORK, 1772951400, None, id="1:30 AM EST: 2:01 AM never comes"),
+        pytest.param(NEW_YORK, 1772955000, 1772956860, id="3:30 AM EDT, after the change: 4:01 AM EDT"),
+        # Lord Howe, 2027-04-04: clocks go back half an hour, from 2:00 to 1:30.
+        pytest.param(LORD_HOWE, 1806763500, None, id="1:45 AM +11: an hour later reads 1:31 AM"),
+        pytest.param(LORD_HOWE, 1806768900, 1806769860, id="2:45 AM +1030, after the change: 3:01 AM"),
+    ],
+)
+def test_no_time_is_named_within_an_hour_of_a_clock_change(workstation, local_zone, zone, now, expected):
+    local_zone(zone)
+    workstation.scheduler("install")
+    workstation.scheduler("enable")
+    workstation.app.state.krellbot.clock = lambda: now
+
+    body = workstation.health()
+
+    assert (body["scheduler_installed"], body["scheduler_enabled"]) == (True, True)
+    assert body["next_check_at"] == expected
+    if expected is not None:
+        local = time.localtime(expected)
+        assert (local.tm_min, local.tm_sec) == (1, 0)
+
+
+def test_units_another_krellbot_folder_installed_name_no_time_for_this_run(workstation, tmp_path_factory):
+    from krellbot import service as kb_service
+
+    other = tmp_path_factory.mktemp("another-krellbot-folder")
+    write_root = workstation.app.state.krellbot.scheduler_write_root
+    assert kb_service.install(home=other, executable=sys.executable, write_root=write_root) == 0
+    workstation.supervisor.enabled = True
+
+    body = workstation.health()
+
+    assert body["next_check_at"] is None
 
 
 def test_a_check_due_this_very_second_is_not_the_next_one(workstation, local_zone):

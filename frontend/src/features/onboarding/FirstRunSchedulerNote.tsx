@@ -39,7 +39,7 @@ export type FirstRunSchedulerNoteProps = {
 
 /** The engine's closed scheduler codes Start can meet, in plain words. */
 const SCHEDULER_CODE_WORDS: Readonly<Record<string, string>> = {
-  owner_conflict: "an hourly check is already set up for this Krellbot folder",
+  owner_conflict: "this Krellbot folder still records an earlier install, so a new background task wasn't added",
   not_installed: "the background task wasn't installed",
 };
 

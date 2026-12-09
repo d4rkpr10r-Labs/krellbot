@@ -6,8 +6,9 @@
  * computer is on (adds a background task you can turn off in Settings)".
  * With it ticked, Start starts the paper run, then turns on the existing
  * scheduler through its own routes (read, install when not installed, enable
- * when not enabled), then shows the run. A run that did not start gets no
- * hourly check. Unticked, Start only starts the run, as before. A failed
+ * when not enabled), then shows the run. A container scheduler is never
+ * installed or enabled from here. A run that did not start gets no hourly
+ * check. Unticked, Start only starts the run, as before. A failed
  * turn-on is reported plainly on the next step and never hidden, and while
  * paper health says nothing checks the run, that step still says so. With
  * the hourly check on, that step says when the first market check will be.
@@ -282,6 +283,25 @@ describe("Start with the hourly check ticked", () => {
     expect(s.calls).toEqual(["arm", "read", "enable"]);
   });
 
+  it("leaves a container scheduler alone, and says to restart it when it has stopped", async () => {
+    onStep("start_paper");
+    const stopped: SchedulerStatus = {
+      ...scheduler(true, false),
+      kind: "container",
+      container: { stale: true, last_tick: NEXT - 3 * 3600, next_tick: null, quiet_s: 3 * 3600 },
+    };
+    const s = setup({ read: stopped, healthOn: false });
+    renderWizard(s);
+    await startAndReachStatus();
+
+    expect(s.calls).toEqual(["arm", "read"]);
+    const line = await screen.findByTestId("first-run-wizard-hourly-check-failed");
+    expect(line.textContent).toBe(
+      "The hourly check couldn't be turned on: the scheduler container has stopped checking; restart it.",
+    );
+    expect((await screen.findByTestId("paper-nothing-checks-run")).textContent).toContain(NOTE);
+  });
+
   it("turns on nothing for a run that was refused", async () => {
     onStep("start_paper");
     const s = setup({
@@ -341,7 +361,7 @@ describe("Start with the hourly check unticked", () => {
 describe("the failure line's words", () => {
   it("says the engine's closed codes in plain words and keeps the code", () => {
     expect(hourlyCheckFailedText("owner_conflict")).toBe(
-      "The hourly check couldn't be turned on: an hourly check is already set up for this Krellbot folder (owner_conflict).",
+      "The hourly check couldn't be turned on: this Krellbot folder still records an earlier install, so a new background task wasn't added (owner_conflict).",
     );
     expect(hourlyCheckFailedText("not_installed")).toBe(
       "The hourly check couldn't be turned on: the background task wasn't installed (not_installed).",
@@ -387,7 +407,7 @@ describe("a hourly check that couldn't be turned on", () => {
     await startAndReachStatus();
     expect(s.calls).toEqual(["arm", "read", "install"]);
     expect((await failedLine()).textContent).toBe(
-      "The hourly check couldn't be turned on: an hourly check is already set up for this Krellbot folder (owner_conflict).",
+      "The hourly check couldn't be turned on: this Krellbot folder still records an earlier install, so a new background task wasn't added (owner_conflict).",
     );
   });
 

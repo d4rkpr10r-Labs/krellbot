@@ -4579,7 +4579,10 @@ def create_app(
         ``next_check_at`` (unix seconds) is when the hourly check next runs,
         from the installed scheduler's cadence: a container scheduler's own
         next tick, else minute 1 of the next local hour, when the OS units
-        fire. It is None unless a scheduler is installed and enabled.
+        fire. It is None unless a scheduler is installed and enabled, and it
+        names no time the scheduler might not keep: None within an hour of a
+        clock change, and None for OS units this home's owner file does not
+        claim (``krellbot service status``'s ``home_matches_owner``).
         """
         from krellbot.service import container as kb_container
         from krellbot.service import supervise as kb_supervise
@@ -4664,11 +4667,19 @@ def create_app(
         if scheduler["installed"] and scheduler["enabled"]:
             if scheduler.get("kind") == kb_container.KIND:
                 next_check_at = (scheduler.get("container") or {}).get("next_tick")
-            else:
-                # The OS units' calendar (minute 1 of every hour) is local time.
+            elif (kb_supervise.resolve_owner(s.home) or {}).get("krellbot_home") == str(s.home):
+                # The OS units' calendar (minute 1 of every hour) is local
+                # time. Near a clock change the platforms disagree about which
+                # minute 1 they keep, so a time is named only when the UTC
+                # offset holds from an hour before it to an hour after it.
                 now = _app_now(s)
                 offset = time.localtime(now).tm_gmtoff or 0
-                next_check_at = kb_container.next_tick_at(now + offset) - offset
+                candidate = kb_container.next_tick_at(now + offset) - offset
+                if all(
+                    (time.localtime(at).tm_gmtoff or 0) == offset
+                    for at in (candidate - 3600, candidate, candidate + 3600)
+                ):
+                    next_check_at = candidate
         return JSONResponse(
             {
                 "schema_version": SCHEMA_VERSION,

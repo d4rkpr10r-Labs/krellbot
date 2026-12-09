@@ -166,7 +166,7 @@ test("A failed hourly-check install is said plainly on the status step, and the 
 
   const failed = page.getByTestId("first-run-wizard-hourly-check-failed");
   await expect(failed).toHaveText(
-    "The hourly check couldn't be turned on: an hourly check is already set up for this Krellbot folder (owner_conflict).",
+    "The hourly check couldn't be turned on: this Krellbot folder still records an earlier install, so a new background task wasn't added (owner_conflict).",
   );
   await expect(page.getByTestId("paper-nothing-checks-run")).toContainText(
     "Nothing checks this run automatically yet.",

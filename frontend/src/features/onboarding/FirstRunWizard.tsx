@@ -182,17 +182,26 @@ function defaultHourlyCheckClient(): HourlyCheckClient | null {
   };
 }
 
+/** Why a container scheduler that went quiet isn't on; the fix is outside the app. */
+const CONTAINER_STOPPED = "the scheduler container has stopped checking; restart it";
+
 /**
  * Turn on the existing scheduler: read it, install it when it isn't
  * installed, enable it when it isn't enabled. A scheduler already on (an OS
- * one, or a container's) is left alone. Only installed and enabled is on;
- * anything else is a failure with the engine's reason when it gives one.
+ * one, or a container's) is left alone. A container scheduler is never
+ * installed or enabled from here, as Operations' Scheduler panel offers
+ * neither for it: one that stopped is a failure that says to restart it.
+ * Only installed and enabled is on; anything else is a failure with the
+ * engine's reason when it gives one.
  */
 async function turnOnHourlyCheck(client: HourlyCheckClient): Promise<HourlyCheckOutcome> {
   try {
     let status = await client.getScheduler();
     if (status.installed && status.enabled) {
       return { kind: "on" };
+    }
+    if (status.kind === "container") {
+      return { kind: "failed", reason: CONTAINER_STOPPED };
     }
     if (!status.installed) {
       status = await client.installScheduler();
