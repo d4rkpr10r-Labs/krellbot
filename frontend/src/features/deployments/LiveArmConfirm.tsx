@@ -1,9 +1,12 @@
 /**
- * Kraken live arm + confirm (M20.1) — Deploy/Operations.
+ * Live arm + confirm (M20.1) — Deploy/Operations.
  * Contract: KRELL-SIGNAL-20261010.
  *
- * End-to-end workstation live arm for Kraken: typed LIVE confirm, then
- * `live.arm`. Honest paper-only refusals leave controls disabled. Once the
+ * End-to-end workstation live arm on each qualified live venue
+ * (`QUALIFIED_LIVE_VENUES`): choose the venue, type LIVE, then `live.arm`.
+ * Choosing another venue drops the typed LIVE and any verdict, so LIVE is
+ * always typed for the venue shown. Honest paper-only refusals leave every
+ * control disabled, the venue choice included. Once the
  * engine says the release allows live trading, the live risk disclosure and
  * the site's risk page show above the confirm form. No CLI stdin path.
  * Fake-transport CI covers the command; this panel never places a real
@@ -24,6 +27,10 @@ import {
   type FormEvent,
   type JSX,
 } from "react";
+import {
+  QUALIFIED_LIVE_VENUES,
+  type QualifiedLiveVenue,
+} from "../../markets/qualifiedLiveVenues";
 import { LiveRiskDisclosure } from "../../release/LiveRiskDisclosure";
 import {
   PAPER_ONLY_LIVE_ARM_HEADING,
@@ -62,11 +69,11 @@ export type LiveArmConfirmClient = {
   ): Promise<LiveArmConfirmResult>;
 };
 
-const PANEL_TITLE = "Kraken live arm";
+const PANEL_TITLE = "Live arm";
 const HELPER_TEXT =
-  "Arms one strategy on Kraken after you type LIVE below. Grant live authorization on Operations first. You confirm here; nothing asks again in a terminal.";
+  "Arms one strategy on the venue you choose after you type LIVE below. Grant live authorization on Operations first, for the same venue and pair. You confirm here; nothing asks again in a terminal.";
 const CONFIRM_LABEL = "Type LIVE to confirm";
-const DEFAULT_VENUE = "kraken";
+const DEFAULT_VENUE: QualifiedLiveVenue = "kraken";
 const REQUIRED_CONFIRM = "LIVE";
 
 export type LiveArmConfirmProps = {
@@ -145,6 +152,7 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
   const [releaseUnverified, setReleaseUnverified] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [venue, setVenue] = useState<QualifiedLiveVenue>(DEFAULT_VENUE);
   const [revisionId, setRevisionId] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [pending, setPending] = useState(false);
@@ -249,6 +257,17 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
     setErrorMessage(null);
   };
 
+  const handleVenueChange = (event: ChangeEvent<HTMLSelectElement>): void => {
+    const next = QUALIFIED_LIVE_VENUES.find((id) => id === event.target.value);
+    if (next === undefined) {
+      return;
+    }
+    invalidate();
+    setVenue(next);
+    // The typed LIVE confirmed an arm on the venue chosen when it was typed.
+    setConfirmation("");
+  };
+
   const handleRevisionChange = (event: ChangeEvent<HTMLInputElement>): void => {
     invalidate();
     setRevisionId(event.target.value);
@@ -271,7 +290,7 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
     try {
       const arm =
         client?.armLive !== undefined ? client.armLive.bind(client) : defaultArmLive;
-      const verdict = await arm(revisionId.trim(), DEFAULT_VENUE, confirmation.trim());
+      const verdict = await arm(revisionId.trim(), venue, confirmation.trim());
       if (intent.current !== submittedIntent) {
         return;
       }
@@ -297,7 +316,7 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
     <section
       className="kbot-feature__live-arm-confirm-root"
       role="region"
-      aria-label="Kraken live arm"
+      aria-label={PANEL_TITLE}
       data-testid="live-arm-confirm-panel"
     >
       <header className="kbot-feature__live-arm-confirm-root__head">
@@ -371,13 +390,15 @@ export function LiveArmConfirm({ client }: LiveArmConfirmProps): JSX.Element {
             id="live-arm-confirm-venue"
             className="kbot-feature__live-arm-confirm-root__input"
             data-testid="live-arm-confirm-venue"
-            value={DEFAULT_VENUE}
+            value={venue}
             disabled={controlsDisabled}
-            onChange={() => {
-              /* Kraken-only; keep the select honest and fixed. */
-            }}
+            onChange={handleVenueChange}
           >
-            <option value="kraken">kraken</option>
+            {QUALIFIED_LIVE_VENUES.map((id) => (
+              <option key={id} value={id}>
+                {id}
+              </option>
+            ))}
           </select>
         </label>
         <label
