@@ -42,7 +42,8 @@
  *
  * The hourly check (M41.12, owner decision 3): the Start step shows a box,
  * ticked by default, "Check the market every hour while this computer is on
- * (adds a background task you can turn off in Settings)". Once the run has
+ * (adds a background task to this computer)". It names no way to turn the
+ * check off, as Settings and the API have none yet. Once the run has
  * started (or Check status finds it started), a ticked box turns on the
  * existing scheduler through `/api/v1/scheduler*`: it reads it, installs it
  * when not installed and enables it when not enabled, then shows the run. A
@@ -155,9 +156,13 @@ export const DEFAULT_FIRST_RUN_WIZARD_STEPS: ReadonlyArray<FirstRunWizardStep> =
 const WIZARD_MARKETS = { kraken: "XXBTZUSD", coinbase: "BTC-USD" } as const;
 const WIZARD_PAPER_BALANCE = "1000";
 
-/** The Start step's hourly check, in the owner's words (owner decision 3). */
+/**
+ * The Start step's hourly check (owner decision 3). It says plainly that it
+ * adds a background task and names no way to turn it off: Settings and the
+ * API have none yet (the owner's choice in M41.12).
+ */
 export const HOURLY_CHECK_LABEL =
-  "Check the market every hour while this computer is on (adds a background task you can turn off in Settings)";
+  "Check the market every hour while this computer is on (adds a background task to this computer)";
 
 /** The scheduler routes the hourly check uses (`/api/v1/scheduler*`). */
 export type HourlyCheckClient = {

@@ -3,7 +3,8 @@
  * (owner decision 3).
  *
  * The Start step shows a ticked box: "Check the market every hour while this
- * computer is on (adds a background task you can turn off in Settings)".
+ * computer is on (adds a background task to this computer)". It names no way
+ * to turn the check off, as Settings and the API have none yet.
  * With it ticked, Start starts the paper run, then turns on the existing
  * scheduler through its own routes (read, install when not installed, enable
  * when not enabled), then shows the run. A container scheduler is never
@@ -192,11 +193,11 @@ async function startAndReachStatus(): Promise<void> {
 }
 
 describe("the Start step's hourly check", () => {
-  it("is a ticked box with the owner's words", () => {
+  it("is a ticked box that says it adds a background task and names no way to turn it off", () => {
     onStep("start_paper");
     renderWizard(setup());
     expect(HOURLY_CHECK_LABEL).toBe(
-      "Check the market every hour while this computer is on (adds a background task you can turn off in Settings)",
+      "Check the market every hour while this computer is on (adds a background task to this computer)",
     );
     expect(box().checked).toBe(true);
     expect(screen.getByTestId("first-run-wizard-primary").textContent).toBe("Start paper run");

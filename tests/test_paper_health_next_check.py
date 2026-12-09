@@ -10,7 +10,8 @@ It names no time the scheduler might not keep. Within an hour of a clock
 change the platforms disagree about which minute 1 they keep (a repeated
 1:01 AM fires once or twice, a skipped hour moves), so it is null there.
 OS units another Krellbot folder installed check that folder's runs, not
-this one's, so they name no time either.
+this one's, so they name no time either. Nor do units whose owner file can't
+be read or decoded: it claims nothing, and the rest of the health is as it was.
 
 Every test uses an isolated home, a frozen app clock, a ``FakeSupervisor``
 and the scheduler routes' own install and enable. No ``systemctl``,
@@ -19,6 +20,7 @@ and the scheduler routes' own install and enable. No ``systemctl``,
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import sys
@@ -203,6 +205,54 @@ def test_units_another_krellbot_folder_installed_name_no_time_for_this_run(works
     body = workstation.health()
 
     assert body["next_check_at"] is None
+
+
+def _all_but_next_check(body: dict) -> dict:
+    return {key: value for key, value in body.items() if key != "next_check_at"}
+
+
+def _claimed_by_this_home(workstation, local_zone) -> dict:
+    """Install and enable, and read the health while this home's owner file claims the units."""
+    local_zone("UTC0")
+    workstation.scheduler("install")
+    workstation.scheduler("enable")
+    claimed = workstation.health()
+    assert claimed["next_check_at"] == NEXT_UTC_SLOT, "this home's owner file claims the units"
+    return claimed
+
+
+def test_an_owner_file_that_cannot_be_decoded_names_no_time_and_changes_nothing_else(home, workstation, local_zone):
+    claimed = _claimed_by_this_home(workstation, local_zone)
+    owner = home / "service" / "owners" / "default.owner"
+    assert b"krellbot_home=" in owner.read_bytes()
+    # It still records this home, but it is no longer UTF-8.
+    owner.write_bytes(owner.read_bytes() + b"\xff\xfe\n")
+
+    body = workstation.health()
+
+    assert body["next_check_at"] is None
+    assert _all_but_next_check(body) == _all_but_next_check(claimed)
+
+
+def test_an_owner_file_that_cannot_be_read_names_no_time_and_changes_nothing_else(workstation, local_zone, monkeypatch):
+    claimed = _claimed_by_this_home(workstation, local_zone)
+    # As on a folder this user may not search: Path.exists() passes a stat
+    # error other than a missing file (here EACCES) on to its caller.
+    owner = os.path.join("service", "owners", "default.owner")
+    real_stat = os.stat
+
+    def stat(path, *args, **kwargs):
+        name = os.fspath(path) if isinstance(path, (str, os.PathLike)) else None
+        if isinstance(name, str) and name.endswith(owner):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), name)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+
+    body = workstation.health()
+
+    assert body["next_check_at"] is None
+    assert _all_but_next_check(body) == _all_but_next_check(claimed)
 
 
 def test_a_check_due_this_very_second_is_not_the_next_one(workstation, local_zone):

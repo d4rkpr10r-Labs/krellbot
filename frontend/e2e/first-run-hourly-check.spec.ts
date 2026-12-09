@@ -25,7 +25,7 @@ test.use({ wizardColdOpen: "fresh" });
 const DESKTOP = { width: 1440, height: 900 } as const;
 const PHONE = { width: 390, height: 844 } as const;
 const LABEL =
-  "Check the market every hour while this computer is on (adds a background task you can turn off in Settings)";
+  "Check the market every hour while this computer is on (adds a background task to this computer)";
 const WAITING = "Waiting for the first market check.";
 const NEXT_CHECK = /Next market check around \d{1,2}:\d{2}\s(AM|PM)\./;
 

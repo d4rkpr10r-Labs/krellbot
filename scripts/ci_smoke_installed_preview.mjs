@@ -146,6 +146,7 @@ try {
   await expect(wizard).toHaveAttribute('data-wizard-step', 'start_paper');
   await wizard.getByRole('button', {name: 'Back to strategies'}).click();
   await useStarter.click();
+  await wizard.getByTestId('first-run-wizard-hourly-check-box').uncheck();
   await primary.click();
   await expect(wizard.getByTestId('first-run-wizard-sentence')).toContainText('Waiting for the first market check');
   await primary.click();

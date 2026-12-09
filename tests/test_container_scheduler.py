@@ -439,8 +439,10 @@ def test_paper_health_reads_the_container_scheduler_heartbeat(home, paper_health
     assert body["scheduler_installed"] is installed
     assert body["scheduler_enabled"] is enabled
     assert body["scheduler_error"] is False
-    unchanged = {k: v for k, v in body.items() if not k.startswith("scheduler_")}
-    assert unchanged == {k: v for k, v in before.items() if not k.startswith("scheduler_")}
+    # NOW is HOUR + 5000, so a fresh container's next check is HOUR + 2h at :01.
+    assert body["next_check_at"] == (HOUR + 2 * 3600 + 60 if enabled else None)
+    unchanged = {k: v for k, v in body.items() if not k.startswith("scheduler_") and k != "next_check_at"}
+    assert unchanged == {k: v for k, v in before.items() if not k.startswith("scheduler_") and k != "next_check_at"}
 
 
 def _doctor(home: Path) -> dict:

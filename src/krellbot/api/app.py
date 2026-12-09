@@ -4583,7 +4583,8 @@ def create_app(
         fire. It is None unless a scheduler is installed and enabled, and it
         names no time the scheduler might not keep: None within an hour of a
         clock change, and None for OS units this home's owner file does not
-        claim (``krellbot service status``'s ``home_matches_owner``).
+        claim (``krellbot service status``'s ``home_matches_owner``), or
+        cannot claim because it can't be read or decoded.
         """
         from krellbot.service import container as kb_container
         from krellbot.service import supervise as kb_supervise
@@ -4664,11 +4665,23 @@ def create_app(
             state = "filled" if has_fill else "checked"
         else:
             state = "waiting"
+
+        def owner_file_claims_this_home() -> bool:
+            # An owner file that can't be read or decoded claims nothing, like
+            # one that records another Krellbot folder. ``resolve_owner``
+            # passes on a stat error other than a missing file and a file
+            # that isn't UTF-8.
+            try:
+                owner = kb_supervise.resolve_owner(s.home)
+            except (OSError, UnicodeDecodeError):
+                return False
+            return (owner or {}).get("krellbot_home") == str(s.home)
+
         next_check_at: int | None = None
         if scheduler["installed"] and scheduler["enabled"]:
             if scheduler.get("kind") == kb_container.KIND:
                 next_check_at = (scheduler.get("container") or {}).get("next_tick")
-            elif (kb_supervise.resolve_owner(s.home) or {}).get("krellbot_home") == str(s.home):
+            elif owner_file_claims_this_home():
                 # The OS units' calendar (minute 1 of every hour) is local
                 # time. Near a clock change the platforms disagree about which
                 # minute 1 they keep, so a time is named only when the UTC
