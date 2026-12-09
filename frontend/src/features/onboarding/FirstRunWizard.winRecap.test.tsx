@@ -1,7 +1,7 @@
 /**
- * The win step recaps what is paper trading, read from paper status for the
- * market the wizard armed: "Dual moving average is paper trading BTC/USD on
- * Kraken." It names only what that read confirms: a paper arm of a known
+ * The win step recaps what is armed on paper, read from paper status for the
+ * market the wizard armed: "Dual moving average is armed on paper for BTC/USD
+ * on Kraken." It names only what that read confirms: a paper arm of a known
  * starter on the chosen exchange and pair. Anything else, or a failed read,
  * leaves the recap empty. It never states a venue symbol or a performance
  * figure. Open Krellbot stays the primary and Show me around the secondary.
@@ -92,7 +92,7 @@ describe("the win step recaps what is paper trading", () => {
 
     await waitFor(() =>
       expect(recap().textContent).toBe(
-        "Dual moving average is paper trading BTC/USD on Kraken.",
+        "Dual moving average is armed on paper for BTC/USD on Kraken.",
       ),
     );
     expect(getStatus).toHaveBeenCalledWith({ venue: "kraken", pair: "XXBTZUSD" });
@@ -119,7 +119,7 @@ describe("the win step recaps what is paper trading", () => {
 
     await waitFor(() =>
       expect(recap().textContent).toBe(
-        "Range breakout is paper trading BTC/USD on Coinbase.",
+        "Range breakout is armed on paper for BTC/USD on Coinbase.",
       ),
     );
     expect(getStatus).toHaveBeenCalledWith({ venue: "coinbase", pair: "BTC-USD" });
@@ -132,7 +132,7 @@ describe("the win step recaps what is paper trading", () => {
 
     await waitFor(() =>
       expect(recap().textContent).toBe(
-        "Dual moving average is paper trading BTC/USD on Kraken, with new buys paused.",
+        "Dual moving average is armed on paper for BTC/USD on Kraken, with new buys paused.",
       ),
     );
   });
@@ -152,7 +152,7 @@ describe("the win step recaps what is paper trading", () => {
     await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(1));
     await Promise.resolve();
     expect(recap().textContent).toBe("");
-    expect(surfaceText()).not.toMatch(/paper trading|my-own-pack|XETHZUSD/);
+    expect(surfaceText()).not.toMatch(/paper trading|armed on paper|my-own-pack|XETHZUSD/);
     expect(screen.getByTestId("first-run-wizard-sentence").textContent).toBe(
       "You’re set. Here’s your workspace.",
     );
