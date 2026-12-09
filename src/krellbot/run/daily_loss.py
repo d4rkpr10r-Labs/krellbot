@@ -25,7 +25,11 @@ A quantity that no fill names has no price, and equity is then uncomputable
 A buy is priced only once the fills that name it cover its whole journaled
 quantity: a few of an entry's fills, at prices that need not match the rest,
 are not its cost, so until the venue shows fills for all of it the buy has
-no price (``entry_fill_unlinked``) and nothing of it is cached.
+no price (``entry_fill_unlinked``) and nothing of it is cached. Its whole
+quantity spans every record journaled under its coid: an entry
+``run._account_intent`` sees ``partial``, then ``filled``, is two records,
+and fills that cover each on its own need not cover both. So the records
+are priced together, only from fills that cover all of them at once.
 Paper fills always name their orders. Live adapters name a fill's order
 from the venue's own record of it: Kraken follows a trade's ``ordertxid`` to
 the order's ``cl_ord_id``, Coinbase a fill's ``order_id`` to the order's
@@ -39,7 +43,12 @@ on live by the owner's decision; no modelled price stands in.
 
 Each record's net cash is cached by a digest of the record the first time it
 is priced, so a live fill that later leaves the venue's recent window still
-counts. External inventory and other identities' records never count.
+counts. A cached value never changes. A buy's records are cached together:
+its cost is priced once, for all of its quantity, and shared between its
+records not cached yet, after the buy part of each record cached before
+(while it was the buy's only record, or by an earlier build). The cached
+values then add up to that cost once, and a reload reads the same total.
+External inventory and other identities' records never count.
 Equity spans the identity's whole journal history, as ownership does; the
 gate only reads changes within one UTC day.
 
@@ -174,19 +183,46 @@ def measure(
                 exits = _exit_coids(home, identity)
             return exits.get(bar_ts, set()) if isinstance(bar_ts, int) else set()
 
-        cash = Decimal(0)
-        priced: dict[str, str] = {}
-        keys: set[str] = set()
+        def record_cash(record: dict, buy: Decimal | None = None) -> tuple[Decimal | None, str | None]:
+            return _record_cash(
+                identity, record, fills=fills, fee=fee, hold_coid=hold_coid, exit_coids=exit_coids, buy=buy
+            )
+
+        records = attributed_records(home, identity)
         # Why a quantity had no price; kept as a set so the reason does not
         # depend on record order.
         unpriced: set[str] = set()
-        for key, record in attributed_records(home, identity):
-            keys.add(key)
+        # Each buy's records are priced together, first: by position, each
+        # record's value, or None while its buy has no price.
+        grouped: dict[int, Decimal | None] = {}
+        for coid, members in _buy_groups(records).items():
+            values, reason = _buy_cash(
+                identity,
+                coid,
+                [records[index] for index in members],
+                cached=cached,
+                fills=fills,
+                fee=fee,
+                hold_coid=hold_coid,
+                record_cash=record_cash,
+            )
+            if values is None:
+                unpriced.add(reason or "entry_fill_unlinked")
+            for position, index in enumerate(members):
+                grouped[index] = None if values is None else values[position]
+        cash = Decimal(0)
+        priced: dict[str, str] = {}
+        for index, (key, record) in enumerate(records):
             value = _decimal(cached.get(key))
-            if value is None:
-                value, reason = _record_cash(
-                    identity, record, fills=fills, fee=fee, hold_coid=hold_coid, exit_coids=exit_coids
-                )
+            if index in grouped:
+                together = grouped[index]
+                if together is None:
+                    continue  # its buy has no price: nothing of it is cached
+                if value is None:
+                    value = together
+                    priced[key] = str(value)
+            elif value is None:
+                value, reason = record_cash(record)
                 if value is None:
                     # Keep pricing the rest, so their fills are cached while the venue shows them.
                     unpriced.add(reason or "fill_price_unknown")
@@ -201,9 +237,10 @@ def measure(
             else:
                 cash += pending
                 qty = max(qty - stop_fill_qty, Decimal(0))
+        keys = frozenset(key for key, _record in records)
         if unpriced:
-            return Measure(None, min(unpriced), priced, frozenset(keys))
-        return Measure(starting_cash + cash + qty * last_close, None, priced, frozenset(keys))
+            return Measure(None, min(unpriced), priced, keys)
+        return Measure(starting_cash + cash + qty * last_close, None, priced, keys)
 
 
 def attributed_records(home: Path, identity: OwnershipIdentity) -> list[tuple[str, dict]]:
@@ -347,24 +384,29 @@ def _record_cash(
     fee: Decimal,
     hold_coid: Callable[[str], str],
     exit_coids: Callable[[object], set[str]],
+    buy: Decimal | None = None,
 ) -> tuple[Decimal | None, str | None]:
     """The net cash of one attributed record, or ``(None, reason)`` when a quantity in it has no price.
 
     Only a fill that names the record's order prices it: a buy no fill names,
     or whose named fills cover less than its quantity, is
-    ``entry_fill_unlinked``, never a modelled or partial price.
+    ``entry_fill_unlinked``, never a modelled or partial price. ``buy``,
+    when given, stands for the record's buy quantity: what ``_buy_cash``
+    priced for it together with the other records of its order.
     """
     detail = record["detail"]
     bar_ts = record.get("bar_ts")
     resolved = _text(detail.get("resolved_coid"))
-    raw_ids = detail.get("stop_fill_ids")
-    ids = {i for i in raw_ids if isinstance(i, str) and i} if isinstance(raw_ids, list) else set()
+    ids = _fill_ids(detail)
     total = Decimal(0)
     for name, side in _FIELDS:
         qty = _qty(detail, name)
         if qty is None:
             return None, "fill_price_unknown"
         if qty == 0:
+            continue
+        if side == "buy" and buy is not None:
+            total += buy
             continue
         if resolved is not None:
             # A reconciled record: the intent's own coid names its fills (an
@@ -382,6 +424,111 @@ def _record_cash(
             return None, "entry_fill_unlinked" if side == "buy" else "fill_price_unknown"
         total += value
     return total, None
+
+
+def _buy_groups(records: list[tuple[str, dict]]) -> dict[str, list[int]]:
+    """The positions of the records each buy order's coid names, in journal order.
+
+    A record's buy is named by the coid ``_record_cash`` prices it from: its
+    ``resolved_coid`` when it was reconciled, else its ``entry_coid``. An
+    entry seen ``partial``, then ``filled``, is two records under one coid.
+    A record whose buy quantity is unreadable still joins its coid, so the
+    others are never priced without it. A buy that names no coid has no
+    group: no fill names it (``entry_fill_unlinked``).
+    """
+    groups: dict[str, list[int]] = {}
+    for index, (_key, record) in enumerate(records):
+        detail = record["detail"]
+        if _qty(detail, "entry_qty") == 0:
+            continue
+        coid = _text(detail.get("resolved_coid")) or _text(detail.get("entry_coid"))
+        if coid is not None:
+            groups.setdefault(coid, []).append(index)
+    return groups
+
+
+def _buy_cash(
+    identity: OwnershipIdentity,
+    coid: str,
+    members: list[tuple[str, dict]],
+    *,
+    cached: dict[str, str],
+    fills: list,
+    fee: Decimal,
+    hold_coid: Callable[[str], str],
+    record_cash: Callable[..., tuple[Decimal | None, str | None]],
+) -> tuple[list[Decimal] | None, str | None]:
+    """The net cash of each of one buy's records (``_buy_groups``), or ``(None, reason)`` for all of them.
+
+    The records are priced together. The fills that name ``coid`` must cover
+    all of their buy quantity at once: two records of 0.10 that 0.10 of
+    fills covers each on its own are not priced (``entry_fill_unlinked``),
+    let alone as 0.20 at those fills' price. A record with another quantity
+    that has no price leaves the whole buy unpriced too. An unpriced buy
+    gives no record a value, so nothing of it is cached.
+
+    Once covered, the buy's cost is priced once, for its whole quantity, at
+    the fills' volume-weighted price. A record cached before (priced alone
+    while it was the buy's only record, or by an earlier build) keeps its
+    value: its buy part, the value less the cash of its other quantities,
+    counts toward that cost. The records not cached yet share the rest in
+    proportion to their quantities, the last taking what rounding leaves, so
+    their shares add up to the rest exactly. The records' values then add up
+    to the buy's cost once, plus their other quantities' cash, whatever was
+    cached before; the next pass reads that total back from the cache.
+    """
+    known = [_decimal(cached.get(key)) for key, _record in members]
+    if None not in known:
+        return [value for value in known if value is not None], None  # cached whole
+    # Checked in _record_cash's order, so one record gives the same reason as
+    # before: its buy quantity, the buy's fills, then its other quantities.
+    quantities: list[Decimal] = []
+    ids: set[str] = set()
+    for _key, record in members:
+        detail = record["detail"]
+        qty = _qty(detail, "entry_qty")
+        if qty is None:
+            return None, "fill_price_unknown"
+        quantities.append(qty)
+        if _text(detail.get("resolved_coid")) is not None:
+            ids |= _fill_ids(detail)  # a reconciled record's fills may be named by id too, as in _record_cash
+    bought = quantities[0]  # summed without a leading zero: one record is priced exactly as before
+    for qty in quantities[1:]:
+        bought += qty
+    cost = _cash(identity.pair, "buy", bought, fills, {coid}, ids, hold_coid, fee, whole=True)
+    if cost is None:
+        return None, "entry_fill_unlinked"
+    others: list[Decimal] = []  # each record's net cash apart from its buy
+    for _key, record in members:
+        other, reason = record_cash(record, buy=Decimal(0))
+        if other is None:
+            return None, reason or "fill_price_unknown"
+        others.append(other)
+    rest = cost
+    for value, other in zip(known, others, strict=True):
+        if value is not None:
+            rest -= value - other
+    fresh = [position for position, value in enumerate(known) if value is None]
+    fresh_qty = sum((quantities[position] for position in fresh), Decimal(0))
+    shares = [rest * quantities[position] / fresh_qty for position in fresh[:-1]]
+    last = rest
+    for share in shares:
+        last -= share
+    share_of = dict(zip(fresh, [*shares, last], strict=True))
+    values: list[Decimal] = []
+    for position, ((_key, record), value) in enumerate(zip(members, known, strict=True)):
+        if value is None:
+            value, reason = record_cash(record, buy=share_of[position])
+            if value is None:
+                return None, reason or "fill_price_unknown"
+        values.append(value)
+    return values, None
+
+
+def _fill_ids(detail: dict) -> set[str]:
+    """The venue fill ids a record names (``stop_fill_ids``)."""
+    raw = detail.get("stop_fill_ids")
+    return {i for i in raw if isinstance(i, str) and i} if isinstance(raw, list) else set()
 
 
 def _cash(
