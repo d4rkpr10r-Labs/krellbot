@@ -388,7 +388,7 @@ describe("Start with the hourly check unticked", () => {
     expect(s.calls).toEqual(["arm"]);
     const note = await screen.findByTestId("paper-nothing-checks-run");
     expect(note.textContent).toContain(NOTE);
-    expect(screen.getByTestId("first-run-wizard-sentence").textContent).toBe(WAITING);
+    expect(screen.getByTestId("first-run-wizard-sentence").textContent).toBe("Armed on paper, not checking automatically.");
     expect(screen.queryByTestId("first-run-wizard-hourly-check-failed")).toBeNull();
   });
 });
@@ -696,7 +696,7 @@ describe("a hourly check that couldn't be turned on", () => {
     const note = await screen.findByTestId("paper-nothing-checks-run");
     expect(note.textContent).toContain(NOTE);
     expect(within(note).getByRole("link", { name: "Turn on the hourly check" })).toBeTruthy();
-    expect(screen.getByTestId("first-run-wizard-sentence").textContent).toBe(WAITING);
+    expect(screen.getByTestId("first-run-wizard-sentence").textContent).toBe("Armed on paper, not checking automatically.");
     expect(screen.getByTestId("first-run-wizard-primary").textContent).toBe("Looks good");
   });
 

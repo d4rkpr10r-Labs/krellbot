@@ -86,7 +86,7 @@ describe("Guided watch before the first market check", () => {
 
   it("says only that it waits, and that nothing checks the run, while the hourly check is off", async () => {
     renderWatch(health({ scheduler_installed: false, scheduler_enabled: false, next_check_at: null }));
-    expect(await lastCheck()).toBe(WAITING);
+    expect(await lastCheck()).toBe("Armed on paper, not checking automatically.");
     expect(screen.getByTestId("paper-nothing-checks-run").textContent).toContain(
       "Nothing checks this run automatically yet.",
     );

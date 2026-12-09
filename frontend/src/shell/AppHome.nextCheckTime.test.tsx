@@ -85,7 +85,7 @@ describe("Home's paper run line before the first market check", () => {
       />,
     );
     await waitFor(() => {
-      expect(homeStatus().textContent).toContain(WAITING);
+      expect(homeStatus().textContent).toContain("Armed on paper, not checking automatically.");
     });
     expect(homeStatus().textContent).not.toContain("Next market check");
   });

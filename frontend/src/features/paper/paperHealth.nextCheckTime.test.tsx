@@ -75,7 +75,7 @@ describe("paperHealthSentence before the first market check", () => {
   it("stays as it was when no next time is known", () => {
     expect(paperHealthSentence(waiting({ next_check_at: null }))).toBe(WAITING);
     expect(paperHealthSentence({ armed: true, state: "waiting" })).toBe(WAITING);
-    expect(paperHealthSentence(waiting({ scheduler_installed: false, scheduler_enabled: false }))).toBe(WAITING);
+    expect(paperHealthSentence(waiting({ scheduler_installed: false, scheduler_enabled: false }))).toBe("Armed on paper, not checking automatically.");
   });
 
   it("leaves every other state's sentence as it was", () => {
@@ -96,7 +96,7 @@ describe("PaperHealthDetails (Advanced) before the first market check", () => {
   it("keeps saying nothing checks the run when the hourly check is off", () => {
     render(<PaperHealthDetails health={waiting({ scheduler_installed: false, scheduler_enabled: false, next_check_at: null })} />);
     const block = screen.getByTestId("paper-run-health");
-    expect(within(block).getByText(WAITING)).toBeTruthy();
+    expect(within(block).getByText("Armed on paper, not checking automatically.")).toBeTruthy();
     expect(within(block).getByTestId("paper-nothing-checks-run").textContent).toContain(NOTHING_CHECKS_RUN);
   });
 });

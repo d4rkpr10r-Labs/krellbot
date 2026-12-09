@@ -176,7 +176,7 @@ test("A failed hourly-check install is said plainly on the status step, and the 
     "Nothing checks this run automatically yet.",
   );
   const sentence = page.getByTestId("first-run-wizard-sentence");
-  await expect(sentence).toContainText(WAITING);
+  await expect(sentence).toContainText("Armed on paper, not checking automatically.");
   await expect(sentence).not.toContainText(NEXT_CHECK);
   await renderAtBothSizes(page, testInfo, "wizard-status-hourly-check-failed", failed);
 
