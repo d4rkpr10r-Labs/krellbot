@@ -302,6 +302,10 @@ def test_a_stale_container_scheduler_has_no_next_check(home, workstation):
             NOW, NOW - 10 * 60, NOW - 10 * 60, NEXT_UTC_SLOT, id="the loop wrote 10 minutes ago: its next tick"
         ),
         pytest.param(NOW, NOW - 45 * 60, NOW - 45 * 60, None, id="the loop has been silent 45 minutes: no time"),
+        # Two heartbeat periods are 1800 seconds: one second short of them
+        # still names the tick, and silence for all of them names none.
+        pytest.param(NOW, NOW - 1799, NOW - 1799, NEXT_UTC_SLOT, id="silent 1799 seconds: its next tick"),
+        pytest.param(NOW, NOW - 1800, NOW - 1800, None, id="silent 1800 seconds: no time"),
         # 13:59 UTC: the tick ran at 13:01 and the loop last wrote at 13:45.
         pytest.param(
             NOW + 29 * 60,

@@ -19,9 +19,10 @@
  * `heartbeat_install_failed`: missed-check alerts weren't set up) is kept
  * before the enable, which clears the engine's record of it, and said on
  * the next step beside the next check time; so is that code, and only that
- * code, when the first read finds it left by an earlier Start. A request
- * that throws may still have done its work, so the scheduler is read again
- * before it counts as failed.
+ * code, whenever a read finds the check installed with it. A request that
+ * throws may still have done its work, so the scheduler is read again
+ * before it counts as failed; after an install request that threw, a task
+ * that read finds added is said to be added but not turned on.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -518,17 +519,40 @@ describe("an earlier Start's install that left its error behind", () => {
     expect(screen.queryByTestId("paper-nothing-checks-run")).toBeNull();
   });
 
-  it("is that code only: any other error on the first read may be an earlier enable's, and isn't said once the check is on", async () => {
+  it("is said with its code when the first read finds the check already on", async () => {
     onStep("start_paper");
-    const s = setup({ read: scheduler(true, false, "systemctl enable: Failed to connect to bus") });
+    // The check was turned on other than by an enable through the engine,
+    // which would have cleared its record of the error.
+    const s = setup({ read: scheduler(true, true, "heartbeat_install_failed") });
     renderWizard(s);
     await startAndReachStatus();
 
-    expect(s.calls).toEqual(["arm", "read", "enable"]);
+    expect(s.calls).toEqual(["arm", "read"]);
     await expectNextCheckSaid();
-    expect(screen.queryByTestId("first-run-wizard-hourly-check-install-error")).toBeNull();
+    expect((await installErrorLine()).textContent).toBe(
+      "The hourly check is on, but missed-check alerts couldn't be set up (heartbeat_install_failed).",
+    );
     expect(screen.queryByTestId("first-run-wizard-hourly-check-failed")).toBeNull();
+    expect(screen.queryByTestId("paper-nothing-checks-run")).toBeNull();
   });
+
+  it.each([
+    { first: "installed, not yet on", enabled: false, calls: ["arm", "read", "enable"] },
+    { first: "already on", enabled: true, calls: ["arm", "read"] },
+  ])(
+    "is that code only: any other error on the first read ($first) may be an earlier enable's, and isn't said once the check is on",
+    async ({ enabled, calls }) => {
+      onStep("start_paper");
+      const s = setup({ read: scheduler(true, enabled, "systemctl enable: Failed to connect to bus") });
+      renderWizard(s);
+      await startAndReachStatus();
+
+      expect(s.calls).toEqual(calls);
+      await expectNextCheckSaid();
+      expect(screen.queryByTestId("first-run-wizard-hourly-check-install-error")).toBeNull();
+      expect(screen.queryByTestId("first-run-wizard-hourly-check-failed")).toBeNull();
+    },
+  );
 });
 
 describe("a request whose reply was lost", () => {
@@ -561,18 +585,84 @@ describe("a request whose reply was lost", () => {
     expect(screen.queryByTestId("first-run-wizard-hourly-check-failed")).toBeNull();
   });
 
-  it("is reported with its own error when a second read says the check isn't on", async () => {
+  it("says what the install left, from a second read that says the check is on", async () => {
+    onStep("start_paper");
+    const s = setup({
+      install: new TypeError("Failed to fetch"),
+      reread: scheduler(true, true, "heartbeat_install_failed"),
+    });
+    renderWizard(s);
+    await startAndReachStatus();
+
+    expect(s.calls).toEqual(["arm", "read", "install", "read"]);
+    await expectNextCheckSaid();
+    expect((await installErrorLine()).textContent).toBe(
+      "The hourly check is on, but missed-check alerts couldn't be set up (heartbeat_install_failed).",
+    );
+    expect(screen.queryByTestId("first-run-wizard-hourly-check-failed")).toBeNull();
+  });
+
+  it("says the task was added but not turned on, with the request's own error, when a second read finds it added", async () => {
     onStep("start_paper");
     const s = setup({ install: new TypeError("Failed to fetch"), reread: scheduler(true, false), healthOn: false });
     renderWizard(s);
     await startAndReachStatus();
 
+    // The wizard doesn't go on to turn on a task whose install reply was lost.
     expect(s.calls).toEqual(["arm", "read", "install", "read"]);
     expect((await failedLine()).textContent).toBe(
-      "The hourly check couldn't be turned on: the request to add its background task failed (Failed to fetch).",
+      "The hourly check couldn't be turned on: its background task was added but not turned on (Failed to fetch).",
     );
+    expect(screen.queryByTestId("first-run-wizard-hourly-check-install-error")).toBeNull();
     expect((await screen.findByTestId("paper-nothing-checks-run")).textContent).toContain(NOTE);
   });
+
+  it("says what the install left, after the failure, when a second read finds the task added but not on", async () => {
+    onStep("start_paper");
+    const s = setup({
+      install: new TypeError("Failed to fetch"),
+      reread: scheduler(true, false, "heartbeat_install_failed"),
+      healthOn: false,
+    });
+    renderWizard(s);
+    await startAndReachStatus();
+
+    expect(s.calls).toEqual(["arm", "read", "install", "read"]);
+    const failed = await failedLine();
+    expect(failed.textContent).toBe(
+      "The hourly check couldn't be turned on: its background task was added but not turned on (Failed to fetch).",
+    );
+    const installError = await installErrorLine();
+    expect(installError.textContent).toBe("Missed-check alerts couldn't be set up either (heartbeat_install_failed).");
+    expect(failed.compareDocumentPosition(installError) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect((await screen.findByTestId("paper-nothing-checks-run")).textContent).toContain(NOTE);
+  });
+
+  it.each([
+    { second: "fails too", reread: new Error("scheduler status failed: 503") },
+    { second: "says the check isn't on", reread: scheduler(true, false, "systemctl enable: Failed to connect to bus") },
+  ])(
+    "keeps what the install said, beside the enable's own failure, when the second read $second",
+    async ({ reread }) => {
+      onStep("start_paper");
+      const s = setup({
+        install: scheduler(true, false, "heartbeat_install_failed"),
+        enable: new Error("scheduler enable failed: 502"),
+        reread,
+        healthOn: false,
+      });
+      renderWizard(s);
+      await startAndReachStatus();
+
+      expect(s.calls).toEqual(["arm", "read", "install", "enable", "read"]);
+      expect((await failedLine()).textContent).toBe(
+        "The hourly check couldn't be turned on: the request to turn its background task on failed (scheduler enable failed: 502).",
+      );
+      expect((await installErrorLine()).textContent).toBe(
+        "Missed-check alerts couldn't be set up either (heartbeat_install_failed).",
+      );
+    },
+  );
 
   it("is reported with its own error when the second read fails too", async () => {
     onStep("start_paper");

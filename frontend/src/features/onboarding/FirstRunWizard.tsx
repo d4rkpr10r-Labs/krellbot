@@ -54,9 +54,12 @@
  * install that installs but reports an error (`heartbeat_install_failed`:
  * the missed-check alerts weren't set up) is kept before the enable clears
  * the engine's record of it, and said on the status step with its code,
- * beside the next check time; so is that code when the first read finds
- * it left by an earlier Start. An install or enable whose reply is lost is
- * followed by a second read, so a request that did its work counts as on.
+ * beside the next check time; so is that code whenever a read finds the
+ * check installed with it. An install or enable whose reply is lost is
+ * followed by a second read, and the check counts as on only when that
+ * read says it is installed and enabled. After a lost install reply the
+ * wizard doesn't turn the check on, so a task the read finds added is said
+ * to be added but not turned on.
  *
  * Meet Krell (M38.19): the welcome step's secondary choice opens the
  * connect wizard (M39.11) in the wizard frame. Only Finish, which leaves the
@@ -182,8 +185,8 @@ export type HourlyCheckClient = {
  * failed, with why. Either keeps `installError`: the engine's `last_error`
  * from an install that did install, such as `heartbeat_install_failed`
  * (the tick's units are in, the missed-check alerts' aren't). It is kept
- * from the install's answer, or from the first read when an earlier
- * install left `heartbeat_install_failed`, because a successful enable
+ * from the install's answer, or from any read that shows the check
+ * installed with `heartbeat_install_failed`, because a successful enable
  * clears the engine's record of it.
  */
 type HourlyCheckOutcome =
@@ -212,6 +215,8 @@ const HOURLY_CHECK_UNREAD = "Krellbot couldn't tell whether it was already on";
 const HOURLY_CHECK_NOT_INSTALLED = "the background task wasn't installed";
 const HOURLY_CHECK_NOT_ENABLED = "the background task wasn't turned on";
 const HOURLY_CHECK_INSTALL_REQUEST_FAILED = "the request to add its background task failed";
+/** An install request that failed, though a second read found its task added. */
+const HOURLY_CHECK_ADDED_NOT_ON = "its background task was added but not turned on";
 const HOURLY_CHECK_ENABLE_REQUEST_FAILED = "the request to turn its background task on failed";
 /** Why a container scheduler that went quiet isn't on; the fix is outside the app. */
 const CONTAINER_STOPPED = "the scheduler container has stopped checking; restart it";
@@ -226,6 +231,16 @@ function hourlyCheckFailed(
 }
 
 /**
+ * `heartbeat_install_failed` when `status` says the hourly check is
+ * installed with it, else null. Only an install writes that code, and an
+ * enable or another install replaces it, so a read or answer that shows it
+ * says the missed-check alerts still aren't set up.
+ */
+function heartbeatInstallFailure(status: SchedulerStatus): string | null {
+  return status.installed && status.last_error === HEARTBEAT_INSTALL_FAILED ? HEARTBEAT_INSTALL_FAILED : null;
+}
+
+/**
  * Turn on the existing scheduler: read it, install it when it isn't
  * installed, enable it when it isn't enabled. A scheduler already on (an OS
  * one, or a container's) is left alone. A container scheduler is never
@@ -235,12 +250,15 @@ function hourlyCheckFailed(
  * engine's reason when it gives one.
  *
  * An install that installs but reports an error is kept and the enable
- * still goes ahead. So is `heartbeat_install_failed` on the first read,
- * left by an earlier install that nothing has enabled since; no other
- * error the first read shows is kept. An install or enable request that
- * throws may still have done its work (its reply was lost), so the
- * scheduler is read again: on is on, and anything else, or a read that
- * fails too, is the request's own failure.
+ * still goes ahead. Any read that shows the check installed with
+ * `heartbeat_install_failed` keeps that code too, the first read included,
+ * even when it says the check is already on; no other code a read shows is
+ * kept. An install or enable request that throws may still have done its
+ * work (its reply was lost), so the scheduler is read again: on is on, and
+ * anything else, or a read that fails too, is the request's own failure.
+ * After an install request that threw, the check isn't turned on from
+ * here: a task the second read finds added is said to be added but not
+ * turned on.
  */
 async function turnOnHourlyCheck(client: HourlyCheckClient): Promise<HourlyCheckOutcome> {
   let status: SchedulerStatus;
@@ -249,47 +267,54 @@ async function turnOnHourlyCheck(client: HourlyCheckClient): Promise<HourlyCheck
   } catch (reason) {
     return hourlyCheckFailed(HOURLY_CHECK_UNREAD, errorText(reason), null);
   }
+  // A read keeps the heartbeat's failure that an earlier install left,
+  // even when it says the check is already on. Only that code: any other
+  // error a read shows may be an earlier enable's.
+  let installError = heartbeatInstallFailure(status);
   if (status.installed && status.enabled) {
-    return { kind: "on", installError: null };
+    return { kind: "on", installError };
   }
   if (status.kind === "container") {
     return hourlyCheckFailed(CONTAINER_STOPPED, null, null);
   }
-  // An earlier Start's install can leave its heartbeat failure behind, and
-  // the enable below clears the engine's record of it, so it is kept as an
-  // install's own answer would be. Only that code: any other error here may
-  // be an earlier enable's, and this enable answers for itself.
-  let installError: string | null =
-    status.installed && !status.enabled && status.last_error === HEARTBEAT_INSTALL_FAILED
-      ? HEARTBEAT_INSTALL_FAILED
-      : null;
-  const readAgain = async (said: string, reason: unknown): Promise<HourlyCheckOutcome> => {
+  /**
+   * After a request that threw: read again. On is on. Otherwise the
+   * request's own failure stands, said as `said`, or as `saidIfAdded` when
+   * the read finds the task added.
+   */
+  const readAgain = async (reason: unknown, said: string, saidIfAdded: string): Promise<HourlyCheckOutcome> => {
+    let added = false;
     try {
       const again = await client.getScheduler();
+      installError = heartbeatInstallFailure(again) ?? installError;
       if (again.installed && again.enabled) {
         return { kind: "on", installError };
       }
+      added = again.installed;
     } catch {
       // The second read failed too: the request's own failure stands.
     }
-    return hourlyCheckFailed(said, errorText(reason), installError);
+    return hourlyCheckFailed(added ? saidIfAdded : said, errorText(reason), installError);
   };
   if (!status.installed) {
     try {
       status = await client.installScheduler();
     } catch (reason) {
-      return readAgain(HOURLY_CHECK_INSTALL_REQUEST_FAILED, reason);
+      // A task the second read finds added isn't turned on from here.
+      return readAgain(reason, HOURLY_CHECK_INSTALL_REQUEST_FAILED, HOURLY_CHECK_ADDED_NOT_ON);
     }
     if (!status.installed) {
       return hourlyCheckFailed(HOURLY_CHECK_NOT_INSTALLED, status.last_error, null);
     }
+    // Unlike a read's, the install's own answer is kept whatever its error:
+    // it is this install's, `heartbeat_install_failed` included.
     installError = status.last_error?.trim() ? status.last_error : null;
   }
   if (!status.enabled) {
     try {
       status = await client.enableScheduler();
     } catch (reason) {
-      return readAgain(HOURLY_CHECK_ENABLE_REQUEST_FAILED, reason);
+      return readAgain(reason, HOURLY_CHECK_ENABLE_REQUEST_FAILED, HOURLY_CHECK_ENABLE_REQUEST_FAILED);
     }
     if (!status.installed || !status.enabled) {
       return hourlyCheckFailed(HOURLY_CHECK_NOT_ENABLED, status.last_error, installError);
