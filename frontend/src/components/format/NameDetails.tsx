@@ -5,8 +5,9 @@
  * Contract: KRELL-SIGNAL-20261010.
  *
  * Copy copies exactly what the row shows, the way the pack library's Copy
- * does: "Copied" for a moment once the clipboard takes it, and a plain
- * line, with the value left there to select, when it can't.
+ * does: "Copied" for a moment once the clipboard takes it, in the button's
+ * name too and in a live line a screen reader reads out, and a plain line,
+ * with the value left there to select, when it can't.
  */
 import { useCallback, useEffect, useId, useRef, useState, type JSX } from "react";
 import "./NameDetails.signal.css";
@@ -90,6 +91,7 @@ export function NameDetails(props: NameDetailsProps): JSX.Element | null {
   if (rows.length === 0) {
     return null;
   }
+  const copiedRow = rows.find((row) => row.id === copied);
   return (
     <details className="kbot-name-details" data-testid={testId}>
       <summary className="kbot-name-details__toggle">Details</summary>
@@ -109,7 +111,7 @@ export function NameDetails(props: NameDetailsProps): JSX.Element | null {
                 <button
                   type="button"
                   className="kbot-name-details__copy"
-                  aria-label={`Copy ${row.term.toLowerCase()} ${row.value}`}
+                  aria-label={`${copied === row.id ? "Copied" : "Copy"} ${row.term.toLowerCase()} ${row.value}`}
                   aria-describedby={failed === row.id ? errorId : undefined}
                   onClick={() => copy(row)}
                 >
@@ -125,6 +127,10 @@ export function NameDetails(props: NameDetailsProps): JSX.Element | null {
           );
         })}
       </dl>
+      {/* Always there, so a screen reader hears it change: the button's own name change may go unsaid. */}
+      <span className="kbot-name-details__status" aria-live="polite" aria-atomic="true">
+        {copiedRow !== undefined ? `Copied ${copiedRow.term.toLowerCase()} ${copiedRow.value}` : ""}
+      </span>
     </details>
   );
 }

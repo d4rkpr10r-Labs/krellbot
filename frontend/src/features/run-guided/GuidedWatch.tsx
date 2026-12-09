@@ -702,6 +702,11 @@ export function plainClick(event: MouseEvent<HTMLAnchorElement>): boolean {
 
 export type RunsListProps = {
   runs: readonly FleetArmedDeployment[];
+  /**
+   * The engine's drafts read, so each run is named by its saved strategy's
+   * label as the watch facts name it; without it, by its id.
+   */
+  strategies?: readonly PaperArmDraftSummary[] | null;
   /** Reads each run's daily loss limit hold; without it each line reads only `entries_paused`. */
   client?: Partial<PaperDailyLossLimitClient>;
   /** Opens one run in Advanced without a reload; without it the link navigates. */
@@ -709,7 +714,7 @@ export type RunsListProps = {
 };
 
 /** Several runs going, one line each, from `GET /api/v1/paper/fleet`. */
-export function RunsList({ runs, client, onOpenRunInAdvanced }: RunsListProps): JSX.Element {
+export function RunsList({ runs, client, strategies, onOpenRunInAdvanced }: RunsListProps): JSX.Element {
   const ids = useId();
   // One hold read per run, again with each runs read.
   const holds = useLossLimitHolds(client, runs, runs);
@@ -725,7 +730,9 @@ export function RunsList({ runs, client, onOpenRunInAdvanced }: RunsListProps): 
           >
             <div className="kbot-guided-run__run-name">
               <span className="kbot-guided-run__choice-text" id={describedBy}>
-                <span className="kbot-guided-run__choice-title">{formatStrategyName(run.pack_id)}</span>
+                <span className="kbot-guided-run__choice-title">
+                  {formatStrategyName(run.pack_id, engineStrategyLabel(strategies, run.pack_id, run))}
+                </span>
                 <span className="kbot-guided-run__choice-detail">
                   {marketText(run)} · {runEntriesText(run.entries_paused, holds.get(marketKey(run)) ?? null)} ·{" "}
                   {run.last_tick_ts_ms !== null

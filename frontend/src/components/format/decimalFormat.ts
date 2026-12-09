@@ -101,7 +101,13 @@ export function groupThousands(amount: string): string {
     return amount;
   }
   const [, sign, whole, fraction] = match;
-  return `${sign}${whole.replace(/\B(?=(\d{3})+$)/g, ",")}${fraction}`;
+  // One pass over the digits: the first group takes what is left over from threes.
+  const first = whole.length % 3 || 3;
+  const groups = [whole.slice(0, first)];
+  for (let start = first; start < whole.length; start += 3) {
+    groups.push(whole.slice(start, start + 3));
+  }
+  return `${sign}${groups.join(",")}${fraction}`;
 }
 
 function withCode(amount: string, code: string): string {

@@ -1,12 +1,12 @@
 /**
- * One name for each thing (M41.15), at 1440×900 and 390×844, against the
- * real guarded workstation. The first-run wizard arms the shipped Dual moving
- * average starter on Kraken's BTC/USD (`kraken XXBTZUSD`). Home, Run (the
- * Guided watch step), Strategies and Operations then call the strategy
- * "Dual moving average" and the market "Kraken · BTC/USD". The slug and the
- * venue symbol sit only in a closed Details, one click away, and Run's cash
- * reads "1,000.00 USD", grouped. No screen scrolls sideways. The run is a
- * paper run on this computer.
+ * A strategy and a market read the same on every screen (M41.15), at
+ * 1440×900 and 390×844, against the real guarded workstation. The first-run
+ * wizard arms the shipped Dual moving average starter on Kraken's BTC/USD
+ * (`kraken XXBTZUSD`). Home, Run (the Guided watch step), Strategies and
+ * Operations then call the strategy "Dual moving average" and the market
+ * "Kraken · BTC/USD". The slug and the venue symbol sit only in a closed
+ * Details, one click away, and Run's cash reads "1,000.00 USD", grouped. No
+ * screen scrolls sideways. The run is a paper run on this computer.
  */
 import { test, expect } from "./journey-harness/journey-harness";
 import type { Locator, Page } from "@playwright/test";

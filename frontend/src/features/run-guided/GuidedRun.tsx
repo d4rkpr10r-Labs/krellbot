@@ -908,13 +908,17 @@ export function GuidedRun({
             <ul className="kbot-guided-run__packs">
               {installed.value.map((row) => {
                 const name = formatStrategyName(row.pack_id);
+                // With no name but its slug, the slug is shown once, as the name.
+                const slugOnly = name === row.pack_id;
                 return (
                   <li key={row.pack_id}>
-                    <span className={name === row.pack_id ? "kbot-guided-run__mono" : undefined}>{name}</span>
+                    <span className={slugOnly ? "kbot-guided-run__mono" : undefined}>{name}</span>
                     {row.version !== null ? (
                       <span className="kbot-guided-run__choice-detail"> {row.version}</span>
                     ) : null}
-                    <NameDetails strategyId={row.pack_id} testId={`run-guided-installed-details-${row.pack_id}`} />
+                    {slugOnly ? null : (
+                      <NameDetails strategyId={row.pack_id} testId={`run-guided-installed-details-${row.pack_id}`} />
+                    )}
                   </li>
                 );
               })}
@@ -1338,7 +1342,14 @@ export function GuidedRun({
         />
       );
     } else if (watch?.kind === "many") {
-      watchBody = <RunsList runs={watch.rows} client={paperClient} onOpenRunInAdvanced={onOpenRunInAdvanced} />;
+      watchBody = (
+        <RunsList
+          runs={watch.rows}
+          client={paperClient}
+          strategies={drafts.status === "ready" ? drafts.value : null}
+          onOpenRunInAdvanced={onOpenRunInAdvanced}
+        />
+      );
     }
     return (
       <section

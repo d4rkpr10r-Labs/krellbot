@@ -1,5 +1,5 @@
 import { formatPrice } from "../../components/format/decimalFormat";
-import { formatVenueName, humanPair } from "../../components/format/marketName";
+import { formatVenueName, humanPair, plainPair } from "../../components/format/marketName";
 import type { JournalRecordRow } from "./client";
 
 /**
@@ -49,7 +49,6 @@ const UNDONE_BECAUSE: ReadonlyMap<string, string> = new Map([
   ["user_policy_invalid", "the agent settings could not be read"],
 ]);
 
-const PAIR_SHAPE = /^[A-Za-z0-9]{2,24}(?:[-/_][A-Za-z0-9]{2,12})?$/;
 const PLAIN_DECIMAL = /^\d+(?:\.\d+)?$/;
 const PLAIN_CODE = /^[a-z0-9_]{1,64}$/;
 
@@ -66,35 +65,17 @@ function capitalised(line: string): string {
   return `${line.charAt(0).toUpperCase()}${line.slice(1)}`;
 }
 
-/** A pair as base/quote, split the way the paper engine splits it: "SOLUSD" → "SOL/USD", "XBTUSD" → "BTC/USD". */
-export function plainPair(pair: string): string {
-  if (!PAIR_SHAPE.test(pair)) {
-    return "";
-  }
-  let base = "";
-  let quote = "";
-  const separated = /^([A-Za-z0-9]+)[-/_]([A-Za-z0-9]+)$/.exec(pair);
-  if (separated !== null) {
-    [, base, quote] = separated;
-  } else {
-    const stable = ["USDT", "USDC", "USD"].find((q) => pair.endsWith(q) && pair.length > q.length);
-    if (stable !== undefined) {
-      base = pair.slice(0, -stable.length);
-      quote = stable;
-    } else if (pair.length >= 6) {
-      base = pair.slice(0, -3);
-      quote = pair.slice(-3);
-    } else {
-      return pair;
-    }
-  }
-  return `${base === "XBT" ? "BTC" : base}/${quote}`;
-}
+/**
+ * A pair as base/quote, by the one pair rule every screen uses
+ * (`components/format/marketName.ts`): "SOLUSD" → "SOL/USD", "XBTUSD" →
+ * "BTC/USD"; "" for anything that is not a plain symbol.
+ */
+export { plainPair };
 
 /**
  * "BTC/USD on Kraken", or as much of it as the receipt names. The pair and
- * the venue go by the names every other screen uses (M41.15), so Kraken's
- * `XXBTZUSD` reads "BTC/USD" here too.
+ * the venue go by the names every other screen uses (M41.15): Kraken's
+ * `XXBTZUSD` reads "BTC/USD" and `SUIUSD` reads "SUI/USD" here as on Run.
  */
 function market(venue: string, pair: string): string {
   const shownPair = humanPair({ venue, pair }) ?? plainPair(pair);

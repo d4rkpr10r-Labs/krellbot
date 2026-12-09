@@ -137,7 +137,7 @@ describe("Guided run, one decision at a time", () => {
     render(<GuidedRun {...props()} />);
     const trend = await screen.findByTestId("run-guided-strategy-rev-trend");
     expect(trend.textContent).toContain("Trend follow");
-    expect(trend.textContent).toContain("Kraken · SUIUSD · 1h");
+    expect(trend.textContent).toContain("Kraken · SUI/USD · 1h");
     const breakout = screen.getByTestId("run-guided-strategy-rev-breakout");
     expect(breakout.textContent).toContain("Coinbase · BTC/USD, Kraken · BTC/USD · 4h");
     expect(screen.queryByTestId("run-guided-strategy-rev-unchecked")).toBeNull();

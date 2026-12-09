@@ -35,6 +35,20 @@ describe("grouping a decimal string's whole part", () => {
       expect(groupThousands(exact).replaceAll(",", "")).toBe(exact);
     }
   });
+
+  it("groups a very long value in one pass, every group three digits", () => {
+    // 200,000 digits: a look-ahead from every digit to the end would take seconds here.
+    const whole = "9876543210".repeat(20_000);
+    const started = performance.now();
+    const grouped = groupThousands(`-${whole}.125`);
+    const took = performance.now() - started;
+    expect(grouped.replaceAll(",", "")).toBe(`-${whole}.125`);
+    const [first, ...rest] = grouped.slice(1, -".125".length).split(",");
+    expect(first.length).toBeGreaterThanOrEqual(1);
+    expect(first.length).toBeLessThanOrEqual(3);
+    expect(rest.every((group) => /^\d{3}$/.test(group))).toBe(true);
+    expect(took).toBeLessThan(1000);
+  });
 });
 
 describe("money on screen uses grouping separators", () => {

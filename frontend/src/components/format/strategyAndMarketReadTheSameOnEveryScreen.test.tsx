@@ -1,27 +1,40 @@
 /**
- * One name for each thing (M41.15). The shipped Dual moving average starter,
- * armed on Kraken's BTC/USD (`kraken XXBTZUSD`), has the same strategy name
- * and the same market name on every screen that names it: Run (setup and
- * watch), Strategies and Operations, as the wizard and Home already call it.
- * Its slug and its venue symbol show only inside a closed Details. Money on
- * these screens is grouped: "1,000.00 USD", not "1000.00 USD".
+ * A strategy and a market read the same on every screen (M41.15). The
+ * shipped Dual moving average starter, armed on Kraken's BTC/USD
+ * (`kraken XXBTZUSD`), has the same strategy name and the same market name
+ * on every screen that names it: Run (setup and watch), Strategies and
+ * Operations, as the wizard and Home already call it. Its slug and its venue
+ * symbol show only inside a closed Details. A starter the person saved under
+ * a name of their own keeps that name wherever it is read, and the journal
+ * splits a pair the way every other screen does. Money on these screens is
+ * grouped: "1,000.00 USD", not "1000.00 USD".
  */
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DeploymentRow, OperationsClient, OperationsViewModel } from "../../features/operations/client";
+import type {
+  DeploymentRow,
+  JournalRecordRow,
+  OperationsClient,
+  OperationsViewModel,
+} from "../../features/operations/client";
 import { OperationsView } from "../../features/operations/OperationsView";
+import { paperCommandLine } from "../../features/operations/paperCommandLine";
+import type { PackRow } from "../../features/packs/client";
 import type { FleetArmedDeployment, PaperArmDraftSummary } from "../../features/paper/client";
 import { GuidedRun, type GuidedRunProps } from "../../features/run-guided/GuidedRun";
 import { RunsList, WatchRunFacts } from "../../features/run-guided/GuidedWatch";
 import { ArmedRevisionView } from "../../features/strategies/ArmedRevisionView";
 import { StarterPicker } from "../../features/strategies/StarterPicker";
 import type { PolicyRead } from "../../features/settings/userPolicyClient";
+import { formatMarket } from "./marketName";
 
 const SLUG = "starter-dual-ma-crossover";
 const SYMBOL = "XXBTZUSD";
 const NAME = "Dual moving average";
 const MARKET = "Kraken · BTC/USD";
 const PACK_LABEL = "Dual MA crossover (educational example)";
+/** A name the person gave the starter when they saved it; it keeps the starter's id. */
+const RENAMED = "My BTC 10/30";
 
 const PACK = {
   schema_version: 1,
@@ -151,6 +164,31 @@ describe("Run's watch step", () => {
     expect(visibleText(run)).not.toContain(SLUG);
     expect(visibleText(run)).not.toContain(SYMBOL);
   });
+
+  it("names a run in the runs list by the label its saved strategy carries, as the watch facts do", () => {
+    const drafted: PaperArmDraftSummary = {
+      ...DRAFT,
+      revision_id: "rev-trend",
+      strategy_id: "my-trend",
+      label: "Trend follow",
+      pair: "SUIUSD",
+      markets: [{ venue: "kraken", pair: "SUIUSD" }],
+    };
+    const renamed: PaperArmDraftSummary = { ...DRAFT, label: RENAMED };
+    render(
+      <RunsList
+        runs={[FLEET_ROW, { ...FLEET_ROW, pair: "SUIUSD", pack_id: "my-trend", detail_href: "/?view=workstation" }]}
+        strategies={[drafted, renamed]}
+      />,
+    );
+    const trend = screen.getByTestId("run-guided-run-kraken-SUIUSD");
+    expect(visibleText(trend)).toContain("Trend follow");
+    expect(visibleText(trend)).not.toContain("my-trend");
+    expect(visibleText(trend)).toContain("Kraken · SUI/USD");
+    const starter = screen.getByTestId(`run-guided-run-kraken-${SYMBOL}`);
+    expect(visibleText(starter)).toContain(RENAMED);
+    expect(visibleText(starter)).not.toContain(NAME);
+  });
 });
 
 const POLICY: PolicyRead = {
@@ -179,10 +217,10 @@ const POLICY: PolicyRead = {
   },
 };
 
-function guidedProps(): GuidedRunProps {
+function guidedProps(drafts: PaperArmDraftSummary[] = [DRAFT], installed: PackRow[] = []): GuidedRunProps {
   return {
-    paperClient: { listOwnedDrafts: vi.fn().mockResolvedValue([DRAFT]) },
-    packsClient: { listInstalled: vi.fn().mockResolvedValue([]) },
+    paperClient: { listOwnedDrafts: vi.fn().mockResolvedValue(drafts) },
+    packsClient: { listInstalled: vi.fn().mockResolvedValue(installed) },
     libraryClient: {
       getJson: vi.fn(async (revisionId: string) => ({
         revision_id: revisionId,
@@ -199,6 +237,10 @@ function guidedProps(): GuidedRunProps {
   };
 }
 
+function next(): void {
+  fireEvent.click(screen.getByTestId("run-guided-next"));
+}
+
 describe("Run's setup steps", () => {
   it("offers the starter by its one name and its market by its one name", async () => {
     render(<GuidedRun {...guidedProps()} />);
@@ -207,6 +249,43 @@ describe("Run's setup steps", () => {
     expect(visibleText(option)).toContain(`${MARKET} · 1h`);
     expect(visibleText(option)).not.toContain(PACK_LABEL);
     expect(visibleText(option)).not.toContain(SYMBOL);
+  });
+
+  it("offers a starter the person saved under their own name by that name, and reviews it under that name", async () => {
+    // The engine lists the newest revision first; Run offers that one, which the person renamed.
+    const mine: PaperArmDraftSummary = { ...DRAFT, revision_id: "rev-mine", label: RENAMED };
+    render(<GuidedRun {...guidedProps([mine, DRAFT])} />);
+    const option = await screen.findByTestId("run-guided-strategy-rev-mine");
+    expect(visibleText(option)).toContain(RENAMED);
+    expect(visibleText(option)).not.toContain(NAME);
+    expect(screen.queryByTestId("run-guided-strategy-rev-starter")).toBeNull();
+
+    fireEvent.click(within(option).getByRole("radio"));
+    next();
+    next();
+    await waitFor(() => {
+      expect((screen.getByTestId("run-guided-next") as HTMLButtonElement).disabled).toBe(false);
+    });
+    next();
+    const review = screen.getByTestId("run-guided-review");
+    expect(visibleText(review)).toContain(RENAMED);
+    expect(visibleText(review)).not.toContain(NAME);
+    expect(visibleText(review)).toContain(MARKET);
+    expectExactOnlyInDetails(review);
+  });
+
+  it("shows an installed pack with no name but its slug once, with no Details repeating it", async () => {
+    const installed: PackRow[] = [
+      { bucket: "installed", pack_id: "launch-dca", version: "1.2.0", permissions: [], rollback_ref: null },
+      { bucket: "installed", pack_id: SLUG, version: "1.0.0", permissions: [], rollback_ref: null },
+    ];
+    render(<GuidedRun {...guidedProps([DRAFT], installed)} />);
+    const section = await screen.findByTestId("run-guided-installed");
+    const [unnamed, starter] = within(section).getAllByRole("listitem");
+    expect(unnamed.textContent?.split("launch-dca").length).toBe(2);
+    expect(unnamed.querySelector("details")).toBeNull();
+    expect(visibleText(starter)).toContain(NAME);
+    expectExactOnlyInDetails(starter);
   });
 });
 
@@ -231,6 +310,29 @@ describe("Strategies", () => {
     const facts = screen.getByTestId("strategies-armed-facts");
     expect(visibleText(facts)).toContain(MARKET);
     expectExactOnlyInDetails(facts);
+  });
+
+  it("heads a running starter the person renamed with the person's own name", () => {
+    render(
+      <ArmedRevisionView
+        armed={{
+          mode: "paper",
+          venue: "kraken",
+          pair: SYMBOL,
+          packId: SLUG,
+          label: RENAMED,
+          revision: {
+            revision_id: "rev-mine",
+            state: "deployed",
+            bytes: JSON.stringify({ ...PACK, label: RENAMED }),
+          },
+          previouslyArmed: [],
+        }}
+        onMakeCopy={vi.fn()}
+        onStartNew={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("strategies-armed-name").textContent).toBe(RENAMED);
   });
 
   it("names the starter the same way in the starter list", async () => {
@@ -305,5 +407,28 @@ describe("Operations", () => {
     expect(visibleText(identity)).toContain(NAME);
     expect(visibleText(identity)).toContain(MARKET);
     expectExactOnlyInDetails(identity);
+  });
+
+  it("names a market in the journal with the same pair as every other screen", () => {
+    for (const [venue, pair, shown] of [
+      ["kraken", SYMBOL, "BTC/USD"],
+      ["kraken", "SUIUSD", "SUI/USD"],
+      ["kraken", "XBTUSD", "BTC/USD"],
+      ["okx", "SOLUSDT", "SOL/USDT"],
+      ["coinbase", "ETH-USD", "ETH/USD"],
+    ] as const) {
+      const receipt: JournalRecordRow = {
+        ts: 1_800_000_000,
+        kind: "paper_command",
+        venue,
+        pack: SLUG,
+        bar_ts: 0,
+        mode: "paper",
+        detail: { actor: "person", mode: "paper", venue, pair, command: "disarm", code: "disarmed", outcome: "applied" },
+      };
+      const market = formatMarket({ venue, pair });
+      expect(market.endsWith(` · ${shown}`)).toBe(true);
+      expect(paperCommandLine(receipt)).toBe(`Stopped ${shown} on ${market.split(" · ")[0]} (paper)`);
+    }
   });
 });
