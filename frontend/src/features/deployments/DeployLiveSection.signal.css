@@ -1,0 +1,32 @@
+/*
+ * Deploy's live section — Signal (KRELL-SIGNAL-20261010).
+ *
+ * While live trading is not confirmed for this build, the live preflight
+ * request form and the live arm sit together in one collapsed
+ * section (M46.A3). The section is the panel: inside it the two forms are
+ * grouped by spacing, the arm's heading and a hairline divider, never by
+ * another bordered and backgrounded box. The arm's own panel chrome comes
+ * from the shell's `.kbot-shell__main section[class^="kbot-"]` rule, so the
+ * selectors below outspecify it.
+ *
+ *   line #22465D
+ */
+
+.kbot-shell__main .kbot-live-section .kbot-feature__deploy-live-arm {
+  min-width: 0;
+  padding-top: var(--space-3, 12px);
+  border-top: 1px solid var(--line, #22465d);
+}
+
+.kbot-shell__main .kbot-feature__deploy-live-arm section.kbot-feature__live-arm-confirm-root {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
+}
+
+/* A group heading inside the section, one step below a panel title. */
+.kbot-shell__main .kbot-feature__deploy-live-arm h2.kbot-feature__live-arm-confirm-root__title {
+  font-size: var(--font-size-md, 16px);
+}
