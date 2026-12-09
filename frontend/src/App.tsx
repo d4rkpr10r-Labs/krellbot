@@ -1,29 +1,35 @@
 /**
  * App root gate (M26.4).
  *
- * Cold open with an incomplete first-run wizard mounts ONLY FirstRunWizard
- * (full viewport). WorkstationShell — brand bar, Navigation, Jobs,
- * CommandPalette, AppHome cockpit, Advanced rails — stays unmounted until
- * the wizard is completed or skipped. Deep-link query params remain in the
- * URL; the shell reads them after mount (never a half-cockpit under the
- * wizard). Choose, Start paper run, and status use the existing strategy
- * and paper clients (paper arm only — no live). The wizard win screen
- * is the celebration; the shell does not toast over it. Finishing the
- * wizard arms the setup tour in the same exit; Skip setup does not (skip
- * means skip), and Workspace and the Krell welcome still offer the tour.
+ * Cold open with an incomplete first-run wizard mounts the gate, never
+ * WorkstationShell: "Connecting…" until the session's outcome is known
+ * (Reopen, below), then FirstRunWizard (full viewport), the failed-session
+ * notice, or, for a home that already holds a run or a saved strategy, the
+ * shell. WorkstationShell (brand bar, Navigation, Jobs, CommandPalette,
+ * AppHome cockpit, Advanced rails) stays unmounted while the gate or the
+ * wizard is up, until the wizard is completed or skipped. Deep-link query
+ * params remain in the URL; the shell reads them after mount (never a
+ * half-cockpit under the wizard). Choose, Start paper run, and status use
+ * the existing strategy and paper clients (paper arm only — no live). The
+ * wizard win screen is the celebration; the shell does not toast over it.
+ * Finishing the wizard arms the setup tour in the same exit; Skip setup
+ * does not (skip means skip), and Workspace and the Krell welcome still
+ * offer the tour.
  * The tour is not mounted while this wizard is up.
  * A failed session start is retried on the wizard's next action, not
  * kept until reload (KQ-04).
  *
  * Reopen: before the wizard shows, the gate waits for the session's
- * outcome ("Connecting…", within the session start's 10 s deadline;
- * `firstScreen.ts`). A browser that already has a session and a home that
- * already holds a paper run or a saved strategy opens the workspace, with
- * first-run setup recorded as done (no celebration, no tour). A browser
- * Krellbot cannot connect gets the failed-session notice Home shows too,
- * never the wizard or a retry that cannot work. A reconnect link the page
- * was opened with is redeemed here, since the shell is not mounted yet.
- * A dismissed wizard goes straight to the shell, with no extra reads.
+ * outcome ("Connecting…", `firstScreen.ts`: the session start's 10 s
+ * deadline, plus at most 3 s for the home read when the start used it up).
+ * A browser that already has a session and a home that already holds a
+ * paper run or a saved strategy opens the workspace, with first-run setup
+ * recorded as done (no celebration, no tour). A browser Krellbot cannot
+ * connect gets the failed-session notice Home shows too, never the wizard
+ * or a retry that cannot work; off loopback nothing is probed, so the
+ * wizard shows as before. A reconnect link the page was opened with is
+ * redeemed here, since the shell is not mounted yet. A dismissed wizard
+ * goes straight to the shell, with no extra reads.
  *
  * Meet Krell (M38.19): once the wizard is complete with a usable model,
  * the shell opens on the Krell tab (`?view=krell`), where Krell takes over

@@ -8,6 +8,8 @@
  *   uses the existing retry, which can redeem it;
  * - Krellbot not answering: Recover re-reads the existing session's CSRF
  *   and, when that fails, reads again why.
+ * Settings → This computer shows the same notice for the same finding, and
+ * keeps the card it always showed when the finding is not one it names.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,7 +21,7 @@ import type { StrategyClient } from "../features/strategies/client";
 const loopback = vi.hoisted(() => ({
   ensureLoopbackSession: vi.fn<() => Promise<boolean>>(),
   retryLoopbackSession: vi.fn<() => Promise<boolean>>(),
-  probeLoopbackSession: vi.fn<(budgetMs?: number) => Promise<LoopbackSessionProbe>>(),
+  probeLoopbackSession: vi.fn<(budgetMs?: number) => Promise<LoopbackSessionProbe | null>>(),
 }));
 vi.mock("../loopbackSession", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../loopbackSession")>()),
@@ -37,6 +39,7 @@ vi.mock("../session", async (importOriginal) => ({
   ...session,
 }));
 
+import { clickShellNav } from "./navTestUtils";
 import { WorkstationShell } from "./WorkstationShell";
 
 class ResizeObserverStub {
@@ -153,5 +156,41 @@ describe("Home after a failed session start", () => {
     expect(loopback.retryLoopbackSession).not.toHaveBeenCalled();
     expect(loopback.probeLoopbackSession).toHaveBeenCalledTimes(2);
     expect(screen.queryByTestId("app-home-recover-session")).toBeNull();
+  });
+});
+
+describe("Settings → This computer after a failed session start", () => {
+  async function openThisComputer(): Promise<HTMLElement> {
+    await failurePanel();
+    clickShellNav("Settings");
+    fireEvent.click(screen.getByTestId("settings-nav-computer"));
+    return screen.findByTestId("settings-session-failure");
+  }
+
+  it("shows Home's notice with no retry when this browser has no session", async () => {
+    loopback.probeLoopbackSession.mockResolvedValue("no_session");
+    renderShell();
+
+    const card = await openThisComputer();
+    expect(within(card).getByTestId("local-session-notice").getAttribute("data-session-problem")).toBe(
+      "no_session",
+    );
+    expect(within(card).getByTestId("local-session-notice-relaunch")).toBeDefined();
+    expect(within(card).getByTestId("local-session-notice-reconnect")).toBeDefined();
+    expect(within(card).getByTestId("app-home-reconnect-paste")).toBeDefined();
+    expect(within(card).queryByRole("button", { name: /recover the local session/i })).toBeNull();
+    expect(screen.queryByTestId("settings-recover-session")).toBeNull();
+    expect(loopback.retryLoopbackSession).not.toHaveBeenCalled();
+    expect(session.recoverCsrf).not.toHaveBeenCalled();
+  });
+
+  it("keeps the card it always showed while a retry can work", async () => {
+    loopback.probeLoopbackSession.mockResolvedValue("retryable");
+    renderShell();
+
+    const card = await openThisComputer();
+    expect(within(card).queryByTestId("local-session-notice")).toBeNull();
+    expect(within(card).getByTestId("settings-recover-session")).toBeDefined();
+    expect(within(card).getByTestId("settings-reconnect-paste")).toBeDefined();
   });
 });

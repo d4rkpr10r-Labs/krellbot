@@ -1,10 +1,11 @@
 /*
  * The failed-session notice — Signal (KRELL-SIGNAL-20261010).
- * Shared by Home's session-failure callout and the App gate. Plain copy on
- * the surface it sits in: no box of its own, so Home's danger rule stays
- * the only frame. Its buttons are the shared secondary pills (shell.css
- * styles them in the shell and in the gate); the token field is a 44px
- * input on --radius-field.
+ * Shared by Home's session-failure callout, Settings → This computer's
+ * failure card and the App gate. Plain copy on the surface it sits in: no
+ * box of its own, so the danger rule of Home's callout or Settings' card
+ * stays the only frame. Its buttons are the shared secondary pills
+ * (shell.css styles them in the shell and in the gate); the token field is
+ * a 44px input on --radius-field.
  */
 
 .kbot-session-notice {

@@ -5,8 +5,10 @@
  *   Krellbot is not answering yet), it keeps "Press <control> again to
  *   retry".
  * - When this browser has no session on offer, pressing again cannot work:
- *   it points to starting Krellbot again and says strategies and paper runs
- *   are kept. It never offers the retry.
+ *   it says to quit Krellbot first (Ctrl+C in its window, or close that
+ *   window), then start it again and use the page it opens or the address it
+ *   prints, and says strategies and paper runs are kept. It never offers the
+ *   retry, never says "on this computer" and never promises a new tab.
  * - The message sits in the actions row pinned to the card's foot, so it is
  *   on screen without scrolling, and nothing is saved or armed.
  */
@@ -25,8 +27,9 @@ import { FIRST_RUN_WIZARD_STORAGE_KEY } from "./firstRunWizardPersistence";
 
 const STORAGE = FIRST_RUN_WIZARD_STORAGE_KEY;
 const SESSION_LOST =
-  "This browser is no longer connected to Krellbot. Start Krellbot again the way you started it: " +
-  "it opens a new tab that is connected. Your strategies and paper runs are kept.";
+  "This browser is no longer connected to Krellbot. Quit Krellbot first: press Ctrl+C in the window " +
+  "where it is running, or close that window. Then start Krellbot again and use the page it opens or " +
+  "the address it prints. Your strategies and paper runs are kept.";
 
 class ResizeObserverStub {
   observe(): void {}
@@ -116,7 +119,7 @@ function renderWithFailedSession(
 }
 
 describe("the wizard after a session retry fails with no session on offer", () => {
-  it("points to starting Krellbot again on the choose step, instead of pressing again", async () => {
+  it("says to quit Krellbot and start it again on the choose step, instead of pressing again", async () => {
     const { strategyClient, retrySession, classifySessionFailure } = renderWithFailedSession(
       "choose",
       "no_session",
@@ -127,6 +130,7 @@ describe("the wizard after a session retry fails with no session on offer", () =
     const alert = await screen.findByTestId("first-run-wizard-choose-error");
     expect(alert.textContent).toBe(`Could not save that strategy: ${SESSION_LOST}`);
     expect(alert.textContent).not.toMatch(/again to retry/i);
+    expect(alert.textContent).not.toMatch(/on this computer|new tab/i);
     expect(alert.getAttribute("role")).toBe("alert");
     expect(screen.getByTestId("first-run-wizard-actions").contains(alert)).toBe(true);
     expect(retrySession).toHaveBeenCalledTimes(1);
@@ -136,7 +140,7 @@ describe("the wizard after a session retry fails with no session on offer", () =
     expect(readFirstRunWizardState(STORAGE)).toMatchObject({ status: "active", stepId: "choose" });
   });
 
-  it("points to starting Krellbot again on Start paper run, and arms nothing", async () => {
+  it("says to quit Krellbot and start it again on Start paper run, and arms nothing", async () => {
     const { paperClient } = renderWithFailedSession("start_paper", "no_session");
     fireEvent.click(screen.getByTestId("first-run-wizard-primary"));
 

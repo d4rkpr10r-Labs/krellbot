@@ -961,6 +961,9 @@ export function WorkstationShell({
   const [sessionProblem, setSessionProblem] = useState<LoopbackSessionProbe | null>(null);
   const sessionProblemRef = useRef<LoopbackSessionProbe | null>(null);
   sessionProblemRef.current = sessionProblem;
+  // What Home's and Settings' failure notices name; anything else is unclassified.
+  const noticeProblem =
+    sessionProblem === "no_session" || sessionProblem === "unreachable" ? sessionProblem : undefined;
   // Bumped by every session outcome, so a probe that answers after a newer
   // outcome changes nothing.
   const sessionOutcome = useRef(0);
@@ -1165,10 +1168,12 @@ export function WorkstationShell({
   }, []);
 
   /**
-   * The session is back, maybe on another engine build. The release is
-   * renewed first and at once, so every open panel drops what the old
-   * session read in the same update that takes the failure notice away: no
-   * screen shows the session back beside the old engine's answers.
+   * The session is back, maybe on another engine build. `flushSync` commits
+   * the release renewal in a render of its own, before the state updates
+   * below, which React renders together afterwards. So every open panel has
+   * dropped what the old session read before the render that takes the
+   * failure notice away: no screen shows the session back beside the old
+   * engine's answers.
    */
   const adoptRecoveredSession = useCallback((): void => {
     flushSync(() => {
@@ -1518,11 +1523,7 @@ export function WorkstationShell({
             }}
             sessionPending={!bootstrapDone}
             sessionFailed={bootstrapFailed}
-            sessionProblem={
-              sessionProblem === "no_session" || sessionProblem === "unreachable"
-                ? sessionProblem
-                : undefined
-            }
+            sessionProblem={noticeProblem}
             onRecoverSession={handleRecoverSession}
             onRedeemReconnect={
               bootstrapFailed ? handleRedeemReconnect : undefined
@@ -1545,6 +1546,7 @@ export function WorkstationShell({
             onNavigate={setActive}
             sessionPending={!bootstrapDone}
             sessionFailed={bootstrapFailed}
+            sessionProblem={noticeProblem}
             onRecoverSession={handleRecoverSession}
             onIssueReconnect={
               bootstrapDone && !bootstrapFailed

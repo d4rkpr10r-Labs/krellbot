@@ -1,10 +1,11 @@
 /**
- * Why a loopback session start failed, for the two places that say so: the
- * App gate and Home's session-failure panel.
+ * Why a loopback session start failed, for the places that say so: the App
+ * gate, the wizard's session message, and the shell's failure notices (Home
+ * and Settings → This computer).
  *
  * A start and the reading of why it failed share one deadline, the same
  * 10 s as the existing session's CSRF read: the probe gets only what is left
- * of it, so neither screen waits longer than that to say why.
+ * of it, so no screen waits longer than that to say why.
  */
 import {
   probeLoopbackSession,

@@ -4,10 +4,13 @@
  *
  * - No session (Krellbot answers, this browser has none): this browser is
  *   not connected, strategies and paper runs are kept, and two routes:
- *   start Krellbot again, or paste a reconnect token from a browser that is
- *   still connected. No retry, because none can work.
- * - Not answering: Krellbot may have been closed; one retry and the route
- *   to start it again. No token field, because nothing answers it.
+ *   quit Krellbot first and start it again, or paste a reconnect token from a
+ *   browser that is still connected. No retry, because none can work.
+ * - Not answering: Krellbot may have been closed; one retry, and the route to
+ *   quit it first if it is still open, then start it again. No token field,
+ *   because nothing answers it.
+ * - The routes hold however Krellbot runs (a launcher's window, or a tunnel
+ *   to another machine): never "on this computer", never a promised new tab.
  * - While the session has failed, Home does not pitch starting a strategy
  *   as if nothing exists.
  */
@@ -44,15 +47,17 @@ describe("Home with no session for this browser", () => {
     expect(panel.getAttribute("role")).toBe("alert");
     const text = panel.textContent ?? "";
     expect(text).toContain("This browser is not connected to Krellbot.");
-    expect(text).toContain("Krellbot is running on this computer, and your strategies and paper runs are kept.");
+    expect(text).toContain("Krellbot is running at this address, and your strategies and paper runs are kept.");
     expect(text).not.toMatch(/local session could not start/i);
   });
 
-  it("names both routes back: starting Krellbot again, and a reconnect token from Settings", () => {
+  it("names both routes back: quitting Krellbot and starting it again, and a reconnect token from Settings", () => {
     const { panel } = renderFailed("no_session");
     expect(within(panel).getByTestId("local-session-notice-relaunch").textContent).toBe(
-      "Start Krellbot again the way you started it. It opens a new tab that is connected.",
+      "Quit Krellbot first: press Ctrl+C in the window where it is running, or close that window. " +
+        "Then start Krellbot again and use the page it opens or the address it prints.",
     );
+    expect(panel.textContent).not.toMatch(/on this computer|new tab/i);
     expect(within(panel).getByTestId("local-session-notice-reconnect").textContent).toBe(
       "Or, in a browser that is still connected, open Settings → This computer, choose Show reconnect code, and paste the token here.",
     );
@@ -97,8 +102,10 @@ describe("Home when Krellbot is not answering", () => {
     expect(text).toContain("Krellbot is not answering at this address.");
     expect(text).toContain("It may have been closed.");
     expect(within(panel).getByTestId("local-session-notice-relaunch").textContent).toBe(
-      "Start Krellbot again the way you started it. It opens a new tab that is connected.",
+      "If it is still open, quit it first: press Ctrl+C in the window where it is running, or close " +
+        "that window. Then start Krellbot again and use the page it opens or the address it prints.",
     );
+    expect(text).not.toMatch(/on this computer|new tab/i);
   });
 
   it("offers one retry, which calls the existing recovery", async () => {
