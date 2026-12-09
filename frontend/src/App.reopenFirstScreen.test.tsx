@@ -4,8 +4,10 @@
  *
  * - Until the session's outcome is known: "Connecting…", never the wizard.
  * - No session for this browser: the failed-session notice with both routes
- *   back, no wizard and no retry, since none can work.
- * - Krellbot not answering: the notice with one retry, the existing one.
+ *   back (quit Krellbot, then start it again; or paste a reconnect token), no
+ *   wizard and no retry, since none can work.
+ * - Krellbot not answering: the notice with one retry, the existing one, and
+ *   the way to quit it first if it is still open.
  * - A session and a home that already holds a paper run or a saved
  *   strategy: the workspace, with first-run setup recorded done, no
  *   celebration and no tour. An empty home, or a read that fails: the wizard.
@@ -21,7 +23,7 @@ import type { LoopbackSessionProbe } from "./loopbackSession";
 const loopback = vi.hoisted(() => ({
   ensureLoopbackSession: vi.fn<() => Promise<boolean>>(),
   retryLoopbackSession: vi.fn<() => Promise<boolean>>(),
-  probeLoopbackSession: vi.fn<(budgetMs?: number) => Promise<LoopbackSessionProbe>>(),
+  probeLoopbackSession: vi.fn<(budgetMs?: number) => Promise<LoopbackSessionProbe | null>>(),
 }));
 vi.mock("./loopbackSession", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./loopbackSession")>()),
@@ -159,11 +161,13 @@ describe("a browser Krellbot cannot connect", () => {
     expect(within(gate()).getByRole("alert")).toBeDefined();
     expect(notice.textContent).toContain("This browser is not connected to Krellbot.");
     expect(notice.textContent).toContain(
-      "Krellbot is running on this computer, and your strategies and paper runs are kept.",
+      "Krellbot is running at this address, and your strategies and paper runs are kept.",
     );
     expect(screen.getByTestId("local-session-notice-relaunch").textContent).toBe(
-      "Start Krellbot again the way you started it. It opens a new tab that is connected.",
+      "Quit Krellbot first: press Ctrl+C in the window where it is running, or close that window. " +
+        "Then start Krellbot again and use the page it opens or the address it prints.",
     );
+    expect(notice.textContent).not.toMatch(/on this computer|new tab/i);
     expect(screen.getByTestId("local-session-notice-reconnect").textContent).toBe(
       "Or, in a browser that is still connected, open Settings → This computer, choose Show reconnect code, and paste the token here.",
     );
@@ -195,8 +199,10 @@ describe("a browser Krellbot cannot connect", () => {
     expect(notice.textContent).toContain("Krellbot is not answering at this address.");
     expect(notice.textContent).toContain("It may have been closed.");
     expect(screen.getByTestId("local-session-notice-relaunch").textContent).toBe(
-      "Start Krellbot again the way you started it. It opens a new tab that is connected.",
+      "If it is still open, quit it first: press Ctrl+C in the window where it is running, or close " +
+        "that window. Then start Krellbot again and use the page it opens or the address it prints.",
     );
+    expect(notice.textContent).not.toMatch(/on this computer|new tab/i);
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
       "Recover the local session",
     ]);

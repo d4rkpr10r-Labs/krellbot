@@ -5,16 +5,21 @@
  * the wizard can offer depends on whether this browser has a session and on
  * what the home already holds.
  * - Session up: a wizard left mid-way resumes. Otherwise the home is read
- *   with the paper client's existing reads (armed runs, owned drafts). A
- *   paper run or a saved strategy means setup is behind this person, so the
- *   workspace opens; an empty home, or a read that fails, opens the wizard.
+ *   with the paper client's existing reads (armed runs, owned drafts). The
+ *   first read to show a paper run or a saved strategy opens the workspace,
+ *   since setup is behind this person, without waiting for the other; an
+ *   empty home, or reads that fail or are still out at the deadline, open
+ *   the wizard.
  * - Session down: a probe says why (`explainFailedSessionStart`). No
  *   session, or nothing answering, opens the failed-session notice. A retry
  *   that can work (an unused bootstrap token is on offer), or no answer at
- *   all, opens the wizard, whose next action retries the session.
- * All of it fits in the deadline of the start that began at `startedAt`
- * (10 s, the existing session's CSRF read), so "Connecting…" never lasts
- * longer. Nothing here sends a command or touches a token.
+ *   all (a page off loopback is never probed), opens the wizard, whose next
+ *   action retries the session.
+ * The start and the probe share the deadline of the start that began at
+ * `startedAt` (10 s, the existing session's CSRF read). The home read gets
+ * what is left of it, but never less than `HOME_READ_MIN_MS`, so a start
+ * that answers just in time still gets a real read. "Connecting…" therefore
+ * lasts at most 13 s. Nothing here sends a command or touches a token.
  */
 import type { PaperArmedClient, PaperClient } from "./features/paper/client";
 import { readFirstRunWizardState } from "./features/onboarding/firstRunWizardPersistence";
@@ -34,18 +39,42 @@ export type FirstScreen =
 export type HomeReader = Pick<PaperArmedClient, "listArmed"> &
   Pick<PaperClient, "listOwnedDrafts">;
 
+/**
+ * The least time the home read gets, even when the session start used up
+ * its deadline. With the start's 10 s, "Connecting…" lasts at most 13 s.
+ */
+export const HOME_READ_MIN_MS = 3000;
+
+/**
+ * True as soon as one read shows work; false once every read has answered
+ * without any, or failed. A read that shows work wins over a slower one.
+ */
+function anyShowsWork(reads: ReadonlyArray<Promise<boolean>>): Promise<boolean> {
+  return new Promise((resolve) => {
+    let left = reads.length;
+    if (left === 0) {
+      resolve(false);
+    }
+    const done = () => {
+      left -= 1;
+      if (left === 0) {
+        resolve(false);
+      }
+    };
+    for (const read of reads) {
+      read.then((holds) => (holds ? resolve(true) : done()), done);
+    }
+  });
+}
+
 /** Whether a read that answers within `budgetMs` shows a paper run or a saved strategy. */
 async function homeHoldsWork(home: HomeReader, budgetMs: number): Promise<boolean> {
-  if (!(budgetMs > 0)) {
-    return false;
-  }
-  const reads: Promise<ReadonlyArray<PromiseSettledResult<boolean>>> = Promise.allSettled([
+  const reads = [
     (async () => (await home.listArmed()).records.length > 0)(),
     (async () => ((await home.listOwnedDrafts?.()) ?? []).length > 0)(),
-  ]);
-  // A read still out at the deadline counts as one that failed.
-  const settled = await settleWithin(reads, budgetMs, []);
-  return settled.some((read) => read.status === "fulfilled" && read.value);
+  ];
+  // Reads still out at the deadline count as ones that showed nothing.
+  return settleWithin(anyShowsWork(reads), budgetMs, false);
 }
 
 /** The first screen once this browser's session is up. */
@@ -62,9 +91,8 @@ export async function firstScreenWithSession(
     if (status === "skipped" || status === "completed") {
       return { kind: "workspace" };
     }
-    return (await homeHoldsWork(home, sessionStartBudgetLeft(startedAt)))
-      ? { kind: "workspace" }
-      : { kind: "wizard" };
+    const budget = Math.max(sessionStartBudgetLeft(startedAt), HOME_READ_MIN_MS);
+    return (await homeHoldsWork(home, budget)) ? { kind: "workspace" } : { kind: "wizard" };
   } catch {
     return { kind: "wizard" };
   }

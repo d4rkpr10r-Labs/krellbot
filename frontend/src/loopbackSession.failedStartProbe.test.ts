@@ -3,10 +3,11 @@
  *
  * - The server answers, this browser has no session and the shell offers no
  *   unused bootstrap token: "no_session".
- * - A network error, a deadline, a non-403 answer or a page that is not on
- *   loopback: "unreachable".
+ * - A network error, a deadline or a non-403 answer: "unreachable".
  * - An unused bootstrap token on offer, or a session that answers now:
  *   "retryable".
+ * - A page that is not on loopback: no answer at all (null), so the screens
+ *   keep their unexplained-failure notice.
  * The probe only reads. It never redeems, stores, replays or shows a token,
  * and it never contacts anything but this loopback page's own origin.
  */
@@ -220,12 +221,14 @@ describe("probeLoopbackSession explains a failed session start", () => {
     "http://192.168.1.20:8765/",
     "http://krellbot.local:8765/",
     "https://127.0.0.1:8765/",
-  ])("never contacts a page served from %s", async (url) => {
+  ])("never contacts or classifies a page served from %s", async (url) => {
     vi.stubGlobal("location", new URL(url));
     const calls = stubFetch(() => shellWithoutToken());
 
-    await expect(probeLoopbackSession()).resolves.toBe("unreachable");
+    await expect(probeLoopbackSession()).resolves.toBeNull();
+    await expect(probeLoopbackSession(0)).resolves.toBeNull();
     expect(calls).toEqual([]);
+    expectNothingKept();
   });
 
   it("reads the page from localhost the same way", async () => {

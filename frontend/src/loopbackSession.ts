@@ -140,10 +140,11 @@ export function retryLoopbackSession(): Promise<boolean> {
  * Why a session start failed, as far as this browser can tell:
  * - `no_session`: Krellbot answered, this browser has no session, and the
  *   shell offers no unused bootstrap token, so no retry here can work;
- * - `unreachable`: a network error, the deadline, an answer other than 403,
- *   or a page that is not on loopback, so a retry may work later;
+ * - `unreachable`: a network error, the deadline, or an answer other than
+ *   403, so a retry may work later;
  * - `retryable`: the shell still offers an unused bootstrap token, or this
  *   browser's session answers now, so a retry can work.
+ * A page off loopback (Tailscale Serve) is not classified at all.
  */
 export type LoopbackSessionProblem = "no_session" | "unreachable";
 export type LoopbackSessionProbe = LoopbackSessionProblem | "retryable";
@@ -199,11 +200,16 @@ async function readSessionProblem(signal: AbortSignal): Promise<LoopbackSessionP
  * never redeems, stores, replays or returns a token, never reads the CSRF
  * body, and contacts nothing at all off loopback or once `budgetMs` is
  * spent. At the deadline it aborts its read and answers `unreachable`.
+ * Off loopback it answers `null`: no classification, so each screen keeps
+ * the notice and controls it shows for an unexplained failure.
  */
 export function probeLoopbackSession(
   budgetMs: number = SESSION_START_DEADLINE_MS,
-): Promise<LoopbackSessionProbe> {
-  if (!(budgetMs > 0) || !onLoopbackPage()) {
+): Promise<LoopbackSessionProbe | null> {
+  if (!onLoopbackPage()) {
+    return Promise.resolve(null);
+  }
+  if (!(budgetMs > 0)) {
     return Promise.resolve("unreachable");
   }
   const controller = new AbortController();

@@ -1,24 +1,31 @@
 /**
  * Reopening the workstation returns to the existing paper run.
  *
- * A paper run is armed through the wizard, then the workstation is opened in
- * a fresh browser session (no cookies, no local storage):
- * - at 1440×900 and 390×844 it says this browser is not connected and that
- *   strategies and paper runs are kept, with both routes back on screen
- *   without scrolling, and shows neither first-run setup nor a retry;
- * - Krellbot started again on the same home opens a connected tab whose Home
- *   shows the existing run, never the wizard;
+ * A paper run is armed through the wizard, then:
+ * - a fresh browser session (no cookies, no local storage) at 1440×900 and
+ *   390×844 is told this browser is not connected and that strategies and
+ *   paper runs are kept, with both routes back (quit Krellbot first and start
+ *   it again, or paste a reconnect token) on screen without scrolling, and
+ *   sees neither first-run setup nor a retry;
+ * - Krellbot quit and started again on the same home opens a connected tab
+ *   whose Home shows the existing run, never the wizard;
+ * - the same browser, its first-run record kept but its session cookie gone,
+ *   reloaded at the same address while Krellbot still runs: Home and
+ *   Settings → This computer show the same notice, with both routes and no
+ *   retry, at 1440×900 and 390×844;
  * - a reconnect token from Settings → This computer, pasted in the fresh
  *   browser, joins it to the same run;
- * - a wizard whose session is taken by another browser points to starting
- *   Krellbot again, on screen at 390×844, instead of a retry that cannot work.
- * No fresh browser sends a command, nothing leaves loopback, and the paper
- * run is never armed a second time.
+ * - a wizard whose session is taken by another browser says to quit Krellbot
+ *   and start it again, on screen at 390×844, instead of a retry that cannot
+ *   work.
+ * No browser without a session sends a command, nothing leaves loopback, and
+ * the paper run is never armed a second time.
  */
 import {
   chromium,
   type Browser,
   type BrowserContext,
+  type Locator,
   type Page,
 } from "@playwright/test";
 import { walkFirstRunWizardToWin } from "../journeys/helpers/journey-steps";
@@ -44,13 +51,14 @@ import { spawnWorkstation } from "./workstation-harness";
 test.use({ wizardColdOpen: "fresh" });
 
 const WIZARD_KEY = "krellbot.home.firstRunWizard";
+const NOT_CONNECTED = "This browser is not connected to Krellbot.";
+const KEPT = "Krellbot is running at this address, and your strategies and paper runs are kept.";
 const RELAUNCH_ROUTE =
-  "Start Krellbot again the way you started it. It opens a new tab that is connected.";
+  "Quit Krellbot first: press Ctrl+C in the window where it is running, or close that window. " +
+  "Then start Krellbot again and use the page it opens or the address it prints.";
 const RECONNECT_ROUTE =
   "Or, in a browser that is still connected, open Settings → This computer, choose Show reconnect code, and paste the token here.";
-const SESSION_LOST =
-  "This browser is no longer connected to Krellbot. Start Krellbot again the way you started it: " +
-  "it opens a new tab that is connected. Your strategies and paper runs are kept.";
+const SESSION_LOST = `This browser is no longer connected to Krellbot. ${RELAUNCH_ROUTE} Your strategies and paper runs are kept.`;
 
 type FreshBrowser = {
   page: Page;
@@ -141,16 +149,14 @@ async function expectNotConnectedNotice(page: Page, where: string): Promise<void
     timeout: 20_000,
   });
   const notice = page.getByTestId("local-session-notice");
-  await expect(notice).toContainText("This browser is not connected to Krellbot.");
-  await expect(notice).toContainText(
-    "Krellbot is running on this computer, and your strategies and paper runs are kept.",
-  );
+  await expect(notice).toContainText(NOT_CONNECTED);
+  await expect(notice).toContainText(KEPT);
   const relaunch = page.getByTestId("local-session-notice-relaunch");
   const reconnect = page.getByTestId("local-session-notice-reconnect");
   await expect(relaunch).toHaveText(RELAUNCH_ROUTE);
   await expect(reconnect).toHaveText(RECONNECT_ROUTE);
   for (const [name, route] of [
-    ["the start-again route", relaunch],
+    ["the quit-and-start-again route", relaunch],
     ["the reconnect route", reconnect],
     ["the token field", page.getByTestId("app-home-reconnect-token-input")],
     ["Join with reconnect token", page.getByTestId("app-home-reconnect-redeem")],
@@ -173,7 +179,7 @@ async function expectNotConnectedNotice(page: Page, where: string): Promise<void
   expect(await wizardEverShown(page), `${where}: first-run setup never showed`).toBe(false);
 }
 
-test("a fresh browser is told it is not connected, and Krellbot started again opens the existing run", async ({
+test("a fresh browser is told it is not connected, and Krellbot quit and started again opens the existing run", async ({
   journey,
 }) => {
   const baseURL = journey.workstation.baseURL;
@@ -196,7 +202,13 @@ test("a fresh browser is told it is not connected, and Krellbot started again op
       await fresh.context.close();
     }
 
-    // Start Krellbot again, the way it was started: same home, a new port.
+    // Quit Krellbot first (Ctrl+C sends SIGINT), as the notice says, then
+    // start it again the way it was started: same home, a new port.
+    await journey.workstation.stop();
+    const first = journey.workstation.child();
+    if (first.exitCode === null && first.signalCode === null) {
+      await new Promise<void>((done) => first.once("exit", () => done()));
+    }
     relaunched = await spawnWorkstation(journey.workstation.homeDir, {
       port: 0,
       spawnProcess: (home, port, dist) =>
@@ -242,6 +254,68 @@ test("a fresh browser is told it is not connected, and Krellbot started again op
       }
     }
   }
+});
+
+/** The no-session notice inside `scope`: what is wrong, what is kept, both routes, no retry. */
+async function expectNoSessionNoticeIn(page: Page, scope: Locator, where: string): Promise<void> {
+  const notice = scope.getByTestId("local-session-notice");
+  await expect(notice, `${where}: says why`).toHaveAttribute("data-session-problem", "no_session", {
+    timeout: 20_000,
+  });
+  await expect(notice).toContainText(NOT_CONNECTED);
+  await expect(notice).toContainText(KEPT);
+  await expect(scope.getByTestId("local-session-notice-relaunch"), `${where}: names quitting first`).toHaveText(
+    RELAUNCH_ROUTE,
+  );
+  await expect(scope.getByTestId("local-session-notice-reconnect"), `${where}: names the token`).toHaveText(
+    RECONNECT_ROUTE,
+  );
+  await expect(scope.getByLabel("Reconnect token")).toBeVisible();
+  await expect(scope.getByRole("button", { name: "Join with reconnect token" })).toBeVisible();
+  await expect(page.getByTestId("app-home-recover-session"), `${where}: no retry`).toHaveCount(0);
+  await expect(page.getByTestId("settings-recover-session"), `${where}: no retry`).toHaveCount(0);
+  await expect(page.getByText(/Recover the local session/i)).toHaveCount(0);
+  await expect(page.getByText(/again to retry/i)).toHaveCount(0);
+}
+
+test("the same browser without its session cookie gets the not-connected notice on Home and in Settings, with no retry", async ({
+  journey,
+}) => {
+  const baseURL = journey.workstation.baseURL;
+  const page = journey.page;
+  await armThroughWizard(page, baseURL);
+  expect(
+    await page.evaluate((key) => JSON.parse(window.localStorage.getItem(key) ?? "{}").status, WIZARD_KEY),
+    "this browser keeps first-run setup recorded as done",
+  ).toBe("completed");
+  const writesWithSession = journey.guards.commands.records.length;
+
+  // The session cookie is gone; Krellbot still serves the same address.
+  await page.context().clearCookies();
+  for (const viewport of [
+    { width: 1440, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    const where = `${viewport.width}×${viewport.height}`;
+    await page.setViewportSize(viewport);
+    await page.goto(baseURL);
+    await expect(page.getByTestId("kbot-shell")).toHaveAttribute("data-bootstrap-done", "1", {
+      timeout: 20_000,
+    });
+    await expectNoSessionNoticeIn(page, page.getByTestId("app-home-session-failure"), `${where} Home`);
+    await expect(page.getByText(/Start with a free paper strategy/i)).toHaveCount(0);
+    await expect(page.getByTestId("first-run-wizard")).toHaveCount(0);
+    await expect(page.getByTestId("session-gate")).toHaveCount(0);
+
+    await page.goto(`${baseURL}?view=settings&section=computer`);
+    await expect(page.getByTestId("settings-section-computer")).toBeVisible({ timeout: 20_000 });
+    await expectNoSessionNoticeIn(page, page.getByTestId("settings-session-failure"), `${where} Settings`);
+  }
+
+  expect(
+    journey.guards.commands.records.slice(writesWithSession).map((record) => new URL(record.url).pathname),
+    "nothing is written without a session",
+  ).toEqual([]);
 });
 
 test("a reconnect token from Settings → This computer joins a fresh browser to the existing run", async ({
@@ -292,7 +366,7 @@ test("a reconnect token from Settings → This computer joins a fresh browser to
   }
 });
 
-test("a wizard whose session another browser took points to starting Krellbot again, on screen at 390×844", async ({
+test("a wizard whose session another browser took says to quit Krellbot and start it again, on screen at 390×844", async ({
   journey,
 }) => {
   const baseURL = journey.workstation.baseURL;

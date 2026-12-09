@@ -21,8 +21,8 @@
  * that exists. A failed loopback session is retried on the next action.
  * When that retry fails and this browser has no session on offer
  * (`classifySessionFailure`), pressing again cannot work: the message
- * points to starting Krellbot again instead. Every such message sits in
- * the actions row, so it is on screen without scrolling.
+ * points to quitting Krellbot and starting it again instead. Every such
+ * message sits in the actions row, so it is on screen without scrolling.
  *
  * Assumptions (F11): the status step's card states what the paper run
  * assumes, each value read from `GET /api/v1/paper/assumptions` for the
@@ -67,6 +67,7 @@ import {
   type JSX,
 } from "react";
 import type { LoopbackSessionProbe } from "../../loopbackSession";
+import { QUIT_THEN_START_AGAIN } from "../../shell/sessionRoutes";
 import { releaseCopy } from "../../release/releaseCopy";
 import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import { getCsrf } from "../../session";
@@ -266,11 +267,12 @@ export const WIZARD_PAPER_HONESTY =
 
 /**
  * After a retry fails with no session on offer, pressing again cannot work.
- * Starting Krellbot again opens a connected tab; what the home holds stays.
+ * Krellbot still answers, so it is quit before it is started again; what the
+ * home holds stays.
  */
 const WIZARD_SESSION_LOST =
-  "This browser is no longer connected to Krellbot. Start Krellbot again the way you " +
-  "started it: it opens a new tab that is connected. Your strategies and paper runs are kept.";
+  `This browser is no longer connected to Krellbot. ${QUIT_THEN_START_AGAIN} ` +
+  "Your strategies and paper runs are kept.";
 
 /** Where to go next. Each names a real workspace view or control. */
 export const WIZARD_NEXT_ACTIONS: ReadonlyArray<string> = [
@@ -457,8 +459,8 @@ export type FirstRunWizardProps = {
   /**
    * Says why a retry that began at `startedAt` failed
    * (`explainFailedSessionStart`). With no session on offer, pressing the
-   * control again cannot work, so the message points to starting Krellbot
-   * again. Omit to keep "Press … again to retry".
+   * control again cannot work, so the message points to quitting Krellbot
+   * and starting it again. Omit to keep "Press … again to retry".
    */
   classifySessionFailure?: (startedAt: number) => Promise<LoopbackSessionProbe | null>;
   /**

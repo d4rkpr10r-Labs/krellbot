@@ -8,8 +8,10 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import type { VersionClient } from "../../api/version";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import type { LoopbackSessionProblem } from "../../loopbackSession";
 import type { ReconnectIssue } from "../../session";
 import { AboutPanel } from "../../shell/AboutPanel";
+import { LocalSessionNotice } from "../../shell/LocalSessionNotice";
 import type { View } from "../../shell/Navigation";
 import { ReconnectQr } from "../../shell/ReconnectQr";
 import { releaseCopy } from "../../release/releaseCopy";
@@ -134,6 +136,12 @@ export type SettingsViewProps = {
   onNavigate: (view: View) => void;
   sessionPending?: boolean;
   sessionFailed?: boolean;
+  /**
+   * What a probe of the failed start found. The failure card then shows the
+   * shared notice, which offers only what can work; omitted, it keeps its
+   * own card.
+   */
+  sessionProblem?: LoopbackSessionProblem;
   onRecoverSession?: () => Promise<{ ok: boolean; error?: string }>;
   onIssueReconnect?: () => Promise<ReconnectIssue>;
   onRedeemReconnect?: (
@@ -154,6 +162,7 @@ export function SettingsView({
   onNavigate,
   sessionPending = false,
   sessionFailed = false,
+  sessionProblem,
   onRecoverSession,
   onIssueReconnect,
   onRedeemReconnect,
@@ -647,7 +656,21 @@ export function SettingsView({
                 The workstation binds to localhost on this machine only.
               </p>
 
-              {sessionFailed ? (
+              {sessionFailed && sessionProblem !== undefined ? (
+                // What the probe found: the notice Home and the gate show, with
+                // no retry that cannot work and the routes back that can.
+                <div
+                  className="kbot-settings__session-failure"
+                  data-testid="settings-session-failure"
+                  role="alert"
+                >
+                  <LocalSessionNotice
+                    problem={sessionProblem}
+                    onRecoverSession={onRecoverSession}
+                    onRedeemReconnect={onRedeemReconnect}
+                  />
+                </div>
+              ) : sessionFailed ? (
                 <div
                   className="kbot-settings__session-failure"
                   data-testid="settings-session-failure"

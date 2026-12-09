@@ -2,24 +2,28 @@
  * What a browser without a working local session is told, and offered.
  * Contract: KRELL-SIGNAL-20261010.
  *
- * One notice for both places that show a failed session: the App gate (a
- * browser that has not finished first-run setup) and Home's existing
- * session-failure panel (one that has). It says what a probe of the
- * failure found (`probeLoopbackSession`) and offers only what can work:
- * - no session: Krellbot answers but this browser has no session, so no
- *   retry can work. Strategies and paper runs are kept; the routes back are
- *   starting Krellbot again (it opens a connected tab) or a reconnect token
- *   from a browser that is still connected, pasted here.
- * - not answering: Krellbot may have been closed. One retry, which can work
- *   once it answers, and the route to start it again. No token field, since
- *   nothing would answer it.
- * - unclassified (no probe answer): the notice Home always showed.
+ * One notice for every place that shows a failed session: the App gate (a
+ * browser that has not finished first-run setup), Home's session-failure
+ * panel and Settings → This computer (one that has). It says what a probe of
+ * the failure found (`probeLoopbackSession`) and offers only what can work:
+ * - no session: Krellbot answers at this address but this browser has no
+ *   session, so no retry can work. Strategies and paper runs are kept; the
+ *   routes back are quitting Krellbot and starting it again, or a reconnect
+ *   token from a browser that is still connected, pasted here.
+ * - not answering: Krellbot may have been closed, or be open but hung. One
+ *   retry, which can work once it answers, and the route to quit it if it is
+ *   still open and start it again. No token field, since nothing would
+ *   answer it.
+ * - unclassified (no probe answer, or a page off loopback): the notice Home
+ *   always showed.
+ * The routes' words (`sessionRoutes.ts`) hold wherever Krellbot runs.
  *
  * It never shows, keeps or builds a link with a token: a pasted token goes
  * straight to `onRedeemReconnect`.
  */
 import { useId, useRef, useState, type JSX } from "react";
 import type { LoopbackSessionProblem } from "../loopbackSession";
+import { IF_OPEN_QUIT_THEN_START_AGAIN, QUIT_THEN_START_AGAIN } from "./sessionRoutes";
 import "./LocalSessionNotice.signal.css";
 
 export type SessionActionResult = { ok: boolean; error?: string };
@@ -32,9 +36,6 @@ export type LocalSessionNoticeProps = {
   /** Redeems a reconnect token pasted from a browser that is still connected. */
   onRedeemReconnect?: (token: string) => Promise<SessionActionResult>;
 };
-
-const RELAUNCH_ROUTE =
-  "Start Krellbot again the way you started it. It opens a new tab that is connected.";
 
 export function LocalSessionNotice({
   problem,
@@ -98,10 +99,10 @@ export function LocalSessionNotice({
         <>
           <p className="kbot-session-notice__lead">This browser is not connected to Krellbot.</p>
           <p className="kbot-session-notice__copy">
-            Krellbot is running on this computer, and your strategies and paper runs are kept.
+            Krellbot is running at this address, and your strategies and paper runs are kept.
           </p>
           <ul className="kbot-session-notice__routes">
-            <li data-testid="local-session-notice-relaunch">{RELAUNCH_ROUTE}</li>
+            <li data-testid="local-session-notice-relaunch">{QUIT_THEN_START_AGAIN}</li>
             <li data-testid="local-session-notice-reconnect">
               Or, in a browser that is still connected, open Settings → This computer, choose
               Show reconnect code, and paste the token here.
@@ -113,7 +114,7 @@ export function LocalSessionNotice({
           <p className="kbot-session-notice__lead">Krellbot is not answering at this address.</p>
           <p className="kbot-session-notice__copy">It may have been closed.</p>
           <p className="kbot-session-notice__copy" data-testid="local-session-notice-relaunch">
-            {RELAUNCH_ROUTE}
+            {IF_OPEN_QUIT_THEN_START_AGAIN}
           </p>
         </>
       ) : (
