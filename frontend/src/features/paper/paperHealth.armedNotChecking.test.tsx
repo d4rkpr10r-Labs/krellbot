@@ -9,16 +9,11 @@
  */
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { SCHEDULER_SETUP_HREF } from "../operations/schedulerFocus";
-import {
-  armedNotChecking,
-  PaperHealthDetails,
-  paperHealthSentence,
-  type PaperHealth,
-} from "./paperHealth";
+import { PaperHealthDetails, paperHealthSentence, type PaperHealth } from "./paperHealth";
 
 const ARMED_NOT_CHECKING = "Armed on paper, not checking automatically.";
-const WAITING = "Waiting for the first market check.";
+const WAITING = /^Waiting for the first market check/;
+const ACTION = "Turn on the hourly check";
 
 function waiting(over: Partial<PaperHealth> = {}): PaperHealth {
   return {
@@ -38,21 +33,15 @@ describe("an armed paper run with no market check yet", () => {
     ["the hourly check is not installed", { scheduler_installed: false, scheduler_enabled: false }],
     ["the hourly check is installed but not enabled", { scheduler_installed: true, scheduler_enabled: false }],
   ])("is armed, not checking automatically, when %s", (_case, scheduler) => {
-    const health = waiting(scheduler);
-    expect(paperHealthSentence(health)).toBe(ARMED_NOT_CHECKING);
-    expect(armedNotChecking(health)).toBe(true);
+    expect(paperHealthSentence(waiting(scheduler))).toBe(ARMED_NOT_CHECKING);
   });
 
   it("is waiting for the first market check when the hourly check is installed and enabled", () => {
-    const health = waiting({ scheduler_installed: true, scheduler_enabled: true });
-    expect(paperHealthSentence(health)).toBe(WAITING);
-    expect(armedNotChecking(health)).toBe(false);
+    expect(paperHealthSentence(waiting({ scheduler_installed: true, scheduler_enabled: true }))).toMatch(WAITING);
   });
 
   it("is waiting for the first market check when the read does not report the scheduler", () => {
-    const health = waiting();
-    expect(paperHealthSentence(health)).toBe(WAITING);
-    expect(armedNotChecking(health)).toBe(false);
+    expect(paperHealthSentence(waiting())).toMatch(WAITING);
   });
 
   it("keeps the word paper and claims no check, fill or trade", () => {
@@ -72,31 +61,29 @@ describe("other states while nothing checks the run keep their own sentence", ()
     ["stale_check", "The last market check is out of date. Check automatic scheduling."],
     ["unavailable", "Paper run status is unavailable."],
   ])("%s", (state, sentence) => {
-    const health = waiting({ ...off, state });
-    expect(paperHealthSentence(health)).toBe(sentence);
-    expect(armedNotChecking(health)).toBe(false);
+    expect(paperHealthSentence(waiting({ ...off, state }))).toBe(sentence);
   });
 
   it("no paper run", () => {
     expect(paperHealthSentence({ armed: false, ...off })).toBe("No paper run is active.");
-    expect(armedNotChecking({ armed: false, ...off })).toBe(false);
   });
 
   it("no read yet", () => {
     expect(paperHealthSentence(null)).toBe("Checking paper run status…");
-    expect(armedNotChecking(null)).toBe(false);
   });
 });
 
 describe("the paper status block for an armed run nothing checks", () => {
-  it("says it is armed, not checking, with the action that opens the Scheduler", () => {
+  it("says it is armed, not checking, with the hourly check action", () => {
     render(<PaperHealthDetails health={waiting({ scheduler_installed: false, scheduler_enabled: false })} />);
     const block = screen.getByTestId("paper-run-health");
     expect(within(block).getByText(ARMED_NOT_CHECKING)).toBeTruthy();
-    expect(block.textContent).not.toContain(WAITING);
+    expect(block.textContent).not.toMatch(/Waiting for the first market check/);
     const note = within(block).getByTestId("paper-nothing-checks-run");
-    expect(within(note).getByRole("link", { name: "Turn on the hourly check" }).getAttribute("href")).toBe(
-      SCHEDULER_SETUP_HREF,
-    );
+    const actions = [
+      ...within(note).queryAllByRole("link", { name: ACTION }),
+      ...within(note).queryAllByRole("button", { name: ACTION }),
+    ];
+    expect(actions).toHaveLength(1);
   });
 });

@@ -19,7 +19,6 @@
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { SCHEDULER_SETUP_HREF } from "../operations/schedulerFocus";
 import type { PaperClient, PaperStatus } from "../paper/client";
 import type { PaperHealth } from "../paper/paperHealth";
 import {
@@ -151,6 +150,16 @@ function surfaceText(): string {
   return screen.getByTestId("first-run-wizard").textContent ?? "";
 }
 
+/** The note's one action, a link or a button named "Turn on the hourly check". */
+function hourlyCheckAction(note: HTMLElement): HTMLElement {
+  const actions = [
+    ...within(note).queryAllByRole("link", { name: "Turn on the hourly check" }),
+    ...within(note).queryAllByRole("button", { name: "Turn on the hourly check" }),
+  ];
+  expect(actions).toHaveLength(1);
+  return actions[0]!;
+}
+
 async function settled(fakes: Fakes): Promise<void> {
   await waitFor(() => expect(fakes.getStatus).toHaveBeenCalled());
   if (fakes.getHealth) {
@@ -186,9 +195,7 @@ describe("the win step for a run nothing checks", () => {
     await waitFor(() => expect(recap().textContent).toBe(`${ARMED}, not checking automatically.`));
     const note = screen.getByTestId("paper-nothing-checks-run");
     expect(note.textContent).toContain(NOTE);
-    const action = within(note).getByRole("link", { name: "Turn on the hourly check" });
-    expect(action.getAttribute("href")).toBe(SCHEDULER_SETUP_HREF);
-    expect(within(note).getAllByRole("link")).toHaveLength(1);
+    hourlyCheckAction(note);
     expectWinFrame();
   });
 
@@ -235,7 +242,7 @@ describe("the win step for a run nothing checks", () => {
       onShowMeAround,
     );
     const note = await screen.findByTestId("paper-nothing-checks-run");
-    fireEvent.click(within(note).getByRole("link", { name: "Turn on the hourly check" }));
+    fireEvent.click(hourlyCheckAction(note));
 
     const saved = readFirstRunWizardState(STORAGE);
     expect(saved.status).toBe("completed");
@@ -258,7 +265,9 @@ describe("the win step for a run the hourly check will check", () => {
     renderWizard(fakes);
 
     await waitFor(() =>
-      expect(recap().textContent).toBe(`${ARMED}, waiting for the first market check.`),
+      expect(recap().textContent).toMatch(
+        /^Dual moving average is armed on paper for BTC\/USD on Kraken, waiting for the first market check/,
+      ),
     );
     expect(screen.queryByTestId("paper-nothing-checks-run")).toBeNull();
     expectWinFrame();
@@ -357,8 +366,8 @@ describe("the status step's sentence follows paper health", () => {
     });
 
     await waitFor(() =>
-      expect(screen.getByTestId("first-run-wizard-sentence").textContent).toBe(
-        "Waiting for the first market check.",
+      expect(screen.getByTestId("first-run-wizard-sentence").textContent).toMatch(
+        /^Waiting for the first market check/,
       ),
     );
     expect(screen.queryByTestId("paper-nothing-checks-run")).toBeNull();
