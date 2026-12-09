@@ -984,8 +984,8 @@ export function GuidedRun({
                 </label>
               );
               // The picked market's exact venue and symbol, one click away under its
-              // one name, so two markets with the same name can be told apart before
-              // arming. Outside the label, so opening Details never picks a market.
+              // one name, so the person can check what will be armed before arming.
+              // Outside the label, so opening Details never picks a market.
               return sameMarket(market, choices.market)
                 ? [
                     choice,
