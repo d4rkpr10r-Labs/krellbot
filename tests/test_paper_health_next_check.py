@@ -295,6 +295,65 @@ def test_a_stale_container_scheduler_has_no_next_check(home, workstation):
     assert body["next_check_at"] is None
 
 
+@pytest.mark.parametrize(
+    ("now", "wrote", "ticked", "expected"),
+    [
+        pytest.param(
+            NOW, NOW - 10 * 60, NOW - 10 * 60, NEXT_UTC_SLOT, id="the loop wrote 10 minutes ago: its next tick"
+        ),
+        pytest.param(NOW, NOW - 45 * 60, NOW - 45 * 60, None, id="the loop has been silent 45 minutes: no time"),
+        # 13:59 UTC: the tick ran at 13:01 and the loop last wrote at 13:45.
+        pytest.param(
+            NOW + 29 * 60,
+            NOW + 15 * 60,
+            NOW - 29 * 60,
+            NEXT_UTC_SLOT,
+            id="58 minutes after its tick, 14 after its write",
+        ),
+    ],
+)
+def test_a_container_scheduler_names_its_next_tick_only_while_its_loop_keeps_writing(
+    home, workstation, now, wrote, ticked, expected
+):
+    # The loop writes its heartbeat file at least every heartbeat period (15
+    # minutes). Status still counts it enabled for two hours after its last
+    # write, but one silent for half an hour may have stopped, so no time is
+    # named for it. The last write decides, not the last tick.
+    workstation.app.state.krellbot.clock = lambda: now
+    kb_container.write_heartbeat(home, kb_container.SchedulerHeartbeat(updated_at=wrote, last_tick=ticked))
+
+    body = workstation.health()
+
+    assert (body["scheduler_installed"], body["scheduler_enabled"]) == (True, True), "under FRESH_SECONDS it reads on"
+    assert body["next_check_at"] == expected
+
+
+def test_the_owner_file_is_read_off_the_event_loop(workstation, local_zone, monkeypatch):
+    # An owner file on a stalled network path, or a FIFO, must not block the
+    # loopback server while paper health reads it.
+    import asyncio
+
+    from krellbot.service import supervise as kb_supervise
+
+    _claimed_by_this_home(workstation, local_zone)
+    real_resolve_owner = kb_supervise.resolve_owner
+    on_the_loop: list[bool] = []
+
+    def resolve_owner(home):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_the_loop.append(False)
+        else:
+            on_the_loop.append(True)
+        return real_resolve_owner(home)
+
+    monkeypatch.setattr(kb_supervise, "resolve_owner", resolve_owner)
+
+    assert workstation.health()["next_check_at"] == NEXT_UTC_SLOT
+    assert on_the_loop == [False]
+
+
 def test_reading_it_never_installs_or_enables_the_scheduler(workstation):
     first = workstation.health()
     second = workstation.health()

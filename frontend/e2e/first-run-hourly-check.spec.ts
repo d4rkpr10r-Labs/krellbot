@@ -13,7 +13,11 @@
  * enabled: installed, enabled, and the next :01 slot as `next_check_at`
  * (pinned in tests/test_paper_health_next_check.py). Each changed screen is
  * rendered at 1440×900 and 390×844 and attached as a screenshot.
- * KRELL-SIGNAL-20261010.
+ *
+ * A failed install is said, never hidden: one that installs nothing, and
+ * one that installs the check but not its missed-check alerts (the engine's
+ * `heartbeat_install_failed`), which the enable that follows clears from the
+ * engine's record. KRELL-SIGNAL-20261010.
  */
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import { expect, test } from "./journey-harness/journey-harness";
@@ -175,6 +179,49 @@ test("A failed hourly-check install is said plainly on the status step, and the 
   await expect(sentence).toContainText(WAITING);
   await expect(sentence).not.toContainText(NEXT_CHECK);
   await renderAtBothSizes(page, testInfo, "wizard-status-hourly-check-failed", failed);
+
+  expect(schedulerUnitFiles(journey.workstation.homeDir)).toEqual([]);
+  journey.assertGuards();
+});
+
+test("An install that couldn't set up missed-check alerts is said with its code on the status step, beside the next check time", async ({
+  journey,
+}, testInfo) => {
+  const page = journey.page;
+  const scheduler = journey.guards.scheduler;
+  await healthFollowsScheduler(page, scheduler.state);
+  // The engine wrote the tick's units but not the heartbeat's, so it answers
+  // installed with the error. This spec's answer runs ahead of the harness
+  // fake, whose enable then turns the check on and clears the error, as the
+  // engine's does.
+  await page.route(
+    (url) => url.pathname === "/api/v1/scheduler/install",
+    (route) => {
+      Object.assign(scheduler.state, { installed: true, enabled: false, last_error: "heartbeat_install_failed" });
+      return route.fulfill({ json: { schema_version: "1", ...scheduler.state } });
+    },
+  );
+  const wizard = await walkToStart(page, journey.workstation.baseURL);
+  await expect(page.getByTestId("first-run-wizard-hourly-check-box")).toBeChecked();
+
+  await page.getByTestId("first-run-wizard-primary").click();
+  await expect(wizard).toHaveAttribute("data-wizard-step", "status", { timeout: 20_000 });
+  expect(scheduler.calls).toEqual([
+    { method: "GET", path: "/api/v1/scheduler" },
+    { method: "POST", path: "/api/v1/scheduler/enable" },
+  ]);
+  expect(scheduler.state).toEqual({ installed: true, enabled: true, last_error: null });
+
+  const sentence = page.getByTestId("first-run-wizard-sentence");
+  await expect(sentence).toContainText(WAITING);
+  await expect(sentence).toContainText(NEXT_CHECK);
+  const alerts = page.getByTestId("first-run-wizard-hourly-check-install-error");
+  await expect(alerts).toHaveText(
+    "The hourly check is on, but missed-check alerts couldn't be set up (heartbeat_install_failed).",
+  );
+  await expect(page.getByTestId("first-run-wizard-hourly-check-failed")).toHaveCount(0);
+  await expect(page.getByTestId("paper-nothing-checks-run")).toHaveCount(0);
+  await renderAtBothSizes(page, testInfo, "wizard-status-missed-check-alerts-not-set-up", alerts);
 
   expect(schedulerUnitFiles(journey.workstation.homeDir)).toEqual([]);
   journey.assertGuards();
