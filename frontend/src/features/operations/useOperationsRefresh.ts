@@ -8,10 +8,21 @@ const DISPLAY_TICK_MS = 1000;
 export type OperationsRefreshOptions = {
   intervalMs?: number;
   timeoutMs?: number;
+  /**
+   * The release session reads start in (`useReleasePolicy().session`). Each
+   * answer keeps the session it was read in, so the screen can tell an answer
+   * from this session from one read before a reconnect.
+   */
+  session?: number;
 };
 
 export type OperationsRefreshState = {
   view: OperationsViewModel | null;
+  /**
+   * The release session the shown `view` was read in: the session when that
+   * read started. `null` until a read has answered.
+   */
+  viewSession: number | null;
   fetchError: string | null;
   refreshing: boolean;
   lastSuccessAt: number | null;
@@ -58,6 +69,7 @@ export function useOperationsRefresh(
   const timeoutMs = options.timeoutMs ?? OPERATIONS_READ_TIMEOUT_MS;
 
   const [view, setView] = useState<OperationsViewModel | null>(null);
+  const [viewSession, setViewSession] = useState<number | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [lastSuccessAt, setLastSuccessAt] = useState<number | null>(null);
@@ -66,6 +78,9 @@ export function useOperationsRefresh(
   const seqRef = useRef(0);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(false);
+  // The release session as of the latest render: a read keeps the one it starts in.
+  const sessionRef = useRef(options.session ?? 0);
+  sessionRef.current = options.session ?? 0;
 
   // Each read is sequenced at start; only the newest read may apply its result,
   // so an older periodic read can never overwrite a newer action-triggered
@@ -73,6 +88,7 @@ export function useOperationsRefresh(
   const startRead = useCallback(async (): Promise<void> => {
     seqRef.current += 1;
     const seq = seqRef.current;
+    const session = sessionRef.current;
     inFlightRef.current = true;
     setRefreshing(true);
     try {
@@ -81,6 +97,7 @@ export function useOperationsRefresh(
         return;
       }
       setView(next);
+      setViewSession(session);
       setFetchError(null);
       setLastSuccessAt(Date.now());
     } catch (err) {
@@ -135,5 +152,5 @@ export function useOperationsRefresh(
   const lastSuccessAgeMs =
     lastSuccessAt === null ? null : Math.max(0, nowMs - lastSuccessAt);
 
-  return { view, fetchError, refreshing, lastSuccessAt, lastSuccessAgeMs, refresh };
+  return { view, viewSession, fetchError, refreshing, lastSuccessAt, lastSuccessAgeMs, refresh };
 }

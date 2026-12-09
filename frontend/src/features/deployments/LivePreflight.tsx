@@ -1,4 +1,14 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type JSX } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type JSX,
+  type ReactNode,
+} from "react";
 import {
   QUALIFIED_LIVE_VENUES,
   type QualifiedLiveVenue,
@@ -80,8 +90,23 @@ const VENUE_LIVE_STATUS: ReadonlyArray<VenueLiveStatus> = VENUE_ROWS.map((row) =
   qualified: isPreflightVenue(row.id),
 }));
 
-export function LivePreflight(): JSX.Element {
-  const releaseText = useReleaseCopy();
+/** One preflight request: the form's fields, and the engine's last answer or error. */
+type LivePreflightRequest = {
+  venue: PreflightVenue;
+  revisionId: string;
+  mode: PreflightMode;
+  result: LivePreflightResult | null;
+  errorMessage: string | null;
+  pending: boolean;
+  handleVenueChange: (event: ChangeEvent<HTMLSelectElement>) => void;
+  handleRevisionChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  handleModeChange: (event: ChangeEvent<HTMLSelectElement>) => void;
+  handleSubmit: (event: FormEvent<HTMLFormElement>) => Promise<void>;
+};
+
+const LivePreflightContext = createContext<LivePreflightRequest | null>(null);
+
+function useLivePreflightRequest(): LivePreflightRequest {
   const [venue, setVenue] = useState<PreflightVenue>("kraken");
   const [revisionId, setRevisionId] = useState("");
   const [mode, setMode] = useState<PreflightMode>("sandbox");
@@ -157,6 +182,152 @@ export function LivePreflight(): JSX.Element {
     }
   };
 
+  return {
+    venue,
+    revisionId,
+    mode,
+    result,
+    errorMessage,
+    pending,
+    handleVenueChange,
+    handleRevisionChange,
+    handleModeChange,
+    handleSubmit,
+  };
+}
+
+/**
+ * Holds Deploy's preflight request (M46.A3), so the request form can sit in
+ * the page's live section while the Live preflight panel keeps what
+ * preflight is, which venues can trade live, and the engine's answer or
+ * error in view. Mounted with the page, so leaving Deploy drops the request
+ * as before.
+ */
+export function LivePreflightProvider({ children }: { children: ReactNode }): JSX.Element {
+  const request = useLivePreflightRequest();
+  return (
+    <LivePreflightContext.Provider value={request}>{children}</LivePreflightContext.Provider>
+  );
+}
+
+function useSharedLivePreflightRequest(): LivePreflightRequest {
+  const request = useContext(LivePreflightContext);
+  if (request === null) {
+    throw new Error("The live preflight form needs a LivePreflightProvider above it.");
+  }
+  return request;
+}
+
+function PreflightRequestForm({ request }: { request: LivePreflightRequest }): JSX.Element {
+  return (
+    <form
+      className="kbot-feature__live-preflight-root__form"
+      data-testid="live-preflight-form"
+      onSubmit={(event) => {
+        void request.handleSubmit(event);
+      }}
+    >
+      <label
+        className="kbot-feature__live-preflight-root__field"
+        htmlFor="live-preflight-venue-select"
+      >
+        Venue
+        <select
+          id="live-preflight-venue-select"
+          className="kbot-feature__live-preflight-root__input"
+          data-testid="live-preflight-account"
+          value={request.venue}
+          onChange={request.handleVenueChange}
+        >
+          {QUALIFIED_LIVE_VENUES.map((id) => (
+            <option key={id} value={id}>
+              {id}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label
+        className="kbot-feature__live-preflight-root__field"
+        htmlFor="live-preflight-revision-input"
+      >
+        Revision ID
+        <input
+          id="live-preflight-revision-input"
+          className="kbot-feature__live-preflight-root__input"
+          data-testid="live-preflight-revision"
+          value={request.revisionId}
+          onChange={request.handleRevisionChange}
+        />
+      </label>
+      <label
+        className="kbot-feature__live-preflight-root__field"
+        htmlFor="live-preflight-mode-select"
+      >
+        Mode
+        <select
+          id="live-preflight-mode-select"
+          className="kbot-feature__live-preflight-root__input"
+          data-testid="live-preflight-mode"
+          value={request.mode}
+          onChange={request.handleModeChange}
+        >
+          <option value="sandbox">sandbox</option>
+          <option value="live">live</option>
+        </select>
+      </label>
+      <button
+        type="submit"
+        className="kbot-feature__live-preflight-root__action"
+        data-testid="live-preflight-submit"
+        disabled={request.pending}
+      >
+        Run preflight
+      </button>
+    </form>
+  );
+}
+
+/**
+ * The preflight request form alone, for Deploy's live section (M46.A3). It
+ * sends the same dry run; its answer and error show in the Live preflight
+ * panel, outside the section.
+ */
+export function LivePreflightForm(): JSX.Element {
+  const request = useSharedLivePreflightRequest();
+  return (
+    <div className="kbot-feature__live-preflight-root">
+      <PreflightRequestForm request={request} />
+    </div>
+  );
+}
+
+export type LivePreflightProps = {
+  /**
+   * Draws the request form in this panel, as Deploy does once the engine says
+   * the release allows live trading. With `false` the form sits in the page's
+   * live section (`LivePreflightForm`), and this panel keeps what preflight
+   * is, the venue table and the engine's answer or error.
+   */
+  formInPanel?: boolean;
+};
+
+export function LivePreflight({ formInPanel = true }: LivePreflightProps): JSX.Element {
+  const shared = useContext(LivePreflightContext);
+  if (shared === null) {
+    return (
+      <LivePreflightProvider>
+        <LivePreflightPanel formInPanel={formInPanel} />
+      </LivePreflightProvider>
+    );
+  }
+  return <LivePreflightPanel formInPanel={formInPanel} />;
+}
+
+function LivePreflightPanel({ formInPanel }: { formInPanel: boolean }): JSX.Element {
+  const releaseText = useReleaseCopy();
+  const request = useSharedLivePreflightRequest();
+  const { result, errorMessage } = request;
+
   // Verdict reinforcement only: sage for an ok verdict, coral-derived
   // for a refusal. The verbatim code label and ok flag carry the state.
   const verdictModifier =
@@ -184,69 +355,7 @@ export function LivePreflight(): JSX.Element {
         <p>Check the selected account and strategy revision. A preflight check
           cannot place an order or enable live trading.</p>
       </header>
-      <form
-        className="kbot-feature__live-preflight-root__form"
-        onSubmit={(event) => {
-          void handleSubmit(event);
-        }}
-      >
-        <label
-          className="kbot-feature__live-preflight-root__field"
-          htmlFor="live-preflight-venue-select"
-        >
-          Venue
-          <select
-            id="live-preflight-venue-select"
-            className="kbot-feature__live-preflight-root__input"
-            data-testid="live-preflight-account"
-            value={venue}
-            onChange={handleVenueChange}
-          >
-            {QUALIFIED_LIVE_VENUES.map((id) => (
-              <option key={id} value={id}>
-                {id}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label
-          className="kbot-feature__live-preflight-root__field"
-          htmlFor="live-preflight-revision-input"
-        >
-          Revision ID
-          <input
-            id="live-preflight-revision-input"
-            className="kbot-feature__live-preflight-root__input"
-            data-testid="live-preflight-revision"
-            value={revisionId}
-            onChange={handleRevisionChange}
-          />
-        </label>
-        <label
-          className="kbot-feature__live-preflight-root__field"
-          htmlFor="live-preflight-mode-select"
-        >
-          Mode
-          <select
-            id="live-preflight-mode-select"
-            className="kbot-feature__live-preflight-root__input"
-            data-testid="live-preflight-mode"
-            value={mode}
-            onChange={handleModeChange}
-          >
-            <option value="sandbox">sandbox</option>
-            <option value="live">live</option>
-          </select>
-        </label>
-        <button
-          type="submit"
-          className="kbot-feature__live-preflight-root__action"
-          data-testid="live-preflight-submit"
-          disabled={pending}
-        >
-          Run preflight
-        </button>
-      </form>
+      {formInPanel ? <PreflightRequestForm request={request} /> : null}
       <table
         className="kbot-feature__live-preflight-root__venues"
         data-testid="live-preflight-paper-only-venues"
