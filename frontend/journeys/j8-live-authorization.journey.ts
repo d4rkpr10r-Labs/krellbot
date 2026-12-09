@@ -22,8 +22,9 @@ test("J8.1 While this build is paper-only, the Live authorization panel is visib
   const page = journey.page;
   await clickNav(page, "Operations");
 
-  // M18.4: Live authorization lives under Advanced — expand before asserting.
-  await expandDisclosure(page, "ops-live-authorization-panel");
+  // M46.A3: while this build is paper-only, Live authorization sits in the
+  // collapsed "Live trading is not in this build" section. Expand it first.
+  await expandDisclosure(page, "ops-live-section");
 
   const panel = page.getByTestId("ops-live-authorization");
   await expect(panel).toBeVisible();
