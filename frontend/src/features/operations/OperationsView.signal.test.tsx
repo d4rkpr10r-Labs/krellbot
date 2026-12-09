@@ -244,7 +244,7 @@ describe("OperationsView Signal layout: deployments", () => {
     expect(card.textContent).toMatch(/active/i);
     expect(within(card).getByTestId("ops-pause-kraken-SUIUSD")).toBeDefined();
     expect(within(card).getByTestId("ops-resume-kraken-SUIUSD")).toBeDefined();
-    expect(within(card).getByTestId("ops-promote-kraken-SUIUSD")).toBeDefined();
+    expect(within(screen.getByTestId("ops-live-promote-kraken-SUIUSD")).getByTestId("ops-promote-kraken-SUIUSD")).toBeDefined();
   });
 
   it("keeps the row-scoped refused result inside the card", async () => {
@@ -268,8 +268,8 @@ describe("OperationsView Signal layout: deployments", () => {
     expect(result.textContent).toBe(
       "Refused: Live disabled — KRELLBOT_ENABLE_LIVE is not '1'; live send refused",
     );
-    const card = screen.getByTestId("ops-deployment-kraken-SUIUSD");
-    expect(card.contains(result)).toBe(true);
+    const row = screen.getByTestId("ops-live-promote-kraken-SUIUSD");
+    expect(row.contains(result)).toBe(true);
   });
 
   it("renders the no-records empty text when there are no deployments", async () => {
