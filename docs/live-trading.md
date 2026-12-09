@@ -23,9 +23,9 @@ Read [The risks](#the-risks) before you start. For a simulated run, see the
   1.0 is frozen.
 - **Every other venue** is paper-only.
 
-Today the workstation's live arm takes Kraken only. Preflight and live
-authorization accept Kraken and Coinbase. Live authorization offers BTC/USD:
-Kraken calls it `XXBTZUSD`, Coinbase `BTC-USD`.
+The workstation's preflight, live authorization, guardrails and live arm
+each take Kraken and Coinbase. Live authorization offers BTC/USD: Kraken
+calls it `XXBTZUSD`, Coinbase `BTC-USD`.
 
 ## 1. Make a trade-only key
 
@@ -94,7 +94,8 @@ runs out.
 
 ## 4. Check the guardrails
 
-**More → Deploy → Live guardrails.** Each rail shows whether it is clear:
+**More → Deploy → Live guardrails.** Choose the venue. Each rail shows
+whether it is clear:
 
 | Rail | Clear when |
 | --- | --- |
@@ -116,8 +117,8 @@ pairs beyond the one pair you granted.
 
 ## 5. Arm live
 
-**More → Deploy → Kraken live arm.** Enter the strategy's revision ID, type
-`LIVE`, and press **Arm live**. Arming refuses unless:
+**More → Deploy → Live arm.** Choose the venue, enter the strategy's
+revision ID, type `LIVE`, and press **Arm live**. Arming refuses unless:
 - your build allows live trading;
 - a grant covers this venue and pair;
 - the strategy has a stop and a max account percent;

@@ -2169,7 +2169,8 @@ def create_app(
             # grant + kill switch + env and skip stdin Type LIVE (grant
             # already required typed LIVE). Deploy/Operations confirm sends
             # typed LIVE again on the arm payload; a wrong confirmation is
-            # refused before pack/key work. Kraken-only for M20. Operator
+            # refused before pack/key work. The venue must be a qualified
+            # live venue (live_gate.WEB_LIVE_ARM_VENUES). Operator
             # user-policy deny-live still applies after the release gate so
             # a future flip cannot bypass a local deny.
             if release_policy.paper_only_release_active():
