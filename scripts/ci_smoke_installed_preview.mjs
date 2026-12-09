@@ -147,7 +147,7 @@ try {
   await wizard.getByRole('button', {name: 'Back to strategies'}).click();
   await useStarter.click();
   await primary.click();
-  await expect(wizard.getByTestId('first-run-wizard-sentence')).toContainText('Waiting for the first market check');
+  await expect(wizard.getByTestId('first-run-wizard-sentence')).toContainText('Armed on paper, not checking automatically.');
   await primary.click();
   await primary.click();
   await expect(wizard).toHaveCount(0);
