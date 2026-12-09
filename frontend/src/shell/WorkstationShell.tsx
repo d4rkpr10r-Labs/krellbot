@@ -79,9 +79,14 @@ import {
 import type { RunMode } from "../features/run-guided/runModePersistence";
 import { useRunMode } from "../features/run-guided/useRunMode";
 import { OperationsView } from "../features/operations/OperationsView";
+import { DeployLiveSection } from "../features/deployments/DeployLiveSection";
 import { LiveArmConfirm } from "../features/deployments/LiveArmConfirm";
 import { LiveGuardrails } from "../features/deployments/LiveGuardrails";
-import { LivePreflight } from "../features/deployments/LivePreflight";
+import {
+  LivePreflight,
+  LivePreflightProvider,
+} from "../features/deployments/LivePreflight";
+import { liveSectionPosture } from "../features/operations/LiveSection";
 import { createHttpClient as createOperationsHttpClient } from "../features/operations/client";
 import type {
   AlertRow,
@@ -969,6 +974,10 @@ export function WorkstationShell({
   const sessionOutcome = useRef(0);
   const releasePolicy = useReleasePolicy();
   const releaseText = releaseCopy(releasePolicy.paperOnly, releasePolicy.unverified);
+  // Deploy's live-only forms (M46.A3): in their normal places once the engine
+  // says, for this session, that the release allows live trading; otherwise
+  // together in one collapsed section, after the panels that say why.
+  const deployLivePosture = liveSectionPosture(null, releasePolicy);
   const ensureReleaseRead = releasePolicy.ensureRead;
   // A recovered or reconnected session may reach another engine build, so
   // the release flag is read again for it (and the last read is dropped).
@@ -2071,9 +2080,15 @@ export function WorkstationShell({
                 </p>
               </div>
             </div>
-            <LivePreflight />
-            <LiveGuardrails />
-            <LiveArmConfirm />
+            <LivePreflightProvider>
+              <LivePreflight formInPanel={deployLivePosture === "live_allowed"} />
+              <LiveGuardrails />
+              {deployLivePosture === "live_allowed" ? (
+                <LiveArmConfirm />
+              ) : (
+                <DeployLiveSection posture={deployLivePosture} />
+              )}
+            </LivePreflightProvider>
           </>
         ) : null}
       </main>

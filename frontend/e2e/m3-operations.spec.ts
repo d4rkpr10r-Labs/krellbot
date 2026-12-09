@@ -15,6 +15,7 @@ import {
 } from "./workstation-harness";
 import {
   clickNav,
+  expandDisclosure,
   seedDismissedFirstRunWizard,
   skipFirstRunWizard,
 } from "../journeys/helpers/journey-steps";
@@ -149,6 +150,7 @@ test("M3-GUI operations surface refuses promotion, drives pause/resume, and enga
     }
   });
 
+  await expandDisclosure(page, "ops-live-section");
   const promote = page.getByTestId("ops-promote-kraken-SUIUSD");
   await expect(promote).toBeVisible();
   const promoteRespPromise = page.waitForResponse(
