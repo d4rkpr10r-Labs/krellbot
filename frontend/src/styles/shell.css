@@ -470,14 +470,15 @@
  * The header's controls are secondary pills (header section). A
  * button drawn as a text link keeps its link look at the secondary's
  * height and label size. The first-run wizard sits outside the shell; its
- * primary and secondary buttons take these same rules. Inputs, selects and
+ * primary and secondary buttons take these same rules, and so do the
+ * session gate's (shell/SessionGate.tsx). Inputs, selects and
  * textareas keep --radius-field. e2e/one-button-look.spec.ts counts the
  * looks on the calm views.
  */
 
 /* secondary: the default ghost pill. The Jobs drawer is portaled to
  * <body>, so it names its own root (M41.3). */
-:is(.kbot-shell, .kbot-jobs__portal) button,
+:is(.kbot-shell, .kbot-jobs__portal, .kbot-session-gate) button,
 .kbot-first-run-wizard :is(.kbot-first-run-wizard__primary, .kbot-first-run-wizard__secondary) {
   display: inline-flex;
   align-items: center;
@@ -533,7 +534,8 @@
 }
 
 .kbot-shell button:hover:not(:disabled),
-.kbot-jobs__portal button:hover:not(:disabled) {
+.kbot-jobs__portal button:hover:not(:disabled),
+.kbot-session-gate button:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--seafoam) 40%, var(--line));
 }
 

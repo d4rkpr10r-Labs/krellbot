@@ -19,6 +19,10 @@
  * Start that follows it checks first. A refused repeat of that revision
  * reads as already running. Neither path sends a second arm for a run
  * that exists. A failed loopback session is retried on the next action.
+ * When that retry fails and this browser has no session on offer
+ * (`classifySessionFailure`), pressing again cannot work: the message
+ * points to starting Krellbot again instead. Every such message sits in
+ * the actions row, so it is on screen without scrolling.
  *
  * Assumptions (F11): the status step's card states what the paper run
  * assumes, each value read from `GET /api/v1/paper/assumptions` for the
@@ -58,6 +62,7 @@ import {
   useState,
   type JSX,
 } from "react";
+import type { LoopbackSessionProbe } from "../../loopbackSession";
 import { releaseCopy } from "../../release/releaseCopy";
 import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import { getCsrf } from "../../session";
@@ -250,6 +255,14 @@ const ASSUMPTION_UNAVAILABLE = "unavailable";
 export const WIZARD_PAPER_HONESTY =
   "Paper results are not evidence of live returns.";
 
+/**
+ * After a retry fails with no session on offer, pressing again cannot work.
+ * Starting Krellbot again opens a connected tab; what the home holds stays.
+ */
+const WIZARD_SESSION_LOST =
+  "This browser is no longer connected to Krellbot. Start Krellbot again the way you " +
+  "started it: it opens a new tab that is connected. Your strategies and paper runs are kept.";
+
 /** Where to go next. Each names a real workspace view or control. */
 export const WIZARD_NEXT_ACTIONS: ReadonlyArray<string> = [
   "Open Run to see each market check and any simulated fill.",
@@ -432,6 +445,13 @@ export type FirstRunWizardProps = {
    * chosen starter and venue. Omit to keep the reopen instruction.
    */
   retrySession?: () => Promise<boolean>;
+  /**
+   * Says why a retry that began at `startedAt` failed
+   * (`explainFailedSessionStart`). With no session on offer, pressing the
+   * control again cannot work, so the message points to starting Krellbot
+   * again. Omit to keep "Press … again to retry".
+   */
+  classifySessionFailure?: (startedAt: number) => Promise<LoopbackSessionProbe | null>;
   /**
    * Reads what the paper run assumes for the chosen venue and pair.
    * Defaults to `GET /api/v1/paper/assumptions` when a paper client is
@@ -673,6 +693,7 @@ export function FirstRunWizard({
   paperClient,
   sessionReady,
   retrySession,
+  classifySessionFailure,
   loadPaperAssumptions,
 }: FirstRunWizardProps): JSX.Element | null {
   const { paperOnly, unverified } = useReleasePolicy();
@@ -916,11 +937,18 @@ export function FirstRunWizard({
     if (await current) {
       return true;
     }
+    let noSessionOnOffer = false;
     if (retrySession !== undefined) {
+      const startedAt = Date.now();
       const retried = retrySession();
       session.current = retried;
       if (await retried) {
         return true;
+      }
+      try {
+        noSessionOnOffer = (await classifySessionFailure?.(startedAt)) === "no_session";
+      } catch {
+        noSessionOnOffer = false;
       }
     }
     const chosenTitle = starterTitle(starterId);
@@ -937,7 +965,9 @@ export function FirstRunWizard({
     const message =
       retrySession === undefined
         ? "The local workstation session is unavailable. Reopen the workstation and try again."
-        : `The local workstation session is unavailable. Press ${control} again to retry.`;
+        : noSessionOnOffer
+          ? WIZARD_SESSION_LOST
+          : `The local workstation session is unavailable. Press ${control} again to retry.`;
     if (kind === "choose") {
       setChooseError(`Could not save that strategy: ${message}`);
     } else if (kind === "meet") {
@@ -1547,15 +1577,6 @@ export function FirstRunWizard({
                     );
                   })}
                 </ul>
-                {chooseError !== null ? (
-                  <p
-                    className="kbot-first-run-wizard__alert"
-                    data-testid="first-run-wizard-choose-error"
-                    role="alert"
-                  >
-                    {chooseError}
-                  </p>
-                ) : null}
               </>
             ) : null}
 
@@ -1568,6 +1589,15 @@ export function FirstRunWizard({
           </WizardScrollBody>
 
           <div className="kbot-first-run-wizard__actions" data-testid="first-run-wizard-actions">
+            {isChoose && chooseError !== null ? (
+              <p
+                className="kbot-first-run-wizard__alert"
+                data-testid="first-run-wizard-choose-error"
+                role="alert"
+              >
+                {chooseError}
+              </p>
+            ) : null}
             {activeStep.id === "welcome" && !connecting && meetKrellError !== null ? (
               <p
                 className="kbot-first-run-wizard__alert"

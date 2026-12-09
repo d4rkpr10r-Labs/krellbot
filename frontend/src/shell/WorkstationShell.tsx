@@ -6,7 +6,7 @@ import {
   useState,
   type JSX,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import type { Connection } from "@xyflow/react";
 import type {
   PaperArmedRecord,
@@ -95,7 +95,13 @@ import { SettingsView } from "../features/settings/SettingsView";
 import { KrellConversationProvider } from "../features/krell/KrellConversationProvider";
 import { AskKrellButton, KrellSidePanel, useKrellSheet } from "../features/krell/KrellSidePanel";
 import { focusKrellComposer, KrellView } from "../features/krell/KrellView";
-import { ensureLoopbackSession } from "../loopbackSession";
+import {
+  ensureLoopbackSession,
+  retryLoopbackSession,
+  type LoopbackSessionProbe,
+} from "../loopbackSession";
+import { consumeReconnectLink } from "../reconnectLink";
+import { explainFailedSessionStart } from "../sessionStartProblem";
 import {
   issueReconnectToken,
   recoverCsrf,
@@ -187,22 +193,6 @@ function syntheticWorkloadNodes(): ReadonlyArray<GraphCanvasNode> {
 
 function workloadOnlyNodes(): ReadonlyArray<GraphCanvasNode> {
   return syntheticWorkloadNodes();
-}
-
-/** Read and strip `?reconnect=` from the URL (second-browser local re-pair). */
-function consumeReconnectToken(): string | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  const url = new URL(window.location.href);
-  const token = url.searchParams.get("reconnect");
-  if (token === null || !token.trim()) {
-    return null;
-  }
-  url.searchParams.delete("reconnect");
-  const next = `${url.pathname}${url.search}${url.hash}`;
-  window.history.replaceState(window.history.state, "", next);
-  return token.trim();
 }
 
 export type WorkstationShellProps = {
@@ -967,6 +957,13 @@ export function WorkstationShell({
 
   const [bootstrapDone, setBootstrapDone] = useState(false);
   const [bootstrapFailed, setBootstrapFailed] = useState(false);
+  // What a probe of the failed start found; null while there is no answer.
+  const [sessionProblem, setSessionProblem] = useState<LoopbackSessionProbe | null>(null);
+  const sessionProblemRef = useRef<LoopbackSessionProbe | null>(null);
+  sessionProblemRef.current = sessionProblem;
+  // Bumped by every session outcome, so a probe that answers after a newer
+  // outcome changes nothing.
+  const sessionOutcome = useRef(0);
   const releasePolicy = useReleasePolicy();
   const releaseText = releaseCopy(releasePolicy.paperOnly, releasePolicy.unverified);
   const ensureReleaseRead = releasePolicy.ensureRead;
@@ -1158,25 +1155,61 @@ export function WorkstationShell({
     setInspectorSelection(alert === null ? null : selectionFromAlert(alert));
   }, []);
 
+  /** Say why the session is down; dropped if a newer outcome lands first. */
+  const explainSessionFailure = useCallback(async (startedAt: number): Promise<void> => {
+    const outcome = sessionOutcome.current;
+    const problem = await explainFailedSessionStart(startedAt);
+    if (outcome === sessionOutcome.current) {
+      setSessionProblem(problem);
+    }
+  }, []);
+
+  /**
+   * The session is back, maybe on another engine build. The release is
+   * renewed first and at once, so every open panel drops what the old
+   * session read in the same update that takes the failure notice away: no
+   * screen shows the session back beside the old engine's answers.
+   */
+  const adoptRecoveredSession = useCallback((): void => {
+    flushSync(() => {
+      renewReleaseSession.current();
+    });
+    sessionOutcome.current += 1;
+    setSessionProblem(null);
+    setBootstrapFailed(false);
+    setBootstrapDone(true);
+  }, []);
+
   const handleRecoverSession = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
-    // Only existing-session recovery: never replay the consumed bootstrap token.
+    // Existing-session recovery, which never replays a bootstrap token the
+    // server has already accepted. Only when a probe found a retry that can
+    // work (a fresh read of the shell still offers its unused bootstrap token,
+    // or this browser's session answers now) does it take the wizard's retry,
+    // which can redeem that unused token.
+    const startedAt = Date.now();
+    let result: { ok: boolean; error?: string };
     try {
-      const ok = await recoverCsrf();
+      const ok =
+        sessionProblemRef.current === "retryable"
+          ? await retryLoopbackSession()
+          : await recoverCsrf();
       if (ok) {
-        renewReleaseSession.current();
-        setBootstrapFailed(false);
+        adoptRecoveredSession();
         return { ok: true };
       }
-      return {
+      result = {
         ok: false,
         error: navigator.onLine
           ? "recovery refused"
           : "recovery refused: browser is offline; reconnect and retry",
       };
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      result = { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
-  }, []);
+    // Still down: read again why, so the notice offers only what can work.
+    void explainSessionFailure(startedAt);
+    return result;
+  }, [adoptRecoveredSession, explainSessionFailure]);
 
   const handleIssueReconnect = useCallback(async (): Promise<ReconnectIssue> => {
     return issueReconnectToken();
@@ -1186,35 +1219,47 @@ export function WorkstationShell({
     async (token: string): Promise<{ ok: boolean; error?: string }> => {
       try {
         await redeemReconnectToken(token);
-        renewReleaseSession.current();
-        setBootstrapFailed(false);
-        setBootstrapDone(true);
-        return { ok: true };
       } catch (error) {
         return {
           ok: false,
           error: error instanceof Error ? error.message : String(error),
         };
       }
+      adoptRecoveredSession();
+      return { ok: true };
     },
-    [],
+    [adoptRecoveredSession],
   );
 
   useEffect(() => {
-    const reconnect = consumeReconnectToken();
+    let cancelled = false;
+    // The start and the reading of why it failed share one deadline. Home
+    // keeps its pending note until it can say why, then shows the failure.
+    const startedAt = Date.now();
+    const settleFailed = async (): Promise<void> => {
+      const problem = await explainFailedSessionStart(startedAt);
+      if (cancelled) {
+        return;
+      }
+      sessionOutcome.current += 1;
+      setSessionProblem(problem);
+      setBootstrapDone(true);
+      setBootstrapFailed(true);
+    };
+
+    const reconnect = consumeReconnectLink();
     if (reconnect) {
-      let cancelled = false;
       void redeemReconnectToken(reconnect)
         .then(() => {
           if (!cancelled) {
+            sessionOutcome.current += 1;
             setBootstrapDone(true);
             setBootstrapFailed(false);
           }
         })
         .catch(() => {
           if (!cancelled) {
-            setBootstrapDone(true);
-            setBootstrapFailed(true);
+            void settleFailed();
           }
         });
       return () => {
@@ -1224,15 +1269,16 @@ export function WorkstationShell({
 
     // Same one-shot redeem the wizard starts. A reload with the meta
     // already spent recovers CSRF. Failure still mounts the shell.
-    let cancelled = false;
     void ensureLoopbackSession().then((ok) => {
       if (cancelled) {
         return;
       }
-      setBootstrapDone(true);
-      if (!ok) {
-        setBootstrapFailed(true);
+      if (ok) {
+        sessionOutcome.current += 1;
+        setBootstrapDone(true);
+        return;
       }
+      void settleFailed();
     });
     return () => {
       cancelled = true;
@@ -1472,6 +1518,11 @@ export function WorkstationShell({
             }}
             sessionPending={!bootstrapDone}
             sessionFailed={bootstrapFailed}
+            sessionProblem={
+              sessionProblem === "no_session" || sessionProblem === "unreachable"
+                ? sessionProblem
+                : undefined
+            }
             onRecoverSession={handleRecoverSession}
             onRedeemReconnect={
               bootstrapFailed ? handleRedeemReconnect : undefined
