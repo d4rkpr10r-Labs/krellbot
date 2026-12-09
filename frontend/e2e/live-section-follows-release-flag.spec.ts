@@ -30,6 +30,8 @@ const DEPLOY_CONTENTS = "The live preflight form and the live arm.";
 const ARM_HEADING = /^(Kraken live arm|Live arm)$/;
 const OPS_SUB_GROUPED =
   "Live status, kill switch, and deployment controls first. Scheduler, notifications, and journal stay under Advanced.";
+/** What Operations' Live status leads with while Krellbot is checking. */
+const STATUS_CHECKING = "Live trading stays off until Krellbot confirms what this release allows.";
 
 const VIEWPORTS = [
   { name: "1440×900", width: 1440, height: 900 },
@@ -162,6 +164,18 @@ async function expectOperationsGrouped(page: Page, title: string, summary: strin
 }
 
 /** Deploy's two live-only forms sit, collapsed, in the one section; the arm stays disabled. */
+/**
+ * Operations' Live status says what its section heading says: Krellbot is
+ * checking. The engine is a paper-only build and Operations' own read says
+ * so, but the release read has not answered since the reconnect, so the
+ * status makes no paper-only claim.
+ */
+async function expectLiveStatusChecking(page: Page): Promise<void> {
+  const status = page.getByTestId("ops-live-status");
+  await expect(status).toContainText(STATUS_CHECKING);
+  await expect(status).not.toContainText(/paper[- ]only/i);
+}
+
 async function expectDeployGrouped(page: Page, title: string, summary: string, width: number): Promise<void> {
   await clickNav(page, "Deploy");
   await expect(page.getByTestId("live-preflight-panel")).toBeVisible();
@@ -406,6 +420,7 @@ for (const viewport of VIEWPORTS) {
 
     const opsSummary = `Promote to live candidate, Live authorization and the link to Deploy. ${UNCONFIRMED_NOTE}`;
     await expectOperationsGrouped(page, UNCONFIRMED_HEADING, opsSummary, viewport.width);
+    await expectLiveStatusChecking(page);
     await expectDeployGrouped(page, UNCONFIRMED_HEADING, `${DEPLOY_CONTENTS} ${UNCONFIRMED_NOTE}`, viewport.width);
     await expect(page.getByTestId("live-arm-confirm-unverified")).toHaveCount(1);
     await expect(page.getByTestId("live-preflight-venue-kraken")).not.toContainText("paper-only");
@@ -428,6 +443,7 @@ for (const viewport of VIEWPORTS) {
 
     const opsSummary = `Promote to live candidate, Live authorization and the link to Deploy. ${UNCONFIRMED_NOTE}`;
     await expectOperationsGrouped(page, UNCONFIRMED_HEADING, opsSummary, viewport.width);
+    await expectLiveStatusChecking(page);
     await expectDeployGrouped(page, UNCONFIRMED_HEADING, `${DEPLOY_CONTENTS} ${UNCONFIRMED_NOTE}`, viewport.width);
     await expect(page.getByTestId("live-arm-confirm-unverified")).toHaveCount(1);
     await expect(page.getByTestId("live-preflight-venue-kraken")).not.toContainText("paper-only");

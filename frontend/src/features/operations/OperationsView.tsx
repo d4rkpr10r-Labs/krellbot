@@ -7,7 +7,7 @@ import {
   type JSX,
 } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
-import { paperOnlyFromPolicy, releaseCopy, type ReleaseCopy } from "../../release/releaseCopy";
+import { releaseCopy, type ReleaseCopy } from "../../release/releaseCopy";
 import { ReleasePolicyScope, useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import "./OperationsView.signal.css";
 import { ALERTS_FILTER_STORAGE_KEY, AlertsFilter } from "./AlertsFilter";
@@ -23,7 +23,7 @@ import { summarizeAlertCode } from "./alertCodeLabel";
 import type { AlertRow, DeploymentRow, OperationsClient, OperationsViewModel } from "./client";
 import { summarizeAlertSeverity } from "./alertSeverityLabel";
 import { LiveAuthorizationPanel } from "./LiveAuthorizationPanel";
-import { LiveSection, liveSectionPosture } from "./LiveSection";
+import { LiveSection, liveSectionPosture, type LiveSectionPosture } from "./LiveSection";
 import { NotificationsPanel } from "./NotificationsPanel";
 import {
   createNotificationsHttpClient,
@@ -52,6 +52,12 @@ import {
 const NO_GRANTS_BANNER =
   "No operator grant is on file.";
 const PROMO_DEFERRED_TEXT = "Changing settings or adding an operator grant cannot enable live orders.";
+// Live status while its read is from before Krellbot reconnected and the
+// release it reached allows live trading: nothing is known yet about that engine.
+const LIVE_STATUS_UNREAD_SINCE_RECONNECT =
+  "Since Krellbot reconnected, it has not read whether live trading is turned on for this workstation.";
+// Labels the grants that a read from before the reconnect showed.
+const READ_BEFORE_RECONNECT_LABEL = "Read before Krellbot reconnected:";
 const KILL_RELEASED_TEXT = "Kill switch: released";
 const KILL_HELPER =
   "Engaging stops new entries. Strategy exits and protective stops keep running. Engaging it does not sell or disarm.";
@@ -257,11 +263,41 @@ function distinctModes(
   return modes;
 }
 
+/**
+ * Live status. A read from the current session shows its own facts. A read
+ * taken before Krellbot reconnected says nothing about the engine it reached
+ * (M46.A3): Live status leads with what the current session says, the posture
+ * the live section follows, and keeps the grants that read showed only under
+ * a label that says when they were read.
+ */
 function renderLiveBanner(
   live: OperationsViewModel["live"],
   releaseText: ReleaseCopy,
+  posture: LiveSectionPosture,
+  readBeforeReconnect: boolean,
 ): JSX.Element {
   const { live_enabled, authorized } = live;
+  if (readBeforeReconnect) {
+    // That read listed its grants only while live trading was turned on.
+    const grantsShown = live_enabled ? authorized : [];
+    return (
+      <p data-testid="ops-live-status">
+        <span>
+          {posture === "live_allowed" ? LIVE_STATUS_UNREAD_SINCE_RECONNECT : releaseText.opsLiveOffBanner}
+        </span>
+        {grantsShown.length > 0 ? (
+          <>
+            {" "}
+            <span data-testid="ops-live-status-before-reconnect">
+              {READ_BEFORE_RECONNECT_LABEL} stored operator grants for{" "}
+              {grantsShown.map((g: { venue: string; pair: string }) => `${g.venue} ${g.pair}`).join(", ")}.
+            </span>
+          </>
+        ) : null}
+        <span> {PROMO_DEFERRED_TEXT}</span>
+      </p>
+    );
+  }
   if (!live_enabled) {
     return (
       <p data-testid="ops-live-status">
@@ -537,30 +573,27 @@ export function OperationsView({
   const modes = distinctModes(view.deployments);
   // While a paper run is armed, nothing else checks it on its own (M39.38).
   const paperArmed = view.deployments.some((deployment) => deployment.mode === "paper");
-  // The engine's own live block says which release this is; the panels
-  // below follow the same read.
-  const paperOnly = paperOnlyFromPolicy(view.live.release_policy, outerRelease.paperOnly);
-  // Unverified only when this read did not say and the shell has not read the
-  // release since it reconnected.
-  const releaseUnverified =
-    view.live.release_policy !== "paper_only" &&
-    view.live.release_policy !== "live_allowed" &&
-    outerRelease.unverified;
-  const releaseText = releaseCopy(paperOnly, releaseUnverified);
   // Where the live-only controls sit (M46.A3): in their normal place once the
   // engine says, for the current session, that the release allows live
   // trading; otherwise together in one collapsed section. This read's own
   // answer decides only when it was read in the current release session and
   // the engine has answered the release read for that session; else the
   // release read decides, which is paper-only until the engine answers and
-  // claims neither posture from a reconnect until it answers again. The copy
-  // above keeps showing this read's facts, with the stale warning when a
-  // refresh fails.
+  // claims neither posture from a reconnect until it answers again.
   const livePosture = liveSectionPosture(
     { releasePolicy: view.live.release_policy, session: viewSession },
     outerRelease,
   );
   const liveInPlace = livePosture === "live_allowed";
+  // The page's release copy, and the panels below, follow that same answer,
+  // so the section's heading, Live status and the summaries say one thing.
+  const paperOnly = !liveInPlace;
+  const releaseUnverified = livePosture === "unconfirmed";
+  const releaseText = releaseCopy(paperOnly, releaseUnverified);
+  // This read was taken before Krellbot reconnected, and may still be on
+  // screen while a refresh is on its way or after one fails: Live status
+  // labels what it keeps from it.
+  const readBeforeReconnect = viewSession !== outerRelease.session;
   // A Promote error keeps the section open, so it is seen and announced.
   const liveSectionHoldsError = view.deployments.some((deployment: DeploymentRow) =>
     Boolean(promoteErrors[promoteButtonId(deployment.venue, deployment.pair)]),
@@ -669,7 +702,7 @@ export function OperationsView({
             aria-label="Live status"
           >
             <h3 className="kbot-ops__panel-title">Live status</h3>
-            {renderLiveBanner(view.live, releaseText)}
+            {renderLiveBanner(view.live, releaseText, livePosture, readBeforeReconnect)}
             {liveInPlace ? deployHandoff : null}
           </section>
 

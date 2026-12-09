@@ -77,6 +77,19 @@ const OPS_SUB_IN_PLACE =
 const OPS_SUB_GROUPED =
   "Live status, kill switch, and deployment controls first. Scheduler, notifications, and journal stay under Advanced.";
 
+/** What Live status leads with while the release is paper-only, and while Krellbot is checking. */
+const STATUS_PAPER_ONLY = "Live trading is disabled in this paper-only release.";
+const STATUS_CHECKING = "Live trading stays off until Krellbot confirms what this release allows.";
+/** What Live status leads with once the new session allows live trading, before Operations reads it. */
+const STATUS_LIVE_UNREAD =
+  "Since Krellbot reconnected, it has not read whether live trading is turned on for this workstation.";
+/** A grant Operations showed before the reconnect, under its label. */
+const GRANT_READ_BEFORE_RECONNECT = "Read before Krellbot reconnected: stored operator grants for kraken SUIUSD.";
+/** Live status always ends with this. */
+const PROMO_DEFERRED = "Changing settings or adding an operator grant cannot enable live orders.";
+/** What the paper-only copy says on Operations, and no other set says. */
+const PAPER_ONLY_CLAIM = /paper[- ]only|paper ticks only|live trading unavailable/i;
+
 const ENGINE_PAPER_MESSAGE =
   "v0.9.7 is a paper-only release: live order send is disabled regardless of environment, stored keys, or authorization.";
 const ENGINE_LIVE_MESSAGE =
@@ -132,7 +145,14 @@ const DEPLOYMENT: DeploymentRow = {
   promotion: { available: false, code: "live_promotion_owner_deferred" },
 };
 
-function operationsView(release: Release): OperationsViewModel {
+/** A stored operator grant, as the engine lists it in its live block. */
+const STORED_GRANT = { venue: "kraken", pair: "SUIUSD" } as const;
+
+function operationsView(
+  release: Release,
+  live: Partial<OperationsViewModel["live"]> = {},
+  deployment: Partial<DeploymentRow> = {},
+): OperationsViewModel {
   return {
     schema_version: "1",
     live: {
@@ -143,8 +163,9 @@ function operationsView(release: Release): OperationsViewModel {
       kill_switch: { engaged: false, reason: null, engaged_at: null },
       promotion_available: false,
       promotion_code: "live_promotion_owner_deferred",
+      ...live,
     },
-    deployments: [DEPLOYMENT],
+    deployments: [{ ...DEPLOYMENT, ...deployment }],
     alerts: [],
   };
 }
@@ -284,6 +305,43 @@ function sectionSummary(testId: string): string | null | undefined {
 
 function opsSubtitle(): string | null | undefined {
   return document.querySelector(".kbot-ops__pagesub")?.textContent;
+}
+
+/** Everything a disclosure section says: its title, its summary and its body, open or not. */
+function sectionText(testId: string): string {
+  return screen.getByTestId(testId).textContent ?? "";
+}
+
+function liveStatus(): HTMLElement {
+  return screen.getByTestId("ops-live-status");
+}
+
+/**
+ * Live status says `line`, then, when `grantReadBefore`, the grant Operations
+ * showed before the reconnect under the label that says so, then that no
+ * setting or grant can enable live orders. It says nothing else, so the grant
+ * appears only under its label.
+ */
+function expectLiveStatus(line: string, { grantReadBefore }: { grantReadBefore: boolean }): void {
+  const status = liveStatus();
+  const label = within(status).queryByTestId("ops-live-status-before-reconnect");
+  if (grantReadBefore) {
+    expect(label?.textContent).toBe(GRANT_READ_BEFORE_RECONNECT);
+    expect(status.textContent).toBe(`${line} ${GRANT_READ_BEFORE_RECONNECT} ${PROMO_DEFERRED}`);
+  } else {
+    expect(label).toBeNull();
+    expect(status.textContent).toBe(`${line} ${PROMO_DEFERRED}`);
+  }
+}
+
+/** Live status, Scheduler and Home restore make no paper-only claim; nor does Live authorization's summary, when it is drawn. */
+function expectNoPaperOnlyClaim(): void {
+  expect(liveStatus().textContent).not.toMatch(PAPER_ONLY_CLAIM);
+  expect(sectionText("ops-scheduler-panel")).not.toMatch(PAPER_ONLY_CLAIM);
+  expect(sectionText("ops-home-restore-panel")).not.toMatch(PAPER_ONLY_CLAIM);
+  if (screen.queryByTestId("ops-live-authorization-panel") !== null) {
+    expect(sectionSummary("ops-live-authorization-panel")).not.toMatch(PAPER_ONLY_CLAIM);
+  }
 }
 
 function requestPath(input: unknown): string {
@@ -772,6 +830,31 @@ describe("Operations before the engine's first answer, and when that read fails"
     );
     expect(screen.getByTestId("ops-live-section-body").hidden).toBe(true);
   });
+
+  it("before the first release read lands, Live status and the summaries say what the paper-only heading says, though Operations read live", async () => {
+    const getTrust = vi.fn(() => new Promise<never>(() => undefined));
+    const client = operationsClient("live_allowed");
+    render(
+      <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
+        <Operations client={client} onOpenDeploy={vi.fn()} />
+      </ReleasePolicyProvider>,
+    );
+    await screen.findByTestId("ops-live-section");
+    await waitFor(() => expect(getTrust).toHaveBeenCalled());
+    await screen.findByTestId("ops-scheduler-install");
+    expect(sectionTitle("ops-live-section")).toBe(HEADING);
+    expectLiveStatus(STATUS_PAPER_ONLY, { grantReadBefore: false });
+    expect(sectionSummary("ops-scheduler-panel")).toBe(
+      "Needed for armed paper runs to check on their own. Paper ticks only in this release.",
+    );
+    expect(sectionText("ops-scheduler-panel")).toContain(
+      "Installs the OS hourly tick unit, then enables it on this machine. Paper ticks only in this release.",
+    );
+    expect(sectionSummary("ops-home-restore-panel")).toBe(
+      "Restore a local backup into an empty home. Engages the restore fence; never live-ready on paper-only.",
+    );
+    expect(commandsSent(client)).toBe(0);
+  });
 });
 
 describe("Operations after a reconnect, until the engine answers", () => {
@@ -801,14 +884,21 @@ describe("Operations after a reconnect, until the engine answers", () => {
       .mockResolvedValueOnce(trust(false))
       .mockReturnValueOnce(afterReconnect.promise);
     const client = operationsClient("live_allowed");
+    // The first engine has live trading turned on and an operator grant stored.
+    const firstEngine = operationsView("live_allowed", { live_enabled: true, authorized: [STORED_GRANT] });
+    // The engine it reconnects to is a paper-only build: live trading is never
+    // turned on there, and the grant stays stored in the home.
+    const reconnectedEngine = operationsView("paper_only", { authorized: [STORED_GRANT] });
     // Operations' reads: answered at first, then slow from the refresh on,
-    // then failing. Its own five-second refresh may read in between.
+    // then failing, then answered by the engine it reconnected to. Its own
+    // five-second refresh may read in between.
     const delayed = deferred<OperationsViewModel>();
-    let operationsReads: "answer" | "delay" | "fail" = "answer";
+    let operationsReads: "answer" | "delay" | "fail" | "reconnected" = "answer";
     vi.mocked(client.getOperations).mockImplementation(() => {
-      if (operationsReads === "answer") return Promise.resolve(operationsView("live_allowed"));
+      if (operationsReads === "answer") return Promise.resolve(firstEngine);
       if (operationsReads === "delay") return delayed.promise;
-      return Promise.reject(new Error("engine unavailable"));
+      if (operationsReads === "fail") return Promise.reject(new Error("engine unavailable"));
+      return Promise.resolve(reconnectedEngine);
     });
     render(
       <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
@@ -822,6 +912,9 @@ describe("Operations after a reconnect, until the engine answers", () => {
     const card = await screen.findByTestId("ops-deployment-kraken-SUIUSD");
     expect(within(card).getByRole("button", { name: "Promote to live candidate" })).toBeDefined();
     expect(opsSubtitle()).toBe(OPS_SUB_IN_PLACE);
+    // Live status shows that engine's grant as it is now, with no label.
+    expect(liveStatus().textContent).toBe(`Stored operator grants for kraken SUIUSD. ${PROMO_DEFERRED}`);
+    expect(screen.queryByTestId("ops-live-status-before-reconnect")).toBeNull();
 
     // A refresh starts, and before it answers the shell reconnects.
     operationsReads = "delay";
@@ -848,13 +941,19 @@ describe("Operations after a reconnect, until the engine answers", () => {
       ).toBeNull();
       expect(screen.queryByTestId("ops-live-authorization-panel")).toBeNull();
       expect(opsSubtitle()).toBe(OPS_SUB_GROUPED);
+      // Live status says what the heading says: Krellbot is checking. It
+      // claims nothing about the engine it reached, and keeps the grant it
+      // read before the reconnect only under a label that says so.
+      expectLiveStatus(STATUS_CHECKING, { grantReadBefore: true });
+      expect(liveStatus().textContent).not.toMatch(/paper[- ]only/i);
+      expect(liveStatus().textContent).not.toContain("not turned on");
     };
     expectNeutral();
 
     // The delayed refresh lands now. It was read before the reconnect, so it
     // still places nothing.
     await act(async () => {
-      delayed.resolve(operationsView("live_allowed"));
+      delayed.resolve(firstEngine);
     });
     expectNeutral();
 
@@ -864,8 +963,9 @@ describe("Operations after a reconnect, until the engine answers", () => {
     await waitFor(() => expect((screen.getByTestId("ops-refresh") as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByTestId("ops-refresh"));
     expect((await screen.findByTestId("ops-stale-warning")).textContent).toContain("engine unavailable");
-    expect(screen.getByTestId("ops-live-status").textContent).toContain(
-      "Live trading is not turned on for this workstation.",
+    // The warning says the refresh failed; the label still says when the grant was read.
+    expect(within(liveStatus()).getByTestId("ops-live-status-before-reconnect").textContent).toBe(
+      GRANT_READ_BEFORE_RECONNECT,
     );
     expectNeutral();
 
@@ -883,6 +983,161 @@ describe("Operations after a reconnect, until the engine answers", () => {
       }),
     ).toBeNull();
     expect(screen.getByTestId("ops-stale-warning")).toBeDefined();
+    expect(commandsSent(client)).toBe(0);
+    // Live status says it too, and keeps the grant labelled until Operations
+    // reads in this session.
+    expectLiveStatus(STATUS_PAPER_ONLY, { grantReadBefore: true });
+
+    // Operations reads in this session: Live status shows that read's own
+    // facts, with no label. Live trading is not turned on there, so no grant
+    // is listed, as before any reconnect.
+    operationsReads = "reconnected";
+    await waitFor(() => expect((screen.getByTestId("ops-refresh") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("ops-refresh"));
+    await waitFor(() => expect(screen.queryByTestId("ops-stale-warning")).toBeNull());
+    expectLiveStatus(STATUS_PAPER_ONLY, { grantReadBefore: false });
+    expect(liveStatus().textContent).not.toContain("kraken SUIUSD");
+    expect(sectionTitle("ops-live-section")).toBe(HEADING);
+    expect(commandsSent(client)).toBe(0);
+  });
+
+  it("after a reconnect to a build that allows live trading, makes no paper-only claim while Operations' refresh is still on its way", async () => {
+    const afterReconnect = deferred<LiveWizardHonesty>();
+    const getTrust = vi
+      .fn<() => Promise<LiveWizardHonesty>>()
+      .mockResolvedValueOnce(trust(true))
+      .mockReturnValueOnce(afterReconnect.promise);
+    const client = operationsClient("paper_only");
+    // Live authorization reads the engine it is on: the first is a paper-only
+    // build, the one it reconnects to allows live trading.
+    vi.mocked(client.getLiveAuthorization!)
+      .mockResolvedValueOnce(liveAuthorization("paper_only"))
+      .mockResolvedValue(liveAuthorization("live_allowed"));
+    // A grant is stored in the home. The paper-only build never turns live
+    // trading on, so Live status never lists it, before the reconnect or after.
+    const firstEngine = operationsView("paper_only", { authorized: [STORED_GRANT] });
+    // Operations' reads: answered by the first engine, then slow from the
+    // refresh on, then answered by the engine it reconnected to.
+    const delayed = deferred<OperationsViewModel>();
+    let operationsReads: "answer" | "delay" | "reconnected" = "answer";
+    vi.mocked(client.getOperations).mockImplementation(() => {
+      if (operationsReads === "answer") return Promise.resolve(firstEngine);
+      if (operationsReads === "delay") return delayed.promise;
+      return Promise.resolve(operationsView("live_allowed"));
+    });
+    render(
+      <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
+        <Operations client={client} onOpenDeploy={vi.fn()} />
+        <Reconnect />
+      </ReleasePolicyProvider>,
+    );
+    // The first engine is a paper-only build, and Operations read the same.
+    await screen.findByTestId("ops-live-auth-paper-only");
+    await screen.findByTestId("ops-scheduler-install");
+    expect(sectionTitle("ops-live-section")).toBe(HEADING);
+    expectLiveStatus(STATUS_PAPER_ONLY, { grantReadBefore: false });
+    expect(sectionText("ops-scheduler-panel")).toContain("Paper ticks only in this release.");
+
+    // A refresh starts, and before it answers the shell reconnects.
+    operationsReads = "delay";
+    await waitFor(() => expect((screen.getByTestId("ops-refresh") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("ops-refresh"));
+    fireEvent.click(screen.getByTestId("reconnect"));
+    expect(getTrust).toHaveBeenCalledTimes(2);
+
+    // Until the engine answers, the paper-only read from before the reconnect
+    // claims nothing, here or in the panels.
+    expect(sectionTitle("ops-live-section")).toBe(UNCONFIRMED_HEADING);
+    expectLiveStatus(STATUS_CHECKING, { grantReadBefore: false });
+    expectNoPaperOnlyClaim();
+
+    // The engine it reached allows live trading. Operations' refresh is still
+    // on its way, so the controls go to their normal place and nothing on the
+    // page says paper-only, nor what that engine has turned on.
+    await act(async () => {
+      afterReconnect.resolve(trust(false));
+    });
+    expect(screen.queryByTestId("ops-live-section")).toBeNull();
+    expect(
+      within(screen.getByTestId("ops-deployment-kraken-SUIUSD")).getByRole("button", {
+        name: "Promote to live candidate",
+      }),
+    ).toBeDefined();
+    expectLiveStatus(STATUS_LIVE_UNREAD, { grantReadBefore: false });
+    expect(sectionSummary("ops-live-authorization-panel")).toBe(
+      "Grant or revoke live venue authorization for one venue and pair.",
+    );
+    expect(sectionSummary("ops-scheduler-panel")).toBe(
+      "Needed for armed paper runs to check on their own. It checks live arms too.",
+    );
+    expect(sectionSummary("ops-home-restore-panel")).toBe(
+      "Restore a local backup into an empty home. Engages the restore fence; never live-ready straight after a restore.",
+    );
+    expectNoPaperOnlyClaim();
+
+    // The delayed refresh lands. It was read before the reconnect, so it
+    // changes none of that.
+    await act(async () => {
+      delayed.resolve(firstEngine);
+    });
+    expect(screen.queryByTestId("ops-live-section")).toBeNull();
+    expectLiveStatus(STATUS_LIVE_UNREAD, { grantReadBefore: false });
+    expectNoPaperOnlyClaim();
+
+    // Operations reads in this session: Live status shows that read's own facts.
+    operationsReads = "reconnected";
+    await waitFor(() => expect((screen.getByTestId("ops-refresh") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("ops-refresh"));
+    await waitFor(() =>
+      expect(liveStatus().textContent).toBe(`Live trading is not turned on for this workstation. ${PROMO_DEFERRED}`),
+    );
+    expectNoPaperOnlyClaim();
+    expect(commandsSent(client)).toBe(0);
+  });
+
+  it("when the new session's release read fails, Live status says Krellbot is checking, as the heading does, though Operations' own new read says paper-only", async () => {
+    // The shipped paper-only build, before and after the reconnect.
+    const getTrust = vi
+      .fn<() => Promise<LiveWizardHonesty>>()
+      .mockResolvedValueOnce(trust(true))
+      .mockRejectedValueOnce(new Error("engine unavailable"));
+    const client = operationsClient("paper_only");
+    // Only Operations' reads after the reconnect have new buys paused, so the
+    // page shows when its read in the new session has landed.
+    let entriesPaused = false;
+    vi.mocked(client.getOperations).mockImplementation(() =>
+      Promise.resolve(operationsView("paper_only", {}, { entries_paused: entriesPaused })),
+    );
+    render(
+      <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
+        <Operations client={client} onOpenDeploy={vi.fn()} />
+        <Reconnect />
+      </ReleasePolicyProvider>,
+    );
+    await screen.findByTestId("ops-live-auth-paper-only");
+    await screen.findByTestId("ops-scheduler-install");
+    expect(sectionTitle("ops-live-section")).toBe(HEADING);
+    expectLiveStatus(STATUS_PAPER_ONLY, { grantReadBefore: false });
+
+    fireEvent.click(screen.getByTestId("reconnect"));
+    await waitFor(() => expect(getTrust).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    // Operations reads again, in the new session: the engine says paper-only.
+    entriesPaused = true;
+    await waitFor(() => expect((screen.getByTestId("ops-refresh") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("ops-refresh"));
+    const card = screen.getByTestId("ops-deployment-kraken-SUIUSD");
+    await waitFor(() => expect(within(card).getByText("paused")).toBeDefined());
+
+    // The release read has not answered for this session, so the heading
+    // claims neither posture; Live status and the panels say the same.
+    expect(sectionTitle("ops-live-section")).toBe(UNCONFIRMED_HEADING);
+    expectLiveStatus(STATUS_CHECKING, { grantReadBefore: false });
+    expectNoPaperOnlyClaim();
+    expect(sectionSummary("ops-scheduler-panel")).toBe("Needed for armed paper runs to check on their own.");
     expect(commandsSent(client)).toBe(0);
   });
 });
