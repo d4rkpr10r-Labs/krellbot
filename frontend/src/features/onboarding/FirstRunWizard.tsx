@@ -37,8 +37,12 @@
  * screen before any figure. Tab stays inside the wizard
  * (`wizardFocusTrap`). The choose step's tiles
  * name their action ("Try Dual moving average") and recommend one for a
- * first run. The win step recaps what is paper trading, read from paper
+ * first run. The win step recaps what is armed on paper, read from paper
  * status for the chosen market, and claims nothing that read does not show.
+ * It never says the run is trading. Paper health for that market decides the
+ * rest: with the hourly check off the recap says the run is "not checking
+ * automatically" and the step shows the Scheduler note; with it on and no
+ * check yet, "waiting for the first market check"; otherwise nothing more.
  *
  * Meet Krell (M38.19): the welcome step's secondary choice opens the
  * connect wizard (M39.11) in the wizard frame. Only Finish, which leaves the
@@ -68,7 +72,12 @@ import type {
   PaperStatusSelect,
 } from "../paper/client";
 import { paperMarketAvailability } from "../paper/marketAvailability";
-import { paperHealthSentence, usePaperHealth } from "../paper/paperHealth";
+import {
+  nothingChecksRun,
+  paperHealthSentence,
+  usePaperHealth,
+  type PaperHealth,
+} from "../paper/paperHealth";
 import { ConnectWizard } from "../ai-connect/ConnectWizard";
 import type { StrategyClient } from "../strategies/client";
 import {
@@ -591,13 +600,19 @@ function starterTitle(packId: string | undefined): string | null {
   return CONSUMER_STARTER_CARDS[packId]?.title ?? null;
 }
 
+/** What the win step's paper status read confirms is armed. */
+type WinRecapRun = {
+  title: string;
+  venue: WizardVenue;
+  entriesPaused: boolean;
+};
+
 /**
- * The win step's recap, from a paper status read for the chosen market. It
- * names the starter, the market and the exchange only when the read shows a
- * paper arm of a known starter on exactly that venue and pair; anything
- * else is null, and the recap then claims nothing. Never a figure.
+ * The win step's run, from a paper status read for the chosen market: a
+ * paper arm of a known starter on exactly that venue and pair. Anything
+ * else is null, and the recap then claims nothing.
  */
-function winRecapSentence(status: PaperStatus, venue: WizardVenue): string | null {
+function winRecapRun(status: PaperStatus, venue: WizardVenue): WinRecapRun | null {
   if (
     status.armed !== true ||
     status.mode !== "paper" ||
@@ -610,10 +625,32 @@ function winRecapSentence(status: PaperStatus, venue: WizardVenue): string | nul
   if (title === null) {
     return null;
   }
-  const running = `${title} is paper trading ${WIZARD_PAIR_LABEL} on ${WIZARD_VENUE_LABELS[venue]}`;
-  return status.entries_paused === true
-    ? `${running}, with new buys paused.`
-    : `${running}.`;
+  return { title, venue, entriesPaused: status.entries_paused === true };
+}
+
+/**
+ * The win step's recap: the run is armed on paper, never "trading". It says
+ * how the run will be checked only when paper health for that market shows
+ * it: nothing checks it (the hourly check is off), or the hourly check is on
+ * and the run waits for its first check. Without such a read it claims no
+ * check and no trade. Never a figure.
+ */
+function winRecapSentence(run: WinRecapRun, health: PaperHealth | null): string {
+  const armed = `${run.title} is armed on paper for ${WIZARD_PAIR_LABEL} on ${WIZARD_VENUE_LABELS[run.venue]}`;
+  const checks = nothingChecksRun(health)
+    ? "not checking automatically"
+    : health?.armed === true &&
+        health.state === "waiting" &&
+        health.scheduler_installed === true &&
+        health.scheduler_enabled === true
+      ? "waiting for the first market check"
+      : null;
+  if (checks === null) {
+    return run.entriesPaused ? `${armed}, with new buys paused.` : `${armed}.`;
+  }
+  return run.entriesPaused
+    ? `${armed}, ${checks}. New buys are paused.`
+    : `${armed}, ${checks}.`;
 }
 
 /**
@@ -696,8 +733,8 @@ export function FirstRunWizard({
   });
   const [assumptionsPhase, setAssumptionsPhase] =
     useState<WizardAssumptionsPhase>({ kind: "loading" });
-  // The win step's recap; null until (and unless) paper status confirms it.
-  const [winRecap, setWinRecap] = useState<string | null>(null);
+  // The win step's run; null until (and unless) paper status confirms it.
+  const [winRun, setWinRun] = useState<WinRecapRun | null>(null);
   // Meet Krell's connect frame on the welcome step: the open's token, or
   // null when closed. Never persisted, so Cancel or Back leaves the wizard
   // exactly as it was.
@@ -742,7 +779,16 @@ export function FirstRunWizard({
     const index = stepIndexOf(steps, state.stepId);
     return steps[index] ?? steps[0]!;
   }, [steps, state.stepId]);
-  const health = usePaperHealth(activeStep.id === "status" ? paperClient : undefined);
+  const assumptionsVenue: WizardVenue = state.marketVenue ?? "kraken";
+  // Paper health on the status step, and on the win step for the market the
+  // wizard armed, so the recap says only what that run's read shows. Only
+  // while the wizard is up: a completed wizard rests on the win step.
+  const health = usePaperHealth(
+    visible && (activeStep.id === "status" || activeStep.id === "win") ? paperClient : undefined,
+    activeStep.id === "win"
+      ? { venue: assumptionsVenue, pair: WIZARD_MARKETS[assumptionsVenue] }
+      : undefined,
+  );
 
   useEffect(() => {
     if (visible) stepPrompt.current?.focus({ preventScroll: true });
@@ -796,7 +842,6 @@ export function FirstRunWizard({
     };
   }, [activeStep.id, paperClient, visible]);
 
-  const assumptionsVenue: WizardVenue = state.marketVenue ?? "kraken";
   useEffect(() => {
     if (!visible || activeStep.id !== "status" || !paperClient) {
       return;
@@ -837,7 +882,7 @@ export function FirstRunWizard({
     }
     let cancelled = false;
     const venue = assumptionsVenue;
-    setWinRecap(null);
+    setWinRun(null);
     void (async () => {
       try {
         if (session.current !== undefined) {
@@ -848,11 +893,11 @@ export function FirstRunWizard({
           pair: WIZARD_MARKETS[venue],
         });
         if (!cancelled) {
-          setWinRecap(winRecapSentence(status, venue));
+          setWinRun(winRecapRun(status, venue));
         }
       } catch {
         if (!cancelled) {
-          setWinRecap(null);
+          setWinRun(null);
         }
       }
     })();
@@ -1377,8 +1422,12 @@ export function FirstRunWizard({
                 data-testid="first-run-wizard-recap"
                 role="status"
               >
-                {winRecap ?? ""}
+                {winRun !== null ? winRecapSentence(winRun, health) : ""}
               </p>
+            ) : null}
+
+            {isWin && paperClient ? (
+              <FirstRunSchedulerNote health={health} storageKey={storageKey} />
             ) : null}
 
             {statusWired ? (

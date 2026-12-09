@@ -10,7 +10,12 @@ import {
   useDailyLossLimitRead,
   type LossLimitHold,
 } from "../features/paper/entriesHold";
-import { paperHealthSentence, usePaperHealth } from "../features/paper/paperHealth";
+import {
+  armedNotChecking,
+  NothingChecksRunNote,
+  paperHealthSentence,
+  usePaperHealth,
+} from "../features/paper/paperHealth";
 import { CONSUMER_STARTER_CARDS } from "../features/strategies/consumerStarterCopy";
 import type { StarterCatalogue } from "../features/strategies/StarterPicker.client";
 import { useReleaseCopy } from "../release/ReleasePolicyProvider";
@@ -59,11 +64,16 @@ function friendlyPaperRunName(packId: string): string {
   return CONSUMER_STARTER_CARDS[packId]?.title ?? packId;
 }
 
-type HomePaperState = "running" | "waiting" | "held" | "paused";
+/**
+ * `armed`: the run has had no market check and nothing will check it on its
+ * own (the hourly check is off), so it is not waiting for anything.
+ */
+type HomePaperState = "running" | "waiting" | "armed" | "held" | "paused";
 
 const HOME_PAPER_TITLE: Record<HomePaperState, string> = {
   running: "Running",
   waiting: "Waiting",
+  armed: "Armed",
   held: "Held",
   paused: "Paused",
 };
@@ -147,6 +157,9 @@ export function AppHome({
     : health?.state === "held" && health.held_reason === "daily_loss_limit"
       ? "daily_loss_limit"
       : null;
+  // Armed but unchecked, with the hourly check off: nothing will check it
+  // until the person turns the check on, so Home says so and links there.
+  const notChecking = paperClient?.getHealth !== undefined && armedNotChecking(health);
   const paperState: HomePaperState =
     health?.state === "paused" || primaryPaperRun?.entries_paused === true
       ? "paused"
@@ -154,7 +167,9 @@ export function AppHome({
         ? "held"
         : health?.state === "checked" || health?.state === "filled" || health?.state === "held"
           ? "running"
-          : "waiting";
+          : notChecking
+            ? "armed"
+            : "waiting";
   const hasPaperRun = primaryPaperRun !== null;
   const primaryPaperTitle = primaryPaperRun
     ? friendlyPaperRunName(primaryPaperRun.pack_id)
@@ -204,6 +219,13 @@ export function AppHome({
                   <p className="app-home__active-paper-note">
                     {paperClient?.getHealth ? paperHealthSentence(health) : "Paper only on this computer — pretend money, no real orders."}
                   </p>
+                  {notChecking ? (
+                    <NothingChecksRunNote
+                      health={health}
+                      className="app-home__active-paper-note app-home__active-paper-note--caution"
+                      linkClassName="app-home__active-paper-action"
+                    />
+                  ) : null}
                   {hold !== null ? (
                     <p className="app-home__active-paper-note" data-testid="app-home-active-paper-hold">
                       {lossLimitHoldText(hold)}.

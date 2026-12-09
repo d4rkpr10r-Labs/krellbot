@@ -2,10 +2,10 @@
  * The first-run wizard's note when nothing will check the new paper run
  * (M39.38). Contract: KRELL-SIGNAL-20261010.
  *
- * The status step, the wizard's last step about the run ("Waiting for the
- * first market check."), shows it while paper health says the hourly check
- * isn't both installed and enabled: "Nothing checks this run automatically
- * yet." with one action, "Turn on the hourly check".
+ * The status step ("Armed on paper, not checking automatically.") and the win
+ * step show it while paper health says the hourly check isn't both installed
+ * and enabled: "Nothing checks this run automatically yet." with one action,
+ * "Turn on the hourly check".
  *
  * That action opens Operations → Scheduler with a page load, and the App gate
  * shows the wizard again until it is complete. So following it first marks

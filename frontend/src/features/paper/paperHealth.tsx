@@ -79,11 +79,20 @@ export function feedFailureCode(health: PaperHealth | null): FeedFailureCode | n
   return isFeedFailureCode(health.failure_code) ? health.failure_code : null;
 }
 
+/**
+ * Said of an armed paper run with no market check yet that nothing will
+ * check on its own (`armedNotChecking`), in place of "Waiting for the first
+ * market check.": no check is coming until the person turns one on.
+ */
+export const ARMED_NOT_CHECKING = "Armed on paper, not checking automatically.";
+
 export function paperHealthSentence(health: PaperHealth | null): string {
   if (!health) return "Checking paper run status…";
   if (!health.armed) return "No paper run is active.";
   switch (health.state) {
-    case "waiting": return "Waiting for the first market check.";
+    case "waiting": return nothingChecksRun(health)
+      ? ARMED_NOT_CHECKING
+      : "Waiting for the first market check.";
     case "paused": return "New buys are paused.";
     case "blocked": return "The paper run needs attention before it can place new simulated buys.";
     case "checked": return "Market checked. See the run history for decisions.";
@@ -156,6 +165,15 @@ export function nothingChecksRun(health: PaperHealth | null): boolean {
   if (health?.armed !== true) return false;
   return health.scheduler_installed === false
     || (health.scheduler_installed === true && health.scheduler_enabled === false);
+}
+
+/**
+ * True when a paper run is armed, has had no market check yet (`waiting`),
+ * and nothing will check it (`nothingChecksRun`): armed, not checking
+ * automatically. Never true for a read that does not report the scheduler.
+ */
+export function armedNotChecking(health: PaperHealth | null): boolean {
+  return health?.armed === true && health.state === "waiting" && nothingChecksRun(health);
 }
 
 /** "Review automatic checks": the Scheduler when it is the cause, else Operations. */
