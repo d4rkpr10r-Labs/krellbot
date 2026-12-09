@@ -34,6 +34,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from krellbot.application.distribution_venues import QUALIFIED_LIVE_VENUES
+
 SCHEMA_VERSION = "1"
 
 # Stable refusal codes for the live-preflight closed set.
@@ -51,11 +53,10 @@ MODE_SANDBOX = "sandbox"
 
 SUPPORTED_PREFLIGHT_VENUES = frozenset({"kraken", "coinbase"})
 
-# Workstation live arm (M20) is Kraken-only. Preflight may still probe
-# coinbase for paper/readiness honesty, but Deploy live arm + confirm
-# never offers a non-Kraken live path while PAPER_ONLY_RELEASE holds and
-# until a later venue milestone expands WEB_LIVE_ARM_VENUES.
-WEB_LIVE_ARM_PREFLIGHT_VENUE = "kraken"
+# The venues whose preflight can lead to a workstation live arm: each
+# qualified live venue, as ``live_gate.WEB_LIVE_ARM_VENUES`` takes them.
+# Preflight itself never arms anything or sends an order.
+WEB_LIVE_ARM_PREFLIGHT_VENUES = QUALIFIED_LIVE_VENUES
 
 
 class PreflightTransportError(Exception):

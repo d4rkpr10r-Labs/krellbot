@@ -6,7 +6,7 @@ Pins the Deploy/Operations workstation path:
   with ``live_disabled_paper_only_release`` and never places via fake transport.
 * Typed ``LIVE`` confirmation on the arm payload is validated; a wrong
   confirm refuses before pack/key work (when the paper-only fence is lifted).
-* Non-Kraken venues are refused (M20 is Kraken-only).
+* Venues outside ``QUALIFIED_LIVE_VENUES`` are refused.
 * With grant + env + trade-only key + typed LIVE, arm succeeds without stdin
   and without ``AddOrder``.
 """
@@ -21,6 +21,7 @@ from fakes.fake_kraken import FakeKrakenTransport
 from fakes.live_grant import write_grant
 
 from krellbot.application import live_gate
+from krellbot.application.distribution_venues import QUALIFIED_LIVE_VENUES
 from krellbot.release_policy import CODE_PAPER_ONLY_RELEASE, paper_only_message
 
 TEST_PORT = 8080
@@ -269,10 +270,11 @@ def test_kraken_web_live_arm_refuses_non_kraken_venue(
     app = _build_app(home)
     session = _bootstrap(app)
 
+    assert "binance" not in QUALIFIED_LIVE_VENUES
     status, _h, body, _c = _post_json(
         app,
         "/api/v1/commands",
-        _live_arm_payload(pack_path, venue="coinbase", confirmation="LIVE"),
+        _live_arm_payload(pack_path, venue="binance", confirmation="LIVE"),
         headers=session,
     )
     assert status == 403, (status, body)
@@ -350,5 +352,5 @@ def test_validate_web_live_arm_confirmation_helpers() -> None:
 def test_web_live_arm_preflight_venue_constant() -> None:
     from krellbot.application import live_preflight
 
-    assert live_preflight.WEB_LIVE_ARM_PREFLIGHT_VENUE == "kraken"
+    assert live_preflight.WEB_LIVE_ARM_PREFLIGHT_VENUES == QUALIFIED_LIVE_VENUES
     assert "kraken" in live_gate.WEB_LIVE_ARM_VENUES
