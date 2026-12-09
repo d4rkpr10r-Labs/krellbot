@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from krellbot import release_policy
+from krellbot.application.distribution_venues import QUALIFIED_LIVE_VENUES
 from krellbot.paths import atomic_write
 
 SCHEMA_VERSION = "1"
@@ -60,8 +61,9 @@ KILL_FILE = "kill-switch.json"
 CONFIRMATION_TEXT = "LIVE"
 MAX_GRANT_TTL_SECONDS = 7 * 24 * 60 * 60  # seven days
 
-# M20 workstation live arm is Kraken-only; Coinbase/Binance live wait for P4.
-WEB_LIVE_ARM_VENUES = frozenset({"kraken"})
+# The workstation's live arm takes each qualified live venue (M46 decision
+# D16: Kraken and Coinbase). Taking a venue opens no other gate.
+WEB_LIVE_ARM_VENUES = QUALIFIED_LIVE_VENUES
 
 CODE_OK = "ok"
 CODE_KILL_SWITCH = "kill_switch_engaged"
@@ -260,14 +262,19 @@ def validate_web_live_arm_confirmation(confirmation: object) -> LiveGateResult |
 
 
 def check_web_live_arm_venue(venue: object) -> LiveGateResult | None:
-    """Refuse web ``live.arm`` for venues outside the Kraken-only M20 set."""
+    """Refuse web ``live.arm`` for a venue outside ``WEB_LIVE_ARM_VENUES``.
+
+    Those are the qualified live venues. Passing this check opens no other
+    gate: :func:`check_web_live_arm` still decides the arm for the exact
+    venue and pair.
+    """
     if type(venue) is not str or not venue.strip():
         return _refusal(CODE_BAD_INPUT, "venue must be a non-empty string")
     clean = venue.strip().lower()
     if clean not in WEB_LIVE_ARM_VENUES:
         return _refusal(
             CODE_LIVE_ARM_VENUE_UNSUPPORTED,
-            "web live arm supports kraken only in this release",
+            f"web live arm supports {' and '.join(sorted(WEB_LIVE_ARM_VENUES))} only in this release",
         )
     return None
 
