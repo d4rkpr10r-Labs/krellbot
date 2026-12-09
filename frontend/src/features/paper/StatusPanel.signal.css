@@ -96,6 +96,14 @@
   min-width: 0;
 }
 
+/* What became of a Pause, Resume or Stop press (unknown, refused, confirmed
+   late) sits right under the buttons, in the group's own rhythm. */
+.kbot-paper-status__control > .kbot-paper-status__unknown,
+.kbot-paper-status__control > .kbot-paper-status__confirmed-late,
+.kbot-paper-status__control > div > .kbot-paper-status__error {
+  margin: 0;
+}
+
 .kbot-shell__main .kbot-paper-status h3.kbot-paper-status__control-title {
   margin: 0;
   font-size: var(--font-size-md);
