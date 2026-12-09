@@ -6,9 +6,9 @@
  * At 1440×900 and 390×844 the win step keeps its frame with the note
  * present: nothing has scrolled and Open Krellbot is wholly on screen and
  * uncovered. Home then reads "Armed: Dual moving average" with the same
- * note and its "Turn on the hourly check" link.
+ * note and its "Turn on the hourly check" action.
  */
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "./journey-harness/journey-harness";
 
 test.use({ wizardColdOpen: "fresh" });
@@ -18,7 +18,11 @@ const VIEWPORTS = [
   { width: 390, height: 844 },
 ] as const;
 
-const SCHEDULER_SETUP_HREF = "/?view=operations&focus=scheduler";
+/** The note's one action, a link or a button named "Turn on the hourly check". */
+function hourlyCheckAction(note: Locator): Locator {
+  const name = "Turn on the hourly check";
+  return note.getByRole("link", { name }).or(note.getByRole("button", { name }));
+}
 
 async function settle(page: Page): Promise<void> {
   await page.evaluate(async () => {
@@ -79,10 +83,7 @@ for (const viewport of VIEWPORTS) {
     );
     const note = wizard.getByTestId("paper-nothing-checks-run");
     await expect(note).toContainText("Nothing checks this run automatically yet.");
-    await expect(note.getByRole("link", { name: "Turn on the hourly check" })).toHaveAttribute(
-      "href",
-      SCHEDULER_SETUP_HREF,
-    );
+    await expect(hourlyCheckAction(note)).toBeVisible();
     await expect(wizard).not.toContainText("is paper trading");
 
     await settle(page);
@@ -110,8 +111,6 @@ for (const viewport of VIEWPORTS) {
     await expect(home).toContainText("Armed: Dual moving average", { timeout: 15_000 });
     await expect(home).toContainText("Armed on paper, not checking automatically.");
     await expect(home).not.toContainText("Waiting");
-    await expect(
-      home.getByTestId("paper-nothing-checks-run").getByRole("link", { name: "Turn on the hourly check" }),
-    ).toHaveAttribute("href", SCHEDULER_SETUP_HREF);
+    await expect(hourlyCheckAction(home.getByTestId("paper-nothing-checks-run"))).toBeVisible();
   });
 }

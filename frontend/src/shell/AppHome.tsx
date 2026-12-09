@@ -11,8 +11,8 @@ import {
   type LossLimitHold,
 } from "../features/paper/entriesHold";
 import {
-  armedNotChecking,
   NothingChecksRunNote,
+  nothingChecksRun,
   paperHealthSentence,
   usePaperHealth,
 } from "../features/paper/paperHealth";
@@ -65,8 +65,8 @@ function friendlyPaperRunName(packId: string): string {
 }
 
 /**
- * `armed`: the run has had no market check and nothing will check it on its
- * own (the hourly check is off), so it is not waiting for anything.
+ * `armed`: nothing will check the run on its own (the hourly check is off),
+ * so it is neither running nor waiting for anything.
  */
 type HomePaperState = "running" | "waiting" | "armed" | "held" | "paused";
 
@@ -157,19 +157,21 @@ export function AppHome({
     : health?.state === "held" && health.held_reason === "daily_loss_limit"
       ? "daily_loss_limit"
       : null;
-  // Armed but unchecked, with the hourly check off: nothing will check it
-  // until the person turns the check on, so Home says so and links there.
-  const notChecking = paperClient?.getHealth !== undefined && armedNotChecking(health);
-  const paperState: HomePaperState =
+  // The hourly check is off: nothing will check the run until the person
+  // turns it on, in any state, so Home says so and shows where to do it.
+  const notChecking = paperClient?.getHealth !== undefined && nothingChecksRun(health);
+  const readState: HomePaperState =
     health?.state === "paused" || primaryPaperRun?.entries_paused === true
       ? "paused"
       : hold !== null || (!engineAnswered && health?.state === "held")
         ? "held"
         : health?.state === "checked" || health?.state === "filled" || health?.state === "held"
           ? "running"
-          : notChecking
-            ? "armed"
-            : "waiting";
+          : "waiting";
+  // Nothing runs or waits on a run nothing checks: it is armed. Paused and
+  // Held keep their titles.
+  const paperState: HomePaperState =
+    notChecking && (readState === "running" || readState === "waiting") ? "armed" : readState;
   const hasPaperRun = primaryPaperRun !== null;
   const primaryPaperTitle = primaryPaperRun
     ? friendlyPaperRunName(primaryPaperRun.pack_id)
