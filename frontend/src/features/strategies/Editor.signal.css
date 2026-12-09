@@ -737,4 +737,14 @@
   .kbot-strategy-editor__run-fields {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  /* On a phone, "Use <starter title>" wraps inside a capped width instead
+   * of one nowrap line wider than the card, which scrolled Strategies
+   * sideways at 390px and crushed the title and description to nothing. */
+  .kbot-strategy-editor .kbot-starter-picker__action {
+    width: auto;
+    max-width: 8rem;
+    white-space: normal;
+    text-align: center;
+  }
 }
