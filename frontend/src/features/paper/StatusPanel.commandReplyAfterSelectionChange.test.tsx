@@ -14,6 +14,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PAPER_COMMAND_REPLY_BOUND_MS, StatusPanel } from "./StatusPanel";
+import { summarizePaperCommandRefusal } from "./paperCommandRefusalSummary";
 import type { PaperClient, PaperCommandResult, PaperStatus, PaperStatusSelect } from "./client";
 
 beforeEach(() => {
@@ -188,10 +189,21 @@ function commandButtons(): HTMLButtonElement[] {
   ];
 }
 
+/**
+ * Every command is unavailable. Apply new stop and Close position also wait
+ * for what they need typed, so it is typed first: only the wait may hold
+ * them. The pair typed for Close is then put back as it was.
+ */
 function expectCommandsUnavailable(): void {
+  const stop = screen.getByTestId("paper-raise-stop-input") as HTMLInputElement;
+  const confirm = screen.getByTestId("paper-close-position-confirm") as HTMLInputElement;
+  const typedPair = confirm.value;
+  fireEvent.change(stop, { target: { value: "5" } });
+  fireEvent.change(confirm, { target: { value: shownRun().split(" ").pop() ?? "" } });
   for (const control of commandButtons()) {
     expect(control.disabled).toBe(true);
   }
+  fireEvent.change(confirm, { target: { value: typedPair } });
 }
 
 function expectRunControlsOffered(): void {
@@ -364,6 +376,159 @@ describe("a reply that lands after Paper status was asked for another market", (
     expect(screen.queryByTestId("paper-status-unknown")).toBeNull();
     expectRunControlsOffered();
     expect(wire.reads).toEqual(["SUIUSD", "ETHUSD", "ETHUSD"]);
+    expect(wire.commands).toHaveLength(1);
+  });
+
+  it.each(COMMANDS.map((command) => [command.label, command] as const))(
+    "%s confirmed after its outcome went unknown, for a run no longer shown, tells the rest of the workstation once",
+    async (_label, command) => {
+      const wire = twoRuns();
+      const mutated = vi.fn();
+      const view = render(<StatusPanel client={wire.client} select={SUI} onStatusMutated={mutated} />);
+      await settle();
+      command.press();
+      await wait(PAPER_COMMAND_REPLY_BOUND_MS);
+      expect(screen.getByTestId("paper-status-unknown")).toBeDefined();
+
+      // The person opens ETHUSD from the Armed fleet table; its read is slow.
+      wire.holdReads((pair) => pair === "ETHUSD");
+      view.rerender(<StatusPanel client={wire.client} select={ETH} onStatusMutated={mutated} />);
+      await settle();
+
+      // The confirmation lands first: the Armed fleet table and the armed
+      // records read again at once.
+      wire.commands[0].answer(command.answer);
+      await settle();
+      expect(mutated).toHaveBeenCalledTimes(1);
+
+      // ETHUSD's read offers the commands again, with nothing more to tell.
+      wire.holdReads(null);
+      wire.heldReads[0].resolve(ARMED_ETH);
+      await settle();
+      expectRunControlsOffered();
+      expect(mutated).toHaveBeenCalledTimes(1);
+      expect(wire.commands).toHaveLength(1);
+    },
+  );
+});
+
+describe("Paper status while a command for one run waits and the panel shows another", () => {
+  it.each([
+    ["Pause", PAUSE, "Pausing…"],
+    ["Resume", RESUME, "Resuming…"],
+    ["Stop", STOP, "Stopping…"],
+  ] as const)("shows %s's busy label only on the run it was sent for", async (_label, name, busy) => {
+    const wire = twoRuns();
+    const view = render(<StatusPanel client={wire.client} select={SUI} />);
+    await settle();
+    press(button(name));
+    expect(button(busy).disabled).toBe(true);
+
+    // The person opens ETHUSD from the Armed fleet table while the command waits.
+    view.rerender(<StatusPanel client={wire.client} select={ETH} />);
+    await settle();
+    expect(shownRun()).toBe("mean-revert on kraken ETHUSD");
+    expect(screen.queryByRole("button", { name: busy })).toBeNull();
+    // Its commands stay unavailable while that command waits.
+    expect(button(name).disabled).toBe(true);
+
+    // Back on the run it was sent for, the label shows again.
+    view.rerender(<StatusPanel client={wire.client} select={SUI} />);
+    await settle();
+    expect(shownRun()).toBe("trend-follow on kraken SUIUSD");
+    expect(button(busy).disabled).toBe(true);
+    expect(wire.commands).toHaveLength(1);
+  });
+
+  it("says a status read is in progress while the commands wait for one after a reply", async () => {
+    const wire = twoRuns();
+    const view = render(<StatusPanel client={wire.client} select={SUI} />);
+    await settle();
+    press(button(PAUSE));
+    wire.holdReads((pair) => pair === "ETHUSD");
+    view.rerender(<StatusPanel client={wire.client} select={ETH} />);
+    await settle();
+
+    // The reply lands while ETHUSD's read is out: its own read waits for that one.
+    wire.commands[0].answer(ok("entries_paused"));
+    await settle();
+    const controls = screen.getByRole("group", { name: "Control the run" });
+    let reading = screen.getByTestId("paper-status-reading");
+    expect(reading.textContent).toBe("Reading status after the reply to Pause new buys…");
+    expect(reading.getAttribute("role")).toBe("status");
+    expect(reading.textContent).not.toMatch(/fail|refus/i);
+    expect(controls.contains(reading)).toBe(true);
+    expect(screen.queryByTestId("paper-status-unknown")).toBeNull();
+    expectCommandsUnavailable();
+
+    // ETHUSD is shown now, so the run the reply was for is named.
+    wire.heldReads[0].resolve(ARMED_ETH);
+    await settle();
+    expect(shownRun()).toBe("mean-revert on kraken ETHUSD");
+    reading = screen.getByTestId("paper-status-reading");
+    expect(reading.textContent).toBe("Reading status after the reply to Pause new buys for trend-follow on kraken SUIUSD…");
+    expectCommandsUnavailable();
+
+    // The read that started after the reply lands: nothing is waited for.
+    wire.heldReads[1].resolve(ARMED_ETH);
+    await settle();
+    expect(screen.queryByTestId("paper-status-reading")).toBeNull();
+    expectRunControlsOffered();
+    expect(wire.commands).toHaveLength(1);
+  });
+
+  it("reads again after a reply's read when the shell asks for current state while that read is out", async () => {
+    const wire = twoRuns();
+    const view = render(<StatusPanel client={wire.client} select={SUI} refreshKey={0} />);
+    await settle();
+    press(button(PAUSE));
+    view.rerender(<StatusPanel client={wire.client} select={ETH} refreshKey={0} />);
+    await settle();
+    expect(shownRun()).toBe("mean-revert on kraken ETHUSD");
+
+    // The Pause reply (for SUIUSD) lands; its read of ETHUSD is slow.
+    wire.holdReads((pair) => pair === "ETHUSD");
+    wire.commands[0].answer(ok("entries_paused"));
+    await settle();
+    expect(wire.reads).toEqual(["SUIUSD", "ETHUSD", "ETHUSD"]);
+
+    // Meanwhile the Armed fleet table's row Pause on ETHUSD is confirmed,
+    // and the shell asks every Run panel to read again.
+    view.rerender(<StatusPanel client={wire.client} select={ETH} refreshKey={1} />);
+    await settle();
+    expect(wire.reads).toEqual(["SUIUSD", "ETHUSD", "ETHUSD"]);
+
+    // The reply's read lands with what it read before that pause; the
+    // shell's read follows it.
+    wire.heldReads[0].resolve(ARMED_ETH);
+    await settle();
+    expect(wire.reads).toEqual(["SUIUSD", "ETHUSD", "ETHUSD", "ETHUSD"]);
+    wire.heldReads[1].resolve({ ...ARMED_ETH, entries_paused: true });
+    await settle();
+    expect(shownRun()).toBe("mean-revert on kraken ETHUSD");
+    expect(entries()).toBe("Entries paused");
+    expectRunControlsOffered();
+    expect(wire.commands).toHaveLength(1);
+  });
+
+  it("says a refusal for the run still shown after that same run was opened", async () => {
+    const wire = twoRuns();
+    const view = render(<StatusPanel client={wire.client} />);
+    await settle();
+    expect(shownRun()).toBe("trend-follow on kraken SUIUSD");
+    press(button(PAUSE));
+
+    // The person opens the same run from the Armed fleet table.
+    view.rerender(<StatusPanel client={wire.client} select={SUI} />);
+    await settle();
+    expect(shownRun()).toBe("trend-follow on kraken SUIUSD");
+
+    wire.commands[0].answer(REFUSED);
+    await settle();
+    expect(screen.getByTestId("paper-status-error").textContent).toBe(
+      summarizePaperCommandRefusal("Pause new buys", REFUSED).label,
+    );
+    expectRunControlsOffered();
     expect(wire.commands).toHaveLength(1);
   });
 });
