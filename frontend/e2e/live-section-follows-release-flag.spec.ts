@@ -163,7 +163,6 @@ async function expectOperationsGrouped(page: Page, title: string, summary: strin
   await expectNoSidewaysScroll(page);
 }
 
-/** Deploy's two live-only forms sit, collapsed, in the one section; the arm stays disabled. */
 /**
  * Operations' Live status says what its section heading says: Krellbot is
  * checking. The engine is a paper-only build and Operations' own read says
@@ -176,6 +175,7 @@ async function expectLiveStatusChecking(page: Page): Promise<void> {
   await expect(status).not.toContainText(/paper[- ]only/i);
 }
 
+/** Deploy's two live-only forms sit, collapsed, in the one section; the arm stays disabled. */
 async function expectDeployGrouped(page: Page, title: string, summary: string, width: number): Promise<void> {
   await clickNav(page, "Deploy");
   await expect(page.getByTestId("live-preflight-panel")).toBeVisible();

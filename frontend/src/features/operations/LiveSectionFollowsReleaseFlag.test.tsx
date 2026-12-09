@@ -18,6 +18,12 @@
  * under a heading that claims neither posture, whatever a screen read
  * before the reconnect.
  *
+ * Operations' Live status leads with what the heading says, whichever answer
+ * lands first. Only once live trading is allowed for this session does
+ * Operations' own read from it lead instead; until then such a read follows
+ * the lead with no label, and a read from before a reconnect keeps only the
+ * grants it showed, under a label that says when they were read.
+ *
  * A Promote error forces Operations' section open, and an arm sent from
  * Deploy's section keeps it open, so neither answer is hidden.
  *
@@ -83,6 +89,11 @@ const STATUS_CHECKING = "Live trading stays off until Krellbot confirms what thi
 /** What Live status leads with once the new session allows live trading, before Operations reads it. */
 const STATUS_LIVE_UNREAD =
   "Since Krellbot reconnected, it has not read whether live trading is turned on for this workstation.";
+/** What Live status says once this session allows live trading and Operations' read has it turned off. */
+const STATUS_LIVE_OFF = "Live trading is not turned on for this workstation.";
+/** What Operations' read says while live trading is turned on: the grants stored, or that there are none. */
+const READ_GRANT = "Stored operator grants for kraken SUIUSD.";
+const READ_NO_GRANT = "No operator grant is on file.";
 /** A grant Operations showed before the reconnect, under its label. */
 const GRANT_READ_BEFORE_RECONNECT = "Read before Krellbot reconnected: stored operator grants for kraken SUIUSD.";
 /** Live status always ends with this. */
@@ -147,6 +158,18 @@ const DEPLOYMENT: DeploymentRow = {
 
 /** A stored operator grant, as the engine lists it in its live block. */
 const STORED_GRANT = { venue: "kraken", pair: "SUIUSD" } as const;
+
+/** Operations' read has live trading turned on, with a stored grant or none; what it then says. */
+const LIVE_TURNED_ON: ReadonlyArray<[string, OperationsViewModel["live"]["authorized"], string]> = [
+  ["a stored grant", [STORED_GRANT], READ_GRANT],
+  ["no grant", [], READ_NO_GRANT],
+];
+
+/** A release read that has not answered: still on its way, or failed. */
+const UNANSWERED_RELEASE_READS: ReadonlyArray<[string, () => Promise<LiveWizardHonesty>]> = [
+  ["is still on its way", () => new Promise<never>(() => undefined)],
+  ["has failed", () => Promise.reject(new Error("engine unavailable"))],
+];
 
 function operationsView(
   release: Release,
@@ -317,20 +340,30 @@ function liveStatus(): HTMLElement {
 }
 
 /**
- * Live status says `line`, then, when `grantReadBefore`, the grant Operations
- * showed before the reconnect under the label that says so, then that no
- * setting or grant can enable live orders. It says nothing else, so the grant
- * appears only under its label.
+ * Live status says `line`; then, when `grantReadBefore`, the grant Operations
+ * showed before the reconnect, under the label that says so; then, when
+ * `current` is given, what Operations' read from this session says, with no
+ * label; then that no setting or grant can enable live orders. It says
+ * nothing else, so a grant appears only where one of those puts it.
  */
-function expectLiveStatus(line: string, { grantReadBefore }: { grantReadBefore: boolean }): void {
+function expectLiveStatus(
+  line: string,
+  { grantReadBefore, current }: { grantReadBefore: boolean; current?: string },
+): void {
   const status = liveStatus();
+  const parts = [line, grantReadBefore ? GRANT_READ_BEFORE_RECONNECT : null, current ?? null, PROMO_DEFERRED];
+  expect(status.textContent).toBe(parts.filter((part) => part !== null).join(" "));
   const label = within(status).queryByTestId("ops-live-status-before-reconnect");
   if (grantReadBefore) {
     expect(label?.textContent).toBe(GRANT_READ_BEFORE_RECONNECT);
-    expect(status.textContent).toBe(`${line} ${GRANT_READ_BEFORE_RECONNECT} ${PROMO_DEFERRED}`);
   } else {
     expect(label).toBeNull();
-    expect(status.textContent).toBe(`${line} ${PROMO_DEFERRED}`);
+  }
+  const read = within(status).queryByTestId("ops-live-status-read");
+  if (current !== undefined) {
+    expect(read?.textContent).toBe(current);
+  } else {
+    expect(read).toBeNull();
   }
 }
 
@@ -737,6 +770,32 @@ describe("Operations while the engine says the release is paper-only", () => {
     expect(body.hidden).toBe(true);
     expect(client.promote).toHaveBeenCalledTimes(2);
   });
+
+  it.each(LIVE_TURNED_ON)(
+    "Live status leads with the paper-only line, as the heading does, when an older engine's read carries no release policy and has live trading turned on, with %s",
+    async (_, authorized, read) => {
+      const answer = deferred<LiveWizardHonesty>();
+      const getTrust = vi.fn(() => answer.promise);
+      const client = operationsClient(null);
+      vi.mocked(client.getOperations).mockResolvedValue(operationsView(null, { live_enabled: true, authorized }));
+      render(
+        <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
+          <Operations client={client} onOpenDeploy={vi.fn()} />
+        </ReleasePolicyProvider>,
+      );
+      await screen.findByTestId("ops-scheduler-install");
+      await waitFor(() => expect(getTrust).toHaveBeenCalled());
+      // The engine answers the release read for this session: a paper-only build.
+      await act(async () => {
+        answer.resolve(trust(true));
+      });
+
+      expect(sectionTitle("ops-live-section")).toBe(HEADING);
+      // Operations' read follows the lead, with no label: it is from this session.
+      expectLiveStatus(STATUS_PAPER_ONLY, { grantReadBefore: false, current: read });
+      expect(commandsSent(client)).toBe(0);
+    },
+  );
 });
 
 describe("Operations once the engine says the release allows live trading", () => {
@@ -854,6 +913,38 @@ describe("Operations before the engine's first answer, and when that read fails"
       "Restore a local backup into an empty home. Engages the restore fence; never live-ready on paper-only.",
     );
     expect(commandsSent(client)).toBe(0);
+  });
+
+  describe.each(UNANSWERED_RELEASE_READS)("while the first release read %s", (_, firstRead) => {
+    it.each(LIVE_TURNED_ON)(
+      "Live status leads with the paper-only line, as the heading does, though Operations read live trading turned on, with %s",
+      async (_, authorized, read) => {
+        const getTrust = vi.fn(firstRead);
+        const client = operationsClient("live_allowed");
+        vi.mocked(client.getOperations).mockResolvedValue(
+          operationsView("live_allowed", { live_enabled: true, authorized }),
+        );
+        render(
+          <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
+            <Operations client={client} onOpenDeploy={vi.fn()} />
+          </ReleasePolicyProvider>,
+        );
+        await screen.findByTestId("ops-live-section");
+        await waitFor(() => expect(getTrust).toHaveBeenCalled());
+        await screen.findByTestId("ops-scheduler-install");
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+
+        expect(sectionTitle("ops-live-section")).toBe(HEADING);
+        // Operations' read follows the lead, with no label: it is from this session.
+        expectLiveStatus(STATUS_PAPER_ONLY, { grantReadBefore: false, current: read });
+        expect(sectionSummary("ops-scheduler-panel")).toBe(
+          "Needed for armed paper runs to check on their own. Paper ticks only in this release.",
+        );
+        expect(commandsSent(client)).toBe(0);
+      },
+    );
   });
 });
 
@@ -1138,6 +1229,157 @@ describe("Operations after a reconnect, until the engine answers", () => {
     expectLiveStatus(STATUS_CHECKING, { grantReadBefore: false });
     expectNoPaperOnlyClaim();
     expect(sectionSummary("ops-scheduler-panel")).toBe("Needed for armed paper runs to check on their own.");
+    expect(commandsSent(client)).toBe(0);
+  });
+
+  describe.each(UNANSWERED_RELEASE_READS)("when the new session's release read %s", (_, releaseRead) => {
+    it.each(LIVE_TURNED_ON)(
+      "Live status says Krellbot is checking, as the heading does, though Operations answers first that the engine it reached has live trading turned on, with %s",
+      async (_, authorized, read) => {
+        // The shipped paper-only build before the reconnect; after it, the
+        // release read does not answer.
+        const getTrust = vi
+          .fn<() => Promise<LiveWizardHonesty>>()
+          .mockResolvedValueOnce(trust(true))
+          .mockImplementationOnce(releaseRead);
+        const client = operationsClient("paper_only");
+        // The engine it reconnects to allows live trading and has it turned
+        // on. Only Operations' reads from that engine have new buys paused,
+        // so the page shows when its read in the new session has landed.
+        let reconnected = false;
+        vi.mocked(client.getOperations).mockImplementation(() =>
+          Promise.resolve(
+            reconnected
+              ? operationsView("live_allowed", { live_enabled: true, authorized }, { entries_paused: true })
+              : operationsView("paper_only"),
+          ),
+        );
+        render(
+          <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
+            <Operations client={client} onOpenDeploy={vi.fn()} />
+            <Reconnect />
+          </ReleasePolicyProvider>,
+        );
+        await screen.findByTestId("ops-live-auth-paper-only");
+        await screen.findByTestId("ops-scheduler-install");
+        expect(sectionTitle("ops-live-section")).toBe(HEADING);
+        expectLiveStatus(STATUS_PAPER_ONLY, { grantReadBefore: false });
+
+        fireEvent.click(screen.getByTestId("reconnect"));
+        await waitFor(() => expect(getTrust).toHaveBeenCalledTimes(2));
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+
+        // Operations reads again, in the new session, before the release read answers.
+        reconnected = true;
+        await waitFor(() => expect((screen.getByTestId("ops-refresh") as HTMLButtonElement).disabled).toBe(false));
+        fireEvent.click(screen.getByTestId("ops-refresh"));
+        const card = screen.getByTestId("ops-deployment-kraken-SUIUSD");
+        await waitFor(() => expect(within(card).getByText("paused")).toBeDefined());
+
+        // The heading claims neither posture, and Live status leads with the
+        // same. That read follows, with no label: it is from this session.
+        expect(sectionTitle("ops-live-section")).toBe(UNCONFIRMED_HEADING);
+        expectLiveStatus(STATUS_CHECKING, { grantReadBefore: false, current: read });
+        expectNoPaperOnlyClaim();
+        expect(commandsSent(client)).toBe(0);
+      },
+    );
+  });
+});
+
+describe("Live status in every posture, for Operations' read from this session or from before the reconnect", () => {
+  // Operations' reads here carry no release policy of their own, so after
+  // the reconnect the release read alone decides the posture: paper-only,
+  // still checking (it has not answered), or live trading allowed.
+  const RELEASE_READ_AFTER: Record<
+    LiveSectionPosture,
+    { answer: () => Promise<LiveWizardHonesty>; heading: string | null }
+  > = {
+    paper_only: { answer: async () => trust(true), heading: HEADING },
+    unconfirmed: { answer: () => new Promise<never>(() => undefined), heading: UNCONFIRMED_HEADING },
+    live_allowed: { answer: async () => trust(false), heading: null },
+  };
+  /** Operations' read: live trading turned off with a grant stored, or turned on with a stored grant or none. */
+  const LIVE_BLOCKS: Record<"off" | "on with a grant" | "on with no grant", Partial<OperationsViewModel["live"]>> = {
+    off: { live_enabled: false, authorized: [STORED_GRANT] },
+    "on with a grant": { live_enabled: true, authorized: [STORED_GRANT] },
+    "on with no grant": { live_enabled: true, authorized: [] },
+  };
+  type Row = [
+    LiveSectionPosture,
+    "current" | "earlier",
+    keyof typeof LIVE_BLOCKS,
+    string,
+    { grantReadBefore: boolean; current?: string },
+  ];
+  // posture, Operations' read, live trading on it, Live status's lead, what follows the lead
+  const ROWS: ReadonlyArray<Row> = [
+    ["paper_only", "current", "off", STATUS_PAPER_ONLY, { grantReadBefore: false }],
+    ["paper_only", "current", "on with a grant", STATUS_PAPER_ONLY, { grantReadBefore: false, current: READ_GRANT }],
+    ["paper_only", "current", "on with no grant", STATUS_PAPER_ONLY, { grantReadBefore: false, current: READ_NO_GRANT }],
+    ["paper_only", "earlier", "off", STATUS_PAPER_ONLY, { grantReadBefore: false }],
+    ["paper_only", "earlier", "on with a grant", STATUS_PAPER_ONLY, { grantReadBefore: true }],
+    ["paper_only", "earlier", "on with no grant", STATUS_PAPER_ONLY, { grantReadBefore: false }],
+    ["unconfirmed", "current", "off", STATUS_CHECKING, { grantReadBefore: false }],
+    ["unconfirmed", "current", "on with a grant", STATUS_CHECKING, { grantReadBefore: false, current: READ_GRANT }],
+    ["unconfirmed", "current", "on with no grant", STATUS_CHECKING, { grantReadBefore: false, current: READ_NO_GRANT }],
+    ["unconfirmed", "earlier", "off", STATUS_CHECKING, { grantReadBefore: false }],
+    ["unconfirmed", "earlier", "on with a grant", STATUS_CHECKING, { grantReadBefore: true }],
+    ["unconfirmed", "earlier", "on with no grant", STATUS_CHECKING, { grantReadBefore: false }],
+    ["live_allowed", "current", "off", STATUS_LIVE_OFF, { grantReadBefore: false }],
+    ["live_allowed", "current", "on with a grant", READ_GRANT, { grantReadBefore: false }],
+    ["live_allowed", "current", "on with no grant", READ_NO_GRANT, { grantReadBefore: false }],
+    ["live_allowed", "earlier", "off", STATUS_LIVE_UNREAD, { grantReadBefore: false }],
+    ["live_allowed", "earlier", "on with a grant", STATUS_LIVE_UNREAD, { grantReadBefore: true }],
+    ["live_allowed", "earlier", "on with no grant", STATUS_LIVE_UNREAD, { grantReadBefore: false }],
+  ];
+
+  it.each(ROWS)("%s posture, %s read, live trading %s", async (posture, read, live, line, after) => {
+    // The shipped paper-only build answers first; after the reconnect, the
+    // release read answers for the posture, or not at all.
+    const getTrust = vi
+      .fn<() => Promise<LiveWizardHonesty>>()
+      .mockResolvedValueOnce(trust(true))
+      .mockImplementationOnce(RELEASE_READ_AFTER[posture].answer);
+    const client = operationsClient(null);
+    // Both engines answer Operations the same, but only reads taken after
+    // the reconnect have new buys paused, so the page shows when one lands.
+    let reconnected = false;
+    vi.mocked(client.getOperations).mockImplementation(() =>
+      Promise.resolve(operationsView(null, LIVE_BLOCKS[live], { entries_paused: reconnected })),
+    );
+    render(
+      <ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={{ getTrust }}>
+        <Operations client={client} onOpenDeploy={vi.fn()} />
+        <Reconnect />
+      </ReleasePolicyProvider>,
+    );
+    await screen.findByTestId("ops-live-status");
+    await waitFor(() => expect(getTrust).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByTestId("reconnect"));
+    await waitFor(() => expect(getTrust).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    if (read === "current") {
+      reconnected = true;
+      await waitFor(() => expect((screen.getByTestId("ops-refresh") as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(screen.getByTestId("ops-refresh"));
+      const card = screen.getByTestId("ops-deployment-kraken-SUIUSD");
+      await waitFor(() => expect(within(card).getByText("paused")).toBeDefined());
+    }
+
+    // The section's heading shows the posture; once live trading is allowed, no section is drawn.
+    const { heading } = RELEASE_READ_AFTER[posture];
+    if (heading === null) {
+      expect(screen.queryByTestId("ops-live-section")).toBeNull();
+    } else {
+      expect(sectionTitle("ops-live-section")).toBe(heading);
+    }
+    expectLiveStatus(line, after);
     expect(commandsSent(client)).toBe(0);
   });
 });

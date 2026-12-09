@@ -264,11 +264,16 @@ function distinctModes(
 }
 
 /**
- * Live status. A read from the current session shows its own facts. A read
- * taken before Krellbot reconnected says nothing about the engine it reached
- * (M46.A3): Live status leads with what the current session says, the posture
- * the live section follows, and keeps the grants that read showed only under
- * a label that says when they were read.
+ * Live status leads with what the current session says, the posture the live
+ * section follows (M46.A3), whichever answer lands first.
+ *
+ * Only once that posture allows live trading does a read from the current
+ * session lead with its own facts: the grants stored for this workstation,
+ * that none is on file, or that live trading is not turned on here. While it
+ * is paper-only, or Krellbot is still checking, the posture's own line leads
+ * and that read's facts follow it, with no label. A read taken before
+ * Krellbot reconnected says nothing about the engine it reached: it keeps
+ * only the grants it showed, under a label that says when they were read.
  */
 function renderLiveBanner(
   live: OperationsViewModel["live"],
@@ -298,28 +303,35 @@ function renderLiveBanner(
       </p>
     );
   }
-  if (!live_enabled) {
+  // What this read says about the workstation: nothing more while live
+  // trading is turned off there; else the grants stored for it, or that
+  // there are none.
+  const readFacts = !live_enabled
+    ? null
+    : authorized.length === 0
+      ? NO_GRANTS_BANNER
+      : `Stored operator grants for ${authorized
+          .map((g: { venue: string; pair: string }) => `${g.venue} ${g.pair}`)
+          .join(", ")}.`;
+  if (posture === "live_allowed") {
     return (
       <p data-testid="ops-live-status">
-        <span>{releaseText.opsLiveOffBanner}</span>
+        <span>{readFacts ?? releaseText.opsLiveOffBanner}</span>
         <span> {PROMO_DEFERRED_TEXT}</span>
       </p>
     );
   }
-  if (authorized.length === 0) {
-    return (
-      <p data-testid="ops-live-status">
-        <span>{NO_GRANTS_BANNER}</span>
-        <span> {PROMO_DEFERRED_TEXT}</span>
-      </p>
-    );
-  }
+  // Paper-only, or still checking: the posture's line leads, as the live
+  // section's heading does, whatever this read says and whenever it landed.
   return (
     <p data-testid="ops-live-status">
-      <span>
-        Stored operator grants for{" "}
-        {authorized.map((g: { venue: string; pair: string }) => `${g.venue} ${g.pair}`).join(", ")}.
-      </span>
+      <span>{releaseText.opsLiveOffBanner}</span>
+      {readFacts !== null ? (
+        <>
+          {" "}
+          <span data-testid="ops-live-status-read">{readFacts}</span>
+        </>
+      ) : null}
       <span> {PROMO_DEFERRED_TEXT}</span>
     </p>
   );
