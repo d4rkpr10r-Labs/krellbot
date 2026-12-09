@@ -10,7 +10,7 @@ import { DisclosureSection } from "../../components/disclosure/DisclosureSection
 import { formatMarket } from "../../components/format/marketName";
 import { NameDetails } from "../../components/format/NameDetails";
 import { formatStrategyName } from "../../components/format/strategyName";
-import { paperOnlyFromPolicy, releaseCopy, type ReleaseCopy } from "../../release/releaseCopy";
+import { releaseCopy, type ReleaseCopy } from "../../release/releaseCopy";
 import { ReleasePolicyScope, useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import "./OperationsView.signal.css";
 import { ALERTS_FILTER_STORAGE_KEY, AlertsFilter } from "./AlertsFilter";
@@ -23,9 +23,10 @@ import { AcknowledgedAlertsList } from "./AcknowledgedAlertsList";
 import { summarizeAlertKind } from "./alertKindLabel";
 import { useOperationsRefresh } from "./useOperationsRefresh";
 import { summarizeAlertCode } from "./alertCodeLabel";
-import type { AlertRow, OperationsClient, OperationsViewModel } from "./client";
+import type { AlertRow, DeploymentRow, OperationsClient, OperationsViewModel } from "./client";
 import { summarizeAlertSeverity } from "./alertSeverityLabel";
 import { LiveAuthorizationPanel } from "./LiveAuthorizationPanel";
+import { LiveSection, liveSectionPosture, type LiveSectionPosture } from "./LiveSection";
 import { NotificationsPanel } from "./NotificationsPanel";
 import {
   createNotificationsHttpClient,
@@ -54,6 +55,12 @@ import {
 const NO_GRANTS_BANNER =
   "No operator grant is on file.";
 const PROMO_DEFERRED_TEXT = "Changing settings or adding an operator grant cannot enable live orders.";
+// Live status while its read is from before Krellbot reconnected and the
+// release it reached allows live trading: nothing is known yet about that engine.
+const LIVE_STATUS_UNREAD_SINCE_RECONNECT =
+  "Since Krellbot reconnected, it has not read whether live trading is turned on for this workstation.";
+// Labels the grants that a read from before the reconnect showed.
+const READ_BEFORE_RECONNECT_LABEL = "Read before Krellbot reconnected:";
 const KILL_RELEASED_TEXT = "Kill switch: released";
 const KILL_HELPER =
   "Engaging stops new entries. Strategy exits and protective stops keep running. Engaging it does not sell or disarm.";
@@ -80,6 +87,15 @@ const PACK_LABEL = "Strategy";
 const MARKET_LABEL = "Market";
 const MODE_LABEL = "Mode";
 const ENTRIES_LABEL = "Entries";
+const PAGE_SUB_LIVE_IN_PLACE =
+  "Live status, kill switch, and deployment controls first. Scheduler, notifications, journal, and live authorization stay under Advanced.";
+const PAGE_SUB_LIVE_GROUPED =
+  "Live status, kill switch, and deployment controls first. Scheduler, notifications, and journal stay under Advanced.";
+const PROMOTE_LABEL = "Promote to live candidate";
+// What the live section holds, named as the person sees it (M46.A3).
+const LIVE_SECTION_CONTENTS = "Promote to live candidate, Live authorization and the link to Deploy.";
+const LIVE_SECTION_CONTENTS_WITHOUT_DEPLOY = "Promote to live candidate and Live authorization.";
+const NO_PROMOTE_ROWS_TEXT = "No deployments to promote.";
 
 export type { OperationsClient } from "./client";
 export type OperationsViewProps = {
@@ -106,6 +122,10 @@ function promoteButtonId(venue: string, pair: string): string {
 
 function promoteResultId(venue: string, pair: string): string {
   return `ops-promote-result-${venue}-${pair}`.replace(/\//g, "-");
+}
+
+function livePromoteRowId(venue: string, pair: string): string {
+  return `ops-live-promote-${venue}-${pair}`.replace(/\//g, "-");
 }
 
 function pauseButtonId(venue: string, pair: string): string {
@@ -246,33 +266,75 @@ function distinctModes(
   return modes;
 }
 
+/**
+ * Live status leads with what the current session says, the posture the live
+ * section follows (M46.A3), whichever answer lands first.
+ *
+ * Only once that posture allows live trading does a read from the current
+ * session lead with its own facts: the grants stored for this workstation,
+ * that none is on file, or that live trading is not turned on here. While it
+ * is paper-only, or Krellbot is still checking, the posture's own line leads
+ * and that read's facts follow it, with no label. A read taken before
+ * Krellbot reconnected says nothing about the engine it reached: it keeps
+ * only the grants it showed, under a label that says when they were read.
+ */
 function renderLiveBanner(
   live: OperationsViewModel["live"],
   releaseText: ReleaseCopy,
+  posture: LiveSectionPosture,
+  readBeforeReconnect: boolean,
 ): JSX.Element {
   const { live_enabled, authorized } = live;
-  if (!live_enabled) {
+  if (readBeforeReconnect) {
+    // That read listed its grants only while live trading was turned on.
+    const grantsShown = live_enabled ? authorized : [];
     return (
       <p data-testid="ops-live-status">
-        <span>{releaseText.opsLiveOffBanner}</span>
+        <span>
+          {posture === "live_allowed" ? LIVE_STATUS_UNREAD_SINCE_RECONNECT : releaseText.opsLiveOffBanner}
+        </span>
+        {grantsShown.length > 0 ? (
+          <>
+            {" "}
+            <span data-testid="ops-live-status-before-reconnect">
+              {READ_BEFORE_RECONNECT_LABEL} stored operator grants for{" "}
+              {grantsShown.map((g: { venue: string; pair: string }) => `${g.venue} ${g.pair}`).join(", ")}.
+            </span>
+          </>
+        ) : null}
         <span> {PROMO_DEFERRED_TEXT}</span>
       </p>
     );
   }
-  if (authorized.length === 0) {
+  // What this read says about the workstation: nothing more while live
+  // trading is turned off there; else the grants stored for it, or that
+  // there are none.
+  const readFacts = !live_enabled
+    ? null
+    : authorized.length === 0
+      ? NO_GRANTS_BANNER
+      : `Stored operator grants for ${authorized
+          .map((g: { venue: string; pair: string }) => `${g.venue} ${g.pair}`)
+          .join(", ")}.`;
+  if (posture === "live_allowed") {
     return (
       <p data-testid="ops-live-status">
-        <span>{NO_GRANTS_BANNER}</span>
+        <span>{readFacts ?? releaseText.opsLiveOffBanner}</span>
         <span> {PROMO_DEFERRED_TEXT}</span>
       </p>
     );
   }
+  // Paper-only, or still checking: the posture's line leads, as the live
+  // section's heading does, whatever this read says and whenever it landed.
   return (
     <p data-testid="ops-live-status">
-      <span>
-        Stored operator grants for{" "}
-        {authorized.map((g: { venue: string; pair: string }) => `${g.venue} ${g.pair}`).join(", ")}.
-      </span>
+      <span>{releaseText.opsLiveOffBanner}</span>
+      {readFacts !== null ? (
+        <>
+          {" "}
+          <span data-testid="ops-live-status-read">{readFacts}</span>
+        </>
+      ) : null}
       <span> {PROMO_DEFERRED_TEXT}</span>
     </p>
   );
@@ -333,8 +395,8 @@ export function OperationsView({
     setSchedulerFocus(false);
   }, []);
 
-  const { view, fetchError, refreshing, lastSuccessAgeMs, refresh } =
-    useOperationsRefresh(client);
+  const { view, viewSession, fetchError, refreshing, lastSuccessAgeMs, refresh } =
+    useOperationsRefresh(client, { session: outerRelease.session });
 
   const handlePromote = useCallback(
     async (venue: string, pair: string): Promise<void> => {
@@ -526,16 +588,91 @@ export function OperationsView({
   const modes = distinctModes(view.deployments);
   // While a paper run is armed, nothing else checks it on its own (M39.38).
   const paperArmed = view.deployments.some((deployment) => deployment.mode === "paper");
-  // The engine's own live block says which release this is; the panels
-  // below follow the same read.
-  const paperOnly = paperOnlyFromPolicy(view.live.release_policy, outerRelease.paperOnly);
-  // Unverified only when this read did not say and the shell has not read the
-  // release since it reconnected.
-  const releaseUnverified =
-    view.live.release_policy !== "paper_only" &&
-    view.live.release_policy !== "live_allowed" &&
-    outerRelease.unverified;
+  // Where the live-only controls sit (M46.A3): in their normal place once the
+  // engine says, for the current session, that the release allows live
+  // trading; otherwise together in one collapsed section. This read's own
+  // answer decides only when it was read in the current release session and
+  // the engine has answered the release read for that session; else the
+  // release read decides, which is paper-only until the engine answers and
+  // claims neither posture from a reconnect until it answers again.
+  const livePosture = liveSectionPosture(
+    { releasePolicy: view.live.release_policy, session: viewSession },
+    outerRelease,
+  );
+  const liveInPlace = livePosture === "live_allowed";
+  // The page's release copy, and the panels below, follow that same answer,
+  // so the section's heading, Live status and the summaries say one thing.
+  const paperOnly = !liveInPlace;
+  const releaseUnverified = livePosture === "unconfirmed";
   const releaseText = releaseCopy(paperOnly, releaseUnverified);
+  // This read was taken before Krellbot reconnected, and may still be on
+  // screen while a refresh is on its way or after one fails: Live status
+  // labels what it keeps from it.
+  const readBeforeReconnect = viewSession !== outerRelease.session;
+  // A Promote error keeps the section open, so it is seen and announced.
+  const liveSectionHoldsError = view.deployments.some((deployment: DeploymentRow) =>
+    Boolean(promoteErrors[promoteButtonId(deployment.venue, deployment.pair)]),
+  );
+
+  const promoteButton = (deployment: DeploymentRow, describedBy?: string): JSX.Element => {
+    const promoKey = promoteButtonId(deployment.venue, deployment.pair);
+    return (
+      <button
+        type="button"
+        data-testid={promoKey}
+        disabled={pending.has(promoKey)}
+        aria-describedby={describedBy}
+        onClick={() => {
+          void handlePromote(deployment.venue, deployment.pair);
+        }}
+      >
+        {PROMOTE_LABEL}
+      </button>
+    );
+  };
+
+  const promoteFeedback = (deployment: DeploymentRow): JSX.Element => {
+    const promoKey = promoteButtonId(deployment.venue, deployment.pair);
+    const promoteResult = promoteResults[promoKey];
+    return (
+      <>
+        {promoteErrors[promoKey] ? (
+          <p className="kbot-ops__row-result" role="alert" data-testid="ops-promote-error">
+            {promoteErrors[promoKey]}
+          </p>
+        ) : null}
+        {promoteResult ? (
+          <p
+            className="kbot-ops__row-result"
+            role="status"
+            data-testid={promoteResultId(deployment.venue, deployment.pair)}
+          >
+            Refused: {summarizeDeploymentRefused(promoteResult.code, promoteResult.message).label} — {promoteResult.message}
+          </p>
+        ) : null}
+      </>
+    );
+  };
+
+  const deployHandoff = onOpenDeploy ? (
+    <p className="kbot-ops__deploy-handoff">
+      Live preflight, guardrails, and Kraken live arm live on{" "}
+      <button
+        type="button"
+        className="kbot-ops__deploy-link"
+        data-testid="ops-open-deploy"
+        onClick={onOpenDeploy}
+      >
+        Deploy →
+      </button>
+    </p>
+  ) : null;
+
+  const liveAuthorization = (
+    <ReleasePolicyScope paperOnly={paperOnly} unverified={releaseUnverified}>
+      <LiveAuthorizationPanel client={client} />
+    </ReleasePolicyScope>
+  );
 
   return (
     <section className="kbot-ops" data-testid="operations-view">
@@ -543,8 +680,7 @@ export function OperationsView({
         <div className="kbot-ops__head-titles">
           <h2 className="kbot-ops__title">Operations</h2>
           <p className="kbot-ops__pagesub">
-            Live status, kill switch, and deployment controls first. Scheduler,
-            notifications, journal, and live authorization stay under Advanced.
+            {liveInPlace ? PAGE_SUB_LIVE_IN_PLACE : PAGE_SUB_LIVE_GROUPED}
           </p>
           <p className="kbot-ops__read-age" data-testid="ops-last-read-age">
             {lastSuccessAgeMs === null
@@ -581,20 +717,8 @@ export function OperationsView({
             aria-label="Live status"
           >
             <h3 className="kbot-ops__panel-title">Live status</h3>
-            {renderLiveBanner(view.live, releaseText)}
-            {onOpenDeploy ? (
-              <p className="kbot-ops__deploy-handoff">
-                Live preflight, guardrails, and Kraken live arm live on{" "}
-                <button
-                  type="button"
-                  className="kbot-ops__deploy-link"
-                  data-testid="ops-open-deploy"
-                  onClick={onOpenDeploy}
-                >
-                  Deploy →
-                </button>
-              </p>
-            ) : null}
+            {renderLiveBanner(view.live, releaseText, livePosture, readBeforeReconnect)}
+            {liveInPlace ? deployHandoff : null}
           </section>
 
           <section
@@ -682,8 +806,6 @@ export function OperationsView({
               ) : (
                 view.deployments.map((deployment: OperationsViewModel["deployments"][number]) => {
                   const key = `${deployment.venue}-${deployment.pair}`;
-                  const promoKey = promoteButtonId(deployment.venue, deployment.pair);
-                  const promoteResult = promoteResults[promoKey];
                   const pauseKey = pauseButtonId(deployment.venue, deployment.pair);
                   const pauseResult = pauseResults[pauseKey];
                   const resumeKey = resumeButtonId(deployment.venue, deployment.pair);
@@ -753,31 +875,9 @@ export function OperationsView({
                         >
                           Resume new buys
                         </button>
-                        <button
-                          type="button"
-                          data-testid={promoteButtonId(deployment.venue, deployment.pair)}
-                          disabled={pending.has(promoKey)}
-                          onClick={() => {
-                            void handlePromote(deployment.venue, deployment.pair);
-                          }}
-                        >
-                          Promote to live candidate
-                        </button>
+                        {liveInPlace ? promoteButton(deployment) : null}
                       </div>
-                      {promoteErrors[promoKey] ? (
-                        <p className="kbot-ops__row-result" role="alert" data-testid="ops-promote-error">
-                          {promoteErrors[promoKey]}
-                        </p>
-                      ) : null}
-                      {promoteResult ? (
-                          <p
-                            className="kbot-ops__row-result"
-                            role="status"
-                            data-testid={promoteResultId(deployment.venue, deployment.pair)}
-                          >
-                            Refused: {summarizeDeploymentRefused(promoteResult.code, promoteResult.message).label} — {promoteResult.message}
-                          </p>
-                        ) : null}
+                      {liveInPlace ? promoteFeedback(deployment) : null}
                         {pauseResult && !pauseResult.ok ? (
                           <p
                             className="kbot-ops__row-result"
@@ -918,6 +1018,60 @@ export function OperationsView({
         </section>
         </div>
 
+        {liveInPlace ? null : (
+          <LiveSection
+            posture={livePosture}
+            contents={
+              deployHandoff !== null ? LIVE_SECTION_CONTENTS : LIVE_SECTION_CONTENTS_WITHOUT_DEPLOY
+            }
+            storageKey="krellbot.disclosure.ops.live-section"
+            forceOpen={liveSectionHoldsError}
+            data-testid="ops-live-section"
+          >
+            <div className="kbot-ops__live-section">
+              <div
+                className="kbot-ops__live-group"
+                role="group"
+                aria-labelledby="ops-live-promote-title"
+                data-testid="ops-live-promote"
+              >
+                <h3 className="kbot-ops__panel-title" id="ops-live-promote-title">
+                  {PROMOTE_LABEL}
+                </h3>
+                {view.deployments.length === 0 ? (
+                  <p className="kbot-ops__empty">{NO_PROMOTE_ROWS_TEXT}</p>
+                ) : (
+                  <ul className="kbot-ops__live-promote">
+                    {view.deployments.map((deployment: DeploymentRow) => {
+                      const rowTestId = livePromoteRowId(deployment.venue, deployment.pair);
+                      const marketId = `${rowTestId}-market`;
+                      return (
+                        <li
+                          key={`${deployment.venue}-${deployment.pair}`}
+                          className="kbot-ops__live-promote-row"
+                          data-testid={rowTestId}
+                        >
+                          <div className="kbot-ops__live-promote-line">
+                            <span className="kbot-ops__deployment-market" id={marketId}>
+                              {deployment.venue} · {deployment.pair}
+                            </span>
+                            {promoteButton(deployment, marketId)}
+                          </div>
+                          {promoteFeedback(deployment)}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+              <div className="kbot-ops__live-group">{liveAuthorization}</div>
+              {deployHandoff !== null ? (
+                <div className="kbot-ops__live-group">{deployHandoff}</div>
+              ) : null}
+            </div>
+          </LiveSection>
+        )}
+
         <DisclosureSection
           title="Unresolved orders"
           summary="Orders awaiting reconcile — never blindly resubmitted."
@@ -989,19 +1143,19 @@ export function OperationsView({
           </ReleasePolicyScope>
         </DisclosureSection>
 
-        <DisclosureSection
-          title="Live authorization"
-          summary={releaseText.opsLiveAuthSummary}
-          badge="Advanced"
-          badgeTone="advanced"
-          defaultOpen={false}
-          storageKey="krellbot.disclosure.ops.live-auth"
-          data-testid="ops-live-authorization-panel"
-        >
-          <ReleasePolicyScope paperOnly={paperOnly} unverified={releaseUnverified}>
-            <LiveAuthorizationPanel client={client} />
-          </ReleasePolicyScope>
-        </DisclosureSection>
+        {liveInPlace ? (
+          <DisclosureSection
+            title="Live authorization"
+            summary={releaseText.opsLiveAuthSummary}
+            badge="Advanced"
+            badgeTone="advanced"
+            defaultOpen={false}
+            storageKey="krellbot.disclosure.ops.live-auth"
+            data-testid="ops-live-authorization-panel"
+          >
+            {liveAuthorization}
+          </DisclosureSection>
+        ) : null}
 
         <DisclosureSection
           title="Agent activity"

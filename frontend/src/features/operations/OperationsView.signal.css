@@ -677,6 +677,57 @@
   color: var(--text, #e9f0f5);
 }
 
+/* ============ live section (M46.A3) ============ */
+
+/* While live trading is not confirmed for this build, Promote, Live
+   authorization and the live preflight link sit in one collapsed section.
+   Inside it they are grouped by spacing and hairline dividers, never by
+   another box. */
+.kbot-ops .kbot-ops__live-section {
+  display: grid;
+  gap: var(--space-3, 12px);
+  min-width: 0;
+  padding-top: var(--space-3, 12px);
+}
+
+.kbot-ops .kbot-ops__live-group {
+  display: grid;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+}
+
+.kbot-ops .kbot-ops__live-group + .kbot-ops__live-group {
+  padding-top: var(--space-3, 12px);
+  border-top: 1px solid var(--line, #22465d);
+}
+
+.kbot-ops .kbot-ops__live-promote {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+}
+
+.kbot-ops .kbot-ops__live-promote-row {
+  display: grid;
+  gap: var(--space-1, 4px);
+  min-width: 0;
+}
+
+.kbot-ops .kbot-ops__live-promote-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3, 12px);
+  min-width: 0;
+}
+
+.kbot-ops .kbot-ops__live-group .kbot-ops__deploy-handoff {
+  margin-top: 0;
+}
+
 @media (max-width: 640px) {
   .kbot-ops {
     gap: 12px;
@@ -723,6 +774,12 @@
   .kbot-ops .kbot-ops__row-actions {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kbot-ops .kbot-ops__live-promote-line {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2, 8px);
   }
 
   .kbot-ops .kbot-ops__deployment-identity,
