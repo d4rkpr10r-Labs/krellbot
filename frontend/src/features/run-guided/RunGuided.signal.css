@@ -139,6 +139,11 @@
   border-top: 1px solid var(--line);
 }
 
+/* A run's one name, with its exact ids in a closed Details (M41.15). */
+.kbot-guided-run__run-name {
+  min-width: 0;
+}
+
 .kbot-guided-run__run:last-child {
   border-bottom: 1px solid var(--line);
 }

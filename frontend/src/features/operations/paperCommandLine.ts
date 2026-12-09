@@ -1,4 +1,5 @@
 import { formatPrice } from "../../components/format/decimalFormat";
+import { formatVenueName, humanPair } from "../../components/format/marketName";
 import type { JournalRecordRow } from "./client";
 
 /**
@@ -11,34 +12,6 @@ import type { JournalRecordRow } from "./client";
  * when the receipt doesn't say it was. The exact fields are in the row's
  * title (`paperCommandTitle`).
  */
-
-/** How the paper venues are named on screen; any other name is shown as the journal holds it. */
-const VENUE_NAMES: ReadonlyMap<string, string> = new Map([
-  ["kraken", "Kraken"],
-  ["coinbase", "Coinbase"],
-  ["binance", "Binance"],
-  ["gate", "Gate"],
-  ["pionex", "Pionex"],
-  ["okx", "OKX"],
-  ["bybit", "Bybit"],
-  ["kucoin", "KuCoin"],
-  ["ourbit", "Ourbit"],
-  ["toobit", "Toobit"],
-  ["xt", "XT"],
-  ["mexc", "MEXC"],
-  ["deepcoin", "Deepcoin"],
-  ["lbank", "LBank"],
-  ["bitget", "Bitget"],
-  ["htx", "HTX"],
-  ["btcc", "BTCC"],
-  ["cryptocom", "Crypto.com"],
-  ["binanceus", "Binance.US"],
-  ["phemex", "Phemex"],
-  ["bingx", "BingX"],
-  ["coinex", "CoinEx"],
-  ["bitmart", "BitMart"],
-  ["weex", "WEEX"],
-]);
 
 /** What each command is called when it is refused, changed nothing, or its outcome is unknown. */
 const COMMAND_NAMES: ReadonlyMap<string, string> = new Map([
@@ -118,10 +91,14 @@ export function plainPair(pair: string): string {
   return `${base === "XBT" ? "BTC" : base}/${quote}`;
 }
 
-/** "BTC/USD on Kraken", or as much of it as the receipt names. */
+/**
+ * "BTC/USD on Kraken", or as much of it as the receipt names. The pair and
+ * the venue go by the names every other screen uses (M41.15), so Kraken's
+ * `XXBTZUSD` reads "BTC/USD" here too.
+ */
 function market(venue: string, pair: string): string {
-  const shownPair = plainPair(pair);
-  const shownVenue = VENUE_NAMES.get(venue) ?? venue;
+  const shownPair = humanPair({ venue, pair }) ?? plainPair(pair);
+  const shownVenue = formatVenueName(venue);
   if (shownPair && shownVenue) {
     return `${shownPair} on ${shownVenue}`;
   }

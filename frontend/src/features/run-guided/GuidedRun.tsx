@@ -54,7 +54,9 @@ import {
   type PaperClient,
   type PaperDailyLossLimitClient,
 } from "../paper/client";
-import { formatWholeOrCents, isUnderText } from "../../components/format/decimalFormat";
+import { formatWholeOrCents, groupThousands, isUnderText } from "../../components/format/decimalFormat";
+import { NameDetails } from "../../components/format/NameDetails";
+import { formatStrategyName } from "../../components/format/strategyName";
 import { paperMarketAvailability } from "../paper/marketAvailability";
 import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
 import { isValidLossLimitPct } from "../paper/StatusPanel";
@@ -885,7 +887,9 @@ export function GuidedRun({
                     onChange={() => pickStrategy(row)}
                   />
                   <span className="kbot-guided-run__choice-text">
-                    <span className="kbot-guided-run__choice-title">{row.label || "Untitled strategy"}</span>
+                    <span className="kbot-guided-run__choice-title">
+                      {formatStrategyName(row.strategy_id, row.label) || "Untitled strategy"}
+                    </span>
                     {description !== "" ? (
                       <span className="kbot-guided-run__choice-detail">{description}</span>
                     ) : null}
@@ -902,14 +906,18 @@ export function GuidedRun({
               Installed packs can&apos;t run until they are saved and checked in Strategies.
             </p>
             <ul className="kbot-guided-run__packs">
-              {installed.value.map((row) => (
-                <li key={row.pack_id}>
-                  <span className="kbot-guided-run__mono">{row.pack_id}</span>
-                  {row.version !== null ? (
-                    <span className="kbot-guided-run__choice-detail"> {row.version}</span>
-                  ) : null}
-                </li>
-              ))}
+              {installed.value.map((row) => {
+                const name = formatStrategyName(row.pack_id);
+                return (
+                  <li key={row.pack_id}>
+                    <span className={name === row.pack_id ? "kbot-guided-run__mono" : undefined}>{name}</span>
+                    {row.version !== null ? (
+                      <span className="kbot-guided-run__choice-detail"> {row.version}</span>
+                    ) : null}
+                    <NameDetails strategyId={row.pack_id} testId={`run-guided-installed-details-${row.pack_id}`} />
+                  </li>
+                );
+              })}
             </ul>
             {/* With nothing to pick, the empty state above already offers it. */}
             {strategiesEmpty ? null : (
@@ -1105,7 +1113,7 @@ export function GuidedRun({
             If today&apos;s losses reach this share of the balance, the run stops buying until 00:00 UTC.
             Selling and stops keep working.{" "}
             {lossExample !== null
-              ? `For example, ${lossExample.pct}% of ${lossExample.balance} stops new buys for the day after a ${lossExample.amount} loss. `
+              ? `For example, ${lossExample.pct}% of ${groupThousands(lossExample.balance)} stops new buys for the day after a ${lossExample.amount} loss. `
               : ""}
             Leave it empty for no limit.
           </p>
@@ -1125,9 +1133,9 @@ export function GuidedRun({
                 <p className="kbot-guided-run__hint">Your limits in {LIMITS_PLACE} couldn&apos;t be read.</p>
               ) : policyRead.invalid === null ? (
                 <p className="kbot-guided-run__hint">
-                  {`When Krell starts a paper run for you, it can use a balance of at most ${
-                    policyRead.policy.agents.max_paper_balance
-                  }, risk at most ${policyRead.policy.agents.max_risk_cap_pct}% per buy, and ${
+                  {`When Krell starts a paper run for you, it can use a balance of at most ${groupThousands(
+                    policyRead.policy.agents.max_paper_balance,
+                  )}, risk at most ${policyRead.policy.agents.max_risk_cap_pct}% per buy, and ${
                     policyRead.policy.agents.require_daily_loss_limit
                       ? "must set a daily loss limit"
                       : "doesn't need a daily loss limit"
@@ -1147,11 +1155,23 @@ export function GuidedRun({
         <dl className="kbot-guided-run__review" data-testid="run-guided-review">
           <div className="kbot-guided-run__review-row">
             <dt>Strategy</dt>
-            <dd>{selected?.label || "Untitled strategy"}</dd>
+            <dd>
+              {formatStrategyName(selected?.strategy_id, selected?.label) || "Untitled strategy"}
+              <NameDetails strategyId={selected?.strategy_id} testId="run-guided-review-strategy-details" />
+            </dd>
           </div>
           <div className="kbot-guided-run__review-row">
             <dt>Market</dt>
-            <dd>{choices.market !== null ? marketText(choices.market) : "none"}</dd>
+            <dd>
+              {choices.market !== null ? marketText(choices.market) : "none"}
+              {choices.market !== null ? (
+                <NameDetails
+                  venue={choices.market.venue}
+                  pair={choices.market.pair}
+                  testId="run-guided-review-market-details"
+                />
+              ) : null}
+            </dd>
           </div>
           <div className="kbot-guided-run__review-row">
             <dt>Timeframe</dt>
@@ -1160,7 +1180,7 @@ export function GuidedRun({
           <div className="kbot-guided-run__review-row" data-testid="run-guided-review-balance">
             <dt>Paper balance</dt>
             <dd>
-              {choices.balance} <PaperTag />
+              {groupThousands(choices.balance)} <PaperTag />
             </dd>
           </div>
           <div className="kbot-guided-run__review-row" data-testid="run-guided-review-risk">

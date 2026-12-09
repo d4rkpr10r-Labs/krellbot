@@ -7,6 +7,9 @@ import {
   type JSX,
 } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { formatMarket } from "../../components/format/marketName";
+import { NameDetails } from "../../components/format/NameDetails";
+import { formatStrategyName } from "../../components/format/strategyName";
 import { paperOnlyFromPolicy, releaseCopy, type ReleaseCopy } from "../../release/releaseCopy";
 import { ReleasePolicyScope, useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import "./OperationsView.signal.css";
@@ -73,7 +76,7 @@ const MANUAL_REFRESH_LABEL = "Refresh now";
 const MANUAL_REFRESH_BUSY_LABEL = "Refreshing…";
 const LOADING_TEXT = "Loading operations…";
 const LOAD_FAILURE_PREFIX = "Failed to load operations view: ";
-const PACK_LABEL = "Pack";
+const PACK_LABEL = "Strategy";
 const MARKET_LABEL = "Market";
 const MODE_LABEL = "Mode";
 const ENTRIES_LABEL = "Entries";
@@ -696,14 +699,18 @@ export function OperationsView({
                       <div className="kbot-ops__deployment-identity">
                         <div className="kbot-ops__deployment-fact">
                           <span className="kbot-ops__fact-label">{PACK_LABEL}</span>
-                          <span className="kbot-ops__deployment-pack">{deployment.pack_id}</span>
+                          <span className="kbot-ops__deployment-pack">{formatStrategyName(deployment.pack_id)}</span>
                         </div>
                         <div className="kbot-ops__deployment-fact">
                           <span className="kbot-ops__fact-label">{MARKET_LABEL}</span>
-                          <span className="kbot-ops__deployment-market">
-                            {deployment.venue} · {deployment.pair}
-                          </span>
+                          <span className="kbot-ops__deployment-market">{formatMarket(deployment)}</span>
                         </div>
+                        <NameDetails
+                          strategyId={deployment.pack_id}
+                          venue={deployment.venue}
+                          pair={deployment.pair}
+                          testId={`ops-deployment-details-${deployment.venue}-${deployment.pair}`}
+                        />
                       </div>
                       <div className="kbot-ops__deployment-facts">
                         <div className="kbot-ops__deployment-fact">

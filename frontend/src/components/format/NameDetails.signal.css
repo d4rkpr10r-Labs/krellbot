@@ -1,0 +1,79 @@
+/*
+ * The exact names behind a one name (M41.15). KRELL-SIGNAL-20261010 tokens
+ * only. Not a surface: no box of its own inside a panel, just a muted
+ * toggle and rows grouped by spacing, like the Inspector's exact values.
+ * The Copy button keeps the shell's shared secondary look.
+ */
+
+.kbot-name-details {
+  min-width: 0;
+  margin-top: var(--space-1);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-body);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.kbot-name-details__toggle {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  min-height: 28px;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label);
+  cursor: pointer;
+}
+
+.kbot-name-details__toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.kbot-name-details__rows {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+}
+
+.kbot-name-details__row {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.kbot-name-details__row dt {
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-label);
+}
+
+.kbot-name-details__row dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+  margin: 0;
+}
+
+.kbot-name-details__value {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.kbot-name-details__error {
+  flex-basis: 100%;
+  color: var(--caution-text);
+  font-size: var(--font-size-sm);
+}
+
+@media (max-width: 640px) {
+  .kbot-name-details__toggle {
+    min-height: 44px;
+  }
+}

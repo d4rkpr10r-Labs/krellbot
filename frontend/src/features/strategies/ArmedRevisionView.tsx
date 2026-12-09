@@ -10,6 +10,9 @@
  * verify that the run uses a saved revision, the view names none as running.
  */
 import type { JSX } from "react";
+import { formatMarket } from "../../components/format/marketName";
+import { NameDetails } from "../../components/format/NameDetails";
+import { formatStrategyName } from "../../components/format/strategyName";
 import "./ArmedRevisionView.signal.css";
 import type { ArmedRevision } from "./armedRevision";
 import { StrategyExplanation } from "./StrategyExplanation";
@@ -26,14 +29,15 @@ const MODE_LINE = {
   live: "Running live",
 } as const;
 
+/** The strategy's one name (M41.15), from the running bytes' id and label. */
 function strategyName(bytes: string): string {
   try {
     const pack = JSON.parse(bytes) as Record<string, unknown>;
-    if (typeof pack.label === "string" && pack.label.trim() !== "") {
-      return pack.label;
-    }
-    if (typeof pack.id === "string" && pack.id !== "") {
-      return pack.id;
+    const id = typeof pack.id === "string" ? pack.id : null;
+    const label = typeof pack.label === "string" ? pack.label.trim() : null;
+    const name = formatStrategyName(id, label);
+    if (name !== "") {
+      return name;
     }
   } catch {
     // Unparseable bytes still show below, exactly as stored.
@@ -89,11 +93,12 @@ export function ArmedRevisionView({ armed, onMakeCopy, onStartNew }: ArmedRevisi
           </button>
         </div>
       </header>
-      <dl className="kbot-armed-revision__facts">
+      <dl className="kbot-armed-revision__facts" data-testid="strategies-armed-facts">
         <div className="kbot-armed-revision__fact">
           <dt>Market</dt>
           <dd>
-            <code>{venue}</code> · <code>{pair}</code>
+            {formatMarket({ venue, pair })}
+            <NameDetails venue={venue} pair={pair} testId="strategies-armed-market-details" />
           </dd>
         </div>
         <div className="kbot-armed-revision__fact">
@@ -143,7 +148,7 @@ function UnknownRevisionView({
             {MODE_LINE[mode]}
           </p>
           <h2 className="kbot-strategy-editor__title" data-testid="strategies-armed-name">
-            {label}
+            {formatStrategyName(packId, label) || "Untitled strategy"}
           </h2>
           <p className="kbot-strategy-editor__intro" data-testid="strategies-armed-unknown">
             Strategies couldn&apos;t verify which saved revision this run uses, so its rules
@@ -161,17 +166,23 @@ function UnknownRevisionView({
           </button>
         </div>
       </header>
-      <dl className="kbot-armed-revision__facts">
+      <dl className="kbot-armed-revision__facts" data-testid="strategies-armed-facts">
         <div className="kbot-armed-revision__fact">
           <dt>Market</dt>
           <dd>
-            <code>{venue}</code> · <code>{pair}</code>
+            {formatMarket({ venue, pair })}
+            <NameDetails venue={venue} pair={pair} testId="strategies-armed-market-details" />
           </dd>
         </div>
         <div className="kbot-armed-revision__fact">
           <dt>Strategy</dt>
           <dd>
-            <code data-testid="strategies-armed-pack-id">{packId}</code>
+            {formatStrategyName(packId, label)}
+            <NameDetails
+              strategyId={packId}
+              testId="strategies-armed-strategy-details"
+              strategyIdTestId="strategies-armed-pack-id"
+            />
           </dd>
         </div>
         <div className="kbot-armed-revision__fact">

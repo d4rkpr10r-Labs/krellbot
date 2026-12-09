@@ -319,9 +319,9 @@
   color: var(--muted, #abc4d8);
 }
 
+/* A strategy's and a market's one name (M41.15); the exact ids sit in Details, in mono. */
 .kbot-ops .kbot-ops__deployment-pack,
 .kbot-ops .kbot-ops__deployment-market {
-  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
   font-size: 12px;
   color: var(--text, #e9f0f5);
   overflow-wrap: anywhere;

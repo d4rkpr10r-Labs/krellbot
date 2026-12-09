@@ -60,6 +60,8 @@ import type {
 import { lossLimitHold, marketKey, useDailyLossLimitRead, useLossLimitHolds } from "../paper/entriesHold";
 import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
 import { NothingChecksRunNote, paperHealthSentence, usePaperHealth } from "../paper/paperHealth";
+import { NameDetails } from "../../components/format/NameDetails";
+import { formatStrategyName } from "../../components/format/strategyName";
 import { PAUSE_NEW_BUYS_DISCLOSURE } from "../paper/stopRunDisclosure";
 import type { LoadTimeframe } from "./guidedEngine";
 import { marketText, timeframeWords, type GuidedMarket } from "./guidedSteps";
@@ -591,13 +593,11 @@ export function WatchRunFacts({
     <>
       <dl className="kbot-guided-run__review kbot-guided-run__facts">
         <Fact id="strategy" term="Strategy">
-          {strategyLabel !== null ? (
+          {strategyLabel !== null || packId !== null ? (
             <>
-              {strategyLabel}
-              {packId !== null ? <span className="kbot-guided-run__choice-detail"> {packId}</span> : null}
+              {formatStrategyName(packId, strategyLabel)}
+              <NameDetails strategyId={packId} testId="run-guided-watch-strategy-details" />
             </>
-          ) : packId !== null ? (
-            <span className="kbot-guided-run__mono">{packId}</span>
           ) : status.status === "loading" ? (
             reading
           ) : (
@@ -606,6 +606,7 @@ export function WatchRunFacts({
         </Fact>
         <Fact id="market" term="Market">
           {marketText(market)}
+          <NameDetails venue={market.venue} pair={market.pair} testId="run-guided-watch-market-details" />
         </Fact>
         <Fact id="timeframe" term="Timeframe">
           {timeframe.status === "loading"
@@ -722,15 +723,23 @@ export function RunsList({ runs, client, onOpenRunInAdvanced }: RunsListProps): 
             className="kbot-guided-run__run"
             data-testid={`run-guided-run-${run.venue}-${run.pair}`}
           >
-            <span className="kbot-guided-run__choice-text" id={describedBy}>
-              <span className="kbot-guided-run__choice-title">{run.pack_id}</span>
-              <span className="kbot-guided-run__choice-detail">
-                {marketText(run)} · {runEntriesText(run.entries_paused, holds.get(marketKey(run)) ?? null)} ·{" "}
-                {run.last_tick_ts_ms !== null
-                  ? `Last check ${checkTimeText(run.last_tick_ts_ms)}`
-                  : "No market check yet"}
+            <div className="kbot-guided-run__run-name">
+              <span className="kbot-guided-run__choice-text" id={describedBy}>
+                <span className="kbot-guided-run__choice-title">{formatStrategyName(run.pack_id)}</span>
+                <span className="kbot-guided-run__choice-detail">
+                  {marketText(run)} · {runEntriesText(run.entries_paused, holds.get(marketKey(run)) ?? null)} ·{" "}
+                  {run.last_tick_ts_ms !== null
+                    ? `Last check ${checkTimeText(run.last_tick_ts_ms)}`
+                    : "No market check yet"}
+                </span>
               </span>
-            </span>
+              <NameDetails
+                strategyId={run.pack_id}
+                venue={run.venue}
+                pair={run.pair}
+                testId={`run-guided-run-details-${run.venue}-${run.pair}`}
+              />
+            </div>
             <a
               className="kbot-guided-run__link"
               href={run.detail_href}
