@@ -192,24 +192,39 @@ type RestingStopRead =
   | { kind: "read"; identity: string; stop: string | null; readAtMs: number }
   | { kind: "unavailable"; identity: string };
 
+/**
+ * What keeps every command unavailable until a status read that started
+ * after it has completed: a command whose outcome is unknown, or a reply the
+ * panel did not show (or showed late) that a read must follow.
+ */
+type CommandLock = {
+  command: CommandName;
+  /** The run the command was sent for (``marketIdentity``), and its name in words. */
+  about: string | null;
+  run: string;
+  /** Why the outcome is unknown, in plain words; null once only a read is awaited. */
+  why: string | null;
+  /** Why the last status read failed while the outcome is still unknown. */
+  readFailed: string | null;
+};
+
 type PanelState = {
   status: PaperStatus | null;
   sentence: EntriesSentence;
   errorMessage: string | null;
   unavailable: boolean;
   pending: CommandName | null;
+  /** A status read failed; what the panel says about it. */
   unknownOutcome: string | null;
   /** The command ``unknownOutcome`` is about; null for a status read alone. */
   unknownFor: CommandName | null;
-  /** The command ``errorMessage`` (a refusal) is about. */
+  /** The command ``errorMessage`` (a refusal) is about, and the run it was sent for. */
   refusalFor: CommandName | null;
-  /**
-   * A command's outcome went unknown: every command button stays unavailable
-   * until a status read that started after that has completed.
-   */
-  locked: boolean;
-  /** A confirmed reply that came after its command was shown as unknown. */
-  confirmedLate: { command: CommandName; text: string } | null;
+  refusalAbout: string | null;
+  /** While set, every command button stays unavailable (see ``CommandLock``). */
+  lock: CommandLock | null;
+  /** A confirmed reply that came after its command was shown as unknown, about the run it was sent for. */
+  confirmedLate: { command: CommandName; text: string; about: string | null } | null;
   /** Backend-confirmed raise-stop echo, mirrored verbatim from `message`. */
   raiseStopEcho: string | null;
   /** Backend-confirmed close echo, mirrored verbatim from `message`. */
@@ -231,7 +246,8 @@ const INITIAL_STATE: PanelState = {
   unknownOutcome: null,
   unknownFor: null,
   refusalFor: null,
-  locked: false,
+  refusalAbout: null,
+  lock: null,
   confirmedLate: null,
   raiseStopEcho: null,
   closeEcho: null,
@@ -244,21 +260,30 @@ type PanelAction =
   | { type: "status"; status: PaperStatus }
   | { type: "unavailable" }
   | { type: "command-start"; command: CommandName }
-  | { type: "command-refused"; command: CommandName; message: string }
+  | { type: "command-refused"; command: CommandName; about: string | null; message: string }
   /** No reply in time, or none at all: the command may or may not have been applied. */
-  | { type: "command-unknown"; command: CommandName; message: string }
-  /** A status read failed; ``command`` names the command it followed, if any. */
-  | { type: "read-failed"; message: string; command?: CommandName }
-  /** A status read that started after the unknown outcome completed. */
+  | { type: "command-unknown"; command: CommandName; about: string | null; run: string; why: string }
+  /**
+   * The command is answered, but the commands wait for a status read that
+   * starts now: the reply was not shown here, or was shown late.
+   */
+  | { type: "command-held"; command: CommandName; about: string | null; run: string }
+  /**
+   * A status read failed. ``reason`` is why, in plain words; ``message`` is
+   * what to say unless a command's outcome is still unknown. ``command``
+   * names the command it followed, if any.
+   */
+  | { type: "read-failed"; reason: string; message: string; command?: CommandName }
+  /** A status read that started after the lock completed. */
   | { type: "commands-reopened" }
-  /** A reply settled a pending command whose run the panel no longer shows. */
-  | { type: "command-settled" }
   | { type: "position"; position: PaperPosition }
   | { type: "position-failed"; message: string }
   | { type: "resting-stop"; read: RestingStopRead }
   | {
       type: "command-ok";
       command: CommandName;
+      /** The run the command was sent for. */
+      about: string | null;
       status: PaperStatus | null;
       sentence?: EntriesSentence;
       raiseStopEcho?: string | null;
@@ -369,6 +394,33 @@ function refusalMessage(
 export const PAPER_COMMAND_REPLY_BOUND_MS = 10_000;
 const NO_REPLY_REASON = "no reply after 10 seconds";
 
+/**
+ * A command sent from the panel, until it no longer holds the commands.
+ * "pending": waiting for its reply. "unknown": no reply in time, or none at
+ * all. "held": answered, and the commands wait for a status read that starts
+ * after the answer (the reply was not shown here, or was shown late).
+ */
+type CommandFlight = {
+  gen: number;
+  command: CommandName;
+  phase: "pending" | "unknown" | "held";
+  /** The market the panel was asked for when the command was sent (``selectKey``). */
+  select: string;
+  /** The lock holding the commands; 0 while pending. */
+  lock: number;
+};
+
+/**
+ * What started a status read: Refresh status ("manual"), a refreshKey bump
+ * ("auto"), a command's reply ("reply"), or the market asked for, or a
+ * confirmed arm ("select").
+ */
+type ReadSource = "manual" | "auto" | "reply" | "select";
+
+function selectKey(select: PaperStatusSelect | undefined): string {
+  return select === undefined ? "" : `${select.venue}\0${select.pair}`;
+}
+
 /** Pause, Resume and Stop: the commands in the "Control the run" group. */
 const RUN_CONTROL_COMMANDS: ReadonlySet<CommandName> = new Set(["pause", "resume", "disarm"]);
 
@@ -385,11 +437,29 @@ function unknownReason(reason: unknown): string {
   return reason instanceof TypeError ? "Krellbot didn't answer" : transportDetail(reason);
 }
 
-function unknownMessage(command: CommandName, why: string): string {
-  return (
-    `${commandLabel(command)} outcome unknown: ${why}. ` +
-    "Refresh status to see the server state before retrying."
-  );
+/**
+ * What the panel says while a command's outcome is unknown, or null while the
+ * commands only wait for a read. It names the run the command was sent for
+ * when the panel shows another (``shown``). A status read that failed since
+ * is said in the same message: the outcome is still unknown.
+ */
+function lockMessage(lock: CommandLock, shown: string | null): string | null {
+  if (lock.why === null) {
+    return null;
+  }
+  const outcome = `${commandLabel(lock.command)} outcome`;
+  const run = lock.about !== null && lock.about === shown ? "" : ` for ${lock.run}`;
+  return lock.readFailed !== null
+    ? `${outcome} still unknown${run}: status refresh failed (${lock.readFailed}). Refresh status before retrying.`
+    : `${outcome} unknown${run}: ${lock.why}. Refresh status to see the server state before retrying.`;
+}
+
+/**
+ * A run's message (a refusal, a late confirmation) is kept while the panel
+ * shows that run, and goes once it shows another.
+ */
+function stillAbout(about: string | null, shown: PaperStatus | null): boolean {
+  return about === null || about === marketIdentity(shown);
 }
 
 /** A reply that lands after its command was shown as unknown, and that is still the newest word on it. */
@@ -872,19 +942,41 @@ type StopFocus = {
   /** Whether the last element to take focus since the press was something other than ``owner``. */
   readonly moved: () => boolean;
   /**
+   * Whether the person scrolled the page since the press (a wheel, a touch,
+   * or a key that scrolls): then the panel leaves the page where they put it.
+   */
+  readonly scrolled: () => boolean;
+  /**
    * Move focus to ``target`` for the press (the pressed control was disabled,
    * or its outcome landed): the press then holds ``target``, so this move is
    * not the person moving on.
    */
   readonly handOff: (target: HTMLElement) => void;
-  /** Stop watching; ``moved`` keeps its last answer. */
+  /** Stop watching; ``moved`` and ``scrolled`` keep their last answers. */
   readonly release: () => void;
 };
 
-/** Start watching focus as one of the panel's run controls is pressed. */
+/** Keys that scroll the page when focus is not in a field. */
+const SCROLL_KEYS: ReadonlySet<string> = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
+
+/** Whether this key press scrolls the page, as far as can be told before the browser acts on it. */
+function scrollsThePage(event: KeyboardEvent): boolean {
+  if (!SCROLL_KEYS.has(event.key) || event.altKey || event.ctrlKey || event.metaKey) {
+    return false;
+  }
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest("input, textarea, select, [contenteditable]") != null) {
+    return false;
+  }
+  // Space presses a focused button or link rather than scrolling.
+  return event.key !== " " || target?.closest("button, a[href], summary, [role='button']") == null;
+}
+
+/** Start watching focus, and scrolling, as one of the panel's run controls is pressed. */
 function watchStopFocus(doc: Document): StopFocus {
   let owner = doc.activeElement;
   let moved = false;
+  let scrolled = false;
   const watching = new AbortController();
   doc.addEventListener(
     "focusin",
@@ -893,14 +985,30 @@ function watchStopFocus(doc: Document): StopFocus {
     },
     { capture: true, signal: watching.signal },
   );
+  const sawScroll = (): void => {
+    scrolled = true;
+  };
+  doc.addEventListener("wheel", sawScroll, { capture: true, passive: true, signal: watching.signal });
+  doc.addEventListener("touchmove", sawScroll, { capture: true, passive: true, signal: watching.signal });
+  doc.addEventListener(
+    "keydown",
+    (event) => {
+      if (scrollsThePage(event)) {
+        scrolled = true;
+      }
+    },
+    { capture: true, signal: watching.signal },
+  );
   return {
     get owner() {
       return owner;
     },
     moved: () => moved,
+    scrolled: () => scrolled,
     handOff: (target) => {
       owner = target;
-      // The panel brings it into view itself, once what was said is shown.
+      // The panel brings it into view itself, once what was said is shown,
+      // unless the person scrolled away.
       target.focus({ preventScroll: true });
     },
     release: () => watching.abort(),
@@ -936,8 +1044,9 @@ function stopStillHoldsFocus(stop: StopFocus, doc: Document): boolean {
  * panel's own Stop it takes focus, so a second press never lands on another
  * run's Stop button, but only if the Stop interaction still holds focus when
  * the note is shown: focus the person moved meanwhile, and a menu they
- * opened, are left as they are, and the note is still announced. A stop
- * made elsewhere (the fleet, the armed records) leaves focus where it is.
+ * opened, are left as they are, and the note is still announced. A person
+ * who scrolled away meanwhile is not scrolled back to it. A stop made
+ * elsewhere (the fleet, the armed records) leaves focus where it is.
  */
 function StoppedNote({
   text,
@@ -952,7 +1061,7 @@ function StoppedNote({
   useLayoutEffect(() => {
     const note = ref.current;
     if (note !== null && focusFrom !== null && stopStillHoldsFocus(focusFrom, note.ownerDocument)) {
-      note.focus();
+      note.focus(focusFrom.scrolled() ? { preventScroll: true } : undefined);
     }
   }, [text, focusFrom]);
   return (
@@ -1034,14 +1143,23 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
         state.positionError !== null &&
         marketIdentity(next) !== null &&
         marketIdentity(state.status) === marketIdentity(next);
+      const keepRefusal = state.errorMessage !== null && stillAbout(state.refusalAbout, next);
       return {
         ...state,
         status: next,
         unavailable: false,
-        // While the commands wait for a fresh read, what they wait for stays
-        // said until that read reopens them ("commands-reopened").
-        unknownOutcome: state.locked ? state.unknownOutcome : null,
-        unknownFor: state.locked ? state.unknownFor : null,
+        unknownOutcome: null,
+        unknownFor: null,
+        // A command whose outcome is still unknown stays said until a read
+        // that started after it reopens the commands ("commands-reopened");
+        // this read landed, so no read failure is said with it any more.
+        lock: state.lock?.readFailed != null ? { ...state.lock, readFailed: null } : state.lock,
+        // What was said about one run goes once the panel shows another.
+        errorMessage: keepRefusal ? state.errorMessage : null,
+        refusalFor: keepRefusal ? state.refusalFor : null,
+        refusalAbout: keepRefusal ? state.refusalAbout : null,
+        confirmedLate:
+          state.confirmedLate !== null && stillAbout(state.confirmedLate.about, next) ? state.confirmedLate : null,
         sentence: next.armed ? sentenceFor(next.entries_paused) : state.sentence,
         position: keepPosition ? state.position : null,
         positionError: keepError ? state.positionError : null,
@@ -1049,10 +1167,14 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       };
     }
     case "commands-reopened": {
-      return { ...state, locked: false, unknownOutcome: null, unknownFor: null };
+      return { ...state, lock: null };
     }
-    case "command-settled": {
-      return { ...state, pending: null };
+    case "command-held": {
+      return {
+        ...state,
+        pending: null,
+        lock: { command: action.command, about: action.about, run: action.run, why: null, readFailed: null },
+      };
     }
     case "unavailable": {
       // Availability is unknown: drop the cached status rather than keep
@@ -1096,6 +1218,7 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
         pending: null,
         errorMessage: action.message,
         refusalFor: action.command,
+        refusalAbout: action.about,
         unknownOutcome: null,
         unknownFor: null,
         confirmedLate: null,
@@ -1105,20 +1228,24 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       // No reply in time, or none at all: the command may or may not have
       // been applied. Keep the last confirmed state, never claim success or
       // disarm, never send the command again, and keep every command
-      // unavailable until a fresh status read.
+      // unavailable until a fresh status read. One message says it.
       return {
         ...state,
         pending: null,
-        locked: true,
-        unknownOutcome: action.message,
-        unknownFor: action.command,
+        lock: { command: action.command, about: action.about, run: action.run, why: action.why, readFailed: null },
+        unknownOutcome: null,
+        unknownFor: null,
       };
     }
     case "read-failed": {
-      // A read failure is said where the command it follows is said: beside
-      // a command still pending or still unknown, else the panel's own place.
-      const about =
-        action.command ?? (state.pending !== null || state.locked ? state.unknownFor : null);
+      // While a command's outcome is unknown, a failed read leaves it
+      // unknown: the one message says both.
+      if (action.command === undefined && state.lock !== null && state.lock.why !== null) {
+        return { ...state, unknownOutcome: null, lock: { ...state.lock, readFailed: action.reason } };
+      }
+      // Otherwise it is said where the command it follows is said: beside a
+      // command still pending or waited on, else the panel's own place.
+      const about = action.command ?? state.pending ?? state.lock?.command ?? null;
       return { ...state, unknownOutcome: action.message, unknownFor: about };
     }
     case "position": {
@@ -1164,9 +1291,11 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
         errorMessage: null,
         unknownOutcome: null,
         unknownFor: null,
-        confirmedLate: action.late
-          ? { command: action.command, text: confirmedLateMessage(action.command) }
-          : null,
+        // A late Stop is said by the stopped note, about the run it stopped.
+        confirmedLate:
+          action.late === true && action.command !== "disarm"
+            ? { command: action.command, text: confirmedLateMessage(action.command), about: action.about }
+            : null,
         status: nextStatus,
         sentence: action.sentence ?? state.sentence,
         raiseStopEcho: action.raiseStopEcho ?? state.raiseStopEcho,
@@ -2171,27 +2300,38 @@ export function StatusPanel({
   // press until the reply is handled (with its own read), or until the
   // outcome is shown as unknown.
   const commandInFlightRef = useRef(false);
-  // A status read (Refresh status, a refreshKey bump, a reply's re-read) is
-  // in flight. Reads and commands never wait for each other.
-  const readInFlightRef = useRef(false);
   // Bumped on every status read start and on unmount so a late response from
-  // a superseded read never updates the panel.
+  // a superseded read never updates the panel: the latest read to start wins.
   const epochRef = useRef(0);
-  // Every press is one generation. A reply is applied only while its
-  // command is still the one the panel waits on (``flightRef``); a reply
-  // for a superseded command only re-reads status.
+  // The status read the panel waits for, while it is still the latest to
+  // start: what started it, and the lock it started under. Reads and
+  // commands never wait for each other.
+  const readingRef = useRef<{ epoch: number; source: ReadSource; lockAtStart: number } | null>(null);
+  // A read asked for while another was out: it starts as soon as that one ends.
+  const queuedReadRef = useRef<{ source: "manual" | "reply"; focusFrom: StopFocus | null } | null>(null);
+  // Every press is one generation. A reply is shown only while its command
+  // is still the one the panel waits on (``flightRef``), and the panel still
+  // shows the run and the market it was sent for; any other reply only reads
+  // status again.
   const commandGenRef = useRef(0);
-  const flightRef = useRef<{ gen: number; command: CommandName; phase: "pending" | "unknown" } | null>(null);
+  const flightRef = useRef<CommandFlight | null>(null);
+  // Numbers each lock, so that only a read started under it reopens the commands.
+  const lockCountRef = useRef(0);
   const replyTimerRef = useRef<{ gen: number; timer: ReturnType<typeof setTimeout> } | null>(null);
   // What held focus as a run control was pressed, kept until its reply lands.
   const pressRef = useRef<{ gen: number; command: CommandName; focus: StopFocus } | null>(null);
   const refreshButtonRef = useRef<HTMLButtonElement>(null);
+  // The run the panel shows, as of the latest status it was given (ahead of
+  // the render that shows it), for replies and reads that land later.
+  const statusRef = useRef(state.status);
   const mountedRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       flightRef.current = null;
+      readingRef.current = null;
+      queuedReadRef.current = null;
       if (replyTimerRef.current !== null) {
         clearTimeout(replyTimerRef.current.timer);
         replyTimerRef.current = null;
@@ -2200,18 +2340,44 @@ export function StatusPanel({
       pressRef.current = null;
     };
   }, []);
-  /** The generation whose unknown outcome holds the commands, or 0. */
-  const lockedGen = (): number =>
-    flightRef.current?.phase === "unknown" ? flightRef.current.gen : 0;
+  /** The lock that holds the commands, or 0. */
+  const lockedToken = (): number => flightRef.current?.lock ?? 0;
   /**
-   * A status read that started while ``gen`` held the commands has completed:
+   * A status read that started under the lock ``lockAtStart`` has completed:
    * the commands open again, to what that read says.
    */
-  const reopenAfterRead = (gen: number): void => {
-    if (gen !== 0 && lockedGen() === gen) {
+  const reopenAfterRead = (lockAtStart: number): void => {
+    if (lockAtStart !== 0 && lockedToken() === lockAtStart) {
       flightRef.current = null;
       dispatch({ type: "commands-reopened" });
     }
+  };
+  /** A status read starts: it supersedes any read still out. */
+  const beginRead = (source: ReadSource): { epoch: number; lockAtStart: number } => {
+    const epoch = ++epochRef.current;
+    const lockAtStart = lockedToken();
+    readingRef.current = { epoch, source, lockAtStart };
+    return { epoch, lockAtStart };
+  };
+  /** The read the panel waits for, if it is still the latest to start. */
+  const readingNow = (): { epoch: number; source: ReadSource; lockAtStart: number } | null =>
+    readingRef.current !== null && readingRef.current.epoch === epochRef.current ? readingRef.current : null;
+  /** The read ``epoch`` has ended, or given way to a newer one: a read asked for meanwhile starts now. */
+  const endRead = (epoch: number): void => {
+    if (readingRef.current?.epoch !== epoch) {
+      return;
+    }
+    readingRef.current = null;
+    const queued = queuedReadRef.current;
+    if (queued !== null && mountedRef.current) {
+      queuedReadRef.current = null;
+      void refreshStatusRef.current(queued.source, queued.focusFrom);
+    }
+  };
+  /** Show a status read. Replies that land before the next render see it too. */
+  const applyStatus = (next: PaperStatus): void => {
+    statusRef.current = next;
+    dispatch({ type: "status", status: next });
   };
   // Same discipline for the owned-position read, which is a separate
   // request from the status read.
@@ -2240,6 +2406,8 @@ export function StatusPanel({
   }, [propKey]);
   const statusSelect =
     followed !== null && followed.propKey === propKey ? followed.market : propSelect;
+  // The market the panel is asked for now, for replies and reads that land later.
+  const statusSelectRef = useRef(statusSelect);
   const health = usePaperHealth(client, statusSelect, state.status);
   // Whether the daily loss limit holds new buys, read beside entries_paused
   // for the market the status shows, once per status read and once per
@@ -2272,16 +2440,17 @@ export function StatusPanel({
       : null,
   );
 
+  // The market asked for is read as soon as it is asked for. A command's
+  // reply that lands meanwhile waits for this read and reads after it.
   useEffect(() => {
-    const epoch = ++epochRef.current;
-    const lockAtStart = lockedGen();
+    const { epoch, lockAtStart } = beginRead("select");
     client
       .getStatus(statusSelect)
       .then((next) => {
         if (epoch !== epochRef.current) {
           return;
         }
-        dispatch({ type: "status", status: next });
+        applyStatus(next);
         reopenAfterRead(lockAtStart);
       })
       .catch(() => {
@@ -2290,7 +2459,11 @@ export function StatusPanel({
         }
         // A failed lookup means availability is unknown; never poll
         // automatically and never claim an unarmed state.
+        statusRef.current = null;
         dispatch({ type: "unavailable" });
+      })
+      .finally(() => {
+        endRead(epoch);
       });
     return () => {
       epochRef.current += 1;
@@ -2310,8 +2483,7 @@ export function StatusPanel({
       return;
     }
     armEpochReadRef.current = armEpoch;
-    const epoch = ++epochRef.current;
-    const lockAtStart = lockedGen();
+    const { epoch, lockAtStart } = beginRead("select");
     let cancelled = false;
     client
       .getStatus(statusSelect)
@@ -2319,7 +2491,7 @@ export function StatusPanel({
         if (cancelled || epoch !== epochRef.current) {
           return;
         }
-        dispatch({ type: "status", status: next });
+        applyStatus(next);
         reopenAfterRead(lockAtStart);
       })
       .catch(() => {
@@ -2328,7 +2500,11 @@ export function StatusPanel({
         }
         // The post-arm read failed: availability is unknown, never an
         // unarmed claim and never a second automatic read.
+        statusRef.current = null;
         dispatch({ type: "unavailable" });
+      })
+      .finally(() => {
+        endRead(epoch);
       });
     return () => {
       cancelled = true;
@@ -2502,16 +2678,6 @@ export function StatusPanel({
   // M31.12: how long the armed run has held its position, read once per
   // confirmed armed status like the size preview, never polling.
   const positionAge = usePositionAge(client, state.status);
-  // An automatic re-read (a `refreshKey` bump) must never swallow the
-  // operator's own Refresh: a click that lands while one is in flight runs
-  // its own read as soon as that one ends, and so does a command reply's
-  // re-read. A second click during a manual read is still skipped, as
-  // before. A command in flight never holds a read back.
-  const autoReadInFlightRef = useRef(false);
-  const queuedReadRef = useRef<{ source: "manual" | "reply"; focusFrom: StopFocus | null } | null>(null);
-  // The latest render's view, for replies and queued reads that land later.
-  const statusRef = useRef(state.status);
-
   /**
    * The run this panel showed has stopped, by its own Stop or elsewhere (the
    * fleet, the armed records). Show another running strategy when there is
@@ -2554,7 +2720,7 @@ export function StatusPanel({
       return "none";
     }
     setFollowed({ propKey, market: { venue: next.venue, pair: next.pair } });
-    dispatch({ type: "status", status: next });
+    applyStatus(next);
     const still = ` Showing ${marketLabel(next)}, still running.`;
     setStoppedNote({
       text: `${note}${still}`,
@@ -2565,19 +2731,40 @@ export function StatusPanel({
   };
 
   /**
-   * One status read. "manual" is Refresh status, "auto" a refreshKey bump,
-   * "reply" the re-read a command's reply asks for. It never waits for,
-   * cancels or depends on a command request. A read that started after a
-   * command's outcome went unknown, and completes, reopens the commands.
-   * ``focusFrom`` is the panel's own unanswered Stop, if any: when the read
-   * finds that run stopped, the note may take focus as after Stop itself.
+   * One status read, of the market the panel is asked for now. "manual" is
+   * Refresh status, "auto" a refreshKey bump, "reply" the read a command's
+   * reply asks for. It never waits for, cancels or depends on a command
+   * request. A read that started under a command's lock (see
+   * ``CommandLock``), and completes, reopens the commands.
+   *
+   * While another read is out, an automatic re-read must never swallow the
+   * operator's own Refresh: a click that lands during one runs its own read
+   * as soon as that one ends, and so does a reply's read, which also waits
+   * for the read of a market just asked for. A second click during a manual
+   * read is still skipped, as before, unless a command's outcome went
+   * unknown after that read began: the click then gets a read that starts
+   * after it. With ``supersede`` the read starts at once and any read still
+   * out is set aside. ``focusFrom`` is the panel's own unanswered Stop, if
+   * any: when the read finds that run stopped, the note may take focus as
+   * after Stop itself.
    */
   const refreshStatus = async (
     source: "manual" | "auto" | "reply" = "manual",
     focusFrom: StopFocus | null = null,
+    supersede = false,
   ): Promise<void> => {
-    if (readInFlightRef.current) {
-      if (source === "reply" || (source === "manual" && autoReadInFlightRef.current)) {
+    if (!mountedRef.current) {
+      return;
+    }
+    const reading = readingNow();
+    // Refresh status and a bump read a market just asked for again at once,
+    // as before; a reply's read waits for that read.
+    if (reading !== null && !supersede && (source === "reply" || reading.source !== "select")) {
+      const locked = lockedToken();
+      if (
+        source === "reply" ||
+        (source === "manual" && (reading.source === "auto" || (locked !== 0 && reading.lockAtStart !== locked)))
+      ) {
         // One read runs next; a queued Refresh status stays the operator's own.
         const queued = queuedReadRef.current;
         queuedReadRef.current =
@@ -2587,21 +2774,19 @@ export function StatusPanel({
       }
       return;
     }
-    readInFlightRef.current = true;
-    autoReadInFlightRef.current = source === "auto";
     if (source === "manual") {
       setStoppedNote(null);
     }
-    // The run shown when this read starts, to tell a stop made elsewhere.
-    const shown = state.status;
-    const epoch = ++epochRef.current;
-    const lockAtStart = lockedGen();
+    // The run shown, and the market asked for, when this read starts.
+    const shown = statusRef.current;
+    const select = statusSelectRef.current;
+    const { epoch, lockAtStart } = beginRead(source);
     try {
-      const next = await client.getStatus(statusSelect);
+      const next = await client.getStatus(select);
       if (epoch !== epochRef.current) {
         return;
       }
-      if (stoppedSinceShown(shown, next, statusSelect)) {
+      if (stoppedSinceShown(shown, next, select)) {
         // Stopped from the fleet or the armed records: follow another
         // running strategy, as after this panel's own Stop.
         const after = await followAfterStop(shown, epoch, focusFrom);
@@ -2612,7 +2797,7 @@ export function StatusPanel({
           return;
         }
       }
-      dispatch({ type: "status", status: next });
+      applyStatus(next);
       reopenAfterRead(lockAtStart);
     } catch (reason) {
       if (epoch !== epochRef.current) {
@@ -2621,26 +2806,22 @@ export function StatusPanel({
       // A read failure must be surfaced, never swallowed: the panel keeps
       // its last confirmed state and stays explicitly refreshable. Commands
       // waiting for a fresh read stay unavailable.
+      const why = unknownReason(reason);
       dispatch({
         type: "read-failed",
-        message:
-          `Status refresh failed: ${unknownReason(reason)}. ` +
-          "The last confirmed state is shown; refresh to reconcile.",
+        reason: why,
+        message: `Status refresh failed: ${why}. The last confirmed state is shown; refresh to reconcile.`,
       });
     } finally {
-      readInFlightRef.current = false;
-      autoReadInFlightRef.current = false;
-      const queued = queuedReadRef.current;
-      if (queued !== null) {
-        queuedReadRef.current = null;
-        void refreshStatusRef.current(queued.source, queued.focusFrom);
-      }
+      endRead(epoch);
     }
   };
   const refreshStatusRef = useRef(refreshStatus);
+  // The latest render's view, for replies and queued reads that land later.
   useLayoutEffect(() => {
     refreshStatusRef.current = refreshStatus;
     statusRef.current = state.status;
+    statusSelectRef.current = statusSelect;
   });
 
   // ---- M31.1: a confirmed stop whose new revision then didn't start ---------
@@ -2679,7 +2860,8 @@ export function StatusPanel({
       return;
     }
     lastRefreshKeyRef.current = refreshKey;
-    if (readInFlightRef.current || commandInFlightRef.current || armPendingRef.current) {
+    const reading = readingNow();
+    if ((reading !== null && reading.source !== "select") || commandInFlightRef.current || armPendingRef.current) {
       return;
     }
     setRunRereads((count) => count + 1);
@@ -2722,6 +2904,10 @@ export function StatusPanel({
     if (document.activeElement !== refresh) {
       press.handOff(refresh);
     }
+    if (press.scrolled()) {
+      // The person scrolled away meanwhile: the page stays where they put it.
+      return;
+    }
     // What was said sits between the pressed control and Refresh status:
     // bring both into view, the least distance, the outcome first.
     bringIntoView(refresh);
@@ -2752,7 +2938,9 @@ export function StatusPanel({
         stopStillHoldsFocus(press.focus, document)
       ) {
         press.focus.handOff(refresh);
-        bringIntoView(refresh);
+        if (!press.focus.scrolled()) {
+          bringIntoView(refresh);
+        }
       }
     });
   };
@@ -2767,26 +2955,60 @@ export function StatusPanel({
   /**
    * No reply within the bound, or no reply at all (the request failed): the
    * outcome is unknown. Said once; a lost reply after the bound has nothing
-   * new to say. The commands stay unavailable until a fresh read.
+   * new to say. The commands stay unavailable until a fresh read. ``current``
+   * is the run the command was sent for.
    */
-  const commandUnknown = (gen: number, command: CommandName, why: string): void => {
+  const commandUnknown = (gen: number, command: CommandName, current: PaperStatus, why: string): void => {
     const flight = flightRef.current;
     if (!mountedRef.current || flight?.gen !== gen || flight.phase !== "pending") {
       return;
     }
-    flightRef.current = { gen, command, phase: "unknown" };
+    flightRef.current = { ...flight, phase: "unknown", lock: ++lockCountRef.current };
     commandInFlightRef.current = false;
-    dispatch({ type: "command-unknown", command, message: unknownMessage(command, why) });
+    if (command === "close") {
+      // The pair typed for that close is not kept for another try: Close
+      // position is offered again only once it is typed again.
+      setCloseConfirmValue("");
+    }
+    dispatch({ type: "command-unknown", command, about: marketIdentity(current), run: marketLabel(current), why });
     landPressFocus(gen);
   };
 
   /**
-   * The reply to press ``gen``. In time, it settles the command as before.
-   * After the outcome was shown as unknown, and while that command is still
-   * the newest word (no newer command, no fresh read since), it shows the
-   * confirmed result or the refusal, then reads status. A reply for a
-   * superseded command only reads status again: never a stale message or
-   * state.
+   * The press ``gen`` is answered, and the commands now wait for a status
+   * read that starts after the answer: one that started before cannot say
+   * what the command did.
+   */
+  const holdForRead = (gen: number, command: CommandName, current: PaperStatus): void => {
+    const flight = flightRef.current;
+    if (flight?.gen !== gen) {
+      return;
+    }
+    flightRef.current = { ...flight, phase: "held", lock: ++lockCountRef.current };
+    commandInFlightRef.current = false;
+    dispatch({ type: "command-held", command, about: marketIdentity(current), run: marketLabel(current) });
+  };
+
+  /**
+   * A late answer is shown. A read still out began before it and could undo
+   * it, so it is set aside, and the commands wait for the read that starts
+   * now.
+   */
+  const settleLateAnswer = async (gen: number, command: CommandName, current: PaperStatus): Promise<void> => {
+    holdForRead(gen, command, current);
+    await refreshStatusRef.current("reply", null, true);
+  };
+
+  /**
+   * The reply to press ``gen``. It is news only while its command is still
+   * the one the panel waits on, and the panel still shows the run, and is
+   * still asked for the market, it was sent for. In time, news settles the
+   * command as before. After the outcome was shown as unknown, news shows
+   * the confirmed result or the refusal, then reads status, and only that
+   * read offers the commands again. Any other reply only reads status
+   * again, of the market the panel is asked for now and after its own read:
+   * never a stale message or state, never the old market. A command still
+   * waiting when such a reply lands is offered again only after that read.
    */
   const commandAnswered = async (
     gen: number,
@@ -2801,16 +3023,23 @@ export function StatusPanel({
     }
     const flight = flightRef.current?.gen === gen ? flightRef.current : null;
     const press = pressRef.current?.gen === gen ? pressRef.current.focus : null;
-    // A read since the press may show another run (this one stopped
-    // elsewhere, or the panel followed another): the reply is not news there.
-    const stillShown = marketIdentity(statusRef.current) === marketIdentity(current);
-    if (flight === null || !stillShown) {
-      if (flight !== null) {
-        flightRef.current = flight.phase === "pending" ? null : flight;
-        if (flight.phase === "pending") {
-          commandInFlightRef.current = false;
-          dispatch({ type: "command-settled" });
-        }
+    const about = marketIdentity(current);
+    // Since the press, the panel may have been asked for another market (the
+    // fleet's Open detail, a link, Back), or a read may show another run
+    // (this one stopped elsewhere, or the panel followed another): the reply
+    // is not news there.
+    const news =
+      flight !== null &&
+      flight.phase !== "held" &&
+      flight.select === selectKey(statusSelectRef.current) &&
+      marketIdentity(statusRef.current) === about;
+    if (!news) {
+      if (flight?.phase === "pending") {
+        holdForRead(gen, command, current);
+      }
+      if (command === "close" && flight !== null) {
+        // The pair typed for that close is not kept for another try.
+        setCloseConfirmValue("");
       }
       try {
         await refreshStatusRef.current("reply", command === "disarm" ? press : null);
@@ -2826,12 +3055,11 @@ export function StatusPanel({
     if (!isConfirmedOk(result)) {
       // Refused, or the response was malformed/ambiguous: keep the
       // confirmed state and surface the backend's own refusal message.
-      dispatch({ type: "command-refused", command, message: refusalMessage(command, result) });
+      dispatch({ type: "command-refused", command, about, message: refusalMessage(command, result) });
       landPressFocus(gen);
       releasePress(gen);
       if (late) {
-        // A fresh read reopens the commands.
-        await refreshStatusRef.current("reply");
+        await settleLateAnswer(gen, command, current);
         return;
       }
       try {
@@ -2839,14 +3067,16 @@ export function StatusPanel({
           // The stop was cancelled and new buys held even though nothing
           // sold (or the outcome is not known yet): read the server state
           // once so the panel does not keep showing the stop and position.
-          const epoch = ++epochRef.current;
+          const { epoch } = beginRead("reply");
           try {
-            const next = await client.getStatus(statusSelect);
+            const next = await client.getStatus(statusSelectRef.current);
             if (epoch === epochRef.current) {
-              dispatch({ type: "status", status: next });
+              applyStatus(next);
             }
           } catch {
             // The refusal message stays; the panel remains refreshable.
+          } finally {
+            endRead(epoch);
           }
         }
       } finally {
@@ -2858,6 +3088,7 @@ export function StatusPanel({
     dispatch({
       type: "command-ok",
       command,
+      about,
       late,
       status: applied.status,
       sentence: applied.sentence,
@@ -2893,30 +3124,31 @@ export function StatusPanel({
     releasePress(gen);
     if (late) {
       // The confirmed result is shown; a fresh read reopens the commands.
-      await refreshStatusRef.current("reply");
+      await settleLateAnswer(gen, command, current);
       return;
     }
     // Reconcile the sentence with the server after a confirmed command:
     // a single follow-up read, not polling.
-    const epoch = ++epochRef.current;
+    const { epoch } = beginRead("reply");
     try {
-      const next = await client.getStatus(statusSelect);
+      const next = await client.getStatus(statusSelectRef.current);
       if (epoch === epochRef.current) {
-        dispatch({ type: "status", status: next });
+        applyStatus(next);
       }
     } catch (reason) {
       // The sentence already reflects the backend-confirmed command;
       // only the reconciliation read failed, so say so truthfully.
       if (epoch === epochRef.current) {
+        const why = unknownReason(reason);
         dispatch({
           type: "read-failed",
           command,
-          message:
-            `Status refresh failed: ${unknownReason(reason)}. ` +
-            "The command was confirmed; refresh to reconcile.",
+          reason: why,
+          message: `Status refresh failed: ${why}. The command was confirmed; refresh to reconcile.`,
         });
       }
     } finally {
+      endRead(epoch);
       commandInFlightRef.current = false;
     }
   };
@@ -2933,7 +3165,7 @@ export function StatusPanel({
     onConfirmed: () => { status: PaperStatus | null; sentence?: EntriesSentence },
     afterConfirmed?: (focusFrom: StopFocus | null) => Promise<unknown>,
   ): Promise<void> => {
-    // Pending, or unknown and waiting for a fresh read: no second command.
+    // Pending, or held until a fresh read: no second command.
     if (commandInFlightRef.current || flightRef.current !== null) {
       return Promise.resolve();
     }
@@ -2943,7 +3175,7 @@ export function StatusPanel({
     }
     commandInFlightRef.current = true;
     const gen = ++commandGenRef.current;
-    flightRef.current = { gen, command, phase: "pending" };
+    flightRef.current = { gen, command, phase: "pending", select: selectKey(statusSelectRef.current), lock: 0 };
     // Read before anything moves focus: the press holds the control pressed.
     pressRef.current?.focus.release();
     pressRef.current = isRunControl(command) ? { gen, command, focus: watchStopFocus(document) } : null;
@@ -2959,7 +3191,7 @@ export function StatusPanel({
       gen,
       timer: setTimeout(() => {
         replyTimerRef.current = null;
-        commandUnknown(gen, command, NO_REPLY_REASON);
+        commandUnknown(gen, command, current, NO_REPLY_REASON);
       }, PAPER_COMMAND_REPLY_BOUND_MS),
     };
     return reply.then(
@@ -2971,7 +3203,7 @@ export function StatusPanel({
         // The request failed: the outcome is unknown. No optimistic state,
         // no automatic retry; a fresh status read reconciles.
         stopReplyTimer(gen);
-        commandUnknown(gen, command, unknownReason(reason));
+        commandUnknown(gen, command, current, unknownReason(reason));
       },
     );
   };
@@ -3005,7 +3237,15 @@ export function StatusPanel({
         sentence: "Entries active" as EntriesSentence,
       }),
       // The stop is known: what it left, and the run still going, if any.
-      (focusFrom) => followAfterStop(current, ++epochRef.current, focusFrom),
+      // That read sets aside any read still out, which began before the stop.
+      async (focusFrom) => {
+        const { epoch } = beginRead("reply");
+        try {
+          await followAfterStop(current, epoch, focusFrom);
+        } finally {
+          endRead(epoch);
+        }
+      },
     );
   };
 
@@ -3071,18 +3311,24 @@ export function StatusPanel({
       : undefined;
 
   const busy = state.pending !== null;
-  // A command waits for its reply, or its outcome is unknown until a fresh
-  // read: the commands sent from here (Pause, Resume, Stop, Apply new stop,
-  // Close position) are not offered meanwhile. Refresh status always is.
-  const commandsUnavailable = busy || state.locked;
+  // A command waits for its reply, or the commands wait for a fresh read
+  // (its outcome is unknown, or its reply was not shown here or came late):
+  // the commands sent from here (Pause, Resume, Stop, Apply new stop, Close
+  // position) are not offered meanwhile. Refresh status always is.
+  const commandsUnavailable = busy || state.lock !== null;
+  // One message at a time: a command's unknown outcome (with a failed read
+  // since, if any), else a failed read.
+  const lockSaid = state.lock !== null ? lockMessage(state.lock, marketIdentity(state.status)) : null;
+  const unknownText = lockSaid ?? state.unknownOutcome;
+  const unknownAbout = lockSaid !== null ? (state.lock?.command ?? null) : state.unknownFor;
   const unknownAlert =
-    state.unknownOutcome !== null ? (
+    unknownText !== null ? (
       <p
         className="kbot-paper-status__unknown"
         role="alert"
         data-testid="paper-status-unknown"
       >
-        {state.unknownOutcome}
+        {unknownText}
       </p>
     ) : null;
   const refusalAlert =
@@ -3111,7 +3357,7 @@ export function StatusPanel({
   // Pause, Resume and Stop say what became of them right under their
   // buttons, where the person who pressed one is looking. Other commands
   // and plain status reads keep the panel's own place, further down.
-  const unknownBesideControls = isRunControl(state.unknownFor);
+  const unknownBesideControls = isRunControl(unknownAbout);
   const refusalBesideControls = isRunControl(state.refusalFor);
   const lateBesideControls = isRunControl(state.confirmedLate?.command ?? null);
 

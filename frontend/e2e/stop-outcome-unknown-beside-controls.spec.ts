@@ -1,12 +1,13 @@
 /**
  * A slow or lost reply to the run's controls, in Chromium against the real
  * guarded workstation (Run → Advanced → Paper status). The outcome is said
- * right under the "Control the run" buttons, inside the viewport just after
- * the press, at 390×844 and 1440×900. A lost reply to Stop says "outcome
- * unknown" at once; a held reply to Pause says it within about 10 seconds.
- * Refresh status reads meanwhile, the command request is made exactly once,
- * and once the held reply is let through the panel shows the engine's real
- * state. Keyboard focus is never left on the page itself.
+ * right under the "Control the run" buttons, inside the viewport with Refresh
+ * status just after the press, at 390×844 and 1440×900; a person who
+ * scrolled away meanwhile is left where they scrolled. A lost reply to Stop
+ * says "outcome unknown" at once; a held reply to Pause says it within about
+ * 10 seconds. Refresh status reads meanwhile, the command request is made
+ * exactly once, and once the held reply is let through the panel shows the
+ * engine's real state. Keyboard focus is never left on the page itself.
  *
  * Fresh synthetic home and loopback workstation per test; the run is the
  * first-run wizard's paper run. Nothing leaves the machine.
@@ -89,12 +90,34 @@ function recordCommands(page: Page): string[] {
   return sent;
 }
 
+/**
+ * The page scrolls in whole pixels, so an element the panel brings into view
+ * by the least distance can end a fraction of a pixel past the viewport's
+ * edge (Refresh status at 390×844 ends at 844.27). Measured in whole pixels,
+ * that fraction is not counted as out of view.
+ */
+const WHOLE_PIXELS = { wholePixels: true } as const;
+
+type Box = { x: number; y: number; width: number; height: number };
+
+/** ``box`` shrunk to the whole pixels it covers. */
+function wholePixelsOf(box: Box): Box {
+  const x = Math.ceil(box.x);
+  const y = Math.ceil(box.y);
+  return { x, y, width: Math.floor(box.x + box.width) - x, height: Math.floor(box.y + box.height) - y };
+}
+
 /** On screen, uncovered, with no scrolling needed to see it. */
-async function expectInViewport(page: Page, target: Locator): Promise<void> {
+async function expectInViewport(
+  page: Page,
+  target: Locator,
+  { wholePixels = false }: { wholePixels?: boolean } = {},
+): Promise<void> {
   const size = page.viewportSize();
-  const box = await target.boundingBox();
+  const measured = await target.boundingBox();
   expect(size).not.toBeNull();
-  expect(box).not.toBeNull();
+  expect(measured).not.toBeNull();
+  const box = wholePixels && measured !== null ? wholePixelsOf(measured) : measured;
   expect(box!.x).toBeGreaterThanOrEqual(0);
   expect(box!.y).toBeGreaterThanOrEqual(0);
   expect(box!.x + box!.width).toBeLessThanOrEqual(size!.width);
@@ -107,6 +130,52 @@ async function expectInViewport(page: Page, target: Locator): Promise<void> {
       return hit !== null && node.contains(hit);
     }),
   ).toBe(true);
+}
+
+/** Whether any part of ``target`` is inside the viewport. */
+async function inView(page: Page, target: Locator): Promise<boolean> {
+  const size = page.viewportSize();
+  const box = await target.boundingBox();
+  return box !== null && size !== null && box.y + box.height > 0 && box.y < size.height;
+}
+
+/** Wait until ``target`` has stopped moving on screen: the page has finished scrolling. */
+async function waitForScrollToSettle(page: Page, target: Locator): Promise<void> {
+  let last = "";
+  await expect
+    .poll(
+      async () => {
+        const box = await target.boundingBox();
+        const now = `${box?.y ?? "none"}`;
+        const steady = now === last;
+        last = now;
+        return steady;
+      },
+      { intervals: [250], timeout: 10_000 },
+    )
+    .toBe(true);
+}
+
+/**
+ * Scroll with the mouse wheel, as a person does, until every one of
+ * ``targets`` is out of view: up to the top of the page, or down to its end
+ * if one is still in view at the top.
+ */
+async function wheelOutOfView(page: Page, targets: Locator[]): Promise<void> {
+  const size = page.viewportSize()!;
+  await page.mouse.move(size.width / 2, size.height / 2);
+  for (const deltaY of [-20_000, 20_000, 20_000]) {
+    await page.mouse.wheel(0, deltaY);
+    await waitForScrollToSettle(page, targets[0]);
+    let seen = false;
+    for (const target of targets) {
+      seen ||= await inView(page, target);
+    }
+    if (!seen) {
+      return;
+    }
+  }
+  throw new Error("the page is too short to scroll the run's controls out of view");
 }
 
 async function expectFocusNotOnPage(page: Page): Promise<void> {
@@ -154,6 +223,7 @@ for (const viewport of VIEWPORTS) {
     );
     await expect(unknown).toHaveAttribute("role", "alert");
     await expectInViewport(page, unknown);
+    await expectInViewport(page, page.getByRole("button", { name: "Refresh status", exact: true }), WHOLE_PIXELS);
     await expect(page.getByTestId("paper-status-error")).toHaveCount(0);
     await expectFocusNotOnPage(page);
     await expect(page.getByRole("button", { name: "Refresh status", exact: true })).toBeFocused();
@@ -219,6 +289,7 @@ for (const viewport of VIEWPORTS) {
     expect(saidAfter).toBeGreaterThanOrEqual(BOUND_MS - 500);
     expect(saidAfter).toBeLessThanOrEqual(BOUND_MS + 2_500);
     await expectInViewport(page, unknown);
+    await expectInViewport(page, refresh, WHOLE_PIXELS);
     await expectFocusNotOnPage(page);
     for (const name of ["Pause new buys (doesn't sell)", "Resume new buys", "Stop paper run"]) {
       await expect(controls.getByRole("button", { name, exact: true })).toBeDisabled();
@@ -237,6 +308,56 @@ for (const viewport of VIEWPORTS) {
     await expect(entries).toHaveText(/^Entries paused/);
     await expect(page.getByTestId("paper-status-unknown")).toHaveCount(0);
     await expect(page.getByTestId("paper-status-error")).toHaveCount(0);
+    await expectFocusNotOnPage(page);
+    expect(sent).toEqual(["paper.pause_entries"]);
+    journey.assertGuards();
+  });
+
+  test(`a person who scrolls away while Pause waits is left where they scrolled, at ${size}`, async ({
+    journey,
+  }) => {
+    const page = await openRunWithPaperRunGoing(journey, viewport);
+    const sent = recordCommands(page);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/v1/commands", async (route) => {
+      if ((route.request().postData() ?? "").includes('"paper.pause_entries"')) {
+        await gate;
+      }
+      await route.fallback();
+    });
+
+    const controls = page.getByRole("group", { name: "Control the run" });
+    const refresh = page.getByRole("button", { name: "Refresh status", exact: true });
+    await controls.getByRole("button", { name: "Pause new buys (doesn't sell)", exact: true }).click();
+    await expect(controls.getByRole("button", { name: "Pausing…", exact: true })).toBeDisabled();
+    await expect(refresh).toBeFocused();
+
+    // The person scrolls the run's controls, and Refresh status, out of view while Pause waits.
+    await wheelOutOfView(page, [controls, refresh]);
+    const unknown = controls.getByTestId("paper-status-unknown");
+    await expect(unknown).toHaveText(
+      "Pause new buys outcome unknown: no reply after 10 seconds. " +
+        "Refresh status to see the server state before retrying.",
+      { timeout: BOUND_MS + 3_000 },
+    );
+    await waitForScrollToSettle(page, controls);
+    // Not pulled back to what was said, nor to Refresh status; focus stays with the press.
+    expect(await inView(page, unknown)).toBe(false);
+    expect(await inView(page, refresh)).toBe(false);
+    await expect(refresh).toBeFocused();
+
+    // Nor when the held reply lands late.
+    release();
+    await expect(controls.getByTestId("paper-status-confirmed-late")).toHaveText(
+      "Pause new buys confirmed. The reply came late.",
+    );
+    await waitForScrollToSettle(page, controls);
+    expect(await inView(page, controls)).toBe(false);
+    expect(await inView(page, refresh)).toBe(false);
+    await expect(page.getByTestId("paper-status-entries")).toHaveText(/^Entries paused/);
     await expectFocusNotOnPage(page);
     expect(sent).toEqual(["paper.pause_entries"]);
     journey.assertGuards();
