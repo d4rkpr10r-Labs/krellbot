@@ -157,6 +157,21 @@
   line-height: 1.4;
 }
 
+/* "Nothing checks this run automatically yet." under an armed run the
+   hourly check does not check: caution text, as the wizard and Guided say
+   it, and its one action is a seafoam link (scoped past the shell's bare
+   `a` reset). */
+.app-home__active-paper-note--caution {
+  color: var(--caution-text);
+}
+
+.app-home__active-paper-note .app-home__active-paper-action {
+  color: var(--seafoam);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* The action column: the one sage CTA, then the quiet links beneath it,
    both flush with the hero's right edge. */
 .app-home__cta-group {
@@ -383,6 +398,12 @@
 
   .app-home button.app-home__cta-link,
   .kbot-shell .app-home button.kbot-paper-starter-chooser__packs {
+    min-height: 44px;
+  }
+
+  .app-home__active-paper-note .app-home__active-paper-action {
+    display: inline-flex;
+    align-items: center;
     min-height: 44px;
   }
 }
