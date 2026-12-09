@@ -16,9 +16,10 @@ The bodies match the contract in `.omo/briefs/phase6-implement.md`:
   service `ExecStart` is the executable plus `tick`. No `User=` line — this
   is a user unit.
 - Windows task XML with `<StartWhenAvailable>true</StartWhenAvailable>` and a
-  calendar trigger at minute 1 of every hour. The Task XML schema (1.2) has
-  no per-task environment-variable element, so the ``Exec`` block runs
-  ``cmd.exe`` to set ``KRELLBOT_HOME`` for exactly the child tick:
+  daily calendar trigger that starts at 00:01 local time and repeats every
+  hour for the whole day, so it fires at minute 1 of every hour. The Task
+  XML schema has no per-task environment-variable element, so the ``Exec``
+  block runs ``cmd.exe`` to set ``KRELLBOT_HOME`` for exactly the child tick:
 
       <Command>%SystemRoot%\\System32\\cmd.exe</Command>
       <Arguments>/d /c set "KRELLBOT_HOME=&lt;home&gt;" &amp;&amp; "&lt;executable&gt;" tick</Arguments>
@@ -118,9 +119,19 @@ def render_windows(executable: str, home: Path) -> bytes:
 
     `<StartWhenAvailable>true</StartWhenAvailable>` lets the task catch up
     after the laptop wakes from sleep. The trigger fires at minute 1 of every
-    hour.
+    hour: a daily calendar trigger (``ScheduleByDay``, every day) that starts
+    at 00:01 local time and repeats every hour (``PT1H``) for a whole day
+    (``P1D``). The Task Scheduler schema requires a calendar trigger to name
+    its schedule, after ``StartBoundary`` and ``Repetition``:
+    https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-schema
 
-    The Task Scheduler XML schema (1.2) has no per-task environment-variable
+    The task declares no ``Principals``, so who it runs as is left to
+    ``schtasks /Create``, whose documented default (no ``/RU``) is the
+    current user. ``Actions`` names no ``Context``: the schema lets it name
+    only a declared ``Principal``. The root carries no ``version``: the
+    schema fixes that optional attribute at ``1.3``.
+
+    The Task Scheduler XML schema has no per-task environment-variable
     element, so the task would otherwise inherit the user's environment and
     the tick would fall back to ``~/.krellbot`` while the operator installed
     against a different ``KRELLBOT_HOME``. The ``Exec`` block therefore runs
@@ -148,8 +159,7 @@ def render_windows(executable: str, home: Path) -> bytes:
 
     body = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<Task version="1.2" '
-        'xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
         "  <RegistrationInfo>\n"
         "    <Author>krellbot</Author>\n"
         "    <URI>\\krellbot\\tick</URI>\n"
@@ -159,7 +169,11 @@ def render_windows(executable: str, home: Path) -> bytes:
         "      <StartBoundary>2026-01-01T00:01:00</StartBoundary>\n"
         "      <Repetition>\n"
         "        <Interval>PT1H</Interval>\n"
+        "        <Duration>P1D</Duration>\n"
         "      </Repetition>\n"
+        "      <ScheduleByDay>\n"
+        "        <DaysInterval>1</DaysInterval>\n"
+        "      </ScheduleByDay>\n"
         "    </CalendarTrigger>\n"
         "  </Triggers>\n"
         "  <Settings>\n"
@@ -177,7 +191,7 @@ def render_windows(executable: str, home: Path) -> bytes:
         "    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>\n"
         "    <Priority>7</Priority>\n"
         "  </Settings>\n"
-        '  <Actions Context="Author">\n'
+        "  <Actions>\n"
         "    <Exec>\n"
         "      <Command>%SystemRoot%\\System32\\cmd.exe</Command>\n"
         f"      <Arguments>{arguments}</Arguments>\n"
@@ -271,7 +285,10 @@ def render_heartbeat_systemd(executable: str, home: Path) -> dict[str, bytes]:
 def render_heartbeat_windows(executable: str, home: Path) -> bytes:
     """Render the Windows task XML for the heartbeat check.
 
-    The calendar trigger repeats every 15 minutes (`PT15M`).
+    The daily calendar trigger starts at 00:00 local time and repeats every
+    15 minutes (`PT15M`) for a whole day (`P1D`), so it fires at :00, :15,
+    :30 and :45. Its shape, the absent ``Principals``, ``Context`` and
+    ``version``, and the reasons for them are those of `render_windows`.
     `<StartWhenAvailable>` is false, so a check missed while the computer
     slept is skipped, not run on wake. `KRELLBOT_HOME` is set through
     `cmd.exe` exactly as in `render_windows`, with the same XML escaping and
@@ -291,8 +308,7 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
 
     body = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<Task version="1.2" '
-        'xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
         "  <RegistrationInfo>\n"
         "    <Author>krellbot</Author>\n"
         "    <URI>\\krellbot\\heartbeat</URI>\n"
@@ -302,7 +318,11 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
         "      <StartBoundary>2026-01-01T00:00:00</StartBoundary>\n"
         "      <Repetition>\n"
         "        <Interval>PT15M</Interval>\n"
+        "        <Duration>P1D</Duration>\n"
         "      </Repetition>\n"
+        "      <ScheduleByDay>\n"
+        "        <DaysInterval>1</DaysInterval>\n"
+        "      </ScheduleByDay>\n"
         "    </CalendarTrigger>\n"
         "  </Triggers>\n"
         "  <Settings>\n"
@@ -320,7 +340,7 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
         "    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>\n"
         "    <Priority>7</Priority>\n"
         "  </Settings>\n"
-        '  <Actions Context="Author">\n'
+        "  <Actions>\n"
         "    <Exec>\n"
         "      <Command>%SystemRoot%\\System32\\cmd.exe</Command>\n"
         f"      <Arguments>{arguments}</Arguments>\n"

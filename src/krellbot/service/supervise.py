@@ -27,9 +27,11 @@ both; ``installed`` and ``enabled`` still describe the tick.
 
 from __future__ import annotations
 
+import codecs
 import json
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -614,20 +616,114 @@ class WindowsTaskSupervisor:
             _schtasks_register(HEARTBEAT_WINDOWS_TASK_NAME, heartbeat)
 
     def is_enabled(self, *, write_root: Path) -> bool:
+        """True only when ``\\krellbot\\tick`` is registered and enabled.
+
+        ``schtasks /Query /TN <task> /XML`` prints the registered definition,
+        which, unlike ``/V /FO LIST``, does not depend on the display
+        language; ``_windows_task_enabled`` reads it. A non-zero exit (the
+        task is not registered), a timeout, an OS error, or output that can't
+        establish the state reads as not enabled.
+        """
         _ = write_root
         try:
             completed = subprocess.run(
-                ["schtasks", "/Query", "/TN", WINDOWS_TASK_NAME],
+                ["schtasks", "/Query", "/TN", WINDOWS_TASK_NAME, "/XML"],
                 check=False,
                 capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
                 timeout=30,
             )
         except (OSError, subprocess.TimeoutExpired):
             return False
-        return completed.returncode == 0
+        if completed.returncode != 0:
+            return False
+        return _windows_task_enabled(completed.stdout)
+
+
+_WINDOWS_TASK_NS = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
+# The triggers that fire on the clock. ``next_check_at`` names a clock time.
+_WINDOWS_CLOCK_TRIGGERS = frozenset({f"{_WINDOWS_TASK_NS}CalendarTrigger", f"{_WINDOWS_TASK_NS}TimeTrigger"})
+
+
+def _schtasks_xml_text(raw: bytes) -> str:
+    """Decode ``schtasks /XML`` output from what its bytes are, not what it declares.
+
+    The XML declaration can claim UTF-16 while the pipe carries the console's
+    code page. A byte-order mark, or the NUL bytes UTF-16 gives ASCII markup,
+    means UTF-16. Anything else is read as UTF-8, with bytes that aren't
+    UTF-8 (a code page's non-ASCII letters, say in a user name) replaced. The
+    markup and the ``Enabled`` values are ASCII either way.
+    """
+    if raw.startswith(codecs.BOM_UTF8):
+        return raw[len(codecs.BOM_UTF8) :].decode("utf-8", errors="replace")
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", errors="replace")
+    if raw[1:2] == b"\x00":
+        return raw.decode("utf-16-le", errors="replace")
+    if raw[:1] == b"\x00":
+        return raw.decode("utf-16-be", errors="replace")
+    return raw.decode("utf-8", errors="replace")
+
+
+def _enabled_flag(element: ET.Element) -> bool | None:
+    """``element``'s ``Enabled`` child as an ``xs:boolean``.
+
+    True when absent (the schema's default, for a task's settings and for a
+    trigger alike); None when it is not exactly one boolean.
+    """
+    flags = element.findall(f"{_WINDOWS_TASK_NS}Enabled")
+    if not flags:
+        return True
+    if len(flags) > 1:
+        return None
+    value = (flags[0].text or "").strip(" \t\r\n")
+    if value in ("true", "1"):
+        return True
+    if value in ("false", "0"):
+        return False
+    return None
+
+
+def _windows_task_enabled(raw: bytes) -> bool:
+    """Whether ``schtasks /Query /TN <task> /XML`` output shows the task enabled.
+
+    The task is enabled when its ``Settings/Enabled`` is true and at least
+    one of its clock triggers (calendar or time) is enabled. A task whose
+    every clock trigger is disabled is still "Ready" to Windows, but it never
+    runs on the hour, so it counts as not enabled.
+
+    The output must be one ``Task`` in the task namespace, at the root or as
+    the only child of a ``Tasks`` root (``/XML`` without ``/TN`` wraps every
+    task in one). The declaration is dropped before parsing, since it may
+    name an encoding the bytes are not in, and a document type declaration
+    is refused. Anything else reads as not enabled.
+    """
+    text = _schtasks_xml_text(raw).lstrip("\ufeff \t\r\n")
+    if text.startswith("<?xml"):
+        end = text.find("?>")
+        if end < 0:
+            return False
+        text = text[end + 2 :]
+    if "<!DOCTYPE" in text:
+        return False
+    try:
+        task = ET.fromstring(text)
+    except (ET.ParseError, ValueError):
+        return False
+    if task.tag.rpartition("}")[2] == "Tasks":
+        if len(task) != 1:
+            return False
+        task = task[0]
+    if task.tag != f"{_WINDOWS_TASK_NS}Task":
+        return False
+    settings = task.findall(f"{_WINDOWS_TASK_NS}Settings")
+    triggers = task.findall(f"{_WINDOWS_TASK_NS}Triggers")
+    if len(settings) > 1 or len(triggers) > 1:
+        return False
+    if settings and _enabled_flag(settings[0]) is not True:
+        return False
+    clock = [trigger for trigger in (triggers[0] if triggers else ()) if trigger.tag in _WINDOWS_CLOCK_TRIGGERS]
+    flags = [_enabled_flag(trigger) for trigger in clock]
+    return None not in flags and True in flags
 
 
 def _schtasks_register(task_name: str, xml_path: Path) -> None:
