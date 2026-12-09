@@ -17,7 +17,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PAPER_COMMAND_REPLY_BOUND_MS, StatusPanel } from "./StatusPanel";
 import { summarizePaperCommandRefusal } from "./paperCommandRefusalSummary";
-import type { PaperClient, PaperCommandResult, PaperStatus } from "./client";
+import type { PaperClient, PaperCommandResult, PaperStatus, PaperStatusSelect } from "./client";
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
@@ -135,6 +135,44 @@ function fakeWire() {
     },
     holdReads(on: boolean): void {
       holding = on;
+    },
+  };
+}
+
+/**
+ * Two paper runs behind a wire the test controls: trend-follow on SUIUSD and
+ * mean-revert on ETHUSD. A read for a market answers with that market; a read
+ * for no market in particular answers with the first run still going, in
+ * ``order``. Every command waits until the test answers it.
+ */
+function twoRunWire() {
+  const server: Record<string, PaperStatus> = { SUIUSD: ARMED, ETHUSD: OTHER };
+  let order = ["SUIUSD", "ETHUSD"];
+  const commands: Array<{ name: string; reply: Deferred<PaperCommandResult> }> = [];
+  const command = (name: string) =>
+    vi.fn(() => {
+      const reply = deferred<PaperCommandResult>();
+      commands.push({ name, reply });
+      return reply.promise;
+    });
+  const getStatus = vi.fn((select?: PaperStatusSelect): Promise<PaperStatus> => {
+    if (select !== undefined) {
+      return Promise.resolve(server[select.pair] ?? STOPPED);
+    }
+    return Promise.resolve(order.map((pair) => server[pair]).find((run) => run.armed === true) ?? STOPPED);
+  });
+  const client = {
+    getStatus,
+    pauseEntries: command("pause"),
+    resumeEntries: command("resume"),
+    disarm: command("disarm"),
+  };
+  return {
+    client: client as typeof client & PaperClient,
+    commands,
+    server,
+    setOrder(next: string[]): void {
+      order = next;
     },
   };
 }
@@ -936,5 +974,213 @@ describe("the page around a command's outcome", () => {
     expect(screen.getByTestId("paper-status-error")).toBeDefined();
     expect(scrolls).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(button("Refresh status"));
+  });
+});
+
+describe("an outcome that becomes known once the commands are offered again", () => {
+  const SUI_SELECTED: PaperStatusSelect = { venue: "kraken", pair: "SUIUSD" };
+  const STOPPED_SUI_SHOWING_ETH =
+    "Stopped trend-follow on kraken SUIUSD. Showing mean-revert on kraken ETHUSD, still running.";
+
+  it("tells the rest of the workstation once when a read offers the commands again after an unknown outcome", async () => {
+    const wire = fakeWire();
+    const mutated = vi.fn();
+    render(<StatusPanel client={wire.client} onStatusMutated={mutated} />);
+    await settle();
+    press(button(PAUSE));
+    await wait(PAPER_COMMAND_REPLY_BOUND_MS);
+    expect(mutated).not.toHaveBeenCalled();
+
+    wire.setServer({ ...ARMED, entries_paused: true });
+    fireEvent.click(button("Refresh status"));
+    await settle();
+    expectCommandsOffered();
+    expect(screen.getByTestId("paper-status-entries").textContent).toBe("Entries paused");
+    // The Armed fleet table and the armed records read again, once.
+    expect(mutated).toHaveBeenCalledTimes(1);
+
+    // A read with nothing waiting on it has nothing to tell.
+    fireEvent.click(button("Refresh status"));
+    await settle();
+    expect(mutated).toHaveBeenCalledTimes(1);
+    expect(wire.commands).toHaveLength(1);
+  });
+
+  it("tells the rest of the workstation about a Pause confirmed after Refresh status offered the commands again", async () => {
+    const wire = fakeWire();
+    const mutated = vi.fn();
+    render(<StatusPanel client={wire.client} onStatusMutated={mutated} />);
+    await settle();
+    press(button(PAUSE));
+    await wait(PAPER_COMMAND_REPLY_BOUND_MS);
+    fireEvent.click(button("Refresh status"));
+    await settle();
+    expectCommandsOffered();
+    const toldBefore = mutated.mock.calls.length;
+
+    wire.setServer({ ...ARMED, entries_paused: true });
+    wire.commands[0].reply.resolve(ok("entries_paused"));
+    await settle();
+    expect(mutated).toHaveBeenCalledTimes(toldBefore + 1);
+    expect(screen.getByTestId("paper-status-entries").textContent).toBe("Entries paused");
+    expectCommandsOffered();
+    expect(wire.commands).toHaveLength(1);
+  });
+
+  it.each([
+    ["no run in particular", undefined],
+    ["that run", SUI_SELECTED],
+  ] as const)(
+    "says a Stop confirmed after Refresh status offered the commands again went through, asked for %s, and tells the rest of the workstation",
+    async (_asked, select) => {
+      const wire = twoRunWire();
+      const mutated = vi.fn();
+      render(<StatusPanel client={wire.client} select={select} onStatusMutated={mutated} />);
+      await settle();
+      expect(screen.getByTestId("paper-status-pack").textContent).toBe("trend-follow on kraken SUIUSD");
+      press(button(STOP));
+      await wait(PAPER_COMMAND_REPLY_BOUND_MS);
+      // The run still reads armed: the read offers the commands again.
+      fireEvent.click(button("Refresh status"));
+      await settle();
+      expectCommandsOffered();
+      const toldBefore = mutated.mock.calls.length;
+
+      wire.server.SUIUSD = STOPPED;
+      wire.commands[0].reply.resolve(ok("disarmed"));
+      await settle();
+      const note = screen.getByTestId("paper-status-stopped-note");
+      expect(note.textContent).toBe(STOPPED_SUI_SHOWING_ETH);
+      expect(screen.getByTestId("paper-status-pack").textContent).toBe("mean-revert on kraken ETHUSD");
+      // Nothing moved focus since the press: the note takes it, as after Stop itself.
+      expect(document.activeElement).toBe(note);
+      expect(mutated.mock.calls.length).toBeGreaterThan(toldBefore);
+      expectCommandsOffered();
+      expect(wire.commands).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ["no run in particular", undefined, "mean-revert on kraken ETHUSD"],
+    ["that run", SUI_SELECTED, "trend-follow on kraken SUIUSD"],
+  ] as const)(
+    "says nothing stopped when a Stop confirmed after Refresh status offered the commands again finds its market started again, asked for %s",
+    async (_asked, select, shownAfter) => {
+      const wire = twoRunWire();
+      const mutated = vi.fn();
+      render(<StatusPanel client={wire.client} select={select} onStatusMutated={mutated} />);
+      await settle();
+      press(button(STOP));
+      await wait(PAPER_COMMAND_REPLY_BOUND_MS);
+      fireEvent.click(button("Refresh status"));
+      await settle();
+      expectCommandsOffered();
+      const toldBefore = mutated.mock.calls.length;
+
+      // The Stop went through and SUIUSD was started again before its reply
+      // landed; the engine now lists ETHUSD first.
+      wire.setOrder(["ETHUSD", "SUIUSD"]);
+      wire.commands[0].reply.resolve(ok("disarmed"));
+      await settle();
+      expect(screen.queryByTestId("paper-status-stopped-note")).toBeNull();
+      expect(screen.getByTestId("paper-status-pack").textContent).toBe(shownAfter);
+      expect(mutated.mock.calls.length).toBeGreaterThan(toldBefore);
+      expectCommandsOffered();
+      expect(wire.commands).toHaveLength(1);
+    },
+  );
+
+  it.each(["slow", "lost"] as const)(
+    "says a Stop whose reply is %s went through when Refresh status finds another run first, and tells the rest of the workstation",
+    async (how) => {
+      const wire = twoRunWire();
+      const mutated = vi.fn();
+      render(<StatusPanel client={wire.client} onStatusMutated={mutated} />);
+      await settle();
+      press(button(STOP));
+      if (how === "lost") {
+        wire.commands[0].reply.reject(new TypeError("Failed to fetch"));
+        await settle();
+      } else {
+        await wait(PAPER_COMMAND_REPLY_BOUND_MS);
+      }
+      expect(screen.getByTestId("paper-status-unknown")).toBeDefined();
+      expect(mutated).not.toHaveBeenCalled();
+
+      wire.server.SUIUSD = STOPPED;
+      fireEvent.click(button("Refresh status"));
+      await settle();
+      const note = screen.getByTestId("paper-status-stopped-note");
+      expect(note.textContent).toBe(STOPPED_SUI_SHOWING_ETH);
+      expect(screen.getByTestId("paper-status-pack").textContent).toBe("mean-revert on kraken ETHUSD");
+      expect(screen.queryByTestId("paper-status-unknown")).toBeNull();
+      expect(document.activeElement).toBe(note);
+      expect(mutated).toHaveBeenCalledTimes(1);
+      expectCommandsOffered();
+      expect(wire.commands).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ["slow", "no reply after 10 seconds"],
+    ["lost", "Krellbot didn't answer"],
+  ] as const)(
+    "keeps saying a Stop's outcome is unknown when Refresh status finds another run first and the Stop's own run still reads armed (%s)",
+    async (how, why) => {
+      const wire = twoRunWire();
+      render(<StatusPanel client={wire.client} />);
+      await settle();
+      press(button(STOP));
+      if (how === "lost") {
+        wire.commands[0].reply.reject(new TypeError("Failed to fetch"));
+        await settle();
+      } else {
+        await wait(PAPER_COMMAND_REPLY_BOUND_MS);
+      }
+
+      // SUIUSD is still armed; the engine now lists ETHUSD first.
+      wire.setOrder(["ETHUSD", "SUIUSD"]);
+      const unknown =
+        `Stop paper run outcome unknown for trend-follow on kraken SUIUSD: ${why}. ` +
+        "Refresh status to see the server state before retrying.";
+      for (let round = 0; round < 2; round += 1) {
+        fireEvent.click(button("Refresh status"));
+        await settle();
+        expect(screen.getByTestId("paper-status-pack").textContent).toBe("mean-revert on kraken ETHUSD");
+        expect(screen.queryByTestId("paper-status-stopped-note")).toBeNull();
+        expect(screen.getByTestId("paper-status-unknown").textContent).toBe(unknown);
+        // The read landed: nothing waits on it.
+        expectCommandsOffered();
+      }
+      expect(wire.commands).toHaveLength(1);
+    },
+  );
+});
+
+describe("a Stop confirmed after its run was opened again", () => {
+  it("shows that run when it is opened once more after it started again", async () => {
+    const wire = twoRunWire();
+    const sui: PaperStatusSelect = { venue: "kraken", pair: "SUIUSD" };
+    const view = render(<StatusPanel client={wire.client} />);
+    await settle();
+    press(button(STOP));
+    // The person opens the same run from the Armed fleet table while Stop waits.
+    view.rerender(<StatusPanel client={wire.client} select={sui} selectRequest={1} />);
+    await settle();
+
+    wire.server.SUIUSD = STOPPED;
+    wire.commands[0].reply.resolve(ok("disarmed"));
+    await settle();
+    expect(screen.getByTestId("paper-status-stopped-note").textContent).toBe(
+      "Stopped trend-follow on kraken SUIUSD. Showing mean-revert on kraken ETHUSD, still running.",
+    );
+    expect(screen.getByTestId("paper-status-pack").textContent).toBe("mean-revert on kraken ETHUSD");
+
+    // SUIUSD starts again, and the person opens it from the fleet once more.
+    wire.server.SUIUSD = ARMED;
+    view.rerender(<StatusPanel client={wire.client} select={sui} selectRequest={2} />);
+    await settle();
+    expect(screen.getByTestId("paper-status-pack").textContent).toBe("trend-follow on kraken SUIUSD");
+    expect(wire.commands).toHaveLength(1);
   });
 });
