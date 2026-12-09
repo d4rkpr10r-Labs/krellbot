@@ -193,7 +193,7 @@ describe("Committed and free paper cash", () => {
     expect(kraken.map((li) => li.querySelector(".kbot-paper-capital__pack")?.textContent)).toEqual(["mid-trend"]);
     expect(within(wallet("Coinbase")).getByRole("list", { name: "Coinbase runs, in the order they size" })).toBeTruthy();
     expect(visibleText(coinbase[0])).toBe(
-      "zeta-trend ETH-USD reserves 300.00 USD (30% of 1000.00 USD) Counted: it holds nothing, and its new buys aren't paused or closed.",
+      "zeta-trend ETH-USD reserves 300.00 USD (30% of 1,000.00 USD) Counted: it holds nothing, and its new buys aren't paused or closed.",
     );
   });
 
@@ -214,7 +214,7 @@ describe("Committed and free paper cash", () => {
       "Derived: free cash is at least what the counted runs reserved. Each still buys only its percent of the cash left when its turn comes.",
     );
 
-    expect(screen.getByTestId("paper-capital-pool").textContent).toBe("1000.00 USD");
+    expect(screen.getByTestId("paper-capital-pool").textContent).toBe("1,000.00 USD");
     expect(screen.getByTestId("paper-capital-reserved").textContent).toBe("650.00 USD");
     expect(screen.getByTestId("paper-capital-left").textContent).toBe("350.00 USD");
   });
@@ -303,7 +303,7 @@ describe("Committed and free paper cash", () => {
     );
     await openPanel(client);
     expect(visibleText(screen.getByTestId("paper-capital-check-mismatch"))).toBe(
-      "This list adds up to 650.00 USD, but the arm-time check counts 1800.00 USD. They should match: refresh, and if they still differ, check the run config.",
+      "This list adds up to 650.00 USD, but the arm-time check counts 1,800.00 USD. They should match: refresh, and if they still differ, check the run config.",
     );
 
     fireEvent.click(screen.getByTestId("paper-capital-refresh"));
@@ -474,7 +474,7 @@ describe("Committed and free paper cash", () => {
     expect(within(reservations).getByText("Left to reserve (derived)")).toBeTruthy();
     expect(screen.getByTestId("paper-capital-left").textContent).toBe("350.00 USD");
     expect(visibleText(screen.getByTestId("paper-capital-left-rule"))).toBe(
-      "That is for a new run starting with at most 1000.00 USD. A run starting with more raises the limit to its own starting cash.",
+      "That is for a new run starting with at most 1,000.00 USD. A run starting with more raises the limit to its own starting cash.",
     );
   });
 
@@ -509,7 +509,7 @@ describe("Committed and free paper cash", () => {
     await openPanel(clientFor(capital({ arms: [{ ...capital().arms[0], cap_pct: "33.3333333333" }, ...capital().arms.slice(1)] })));
 
     const first = within(wallet("Coinbase")).getAllByTestId("paper-capital-run")[0];
-    expect(visibleText(first)).toContain("(33.33% of 1000.00 USD)");
+    expect(visibleText(first)).toContain("(33.33% of 1,000.00 USD)");
     expect(within(first).getByTitle("33.3333333333%").textContent).toBe("33.33%");
   });
 

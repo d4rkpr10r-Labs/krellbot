@@ -7,9 +7,14 @@
  * "Kraken · BTC/USD". The slug and the venue symbol sit only in a closed
  * Details, one click away, and Run's cash reads "1,000.00 USD", grouped. No
  * screen scrolls sideways. The run is a paper run on this computer.
+ *
+ * Guided Run's market step, before anything is armed, shows the picked
+ * market by its one name with its exact venue and symbol in a Details under
+ * that choice. The strategy list is mocked with page.route there, so the
+ * markets on screen are known; nothing is armed.
  */
 import { test, expect } from "./journey-harness/journey-harness";
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 import { clickNav } from "../journeys/helpers/journey-steps";
 
 test.use({ wizardColdOpen: "fresh" });
@@ -112,3 +117,99 @@ for (const viewport of VIEWPORTS) {
     await expectNoSidewaysScroll(page);
   });
 }
+
+/** A saved copy of the starter that trades Kraken's BTC/USD and Coinbase's BTC-USD. */
+const DRAFT = {
+  schema_version: "1",
+  strategy_id: SLUG,
+  revision_id: "rev-starter",
+  parent_revision_id: null,
+  state: "validated",
+  runnable: true,
+  created_at: "2026-12-01T10:00:00Z",
+  origin: "workstation",
+  id: SLUG,
+  label: "Dual MA crossover (educational example)",
+  pair: SYMBOL,
+  markets: [
+    { venue: "kraken", pair: SYMBOL },
+    { venue: "coinbase", pair: "BTC-USD" },
+  ],
+  timeframe: "1h",
+};
+
+async function mockStrategies(page: Page): Promise<void> {
+  const json = (route: Route, body: unknown) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  await page.route(
+    (url) => url.pathname.startsWith("/api/v1/strategies/drafts"),
+    async (route) => {
+      if (route.request().method() !== "GET") {
+        return route.fallback();
+      }
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/api/v1/strategies/drafts") {
+        return json(route, { schema_version: "1", drafts: [DRAFT] });
+      }
+      return json(route, {
+        schema_version: "1",
+        revision_id: DRAFT.revision_id,
+        state: "validated",
+        pack: { id: SLUG, risk: { max_account_pct: 25 } },
+      });
+    },
+  );
+}
+
+test.describe("Guided Run's market step", () => {
+  test.use({ wizardColdOpen: "dismissed" });
+
+  for (const viewport of VIEWPORTS) {
+    test(`names the picked market once, with its exact venue and symbol behind Details, at ${viewport.name}`, async ({
+      journey,
+    }) => {
+      const page = journey.page;
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await mockStrategies(page);
+      await page.goto(journey.workstation.baseURL);
+      await journey.waitForSessionReady(page);
+      await clickNav(page, "Run");
+
+      const guided = page.getByTestId("run-guided");
+      const option = page.getByTestId("run-guided-strategy-rev-starter");
+      await expect(option).toContainText(NAME);
+      await option.getByRole("radio").check();
+      await page.getByTestId("run-guided-next").click();
+      await expect(guided).toHaveAttribute("data-guided-step", "market");
+
+      // The picked market reads by its one name; its exact venue and symbol wait behind Details.
+      const kraken = page.getByTestId(`run-guided-market-kraken-${SYMBOL}`);
+      await expect(kraken.getByRole("radio")).toBeChecked();
+      await expect(kraken.getByText(MARKET, { exact: true })).toBeVisible();
+      expect(await shownText(kraken)).not.toContain(SYMBOL);
+      const details = page.getByTestId("run-guided-market-details");
+      await expect(details).not.toHaveAttribute("open", /.*/);
+      await expect(details.getByText(`kraken ${SYMBOL}`)).toBeHidden();
+      await expectNoSidewaysScroll(page);
+
+      // Opening Details shows them, with Copy, and picks no other market.
+      await details.locator("summary").click();
+      await expect(details).toHaveAttribute("open", /.*/);
+      await expect(details.getByText(`kraken ${SYMBOL}`, { exact: true })).toBeVisible();
+      await expect(details.getByRole("button", { name: `Copy venue symbol kraken ${SYMBOL}` })).toBeVisible();
+      await expect(kraken.getByRole("radio")).toBeChecked();
+      await expectNoSidewaysScroll(page);
+
+      // Details follows the picked market.
+      const coinbase = page.getByTestId("run-guided-market-coinbase-BTC-USD");
+      await coinbase.getByRole("radio").check();
+      await expect(coinbase.getByText("Coinbase · BTC/USD", { exact: true })).toBeVisible();
+      await expect(details).toHaveCount(1);
+      await expect(details).toContainText("coinbase BTC-USD");
+      await expect(details).not.toContainText(SYMBOL);
+      await details.locator("summary").click();
+      await expect(details.getByText("coinbase BTC-USD", { exact: true })).toBeVisible();
+      await expectNoSidewaysScroll(page);
+    });
+  }
+});

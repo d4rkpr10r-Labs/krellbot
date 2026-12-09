@@ -812,6 +812,9 @@ export function OperationsView({
                   const resumeResult = resumeResults[resumeKey];
                   const pausePending = pending.has(pauseKey);
                   const resumePending = pending.has(resumeKey);
+                  const strategyName = formatStrategyName(deployment.pack_id);
+                  // With no name but its slug, the slug is shown once, as the name.
+                  const slugOnly = strategyName === deployment.pack_id;
                   return (
                     <li
                       key={key}
@@ -821,14 +824,22 @@ export function OperationsView({
                       <div className="kbot-ops__deployment-identity">
                         <div className="kbot-ops__deployment-fact">
                           <span className="kbot-ops__fact-label">{PACK_LABEL}</span>
-                          <span className="kbot-ops__deployment-pack">{formatStrategyName(deployment.pack_id)}</span>
+                          <span
+                            className={
+                              slugOnly
+                                ? "kbot-ops__deployment-pack kbot-ops__deployment-pack--slug"
+                                : "kbot-ops__deployment-pack"
+                            }
+                          >
+                            {strategyName}
+                          </span>
                         </div>
                         <div className="kbot-ops__deployment-fact">
                           <span className="kbot-ops__fact-label">{MARKET_LABEL}</span>
                           <span className="kbot-ops__deployment-market">{formatMarket(deployment)}</span>
                         </div>
                         <NameDetails
-                          strategyId={deployment.pack_id}
+                          strategyId={slugOnly ? null : deployment.pack_id}
                           venue={deployment.venue}
                           pair={deployment.pair}
                           testId={`ops-deployment-details-${deployment.venue}-${deployment.pair}`}

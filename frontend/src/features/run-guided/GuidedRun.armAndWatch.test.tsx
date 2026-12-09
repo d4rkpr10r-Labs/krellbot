@@ -679,7 +679,7 @@ describe("an arm whose outcome is unknown", () => {
 
     chooseCoinbaseAndReturnToReview();
     const unknown = screen.getByTestId("run-guided-arm-unknown");
-    expect(unknown.textContent).toContain("kraken SUIUSD");
+    expect(unknown.textContent).toContain("Kraken · SUI/USD");
     await act(async () => {
       fireEvent.click(within(unknown).getByRole("button", { name: "Check the run" }));
     });
@@ -692,7 +692,7 @@ describe("an arm whose outcome is unknown", () => {
     await waitFor(() => {
       expect(screen.getByTestId("run-guided-watch-market").textContent).toContain("kraken SUIUSD");
     });
-    expect(screen.getByTestId("run-guided-watch-strategy").textContent).toContain(DRAFT.label);
+    expect(screen.getByTestId("run-guided-watch-strategy").textContent).toContain("Dual moving average");
     expect(fakes.arm).toHaveBeenCalledTimes(1);
   });
 
@@ -720,7 +720,7 @@ describe("an arm whose outcome is unknown", () => {
     await act(async () => {
       fireEvent.click(within(unknown).getByRole("button", { name: "Check the run" }));
     });
-    expect((await screen.findByTestId("run-guided-arm-not-started")).textContent).toContain("kraken SUIUSD");
+    expect((await screen.findByTestId("run-guided-arm-not-started")).textContent).toContain("Kraken · SUI/USD");
     await waitFor(() => {
       expect(document.activeElement).toBe(screen.getByTestId("run-guided-arm"));
     });

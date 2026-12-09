@@ -29,7 +29,7 @@ import { cashOnScreen } from "./helpers/cashOnScreen";
 import { tickPaper } from "./helpers/paper-steps";
 
 const STARTER_ID = "starter-dual-ma-crossover";
-const STARTER_LABEL = "Dual MA crossover (educational example)";
+const STARTER_LABEL = "Dual moving average";
 const FIXTURE = join(REPO_ROOT, "tests", "fixtures", "candles", "kraken_SUIUSD_1h_ma_cross_synthetic.csv");
 /** The health read the watch step shares with Advanced runs every 30 seconds. */
 const NEXT_HEALTH_READ = 45_000;
@@ -108,7 +108,7 @@ test("J11.1 From a fresh home I can check a free starter, arm it on paper from G
   // Strategy: the checked starter is listed with its market and timeframe.
   const strategy = page.getByTestId(`run-guided-strategy-${revision}`);
   await expect(strategy).toContainText(STARTER_LABEL);
-  await expect(strategy).toContainText("kraken SUIUSD · 1h");
+  await expect(strategy).toContainText("Kraken · SUI/USD · 1h");
   await strategy.getByRole("radio").check();
   await page.getByTestId("run-guided-next").click();
 
@@ -145,7 +145,7 @@ test("J11.1 From a fresh home I can check a free starter, arm it on paper from G
   await expect(fact(page, "timeframe")).toContainText("1h, one price bar every hour");
   await expect(fact(page, "entries")).toHaveText(/New buys\s*On$/);
   await expect(fact(page, "last-check")).toContainText("Waiting for the first market check.");
-  await expect(fact(page, "position")).toContainText("No open position. 1000.00 USD of pretend cash.");
+  await expect(fact(page, "position")).toContainText("No open position. 1,000.00 USD of pretend cash.");
   await expect(fact(page, "position")).toContainText("Paper · simulated");
   await expect(fact(page, "pnl")).toContainText("No simulated trades yet, so there is no P&L.");
   await expect(fact(page, "pnl")).toContainText("Paper · simulated");

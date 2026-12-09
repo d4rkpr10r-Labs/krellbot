@@ -346,7 +346,7 @@ describe("Research trades and risk disclosure", () => {
     expect(text("research-analytics-trade-1-exit-kind")).toBe("Stop");
     expect(text("research-analytics-trade-1-planned-stop")).toBe("117.0");
     expect(text("research-analytics-trade-1-stop-fill")).toBe("116.76600");
-    expect(text("research-analytics-trade-1-net")).toBe("-1176.76");
+    expect(text("research-analytics-trade-1-net")).toBe("-1,176.76");
     expect(screen.getByTestId("research-analytics-trade-1-net").title).toBe("-1176.76044603065598");
     expect(text("research-analytics-trade-1-mae")).toBe("-10.18%");
 

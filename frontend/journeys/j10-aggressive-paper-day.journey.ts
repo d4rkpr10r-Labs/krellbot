@@ -73,7 +73,7 @@ function pack(id: string, label: string, origin: string, venue: string, pair: st
 }
 
 const BTC: Strategy = {coin: "BTC", venue: "binance", pair: "BTCUSDT", base: "BTC", quote: "USDT", packId: "j10-btc-sma-cross", cap: 33,
-  fixture: join(FIXTURES, "j10_binance_BTCUSDT_1h_rally_crash_chop_synthetic.csv"), starter: "Dual moving-average crossover",
+  fixture: join(FIXTURES, "j10_binance_BTCUSDT_1h_rally_crash_chop_synthetic.csv"), starter: "Dual moving average",
   pack: (cap) => pack("j10-btc-sma-cross", "BTC SMA cross", "My copy of the Dual MA crossover starter, made faster for hourly bars.", "binance", "BTCUSDT", cap,
     {indicators: {fast: {fn: "sma", src: "close", len: 2}, slow: {fn: "sma", src: "close", len: 4}}, entry: ["fast", "crosses_above", "slow"], exit: ["fast", "crosses_below", "slow"]},
     {type: "pct", pct: 4})};

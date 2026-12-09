@@ -135,6 +135,7 @@ function UnknownRevisionView({
   onStartNew: () => void;
 }): JSX.Element {
   const { mode, venue, pair, packId, label, previouslyArmed } = armed;
+  const strategy = formatStrategyName(packId, label);
   return (
     <div
       className="kbot-armed-revision"
@@ -148,7 +149,7 @@ function UnknownRevisionView({
             {MODE_LINE[mode]}
           </p>
           <h2 className="kbot-strategy-editor__title" data-testid="strategies-armed-name">
-            {formatStrategyName(packId, label) || "Untitled strategy"}
+            {strategy || "Untitled strategy"}
           </h2>
           <p className="kbot-strategy-editor__intro" data-testid="strategies-armed-unknown">
             Strategies couldn&apos;t verify which saved revision this run uses, so its rules
@@ -177,12 +178,19 @@ function UnknownRevisionView({
         <div className="kbot-armed-revision__fact">
           <dt>Strategy</dt>
           <dd>
-            {formatStrategyName(packId, label)}
-            <NameDetails
-              strategyId={packId}
-              testId="strategies-armed-strategy-details"
-              strategyIdTestId="strategies-armed-pack-id"
-            />
+            {strategy === packId ? (
+              // With no name but its slug, the slug is shown once, as the name.
+              <code data-testid="strategies-armed-pack-id">{packId}</code>
+            ) : (
+              <>
+                {strategy}
+                <NameDetails
+                  strategyId={packId}
+                  testId="strategies-armed-strategy-details"
+                  strategyIdTestId="strategies-armed-pack-id"
+                />
+              </>
+            )}
           </dd>
         </div>
         <div className="kbot-armed-revision__fact">

@@ -145,7 +145,7 @@ describe("the Guided watch step rounds money for the screen", () => {
     );
     await waitFor(() =>
       expect(screen.getByTestId("run-guided-watch-position").textContent).toContain(
-        "No open position. 1000.00 USD of pretend cash.",
+        "No open position. 1,000.00 USD of pretend cash.",
       ),
     );
   });

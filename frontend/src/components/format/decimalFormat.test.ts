@@ -82,9 +82,9 @@ describe("money in the quote's cents", () => {
   it("rounds cash, P&L and fees to cents with the quote after the number", () => {
     expect(formatMoney("882.6429752", "USD")).toBe("882.64 USD");
     expect(formatMoney("-117.3570248", "USD")).toBe("-117.36 USD");
-    expect(formatMoney("1007.1200060", "USDT")).toBe("1007.12 USDT");
-    expect(formatMoney("1000", "USD")).toBe("1000.00 USD");
-    expect(formatMoney("1000", "")).toBe("1000.00");
+    expect(formatMoney("1007.1200060", "USDT")).toBe("1,007.12 USDT");
+    expect(formatMoney("1000", "USD")).toBe("1,000.00 USD");
+    expect(formatMoney("1000", "")).toBe("1,000.00");
   });
 
   it("reads a true zero as 0.00, and an amount under a cent as under 0.01, never a bare minus", () => {
@@ -98,7 +98,7 @@ describe("money in the quote's cents", () => {
   });
 
   it("rounds JPY to whole yen and keeps up to 8 trimmed places for a coin quote", () => {
-    expect(formatMoney("1234.5", "JPY")).toBe("1234 JPY");
+    expect(formatMoney("1234.5", "JPY")).toBe("1,234 JPY");
     expect(formatMoney("0.4", "JPY")).toBe("under 1 JPY");
     expect(formatMoney("0.012345678912", "BTC")).toBe("0.01234568 BTC");
     expect(formatMoney("0.50000000", "ETH")).toBe("0.5 ETH");
@@ -111,12 +111,12 @@ describe("money in the quote's cents", () => {
   });
 
   it("can leave the quote off for a place that names the asset already", () => {
-    expect(formatMoneyNumber("10000.125", "USD")).toBe("10000.12");
+    expect(formatMoneyNumber("10000.125", "USD")).toBe("10,000.12");
     expect(formatMoneyNumber("0.001", "USD")).toBe("under 0.01");
   });
 
   it("keeps Portfolio's cents: two places half to even, no quote, null for non-decimals", () => {
-    expect(formatQuoteCents("3001.860006")).toBe("3001.86");
+    expect(formatQuoteCents("3001.860006")).toBe("3,001.86");
     expect(formatQuoteCents("-540.225")).toBe("-540.22");
     expect(formatQuoteCents("-0.004")).toBe("0.00");
     expect(formatQuoteCents("unavailable")).toBeNull();

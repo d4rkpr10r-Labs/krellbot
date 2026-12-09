@@ -122,7 +122,7 @@ describe("StatusPanel owned position (after Arm)", () => {
 
     const sentence = await screen.findByTestId("paper-position");
     expect(sentence.textContent).toBe(
-      "Owned position: no open position — free cash 1000.00 USD",
+      "Owned position: no open position — free cash 1,000.00 USD",
     );
   });
 

@@ -199,7 +199,7 @@ test("Guided walks strategy, market, limits and review one step at a time, Back 
   // Step 1: strategy.
   await expect(progress).toHaveText("Step 1 of 4");
   await expect(page.getByTestId("run-guided-title")).toHaveText("Pick a strategy");
-  await expect(page.getByTestId("run-guided-strategy-rev-trend")).toContainText("kraken SUIUSD · 1h");
+  await expect(page.getByTestId("run-guided-strategy-rev-trend")).toContainText("Kraken · SUI/USD · 1h");
   await expect(page.getByTestId("run-guided-installed")).toContainText("launch-dca");
   await expect(next).toBeDisabled();
   await page.getByTestId("run-guided-strategy-rev-breakout").getByRole("radio").check();
@@ -228,10 +228,10 @@ test("Guided walks strategy, market, limits and review one step at a time, Back 
     "at most 20% of the balance into each buy, about 400 at the start",
   );
   await expect(page.getByTestId("run-guided-loss-limit-explain")).toContainText(
-    "10% of 2000 stops new buys for the day after a 200 loss",
+    "10% of 2,000 stops new buys for the day after a 200 loss",
   );
   const policy = page.getByTestId("run-guided-policy");
-  await expect(policy).toContainText("at most 5000");
+  await expect(policy).toContainText("at most 5,000");
   await expect(policy).toContainText("3% per buy");
   await expect(policy).toContainText("must set a daily loss limit");
   await expect(policy).toContainText("Settings → Agents & limits");
@@ -243,7 +243,7 @@ test("Guided walks strategy, market, limits and review one step at a time, Back 
   const review = page.getByTestId("run-guided-review");
   await expect(review).toContainText("Range breakout");
   await expect(review).toContainText("kraken XXBTZUSD");
-  await expect(page.getByTestId("run-guided-review-balance")).toContainText("2000");
+  await expect(page.getByTestId("run-guided-review-balance")).toContainText("2,000");
   await expect(page.getByTestId("run-guided-review-balance")).toContainText("Paper · simulated");
   await expect(page.getByTestId("run-guided-review-risk")).toContainText("At most 20%, about 400 at the start");
   await expect(page.getByTestId("run-guided-review-loss-limit")).toContainText("10%");

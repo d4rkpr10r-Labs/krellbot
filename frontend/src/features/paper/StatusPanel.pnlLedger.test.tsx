@@ -16,7 +16,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const OWNED_SENTENCE = "Owned position: 5 SUI — free cash 2480.50 USD";
+const OWNED_SENTENCE = "Owned position: 5 SUI — free cash 2,480.50 USD";
 
 function armedStatus(): PaperStatus {
   return {
@@ -155,7 +155,7 @@ describe("StatusPanel paper P&L ledger", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("paper-pnl-ledger-check").textContent).toBe(
-        "Matches the paper wallet: it holds 2480.42 USD, as the fills say.",
+        "Matches the paper wallet: it holds 2,480.42 USD, as the fills say.",
       );
     });
     const panel = screen.getByTestId("paper-pnl-ledger");

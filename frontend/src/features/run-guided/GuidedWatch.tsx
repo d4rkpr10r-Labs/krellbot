@@ -588,16 +588,22 @@ export function WatchRunFacts({
   const reading = "Reading…";
   const unreadable = (what: string, read: Read<unknown>): string =>
     read.status === "failed" ? `${what} couldn't be read: ${trimEnd(read.message)}.` : `${what} can't be read here.`;
+  const strategyName = formatStrategyName(packId, strategyLabel);
 
   return (
     <>
       <dl className="kbot-guided-run__review kbot-guided-run__facts">
         <Fact id="strategy" term="Strategy">
           {strategyLabel !== null || packId !== null ? (
-            <>
-              {formatStrategyName(packId, strategyLabel)}
-              <NameDetails strategyId={packId} testId="run-guided-watch-strategy-details" />
-            </>
+            packId !== null && strategyName === packId ? (
+              // With no name but its slug, the slug is shown once, as the name.
+              <span className="kbot-guided-run__mono">{packId}</span>
+            ) : (
+              <>
+                {strategyName}
+                <NameDetails strategyId={packId} testId="run-guided-watch-strategy-details" />
+              </>
+            )
           ) : status.status === "loading" ? (
             reading
           ) : (
@@ -704,7 +710,8 @@ export type RunsListProps = {
   runs: readonly FleetArmedDeployment[];
   /**
    * The engine's drafts read, so each run is named by its saved strategy's
-   * label as the watch facts name it; without it, by its id.
+   * label as the watch facts name it; without it (not read yet, or the read
+   * failed), by its id, since a runs row carries no label.
    */
   strategies?: readonly PaperArmDraftSummary[] | null;
   /** Reads each run's daily loss limit hold; without it each line reads only `entries_paused`. */
@@ -722,6 +729,15 @@ export function RunsList({ runs, client, strategies, onOpenRunInAdvanced }: Runs
     <ul className="kbot-guided-run__runs" data-testid="run-guided-runs">
       {runs.map((run, index) => {
         const describedBy = `${ids}-run-${index}`;
+        // Until the drafts read answers, or when it fails, the run's label is
+        // unknown: the run reads by its slug, never by a starter's title a
+        // person may have renamed.
+        const name =
+          strategies === null || strategies === undefined
+            ? run.pack_id
+            : formatStrategyName(run.pack_id, engineStrategyLabel(strategies, run.pack_id, run));
+        // With no name but its slug, the slug is shown once, as the name.
+        const slugOnly = name === run.pack_id;
         return (
           <li
             key={`${run.venue}-${run.pair}`}
@@ -730,9 +746,7 @@ export function RunsList({ runs, client, strategies, onOpenRunInAdvanced }: Runs
           >
             <div className="kbot-guided-run__run-name">
               <span className="kbot-guided-run__choice-text" id={describedBy}>
-                <span className="kbot-guided-run__choice-title">
-                  {formatStrategyName(run.pack_id, engineStrategyLabel(strategies, run.pack_id, run))}
-                </span>
+                <span className="kbot-guided-run__choice-title">{name}</span>
                 <span className="kbot-guided-run__choice-detail">
                   {marketText(run)} · {runEntriesText(run.entries_paused, holds.get(marketKey(run)) ?? null)} ·{" "}
                   {run.last_tick_ts_ms !== null
@@ -741,7 +755,7 @@ export function RunsList({ runs, client, strategies, onOpenRunInAdvanced }: Runs
                 </span>
               </span>
               <NameDetails
-                strategyId={run.pack_id}
+                strategyId={slugOnly ? null : run.pack_id}
                 venue={run.venue}
                 pair={run.pair}
                 testId={`run-guided-run-details-${run.venue}-${run.pair}`}

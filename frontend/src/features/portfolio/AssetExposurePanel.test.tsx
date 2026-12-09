@@ -306,7 +306,7 @@ describe("Exposure by asset in plain words", () => {
     ]);
     const kraken = within(venues[0]).getByTestId("asset-exposure-wallet");
     expect(kraken.textContent).toBe(
-      `Paper wallet value in USD (derived): 1041.96 USD, after the last paper fill at ${plainTime(at(5)).text}.`,
+      `Paper wallet value in USD (derived): 1,041.96 USD, after the last paper fill at ${plainTime(at(5)).text}.`,
     );
     expect(within(kraken).getByTestId("asset-exposure-wallet-value").getAttribute("title")).toBe("1041.956 USD");
   });

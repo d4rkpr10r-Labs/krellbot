@@ -55,7 +55,7 @@ type PaperServer = {
   holdings: { symbol: string; qty: string }[];
 };
 
-const PRE_TICK_SENTENCE = "Owned position: no open position — free cash 1000.00 USD";
+const PRE_TICK_SENTENCE = "Owned position: no open position — free cash 1,000.00 USD";
 const POST_TICK_QTY = "10.47913";
 
 function ok(code: string): PaperCommandResult {

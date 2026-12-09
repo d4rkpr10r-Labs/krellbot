@@ -328,6 +328,11 @@
   min-width: 0;
 }
 
+/* A strategy with no name but its slug shows the slug once, as the name, in mono. */
+.kbot-ops .kbot-ops__deployment-pack--slug {
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
+}
+
 .kbot-ops .kbot-ops__deployment-mode,
 .kbot-ops .kbot-ops__deployment-entries {
   font-size: 12.5px;

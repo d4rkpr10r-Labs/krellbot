@@ -254,6 +254,15 @@ function runDetailHref(market: GuidedMarket): string {
   return `/?${new URLSearchParams({ view: "workstation", venue: market.venue, pair: market.pair }).toString()}`;
 }
 
+/**
+ * The exact venue and symbol an unknown arm was sent with, beside the line
+ * that names it by its one name (M41.15): the sent market, never the current
+ * choice, the same market Check the run reads.
+ */
+function SentMarketDetails({ market }: { market: GuidedMarket }): JSX.Element | null {
+  return <NameDetails venue={market.venue} pair={market.pair} testId="run-guided-arm-sent-market-details" />;
+}
+
 /** Titles and explanations for the watch step; each run trades pretend money. */
 function watchCopy(watch: Watch): { progress: string; title: string; explain: string } {
   if (watch.kind === "one") {
@@ -956,23 +965,36 @@ export function GuidedRun({
         <>
           <fieldset className="kbot-guided-run__choices" data-testid="run-guided-market-list">
             <legend className="kbot-guided-run__legend">Markets in this strategy</legend>
-            {markets.map((market) => (
-              <label
-                key={`${market.venue}-${market.pair}`}
-                className="kbot-guided-run__choice"
-                data-testid={`run-guided-market-${market.venue}-${market.pair}`}
-              >
-                <input
-                  type="radio"
-                  name={`${ids}-market`}
-                  checked={sameMarket(market, choices.market)}
-                  onChange={() => setChoices((current) => ({ ...current, market }))}
-                />
-                <span className="kbot-guided-run__choice-text">
-                  <span className="kbot-guided-run__choice-title">{marketText(market)}</span>
-                </span>
-              </label>
-            ))}
+            {markets.flatMap((market) => {
+              const choice = (
+                <label
+                  key={`${market.venue}-${market.pair}`}
+                  className="kbot-guided-run__choice"
+                  data-testid={`run-guided-market-${market.venue}-${market.pair}`}
+                >
+                  <input
+                    type="radio"
+                    name={`${ids}-market`}
+                    checked={sameMarket(market, choices.market)}
+                    onChange={() => setChoices((current) => ({ ...current, market }))}
+                  />
+                  <span className="kbot-guided-run__choice-text">
+                    <span className="kbot-guided-run__choice-title">{marketText(market)}</span>
+                  </span>
+                </label>
+              );
+              // The picked market's exact venue and symbol, one click away under its
+              // one name, so two markets with the same name can be told apart before
+              // arming. Outside the label, so opening Details never picks a market.
+              return sameMarket(market, choices.market)
+                ? [
+                    choice,
+                    <div key={`details:${market.venue}|${market.pair}`} className="kbot-guided-run__choice-details">
+                      <NameDetails venue={market.venue} pair={market.pair} testId="run-guided-market-details" />
+                    </div>,
+                  ]
+                : [choice];
+            })}
           </fieldset>
           {choices.market !== null && marketChosen && marketHasPriceSource ? (
             <p className="kbot-guided-run__hint" data-testid="run-guided-market-availability">
@@ -1235,24 +1257,30 @@ export function GuidedRun({
             again.
           </p>
         ) : armState.kind === "unknown" || armState.kind === "checking" ? (
-          <div className="kbot-guided-run__problem" role="alert" data-testid="run-guided-arm-unknown">
-            <p className="kbot-guided-run__caution">
-              Krellbot couldn&apos;t tell whether the run on {marketText(armState.sent.market)} started:{" "}
-              {trimEnd(armState.message)}.{" "}
-              {paperClient.getStatus
-                ? "Check the run before you arm again, so it never starts twice."
-                : "Check Run in Advanced before you arm again, so it never starts twice."}
-            </p>
-            {paperClient.getStatus ? (
-              <button type="button" disabled={armState.kind === "checking"} onClick={() => void checkRun()}>
-                {armState.kind === "checking" ? "Checking…" : "Check the run"}
-              </button>
-            ) : null}
-          </div>
+          <>
+            <div className="kbot-guided-run__problem" role="alert" data-testid="run-guided-arm-unknown">
+              <p className="kbot-guided-run__caution">
+                Krellbot couldn&apos;t tell whether the run on {marketText(armState.sent.market)} started:{" "}
+                {trimEnd(armState.message)}.{" "}
+                {paperClient.getStatus
+                  ? "Check the run before you arm again, so it never starts twice."
+                  : "Check Run in Advanced before you arm again, so it never starts twice."}
+              </p>
+              {paperClient.getStatus ? (
+                <button type="button" disabled={armState.kind === "checking"} onClick={() => void checkRun()}>
+                  {armState.kind === "checking" ? "Checking…" : "Check the run"}
+                </button>
+              ) : null}
+            </div>
+            <SentMarketDetails market={armState.sent.market} />
+          </>
         ) : armState.kind === "not-started" ? (
-          <p className="kbot-guided-run__hint" role="status" data-testid="run-guided-arm-not-started">
-            No run started on {marketText(armState.sent.market)}. You can arm again.
-          </p>
+          <>
+            <p className="kbot-guided-run__hint" role="status" data-testid="run-guided-arm-not-started">
+              No run started on {marketText(armState.sent.market)}. You can arm again.
+            </p>
+            <SentMarketDetails market={armState.sent.market} />
+          </>
         ) : null}
       </>
     );
