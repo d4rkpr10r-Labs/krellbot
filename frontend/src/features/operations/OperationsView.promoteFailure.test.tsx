@@ -45,7 +45,7 @@ describe("promotion failure honesty", () => {
       const failure = await screen.findByTestId("ops-promote-error");
       expect(failure.getAttribute("role")).toBe("alert");
       expect(failure.textContent).toBe(`Promote failed: ${error instanceof Error ? error.message : String(error)}`);
-      expect(failure.closest("li")?.getAttribute("data-testid")).toBe("ops-deployment-kraken-SUIUSD");
+      expect(failure.closest("li")?.getAttribute("data-testid")).toBe("ops-live-promote-kraken-SUIUSD");
       expect(screen.queryByTestId(resultId)).toBeNull();
       expect(screen.getAllByTestId("ops-promote-error")).toHaveLength(1);
       await waitFor(() => expect(client.getOperations).toHaveBeenCalledTimes(2));
