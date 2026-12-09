@@ -98,12 +98,21 @@ export function nextCheckText(health: PaperHealth | null, options: TimeOptions =
   return clock ? `Next market check around ${clock}.` : null;
 }
 
+/**
+ * Said of an armed paper run with no market check yet that nothing will
+ * check on its own (`nothingChecksRun`), in place of "Waiting for the first
+ * market check.": no check is coming until the person turns one on.
+ */
+export const ARMED_NOT_CHECKING = "Armed on paper, not checking automatically.";
+
 export function paperHealthSentence(health: PaperHealth | null): string {
   if (!health) return "Checking paper run status…";
   if (!health.armed) return "No paper run is active.";
   switch (health.state) {
-    // Before its first check, the run says when that check will be (M41.12).
+    // Before its first check, a run that nothing checks says so; one the
+    // hourly check will check says when that check will be (M41.12).
     case "waiting": {
+      if (nothingChecksRun(health)) return ARMED_NOT_CHECKING;
       const next = nextCheckText(health);
       return next ? `Waiting for the first market check. ${next}` : "Waiting for the first market check.";
     }

@@ -148,7 +148,7 @@ try {
   await useStarter.click();
   await wizard.getByTestId('first-run-wizard-hourly-check-box').uncheck();
   await primary.click();
-  await expect(wizard.getByTestId('first-run-wizard-sentence')).toContainText('Waiting for the first market check');
+  await expect(wizard.getByTestId('first-run-wizard-sentence')).toContainText('Armed on paper, not checking automatically.');
   await primary.click();
   await primary.click();
   await expect(wizard).toHaveCount(0);
