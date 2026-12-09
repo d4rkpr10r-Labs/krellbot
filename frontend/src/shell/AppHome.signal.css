@@ -279,39 +279,8 @@
   margin-bottom: 0;
 }
 
-.app-home__recover {
-  justify-self: start;
-}
-
-.app-home__reconnect-paste {
-  display: grid;
-  gap: 8px;
-}
-
-.app-home__reconnect-label {
-  margin: 0;
-  font-size: var(--font-size-xs);
-  font-weight: 700;
-  color: var(--muted);
-}
-
-.app-home__reconnect-input {
-  width: 100%;
-  min-height: 44px;
-  padding: 8px 10px;
-  box-sizing: border-box;
-  background: var(--navy);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control, 7px);
-  color: var(--text);
-  font-family: var(--font-mono);
-  font-size: var(--font-size-md);
-}
-
-.app-home__reconnect-input:focus {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
+/* The callout's body is the shared failed-session notice
+ * (LocalSessionNotice.signal.css), also shown by the App gate. */
 
 /* ---- starter chooser inside home: one panel, rows split by hairlines ---- */
 

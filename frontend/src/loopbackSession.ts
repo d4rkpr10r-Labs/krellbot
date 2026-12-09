@@ -68,6 +68,24 @@ export function ensureLoopbackSession(): Promise<boolean> {
   return track(recoverOnly());
 }
 
+/** Whether a read of `/` came back as the shell's HTML page. */
+function isShellPage(response: Response): boolean {
+  const type = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
+  return response.status === 200 && type === "text/html";
+}
+
+/** The one non-empty bootstrap token a shell page carries, if it carries exactly one. */
+function shellTokenOf(html: string): string | null {
+  // An inert parse: nothing is mounted, run or navigated.
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+  const metas = parsed.querySelectorAll(`meta[name="${BOOTSTRAP_META}"]`);
+  if (metas.length !== 1) {
+    return null;
+  }
+  const token = metas[0]?.getAttribute("content")?.trim() ?? "";
+  return token.length > 0 ? token : null;
+}
+
 /**
  * The bootstrap token a fresh read of the shell still carries. The server
  * serves it only until one redeem succeeds, so a start that failed before
@@ -81,18 +99,10 @@ async function unusedShellToken(): Promise<string | null> {
       cache: "no-store",
       redirect: "error",
     });
-    const type = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
-    if (response.status !== 200 || type !== "text/html") {
+    if (!isShellPage(response)) {
       return null;
     }
-    // An inert parse: nothing is mounted, run or navigated.
-    const parsed = new DOMParser().parseFromString(await response.text(), "text/html");
-    const metas = parsed.querySelectorAll(`meta[name="${BOOTSTRAP_META}"]`);
-    if (metas.length !== 1) {
-      return null;
-    }
-    const token = metas[0]?.getAttribute("content")?.trim() ?? "";
-    return token.length > 0 ? token : null;
+    return shellTokenOf(await response.text());
   } catch {
     return null;
   }
@@ -124,4 +134,91 @@ export function retryLoopbackSession(): Promise<boolean> {
     return inflight;
   }
   return track(retryOnce());
+}
+
+/**
+ * Why a session start failed, as far as this browser can tell:
+ * - `no_session`: Krellbot answered, this browser has no session, and the
+ *   shell offers no unused bootstrap token, so no retry here can work;
+ * - `unreachable`: a network error, the deadline, an answer other than 403,
+ *   or a page that is not on loopback, so a retry may work later;
+ * - `retryable`: the shell still offers an unused bootstrap token, or this
+ *   browser's session answers now, so a retry can work.
+ */
+export type LoopbackSessionProblem = "no_session" | "unreachable";
+export type LoopbackSessionProbe = LoopbackSessionProblem | "retryable";
+
+/**
+ * How long a session start may take before the screen says why it failed:
+ * the same 10 s as the existing session's CSRF read (`recoverCsrf`).
+ */
+export const SESSION_START_DEADLINE_MS = 10000;
+
+function onLoopbackPage(): boolean {
+  try {
+    const origin = new URL(location.origin);
+    return origin.protocol === "http:" && ["127.0.0.1", "localhost"].includes(origin.hostname);
+  } catch {
+    return false;
+  }
+}
+
+const PROBE_READ: RequestInit = {
+  method: "GET",
+  credentials: "include",
+  cache: "no-store",
+  redirect: "error",
+};
+
+async function readSessionProblem(signal: AbortSignal): Promise<LoopbackSessionProbe> {
+  try {
+    const shell = await fetch("/", { ...PROBE_READ, signal });
+    if (!isShellPage(shell)) {
+      return "unreachable";
+    }
+    // Only whether a token is on offer; its value is dropped here.
+    if (shellTokenOf(await shell.text()) !== null) {
+      return "retryable";
+    }
+    const session = await fetch("/api/v1/session/csrf", { ...PROBE_READ, signal });
+    // The body would carry this session's CSRF: it is never read.
+    void session.body?.cancel().catch(() => undefined);
+    if (session.status === 403) {
+      return "no_session";
+    }
+    return session.status === 200 ? "retryable" : "unreachable";
+  } catch {
+    return "unreachable";
+  }
+}
+
+/**
+ * Explain a failed session start without trying to start one. Two
+ * same-origin GETs on a loopback page only: the shell (does it still offer
+ * an unused bootstrap token?) and the session's CSRF read (403 or not). It
+ * never redeems, stores, replays or returns a token, never reads the CSRF
+ * body, and contacts nothing at all off loopback or once `budgetMs` is
+ * spent. At the deadline it aborts its read and answers `unreachable`.
+ */
+export function probeLoopbackSession(
+  budgetMs: number = SESSION_START_DEADLINE_MS,
+): Promise<LoopbackSessionProbe> {
+  if (!(budgetMs > 0) || !onLoopbackPage()) {
+    return Promise.resolve("unreachable");
+  }
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const deadline = new Promise<LoopbackSessionProbe>((resolve) => {
+    timer = setTimeout(() => {
+      timer = null;
+      controller.abort();
+      resolve("unreachable");
+    }, budgetMs);
+  });
+  return Promise.race([readSessionProblem(controller.signal), deadline]).finally(() => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  });
 }

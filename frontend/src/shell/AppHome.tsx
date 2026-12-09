@@ -1,6 +1,7 @@
-import { useRef, useState, type JSX } from "react";
+import { useState, type JSX } from "react";
 import { BrandMark } from "../components/brand/BrandMark";
 import type { DeploymentRow } from "../features/operations/client";
+import type { LoopbackSessionProblem } from "../loopbackSession";
 import { PaperStarterChooser } from "../features/onboarding/PaperStarterChooser";
 import type { StrategyClient } from "../features/strategies/client";
 import type { PaperClient } from "../features/paper/client";
@@ -19,6 +20,7 @@ import {
 import { CONSUMER_STARTER_CARDS } from "../features/strategies/consumerStarterCopy";
 import type { StarterCatalogue } from "../features/strategies/StarterPicker.client";
 import { useReleaseCopy } from "../release/ReleasePolicyProvider";
+import { LocalSessionNotice } from "./LocalSessionNotice";
 import type { View } from "./Navigation";
 import "./AppHome.signal.css";
 
@@ -39,7 +41,12 @@ type AppHomeProps = {
    * honestly instead of presenting startup as complete.
    */
   sessionFailed?: boolean;
-  /** Offered only on failure; re-reads the CSRF for the existing session. */
+  /**
+   * What a probe of the failed start found. The failure notice then offers
+   * only what can work; omitted, it keeps the unclassified notice.
+   */
+  sessionProblem?: LoopbackSessionProblem;
+  /** Offered on failure where a retry can work; re-reads the CSRF for the existing session. */
   onRecoverSession?: () => Promise<{ ok: boolean; error?: string }>;
   /**
    * Second browser / failed session: redeem a pasted reconnect token.
@@ -82,6 +89,7 @@ export function AppHome({
   onNavigate,
   sessionPending = false,
   sessionFailed = false,
+  sessionProblem,
   onRecoverSession,
   onRedeemReconnect,
   strategyClient,
@@ -93,47 +101,6 @@ export function AppHome({
 }: AppHomeProps): JSX.Element {
   const releaseText = useReleaseCopy();
   const [chooserOpen, setChooserOpen] = useState(false);
-  const [recoverError, setRecoverError] = useState<string | null>(null);
-  const recoveryAttempt = useRef(0);
-  const [pasteToken, setPasteToken] = useState("");
-  const [pasteError, setPasteError] = useState<string | null>(null);
-  const [pasteBusy, setPasteBusy] = useState(false);
-
-  async function recoverSession(): Promise<void> {
-    const attempt = ++recoveryAttempt.current;
-    setRecoverError(null);
-    try {
-      const result = await onRecoverSession?.();
-      if (attempt === recoveryAttempt.current) {
-        setRecoverError(result?.ok ? null : result?.error || "recovery refused");
-      }
-    } catch (error) {
-      if (attempt === recoveryAttempt.current) {
-        setRecoverError(error instanceof Error ? error.message : String(error));
-      }
-    }
-  }
-
-  async function redeemPasted(): Promise<void> {
-    if (!onRedeemReconnect || pasteBusy) return;
-    const token = pasteToken.trim();
-    if (!token) {
-      setPasteError("Enter the reconnect token from the other browser");
-      return;
-    }
-    setPasteBusy(true);
-    setPasteError(null);
-    try {
-      const result = await onRedeemReconnect(token);
-      if (!result.ok) {
-        setPasteError(result.error || "reconnect refused");
-      }
-    } catch (error) {
-      setPasteError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setPasteBusy(false);
-    }
-  }
 
   const primaryPaperRun = armedPaperRuns[0] ?? null;
   const health = usePaperHealth(primaryPaperRun ? paperClient : undefined, primaryPaperRun ? {
@@ -235,7 +202,8 @@ export function AppHome({
                   ) : null}
                 </div>
               </div>
-            ) : (
+            ) : sessionFailed ? null : (
+              // Without a session, starting a strategy is not the next step.
               <p className="app-home__purpose">{releaseText.homePurpose}</p>
             )}
             {sessionPending && !sessionFailed ? (
@@ -254,82 +222,16 @@ export function AppHome({
                 data-testid="app-home-session-failure"
                 role="alert"
               >
-                <p className="app-home__note-copy">
-                  The local session could not start. Areas that need it will
-                  show their own errors, and nothing can be saved or changed
-                  until the session recovers. Navigation still works offline.
-                </p>
-                {onRecoverSession ? (
-                  <button
-                    type="button"
-                    className="app-home__recover"
-                    data-testid="app-home-recover-session"
-                    onClick={() => {
-                      void recoverSession();
-                    }}
-                  >
-                    Recover the local session
-                  </button>
-                ) : null}
-                {recoverError !== null ? (
-                  <p data-testid="apphome-recover-error" role="alert">
-                    Recovery failed: {recoverError}
-                  </p>
-                ) : null}
-                {onRedeemReconnect ? (
-                  <div
-                    className="app-home__reconnect-paste"
-                    data-testid="app-home-reconnect-paste"
-                  >
-                    <p className="app-home__note-copy">
-                      Or paste a short-lived reconnect token from a browser that
-                      already has a local session — no process restart needed.
-                    </p>
-                    <label
-                      className="app-home__reconnect-label"
-                      htmlFor="app-home-reconnect-token"
-                    >
-                      Reconnect token
-                    </label>
-                    <input
-                      id="app-home-reconnect-token"
-                      className="app-home__reconnect-input"
-                      data-testid="app-home-reconnect-token-input"
-                      type="text"
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={pasteToken}
-                      disabled={pasteBusy}
-                      onChange={(event) => {
-                        setPasteToken(event.target.value);
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="app-home__recover"
-                      data-testid="app-home-reconnect-redeem"
-                      disabled={pasteBusy}
-                      onClick={() => {
-                        void redeemPasted();
-                      }}
-                    >
-                      Join with reconnect token
-                    </button>
-                    {pasteError !== null ? (
-                      <p
-                        data-testid="app-home-reconnect-paste-error"
-                        role="alert"
-                      >
-                        {pasteError}
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
+                <LocalSessionNotice
+                  problem={sessionProblem}
+                  onRecoverSession={onRecoverSession}
+                  onRedeemReconnect={onRedeemReconnect}
+                />
               </div>
             ) : null}
           </div>
         </div>
-        {chooserOpen ? null : (
+        {chooserOpen || sessionFailed ? null : (
           <div className="app-home__cta-group">
             {hasPaperRun ? (
               <button
