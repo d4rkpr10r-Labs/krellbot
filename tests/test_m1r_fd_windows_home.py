@@ -143,8 +143,9 @@ def test_windows_task_refuses_cmd_metacharacters(where, bad_char):
 
 
 def test_windows_task_keeps_hourly_trigger(home):
-    """The hourly trigger (PT1H + StartWhenAvailable, no ScheduleByDay) is
-    preserved across the cmd.exe wrap.
+    """The hourly trigger (PT1H + StartWhenAvailable) is preserved across the
+    cmd.exe wrap: a daily schedule from minute 1 that repeats every hour for
+    the whole day.
     """
     from krellbot.service.render import render_windows
 
@@ -152,9 +153,11 @@ def test_windows_task_keeps_hourly_trigger(home):
 
     assert "<Interval>PT1H</Interval>" in body
     assert "<StartWhenAvailable>true</StartWhenAvailable>" in body
-    # Once-daily triggers use ScheduleByDay, not a CalendarTrigger with an
-    # hourly interval.
-    assert "ScheduleByDay" not in body
+    # A daily schedule (ScheduleByDay) fires once a day unless its repetition
+    # covers the whole day: every day, from minute 1, every hour for a day.
+    assert "<DaysInterval>1</DaysInterval>" in body
+    assert "<Duration>P1D</Duration>" in body
+    assert "<StartBoundary>2026-01-01T00:01:00</StartBoundary>" in body
 
 
 # ---------------------------------------------------------------------------

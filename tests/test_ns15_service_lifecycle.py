@@ -180,7 +180,9 @@ def test_unit_file_uses_hourly_cadence_not_daily_calendar(home):
         assert "<Interval>PT1H</Interval>" in body
         # Once-daily triggers use ScheduleByDay, not a CalendarTrigger with
         # an hourly interval.
-        assert "ScheduleByDay" not in body
+        assert "<DaysInterval>1</DaysInterval>" in body
+        assert "<Duration>P1D</Duration>" in body
+        assert "<StartBoundary>2026-01-01T00:01:00</StartBoundary>" in body
 
 
 # ---------------------------------------------------------------------------
