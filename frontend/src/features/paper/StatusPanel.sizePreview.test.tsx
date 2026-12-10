@@ -308,7 +308,7 @@ describe("The arm form previews the strategy's first buy without arming", () => 
     });
     expect(sentence.textContent).toBe("Next paper buy (derived): 0.649 SOL, about 98.50 USD at the last saved close.");
     expect(screen.getByTestId("paper-arm-size-preview-terms").textContent).toContain(
-      "Budget 100.00 USD: 10% of 1000.00 USD free paper cash.",
+      "Budget 100.00 USD: 10% of 1,000.00 USD free paper cash.",
     );
     expect(client.arm).not.toHaveBeenCalled();
   });
@@ -549,7 +549,7 @@ describe("Preview words and numbers", () => {
     expect(sizePreviewSentence(shown, true)).toBe(
       "Next paper buy (derived): 0.123456789 SOL, about 18.73703716 USD at the last saved close.",
     );
-    expect(sizePreviewTerms(shown)).toContain("Budget 100.00 USD: 10% of 1000.05 USD free paper cash.");
+    expect(sizePreviewTerms(shown)).toContain("Budget 100.00 USD: 10% of 1,000.05 USD free paper cash.");
     expect(sizePreviewTerms(shown, true)).toContain("Budget 100.005 USD: 10% of 1000.05 USD free paper cash.");
   });
 

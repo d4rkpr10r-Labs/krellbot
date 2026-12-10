@@ -54,7 +54,9 @@ import {
   type PaperClient,
   type PaperDailyLossLimitClient,
 } from "../paper/client";
-import { formatWholeOrCents, isUnderText } from "../../components/format/decimalFormat";
+import { formatWholeOrCents, groupThousands, isUnderText } from "../../components/format/decimalFormat";
+import { NameDetails } from "../../components/format/NameDetails";
+import { formatStrategyName } from "../../components/format/strategyName";
 import { paperMarketAvailability } from "../paper/marketAvailability";
 import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
 import { isValidLossLimitPct } from "../paper/StatusPanel";
@@ -250,6 +252,15 @@ function trimEnd(message: string): string {
 /** A run's address in Advanced, written the way the engine writes a runs row's `detail_href`. */
 function runDetailHref(market: GuidedMarket): string {
   return `/?${new URLSearchParams({ view: "workstation", venue: market.venue, pair: market.pair }).toString()}`;
+}
+
+/**
+ * The exact venue and symbol an unknown arm was sent with, beside the line
+ * that names it by its one name (M41.15): the sent market, never the current
+ * choice, the same market Check the run reads.
+ */
+function SentMarketDetails({ market }: { market: GuidedMarket }): JSX.Element | null {
+  return <NameDetails venue={market.venue} pair={market.pair} testId="run-guided-arm-sent-market-details" />;
 }
 
 /** Titles and explanations for the watch step; each run trades pretend money. */
@@ -885,7 +896,9 @@ export function GuidedRun({
                     onChange={() => pickStrategy(row)}
                   />
                   <span className="kbot-guided-run__choice-text">
-                    <span className="kbot-guided-run__choice-title">{row.label || "Untitled strategy"}</span>
+                    <span className="kbot-guided-run__choice-title">
+                      {formatStrategyName(row.strategy_id, row.label) || "Untitled strategy"}
+                    </span>
                     {description !== "" ? (
                       <span className="kbot-guided-run__choice-detail">{description}</span>
                     ) : null}
@@ -902,14 +915,22 @@ export function GuidedRun({
               Installed packs can&apos;t run until they are saved and checked in Strategies.
             </p>
             <ul className="kbot-guided-run__packs">
-              {installed.value.map((row) => (
-                <li key={row.pack_id}>
-                  <span className="kbot-guided-run__mono">{row.pack_id}</span>
-                  {row.version !== null ? (
-                    <span className="kbot-guided-run__choice-detail"> {row.version}</span>
-                  ) : null}
-                </li>
-              ))}
+              {installed.value.map((row) => {
+                const name = formatStrategyName(row.pack_id);
+                // With no name but its slug, the slug is shown once, as the name.
+                const slugOnly = name === row.pack_id;
+                return (
+                  <li key={row.pack_id}>
+                    <span className={slugOnly ? "kbot-guided-run__mono" : undefined}>{name}</span>
+                    {row.version !== null ? (
+                      <span className="kbot-guided-run__choice-detail"> {row.version}</span>
+                    ) : null}
+                    {slugOnly ? null : (
+                      <NameDetails strategyId={row.pack_id} testId={`run-guided-installed-details-${row.pack_id}`} />
+                    )}
+                  </li>
+                );
+              })}
             </ul>
             {/* With nothing to pick, the empty state above already offers it. */}
             {strategiesEmpty ? null : (
@@ -944,23 +965,36 @@ export function GuidedRun({
         <>
           <fieldset className="kbot-guided-run__choices" data-testid="run-guided-market-list">
             <legend className="kbot-guided-run__legend">Markets in this strategy</legend>
-            {markets.map((market) => (
-              <label
-                key={`${market.venue}-${market.pair}`}
-                className="kbot-guided-run__choice"
-                data-testid={`run-guided-market-${market.venue}-${market.pair}`}
-              >
-                <input
-                  type="radio"
-                  name={`${ids}-market`}
-                  checked={sameMarket(market, choices.market)}
-                  onChange={() => setChoices((current) => ({ ...current, market }))}
-                />
-                <span className="kbot-guided-run__choice-text">
-                  <span className="kbot-guided-run__choice-title">{marketText(market)}</span>
-                </span>
-              </label>
-            ))}
+            {markets.flatMap((market) => {
+              const choice = (
+                <label
+                  key={`${market.venue}-${market.pair}`}
+                  className="kbot-guided-run__choice"
+                  data-testid={`run-guided-market-${market.venue}-${market.pair}`}
+                >
+                  <input
+                    type="radio"
+                    name={`${ids}-market`}
+                    checked={sameMarket(market, choices.market)}
+                    onChange={() => setChoices((current) => ({ ...current, market }))}
+                  />
+                  <span className="kbot-guided-run__choice-text">
+                    <span className="kbot-guided-run__choice-title">{marketText(market)}</span>
+                  </span>
+                </label>
+              );
+              // The picked market's exact venue and symbol, one click away under its
+              // one name, so the person can check what will be armed before arming.
+              // Outside the label, so opening Details never picks a market.
+              return sameMarket(market, choices.market)
+                ? [
+                    choice,
+                    <div key={`details:${market.venue}|${market.pair}`} className="kbot-guided-run__choice-details">
+                      <NameDetails venue={market.venue} pair={market.pair} testId="run-guided-market-details" />
+                    </div>,
+                  ]
+                : [choice];
+            })}
           </fieldset>
           {choices.market !== null && marketChosen && marketHasPriceSource ? (
             <p className="kbot-guided-run__hint" data-testid="run-guided-market-availability">
@@ -1105,7 +1139,7 @@ export function GuidedRun({
             If today&apos;s losses reach this share of the balance, the run stops buying until 00:00 UTC.
             Selling and stops keep working.{" "}
             {lossExample !== null
-              ? `For example, ${lossExample.pct}% of ${lossExample.balance} stops new buys for the day after a ${lossExample.amount} loss. `
+              ? `For example, ${lossExample.pct}% of ${groupThousands(lossExample.balance)} stops new buys for the day after a ${lossExample.amount} loss. `
               : ""}
             Leave it empty for no limit.
           </p>
@@ -1125,9 +1159,9 @@ export function GuidedRun({
                 <p className="kbot-guided-run__hint">Your limits in {LIMITS_PLACE} couldn&apos;t be read.</p>
               ) : policyRead.invalid === null ? (
                 <p className="kbot-guided-run__hint">
-                  {`When Krell starts a paper run for you, it can use a balance of at most ${
-                    policyRead.policy.agents.max_paper_balance
-                  }, risk at most ${policyRead.policy.agents.max_risk_cap_pct}% per buy, and ${
+                  {`When Krell starts a paper run for you, it can use a balance of at most ${groupThousands(
+                    policyRead.policy.agents.max_paper_balance,
+                  )}, risk at most ${policyRead.policy.agents.max_risk_cap_pct}% per buy, and ${
                     policyRead.policy.agents.require_daily_loss_limit
                       ? "must set a daily loss limit"
                       : "doesn't need a daily loss limit"
@@ -1147,11 +1181,23 @@ export function GuidedRun({
         <dl className="kbot-guided-run__review" data-testid="run-guided-review">
           <div className="kbot-guided-run__review-row">
             <dt>Strategy</dt>
-            <dd>{selected?.label || "Untitled strategy"}</dd>
+            <dd>
+              {formatStrategyName(selected?.strategy_id, selected?.label) || "Untitled strategy"}
+              <NameDetails strategyId={selected?.strategy_id} testId="run-guided-review-strategy-details" />
+            </dd>
           </div>
           <div className="kbot-guided-run__review-row">
             <dt>Market</dt>
-            <dd>{choices.market !== null ? marketText(choices.market) : "none"}</dd>
+            <dd>
+              {choices.market !== null ? marketText(choices.market) : "none"}
+              {choices.market !== null ? (
+                <NameDetails
+                  venue={choices.market.venue}
+                  pair={choices.market.pair}
+                  testId="run-guided-review-market-details"
+                />
+              ) : null}
+            </dd>
           </div>
           <div className="kbot-guided-run__review-row">
             <dt>Timeframe</dt>
@@ -1160,7 +1206,7 @@ export function GuidedRun({
           <div className="kbot-guided-run__review-row" data-testid="run-guided-review-balance">
             <dt>Paper balance</dt>
             <dd>
-              {choices.balance} <PaperTag />
+              {groupThousands(choices.balance)} <PaperTag />
             </dd>
           </div>
           <div className="kbot-guided-run__review-row" data-testid="run-guided-review-risk">
@@ -1211,24 +1257,30 @@ export function GuidedRun({
             again.
           </p>
         ) : armState.kind === "unknown" || armState.kind === "checking" ? (
-          <div className="kbot-guided-run__problem" role="alert" data-testid="run-guided-arm-unknown">
-            <p className="kbot-guided-run__caution">
-              Krellbot couldn&apos;t tell whether the run on {marketText(armState.sent.market)} started:{" "}
-              {trimEnd(armState.message)}.{" "}
-              {paperClient.getStatus
-                ? "Check the run before you arm again, so it never starts twice."
-                : "Check Run in Advanced before you arm again, so it never starts twice."}
-            </p>
-            {paperClient.getStatus ? (
-              <button type="button" disabled={armState.kind === "checking"} onClick={() => void checkRun()}>
-                {armState.kind === "checking" ? "Checking…" : "Check the run"}
-              </button>
-            ) : null}
-          </div>
+          <>
+            <div className="kbot-guided-run__problem" role="alert" data-testid="run-guided-arm-unknown">
+              <p className="kbot-guided-run__caution">
+                Krellbot couldn&apos;t tell whether the run on {marketText(armState.sent.market)} started:{" "}
+                {trimEnd(armState.message)}.{" "}
+                {paperClient.getStatus
+                  ? "Check the run before you arm again, so it never starts twice."
+                  : "Check Run in Advanced before you arm again, so it never starts twice."}
+              </p>
+              {paperClient.getStatus ? (
+                <button type="button" disabled={armState.kind === "checking"} onClick={() => void checkRun()}>
+                  {armState.kind === "checking" ? "Checking…" : "Check the run"}
+                </button>
+              ) : null}
+            </div>
+            <SentMarketDetails market={armState.sent.market} />
+          </>
         ) : armState.kind === "not-started" ? (
-          <p className="kbot-guided-run__hint" role="status" data-testid="run-guided-arm-not-started">
-            No run started on {marketText(armState.sent.market)}. You can arm again.
-          </p>
+          <>
+            <p className="kbot-guided-run__hint" role="status" data-testid="run-guided-arm-not-started">
+              No run started on {marketText(armState.sent.market)}. You can arm again.
+            </p>
+            <SentMarketDetails market={armState.sent.market} />
+          </>
         ) : null}
       </>
     );
@@ -1318,7 +1370,14 @@ export function GuidedRun({
         />
       );
     } else if (watch?.kind === "many") {
-      watchBody = <RunsList runs={watch.rows} client={paperClient} onOpenRunInAdvanced={onOpenRunInAdvanced} />;
+      watchBody = (
+        <RunsList
+          runs={watch.rows}
+          client={paperClient}
+          strategies={drafts.status === "ready" ? drafts.value : null}
+          onOpenRunInAdvanced={onOpenRunInAdvanced}
+        />
+      );
     }
     return (
       <section

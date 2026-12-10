@@ -137,9 +137,9 @@ describe("Guided run, one decision at a time", () => {
     render(<GuidedRun {...props()} />);
     const trend = await screen.findByTestId("run-guided-strategy-rev-trend");
     expect(trend.textContent).toContain("Trend follow");
-    expect(trend.textContent).toContain("kraken SUIUSD · 1h");
+    expect(trend.textContent).toContain("Kraken · SUI/USD · 1h");
     const breakout = screen.getByTestId("run-guided-strategy-rev-breakout");
-    expect(breakout.textContent).toContain("coinbase BTC-USD, kraken XXBTZUSD · 4h");
+    expect(breakout.textContent).toContain("Coinbase · BTC/USD, Kraken · BTC/USD · 4h");
     expect(screen.queryByTestId("run-guided-strategy-rev-unchecked")).toBeNull();
     expect((screen.getByTestId("run-guided-next") as HTMLButtonElement).disabled).toBe(true);
     await pickStrategy("rev-trend");
@@ -174,7 +174,7 @@ describe("Guided run, one decision at a time", () => {
     fireEvent.change(balance, { target: { value: "2000" } });
     fireEvent.change(screen.getByTestId("run-guided-loss-limit"), { target: { value: "10" } });
     expect(screen.getByTestId("run-guided-loss-limit-explain").textContent).toContain(
-      "10% of 2000 stops new buys for the day after a 200 loss",
+      "10% of 2,000 stops new buys for the day after a 200 loss",
     );
     next();
 
@@ -182,9 +182,9 @@ describe("Guided run, one decision at a time", () => {
     expect(screen.getByTestId("run-guided-progress").textContent).toBe("Step 4 of 4");
     const review = screen.getByTestId("run-guided-review");
     expect(review.textContent).toContain("Range breakout");
-    expect(review.textContent).toContain("kraken XXBTZUSD");
+    expect(review.textContent).toContain("Kraken · BTC/USD");
     expect(review.textContent).toContain("4h");
-    expect(within(review).getByTestId("run-guided-review-balance").textContent).toContain("2000");
+    expect(within(review).getByTestId("run-guided-review-balance").textContent).toContain("2,000");
     expect(within(review).getByTestId("run-guided-review-risk").textContent).toContain(
       "At most 20%, about 400 at the start",
     );
@@ -285,7 +285,7 @@ describe("the limits step names where each bound comes from", () => {
     next();
     const note = await screen.findByTestId("run-guided-policy");
     await waitFor(() => {
-      expect(note.textContent).toContain("5000");
+      expect(note.textContent).toContain("5,000");
     });
     expect(note.textContent).toContain("3%");
     expect(note.textContent).toMatch(/daily loss limit/);
@@ -319,7 +319,7 @@ describe("the limits step names where each bound comes from", () => {
     await waitFor(() => {
       expect(note.textContent).toMatch(/couldn.t be read/);
     });
-    expect(note.textContent).not.toContain("10000");
+    expect(note.textContent).not.toMatch(/10,?000/);
   });
 });
 
@@ -409,7 +409,7 @@ describe("the market step says how the run gets prices", () => {
     expect(screen.queryByTestId("run-guided-market-kraken-ETHUSD")).toBeNull();
     next();
     next();
-    expect(screen.getByTestId("run-guided-review").textContent).toContain("kraken XXBTZUSD");
+    expect(screen.getByTestId("run-guided-review").textContent).toContain("Kraken · BTC/USD");
   });
 });
 

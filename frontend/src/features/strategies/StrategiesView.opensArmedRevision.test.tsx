@@ -150,10 +150,10 @@ describe("Strategies opens the revision an armed run uses", () => {
     render(<Editor client={strategyClient()} armedRunsClient={runsClient([armedRun()])} libraryClient={lib} />);
     const view = await screen.findByTestId("strategies-armed-revision");
     expect(screen.getByTestId("strategies-armed-mode").textContent).toBe("Running on paper");
-    expect(screen.getByTestId("strategies-armed-name").textContent).toBe(RUNNING.label);
+    expect(screen.getByTestId("strategies-armed-name").textContent).toBe("Dual moving average");
     expect(screen.getByTestId("strategies-armed-revision-id").textContent).toBe(RUNNING_REVISION);
     expect(lib.getJson).toHaveBeenCalledWith(RUNNING_REVISION);
-    expect(view.textContent).toContain("kraken · XXBTZUSD");
+    expect(view.textContent).toContain("Kraken · BTC/USD");
     expect(within(view).getByTestId("strategies-armed-json").textContent).toContain('"id": "starter-dual-ma-crossover"');
     expect(within(view).getByRole("button", { name: "Make an editable copy" })).toBeTruthy();
 
@@ -308,12 +308,12 @@ describe("Strategies names no revision as running when the run's revision can't 
     const view = await screen.findByTestId("strategies-armed-revision");
     expect(view.getAttribute("data-armed-revision")).toBe("unknown");
     expect(screen.getByTestId("strategies-armed-mode").textContent).toBe("Running on paper");
-    expect(screen.getByTestId("strategies-armed-name").textContent).toBe(RUNNING.label);
+    expect(screen.getByTestId("strategies-armed-name").textContent).toBe("Dual moving average");
     expect(screen.getByTestId("strategies-armed-unknown").textContent).toBe(
       "Strategies couldn't verify which saved revision this run uses, so its rules aren't shown here. You armed 1 saved revision of this strategy before.",
     );
     expect(screen.getByTestId("strategies-armed-pack-id").textContent).toBe(RUNNING.id);
-    expect(view.textContent).toContain("kraken · XXBTZUSD");
+    expect(view.textContent).toContain("Kraken · BTC/USD");
     const listed = within(screen.getByTestId("strategies-armed-candidates")).getAllByRole("listitem");
     expect(listed.map((item) => item.textContent)).toEqual([RUNNING_REVISION]);
 

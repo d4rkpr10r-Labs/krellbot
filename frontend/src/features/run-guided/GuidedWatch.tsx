@@ -60,6 +60,8 @@ import type {
 import { lossLimitHold, marketKey, useDailyLossLimitRead, useLossLimitHolds } from "../paper/entriesHold";
 import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
 import { NothingChecksRunNote, paperHealthSentence, usePaperHealth } from "../paper/paperHealth";
+import { NameDetails } from "../../components/format/NameDetails";
+import { formatStrategyName } from "../../components/format/strategyName";
 import { PAUSE_NEW_BUYS_DISCLOSURE } from "../paper/stopRunDisclosure";
 import type { LoadTimeframe } from "./guidedEngine";
 import { marketText, timeframeWords, type GuidedMarket } from "./guidedSteps";
@@ -586,18 +588,22 @@ export function WatchRunFacts({
   const reading = "Reading…";
   const unreadable = (what: string, read: Read<unknown>): string =>
     read.status === "failed" ? `${what} couldn't be read: ${trimEnd(read.message)}.` : `${what} can't be read here.`;
+  const strategyName = formatStrategyName(packId, strategyLabel);
 
   return (
     <>
       <dl className="kbot-guided-run__review kbot-guided-run__facts">
         <Fact id="strategy" term="Strategy">
-          {strategyLabel !== null ? (
-            <>
-              {strategyLabel}
-              {packId !== null ? <span className="kbot-guided-run__choice-detail"> {packId}</span> : null}
-            </>
-          ) : packId !== null ? (
-            <span className="kbot-guided-run__mono">{packId}</span>
+          {strategyLabel !== null || packId !== null ? (
+            packId !== null && strategyName === packId ? (
+              // With no name but its slug, the slug is shown once, as the name.
+              <span className="kbot-guided-run__mono">{packId}</span>
+            ) : (
+              <>
+                {strategyName}
+                <NameDetails strategyId={packId} testId="run-guided-watch-strategy-details" />
+              </>
+            )
           ) : status.status === "loading" ? (
             reading
           ) : (
@@ -606,6 +612,7 @@ export function WatchRunFacts({
         </Fact>
         <Fact id="market" term="Market">
           {marketText(market)}
+          <NameDetails venue={market.venue} pair={market.pair} testId="run-guided-watch-market-details" />
         </Fact>
         <Fact id="timeframe" term="Timeframe">
           {timeframe.status === "loading"
@@ -701,6 +708,12 @@ export function plainClick(event: MouseEvent<HTMLAnchorElement>): boolean {
 
 export type RunsListProps = {
   runs: readonly FleetArmedDeployment[];
+  /**
+   * The engine's drafts read, so each run is named by its saved strategy's
+   * label as the watch facts name it; without it (not read yet, or the read
+   * failed), by its id, since a runs row carries no label.
+   */
+  strategies?: readonly PaperArmDraftSummary[] | null;
   /** Reads each run's daily loss limit hold; without it each line reads only `entries_paused`. */
   client?: Partial<PaperDailyLossLimitClient>;
   /** Opens one run in Advanced without a reload; without it the link navigates. */
@@ -708,7 +721,7 @@ export type RunsListProps = {
 };
 
 /** Several runs going, one line each, from `GET /api/v1/paper/fleet`. */
-export function RunsList({ runs, client, onOpenRunInAdvanced }: RunsListProps): JSX.Element {
+export function RunsList({ runs, client, strategies, onOpenRunInAdvanced }: RunsListProps): JSX.Element {
   const ids = useId();
   // One hold read per run, again with each runs read.
   const holds = useLossLimitHolds(client, runs, runs);
@@ -716,21 +729,38 @@ export function RunsList({ runs, client, onOpenRunInAdvanced }: RunsListProps): 
     <ul className="kbot-guided-run__runs" data-testid="run-guided-runs">
       {runs.map((run, index) => {
         const describedBy = `${ids}-run-${index}`;
+        // Until the drafts read answers, or when it fails, the run's label is
+        // unknown: the run reads by its slug, never by a starter's title a
+        // person may have renamed.
+        const name =
+          strategies === null || strategies === undefined
+            ? run.pack_id
+            : formatStrategyName(run.pack_id, engineStrategyLabel(strategies, run.pack_id, run));
+        // With no name but its slug, the slug is shown once, as the name.
+        const slugOnly = name === run.pack_id;
         return (
           <li
             key={`${run.venue}-${run.pair}`}
             className="kbot-guided-run__run"
             data-testid={`run-guided-run-${run.venue}-${run.pair}`}
           >
-            <span className="kbot-guided-run__choice-text" id={describedBy}>
-              <span className="kbot-guided-run__choice-title">{run.pack_id}</span>
-              <span className="kbot-guided-run__choice-detail">
-                {marketText(run)} · {runEntriesText(run.entries_paused, holds.get(marketKey(run)) ?? null)} ·{" "}
-                {run.last_tick_ts_ms !== null
-                  ? `Last check ${checkTimeText(run.last_tick_ts_ms)}`
-                  : "No market check yet"}
+            <div className="kbot-guided-run__run-name">
+              <span className="kbot-guided-run__choice-text" id={describedBy}>
+                <span className="kbot-guided-run__choice-title">{name}</span>
+                <span className="kbot-guided-run__choice-detail">
+                  {marketText(run)} · {runEntriesText(run.entries_paused, holds.get(marketKey(run)) ?? null)} ·{" "}
+                  {run.last_tick_ts_ms !== null
+                    ? `Last check ${checkTimeText(run.last_tick_ts_ms)}`
+                    : "No market check yet"}
+                </span>
               </span>
-            </span>
+              <NameDetails
+                strategyId={slugOnly ? null : run.pack_id}
+                venue={run.venue}
+                pair={run.pair}
+                testId={`run-guided-run-details-${run.venue}-${run.pair}`}
+              />
+            </div>
             <a
               className="kbot-guided-run__link"
               href={run.detail_href}
