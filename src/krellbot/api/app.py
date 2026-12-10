@@ -4457,7 +4457,10 @@ def create_app(
 
         Same state-change gate as ``POST /api/v1/commands``
         (``_gate_state_change``): session cookie + CSRF + loopback Origin.
-        Already-installed units are reported as success without rewrite.
+        Already-installed units are reported as success without rewrite,
+        except, on Windows, task files an earlier build wrote for this home
+        in the old form, which are rewritten and not registered
+        (``supervise.install_scheduler``). Enable rewrites them too.
         """
 
         from krellbot.service import supervise as kb_supervise
@@ -4480,7 +4483,11 @@ def create_app(
         """Enable the installed scheduler unit via the platform supervisor.
 
         Same state-change gate as ``POST /api/v1/commands``. Platform
-        calls go through ``s.scheduler_supervisor`` (fake in tests).
+        calls go through ``s.scheduler_supervisor`` (fake in tests). On
+        Windows, task files an earlier build wrote for this home in the old
+        form are rewritten first, for the executable install would write
+        (``supervise.enable_scheduler``), so the app's retry, which sends
+        Enable alone once the tick file is present, registers them corrected.
         """
 
         from krellbot.service import supervise as kb_supervise
@@ -4494,6 +4501,7 @@ def create_app(
             s.home,
             write_root=_scheduler_write_root(s),
             supervisor=_scheduler_supervisor(s),
+            executable=_scheduler_executable(s),
         )
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
