@@ -79,11 +79,20 @@ export function feedFailureCode(health: PaperHealth | null): FeedFailureCode | n
   return isFeedFailureCode(health.failure_code) ? health.failure_code : null;
 }
 
+/**
+ * Said of an armed paper run with no market check yet that nothing will
+ * check on its own (`nothingChecksRun`), in place of "Waiting for the first
+ * market check.": no check is coming until the person turns one on.
+ */
+export const ARMED_NOT_CHECKING = "Armed on paper, not checking automatically.";
+
 export function paperHealthSentence(health: PaperHealth | null): string {
   if (!health) return "Checking paper run status…";
   if (!health.armed) return "No paper run is active.";
   switch (health.state) {
-    case "waiting": return "Waiting for the first market check.";
+    case "waiting": return nothingChecksRun(health)
+      ? ARMED_NOT_CHECKING
+      : "Waiting for the first market check.";
     case "paused": return "New buys are paused.";
     case "blocked": return "The paper run needs attention before it can place new simulated buys.";
     case "checked": return "Market checked. See the run history for decisions.";

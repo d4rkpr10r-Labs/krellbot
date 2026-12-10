@@ -134,7 +134,7 @@ test("capture Krell first-run wizard demo frames", async ({ journey }) => {
     .toBe("status");
   await expectWizardOnly(page, "status");
   await expect(page.getByTestId("first-run-wizard-sentence")).toContainText(
-    /waiting for the first market check/i,
+    /armed on paper, not checking automatically\./i,
   );
   await expect(page.getByTestId("first-run-wizard-status-chip")).toContainText(
     /Live trading unavailable/i,

@@ -145,7 +145,7 @@ for (const viewport of VIEWPORTS) {
     await page.getByTestId("first-run-wizard-primary").click();
     await expectStep(page, "status");
     await expect(page.getByTestId("first-run-wizard-sentence")).toHaveText(
-      "Waiting for the first market check.",
+      "Armed on paper, not checking automatically.",
     );
     await expect(
       page.getByTestId("first-run-wizard-assumption-fee-value"),

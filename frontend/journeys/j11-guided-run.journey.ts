@@ -144,7 +144,7 @@ test("J11.1 From a fresh home I can check a free starter, arm it on paper from G
   await expect(fact(page, "market")).toContainText("kraken SUIUSD");
   await expect(fact(page, "timeframe")).toContainText("1h, one price bar every hour");
   await expect(fact(page, "entries")).toHaveText(/New buys\s*On$/);
-  await expect(fact(page, "last-check")).toContainText("Waiting for the first market check.");
+  await expect(fact(page, "last-check")).toContainText("Armed on paper, not checking automatically.");
   await expect(fact(page, "position")).toContainText("No open position. 1,000.00 USD of pretend cash.");
   await expect(fact(page, "position")).toContainText("Paper · simulated");
   await expect(fact(page, "pnl")).toContainText("No simulated trades yet, so there is no P&L.");
