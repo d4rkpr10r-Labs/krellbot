@@ -139,6 +139,11 @@
   border-top: 1px solid var(--line);
 }
 
+/* A run's one name, with its exact ids in a closed Details (M41.15). */
+.kbot-guided-run__run-name {
+  min-width: 0;
+}
+
 .kbot-guided-run__run:last-child {
   border-bottom: 1px solid var(--line);
 }
@@ -218,6 +223,19 @@
 }
 
 .kbot-guided-run__choice:last-child {
+  border-bottom: 1px solid var(--line);
+}
+
+/*
+ * The picked market's exact venue and symbol (M41.15), under its choice and
+ * in line with the choice's text: past the radio (13px) and the choice's gap.
+ */
+.kbot-guided-run__choice-details {
+  min-width: 0;
+  padding: 0 2px var(--space-2) calc(2px + 13px + 10px);
+}
+
+.kbot-guided-run__choice-details:last-child {
   border-bottom: 1px solid var(--line);
 }
 

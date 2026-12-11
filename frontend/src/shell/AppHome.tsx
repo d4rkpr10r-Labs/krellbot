@@ -16,7 +16,7 @@ import {
   paperHealthSentence,
   usePaperHealth,
 } from "../features/paper/paperHealth";
-import { CONSUMER_STARTER_CARDS } from "../features/strategies/consumerStarterCopy";
+import { formatStrategyName } from "../components/format/strategyName";
 import type { StarterCatalogue } from "../features/strategies/StarterPicker.client";
 import { useReleaseCopy } from "../release/ReleasePolicyProvider";
 import type { View } from "./Navigation";
@@ -60,8 +60,9 @@ type AppHomeProps = {
   onReplaySetupTour?: () => void;
 };
 
+/** The run's strategy by its one name (M41.15), the same as Run, Strategies and Operations. */
 function friendlyPaperRunName(packId: string): string {
-  return CONSUMER_STARTER_CARDS[packId]?.title ?? packId;
+  return formatStrategyName(packId);
 }
 
 /**

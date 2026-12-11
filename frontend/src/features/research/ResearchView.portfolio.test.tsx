@@ -375,9 +375,9 @@ describe("Research shared-capital backtest: the result", () => {
     expect(pct.textContent).toBe("11.89%");
     expect(pct.getAttribute("title")).toBe("11.88811188751926395291919120");
     const capital = within(figures).getByTestId("research-portfolio-capital");
-    expect(capital.textContent).toBe("10010.00 USD");
+    expect(capital.textContent).toBe("10,010.00 USD");
     expect(capital.getAttribute("title")).toBe("10010.0000015 USD");
-    expect(within(figures).getByTestId("research-portfolio-final-equity").textContent).toBe("11200.00 USD");
+    expect(within(figures).getByTestId("research-portfolio-final-equity").textContent).toBe("11,200.00 USD");
     // Every figure that names equity says it is simulated and not live P&L.
     for (const term of Array.from(figures.querySelectorAll("dt"))) {
       if (/equity|P&L/i.test(term.textContent ?? "")) {
@@ -386,7 +386,7 @@ describe("Research shared-capital backtest: the result", () => {
       }
     }
     expect(within(figures).getByTestId("research-portfolio-equity-low").textContent).toBe(
-      `10010.00 USD at ${plainTime(at(0)).text}`,
+      `10,010.00 USD at ${plainTime(at(0)).text}`,
     );
     expect(within(result).getByTestId("research-portfolio-run-id").textContent).toContain(RUN_ID);
   });

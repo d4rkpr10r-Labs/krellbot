@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type JSX } from "react";
+import { formatStrategyName } from "../../components/format/strategyName";
 import type { StarterCatalogue, StarterExample } from "./StarterPicker.client";
 import { fetchStarters } from "./StarterPicker.client";
 import {
@@ -195,7 +196,8 @@ export function StarterPicker({
               ? consumerCardForExample(example)
               : {
                   id: example.id,
-                  title: example.label,
+                  // Display only (M41.15): the pick still hands over the catalogue's own label.
+                  title: formatStrategyName(example.id, example.label),
                   description: example.description,
                 };
             const pickPayload: StarterExample = consumer

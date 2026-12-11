@@ -9,6 +9,7 @@
  * M39.13: review arms the run, then the watch step shows it. Watch is not a
  * setup step, so "Step n of 4" still counts only the four decisions.
  */
+import { formatMarket } from "../../components/format/marketName";
 import type { PaperArmDraftSummary } from "../paper/client";
 import { isValidPaperBalance } from "../paper/StatusPanel";
 import { VENUES } from "../strategies/ownedStrategy";
@@ -83,8 +84,9 @@ export function sameMarket(a: GuidedMarket | null, b: GuidedMarket | null): bool
   return a !== null && b !== null && a.venue === b.venue && a.pair === b.pair;
 }
 
+/** The market's one name, "Kraken · BTC/USD" (M41.15); its exact venue and pair stay in Details. */
 export function marketText(market: GuidedMarket): string {
-  return `${market.venue} ${market.pair}`;
+  return formatMarket(market);
 }
 
 /** One plain line from the data the engine sends: markets and timeframe. */

@@ -93,7 +93,7 @@ describe("StatusPanel just-armed free cash honesty", () => {
 
     const sentence = await screen.findByTestId("paper-position");
     expect(sentence.textContent).toBe(
-      "Owned position: no open position — free cash 2500.00 USD",
+      "Owned position: no open position — free cash 2,500.00 USD",
     );
     expect(sentence.textContent).not.toContain("free cash 0");
   });

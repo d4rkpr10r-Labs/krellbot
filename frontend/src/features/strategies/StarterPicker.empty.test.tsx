@@ -93,7 +93,7 @@ describe("StarterPicker empty and error states", () => {
     expect(
       await screen.findByTestId("starter-picker-empty"),
     ).toBeDefined();
-    expect(screen.queryByText("Dual moving-average crossover")).toBeNull();
+    expect(screen.queryByTestId("starter-picker-item-starter-dual-ma-crossover")).toBeNull();
     expect(screen.queryByTestId("starter-picker-error")).toBeNull();
   });
 

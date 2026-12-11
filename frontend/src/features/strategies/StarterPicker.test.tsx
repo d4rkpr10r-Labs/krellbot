@@ -155,9 +155,9 @@ describe("StarterPicker contract", () => {
     });
     render(<StarterPicker onPick={() => {}} />);
     await waitFor(() => {
-      expect(screen.getByText("Dual moving-average crossover")).toBeDefined();
+      expect(screen.getByText("Dual moving average")).toBeDefined();
     });
-    expect(screen.getByText("Mean reversion band")).toBeDefined();
+    expect(screen.getByText("Mean reversion")).toBeDefined();
     expect(screen.getByText("Range breakout")).toBeDefined();
     for (const example of examples) {
       expect(screen.getByText(example.description)).toBeDefined();
@@ -173,7 +173,7 @@ describe("StarterPicker contract", () => {
     });
     render(<StarterPicker onPick={onPick} />);
     const button = await waitFor(() =>
-      screen.getByRole("button", { name: "Use Mean reversion band" }),
+      screen.getByRole("button", { name: "Use Mean reversion" }),
     );
     fireEvent.click(button);
     expect(onPick).toHaveBeenCalledTimes(1);
@@ -284,7 +284,7 @@ describe("Editor + StarterPicker integration", () => {
     });
     render(<Editor client={makeClient()} />);
     const button = await waitFor(() =>
-      screen.getByRole("button", { name: "Use Dual moving-average crossover" }),
+      screen.getByRole("button", { name: "Use Dual moving average" }),
     );
     fireEvent.click(button);
     const textarea = screen.getByLabelText(/raw json/i) as HTMLTextAreaElement;
@@ -337,8 +337,8 @@ describe("Editor + StarterPicker integration", () => {
     render(<Editor client={client} />);
     const seen: string[] = [];
     for (const label of [
-      "Dual moving-average crossover",
-      "Mean reversion band",
+      "Dual moving average",
+      "Mean reversion",
       "Range breakout",
     ]) {
       const button = await screen.findByRole("button", { name: `Use ${label}` });
