@@ -55,7 +55,7 @@ describe("Portfolio equity by currency", () => {
     expect(charts.map(pointCount)).toEqual([3, 2]);
     expect(screen.getAllByTestId("portfolio-equity-chart-line")).toHaveLength(2);
     // The latest total, rounded to the cent for the screen only.
-    expect(within(charts[0]).getByTestId("portfolio-equity-latest").textContent).toBe("last 1423.96");
+    expect(within(charts[0]).getByTestId("portfolio-equity-latest").textContent).toBe("last 1,423.96");
     expect(within(charts[0]).getByTestId("portfolio-equity-chart-svg").getAttribute("aria-label")).toBe(
       "Portfolio equity in USD, 3 points",
     );

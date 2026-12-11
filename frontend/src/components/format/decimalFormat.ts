@@ -6,8 +6,9 @@
  * rounds half to even like the engine's Decimal. A `title` may carry the
  * exact value (see `exactTitle`); exports and copies keep the wire text.
  *
- * - Money (cash, P&L, fees, notional): the quote's cents. An amount that
- *   is not zero but rounds to zero reads "under 0.01 USD".
+ * - Money (cash, P&L, fees, notional): the quote's cents, with a comma
+ *   between each three whole digits ("1,000.00 USD", M41.15). An amount
+ *   that is not zero but rounds to zero reads "under 0.01 USD".
  * - Unit prices and base quantities: exactly as the wire gives them up to 8
  *   places; a longer value rounds to 8 places, trailing zeros trimmed, and
  *   one that is not zero but rounds to it reads "under 0.00000001".
@@ -85,6 +86,30 @@ function oneUnit(places: number): string {
   return places === 0 ? "1" : `0.${"1".padStart(places, "0")}`;
 }
 
+const GROUPABLE = /^([-+]?)(\d+)((?:\.\d*)?)$/;
+
+/**
+ * A comma between each three whole digits of a plain decimal string:
+ * "1234567.891" → "1,234,567.891". Only the text changes: no digit is added,
+ * dropped or rounded, and taking the commas out gives the same string back.
+ * Anything else ("under 0.01", exponent notation) is returned as it is.
+ * For screens only, never for a value sent, stored or read back.
+ */
+export function groupThousands(amount: string): string {
+  const match = GROUPABLE.exec(amount);
+  if (match === null) {
+    return amount;
+  }
+  const [, sign, whole, fraction] = match;
+  // One pass over the digits: the first group takes what is left over from threes.
+  const first = whole.length % 3 || 3;
+  const groups = [whole.slice(0, first)];
+  for (let start = first; start < whole.length; start += 3) {
+    groups.push(whole.slice(start, start + 3));
+  }
+  return `${sign}${groups.join(",")}${fraction}`;
+}
+
 function withCode(amount: string, code: string): string {
   return code === "" ? amount : `${amount} ${code}`;
 }
@@ -100,10 +125,12 @@ export function roundHalfEven(text: string, places: number): string | null {
 
 /**
  * An exact decimal string in cents, half to even: two places, no quote
- * after it. Lifted from Portfolio history (M39.32), which still uses it.
+ * after it, grouped like all money ("3,001.86"). Lifted from Portfolio
+ * history (M39.32), which still uses it.
  */
 export function formatQuoteCents(text: string): string | null {
-  return roundHalfEven(text, 2);
+  const cents = roundHalfEven(text, 2);
+  return cents === null ? null : groupThousands(cents);
 }
 
 /** Most places a unit price or a base quantity shows. */
@@ -164,9 +191,10 @@ const COIN_QUOTE_PLACES = 8;
 
 /**
  * Money (cash, free cash, equity, P&L, fees, notional) in the quote's
- * cents, with the quote after the number: "882.64 USD". A coin quote keeps
- * up to 8 trimmed places; with no quote known, two places. A true zero reads
- * "0.00 USD"; a nonzero amount that rounds to zero reads "under 0.01 USD".
+ * cents, grouped, with the quote after the number: "882.64 USD",
+ * "1,000.00 USD". A coin quote keeps up to 8 trimmed places; with no quote
+ * known, two places. A true zero reads "0.00 USD"; a nonzero amount that
+ * rounds to zero reads "under 0.01 USD".
  */
 export function formatMoney(text: string, quote: string): string | null {
   const amount = formatMoneyNumber(text, quote);
@@ -186,7 +214,7 @@ export function formatMoneyNumber(text: string, quote: string): string | null {
     return `under ${oneUnit(places)}`;
   }
   const amount = render(units, places, value.negative);
-  return cents === null ? trimZeros(amount, 0) : amount;
+  return groupThousands(cents === null ? trimZeros(amount, 0) : amount);
 }
 
 /**
@@ -218,7 +246,8 @@ export function formatPercent(value: number | string): string | null {
 
 /**
  * An approximate amount ("about 92.59", a limit worked out from a typed
- * percent): cents, half to even, without ".00" when the cents are zero.
+ * percent): cents, half to even, without ".00" when the cents are zero,
+ * grouped like all money ("about 2,500").
  */
 export function formatWholeOrCents(text: string): string | null {
   const value = parseDecimal(text);
@@ -230,7 +259,7 @@ export function formatWholeOrCents(text: string): string | null {
     return `under ${oneUnit(2)}`;
   }
   const amount = render(units, 2, value.negative);
-  return amount.endsWith(".00") ? amount.slice(0, -3) : amount;
+  return groupThousands(amount.endsWith(".00") ? amount.slice(0, -3) : amount);
 }
 
 /**

@@ -12,7 +12,7 @@ test("J5.1 I can arm a validated strategy in paper mode with a starting balance.
   await armPaper(page,"2500");
   await clickNav(page,"Workstation");
   await expect(page.getByTestId("paper-status-entries")).toContainText(/active/i);
-  await expect(page.getByTestId("paper-run-health")).toContainText("Waiting for the first market check.");
+  await expect(page.getByTestId("paper-run-health")).toContainText("Armed on paper, not checking automatically.");
   await expect(page.getByTestId("paper-run-health").getByRole("link", {name: "Review automatic checks"})).toBeVisible();
   await expandArmedRecords(page);
   const row = page.getByTestId("paper-armed-row").first();
@@ -29,7 +29,7 @@ test("J5.1 I can arm a validated strategy in paper mode with a starting balance.
   }, {message: "the armed row's risk cap settles"}).not.toContain("Risk cap: reading");
   // Do not run an unauthorized tick or move this assertion post-tick.
   // This scenario promises the starting balance on the newly armed surface.
-  expect.soft(visible,"starting cash must be visible immediately after arming").toContain("2500");
+  expect.soft(visible,"starting cash must be visible immediately after arming").toContain("2,500");
   expect.soft(visible,"the armed surface must label its risk cap").toMatch(/(?:risk|cap)[^\n]*100|100[^\n]*(?:risk|cap)/i);
   const config=JSON.parse(readFileSync(join(journey.workstation.homeDir,"config.json"),"utf8"));
   expect(config.armed[0].starting_cash).toBe("2500"); expect(config.armed[0].cap).toBe("100");

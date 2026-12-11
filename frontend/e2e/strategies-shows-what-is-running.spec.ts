@@ -57,7 +57,7 @@ for (const viewport of VIEWPORTS) {
     await expect(running).toBeVisible();
     await expect(page.getByTestId("strategies-armed-mode")).toHaveText("Running on paper");
     await expect(page.getByTestId("strategies-armed-name")).not.toHaveText("");
-    await expect(running).toContainText("kraken · XXBTZUSD");
+    await expect(running).toContainText("Kraken · BTC/USD");
     const revisionId = (await page.getByTestId("strategies-armed-revision-id").textContent()) ?? "";
     expect(revisionId).not.toBe("");
     await expect(page.getByText("No saved revision yet — Save creates one.")).toHaveCount(0);

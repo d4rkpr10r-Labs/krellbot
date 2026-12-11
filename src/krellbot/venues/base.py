@@ -222,8 +222,6 @@ class KeyProbeResult:
         booleans (e.g. `arm_pack`). Prefer inspecting ``outcome`` when
         typed API refusals are required.
         """
-        from krellbot.venues.base import KeyPerms  # local import: avoid cycle
-
         if self.outcome == KeyProbeOutcome.TRADE_ONLY:
             return KeyPerms(can_trade=True, can_withdraw=False)
         if self.outcome == KeyProbeOutcome.WITHDRAW_CAPABLE:

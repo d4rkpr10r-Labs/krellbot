@@ -133,7 +133,7 @@ describe("PaperPnlLedger rows", () => {
     expect(within(realized).getByText("-16.65 USD").getAttribute("title")).toBe("-16.652328 USD");
     expect(within(root).getByTestId("paper-pnl-ledger-unrealized").textContent).toBe("Unrealized0.50 USD");
     expect(within(root).getByTestId("paper-pnl-ledger-fees").textContent).toBe("Fees19.16 USD");
-    expect(within(root).getByTestId("paper-pnl-ledger-starting-cash").textContent).toBe("Starting cash1000.00 USD");
+    expect(within(root).getByTestId("paper-pnl-ledger-starting-cash").textContent).toBe("Starting cash1,000.00 USD");
     expect(within(root).getByTestId("paper-pnl-ledger-owned").textContent).toBe("Owned by this run0.16369 ETH");
     expect(within(root).getByTestId("paper-pnl-ledger-external").textContent).toBe("Other ETH in the wallet0 ETH");
     // A definition list: each label is a term, each amount its definition.
@@ -367,7 +367,7 @@ describe("PaperPnlLedger never shows a figure it can't stand behind", () => {
       "Starting cash500.00 USD set at arm, not deposited",
     );
     expect(within(root).getByTestId("paper-pnl-ledger-shared-wallet").textContent).toBe(
-      "This venue's paper wallet is shared: it was funded once, with 1000.00 USD, by eth-breakout.",
+      "This venue's paper wallet is shared: it was funded once, with 1,000.00 USD, by eth-breakout.",
     );
   });
 
@@ -390,7 +390,7 @@ describe("PaperPnlLedger never shows a figure it can't stand behind", () => {
     const root = await show(body);
 
     expect(within(root).getByTestId("paper-pnl-ledger-starting-cash").textContent).toBe(
-      "Starting cash1000.00 USD set at arm; whether it funded this shared wallet isn't known",
+      "Starting cash1,000.00 USD set at arm; whether it funded this shared wallet isn't known",
     );
     expect(within(root).queryByTestId("paper-pnl-ledger-shared-wallet")).toBeNull();
     expect(shownText(root)).not.toContain("not deposited");
@@ -413,7 +413,7 @@ describe("PaperPnlLedger never shows a figure it can't stand behind", () => {
   it("shows the funder's own starting cash plainly, with no shared-wallet line", async () => {
     const root = await show(ledger());
 
-    expect(within(root).getByTestId("paper-pnl-ledger-starting-cash").textContent).toBe("Starting cash1000.00 USD");
+    expect(within(root).getByTestId("paper-pnl-ledger-starting-cash").textContent).toBe("Starting cash1,000.00 USD");
     expect(within(root).queryByTestId("paper-pnl-ledger-shared-wallet")).toBeNull();
   });
 

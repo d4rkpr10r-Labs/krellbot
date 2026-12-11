@@ -10,8 +10,13 @@ import {
   useDailyLossLimitRead,
   type LossLimitHold,
 } from "../features/paper/entriesHold";
-import { paperHealthSentence, usePaperHealth } from "../features/paper/paperHealth";
-import { CONSUMER_STARTER_CARDS } from "../features/strategies/consumerStarterCopy";
+import {
+  NothingChecksRunNote,
+  nothingChecksRun,
+  paperHealthSentence,
+  usePaperHealth,
+} from "../features/paper/paperHealth";
+import { formatStrategyName } from "../components/format/strategyName";
 import type { StarterCatalogue } from "../features/strategies/StarterPicker.client";
 import { useReleaseCopy } from "../release/ReleasePolicyProvider";
 import type { View } from "./Navigation";
@@ -55,15 +60,21 @@ type AppHomeProps = {
   onReplaySetupTour?: () => void;
 };
 
+/** The run's strategy by its one name (M41.15), the same as Run, Strategies and Operations. */
 function friendlyPaperRunName(packId: string): string {
-  return CONSUMER_STARTER_CARDS[packId]?.title ?? packId;
+  return formatStrategyName(packId);
 }
 
-type HomePaperState = "running" | "waiting" | "held" | "paused";
+/**
+ * `armed`: nothing will check the run on its own (the hourly check is off),
+ * so it is neither running nor waiting for anything.
+ */
+type HomePaperState = "running" | "waiting" | "armed" | "held" | "paused";
 
 const HOME_PAPER_TITLE: Record<HomePaperState, string> = {
   running: "Running",
   waiting: "Waiting",
+  armed: "Armed",
   held: "Held",
   paused: "Paused",
 };
@@ -147,7 +158,10 @@ export function AppHome({
     : health?.state === "held" && health.held_reason === "daily_loss_limit"
       ? "daily_loss_limit"
       : null;
-  const paperState: HomePaperState =
+  // The hourly check is off: nothing will check the run until the person
+  // turns it on, in any state, so Home says so and shows where to do it.
+  const notChecking = paperClient?.getHealth !== undefined && nothingChecksRun(health);
+  const readState: HomePaperState =
     health?.state === "paused" || primaryPaperRun?.entries_paused === true
       ? "paused"
       : hold !== null || (!engineAnswered && health?.state === "held")
@@ -155,6 +169,10 @@ export function AppHome({
         : health?.state === "checked" || health?.state === "filled" || health?.state === "held"
           ? "running"
           : "waiting";
+  // Nothing runs or waits on a run nothing checks: it is armed. Paused and
+  // Held keep their titles.
+  const paperState: HomePaperState =
+    notChecking && (readState === "running" || readState === "waiting") ? "armed" : readState;
   const hasPaperRun = primaryPaperRun !== null;
   const primaryPaperTitle = primaryPaperRun
     ? friendlyPaperRunName(primaryPaperRun.pack_id)
@@ -204,6 +222,13 @@ export function AppHome({
                   <p className="app-home__active-paper-note">
                     {paperClient?.getHealth ? paperHealthSentence(health) : "Paper only on this computer — pretend money, no real orders."}
                   </p>
+                  {notChecking ? (
+                    <NothingChecksRunNote
+                      health={health}
+                      className="app-home__active-paper-note app-home__active-paper-note--caution"
+                      linkClassName="app-home__active-paper-action"
+                    />
+                  ) : null}
                   {hold !== null ? (
                     <p className="app-home__active-paper-note" data-testid="app-home-active-paper-hold">
                       {lossLimitHoldText(hold)}.

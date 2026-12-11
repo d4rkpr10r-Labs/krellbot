@@ -25,6 +25,7 @@ import { fetchStarters, type StarterExample } from "./StarterPicker.client";
 import { readOwnedStrategy } from "./ownedStrategy";
 import { buildOwnedDraftCopy } from "./ownedDraftCopy";
 import type { Pack } from "./client";
+import { formatStrategyName } from "../../components/format/strategyName";
 
 vi.mock("./StarterPicker.client", async (importOriginal) => {
   const original = await importOriginal<typeof import("./StarterPicker.client")>();
@@ -97,7 +98,7 @@ function Strategies(): JSX.Element {
 }
 
 async function pick(example: StarterExample): Promise<void> {
-  fireEvent.click(await screen.findByRole("button", { name: `Use ${example.label}` }));
+  fireEvent.click(await screen.findByRole("button", { name: `Use ${formatStrategyName(example.id, example.label)}` }));
 }
 
 describe("shipped starters open cleanly", () => {

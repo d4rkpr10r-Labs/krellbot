@@ -3,11 +3,11 @@ import { cashOnScreen } from "./cashOnScreen";
 
 describe("free cash as the screen shows it", () => {
   it("rounds the wallet's exact cash half to even to the cent", () => {
-    expect(cashOnScreen("1007.1200060")).toBe("1007.12");
+    expect(cashOnScreen("1007.1200060")).toBe("1,007.12");
     expect(cashOnScreen("674.9092118")).toBe("674.91");
     expect(cashOnScreen("0.125")).toBe("0.12");
     expect(cashOnScreen("0.135")).toBe("0.14");
-    expect(cashOnScreen("1000")).toBe("1000.00");
+    expect(cashOnScreen("1000")).toBe("1,000.00");
     expect(cashOnScreen("-117.3570248")).toBe("-117.36");
   });
 

@@ -22,7 +22,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const OWNED_SENTENCE = "Owned position: 5 SUI — free cash 2480.50 USD";
+const OWNED_SENTENCE = "Owned position: 5 SUI — free cash 2,480.50 USD";
 
 function armedStatus(extra: Partial<PaperStatus> = {}): PaperStatus {
   return {
