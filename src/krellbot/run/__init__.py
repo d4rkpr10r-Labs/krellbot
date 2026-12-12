@@ -194,34 +194,26 @@ def coid_for(
 # ---- arm -----------------------------------------------------------------
 
 
-def arm_pack(
-    pack_path: Path | str,
-    *,
-    venue: str,
-    mode: str,
-    paper_balance: Decimal | None = None,
-    requires_license: bool | None = None,
-    confirm_fn: Callable[[], str] | None = None,
-    key_check: Callable[[str], Any] | None = None,
-    home: Path | None = None,
-    skip_confirm: bool = False,
-) -> int:
-    """Arm a pack on a venue. Returns 0 on success, 1 on refusal, 2 on bad input.
+@dataclass(frozen=True)
+class ArmTerms:
+    """What an arm takes from a pack file that passed the arm checks (``read_arm_terms``)."""
 
-    ``key_check`` is injected so tests don't touch the network. The CLI wires
-    ``cli_keys._probe`` for live attempts that still run key diagnostics.
+    pair: str
+    pack_id: str
+    pack_version: str
+    cap: Decimal
+    stop: Decimal
+    pack: dict
 
-    ``skip_confirm`` is required for a successful live arm: the web
-    ``live.arm`` path sets it after the operator typed LIVE to grant
-    authorization. Without it, live arm refuses with a workstation-grant
-    message instead of blocking on ``Type LIVE to arm:`` stdin.
-    ``confirm_fn`` is retained for call-site compatibility and is never
-    invoked for live confirmation.
+
+def read_arm_terms(pack_path: Path, *, venue: str, mode: str) -> ArmTerms | int:
+    """The pack checks every arm makes, in ``arm_pack``'s order, then what it arms with.
+
+    Returns 2, after printing why, when the file is missing or not a JSON
+    object, the pack is legacy or fails ``pack.lint.check``, ``venue`` or
+    ``mode`` is unknown, or the pack names no market for ``venue``. Reads
+    only. The apply command shares the checks in ``arm_terms_from_pack``.
     """
-    from krellbot.venues.base import WithdrawCapableError
-
-    home = Path(home) if home is not None else kb_paths.home()
-    pack_path = Path(pack_path)
     if not pack_path.exists():
         # Do not interpolate pack_path: CodeQL treats path args reachable
         # from the web live.arm entry as sensitive for clear-text logging.
@@ -232,6 +224,11 @@ def arm_pack(
     except json.JSONDecodeError:
         print("invalid JSON", flush=True)
         return 2
+    return arm_terms_from_pack(pack_data, venue=venue, mode=mode)
+
+
+def arm_terms_from_pack(pack_data: object, *, venue: str, mode: str) -> ArmTerms | int:
+    """Check the very same pack bytes the caller has decoded and identified."""
     if not isinstance(pack_data, dict):
         print("pack must be a JSON object", flush=True)
         return 2
@@ -269,6 +266,96 @@ def arm_pack(
         stop = Decimal(str(stop_block.get("mult", "1")))
     else:
         stop = Decimal(0)
+    return ArmTerms(pair=pair, pack_id=pack_id, pack_version=pack_version, cap=cap, stop=stop, pack=pack_data)
+
+
+def paper_cash_refusal(paper_balance: Decimal | None, cap: Decimal) -> int | None:
+    """``arm_pack``'s paper balance checks: 2 without a positive balance, 1 when ``cap`` cannot meet the minimum.
+
+    ``None`` when the balance passes. Prints why, as ``arm_pack`` does.
+    """
+    if paper_balance is None:
+        print("paper arm requires --paper-balance", flush=True)
+        return 2
+    if paper_balance <= Decimal(0):
+        print("paper-balance must be positive", flush=True)
+        return 2
+    # Cap must be able to meet costmin: rough check uses a floor of
+    # $1 per unit. We don't know the price without a candle feed, so we
+    # require paper_balance * cap / 100 >= 0.5 USD (costmin floor).
+    cash_for_cap = paper_balance * cap / Decimal(100)
+    if cash_for_cap < Decimal("0.5"):
+        print("cap cannot meet the pair minimum", flush=True)
+        return 1
+    return None
+
+
+def armed_record(
+    pack_path: Path,
+    terms: ArmTerms,
+    *,
+    venue: str,
+    mode: str,
+    paper_balance: Decimal | None,
+    requires_license: bool,
+    armed_at_ts: int,
+    pack_bytes: bytes | None = None,
+) -> kb_config.ArmedPack:
+    """The record an arm of ``pack_path`` saves: the sha256 of its bytes, ``terms``, and a new arm number.
+
+    ``save_config`` gives the arm its number (``NEW_ARM_ID``), so it is another
+    run than any earlier arm here, even within the same second.
+    """
+    sha = hashlib.sha256(pack_path.read_bytes() if pack_bytes is None else pack_bytes).hexdigest()
+    return kb_config.ArmedPack(
+        pack_path=str(pack_path),
+        pack_sha256=sha,
+        pack_id=terms.pack_id,
+        pack_version=terms.pack_version,
+        venue=venue,
+        pair=terms.pair,
+        cap=terms.cap,
+        stop=terms.stop,
+        mode=mode,
+        starting_cash=paper_balance if mode == "paper" else None,
+        requires_license=bool(requires_license),
+        armed_at_ts=armed_at_ts,
+        arm_id=kb_config.NEW_ARM_ID,
+    )
+
+
+def arm_pack(
+    pack_path: Path | str,
+    *,
+    venue: str,
+    mode: str,
+    paper_balance: Decimal | None = None,
+    requires_license: bool | None = None,
+    confirm_fn: Callable[[], str] | None = None,
+    key_check: Callable[[str], Any] | None = None,
+    home: Path | None = None,
+    skip_confirm: bool = False,
+) -> int:
+    """Arm a pack on a venue. Returns 0 on success, 1 on refusal, 2 on bad input.
+
+    ``key_check`` is injected so tests don't touch the network. The CLI wires
+    ``cli_keys._probe`` for live attempts that still run key diagnostics.
+
+    ``skip_confirm`` is required for a successful live arm: the web
+    ``live.arm`` path sets it after the operator typed LIVE to grant
+    authorization. Without it, live arm refuses with a workstation-grant
+    message instead of blocking on ``Type LIVE to arm:`` stdin.
+    ``confirm_fn`` is retained for call-site compatibility and is never
+    invoked for live confirmation.
+    """
+    from krellbot.venues.base import WithdrawCapableError
+
+    home = Path(home) if home is not None else kb_paths.home()
+    pack_path = Path(pack_path)
+    terms = read_arm_terms(pack_path, venue=venue, mode=mode)
+    if isinstance(terms, int):
+        return terms
+    pair, pack_id, pack_version, cap, stop = terms.pair, terms.pack_id, terms.pack_version, terms.cap, terms.stop
 
     config = kb_config.load_config(home)
     if kb_config.find_armed(config, venue, pair) is not None:
@@ -341,37 +428,19 @@ def arm_pack(
         requires_license = kb_catalog.requires_license_for(pack_path, home)
 
     if mode == "paper":
-        if paper_balance is None:
-            print("paper arm requires --paper-balance", flush=True)
-            return 2
-        if paper_balance <= Decimal(0):
-            print("paper-balance must be positive", flush=True)
-            return 2
-        # Cap must be able to meet costmin: rough check uses a floor of
-        # $1 per unit. We don't know the price without a candle feed, so we
-        # require paper_balance * cap / 100 >= 0.5 USD (costmin floor).
-        cash_for_cap = paper_balance * cap / Decimal(100)
-        if cash_for_cap < Decimal("0.5"):
-            print("cap cannot meet the pair minimum", flush=True)
-            return 1
+        refused = paper_cash_refusal(paper_balance, cap)
+        if refused is not None:
+            return refused
 
     kb_paths.ensure_layout()
-    sha = hashlib.sha256(pack_path.read_bytes()).hexdigest()
-    armed = kb_config.ArmedPack(
-        pack_path=str(pack_path),
-        pack_sha256=sha,
-        pack_id=pack_id,
-        pack_version=pack_version,
+    armed = armed_record(
+        pack_path,
+        terms,
         venue=venue,
-        pair=pair,
-        cap=cap,
-        stop=stop,
         mode=mode,
-        starting_cash=paper_balance if mode == "paper" else None,
+        paper_balance=paper_balance,
         requires_license=bool(requires_license),
         armed_at_ts=int(_now_seconds()),
-        # save_config numbers it: another run than any earlier arm here, even within the same second.
-        arm_id=kb_config.NEW_ARM_ID,
     )
     if mode == "live":
         # The marker names the build that may manage this arm before the arm
