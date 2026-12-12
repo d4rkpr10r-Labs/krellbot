@@ -748,10 +748,40 @@ class CoinbaseVenue:
         an arm coid plus ``STOP_COID_SUFFIX``, as ``own_stops`` tells them.
         Each counts for what it has left to sell: its size less what it
         executed. A stop whose size or executed size cannot be read counts for
-        nothing. The sum is never more than the ``base`` account's ``hold``,
-        so base that Coinbase leaves available is never counted twice. Another
-        order's hold, such as a sell the person placed or a transfer, is never
-        the arm's.
+        nothing.
+
+        The ``base`` account's ``hold`` goes first to every other sell
+        ``truth`` lists on a ``BASE-QUOTE`` product of ``base`` (``BTC-USD``,
+        ``BTC-EUR``), the person's or another arm's. Each takes what it has
+        left to sell, read as for the arm's stops, so one whose size or
+        executed size cannot be read takes nothing. The arm's stops count for
+        no more than what is left of the hold, so what such a sell has left to
+        sell is not counted as the arm's.
+
+        If those sells have more left to sell than the whole hold, Coinbase is
+        not holding all of it for them: a row still shows base its order has
+        sold, or Coinbase holds nothing for one of them. The hold is then not
+        shared out, and the arm's stops count for no more than all of it, as
+        when no other sell is listed. Taking what those rows say off the hold
+        could count nothing for a stop that holds the whole position, and an
+        entry that is always true would buy again.
+
+        The arm's stops are not told apart from the rest of the hold: a
+        transfer, a buy on a product quoted in ``base``, an order the snapshot
+        does not list (it keeps the OPEN rows of one page) or one whose row it
+        cannot read, and the sells listed when the hold is not shared out.
+        Where Coinbase holds a resting stop's base and each row shows what its
+        order has left, the rest of the hold is at least what the arm's stops
+        have left, so they count all of it. Where Coinbase leaves a stop's
+        base available, the rest of the hold counts as the arm's too, up to
+        what its stops have left to sell, so the arm's base counts twice, as
+        available and as held. Where the arm's stop row still shows base the
+        stop has sold, the rest of the hold counts for base the arm no longer
+        has, up to what that row has left to sell. The caller still bounds
+        what is owned by the journal. Where another sell's row still shows
+        base it has sold, and the sells listed still fit in the hold, as much
+        of that base as the rest of the hold does not cover comes off what the
+        arm's stops count, down to nothing.
 
         Nothing is counted with no ``own``, or with no ``base`` account or more
         than one, since their holds cannot be told apart. Nothing is read or
@@ -761,18 +791,28 @@ class CoinbaseVenue:
         accounts = [balance for balance in truth.balances if balance.asset == base]
         if not wanted or len(accounts) != 1:
             return Decimal(0)
-        left = sum(
-            (
-                _left_to_sell(order)
-                for order in truth.open_orders
-                if order.pair == pair
+
+        def is_own_stop(order: OpenOrder) -> bool:
+            return (
+                order.pair == pair
                 and order.side == "sell"
                 and order.stop_price is not None
                 and _owning_coid(order.coid, wanted) is not None
+            )
+
+        left = sum((_left_to_sell(order) for order in truth.open_orders if is_own_stop(order)), Decimal(0))
+        taken = sum(
+            (
+                _left_to_sell(order)
+                for order in truth.open_orders
+                if not is_own_stop(order) and order.side == "sell" and _product_base(order.pair) == base
             ),
             Decimal(0),
         )
-        return min(left, max(accounts[0].locked, Decimal(0)))
+        hold = max(accounts[0].locked, Decimal(0))
+        if taken and taken <= hold:
+            hold -= taken
+        return min(left, hold)
 
     def raise_stop(self, pair: str, new_stop: Decimal) -> None:
         release_policy.ensure_live_orders_allowed()
@@ -1113,6 +1153,12 @@ def _left_to_sell(order: OpenOrder) -> Decimal:
     if order.filled_qty is None or not order.filled_qty.is_finite() or not order.qty.is_finite():
         return Decimal(0)
     return max(order.qty - order.filled_qty, Decimal(0))
+
+
+def _product_base(product_id: str) -> str | None:
+    """The base currency of a ``BASE-QUOTE`` product id (``BTC`` for ``BTC-USD``), or None for any other id."""
+    base, _, quote = product_id.partition("-")
+    return base if base and quote and "-" not in quote else None
 
 
 def _stop_configured(raw: dict) -> bool:

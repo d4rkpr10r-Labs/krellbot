@@ -2816,9 +2816,12 @@ def _held_by_own_stops(
     Coinbase leaves base that a resting sell holds out of
     ``available_balance``, which its snapshot gives as free. Its
     ``held_by_own_stops`` says how much of that hold the arm's own stops
-    (``_own_order_coids``) have left to sell, never another order's hold.
-    The journal still bounds what is owned. A venue without that method
-    (paper, and Kraken, whose balance counts held base) adds nothing.
+    (``_own_order_coids``) have left to sell, once the other sells the
+    snapshot lists on the base have taken what they have left, if that fits
+    in the hold. The rest of the hold, such as a transfer or an order the
+    snapshot does not list, can still count, up to what those stops have left
+    to sell. The journal still bounds what is owned. A venue without that
+    method (paper, and Kraken, whose balance counts held base) adds nothing.
     """
     held_by = getattr(venue_obj, "held_by_own_stops", None)
     if not callable(held_by):

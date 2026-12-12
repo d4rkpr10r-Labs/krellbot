@@ -1,30 +1,35 @@
-"""Coinbase counts the base the arm's own resting stop holds as the arm's, and no other order's hold.
+"""Coinbase counts the base the arm's own resting stop holds as the arm's.
 
 Coinbase's List Accounts answers each account's ``available_balance`` and its
 ``hold``. Base a resting sell order holds is in ``hold``, not in
 ``available_balance``. The snapshot keeps ``available_balance`` as
 ``Balance.free`` and reads ``hold`` as ``Balance.locked``.
 ``CoinbaseVenue.held_by_own_stops`` says how much of that hold the arm's own
-stops on the pair have left to sell, never more than the hold. A stop is the
-arm's when its ``client_order_id`` is an arm coid, or an arm coid plus
-``_stop``. ``run.tick`` and ``run.close_position`` add this to the free base,
-and what the arm owns stays bounded by its journal. So while the arm's stop
-holds the whole position:
+stops on the pair have left to sell. Every other sell the snapshot lists on
+the base takes what it has left from the hold first, unless together they
+have more left than the whole hold. A stop is the arm's when its
+``client_order_id`` is an arm coid, or an arm coid plus ``_stop``.
+``run.tick`` and ``run.close_position`` add this to the free base, and what
+the arm owns stays bounded by its journal, however much its stop holds. So
+while the arm's stop holds the whole position:
 
 * no second entry is sent;
 * an exit cancels the stop and then sells;
 * Close sells the strategy's quantity.
 
-A sell the person placed by hand, or a hold that no order explains, never
-counts. Quote cash stays ``available_balance``.
+What a sell the person placed by hand holds never counts while List Orders
+lists it and the sells listed fit in the hold, and a hold that no order
+explains never counts while no stop of the arm's is listed. Quote cash stays
+``available_balance``.
 
 The account below answers as Coinbase documents List Accounts, List Orders,
 List Fills, Create Order and Cancel Orders. Reading a resting stop-limit
 sell's base as ``hold``, and as not in ``available_balance``, is how this
 file reads those fields' documented meaning; nothing here checks it against
-the live API. One test covers the other reading, where Coinbase would leave
-a stop's base available. The release gate is patched in-process
-(``live_capable_release``); ``PAPER_ONLY_RELEASE`` stays True.
+the live API. The tests that set ``holds_stops`` False cover the other
+reading, where Coinbase would leave a stop's base available. The release gate
+is patched in-process (``live_capable_release``); ``PAPER_ONLY_RELEASE`` stays
+True.
 """
 
 from __future__ import annotations
@@ -94,6 +99,11 @@ ALWAYS = {
 }
 FLAT = ("10", "10", "10", "10")  # the entry is true on bar 3, as on every bar
 DCA_STOP = "8.5"  # 15% under the close of 10: the stop the entry rested, which no bar raises
+
+# The entry coid of another pack's arm, on BTC-USDC: its stops share the BTC account with this arm's.
+ANOTHER_ARM = run.coid_for(
+    pack_id="another-pack", pack_version=VERSION, venue="coinbase", pair="BTC-USDC", bar_ts=ENTRY_BAR, intent="entry"
+)
 
 
 def _candle(i: int, close: str) -> Candle:
@@ -170,7 +180,11 @@ class _Account(FakeCoinbaseTransport):
     working sell has left to sell is held, and so is the quote a working
     limit buy would spend. With ``holds_stops`` False, Coinbase holds nothing
     for a resting stop and its base stays available. ``other_holds`` adds a
-    hold that no order explains, such as a pending transfer.
+    hold that no order explains, such as a pending transfer. ``behind`` names
+    the client order ids whose row List Orders still shows as it was, though
+    the order executed in full and Coinbase holds nothing for it any more.
+    ``unread_executed`` names those whose row List Orders gives without its
+    ``filled_size``, while Coinbase holds what they have left.
 
     List Orders applies the ``product_ids``, ``order_status`` and
     ``order_ids`` filters. List Fills shows ``fill_rows``. Create Order rests
@@ -188,6 +202,8 @@ class _Account(FakeCoinbaseTransport):
         self.fill_rows: list[dict] = []
         self.other_holds: dict[str, Decimal] = {}
         self.holds_stops = True
+        self.behind: set[str] = set()
+        self.unread_executed: set[str] = set()
 
     def cancel_rows(self) -> list[dict]:
         return self.rows
@@ -196,7 +212,7 @@ class _Account(FakeCoinbaseTransport):
         """What Coinbase holds of ``currency``: what working orders have left, and ``other_holds``."""
         held = self.other_holds.get(currency, Decimal(0))
         for row in self.rows:
-            if row["status"] in FINAL:
+            if row["status"] in FINAL or row["client_order_id"] in self.behind:
                 continue
             base, _, quote = row["product_id"].partition("-")
             [(kind, box)] = row["order_configuration"].items()
@@ -238,6 +254,9 @@ class _Account(FakeCoinbaseTransport):
                 for row in self.rows
                 if all(row[field] in query[name] for name, field in LIST_ORDERS_FILTERS if name in query)
             ]
+            for row in rows:
+                if row["client_order_id"] in self.unread_executed:
+                    row.pop("filled_size", None)
             return {"orders": rows, "has_next": False, "cursor": ""}
         if "orders/historical/fills" in url:
             self.calls.append(RecordedCall(method="GET", url=url, headers=dict(headers)))
@@ -581,6 +600,86 @@ def test_nothing_counts_without_a_readable_sell_stop_and_one_base_account(stop_f
     assert held == 0
 
 
+@pytest.mark.parametrize(
+    ("theirs", "hold", "counted"),
+    [
+        # A sell of the person's on a BTC product takes what it has left first.
+        pytest.param({"stop_price": None}, "2.5", "0.5", id="coinbase-holds-both"),
+        pytest.param({"stop_price": None}, "2", "0", id="the-hold-is-all-theirs"),
+        pytest.param({"pair": "BTC-EUR", "stop_price": None}, "2", "0", id="another-quote-of-the-base"),
+        pytest.param({"filled_qty": Decimal("1.5")}, "1", "0.5", id="theirs-part-executed"),
+        pytest.param({"filled_qty": Decimal("1.5")}, "0.5", "0", id="theirs-part-executed-all-theirs"),
+        pytest.param({"filled_qty": THEIRS}, "0.5", "0.5", id="theirs-fully-executed"),
+        # One that has more left than the whole hold: the hold is not shared out, as with no other sell.
+        pytest.param({"qty": Decimal(5)}, "2", "0.5", id="theirs-more-than-the-whole-hold"),
+        pytest.param({"qty": Decimal(5)}, "0.25", "0.25", id="theirs-more-than-a-hold-short-of-the-stop"),
+        # One whose size or executed size cannot be read takes nothing, as the arm's own stop would count nothing.
+        pytest.param({"filled_qty": None}, "2.2", "0.5", id="theirs-executed-unread"),
+        pytest.param({"qty": Decimal("NaN")}, "3", "0.5", id="theirs-size-unread"),
+        # An order that is not a sell on a BASE-QUOTE product of BTC takes nothing; 1.7 more is held for a transfer.
+        pytest.param({"side": "buy", "stop_price": None}, "2.2", "0.5", id="a-buy"),
+        pytest.param({"pair": "ETH-USD"}, "2.2", "0.5", id="another-base"),
+        pytest.param({"pair": "BTC-PERP-INTX"}, "2.2", "0.5", id="not-a-base-quote-product"),
+        pytest.param({"pair": ""}, "2.2", "0.5", id="no-product"),
+    ],
+)
+def test_the_hold_goes_first_to_every_other_sell_listed_on_the_base(theirs, hold, counted):
+    """The arm's stop has 0.5 left to sell; an order of the person's rests beside it, a stop for 2 unless named."""
+    entry_coid = _coid("entry", ENTRY_BAR)
+    their_order = OpenOrder(
+        **{
+            "id": "order-theirs",
+            "coid": "my-own-order",
+            "pair": PAIR,
+            "side": "sell",
+            "qty": THEIRS,
+            "stop_price": Decimal(5),
+            "filled_qty": Decimal(0),
+            **theirs,
+        }
+    )
+    truth = Truth(
+        balances=[Balance(BASE, free=Decimal(0), locked=Decimal(hold))],
+        open_orders=[_own_stop(entry_coid), their_order],
+    )
+
+    held = _venue(FakeCoinbaseTransport()).held_by_own_stops(truth, PAIR, base=BASE, own={entry_coid})
+
+    assert held == Decimal(counted)
+
+
+def test_a_hold_no_order_explains_adds_nothing_to_what_the_arms_stop_has_left():
+    """Coinbase holds 1 BTC for a transfer, beside the 0.3 the arm's stop has left of its 0.5.
+    An order under the arm's coid on ETH-USD is no stop of the arm's on BTC-USD."""
+    entry_coid = _coid("entry", ENTRY_BAR)
+    truth = Truth(
+        balances=[Balance(BASE, free=Decimal(0), locked=Decimal("1.3"))],
+        open_orders=[
+            _own_stop(entry_coid, filled_qty=Decimal("0.2")),
+            _own_stop(entry_coid, id="order-eth-stop", pair="ETH-USD", qty=Decimal(1)),
+        ],
+    )
+
+    held = _venue(FakeCoinbaseTransport()).held_by_own_stops(truth, PAIR, base=BASE, own={entry_coid})
+
+    assert held == Decimal("0.3")
+
+
+def test_another_arms_stop_on_another_quote_keeps_its_own_hold():
+    """This arm's stop rests on BTC-USD for 0.5; another pack's rests on BTC-USDC for 0.7."""
+    mine = _coid("entry", ENTRY_BAR)
+    other_stop = _own_stop(ANOTHER_ARM, id="order-other-arm-stop", pair="BTC-USDC", qty=Decimal("0.7"))
+    venue = _venue(FakeCoinbaseTransport())
+
+    def held(hold: str, pair: str, own: str) -> Decimal:
+        truth = Truth(balances=[Balance(BASE, Decimal(0), Decimal(hold))], open_orders=[_own_stop(mine), other_stop])
+        return venue.held_by_own_stops(truth, pair, base=BASE, own={own})
+
+    assert held("1.2", PAIR, mine) == QTY
+    assert held("1.2", "BTC-USDC", ANOTHER_ARM) == Decimal("0.7")
+    assert held("0.7", PAIR, mine) == 0, "this arm's stop sold and still shows resting: the hold is the other arm's"
+
+
 # ---- while the arm's stop holds the whole position ----------------------------------------
 
 
@@ -597,6 +696,51 @@ def test_no_second_entry_is_sent_while_the_arms_stop_holds_the_whole_position(li
 
     assert account.sent() == [], "no entry, no second stop, no edit of the arm's stop"
     assert account.status_of(entry_coid + "_stop") == "OPEN"
+
+
+def test_no_second_entry_is_sent_when_another_sells_row_does_not_say_what_it_executed(live_env):
+    """The arm's stop holds all of it. The person's limit sell of 2 executed 1.5, so Coinbase holds
+    0.5 for it, but its row does not say what it executed: it takes none of the hold."""
+    entry_coid = _entered(live_env, ALWAYS)
+    their_sell = _limit_row("my-limit-sell", "SELL", THEIRS, "20") | {"filled_size": "1.5"}
+    account = _Account(
+        totals={BASE: QTY + Decimal("0.5")},
+        rows=[_entry_row(entry_coid), _stop_row(entry_coid + "_stop", QTY, stop=DCA_STOP), their_sell],
+    )
+    account.unread_executed.add("my-limit-sell")
+    assert (account.available(BASE), account.held(BASE)) == (0, QTY + Decimal("0.5"))
+
+    assert _tick(live_env, account, FLAT) == 0
+
+    detail = _record_at(live_env, _bar_ts(FLAT))["detail"]
+    assert (detail["reason"], detail["entry_qty"], _owned_after(live_env, FLAT)) == ("entry", "0", QTY)
+    assert account.sent() == [], "no entry and no second stop"
+
+
+@pytest.mark.parametrize(
+    "their_row",
+    [
+        pytest.param(_limit_row("my-limit-sell", "SELL", THEIRS, "20"), id="the-persons-limit-sell"),
+        pytest.param(_stop_row(ANOTHER_ARM + "_stop", Decimal("0.7"), product_id="BTC-USDC"), id="another-arms-stop"),
+    ],
+)
+def test_no_second_entry_is_sent_while_another_sells_row_still_shows_base_it_sold(live_env, their_row):
+    """The arm's stop holds all of it. Another sell on BTC executed in full and its base left the
+    account, but List Orders still shows it resting with nothing executed. That row says more is
+    left than the account holds in all, so the hold is not shared out."""
+    entry_coid = _entered(live_env, ALWAYS)
+    account = _Account(
+        totals={BASE: QTY},
+        rows=[_entry_row(entry_coid), _stop_row(entry_coid + "_stop", QTY, stop=DCA_STOP), their_row],
+    )
+    account.behind.add(their_row["client_order_id"])
+    assert (account.available(BASE), account.held(BASE)) == (0, QTY)
+
+    assert _tick(live_env, account, FLAT) == 0
+
+    detail = _record_at(live_env, _bar_ts(FLAT))["detail"]
+    assert (detail["reason"], detail["entry_qty"], _owned_after(live_env, FLAT)) == ("entry", "0", QTY)
+    assert account.sent() == [], "no entry and no second stop"
 
 
 @WAYS_OUT
@@ -660,6 +804,36 @@ def test_only_what_the_arms_own_stop_has_left_counts_when_another_sell_holds_bas
     assert account.sent() == []
 
 
+def _stop_enlarged_for_theirs(entry_coid: str) -> _Account:
+    """The person enlarged the arm's stop to cover their own 2 BTC too: it holds 2.5, and the journal says 0.5."""
+    account = _Account(
+        totals={BASE: QTY + THEIRS}, rows=[_entry_row(entry_coid), _stop_row(entry_coid + "_stop", QTY + THEIRS)]
+    )
+    assert (account.available(BASE), account.held(BASE)) == (0, QTY + THEIRS)
+    return account
+
+
+def test_the_arm_owns_no_more_than_its_journal_however_much_its_stop_holds(live_env):
+    entry_coid = _entered(live_env)
+    account = _stop_enlarged_for_theirs(entry_coid)
+
+    assert _tick(live_env, account, HOLD) == 0
+
+    assert _owned_after(live_env, HOLD) == QTY
+    assert account.sent() == []
+
+
+@WAYS_OUT
+def test_an_exit_or_close_sells_only_what_the_journal_records_when_the_arms_stop_holds_more(live_env, way_out):
+    entry_coid = _entered(live_env)
+    account = _stop_enlarged_for_theirs(entry_coid)
+
+    _sell_out(live_env, account, way_out)
+
+    assert account.sent() == [("cancel", [f"order-{entry_coid}_stop"]), ("sell", QTY)]
+    assert account.totals[BASE] == THEIRS, "the person's 2 BTC stays"
+
+
 @pytest.mark.parametrize("held_for", ["their_sell", "transfer"])
 def test_base_held_for_anything_but_the_arms_own_stop_is_never_the_arms(live_env, held_for):
     """The arm's stop sold all of it. No fill lists that sale yet, so the journal still says
@@ -681,6 +855,29 @@ def test_base_held_for_anything_but_the_arms_own_stop_is_never_the_arms(live_env
 
     assert _close(live_env, account).code == "nothing_to_close"
     assert account.sent() == [], "nothing is re-protected, cancelled or sold"
+
+
+def test_a_stop_still_listed_after_it_sold_counts_none_of_another_sells_hold(live_env):
+    """The arm's stop sold all of it. No fill lists that sale yet, so the journal still says 0.5,
+    and List Orders still shows the stop resting with nothing executed. Coinbase holds only the
+    person's 2 BTC, for the stop they placed."""
+    entry_coid = _entered(live_env)
+    account = _Account(
+        totals={BASE: THEIRS},
+        rows=[
+            _entry_row(entry_coid),
+            _stop_row(entry_coid + "_stop", QTY),
+            _stop_row("my-own-stop", THEIRS, stop="5"),
+        ],
+    )
+    account.behind.add(entry_coid + "_stop")
+    assert (account.available(BASE), account.held(BASE)) == (0, THEIRS)
+
+    assert _tick(live_env, account, HOLD) == 0
+    assert _owned_after(live_env, HOLD) == 0
+
+    assert _close(live_env, account).code == "nothing_to_close"
+    assert account.sent() == [], "nothing is cancelled or sold"
 
 
 def test_a_stop_the_tick_repaired_still_counts_once_it_holds_the_position(live_env):
@@ -710,6 +907,27 @@ def test_a_stop_whose_base_coinbase_leaves_available_is_not_counted_twice(live_e
     _sell_out(live_env, account, way_out)
 
     assert account.sent() == [("cancel", [f"order-{entry_coid}_stop"]), ("sell", QTY)]
+
+
+@WAYS_OUT
+@pytest.mark.parametrize("product", [PAIR, "BTC-EUR"])
+def test_a_sell_of_the_persons_that_coinbase_holds_is_not_taken_for_the_arms_stop(live_env, way_out, product):
+    """Should Coinbase hold nothing for a resting stop, the arm's base stays available, and all the
+    account holds is for a limit sell the person placed, on this product or another quote of BTC."""
+    entry_coid = _entered(live_env)
+    their_sell = _limit_row("my-limit-sell", "SELL", THEIRS, "20") | {"product_id": product}
+    account = _Account(
+        totals={BASE: QTY + THEIRS},
+        rows=[_entry_row(entry_coid), _stop_row(entry_coid + "_stop", QTY), their_sell],
+    )
+    account.holds_stops = False
+    assert (account.available(BASE), account.held(BASE)) == (QTY, THEIRS)
+
+    _sell_out(live_env, account, way_out)
+
+    assert account.sent() == [("cancel", [f"order-{entry_coid}_stop"]), ("sell", QTY)]
+    assert account.status_of("my-limit-sell") == "OPEN"
+    assert (account.totals[BASE], account.held(BASE)) == (THEIRS, THEIRS), "the person's base stays, held as before"
 
 
 def test_quote_cash_for_an_entry_stays_the_available_balance(live_env):
