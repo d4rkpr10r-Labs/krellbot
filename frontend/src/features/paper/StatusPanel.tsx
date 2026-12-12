@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import {
   exactTitle,
@@ -54,6 +54,13 @@ import {
 // M31.12: how long the paper position has been held.
 import type { PlainTime, TimeOptions } from "../../components/format/timeFormat";
 import type { PaperPositionAge } from "./client";
+// M32.5: the fee Krellbot assumes on the picked venue, from the engine's venue matrix.
+import { formatVenueName } from "../../components/format/marketName";
+import {
+  subscribeVenueCapabilityMatrix,
+  venueCapabilityMatrixRead,
+  type VenueMatrixRead,
+} from "../../markets/qualifiedLiveVenues";
 
 export type {
   PaperArmDraftSummary,
@@ -1515,6 +1522,57 @@ function formatRevisionOptionLabel(row: PaperArmDraftSummary): string {
   return `${shortId}${pairSuffix}`;
 }
 
+// ---- M32.5: the fee Krellbot assumes on the picked venue -------------------
+
+const VENUE_FEE_ID = "paper-arm-venue-fee";
+
+/** Whole basis points as exact percent text, in integer steps: 40 → "0.40", 120 → "1.20", 0 → "0.00". */
+function bpsPercentText(bps: number): string {
+  const hundredths = bps % 100;
+  return `${(bps - hundredths) / 100}.${String(hundredths).padStart(2, "0")}`;
+}
+
+/** The engine's note as a sentence: "fee-token discount not applied" → "Fee-token discount not applied." */
+function noteSentence(note: string): string {
+  const text = note.trim();
+  const sentence = `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+}
+
+/**
+ * What the venue picker says about the taker fee Krellbot assumes on
+ * `venue`, read from the engine's venue capability matrix
+ * (`fee_assumption`): the fee the paper engine charges on every simulated
+ * buy and sell, and a backtest's fee when it sets none of its own. It is
+ * Krellbot's assumption, never what the exchange charges. Where there is no
+ * figure, none is shown: "not listed" when the engine lists no fee for the
+ * venue or has no record of it, "could not be read" when the read failed.
+ * Null, saying nothing, before the matrix is read and when the engine's
+ * answer carries no fee fields.
+ */
+function venueFeeAssumptionSentence(venue: string, read: VenueMatrixRead): string | null {
+  const name = formatVenueName(venue);
+  if (read.state === "unread") {
+    return null;
+  }
+  if (read.state === "failed") {
+    return `The fee Krellbot assumes for ${name} could not be read.`;
+  }
+  const record = read.matrix.venues.find((candidate) => candidate.venue === venue);
+  if (record !== undefined && record.fee_assumption === undefined) {
+    return null;
+  }
+  const fee = record?.fee_assumption;
+  if (fee === undefined || fee.taker_bps === null) {
+    return `The fee Krellbot assumes for ${name} is not listed.`;
+  }
+  const note = fee.note !== null && fee.note.trim() !== "" ? ` ${noteSentence(fee.note)}` : "";
+  return (
+    `Krellbot assumes a ${bpsPercentText(fee.taker_bps)}% taker fee (${fee.taker_bps} bps) on every ${name} ` +
+    `buy and sell in paper runs, and by default in backtests.${note} The fee ${name} charges you may differ.`
+  );
+}
+
 /**
  * The paper arm form: pick an existing owned, runnable revision, enter a
  * paper balance and arm it through the authenticated ``paper.arm``
@@ -1658,6 +1716,12 @@ function ArmForm({
       submit.focus();
     }
   });
+
+  // M32.5: the fee Krellbot assumes on the picked venue. Subscribed to the
+  // workstation's read of the venue matrix, so a read that lands after the
+  // form renders shows at once.
+  const venueMatrix = useSyncExternalStore(subscribeVenueCapabilityMatrix, venueCapabilityMatrixRead);
+  const venueFee = venueFeeAssumptionSentence(venue, venueMatrix);
 
   if (!canArm) {
     // A legacy injected client without the arm surface: say so instead
@@ -1909,6 +1973,7 @@ function ArmForm({
                 className="kbot-paper-status__select"
                 data-testid="paper-arm-venue"
                 value={venue}
+                aria-describedby={venueFee !== null ? VENUE_FEE_ID : undefined}
                 onChange={(event) => {
                   setVenue(event.target.value);
                 }}
@@ -1946,6 +2011,11 @@ function ArmForm({
               />
             </label>
           </div>
+          {venueFee !== null ? (
+            <p id={VENUE_FEE_ID} data-testid="paper-arm-venue-fee">
+              {venueFee}
+            </p>
+          ) : null}
           {selectedDraft ? (
             <p data-testid="paper-market-availability">
               {selectedPair

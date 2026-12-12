@@ -38,6 +38,17 @@ export type VenueStop = {
   expiry_seconds: number | null;
 };
 
+/**
+ * The taker fee the engine assumes on the venue (M32.5,
+ * `application/paper._PAPER_TAKER_BPS`): charged on every simulated paper buy
+ * and sell, and a backtest's fee when it sets none. Whole basis points, with
+ * the engine's note; both null when the engine lists no fee for the venue.
+ */
+export type VenueFeeAssumption = {
+  taker_bps: number | null;
+  note: string | null;
+};
+
 /** One venue's record. Each field is membership in one engine registry. */
 export type VenueCapability = {
   venue: string;
@@ -72,6 +83,8 @@ export type VenueCapability = {
     web_live_arm: boolean;
   };
   stop: VenueStop;
+  /** Absent when the engine's answer carries no fee fields. */
+  fee_assumption?: VenueFeeAssumption;
 };
 
 export type VenueCapabilityMatrix = {
@@ -130,6 +143,22 @@ function adaptStop(value: unknown): VenueStop | null {
   return { capability, mechanism, qualification, limit_buffer_bps, expiry_seconds };
 }
 
+/** Whole basis points that a number holds exactly: never a fraction, text, or past the safe integers. */
+function wholeBpsOrNull(value: unknown): value is number | null {
+  return value === null || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+}
+
+function adaptFeeAssumption(value: unknown): VenueFeeAssumption | null {
+  if (!isFields(value)) {
+    return null;
+  }
+  const { taker_bps, note } = value;
+  if (!wholeBpsOrNull(taker_bps) || !stringOrNull(note)) {
+    return null;
+  }
+  return { taker_bps, note };
+}
+
 function adaptRecord(value: unknown): VenueCapability | null {
   if (!isFields(value)) {
     return null;
@@ -141,6 +170,7 @@ function adaptRecord(value: unknown): VenueCapability | null {
   const preflight = booleans(value.preflight, ["supported", "web_live_arm"] as const);
   const data = value.public_data;
   const stop = adaptStop(value.stop);
+  const fee = value.fee_assumption === undefined ? undefined : adaptFeeAssumption(value.fee_assumption);
   if (
     typeof venue !== "string" ||
     venue === "" ||
@@ -151,6 +181,7 @@ function adaptRecord(value: unknown): VenueCapability | null {
     keys === null ||
     preflight === null ||
     stop === null ||
+    fee === null ||
     !isFields(data) ||
     typeof data.scheduled !== "boolean" ||
     !stringOrNull(data.host)
@@ -167,12 +198,14 @@ function adaptRecord(value: unknown): VenueCapability | null {
     keys,
     preflight,
     stop,
+    ...(fee === undefined ? {} : { fee_assumption: fee }),
   };
 }
 
 /**
  * The matrix, when `raw` has the documented shape; otherwise null. Fields
- * this build does not know are ignored. One malformed or repeated record
+ * this build does not know are ignored, and a record without
+ * `fee_assumption` reads without one. One malformed or repeated record
  * fails the whole read, so no screen answers from part of it.
  */
 export function adaptVenueCapabilityMatrix(raw: unknown): VenueCapabilityMatrix | null {
