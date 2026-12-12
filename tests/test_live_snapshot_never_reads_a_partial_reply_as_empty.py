@@ -3,26 +3,33 @@
 ``snapshot()`` is the account read every live tick and close starts from:
 balances, open orders and recent fills, three lists each venue answers
 separately. A reply that does not carry its list, carries it as another type,
-lists a row the adapter cannot read, or gives an amount that is not a finite
-number, is a snapshot krellbot cannot read. ``snapshot()`` raises, and nothing
-is decided from it: no such reply reads as an empty list, or as the list
-without that row, so a resting stop never reads as missing, nor base the
-account holds as none.
+lists a row the adapter cannot read, or gives an amount, or a trade's or a
+fill's time, that is not a finite number, is a snapshot krellbot cannot read.
+``snapshot()`` raises, and nothing is decided from it: no such reply reads as
+an empty list, or as the list without that row, so a resting stop never reads
+as missing, nor base the account holds as none.
 
 * Kraken: Get Account Balance's ``result``, Get Open Orders' ``open`` and Get
-  Trades History's ``trades``, each an object.
+  Trades History's ``trades``, each an object. A trade needs a ``time``.
 * Coinbase: List Accounts' ``accounts``, List Orders' ``orders`` and List
   Fills' ``fills``, each a list. The snapshot reads List Orders for
   ``order_status=OPEN`` page by page while ``has_next`` is true, and refuses
   a page that does not say whether the list goes on, one that goes on without
   a ``cursor`` or with a ``cursor`` an earlier page gave, and a list that
-  still goes on after five pages.
+  still goes on after five pages. Every List Orders read that pages sends
+  the ``cursor`` back percent-encoded, as one query value. Of its rows the
+  snapshot reads only the OPEN ones, and leaves out an OPEN buy it cannot
+  size whose ``order_configuration`` names no stop, since no reader of its
+  open orders counts such a buy; any other OPEN row it cannot size is
+  refused. On the arm's own product the read of the arm's stops still
+  refuses such a buy, so a close, an exit's cancel or a raise sends nothing
+  while it rests. A fill whose ``trade_time`` is in RFC 3339 is still read.
 
-A tick stops on the refusal before anything is sent, journaled or saved, and
-releases its lock; a close answers ``venue_unavailable`` before it reads,
-cancels or sells anything else. An empty list still reads as empty, and a
-healthy reply reads exactly as before, with one request per list (per page,
-for List Orders). The read of the arm's own stops refuses a repeated
+A tick whose first read is refused stops before anything is sent, journaled
+or saved, and releases its lock; a close answers ``venue_unavailable`` before
+it reads, cancels or sells anything else. An empty list still reads as empty,
+and a healthy reply reads exactly as before, with one request per list (per
+page, for List Orders). The read of the arm's own stops refuses a repeated
 ``cursor`` at the page that repeats it, as the snapshot does.
 
 The adapters run over fake transports that answer as the venues document:
@@ -35,6 +42,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import http.client
 import json
 import re
 import urllib.parse
@@ -290,6 +298,68 @@ def _orders_page(rows: list, *, cursor: str = "") -> dict:
     return {"orders": rows, "sequence": "0", "has_next": bool(cursor), "cursor": cursor}
 
 
+def _without(row: dict, *keys: str) -> dict:
+    """``row`` without ``keys``, as a reply that does not carry them."""
+    return {key: value for key, value in row.items() if key not in keys}
+
+
+SIZED_BY_QUOTE_TYPES = {
+    "limit_limit_gtc": "LIMIT",
+    "market_market_ioc": "MARKET",
+    "stop_limit_stop_limit_gtc": "STOP_LIMIT",
+    "trigger_bracket_gtc": "BRACKET",
+}
+
+
+def _sized_by_quote(
+    *, product_id: str = "ETH-USD", side: object = "BUY", box: str = "limit_limit_gtc", base_size: object = ""
+) -> dict:
+    """An OPEN order the person sized in the quote currency: ``quote_size`` set, ``base_size`` empty or null.
+
+    ``box`` is the ``order_configuration`` key, the order's type. Whether List
+    Orders writes such an order's ``base_size`` as an empty string, as null or
+    not at all (the size then reads from ``filled_size``) is not checked
+    against Coinbase's API.
+    """
+    config: dict[str, object] = {"quote_size": "100.00", "base_size": base_size}
+    if box != "market_market_ioc":
+        config["limit_price"] = "2000.00"
+    if box == "stop_limit_stop_limit_gtc":
+        config.update(stop_price="1900.00", stop_direction="STOP_DIRECTION_STOP_DOWN")
+    if box == "trigger_bracket_gtc":
+        config["stop_trigger_price"] = "1900.00"
+    return {
+        "order_id": f"order-person-{product_id}",
+        "client_order_id": "person-sized-by-quote",
+        "product_id": product_id,
+        "side": side,
+        "status": "OPEN",
+        "order_type": SIZED_BY_QUOTE_TYPES[box],
+        "filled_size": "0",
+        "order_configuration": {box: config},
+    }
+
+
+def _on_products(page: object, products: list[str]) -> object:
+    """``page`` as List Orders answers it when asked for ``product_ids``: only the rows on those products."""
+    rows = page.get("orders") if isinstance(page, dict) else None
+    if not isinstance(rows, list):
+        return page
+    return {**page, "orders": [row for row in rows if not isinstance(row, dict) or row.get("product_id") in products]}
+
+
+def _sendable(url: str) -> None:
+    """Raise what ``http.client`` raises before sending a request line it cannot send.
+
+    ``putrequest`` refuses a space or a control character with ``InvalidURL``
+    and encodes the line as ASCII, so a character outside it raises
+    ``UnicodeEncodeError``. Nothing is sent either way.
+    """
+    if re.search(r"[\x00-\x20\x7f]", url):
+        raise http.client.InvalidURL(f"URL can't contain control characters. {url!r}")
+    url.encode("ascii")
+
+
 def _coinbase_fill(**fields: object) -> dict:
     """The entry's List Fills row, which names its order by ``order_id`` only, with ``fields`` changed."""
     return {
@@ -328,11 +398,13 @@ class _CoinbaseAccount(FakeCoinbaseTransport):
     test swaps one for the shape under test. With ``open_pages`` that List
     Orders read answers those pages in turn, one per request; an exception
     among them is raised as a failed request raises. The read of the
-    product's resting orders (``own_stops``) lists what the snapshot's read
-    does, or, with ``stop_pages``, answers those pages the same way. Reading
-    past the last page served fails the test. List Orders through
-    ``order_ids`` shows the entry's record. Every other call answers as
-    ``FakeCoinbaseTransport`` does. All are recorded.
+    product's resting orders (``own_stops``) lists the rows of the snapshot's
+    read on that product, or, with ``stop_pages``, answers those pages the
+    same way. Reading past the last page served fails the test. List Orders
+    through ``order_ids`` shows the entry's record. Every other call answers
+    as ``FakeCoinbaseTransport`` does. All are recorded. A URL that
+    ``http.client`` could not send raises as it would (``_sendable``), and
+    is not recorded.
     """
 
     venue, pair, entry = "coinbase", C_PAIR, C_ENTRY
@@ -350,6 +422,7 @@ class _CoinbaseAccount(FakeCoinbaseTransport):
         self._served = {"open": 0, "stops": 0}
 
     def get(self, url: str, headers: dict[str, str]) -> object:
+        _sendable(url)
         split = urllib.parse.urlsplit(url)
         query = urllib.parse.parse_qs(split.query)
         if split.path == C_ACCOUNTS:
@@ -370,7 +443,9 @@ class _CoinbaseAccount(FakeCoinbaseTransport):
         if kind == "records":
             return _orders_page([self.records[oid] for oid in query["order_ids"] if oid in self.records])
         if kind == "stops":
-            return self.replies["orders"] if self.stop_pages is None else self._page("stops", self.stop_pages)
+            if self.stop_pages is not None:
+                return self._page("stops", self.stop_pages)
+            return _on_products(self.replies["orders"], query["product_ids"])
         if kind == "orders" and self.open_pages is not None:
             return self._page("open", self.open_pages)
         return self.replies[kind]
@@ -554,6 +629,14 @@ def _kraken_shapes() -> list:
         _shape("kraken", "recent_fills", "row_not_an_object", _kraken_trades("buy"), K_TRADE_ROW),
         _shape("kraken", "recent_fills", "unreadable_row", _kraken_trades(_kraken_trade(vol="five")), K_TRADE_ROW),
         _shape("kraken", "recent_fills", "non_finite", _kraken_trades(_kraken_trade(price="NaN")), K_TRADE_ROW),
+        _shape("kraken", "recent_fills", "no_price", _kraken_trades(_without(_kraken_trade(), "price")), K_TRADE_ROW),
+        _shape("kraken", "recent_fills", "non_finite_vol", _kraken_trades(_kraken_trade(vol="Infinity")), K_TRADE_ROW),
+        _shape("kraken", "recent_fills", "no_time", _kraken_trades(_without(_kraken_trade(), "time")), K_TRADE_ROW),
+        _shape("kraken", "recent_fills", "time_not_a_number", _kraken_trades(_kraken_trade(time="NaN")), K_TRADE_ROW),
+        _shape("kraken", "recent_fills", "time_infinite", _kraken_trades(_kraken_trade(time="Infinity")), K_TRADE_ROW),
+        _shape(
+            "kraken", "recent_fills", "time_too_large", _kraken_trades(_kraken_trade(time="1E+999999")), K_TRADE_ROW
+        ),
     ]
 
 
@@ -604,6 +687,27 @@ def _coinbase_shapes() -> list:
         ),
         _shape("coinbase", "open_orders", "unreadable_row", _orders_page([_arm_stop("lots"), stops[1]]), C_ORDER_ROW),
         _shape("coinbase", "open_orders", "non_finite", _orders_page([_arm_stop("Infinity"), stops[1]]), C_ORDER_ROW),
+        # An OPEN row without a size that could be a stop or a sell: only a buy that names no stop is left out.
+        *(
+            _shape("coinbase", "open_orders", name, _orders_page([*stops, row]), C_ORDER_ROW)
+            for name, row in [
+                ("sell_sized_by_quote", _sized_by_quote(side="SELL")),
+                (
+                    "sell_of_null_size_on_the_arms_product",
+                    _sized_by_quote(product_id=C_PAIR, side="SELL", base_size=None),
+                ),
+                ("stop_buy_sized_by_quote", _sized_by_quote(box="stop_limit_stop_limit_gtc")),
+                ("trigger_buy_sized_by_quote", _sized_by_quote(box="trigger_bracket_gtc")),
+                ("buy_without_a_configuration", _without(_sized_by_quote(), "order_configuration", "filled_size")),
+                (
+                    "buy_of_an_empty_configuration",
+                    {**_without(_sized_by_quote(), "filled_size"), "order_configuration": {}},
+                ),
+                ("no_side_sized_by_quote", _without(_sized_by_quote(), "side")),
+                ("null_side_sized_by_quote", _sized_by_quote(side=None)),
+                ("unknown_side_sized_by_quote", _sized_by_quote(side="UNKNOWN_ORDER_SIDE")),
+            ]
+        ),
         _shape("coinbase", "recent_fills", "missing_list", {"cursor": ""}, C_FILL_LIST),
         _shape("coinbase", "recent_fills", "wrong_type", {"fills": {"fill-entry": _coinbase_fill()}}, C_FILL_LIST),
         _shape("coinbase", "recent_fills", "error_body", error, C_FILL_LIST),
@@ -611,6 +715,16 @@ def _coinbase_shapes() -> list:
         _shape("coinbase", "recent_fills", "row_not_an_object", {"fills": ["fill-entry"], "cursor": ""}, C_FILL_ROW),
         _shape("coinbase", "recent_fills", "unreadable_row", {"fills": [_coinbase_fill(size="lots")]}, C_FILL_ROW),
         _shape("coinbase", "recent_fills", "non_finite", {"fills": [_coinbase_fill(price="NaN")]}, C_FILL_ROW),
+        _shape("coinbase", "recent_fills", "no_price", {"fills": [_without(_coinbase_fill(), "price")]}, C_FILL_ROW),
+        _shape("coinbase", "recent_fills", "non_finite_size", {"fills": [_coinbase_fill(size="Infinity")]}, C_FILL_ROW),
+        *(
+            _shape("coinbase", "recent_fills", name, {"fills": [_coinbase_fill(trade_time=time)]}, C_FILL_ROW)
+            for name, time in [
+                ("time_not_a_number", "NaN"),
+                ("time_infinite", "Infinity"),
+                ("time_too_large", "1E+999999"),
+            ]
+        ),
     ]
 
 
@@ -624,7 +738,7 @@ SHAPES = pytest.mark.parametrize(
 
 @pytest.fixture
 def live_home(home, monkeypatch, fresh_keyring, live_capable_release):
-    """An isolated ``KRELLBOT_HOME`` where a live tick may run: the fake keyring, live enabled, the release gate patched."""
+    """An isolated ``KRELLBOT_HOME`` for a live tick: the fake keyring, live enabled, the release gate patched."""
     monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
     return home
 
@@ -836,6 +950,88 @@ def test_a_healthy_coinbase_snapshot_reads_each_list_once(fills):
     assert account.requests() == C_READS + ([C_LOOKUP] if fills else [])
 
 
+# ---- Coinbase: the open rows the snapshot keeps --------------------------------------------
+
+PLAIN_BUYS_IT_CANNOT_SIZE = [
+    pytest.param(_sized_by_quote(), id="limit_buy_on_another_product"),
+    pytest.param(_sized_by_quote(base_size=None), id="limit_buy_of_null_size"),
+    pytest.param(_sized_by_quote(box="market_market_ioc"), id="market_buy"),
+    pytest.param(_sized_by_quote(product_id=C_PAIR), id="limit_buy_on_the_arms_product"),
+    pytest.param(_sized_by_quote(base_size="Infinity"), id="limit_buy_of_no_finite_size"),
+]
+
+
+@pytest.mark.parametrize("row", PLAIN_BUYS_IT_CANNOT_SIZE)
+def test_coinbase_snapshot_leaves_out_an_open_buy_it_cannot_size_that_names_no_stop(row):
+    """Such a buy is not the arm's stop, and no reader of the snapshot's open orders counts it.
+
+    The tick, Close and ``held_by_own_stops`` count only a row with a stop
+    price or a sell, and a stop price is read only from a stop configuration.
+    So the snapshot leaves the buy out, as it did before it refused rows,
+    and reads the rest as it always has.
+    """
+    account = _CoinbaseAccount()
+    account.swap("open_orders", _orders_page([_arm_stop(), row, _hand_stop()]))
+
+    truth = account.adapter().snapshot()
+
+    assert _as_read("coinbase", truth) == _as_read("coinbase", _healthy("coinbase"))
+    assert account.requests() == [*C_READS, C_LOOKUP]
+
+
+def test_coinbase_snapshot_keeps_an_open_buy_it_can_size():
+    buy = order_record(
+        client_order_id="person-buy", status="OPEN", filled_size="0", base_size="2", product_id="ETH-USD"
+    )
+    account = _CoinbaseAccount()
+    account.swap("open_orders", _orders_page([_arm_stop(), buy, _hand_stop()]))
+
+    truth = account.adapter().snapshot()
+
+    healthy = _healthy("coinbase").open_orders
+    kept = OpenOrder(
+        id="order-person-buy", coid="person-buy", pair="ETH-USD", side="buy", qty=Decimal(2), filled_qty=Decimal(0)
+    )
+    assert truth.open_orders == [healthy[0], kept, healthy[1]]
+
+
+def test_coinbase_snapshot_keeps_only_the_open_rows_of_its_order_list():
+    """A row of another status is no open order, and is left out before it is read."""
+    filled = order_record(
+        client_order_id="person-filled", status="FILLED", filled_size="2", base_size="2", product_id=C_PAIR
+    )
+    cancelled = {**_coinbase_stop("person-cancelled", "lots", "5.50"), "status": "CANCELLED"}
+    account = _CoinbaseAccount()
+    account.swap("open_orders", _orders_page([_arm_stop(), filled, cancelled, _hand_stop()]))
+
+    truth = account.adapter().snapshot()
+
+    assert _as_read("coinbase", truth) == _as_read("coinbase", _healthy("coinbase"))
+
+
+@pytest.mark.parametrize("product", ["ETH-USD", C_PAIR], ids=["on_another_product", "on_the_arms_product"])
+def test_a_live_coinbase_tick_runs_beside_the_persons_buy_it_cannot_size(live_home, product):
+    """The person's quote-sized buy rests beside the arm's stop, and on a bar without a signal the arm ticks."""
+    account = _CoinbaseAccount()
+    _arm_live(live_home, account)
+    account.swap("open_orders", _orders_page([_arm_stop(), _sized_by_quote(product_id=product), _hand_stop()]))
+    records = _records(live_home)
+
+    run.tick(
+        venue="coinbase",
+        venue_obj=account.adapter(),
+        reader=lambda _venue, _pair: _bars(HOLD),
+        home=live_home,
+        clock=lambda: NOW + 60,
+    )
+
+    ticked = [(record["kind"], record["pack"], record["bar_ts"]) for record in _records(live_home)[len(records) :]]
+    assert ticked == [("tick", PACK, 3 * H)]
+    assert [request for request in account.requests() if not request.startswith("GET ")] == [], "nothing sent"
+    assert _owned(live_home, account) == QTY
+    assert _lock_is_free(live_home, "coinbase")
+
+
 # ---- Coinbase reads every page of open orders, and no more than five ---------------------
 
 
@@ -876,6 +1072,60 @@ def test_coinbase_refuses_an_open_order_page_that_gives_a_cursor_again(after):
         account.adapter().snapshot()
 
     assert account.open_reads() == [f"GET {C_OPEN}", f"GET {C_OPEN}&cursor=c-1"]
+
+
+def test_coinbase_refuses_an_open_order_cursor_that_comes_back_after_another():
+    """A cursor is checked against every cursor an earlier page gave, not only the last one."""
+    account = _CoinbaseAccount()
+    account.open_pages = [_orders_page(_person_stops(1), cursor=cursor) for cursor in ("c-a", "c-b", "c-a", "c-b")]
+    account.open_pages.append(_orders_page([]))
+
+    with pytest.raises(RuntimeError, match="coinbase gave an order-list cursor it gave before"):
+        account.adapter().snapshot()
+
+    assert account.open_reads() == [f"GET {C_OPEN}", f"GET {C_OPEN}&cursor=c-a", f"GET {C_OPEN}&cursor=c-b"]
+
+
+CURSORS = [
+    pytest.param("AZaz09-._~", "AZaz09-._~", id="unreserved_as_it_is"),
+    pytest.param("a b&c#d+e%f=g/h", "a%20b%26c%23d%2Be%25f%3Dg%2Fh", id="reserved_percent_encoded"),
+    pytest.param("café", "caf%C3%A9", id="non_ascii_percent_encoded"),
+]
+
+
+def _cursor_read(read: str, account: _CoinbaseAccount, cursor: str) -> object:
+    """Read ``read`` over two List Orders pages, the first of which gives ``cursor``."""
+    venue = account.adapter()
+    if read == "snapshot":
+        account.open_pages = [_orders_page([_arm_stop()], cursor=cursor), _orders_page([_hand_stop()])]
+        return venue.snapshot()
+    if read == "own_stops":
+        account.stop_pages = [_orders_page([_arm_stop()], cursor=cursor), _orders_page([])]
+        return venue.own_stops(C_PAIR, {C_ENTRY})
+    account.stop_pages = [_orders_page([], cursor=cursor), _orders_page([account.records[f"order-{C_ENTRY}"]])]
+    return venue.order_by_coid(C_ENTRY)
+
+
+@pytest.mark.parametrize("read", ["snapshot", "own_stops", "order_by_coid"])
+@pytest.mark.parametrize(("cursor", "sent"), CURSORS)
+def test_coinbase_sends_an_order_list_cursor_back_as_one_query_value(read, cursor, sent):
+    """The snapshot, the arm's stop read and the order lookup send a page's cursor back percent-encoded.
+
+    A cursor of letters, digits and ``-._~`` goes back as it came. Any other
+    character is encoded, so ``http.client`` can send the request and the
+    query reads back one ``cursor``, the one the page gave: sent raw, a space
+    is refused before anything is sent, ``&`` and ``#`` cut the cursor short,
+    ``+`` reads as a space and ``%`` starts an escape.
+    """
+    account = _CoinbaseAccount()
+
+    assert _cursor_read(read, account, cursor) is not None
+
+    pages = [request for request in account.requests() if request.startswith(f"GET {C_LIST_ORDERS}?")]
+    pages = [request for request in pages if "order_ids=" not in request]
+    assert len(pages) == 2
+    assert pages[1] == f"{pages[0]}&cursor={sent}"
+    assert urllib.parse.parse_qs(urllib.parse.urlsplit(pages[1]).query)["cursor"] == [cursor]
 
 
 def test_coinbase_refuses_an_open_order_list_longer_than_five_pages():
@@ -955,3 +1205,43 @@ def test_a_repeated_cursor_refuses_the_arms_stop_read_before_anything_is_sent(re
     assert [request.split("?")[0] for request in reads] == [f"GET {C_LIST_ORDERS}"] * 2, "two reads, nothing sent"
     assert "product_ids=" in reads[0]
     assert reads[1] == f"{reads[0]}&cursor=c-1"
+
+
+# ---- the arm's own stops: the person's buy it cannot size, on the arm's product -----------
+
+
+@pytest.mark.parametrize("read", sorted(OWN_STOP_READS))
+@pytest.mark.usefixtures("live_capable_release")
+def test_the_arms_stop_read_refuses_the_persons_buy_it_cannot_size_on_the_arms_product(read):
+    """The snapshot leaves such a buy out, but the read of the arm's own stops still refuses it.
+
+    ``own_stops``, ``cancel_stops`` and ``raise_linked_stop`` read every
+    resting order on the product and refuse one they cannot size, before
+    anything is sent, as they did before the snapshot paged.
+    """
+    account = _CoinbaseAccount()
+    account.swap("open_orders", _orders_page([_arm_stop(), _sized_by_quote(product_id=C_PAIR), _hand_stop()]))
+
+    with pytest.raises(RuntimeError, match="coinbase listed a resting order it cannot read"):
+        OWN_STOP_READS[read](account.adapter())
+
+    assert [request.split("?")[0] for request in account.requests()] == [f"GET {C_LIST_ORDERS}"], (
+        "one read, nothing sent"
+    )
+
+
+def test_a_close_beside_the_persons_buy_it_cannot_size_on_the_arms_product_cancels_and_sells_nothing(live_home):
+    """The close reads its snapshot, then its cancel's own read of the arm's stops refuses the buy."""
+    account = _CoinbaseAccount()
+    _arm_live(live_home, account)
+    account.swap("open_orders", _orders_page([_arm_stop(), _sized_by_quote(product_id=C_PAIR), _hand_stop()]))
+
+    result = _close(live_home, account, account.adapter())
+
+    assert (result.code, result.ok, result.effect) == ("stop_cancel_failed", False, "refused")
+    reads = account.requests()
+    assert reads[: len(C_READS)] == C_READS, "the snapshot reads first"
+    assert reads[-1].startswith(f"GET {C_LIST_ORDERS}?product_ids="), "the arm's stop read refuses last"
+    assert [request for request in reads if not request.startswith("GET ")] == [], "nothing cancelled or sold"
+    assert _owned(live_home, account) == QTY
+    assert _lock_is_free(live_home, "coinbase")

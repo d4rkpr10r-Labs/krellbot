@@ -1295,6 +1295,17 @@ def _finite_decimal(raw: Any) -> Decimal | None:
     return value if value is not None and value.is_finite() else None
 
 
+def _epoch_ms(raw: Any) -> int | None:
+    """``raw``, a time in seconds, in whole milliseconds, or None when it is no finite number that fits."""
+    stamp = _finite_decimal(raw)
+    if stamp is None:
+        return None
+    try:
+        return int(stamp * 1000)
+    except ArithmeticError:  # 1E+999999 is finite, but has no milliseconds in Decimal's range
+        return None
+
+
 def _parse_balances(payload: Any) -> list[Balance]:
     """Each Balance asset as a ``Balance``, or ``RuntimeError`` when the reply is not a readable balance list.
 
@@ -1449,9 +1460,10 @@ def _parse_recent_trades(payload: Any) -> list[Fill]:
     """Each TradesHistory trade as a ``Fill``, or ``RuntimeError`` when the reply is not a readable trade list.
 
     A reply without a ``trades`` object is an unreadable snapshot, never a
-    window without trades, and so is a trade that is not an object or lacks
-    a finite ``vol``, ``price`` or ``time``: leaving it out could hide a fill
-    of the arm's stop.
+    window without trades, and so is a trade that is not an object, lacks a
+    finite ``vol`` or ``price``, or lacks a ``time`` that is a finite number
+    of seconds with a value in milliseconds (``_epoch_ms``): leaving it out
+    could hide a fill of the arm's stop.
     """
     trades = _result(payload).get("trades")
     if not isinstance(trades, dict):
@@ -1462,8 +1474,8 @@ def _parse_recent_trades(payload: Any) -> list[Fill]:
             raise RuntimeError("kraken listed a trade it cannot read")  # noqa: TRY004 - a refusal the run maps
         qty = _finite_decimal(raw.get("vol"))
         price = _finite_decimal(raw.get("price"))
-        stamp = _finite_decimal(raw.get("time"))
-        if qty is None or price is None or stamp is None:
+        ts_ms = _epoch_ms(raw.get("time"))
+        if qty is None or price is None or ts_ms is None:
             raise RuntimeError("kraken listed a trade it cannot read")
         out.append(
             Fill(
@@ -1473,7 +1485,7 @@ def _parse_recent_trades(payload: Any) -> list[Fill]:
                 side=str(raw.get("type", "")),
                 qty=qty,
                 price=price,
-                ts_ms=int(stamp * 1000),
+                ts_ms=ts_ms,
             )
         )
     return out

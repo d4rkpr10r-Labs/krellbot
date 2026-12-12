@@ -1022,10 +1022,7 @@ class CoinbaseVenue:
         """Yield List Orders rows for ``query`` from at most ``ORDER_HISTORY_PAGES`` pages, lazily."""
         cursor = ""
         for _page in range(ORDER_HISTORY_PAGES):
-            path = f"/api/v3/brokerage/orders/historical/batch?{query}"
-            if cursor:
-                path = f"{path}&cursor={cursor}"
-            payload = self._get(path)
+            payload = self._get(_order_list_path(query, cursor))
             if not isinstance(payload, dict):
                 return
             orders = payload.get("orders")
@@ -1047,16 +1044,14 @@ class CoinbaseVenue:
         ``has_next`` is not a boolean, ``has_next`` is true without a
         ``cursor`` or with a ``cursor`` an earlier page gave, or ``has_next``
         is still true after ``ORDER_HISTORY_PAGES`` pages. A short read is
-        never taken for the whole list.
+        never taken for the whole list. Each ``cursor`` goes back
+        percent-encoded (``_order_list_path``).
         """
         rows: list[dict] = []
         cursor = ""
         seen: set[str] = set()
         for _page in range(ORDER_HISTORY_PAGES):
-            path = f"/api/v3/brokerage/orders/historical/batch?{query}"
-            if cursor:
-                path = f"{path}&cursor={cursor}"
-            payload = self._get(path)
+            payload = self._get(_order_list_path(query, cursor))
             orders = payload.get("orders") if isinstance(payload, dict) else None
             if not isinstance(orders, list) or not all(isinstance(raw, dict) for raw in orders):
                 raise RuntimeError("coinbase did not return a readable order list")
@@ -1136,6 +1131,22 @@ class CoinbaseVenue:
         return found
 
 
+def _order_list_path(query: str, cursor: str) -> str:
+    """The List Orders path for ``query``, and for the page after the one that gave ``cursor``.
+
+    The cursor is percent-encoded, as ``_own_stop_rows`` and
+    ``_order_records_by_id`` encode the product and order ids in their
+    ``query``, so it goes back as one query value: a cursor of letters,
+    digits and ``-._~`` goes as it came, and any other character is encoded.
+    Sent raw, a space stops the request before it is sent with
+    ``http.client.InvalidURL``, which is no ``OSError``, ``RuntimeError`` or
+    ``ValueError``, so Close's handler does not catch it; ``&`` and ``#`` cut
+    the cursor short, and ``+`` and ``%`` change it.
+    """
+    path = f"/api/v3/brokerage/orders/historical/batch?{query}"
+    return f"{path}&cursor={urllib.parse.quote(cursor, safe='')}" if cursor else path
+
+
 def _decimals(increment: str) -> int:
     exp = Decimal(increment).as_tuple().exponent
     if not isinstance(exp, int) or exp >= 0:
@@ -1155,18 +1166,41 @@ def _parse_coinbase_orders(rows: list[dict]) -> list[OpenOrder]:
 
     ``_complete_order_rows`` has already refused a reply without its
     ``orders`` list. A row with another status is not an open order and is
-    left out. An ``OPEN`` row without a finite size raises ``RuntimeError``:
-    leaving it out could hide the arm's own stop.
+    left out.
+
+    An ``OPEN`` row without a finite size (``_coinbase_size``) raises
+    ``RuntimeError``, since leaving it out could hide the arm's own stop or a
+    sell that holds base, unless it is a plain buy (``_plain_buy``), which is
+    left out. No reader of the snapshot's open orders counts a plain buy: the
+    tick and Close count only rows with a ``stop_price`` or with side
+    ``sell``, ``held_by_own_stops`` only sells, and ``_coinbase_stop`` reads a
+    ``stop_price`` only from a ``stop_limit_stop_limit_gtc`` box, which
+    ``_stop_configured`` counts as a stop. The engine's own resting orders
+    are sell stops, and its buys go out with a ``base_size``. A buy the
+    person sized in the quote currency (``quote_size``, with ``base_size``
+    empty or null) is such a row.
     """
     out: list[OpenOrder] = []
     for raw in rows:
         if str(raw.get("status", "")).upper() != "OPEN":
             continue
         order = _open_from_coinbase(raw)
-        if order is None or not order.qty.is_finite():
+        if order is not None and order.qty.is_finite():
+            out.append(order)
+        elif not _plain_buy(raw):
             raise RuntimeError("coinbase listed an open order it cannot read")
-        out.append(order)
     return out
+
+
+def _plain_buy(raw: dict) -> bool:
+    """True for a row whose side reads as a buy and whose readable ``order_configuration`` names no stop.
+
+    The side is read as ``_open_from_coinbase`` reads it. A row whose side is
+    missing or anything but a buy, or whose configuration is missing, empty,
+    not an object or names a stop or a trigger (``_stop_configured``), is
+    not one.
+    """
+    return str(raw.get("side", "")).lower() == "buy" and not _stop_configured(raw)
 
 
 def _open_from_coinbase(raw: dict) -> OpenOrder | None:
@@ -1393,8 +1427,9 @@ def _parse_coinbase_fills(payload: Any) -> list[tuple[Fill, str]]:
 
     A reply without a ``fills`` list is an unreadable snapshot and raises
     ``RuntimeError``, never a window without fills; so does a row that is not
-    an object or lacks a finite ``size`` or ``price``, since leaving it out
-    could hide a fill of the arm's stop.
+    an object, lacks a finite ``size`` or ``price``, or gives a
+    ``trade_time`` that is a number but no time (``_fill_ts``), since leaving
+    it out could hide a fill of the arm's stop.
     """
     fills = payload.get("fills") if isinstance(payload, dict) else None
     if not isinstance(fills, list):
@@ -1405,7 +1440,8 @@ def _parse_coinbase_fills(payload: Any) -> list[tuple[Fill, str]]:
             raise RuntimeError("coinbase listed a fill it cannot read")  # noqa: TRY004 - a refusal the run maps
         qty = _optional_decimal(raw.get("size"))
         price = _optional_decimal(raw.get("price"))
-        if qty is None or price is None or not qty.is_finite() or not price.is_finite():
+        ts_ms = _fill_ts(raw.get("trade_time"))
+        if qty is None or price is None or not qty.is_finite() or not price.is_finite() or ts_ms is None:
             raise RuntimeError("coinbase listed a fill it cannot read")
         fill = Fill(
             id=str(raw.get("entry_id", "")),
@@ -1415,14 +1451,28 @@ def _parse_coinbase_fills(payload: Any) -> list[tuple[Fill, str]]:
             side=str(raw.get("side", "")).lower(),
             qty=qty,
             price=price,
-            ts_ms=_fill_ts(raw.get("trade_time")),
+            ts_ms=ts_ms,
         )
         out.append((fill, str(raw.get("order_id") or "")))
     return out
 
 
-def _fill_ts(raw: Any) -> int:
+def _fill_ts(raw: Any) -> int | None:
+    """A ``trade_time`` given as seconds, in milliseconds: 0 when it is no number, None when it is no time.
+
+    A missing ``trade_time``, or one that is not a number (an RFC 3339
+    string), reads as 0, as it always has. A number that is not finite, or
+    too large to count in milliseconds (``1E+999999``), is None, so the
+    caller refuses the row with ``RuntimeError``, where turning it into
+    milliseconds would raise ``ValueError`` (NaN), ``OverflowError`` (an
+    infinity) or ``decimal.Overflow`` (``1E+999999``).
+    """
     stamp = _optional_decimal(raw)
     if stamp is None:
         return 0
-    return int(stamp * 1000)
+    if not stamp.is_finite():
+        return None
+    try:
+        return int(stamp * 1000)
+    except ArithmeticError:
+        return None
