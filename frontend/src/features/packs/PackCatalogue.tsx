@@ -18,7 +18,8 @@ import {
   LAUNCH_PACK_FAMILY_HONESTY,
   LAUNCH_PACK_FAMILY_SKU,
 } from "./launchPackFamily";
-import { SIGNED_CATALOGUE_BADGE } from "./packSources";
+import { PACK_SOURCES, SIGNED_CATALOGUE_BADGE } from "./packSources";
+import { SUBSCRIPTION_PRICE } from "./paidDisclosures";
 import "./PackCatalogue.signal.css";
 
 export type PackCatalogueProps = {
@@ -173,7 +174,7 @@ export function PackCatalogue({
               ? "Checkout refused. Trading and export stay available."
               : result.status === "refused"
                 ? result.message === "sku not paid"
-                  ? "Checkout is only for paid catalogue SKUs."
+                  ? "Checkout is only for paid Krellbot packs."
                   : "Checkout refused."
                 : "Checkout unreachable. Trading and export stay available.";
           setRowFeedback((prev) => ({
@@ -204,12 +205,12 @@ export function PackCatalogue({
     <section
       className="kbot-pack-catalogue"
       role="region"
-      aria-label="Signed Strategy Pack catalogue"
+      aria-label={SIGNED_CATALOGUE_BADGE}
       data-testid="pack-catalogue-panel"
       data-pack-source="signed_catalogue"
     >
       <header className="kbot-pack-catalogue__head">
-        <h2 className="kbot-pack-catalogue__title">Browse signed catalogue</h2>
+        <h2 className="kbot-pack-catalogue__title">Browse Krellbot packs</h2>
         <button
           type="button"
           className="kbot-pack-catalogue__refresh"
@@ -225,8 +226,16 @@ export function PackCatalogue({
       <p
         className="kbot-pack-catalogue__source"
         data-testid="pack-catalogue-source-badge"
+        title={PACK_SOURCES.signed_catalogue.exact}
       >
         {SIGNED_CATALOGUE_BADGE}
+      </p>
+      <p
+        className="kbot-pack-catalogue__helper"
+        data-testid="pack-catalogue-subscription"
+      >
+        Free packs cost nothing. Paid packs come with the Krellbot packs
+        subscription: {SUBSCRIPTION_PRICE}.
       </p>
       {hasLaunchFamily ? (
         <p

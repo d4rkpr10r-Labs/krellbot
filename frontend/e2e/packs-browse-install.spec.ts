@@ -190,7 +190,7 @@ test("community install keeps provenance and uses the session-protected communit
 
   const row = page.getByTestId("community-index-row-trend-follow");
   await expect(row).toHaveAttribute("data-pack-source", "community");
-  await expect(row).toContainText(/unverified/i);
+  await expect(row).toContainText(/not reviewed/i);
   await expect(row).toContainText(COMMUNITY_PACK.author);
   await expect(page.getByTestId("pack-catalogue-id-free-dual-ma")).toBeVisible();
 

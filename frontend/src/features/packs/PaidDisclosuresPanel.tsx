@@ -8,6 +8,7 @@ import {
   PAID_DISCLOSURES_FEE_SHARE_REFERRAL,
   PAID_DISCLOSURES_LEDE,
   PAID_DISCLOSURES_NOT_ADVICE,
+  PAID_DISCLOSURES_PRICE,
   PAID_DISCLOSURES_REFUND_WINDOW,
   PAID_DISCLOSURES_REFUNDS_URL,
   PAID_DISCLOSURES_TELEMETRY_OPT_IN,
@@ -53,6 +54,7 @@ export function PaidDisclosuresPanel({
         className="kbot-paid-disclosures__list"
         data-testid="paid-disclosures-list"
       >
+        <li data-testid="paid-disclosures-price">{PAID_DISCLOSURES_PRICE}</li>
         <li data-testid="paid-disclosures-fee-share">
           {PAID_DISCLOSURES_FEE_SHARE_REFERRAL}
         </li>
@@ -75,7 +77,7 @@ export function PaidDisclosuresPanel({
         </a>
         <span aria-hidden="true"> · </span>
         <a href={PAID_DISCLOSURES_REFUNDS_URL} target="_blank" rel="noreferrer">
-          Refund window
+          Refunds
         </a>
         <span aria-hidden="true"> · </span>
         <a
