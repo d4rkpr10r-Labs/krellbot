@@ -89,8 +89,9 @@ def _read_regular_file(path: str | Path, max_bytes: int) -> bytes | None:
     blocking where the platform allows it, and checked again on the open
     descriptor, which is the one read. At most one byte more than
     ``max_bytes`` is ever read, and a file that turns out larger is ``None``.
-    Symlinks are followed. An ``OSError`` is ``None``; a path no file can
-    have (an embedded NUL, an unencodable character) raises ``ValueError``.
+    Symlinks are followed. An ``OSError``, closing the file included, is
+    ``None``; a path no file can have (an embedded NUL, an unencodable
+    character) raises ``ValueError``.
     """
 
     try:
@@ -100,6 +101,7 @@ def _read_regular_file(path: str | Path, max_bytes: int) -> bytes | None:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
     except OSError:
         return None
+    close_failed = False
     try:
         opened = os.fstat(fd)
         if not stat.S_ISREG(opened.st_mode) or opened.st_size > max_bytes:
@@ -115,8 +117,12 @@ def _read_regular_file(path: str | Path, max_bytes: int) -> bytes | None:
     except OSError:
         return None
     finally:
-        os.close(fd)
-    if total > max_bytes:
+        try:
+            os.close(fd)
+        except OSError:
+            # A file system can report an error on close (a network flush): like any other OSError.
+            close_failed = True
+    if close_failed or total > max_bytes:
         return None
     return b"".join(chunks)
 

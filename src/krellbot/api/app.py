@@ -5707,8 +5707,8 @@ def create_app(
         rows by ``(venue, pair)`` so multi-pair fleets never collapse to
         ``armed[0]``. ``armed_count`` is the unfiltered armed total.
         Cash, quantity, stop, cap, and pack path never appear on the wire.
-        The view is built off the event loop, so its file reads hold no
-        other request.
+        The view is built in a worker thread, so its file reads never hold
+        the event loop.
         """
 
         s = _state(request.app)
@@ -7464,8 +7464,8 @@ def create_app(
         with a fixed message. Read-only for paper and live records alike: it
         changes no arm, config, journal, draft or order, and creates nothing
         in the home. Every file it reads (``config.json``, the armed file, the
-        stored revision) is read off the event loop, so a slow disk holds no
-        other request.
+        stored revision) is read in a worker thread, so a slow disk never
+        holds the event loop.
         """
 
         s = _state(request.app)
