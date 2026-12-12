@@ -1345,8 +1345,10 @@ def _fleet_revision_id(home: Path, record: kb_config.ArmedPack) -> str | None:
     hash must name a stored revision whose bytes still hash to it, and the
     armed file must still hold those bytes. Any other pack (a different
     file armed by path, or an armed file that is missing, unreadable or
-    changed since) is ``None``. The id is one the library already lists,
-    so the row discloses nothing new.
+    changed since, or either file not a regular file of at most
+    ``MAX_REVISION_BYTES``) is ``None``. The id is one the library already
+    lists, so the row discloses nothing new. It reads files: the route
+    builds the fleet view off the event loop.
     """
 
     return StrategyDraftService(home=home).running_revision_id(record.pack_path, record.pack_sha256)
@@ -5616,6 +5618,8 @@ def create_app(
         rows by ``(venue, pair)`` so multi-pair fleets never collapse to
         ``armed[0]``. ``armed_count`` is the unfiltered armed total.
         Cash, quantity, stop, cap, and pack path never appear on the wire.
+        The view is built off the event loop, so its file reads hold no
+        other request.
         """
 
         s = _state(request.app)
@@ -5623,7 +5627,9 @@ def create_app(
         if denied is not None:
             return denied
 
-        body = _fleet_armed_view(
+        # Off the event loop: the view reads config.json, the whole journal and each armed pack.
+        body = await asyncio.to_thread(
+            _fleet_armed_view,
             s.home,
             venue=request.query_params.get("venue"),
             pair=request.query_params.get("pair"),
@@ -7368,7 +7374,9 @@ def create_app(
         stop. A damaged ``config.json`` is 500 ``armed_records_unreadable``
         with a fixed message. Read-only for paper and live records alike: it
         changes no arm, config, journal, draft or order, and creates nothing
-        in the home.
+        in the home. Every file it reads (``config.json``, the armed file, the
+        stored revision) is read off the event loop, so a slow disk holds no
+        other request.
         """
 
         s = _state(request.app)
@@ -7396,7 +7404,7 @@ def create_app(
         if not venue or not pair:
             return refused(400, "invalid_request", "send venue and pair")
         try:
-            config = kb_config.load_config(s.home)
+            config = await asyncio.to_thread(kb_config.load_config, s.home)
         except (OSError, ValueError, ArithmeticError, RecursionError):
             # A damaged config.json: unreadable or not UTF-8, a number that is
             # not one (decimal.InvalidOperation, OverflowError), an integer too
@@ -7406,7 +7414,10 @@ def create_app(
         if record is None:
             return refused(404, "not_armed", f"not armed: {venue} {pair}")
         try:
-            revision_id = _draft_service(s).running_revision_id(record.pack_path, record.pack_sha256)
+            # Reads and hashes the armed file and the stored revision (bounded, regular files only).
+            revision_id = await asyncio.to_thread(
+                _draft_service(s).running_revision_id, record.pack_path, record.pack_sha256
+            )
         except ValueError:
             # A pack path no file can have (an embedded NUL, a lone surrogate).
             revision_id = None
