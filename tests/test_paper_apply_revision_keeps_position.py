@@ -1140,6 +1140,51 @@ def test_the_route_applies_the_saved_revision_and_marks_it_deployed(home: Path) 
     assert venue.calls == calls
 
 
+@pytest.mark.parametrize("changed", ["running", "target", "after_lookup", "during_checks", "running_during_checks"])
+def test_apply_refuses_if_either_compared_file_has_changed(home: Path, monkeypatch, changed: str) -> None:
+    running, venue = _armed_and_holding(home)
+    revision = _save(home, _pack(stop_pct=40, version="1.1.0"), parent=running)
+    app = _build_app(home)
+    session, csrf = _session(app)
+    # The replacement still passes arm checks and has the same markets and
+    # timeframe. Its different risk cap was never in the confirmed diff.
+    replacement = json.dumps(_pack(cap=10, version="1.1.0")).encode()
+    path = _path(home, running if changed.startswith("running") else revision)
+    if changed == "after_lookup":
+        lookup = StrategyDraftService.pack_for_arm
+
+        def replace_after_lookup(self, revision_id):
+            answer = lookup(self, revision_id)
+            path.write_bytes(replacement)
+            return answer
+
+        monkeypatch.setattr(StrategyDraftService, "pack_for_arm", replace_after_lookup)
+    elif changed.endswith("during_checks"):
+        check = run.paper_cash_refusal
+
+        def replace_during_checks(*args, **kwargs):
+            path.write_bytes(replacement)
+            return check(*args, **kwargs)
+
+        monkeypatch.setattr(run, "paper_cash_refusal", replace_during_checks)
+    else:
+        path.write_bytes(replacement)
+    before = _record(home), _receipts(home), list(venue.calls)
+
+    status, _, raw = _post(app, ROUTE, session=session, csrf=csrf, body=_ask(revision, running))
+
+    assert json.loads(raw)["ok"] is False
+    assert (status, json.loads(raw)["code"]) == {
+        "running": (200, "running_pack_unreadable"),
+        "target": (403, "draft_not_runnable"),
+        "after_lookup": (200, "invalid_pack"),
+        "during_checks": (200, "invalid_pack"),
+        "running_during_checks": (200, "running_pack_unreadable"),
+    }[changed]
+    assert (_record(home), _receipts(home), venue.calls) == before
+    assert StrategyDraftService(home=home).get(revision)["state"] == "validated"
+
+
 def test_the_route_answers_a_refusal_with_its_typed_code_and_changes_nothing(home: Path) -> None:
     running, _venue = _armed_and_holding(home)
     four_hours = _save(home, _pack(timeframe="4h"), parent=running)

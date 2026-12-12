@@ -3889,6 +3889,10 @@ def _classify_invalid_input(pack_path: Path, venue: str) -> tuple[str, str]:
         data = json.loads(pack_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         return CODE_INVALID_PACK, "pack JSON parse error"
+    return _classify_invalid_pack(data, venue)
+
+
+def _classify_invalid_pack(data: object, venue: str) -> tuple[str, str]:
     if not isinstance(data, dict):
         return CODE_INVALID_PACK, "pack must be a JSON object"
     if kb_pack_lint.is_legacy(data):
@@ -3896,14 +3900,14 @@ def _classify_invalid_input(pack_path: Path, venue: str) -> tuple[str, str]:
     errors = kb_pack_lint.check(data)
     if errors:
         return CODE_INVALID_PACK, "pack validation failed"
-    pair = _resolve_pair(pack_path, venue)
-    if not pair:
+    market = next((m for m in data.get("markets") or [] if m.get("venue") == venue), None)
+    if market is None or not str(market.get("pair", "")):
         return CODE_PACK_HAS_NO_MARKET, f"pack has no market for {venue}"
     return CODE_INVALID_REQUEST, "invalid input refused by paper service"
 
 
 def _running_pack(armed: kb_config.ArmedPack) -> dict | None:
-    """The pack a run reads now, from the file its record armed; ``None`` when it cannot be read as a JSON object.
+    """The armed JSON object, or ``None`` if unreadable or no longer the recorded revision.
 
     The apply reads it while it holds the paper command lock and the venue's
     tick lock, so only as a regular file of at most ``MAX_REVISION_BYTES``
@@ -3915,7 +3919,7 @@ def _running_pack(armed: kb_config.ArmedPack) -> dict | None:
         raw = _read_regular_file(armed.pack_path, MAX_REVISION_BYTES)
     except ValueError:  # a path no file can have
         return None
-    if raw is None:
+    if raw is None or hashlib.sha256(raw).hexdigest() != armed.pack_sha256:
         return None
     try:
         data = json.loads(raw.decode("utf-8"))
@@ -4411,6 +4415,7 @@ class PaperService:
         venue: str,
         pair: str,
         running_revision_id: str,
+        expected_revision_id: str | None = None,
         correlation_id: str = "",
     ) -> CommandResultV1:
         """Switch the paper run on ``venue`` ``pair`` to the revision at ``pack_path``, in one step.
@@ -4421,6 +4426,10 @@ class PaperService:
         command and no tick on the venue runs meanwhile, and ``config.json``
         holds the run that was or the new one, never neither or both. The
         lock order is ``raise_stop``'s, and the tick lock is never waited for.
+
+        The workstation supplies ``expected_revision_id``, the digest of the
+        target it showed. Check it again under the locks and use those same
+        bytes for both the arm terms and the recorded hash.
 
         ``running_revision_id`` is the revision the person compared the new
         one with (the ``pack_sha256`` the run's record held then). Only that
@@ -4486,13 +4495,21 @@ class PaperService:
                     venue=venue,
                     pair=pair,
                     running_revision_id=running_revision_id,
+                    expected_revision_id=expected_revision_id,
                     correlation_id=correlation_id,
                 )
             finally:
                 lock.release()
 
     def _apply_revision_locked(
-        self, pack_path: Path, *, venue: str, pair: str, running_revision_id: str, correlation_id: str
+        self,
+        pack_path: Path,
+        *,
+        venue: str,
+        pair: str,
+        running_revision_id: str,
+        expected_revision_id: str | None,
+        correlation_id: str,
     ) -> CommandResultV1:
         """``apply_revision`` under the paper command lock and the venue's tick lock: check, then one save."""
         from krellbot import run as kb_run
@@ -4528,21 +4545,28 @@ class PaperService:
             return refuse(CODE_USER_POLICY_DENIED, policy.message)
         if kb_live_gate.kill_state(self._home).engaged:
             return refuse(CODE_KILL_SWITCH_ENGAGED, "kill switch engaged; paper arm refused")
-        terms = kb_run.read_arm_terms(pack_path, venue=venue, mode="paper")
-        if isinstance(terms, int):
-            return refuse(*_classify_invalid_input(pack_path, venue))
+        raw = _read_regular_file(pack_path, MAX_REVISION_BYTES)
+        if raw is None:
+            return refuse(CODE_INVALID_REQUEST, "the saved revision cannot be read")
+        if expected_revision_id is not None and hashlib.sha256(raw).hexdigest() != expected_revision_id:
+            return refuse(CODE_INVALID_PACK, "the saved revision has changed")
         try:
-            record = kb_run.armed_record(
-                pack_path,
-                terms,
-                venue=armed.venue,
-                mode="paper",
-                paper_balance=armed.starting_cash,
-                requires_license=kb_catalog.requires_license_for(pack_path, self._home),
-                armed_at_ts=int(self._clock()),
-            )
-        except OSError:
-            return refuse(CODE_INVALID_REQUEST, "pack file not found")
+            pack = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            return refuse(CODE_INVALID_PACK, "pack JSON parse error")
+        terms = kb_run.arm_terms_from_pack(pack, venue=venue, mode="paper")
+        if isinstance(terms, int):
+            return refuse(*_classify_invalid_pack(pack, venue))
+        record = kb_run.armed_record(
+            pack_path,
+            terms,
+            venue=armed.venue,
+            mode="paper",
+            paper_balance=armed.starting_cash,
+            requires_license=kb_catalog.requires_license_for(pack_path, self._home),
+            armed_at_ts=int(self._clock()),
+            pack_bytes=raw,
+        )
 
         # What the run is: its strategy (the ownership identity), the revision it
         # uses, and the markets and timeframe its ticks read.
@@ -4589,6 +4613,12 @@ class PaperService:
             closed_by_operator_at=armed.closed_by_operator_at,
             daily_loss_limit_pct=armed.daily_loss_limit_pct,
         )
+        # The ownership and reservation checks can take time. A file changed
+        # in the meantime would make the next tick read a different strategy.
+        if _running_pack(armed) is None:
+            return refuse(CODE_RUNNING_PACK_UNREADABLE, "the revision this run uses cannot be verified")
+        if _read_regular_file(pack_path, MAX_REVISION_BYTES) != raw:
+            return refuse(CODE_INVALID_PACK, "the saved revision has changed")
         config.armed = [record if a is armed else a for a in config.armed]
         try:
             kb_config.save_config(self._home, config)

@@ -5206,11 +5206,20 @@ def create_app(
         # file names from a string built here rather than from request text (CI's path check needs it).
         revision_id = f"{int(revision_id, 16):064x}"
         draft = _draft_service(s)
+
+        def confirmed_draft():
+            # Check the actual content before the draft store reads the pack.
+            # A filename and validation metadata alone cannot identify it.
+            path = draft.revision_path(revision_id)
+            if draft.running_revision_id(path, revision_id) is None:
+                raise DraftNotRunnable(revision_id, reason="saved revision changed")
+            return draft.pack_for_arm(revision_id)
+
         try:
-            pack_path, _pack = draft.pack_for_arm(revision_id)
+            pack_path, _pack = await asyncio.to_thread(confirmed_draft)
         except RevisionNotFound:
             return failed(404, "draft_not_found", "no saved revision has that id")
-        except DraftNotRunnable:
+        except (DraftNotRunnable, ValueError, RecursionError):
             return failed(403, "draft_not_runnable", "that revision is not validated to run")
         try:
             result = await asyncio.to_thread(
@@ -5219,12 +5228,13 @@ def create_app(
                 venue=venue,
                 pair=pair,
                 running_revision_id=running_revision_id,
+                expected_revision_id=revision_id,
             )
         except OSError:
             return failed(500, "apply_failed", "the revision could not be applied")
         if result.ok:
             try:
-                draft.mark_deployed(revision_id)
+                await asyncio.to_thread(draft.mark_deployed, revision_id)
             except (RevisionNotFound, DraftNotRunnable):
                 pass
         return JSONResponse(result.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})

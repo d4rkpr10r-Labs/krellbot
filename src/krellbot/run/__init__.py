@@ -212,7 +212,7 @@ def read_arm_terms(pack_path: Path, *, venue: str, mode: str) -> ArmTerms | int:
     Returns 2, after printing why, when the file is missing or not a JSON
     object, the pack is legacy or fails ``pack.lint.check``, ``venue`` or
     ``mode`` is unknown, or the pack names no market for ``venue``. Reads
-    only. ``PaperService.apply_revision`` makes the same checks through it.
+    only. The apply command shares the checks in ``arm_terms_from_pack``.
     """
     if not pack_path.exists():
         # Do not interpolate pack_path: CodeQL treats path args reachable
@@ -224,6 +224,11 @@ def read_arm_terms(pack_path: Path, *, venue: str, mode: str) -> ArmTerms | int:
     except json.JSONDecodeError:
         print("invalid JSON", flush=True)
         return 2
+    return arm_terms_from_pack(pack_data, venue=venue, mode=mode)
+
+
+def arm_terms_from_pack(pack_data: object, *, venue: str, mode: str) -> ArmTerms | int:
+    """Check the very same pack bytes the caller has decoded and identified."""
     if not isinstance(pack_data, dict):
         print("pack must be a JSON object", flush=True)
         return 2
@@ -294,13 +299,14 @@ def armed_record(
     paper_balance: Decimal | None,
     requires_license: bool,
     armed_at_ts: int,
+    pack_bytes: bytes | None = None,
 ) -> kb_config.ArmedPack:
     """The record an arm of ``pack_path`` saves: the sha256 of its bytes, ``terms``, and a new arm number.
 
     ``save_config`` gives the arm its number (``NEW_ARM_ID``), so it is another
     run than any earlier arm here, even within the same second.
     """
-    sha = hashlib.sha256(pack_path.read_bytes()).hexdigest()
+    sha = hashlib.sha256(pack_path.read_bytes() if pack_bytes is None else pack_bytes).hexdigest()
     return kb_config.ArmedPack(
         pack_path=str(pack_path),
         pack_sha256=sha,
