@@ -387,21 +387,26 @@ def test_key_presence_builds_no_venue_signs_nothing_and_opens_no_socket(
 
         return trip
 
-    for target, name in [
-        (socket.socket, "connect"),
-        (socket.socket, "connect_ex"),
-        (socket, "create_connection"),
-        (socket, "getaddrinfo"),
-        (kraken_venue, "KrakenVenue"),
-        (kraken_venue, "HttpTransport"),
-        (coinbase_venue, "CoinbaseVenue"),
-        (coinbase_venue, "HttpTransport"),
-        (keys_onboarding, "_read_balances"),
-        (kb_secrets, "get"),
-    ]:
-        monkeypatch.setattr(target, name, tripwire(f"{getattr(target, '__name__', target)}.{name}"))
+    # Windows creates a loopback socket pair when asyncio.run builds the
+    # event loop. Install every tripwire after that setup but before the
+    # first line of application code, including session checks.
+    async def guarded_app(scope, receive, send):
+        for target, name in [
+            (socket.socket, "connect"),
+            (socket.socket, "connect_ex"),
+            (socket, "create_connection"),
+            (socket, "getaddrinfo"),
+            (kraken_venue, "KrakenVenue"),
+            (kraken_venue, "HttpTransport"),
+            (coinbase_venue, "CoinbaseVenue"),
+            (coinbase_venue, "HttpTransport"),
+            (keys_onboarding, "_read_balances"),
+            (kb_secrets, "get"),
+        ]:
+            monkeypatch.setattr(target, name, tripwire(f"{getattr(target, '__name__', target)}.{name}"))
+        await app(scope, receive, send)
 
-    body, raw = _answer(app, session)
+    body, raw = _answer(guarded_app, session)
 
     assert tripped == []
     assert transport.calls == []
