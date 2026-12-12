@@ -45,8 +45,11 @@ export type StopCancelHoldsListProps = {
   client: OperationsClient;
   /** Reloads the list when it changes: the view's stop cancel alerts, so a new hold shows. */
   refreshKey?: string;
-  /** Called with each answer the engine gave to Check the stop. */
-  onChecked?: (result: SettleStopCancelResult) => void;
+  /**
+   * Called with each answer the engine gave to Check the stop, and with null when a check's
+   * answer did not arrive: that check may still have recorded something.
+   */
+  onChecked?: (result: SettleStopCancelResult | null) => void;
 };
 
 function holdKey(row: StopCancelHoldRow): string {
@@ -150,6 +153,7 @@ export function StopCancelHoldsList({
           ok: false,
           text: `${market}: ${CHECK_FAILED_PREFIX} ${err instanceof Error ? err.message : String(err)}`,
         });
+        onChecked?.(null);
       } finally {
         setPendingKey(null);
       }

@@ -28,7 +28,9 @@ patched in-process (``live_capable_release``) unless a test says otherwise;
 
 from __future__ import annotations
 
+import gc
 import json
+import logging
 import os
 import sqlite3
 import urllib.parse
@@ -40,6 +42,7 @@ import pytest
 from krellbot import cli, release_policy, run
 from krellbot.application import alerts, live_gate
 from krellbot.config import ArmedPack, Config, save_config
+from krellbot.execution import obligations as kb_obligations
 from krellbot.release_policy import PaperOnlyReleaseError
 from krellbot.run.lock import TickLock
 from krellbot.run.reconcile import OwnershipIdentity
@@ -85,6 +88,23 @@ COMMAND = "operations.settle_stop_cancel"
 HOLDS_PATH = "/api/v1/operations/stop-cancel-holds"
 CANARY = "CANARY-stop-cancel-secret"
 HELD = "stop_cancel_held"
+
+# What an answer that held a sale says about a listed fill: only a tick that reads a new bar for
+# the run records it (``run.tick`` skips a run whose latest bar it has journaled), so the person
+# waits for the run's next bar and two ticks, which they can see, before confirming.
+SALE_RECORDED_ON_A_NEW_BAR = (
+    "If the exchange lists the sale's fill, the run records it on its next tick that reads a new bar, and the hold "
+    "leaves Unresolved orders by itself on the tick after that. A tick that reads no new bar for the run does not "
+    "record it, so for a run on daily bars this can take more than a day."
+)
+CONFIRM_ONLY_AFTER_A_NEW_BAR = (
+    "Confirm the sale there only if it is still listed after the run's next bar has closed and two ticks have run "
+    "since."
+)
+CONFIRM_A_HELD_SALE_ONLY_AFTER_A_NEW_BAR = (
+    "Confirm a held sale there only if it is still listed after the run's next bar has closed and two ticks have run "
+    "since"
+)
 
 # Every private call the Kraken adapter makes that only reads; anything else it posts changes orders.
 KRAKEN_READS = {"Balance", "OpenOrders", "ClosedOrders", "TradesHistory", "QueryOrders", "GetApiKeyInfo"}
@@ -587,11 +607,12 @@ def test_a_stop_that_filled_in_full_is_held_until_its_listed_fill_settles_it(liv
 
 
 @VENUES
-def test_the_answer_for_a_sale_the_venue_lists_says_to_let_a_tick_record_it_before_confirming(live_env, venue):
+def test_the_answer_for_a_sale_the_venue_lists_says_which_tick_records_it_and_when_to_confirm(live_env, venue):
     """The venue lists the stop's fill: the answer never says no fill lists it, and following it holds nothing twice.
 
-    The hold is what the journal has not debited yet. A confirm before the tick that debits the
-    listed fill would be held again by that tick; a confirm after it is not.
+    The hold is what the journal has not debited yet. Only the run's next tick that reads a new bar
+    debits the listed fill, and the tick after that settles the hold by it, so once the run's next
+    bar has closed and two ticks have run, as the answer says to wait, nothing is left to confirm.
     """
     live = _live(live_env, venue)
     live.only_the_arms_stop_rests()
@@ -605,17 +626,75 @@ def test_the_answer_for_a_sale_the_venue_lists_says_to_let_a_tick_record_it_befo
     assert (result.code, result.ok) == ("stop_sale_held", True)
     hold = _held_for(live_env, live.qty)
     assert "no fill lists" not in result.message
-    assert "If the exchange lists the sale's fill, the next tick records it" in result.message
-    assert "let a tick run before you confirm the sale there" in result.message
+    assert "let a tick run" not in result.message
+    assert SALE_RECORDED_ON_A_NEW_BAR in result.message
+    assert CONFIRM_ONLY_AFTER_A_NEW_BAR in result.message
 
-    assert live.tick(AFTER) == 0  # a tick runs first, as the answer says: it debits the listed fill
-    resolved = run.resolve_order_by_operator(
-        coid=hold, outcome=run.OPERATOR_EXECUTED, executed_qty=str(live.qty), confirmation=hold, home=live_env
-    )
-    assert resolved.code == "order_resolved"
-    assert live.tick(LATER) == 0
-    assert _stop_holds(live_env) == [], "a confirm after that tick is not held again"
+    assert live.tick(AFTER) == 0  # the run's next bar has closed: its first tick debits the listed fill
+    assert live.owned() == 0
+    assert [o.coid for o in _stop_holds(live_env)] == [hold], "listed until the tick after it"
+    _settled_by_its_listed_fill(live, live_env, hold, live.qty)  # a second tick: nothing is left to confirm
     assert (live.owned(), live.sells(), live.stops_placed()) == (0, [], [])
+
+
+@VENUES
+def test_a_tick_that_reads_no_new_bar_leaves_a_held_sale_listed_and_its_fill_unrecorded(live_env, venue):
+    """The run's latest bar is already journaled, so the tick skips the run before it reads the stop's fills.
+
+    Only the run's next tick that reads a new bar records the listed fill, and the hold stays listed
+    until the tick after that, whichever bar that tick reads.
+    """
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    _plant(live_env, _identity(live), live.arm_cancel_ids())
+    live.book._fill_the_arms_stop()  # the venue lists the stop's fill
+    assert _settle(live).code == "stop_sale_held"
+    hold = _held_for(live_env, live.qty)
+
+    assert live.tick(ENTRY) == 0  # the bar the run last read: no new bar for the run
+    assert [o.coid for o in _stop_holds(live_env)] == [hold], "the hold stays listed"
+    assert live.owned() == live.qty, "the listed fill is not recorded"
+
+    assert live.tick(AFTER) == 0  # the run's next bar
+    assert live.owned() == 0, "the run's tick on a new bar records the listed fill"
+    assert [o.coid for o in _stop_holds(live_env)] == [hold], "the hold stays until the tick after it"
+
+    assert live.tick(AFTER) == 0  # the tick after it, on the same bar
+    assert _stop_holds(live_env) == []
+    resolution = kb_obligations.read_resolution(live_env, hold)
+    assert (Decimal(resolution["filled_qty"]), resolution["evidence"]) == (live.qty, "stop_fill_listed")
+    assert (live.sells(), live.stops_placed()) == ([], [])
+
+
+@VENUES
+def test_a_sale_still_listed_once_the_runs_next_bar_and_two_ticks_have_passed_is_confirmed_once(live_env, venue):
+    """The venue lists only part of what the stop's record showed it sold.
+
+    The run's tick on its next bar records that part and the hold stays listed after the tick after
+    it. Confirming the sale then, as the answer says, takes off only the rest, and holds nothing again.
+    """
+    live = _live(live_env, venue)
+    sold = _sell_part_of_the_stop(live)
+    live.list_the_stops_earlier_fill(sold / 2)
+    _plant(live_env, _identity(live), live.arm_cancel_ids())
+    _cancel_at_the_venue(live)  # the stop leaves the book, cancelled after it sold `sold`
+    assert _settle(live).code == "stop_sale_held"
+    hold = _held_for(live_env, sold)
+
+    assert live.tick(AFTER) == 0  # the run's next bar has closed: its tick records the listed part
+    assert live.tick(AFTER) == 0  # and a second tick has run
+    assert live.owned() == live.qty - sold / 2
+    assert [o.coid for o in _stop_holds(live_env)] == [hold], "still listed: the rest of the sale is not listed"
+
+    resolved = run.resolve_order_by_operator(
+        coid=hold, outcome=run.OPERATOR_EXECUTED, executed_qty=str(sold), confirmation=hold, home=live_env
+    )
+
+    assert resolved.code == "order_resolved"
+    assert live.owned() == live.qty - sold, "the part already recorded is not taken off twice"
+    assert live.tick(LATER) == 0
+    assert kb_obligations.read_obligations(live_env).unresolved == (), "nothing is held again"
+    assert (live.owned(), live.stops_placed(), live.sells()) == (live.qty - sold, [live.qty - sold], [])
 
 
 @VENUES
@@ -659,7 +738,8 @@ def test_a_sale_held_while_another_stop_still_rests_keeps_the_hold_on_the_restin
 
     assert (result.code, result.ok, result.effect) == ("stop_still_resting_sale_held", False, "changed")
     assert "Unresolved orders" in result.message and "still shows resting" in result.message
-    assert "let a tick run before you confirm" in result.message
+    assert SALE_RECORDED_ON_A_NEW_BAR in result.message
+    assert CONFIRM_ONLY_AFTER_A_NEW_BAR in result.message
     _held_for(live_env, sold)
     assert _recorded_ids(live_env) == [resting], "the record names only the stop still resting"
     assert [hold.order_ids for hold in alerts.stop_cancel_holds(live_env)] == [(resting,)]
@@ -694,10 +774,15 @@ def test_a_venue_that_does_not_show_the_stops_record_leaves_the_hold(live_env, v
 
     assert (result.code, result.ok, result.effect) == ("stop_record_unavailable", False, "unchanged")
     assert "hold stays" in result.message
+    assert "The run's next tick that reads a new bar asks again" in result.message
     assert path.read_bytes() == recorded
     assert _stop_record_reads(live, sent), "the venue was asked"
     assert _sends(live, sent) == []
+    asked = len(live.book.calls)
+    assert live.tick(EXIT) == 0  # the bar the exit read: no new bar for the run
+    assert _stop_record_reads(live, asked) == [], "a tick that reads no new bar does not ask"
     assert live.tick(AFTER) == 0
+    assert _stop_record_reads(live, asked), "the run's next tick on a new bar asks again"
     detail = _record_at(live_env, _bar_ts(AFTER))["detail"]
     assert (detail["intent_refused"], detail["stop_cancel_pending"]) == (run.STOP_CANCEL_UNRECONCILED, True)
     assert (live.sells(), live.stops_placed()) == ([], [])
@@ -770,6 +855,9 @@ def test_while_unresolved_orders_cannot_be_read_the_hold_stays_and_the_venue_is_
     live.book.hide_records = False
     [path] = _cancel_records(live_env)
     recorded = path.read_bytes()
+    # Store connections the engine opened above are left to the garbage collector and keep the
+    # store's files open until it runs; Windows refuses to delete or rewrite a file that is open.
+    gc.collect()
     for suffix in ("-wal", "-shm"):
         Path(f"{live_env / 'ops.sqlite'}{suffix}").unlink(missing_ok=True)
     (live_env / "ops.sqlite").write_bytes(b"not a database " + CANARY.encode())
@@ -868,6 +956,7 @@ def test_a_record_that_cannot_be_removed_after_its_sale_is_held_says_part_is_rec
 
     assert (result.code, result.ok, result.effect) == ("settle_incomplete", False, "changed")
     assert "Unresolved orders" in result.message and "may already be recorded" in result.message
+    assert CONFIRM_A_HELD_SALE_ONLY_AFTER_A_NEW_BAR in result.message
     hold = _held_for(live_env, sold)
     assert path.read_bytes() == recorded
     assert _sends(live, sent) == []
@@ -877,6 +966,65 @@ def test_a_record_that_cannot_be_removed_after_its_sale_is_held_says_part_is_rec
     assert (again.code, again.ok) == ("stop_sale_held", True)
     assert _held_for(live_env, sold) == hold, "checking again holds the sale once"
     assert _cancel_records(live_env) == []
+
+
+def test_a_record_removed_before_a_store_failure_is_answered_as_partly_recorded(live_env, monkeypatch):
+    live = _held_unread(live_env, "kraken")
+    live.book.hide_records = False  # the venue shows the stop's record: it left the book having sold nothing
+    [path] = _cancel_records(live_env)
+
+    def removed_then_unwritable(record: Path) -> None:
+        record.unlink()
+        raise run.StopCancelUnwritable
+
+    with monkeypatch.context() as patched:
+        patched.setattr(run, "_settle_stop_cancel", removed_then_unwritable)
+        result = _settle(live)
+
+    assert (result.code, result.ok, result.effect) == ("settle_incomplete", False, "changed")
+    assert not path.exists(), "the record is gone, so the answer does not say the hold stays as it was"
+    assert _stop_holds(live_env) == []
+
+
+def test_a_store_failure_that_leaves_unresolved_orders_unreadable_cannot_say_what_was_recorded(live_env, monkeypatch):
+    live = _live(live_env, "kraken")
+    _sold, path, recorded = _sold_then_held_unread(live)
+
+    with monkeypatch.context() as patched:
+
+        def unwritable_then_unreadable(*_args, **_kwargs):
+            patched.setattr(kb_obligations, "read_obligations", lambda _home: kb_obligations.ObligationsView(False))
+            raise StoreError(CANARY)
+
+        patched.setattr(run, "_commit_unlisted_stop_holds", unwritable_then_unreadable)
+        result = _settle(live)
+
+    assert (result.code, result.ok, result.effect) == ("settle_incomplete", False, "unknown")
+    assert "may already be recorded" in result.message
+    assert CANARY not in result.message
+    assert path.read_bytes() == recorded
+    assert _stop_holds(live_env) == []
+
+
+@pytest.mark.parametrize("error", [StoreError, sqlite3.OperationalError], ids=lambda e: e.__name__)
+def test_a_store_failure_while_recording_the_answer_prints_its_kind_never_its_words(
+    live_env, monkeypatch, capsys, error
+):
+    live = _live(live_env, "kraken")
+    _sold_then_held_unread(live)
+
+    def unwritable(*_args, **_kwargs):
+        raise error(f"{CANARY} {live_env}")
+
+    capsys.readouterr()
+    with monkeypatch.context() as patched:
+        patched.setattr(run, "_commit_unlisted_stop_holds", unwritable)
+        assert _settle(live).code == "settle_unwritable"
+
+    out = capsys.readouterr().out
+    kind = StoreError.code if error is StoreError else error.__name__
+    assert f"stop cancel not settled: {kind}\n" in out
+    assert CANARY not in out and str(live_env) not in out
 
 
 @VENUES
@@ -1094,6 +1242,28 @@ def test_a_check_the_live_gate_refuses_is_refused_in_the_gates_words_as_a_close_
     assert path.read_bytes() == recorded
 
 
+@pytest.mark.parametrize("refusal", sorted(GATE_REFUSALS))
+def test_the_live_gate_refuses_a_check_before_it_looks_for_a_record_or_waits_for_a_tick(live_env, monkeypatch, refusal):
+    """As Close's gate does: the gate's answer comes before ``nothing_held`` and before the tick lock."""
+    live = _live(live_env, "kraken")
+    refuse, code = GATE_REFUSALS[refusal]
+    refuse(live_env, monkeypatch)
+    opened: list = []
+
+    assert _settle(live, opener=_opener(live, opened=opened)).code == code, "no record: refused, not nothing_held"
+
+    _plant(live_env, _identity(live), live.arm_cancel_ids())
+    lock = TickLock(live_env, "kraken")
+    assert lock.acquire()
+    try:
+        result = _settle(live, opener=_opener(live, opened=opened))
+    finally:
+        lock.release()
+
+    assert result.code == code, "while a tick holds the lock: refused, not tick_running"
+    assert (opened, live.book.calls) == ([], []), "the venue is not opened"
+
+
 @VENUES
 def test_the_kill_switch_alone_does_not_stop_a_check(live_env, venue):
     live = _held_unread(live_env, venue)
@@ -1175,25 +1345,35 @@ def test_the_settle_command_refuses_a_request_that_is_not_well_formed(live_env):
     assert path.exists() and live.book.calls == []
 
 
-def test_a_check_that_fails_unexpectedly_answers_in_fixed_words_naming_nothing(live_env, monkeypatch):
+@pytest.mark.parametrize(
+    "error", [RuntimeError, KeyError, sqlite3.OperationalError, InvalidOperation, MemoryError], ids=lambda e: e.__name__
+)
+def test_a_check_that_fails_unexpectedly_answers_in_fixed_words_and_logs_only_the_failures_kind(
+    live_env, monkeypatch, caplog, error
+):
     live = _live(live_env, "kraken")
     path = _plant(live_env, _identity(live), live.arm_cancel_ids())
     recorded = path.read_bytes()
 
     def fail(**_kwargs):
-        raise RuntimeError(f"{CANARY} {live_env}")
+        raise error(f"{CANARY} {live_env}")
 
     monkeypatch.setattr(run, "settle_stop_cancel_by_operator", fail)
     app, session = _client(live_env, _opener(live))
+    caplog.set_level(logging.WARNING, logger="krellbot.api")
 
     status, body = _post(app, session, {"venue": "kraken", "pair": live.pair})
 
     assert status == 200
     assert (body["code"], body["ok"], body["effect"]) == ("check_failed", False, "unknown")
     assert "Unresolved orders" in body["message"] and "Nothing was sent" in body["message"]
+    assert CONFIRM_A_HELD_SALE_ONLY_AFTER_A_NEW_BAR in body["message"]
     raw = json.dumps(body)
-    for word in (CANARY, str(live_env), "RuntimeError", "Traceback"):
+    for word in (CANARY, str(live_env), error.__name__, "Traceback"):
         assert word not in raw
+    logged = [r.getMessage() for r in caplog.records if r.name == "krellbot.api" and "stop check" in r.getMessage()]
+    assert logged == [f"stop check failed: {error.__name__}"], "the log names the failure's kind, never its words"
+    assert CANARY not in caplog.text and str(live_env) not in caplog.text
     assert path.read_bytes() == recorded
 
 

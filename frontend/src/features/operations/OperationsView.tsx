@@ -409,14 +409,22 @@ export function OperationsView({
 
   // Check the stop (M46.K7) can leave a stop that sold before it left the
   // book held in Unresolved orders: that list reads again whenever the answer
-  // may have written something ("changed", or "unknown" when the check
-  // stopped on a failure it could not name), and not when it says nothing
-  // was written ("refused" or "unchanged"). The view reads again too, as its
-  // alerts say whether a stop cancel still holds a run.
+  // may have written something ("changed", or "unknown" when the engine
+  // cannot say what it wrote), when no answer arrived (null: the check may
+  // still have written it), and when no stop cancel holds the run any more
+  // ("nothing_held": a tick or an earlier check settled it, and may have held
+  // a sale). It does not read again when the answer says nothing was written
+  // ("refused" or "unchanged"), so a resolve form open there stays as it is.
+  // The view reads again too, as its alerts say whether a stop cancel still
+  // holds a run.
   const [unresolvedEpoch, setUnresolvedEpoch] = useState(0);
   const handleStopCancelChecked = useCallback(
-    (result: SettleStopCancelResult): void => {
-      if (result.effect !== "refused" && result.effect !== "unchanged") {
+    (result: SettleStopCancelResult | null): void => {
+      if (
+        result === null ||
+        result.code === "nothing_held" ||
+        (result.effect !== "refused" && result.effect !== "unchanged")
+      ) {
         setUnresolvedEpoch((epoch) => epoch + 1);
       }
       void refresh();

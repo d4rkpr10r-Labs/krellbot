@@ -211,7 +211,9 @@ export type StopCancelHoldRow = {
  * never sends, places, cancels or sells. ``effect`` is ``changed`` when it
  * recorded something (a held sale, a narrowed or removed record),
  * ``unchanged`` or ``refused`` when the hold stays as it was, and ``unknown``
- * when the check stopped part way on a failure the engine did not name.
+ * when the engine cannot say what it recorded: the check stopped part way on
+ * a failure the engine did not name, or a store failure left Unresolved
+ * orders unreadable.
  */
 export type SettleStopCancelResult = CommandResult & {
   mode?: string | null;

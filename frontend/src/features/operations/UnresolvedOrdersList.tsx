@@ -70,12 +70,15 @@ const HELD_CONFIRM_LABEL = "Type the hold ID to confirm:";
 const HELD_SUBMIT_LABEL = "Resolve held fill";
 // What a cancelled stop's own exchange order record showed it sold beyond
 // what the journal had recorded from its fills (M46.F6), whether or not the
-// exchange lists those fills yet: a tick records a listed fill and the tick
-// after that settles the hold (M46.K7). The record is the evidence: the
-// operator confirms that quantity, never "did not execute" or less.
+// exchange lists those fills yet. Only a tick that reads a new bar for the
+// strategy records a listed fill, and the tick after that settles the hold
+// (M46.K7); a fill no tick had recorded when the sale was confirmed is held
+// again for the operator, so the words say to wait for the strategy's next
+// bar and two ticks, which the person can see. The record is the evidence:
+// the operator confirms that quantity, never "did not execute" or less.
 const STOP_HOLD_TAG = "Held stop execution";
 const STOP_HOLD_HELP =
-  "Krellbot cancelled this strategy's stop to exit or close, or started to. The stop's own order record at the exchange showed it had already sold the quantity below, beyond what Krellbot had recorded from exchange fills, so Krellbot holds it here. If the exchange lists that sale's fill, a tick records it and the tick after that settles this hold by itself, so let a tick run before you confirm the sale here. Until this hold is settled, new buys on this exchange wait, and so do this strategy's exits, Close, stop repair and stop raises. Nothing is sent to the exchange.";
+  "Krellbot cancelled this strategy's stop to exit or close, or started to. The stop's own order record at the exchange showed it had already sold the quantity below, beyond what Krellbot had recorded from exchange fills, so Krellbot holds it here. If the exchange lists that sale's fill, the next tick that reads a new bar for this strategy records it, and this hold leaves the list by itself on the tick after that. A tick that reads no new bar for this strategy does not record it, so for a strategy on daily bars this can take more than a day. Confirm the sale here only if it is still listed after this strategy's next bar has closed and two ticks have run since. Until this hold is settled, new buys on this exchange wait, and so do this strategy's exits, Close, stop repair and stop raises. Nothing is sent to the exchange.";
 const STOP_HOLD_STOP_ID = "Stop order ID";
 const STOP_HOLD_ORDER_IDS = "Exchange order IDs";
 const STOP_HOLD_QTY = "Sold, by its order record";

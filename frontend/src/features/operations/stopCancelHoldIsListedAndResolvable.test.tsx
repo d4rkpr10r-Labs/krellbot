@@ -43,7 +43,7 @@ const UNREADABLE_PAPER_SENTENCE =
 const SETTLED_MESSAGE =
   "The exchange showed what the stop did, so this stop cancel no longer holds the run. Nothing was sent to the exchange.";
 const UNAVAILABLE_MESSAGE =
-  "The exchange did not show what the stop did, so the hold stays: the run's exits, Close, stop repair, stop raises and new buys wait. Each tick asks again, and you can check the stop again later. Nothing was sent to the exchange.";
+  "The exchange did not show what the stop did, so the hold stays: the run's exits, Close, stop repair, stop raises and new buys wait. The run's next tick that reads a new bar asks again, and you can check the stop again later. Nothing was sent to the exchange.";
 
 function liveHold(over: Partial<StopCancelHoldRow> = {}): StopCancelHoldRow {
   return { venue: "kraken", pair: "SUIUSD", mode: "live", order_ids: [...ORDER_IDS], ...over };
@@ -361,7 +361,7 @@ describe("Check the stop settles a hold from the venue's answer only", () => {
     expectNothingElseSent(client);
   });
 
-  it("says a check that could not reach Krellbot changed nothing it sent, and keeps the run", async () => {
+  it("says a check whose answer did not arrive sent no order, keeps the run, and reports that no answer came", async () => {
     const listStopCancelHolds = vi.fn().mockResolvedValue([liveHold()]);
     const settleStopCancel = vi
       .fn()
@@ -377,7 +377,9 @@ describe("Check the stop settles a hold from the venue's answer only", () => {
     expect(feedback.textContent).toContain("Could not check the stop.");
     expect(feedback.textContent).toContain("never sends an order");
     expect(screen.getByTestId("ops-stop-cancel-hold-kraken-SUIUSD")).toBeTruthy();
-    expect(onChecked).not.toHaveBeenCalled();
+    // The check may still have recorded something: no answer is not "nothing changed".
+    expect(onChecked).toHaveBeenCalledOnce();
+    expect(onChecked).toHaveBeenCalledWith(null);
     expectNothingElseSent(client);
   });
 
@@ -532,15 +534,89 @@ describe("Operations opens Unresolved orders while a stop cancel holds a run", (
       expectNothingElseSent(client);
     },
   );
+
+  // A check whose reply was lost may have held a sale; the retry then finds no record.
+  it.each([
+    [
+      "whose answer did not arrive",
+      () => vi.fn().mockRejectedValue(new TypeError("Failed to fetch")),
+    ],
+    [
+      "that finds no stop cancel holds the run any more",
+      () =>
+        vi.fn().mockResolvedValue(
+          answer({
+            code: "nothing_held",
+            ok: true,
+            effect: "unchanged",
+            message: "No stop cancel holds this run. Nothing changed.",
+          }),
+        ),
+    ],
+  ])(
+    "reads Unresolved orders again after a check %s, as a sale may have been held meanwhile",
+    async (_case, settle) => {
+      const listUnresolvedOrders = vi.fn().mockResolvedValue([]);
+      const getOperations = vi.fn().mockResolvedValue(view([HELD_ALERT]));
+      const client = makeClient({
+        getOperations,
+        listStopCancelHolds: vi.fn().mockResolvedValue([liveHold()]),
+        settleStopCancel: settle(),
+        listUnresolvedOrders,
+      });
+      render(<OperationsView client={client} />);
+      const row = await screen.findByTestId("ops-stop-cancel-hold-kraken-SUIUSD");
+      await waitFor(() => expect(listUnresolvedOrders).toHaveBeenCalledTimes(1));
+      const reads = getOperations.mock.calls.length;
+      fireEvent.click(within(row).getByRole("button", { name: "Check the stop" }));
+      await screen.findByTestId("ops-stop-cancel-feedback");
+      await waitFor(() => expect(listUnresolvedOrders).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(getOperations.mock.calls.length).toBeGreaterThan(reads));
+      expectNothingElseSent(client);
+    },
+  );
+
+  it.each([
+    ["was refused", answer({ code: "tick_running", ok: false, effect: "refused", message: "x" })],
+    [
+      "left the hold as it was",
+      answer({ code: "stop_record_unavailable", ok: false, effect: "unchanged", message: "x" }),
+    ],
+  ])(
+    "leaves Unresolved orders as they are after a check that %s",
+    async (_case, result) => {
+      const listUnresolvedOrders = vi.fn().mockResolvedValue([]);
+      const listStopCancelHolds = vi.fn().mockResolvedValue([liveHold()]);
+      const getOperations = vi.fn().mockResolvedValue(view([HELD_ALERT]));
+      const client = makeClient({
+        getOperations,
+        listStopCancelHolds,
+        settleStopCancel: vi.fn().mockResolvedValue(result),
+        listUnresolvedOrders,
+      });
+      render(<OperationsView client={client} />);
+      const row = await screen.findByTestId("ops-stop-cancel-hold-kraken-SUIUSD");
+      await waitFor(() => expect(listUnresolvedOrders).toHaveBeenCalledTimes(1));
+      const reads = getOperations.mock.calls.length;
+      const holdReads = listStopCancelHolds.mock.calls.length;
+      fireEvent.click(within(row).getByRole("button", { name: "Check the stop" }));
+      await screen.findByTestId("ops-stop-cancel-feedback");
+      await waitFor(() => expect(listStopCancelHolds.mock.calls.length).toBeGreaterThan(holdReads));
+      await waitFor(() => expect(getOperations.mock.calls.length).toBeGreaterThan(reads));
+      expect(listUnresolvedOrders).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 // A sale a check holds is what the stop's record showed beyond what the journal recorded,
 // whether or not the exchange lists its fill yet: Unresolved orders says what the answer says.
+// Only a tick that reads a new bar records a listed fill, so the person waits for the
+// strategy's next bar and two ticks, which they can see, before confirming.
 const STOP_HOLD_HELP_TEXT =
-  "Krellbot cancelled this strategy's stop to exit or close, or started to. The stop's own order record at the exchange showed it had already sold the quantity below, beyond what Krellbot had recorded from exchange fills, so Krellbot holds it here. If the exchange lists that sale's fill, a tick records it and the tick after that settles this hold by itself, so let a tick run before you confirm the sale here. Until this hold is settled, new buys on this exchange wait, and so do this strategy's exits, Close, stop repair and stop raises. Nothing is sent to the exchange.";
+  "Krellbot cancelled this strategy's stop to exit or close, or started to. The stop's own order record at the exchange showed it had already sold the quantity below, beyond what Krellbot had recorded from exchange fills, so Krellbot holds it here. If the exchange lists that sale's fill, the next tick that reads a new bar for this strategy records it, and this hold leaves the list by itself on the tick after that. A tick that reads no new bar for this strategy does not record it, so for a strategy on daily bars this can take more than a day. Confirm the sale here only if it is still listed after this strategy's next bar has closed and two ticks have run since. Until this hold is settled, new buys on this exchange wait, and so do this strategy's exits, Close, stop repair and stop raises. Nothing is sent to the exchange.";
 
 describe("Unresolved orders words a held stop sale as the check's answer does", () => {
-  it("never says no fill lists the sale, and says to let a tick record a listed fill before confirming", async () => {
+  it("never says no fill lists the sale, and says to confirm only after the strategy's next bar and two ticks", async () => {
     const hold = "9d2e7c1a0b3f5e8d42";
     const row: UnresolvedOrderRow = {
       client_order_id: hold,

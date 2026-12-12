@@ -4044,9 +4044,14 @@ def _reconcile_stop_cancel(
 # ``{Where}`` and ``{where}`` name the venue the run trades on: the exchange, or
 # the paper venue for a paper run. A sale a check holds is what the stop's own
 # record shows beyond what the journal has recorded, whether or not the venue
-# lists its fill yet: the next tick records a listed fill and the tick after
-# that settles the hold by it (``_unlisted_stop_listed``), while a sale an
-# operator confirms before the fill is recorded is held again by that tick.
+# lists its fill yet. Only a tick that reads a new bar for the run records a
+# listed fill (``tick`` skips a run whose latest bar it has journaled before
+# it reads the stop's fills or the record), and the tick after that settles
+# the hold by it (``_unlisted_stop_listed``). A fill no tick had recorded when
+# an operator confirmed the sale is held for the operator later, not debited
+# (``_hold_asserted_stop_fills``), so the words say to confirm only once the
+# run's next bar has closed and two ticks have run since, which the person can
+# see, as no single tick is sure to read a new bar for a 4h or daily run.
 _STOP_CANCEL_SETTLE_MESSAGES = {
     "stop_cancel_settled": (
         "{Where} showed what the stop did, so this stop cancel no longer holds the run. Nothing was sent to {where}."
@@ -4054,8 +4059,10 @@ _STOP_CANCEL_SETTLE_MESSAGES = {
     "stop_sale_held": (
         "{Where} showed that the stop sold before it left the book. The part of that sale Krellbot has not recorded "
         "yet is now held in Unresolved orders, and that hold, not this stop cancel, holds the run. If {where} lists "
-        "the sale's fill, the next tick records it and the tick after that settles the hold by itself, so let a "
-        "tick run before you confirm the sale there. Nothing was sent to {where}."
+        "the sale's fill, the run records it on its next tick that reads a new bar, and the hold leaves Unresolved "
+        "orders by itself on the tick after that. A tick that reads no new bar for the run does not record it, so "
+        "for a run on daily bars this can take more than a day. Confirm the sale there only if it is still listed "
+        "after the run's next bar has closed and two ticks have run since. Nothing was sent to {where}."
     ),
     "stop_still_resting": (
         "{Where} still shows a stop of this run resting, so its cancel is not confirmed and the hold stays: the "
@@ -4064,16 +4071,18 @@ _STOP_CANCEL_SETTLE_MESSAGES = {
     ),
     "stop_still_resting_sale_held": (
         "{Where} showed that a stop of this run sold before it left the book. The part of that sale Krellbot has "
-        "not recorded yet is now held in Unresolved orders. If {where} lists the sale's fill, the next tick records "
-        "it and the tick after that settles the hold by itself, so let a tick run before you confirm the sale "
-        "there. Another stop of this run still shows resting, so this stop cancel still holds the run's new buys "
-        "and stop raises until that stop leaves the book and {where} shows what it did. Nothing was sent to "
-        "{where}."
+        "not recorded yet is now held in Unresolved orders. If {where} lists the sale's fill, the run records it on "
+        "its next tick that reads a new bar, and the hold leaves Unresolved orders by itself on the tick after that. "
+        "A tick that reads no new bar for the run does not record it, so for a run on daily bars this can take more "
+        "than a day. Confirm the sale there only if it is still listed after the run's next bar has closed and two "
+        "ticks have run since. Another stop of this run still shows resting, so this stop cancel still holds the "
+        "run's new buys and stop raises until that stop leaves the book and {where} shows what it did. Nothing was "
+        "sent to {where}."
     ),
     "stop_record_unavailable": (
         "{Where} did not show what the stop did, so the hold stays: the run's exits, Close, stop repair, stop raises "
-        "and new buys wait. Each tick asks again, and you can check the stop again later. Nothing was sent to "
-        "{where}."
+        "and new buys wait. The run's next tick that reads a new bar asks again, and you can check the stop again "
+        "later. Nothing was sent to {where}."
     ),
     "record_unreadable": (
         "Krellbot cannot read its own record of this stop cancel, so it cannot tell which stop to look up at "
@@ -4102,14 +4111,16 @@ _STOP_CANCEL_SETTLE_MESSAGES = {
     "settle_incomplete": (
         "Krellbot could not finish recording what {where} showed, so part of it may already be recorded: any sale "
         "it held is in Unresolved orders, and this run stays listed here for as long as its stop cancel still holds "
-        "it. Let a tick run before you confirm a held sale. Check that the Krellbot home folder can be written, "
-        "then check the stop again if the run is still listed. Nothing was sent to {where}."
+        "it. Confirm a held sale there only if it is still listed after the run's next bar has closed and two ticks "
+        "have run since. Check that the Krellbot home folder can be written, then check the stop again if the run "
+        "is still listed. Nothing was sent to {where}."
     ),
     "check_failed": (
         "Krellbot could not finish checking the stop, so part of what the venue showed may already be recorded: "
         "any sale it held is in Unresolved orders, and the run stays listed here for as long as its stop cancel "
-        "still holds it. Let a tick run before you confirm a held sale, and check the stop again if the run is "
-        "still listed. Nothing was sent to the venue."
+        "still holds it. Confirm a held sale there only if it is still listed after the run's next bar has closed "
+        "and two ticks have run since, and check the stop again if the run is still listed. Nothing was sent to the "
+        "venue."
     ),
     "tick_running": (
         "Krellbot is busy with this venue right now, so it did not ask {where} about the stop and changed nothing. "
@@ -4170,9 +4181,11 @@ class StopCancelSettleResult:
     failure stopped the rest), ``unchanged`` when the venue's answer left
     everything as it was, ``refused`` when the venue was not asked, or what it
     showed could not be recorded and nothing of it was, and ``unknown`` when
-    the check stopped on a failure it could not name (``check_failed``, which
-    the command route answers). ``mode`` is the run's (``paper`` or ``live``)
-    once it is known; a paper run is told what only it can be
+    what was written cannot be told: the check stopped on a failure it could
+    not name (``check_failed``, which the command route answers), or a store
+    failure left Unresolved orders unreadable (``settle_incomplete``).
+    ``mode`` is the run's (``paper`` or ``live``) once it is known; a paper
+    run is told what only it can be
     (``_PAPER_STOP_CANCEL_SETTLE_MESSAGES``). ``detail`` carries the words of
     a live gate refusal, or of the marker guard of live state this build
     cannot manage.
@@ -4210,9 +4223,10 @@ def settle_stop_cancel_by_operator(
     longer shows resting, and what that record shows the stop executed beyond
     what the journal has debited is held for the operator
     (``UNLISTED_STOP_KIND``), whether or not the venue lists its fill yet:
-    the next tick debits a listed fill and the tick after that settles the
-    hold by it. The record is removed once each stop is read and held, and
-    narrowed to the stops still resting otherwise. No order is placed,
+    the run's next tick that reads a new bar debits a listed fill and the
+    tick after that settles the hold by it. The record is removed once each
+    stop is read and held, and narrowed to the stops still resting
+    otherwise. No order is placed,
     cancelled or re-sent, and nothing is sold or journaled: never-sent stop
     holds are committed, and a paper venue's own snapshot applies its
     triggered paper stops, as on a tick. A venue that does not answer, or
@@ -4234,7 +4248,9 @@ def settle_stop_cancel_by_operator(
     (``account_unavailable`` otherwise): until then the venue is not asked
     about the stop. A store failure while recording what it showed is
     ``settle_unwritable`` when the record and the stop holds are as they
-    were, and ``settle_incomplete`` when they are not.
+    were, and ``settle_incomplete`` otherwise: effect ``changed`` when they
+    are not as they were, and ``unknown`` when Unresolved orders cannot be
+    read to tell.
     """
     if not isinstance(venue, str) or not venue or not isinstance(pair, str) or not pair:
         return StopCancelSettleResult(code="bad_input")
@@ -4338,9 +4354,12 @@ def _settle_stop_cancel_locked(
     except (StoreError, sqlite3.Error) as exc:
         # A store can let a raw ``sqlite3`` error out; only the failure's code or kind is printed.
         print(f"stop cancel not settled: {getattr(exc, 'code', type(exc).__name__)}", flush=True)
-        if before is not None and _stop_cancel_state(home, identity, path) == before:
+        after = _stop_cancel_state(home, identity, path)
+        if before is not None and after == before:
             return StopCancelSettleResult(code="settle_unwritable", mode=mode)
-        return StopCancelSettleResult(code="settle_incomplete", effect="changed", mode=mode)
+        # Without both states it cannot be told whether anything was written.
+        effect = "changed" if before is not None and after is not None else "unknown"
+        return StopCancelSettleResult(code="settle_incomplete", effect=effect, mode=mode)
     if left == _CANCEL_UNREAD:
         return StopCancelSettleResult(code="stop_record_unavailable", effect="unchanged", mode=mode)
     if left == _CANCEL_RESTING:
