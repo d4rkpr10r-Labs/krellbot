@@ -35,6 +35,7 @@ caught up, runs first.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -81,6 +82,16 @@ def render_launchd(executable: str, home: Path) -> bytes:
     return body.encode("utf-8")
 
 
+def _systemd_word(value: str) -> str:
+    """Keep a command path or complete Environment assignment in one word."""
+    # Unit files expand % specifiers even in quotes. For quoted words,
+    # systemd understands the C-style string escapes produced here.
+    value = value.replace("%", "%%")
+    if any(ch.isspace() or ch in "\"'" for ch in value):
+        return json.dumps(value, ensure_ascii=False)
+    return value
+
+
 def render_systemd(executable: str, home: Path) -> dict[str, bytes]:
     """Render the Linux systemd user units. Returns {filename: bytes}.
 
@@ -104,8 +115,8 @@ def render_systemd(executable: str, home: Path) -> dict[str, bytes]:
         "[Unit]\n"
         "Description=krellbot tick\n\n"
         "[Service]\n"
-        f"ExecStart={executable} tick\n"
-        f"Environment=KRELLBOT_HOME={home}\n"
+        f"ExecStart={_systemd_word(executable)} tick\n"
+        f"Environment={_systemd_word(f'KRELLBOT_HOME={home}')}\n"
     )
     return {
         "krellbot-tick.timer": timer.encode("utf-8"),
@@ -259,8 +270,8 @@ def render_heartbeat_systemd(executable: str, home: Path) -> dict[str, bytes]:
         "[Unit]\n"
         "Description=krellbot heartbeat\n\n"
         "[Service]\n"
-        f"ExecStart={executable} service heartbeat\n"
-        f"Environment=KRELLBOT_HOME={home}\n"
+        f"ExecStart={_systemd_word(executable)} service heartbeat\n"
+        f"Environment={_systemd_word(f'KRELLBOT_HOME={home}')}\n"
     )
     return {
         "krellbot-heartbeat.timer": timer.encode("utf-8"),

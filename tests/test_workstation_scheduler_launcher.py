@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import plistlib
+import shlex
 import sys
 from pathlib import Path
 from xml.etree import ElementTree
@@ -45,14 +46,16 @@ def _assert_command(units: list[Path], executable: Path, *args: str) -> None:
         arguments = ElementTree.parse(unit).findtext(".//{*}Arguments")
         assert arguments and arguments.endswith(f'"{executable}" {" ".join(args)}')
     else:
-        assert f"ExecStart={executable} {' '.join(args)}" in unit.read_text(encoding="utf-8").splitlines()
+        command = next(line for line in unit.read_text(encoding="utf-8").splitlines() if line.startswith("ExecStart="))
+        # For these paths the quoted tokens use the shell-compatible subset of systemd's syntax.
+        assert shlex.split(command.removeprefix("ExecStart=")) == [str(executable), *args]
 
 
 @pytest.mark.parametrize("frozen", [False, True], ids=["source", "frozen"])
 def test_scheduler_launches_this_installation(home: Path, monkeypatch: pytest.MonkeyPatch, frozen: bool):
-    script = _launcher(Path(_interpreter_scripts(monkeypatch, home / "venv", with_krellbot=True)))
+    script = _launcher(Path(_interpreter_scripts(monkeypatch, home / "Dev Projects" / "venv", with_krellbot=True)))
     if frozen:
-        script = _launcher(home / "frozen" / SCRIPT_NAME)
+        script = _launcher(home / "Installed Programs" / SCRIPT_NAME)
         monkeypatch.setattr(sys, "frozen", True, raising=False)
         monkeypatch.setattr(sys, "executable", str(script))
 
