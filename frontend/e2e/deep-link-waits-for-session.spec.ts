@@ -6,8 +6,9 @@
  * Their first reads wait for that session: they are answered, and no
  * "session required" or 403 message shows at any point, without the person
  * doing anything. A session the engine refuses, or a start it never answers,
- * still ends in an error the person can see, never in a view that keeps
- * loading.
+ * still ends in an error the person can see once the page's wait is over,
+ * never in a view that keeps loading. The views never ask for a session of
+ * their own: starting or recovering it stays with the page and the shell.
  *
  * Real guarded workstation (journey harness): a fresh home, a fresh browser
  * profile, the real engine's routes, nothing leaves loopback. The engine's
@@ -16,6 +17,7 @@
  * Contract: KRELL-SIGNAL-20261010.
  */
 import type { Page } from "@playwright/test";
+import { clickNav, expandDisclosure } from "../journeys/helpers/journey-steps";
 import { test, expect } from "./journey-harness/journey-harness";
 
 const BOOTSTRAP_PATH = "/api/v1/session/bootstrap";
@@ -25,14 +27,17 @@ const CSRF_PATH = "/api/v1/session/csrf";
 const REFUSAL_TEXT = /session required|\(http_403\)|failed: 403/i;
 
 /**
- * A start the engine never answers: a read waits for it up to its deadline
- * (10 s, `SESSION_WAIT_DEADLINE_MS`), then goes out. Generous for a loaded runner.
+ * A start that ends without a session, or never ends: a deep-linked view's
+ * reads wait until the page is 10 s old (`SESSION_WAIT_DEADLINE_MS`), then go
+ * out and show the engine's refusal. Generous for a loaded runner.
  */
-const STALLED_START_TIMEOUT_MS = 40_000;
+const WAIT_ENDS_TIMEOUT_MS = 40_000;
 
 type DeepLink = {
   name: string;
   view: string;
+  /** The nav item that opens the view. */
+  nav: string;
   /** Mounted from the URL on the first render, before the session is up. */
   root: string;
   /** The view's first reads (GET paths). */
@@ -41,12 +46,15 @@ type DeepLink = {
   loaded(page: Page): Promise<void>;
   /** Resolves once the view shows its own error for a refused first read (`timeout` for that error). */
   refusedShown(page: Page, timeout?: number): Promise<void>;
+  /** The view's own way to read again after a refusal, as a person uses it. */
+  retry(page: Page): Promise<void>;
 };
 
 const DEEP_LINKS: DeepLink[] = [
   {
     name: "Krell",
     view: "krell",
+    nav: "Krell",
     root: "krell-view",
     reads: ["/api/v1/krell/conversation"],
     async loaded(page) {
@@ -61,10 +69,14 @@ const DEEP_LINKS: DeepLink[] = [
       await expect(view.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
       await expect(view.getByText("Loading Krell…")).toHaveCount(0);
     },
+    async retry(page) {
+      await page.getByTestId("krell-view").getByRole("button", { name: "Try again", exact: true }).click();
+    },
   },
   {
     name: "Deploy",
     view: "deployments",
+    nav: "Deploy",
     root: "live-guardrails-panel",
     reads: ["/api/v1/operations/live-guardrails", "/api/v1/operations/live-authorization"],
     async loaded(page) {
@@ -80,6 +92,12 @@ const DEEP_LINKS: DeepLink[] = [
       await expect(page.getByTestId("live-guardrails-refresh")).toHaveText("Refresh");
       await expect(page.getByTestId("live-arm-confirm-load-error")).toHaveCount(1);
       await expect(page.getByTestId("live-arm-confirm-refresh")).toHaveText("Retry");
+    },
+    async retry(page) {
+      await page.getByTestId("live-guardrails-refresh").click();
+      // The live arm's Retry sits in the collapsed live section.
+      await expandDisclosure(page, "deploy-live-section");
+      await page.getByTestId("live-arm-confirm-refresh").click();
     },
   },
 ];
@@ -202,7 +220,65 @@ for (const link of DEEP_LINKS) {
 
     await page.goto(deepLinkUrl(journey.workstation.baseURL, link.view));
     expect((await bootstrap).ok(), "the engine refused the bootstrap").toBe(false);
+    await link.refusedShown(page, WAIT_ENDS_TIMEOUT_MS);
+    journey.assertGuards();
+  });
+
+  test(`${link.name} opened by deep link after a failed session start sends no session request of its own`, async ({
+    journey,
+  }) => {
+    const page = journey.page;
+    const baseURL = journey.workstation.baseURL.replace(/\/$/, "");
+    // The page keeps its CSRF token in module memory, out of a browser test's
+    // reach. What the test can see is every request the page sends: none may
+    // be a session request beyond the page's own start, so none could have
+    // read a token in, and the shell's account of the session stays true.
+    const sessionRequests: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      const shellRead = url.pathname === "/" && request.resourceType() !== "document";
+      if (url.pathname.startsWith("/api/v1/session/") || shellRead) {
+        sessionRequests.push(`${request.method()} ${url.pathname}`);
+      }
+    });
+    // The page's own start fails: its bootstrap carries a token the engine
+    // never issued, so the engine refuses it and the issued token stays unused.
+    await page.route(`**${BOOTSTRAP_PATH}`, async (route) => {
+      await route.fallback({ postData: JSON.stringify({ token: "not-the-issued-token" }) });
+    });
+
+    await page.goto(deepLinkUrl(baseURL, link.view));
+    await link.refusedShown(page, WAIT_ENDS_TIMEOUT_MS);
+    // Workspace says the session failed, and how to recover it.
+    await clickNav(page, "Workspace");
+    const failure = page.getByTestId("app-home-session-failure");
+    await expect(failure).toBeVisible();
+    const reported = await failure.innerText();
+    await clickNav(page, link.nav);
     await link.refusedShown(page);
+
+    // Another tab redeems the issued token. The browser now holds a session
+    // cookie, while this page's start stays failed.
+    const otherTab = await page.context().newPage();
+    await otherTab.goto(baseURL);
+    await expect(otherTab.getByTestId("kbot-shell")).toHaveAttribute("data-bootstrap-done", "1");
+    await expect(otherTab.getByTestId("app-home-session-failure")).toHaveCount(0);
+    await otherTab.close();
+    // Asked from outside the page: the engine would answer this page's CSRF
+    // read with that session's token.
+    const csrf = await page.context().request.get(`${baseURL}${CSRF_PATH}`);
+    expect(csrf.status(), "a CSRF read with the browser's cookie").toBe(200);
+    expect(((await csrf.json()) as { csrf_token?: unknown }).csrf_token).toEqual(expect.any(String));
+
+    // The view's own retry: its reads carry the browser's cookie and are answered.
+    await link.retry(page);
+    await link.loaded(page);
+
+    // Workspace still says the session failed, the same way.
+    await clickNav(page, "Workspace");
+    await expect(failure).toBeVisible();
+    expect(await failure.innerText()).toBe(reported);
+    expect(sessionRequests, "session requests from the page").toEqual([`POST ${BOOTSTRAP_PATH}`]);
     journey.assertGuards();
   });
 
@@ -223,7 +299,7 @@ for (const link of DEEP_LINKS) {
     });
     try {
       await page.goto(deepLinkUrl(journey.workstation.baseURL, link.view));
-      await link.refusedShown(page, STALLED_START_TIMEOUT_MS);
+      await link.refusedShown(page, WAIT_ENDS_TIMEOUT_MS);
       expect(bootstrapSent, "the page asked for its session").toBe(true);
       // Still unanswered: the view stopped waiting on its own.
       await expect(page.getByTestId("kbot-shell")).toHaveAttribute("data-bootstrap-done", "0");
