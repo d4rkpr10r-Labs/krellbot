@@ -42,6 +42,11 @@ import {
   createHomeRestoreHttpClient,
   type HomeRestoreClient,
 } from "./homeRestoreClient";
+import { RestoredHomePanel } from "./RestoredHomePanel";
+import {
+  createRestoredHomeHttpClient,
+  type RestoredHomeClient,
+} from "./restoredHomeClient";
 import { SchedulerPanel } from "./SchedulerPanel";
 import { clearSchedulerFocus, schedulerFocusRequested } from "./schedulerFocus";
 import { UnresolvedOrdersList } from "./UnresolvedOrdersList";
@@ -106,6 +111,8 @@ export type OperationsViewProps = {
   homeExportClient?: HomeExportClient;
   /** Local home restore with fence honesty (M16.6). Defaults to HTTP client. */
   homeRestoreClient?: HomeRestoreClient;
+  /** A restored home's hold on live runs, and its confirmation (M46). Defaults to HTTP client. */
+  restoredHomeClient?: RestoredHomeClient;
   /** Agent tool-call activity (M38.21). Defaults to HTTP client. */
   agentActivityClient?: AgentActivityClient;
   /** Optional navigation hook to open the Deploy view (preflight, guardrails, live arm). */
@@ -345,6 +352,7 @@ export function OperationsView({
   notificationsClient,
   homeExportClient,
   homeRestoreClient,
+  restoredHomeClient,
   agentActivityClient,
   onOpenDeploy,
 }: OperationsViewProps): JSX.Element {
@@ -357,6 +365,8 @@ export function OperationsView({
   const homeExport = homeExportClient ?? defaultHomeExportClient;
   const defaultHomeRestoreClient = useMemo(() => createHomeRestoreHttpClient(), []);
   const homeRestore = homeRestoreClient ?? defaultHomeRestoreClient;
+  const defaultRestoredHomeClient = useMemo(() => createRestoredHomeHttpClient(), []);
+  const restoredHome = restoredHomeClient ?? defaultRestoredHomeClient;
   const defaultAgentActivityClient = useMemo(
     () => createAgentActivityHttpClient(),
     [],
@@ -1028,6 +1038,8 @@ export function OperationsView({
           <AlertsCsvExport alerts={view.alerts} />
         </section>
         </div>
+
+        <RestoredHomePanel client={restoredHome} />
 
         {liveInPlace ? null : (
           <LiveSection

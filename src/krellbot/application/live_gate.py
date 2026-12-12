@@ -22,6 +22,15 @@ refuses under it, so live arm, web live arm and promotion stay refused.
 variable and the grant allow it. The restore fence (a home restore's kill
 switch and entries pause) still refuses every send.
 
+A home restore also leaves a restore hold for each venue with a live arm
+(``<home>/run/restore-hold-<venue>.json``, :func:`restore_hold`), which
+keeps where the restored journal ends, and drops a live grant the archive
+carried. Until the person confirms the venue account and the restored records
+in Operations (``run.restored_home``), the hold refuses every new live arm
+and promotion on that venue here, with ``CODE_RESTORE_UNCONFIRMED``, and the
+tick holds the venue's live entries. A hold that cannot be read holds just
+the same.
+
 This module is the ONLY place that reads or writes the authorization
 record. The workstation grants and revokes it through
 :func:`grant_authorization` / :func:`revoke_authorization` behind a typed
@@ -44,8 +53,10 @@ A home without the marker is gated exactly as before.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -86,6 +97,22 @@ CODE_LIVE_READ_ONLY = "live_state_needs_newer_build"
 # ``storage.home_backup`` engages the kill switch with a reason that starts
 # with this when it fences a restored home.
 RESTORE_FENCE_REASON_PREFIX = "home restored"
+# The exact reason ``storage.home_backup`` fences a restored home with. A kill
+# switch engaged with it also records the restore hold (``engage_kill``).
+RESTORE_FENCE_REASON = "home restored; release entries pause and kill switch before live sends"
+# A restored home whose venue account and records the person has not confirmed.
+CODE_RESTORE_UNCONFIRMED = "restored_home_unconfirmed"
+RESTORE_HOLD_KIND = "krellbot.restore_hold"
+RESTORE_HOLD_SCHEMA = 1
+_RESTORE_HOLD_PREFIX = "restore-hold-"
+_RESTORE_HOLD_SUFFIX = ".json"
+_RESTORE_HOLD_VENUE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+# A journal file's name, as the restore hold records it: no folder, no leading dot.
+_JOURNAL_FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.jsonl")
+_RESTORE_UNCONFIRMED_MESSAGE = (
+    "This home was restored from a backup. Confirm the exchange account and the restored records "
+    "in Operations before new live buys on this exchange."
+)
 
 
 @dataclass(frozen=True)
@@ -137,6 +164,37 @@ class AuthorizationState:
         }
 
 
+@dataclass(frozen=True)
+class AgreedArm:
+    """A live arm whose venue a tick found agreeing with its restored records, and when."""
+
+    pack_id: str
+    pair: str
+    agreed_at: int
+
+
+@dataclass(frozen=True)
+class RestoreHold:
+    """A venue's restore hold.
+
+    ``journal`` is the restored journal as the restore left it: each
+    ``journal/*.jsonl`` file's name and size in bytes. The journal is only
+    appended to, so those bytes are the restored records (``()``: there was
+    no journal; ``None``: it could not be listed, so every record counts as
+    restored). ``agreed`` names the arms a tick found the venue agreeing
+    with. ``unreadable`` holds every live arm on the venue.
+    """
+
+    venue: str
+    engaged_at: int | None
+    journal: tuple[tuple[str, int], ...] | None = ()
+    agreed: tuple[AgreedArm, ...] = ()
+    unreadable: bool = False
+
+    def agreed_at(self, pack_id: str, pair: str) -> int | None:
+        return next((a.agreed_at for a in self.agreed if a.pack_id == pack_id and a.pair == pair), None)
+
+
 # ---------------------------------------------------------------------------
 # Path helpers
 # ---------------------------------------------------------------------------
@@ -150,6 +208,15 @@ def auth_path(home: Path) -> Path:
 def kill_path(home: Path) -> Path:
     """Path to the kill switch file."""
     return Path(home) / "run" / KILL_FILE
+
+
+def restore_hold_path(home: Path, venue: str) -> Path:
+    """Path to ``venue``'s restore hold: named for the venue, or for its digest when the name is unusual."""
+    if _RESTORE_HOLD_VENUE_RE.fullmatch(venue) is not None:
+        name = venue
+    else:
+        name = "~" + hashlib.sha256(venue.encode("utf-8")).hexdigest()[:24]
+    return Path(home) / "run" / f"{_RESTORE_HOLD_PREFIX}{name}{_RESTORE_HOLD_SUFFIX}"
 
 
 # ---------------------------------------------------------------------------
@@ -411,7 +478,14 @@ def _validate_engage_now(now: object) -> int:
 
 
 def engage_kill(home: Path, *, reason: str, now: int) -> KillState:
-    """Write the kill switch file and return the new state."""
+    """Write the kill switch file and return the new state.
+
+    With ``RESTORE_FENCE_REASON`` (a home restore's fence) the kill switch is
+    written first, then the restore hold of each venue with a live arm
+    (:func:`_record_restore_holds`), then a live grant the archive carried is
+    removed: a grant from the saved home never counts. A failure in either
+    raises with the kill switch engaged.
+    """
     clean_reason = _validate_engage_reason(reason)
     clean_now = _validate_engage_now(now)
     path = kill_path(home)
@@ -422,6 +496,12 @@ def engage_kill(home: Path, *, reason: str, now: int) -> KillState:
         separators=(",", ":"),
     )
     atomic_write(path, payload.encode("utf-8"), mode=0o600)
+    if clean_reason == RESTORE_FENCE_REASON:
+        _record_restore_holds(home, now=clean_now)
+        try:
+            auth_path(home).unlink()
+        except FileNotFoundError:
+            pass
     return KillState(True, clean_reason, clean_now)
 
 
@@ -433,6 +513,214 @@ def release_kill(home: Path) -> KillState:
     except FileNotFoundError:
         pass
     return KillState(False, None, None)
+
+
+# ---------------------------------------------------------------------------
+# Restore hold (``run.restored_home`` decides what it holds and confirms it)
+# ---------------------------------------------------------------------------
+
+
+def _journal_extent(home: Path) -> tuple[tuple[str, int], ...] | None:
+    """Each ``journal/*.jsonl`` file's name and size in bytes, by name.
+
+    ``()`` when there is no journal. ``None`` when it cannot be listed, or a
+    file has a name the hold cannot record: then every record counts as
+    restored, which compares all of them with the venue.
+    """
+    journal_dir = Path(home) / "journal"
+    extent: list[tuple[str, int]] = []
+    try:
+        if not journal_dir.is_dir():
+            return ()
+        for path in sorted(journal_dir.glob("*.jsonl")):
+            if not path.is_file():
+                continue
+            if _JOURNAL_FILE_RE.fullmatch(path.name) is None:
+                return None
+            extent.append((path.name, path.stat().st_size))
+    except OSError:
+        return None
+    return tuple(extent)
+
+
+def _record_restore_holds(home: Path, *, now: int) -> None:
+    """Record the restore hold of each venue with a live arm in the restored ``home``.
+
+    Every hold the archive carried is removed first, so a home restored
+    again is held again from the start. Each hold keeps the restored
+    journal's extent (:class:`RestoreHold`): ``run.restored_home`` reads
+    the restored records from it. Reads only ``home``: the restore may run
+    while ``KRELLBOT_HOME`` names another home. ``OSError`` propagates.
+    """
+    # A leaf module (it imports only ``paths``); needed only on a restore.
+    from krellbot.config import load_config
+
+    clear_restore_holds(home)
+    venues = sorted(
+        {a.venue for a in load_config(home).armed if a.mode == "live" and isinstance(a.venue, str) and a.venue}
+    )
+    if not venues:
+        return
+    journal = _journal_extent(home)
+    for venue in venues:
+        write_restore_hold(home, RestoreHold(venue=venue, engaged_at=now, journal=journal))
+
+
+def _unreadable_hold(venue: str) -> RestoreHold:
+    return RestoreHold(venue=venue, engaged_at=None, journal=None, unreadable=True)
+
+
+def _hold_int(raw: object) -> bool:
+    return type(raw) is int and raw >= 0
+
+
+def _hold_text(raw: object) -> bool:
+    return type(raw) is str and bool(raw)
+
+
+def _parse_journal_extent(raw: object) -> tuple[tuple[str, int], ...] | None:
+    """The journal extent ``raw`` records; ``ValueError`` when it cannot be read."""
+    if raw is None:
+        return None
+    if type(raw) is not list:
+        raise ValueError("journal")
+    extent: dict[str, int] = {}
+    for entry in raw:
+        if type(entry) is not dict:
+            raise ValueError("journal")
+        name, size = entry.get("name"), entry.get("size")
+        if type(name) is not str or _JOURNAL_FILE_RE.fullmatch(name) is None or name in extent or not _hold_int(size):
+            raise ValueError("journal")
+        extent[name] = size
+    return tuple(sorted(extent.items()))
+
+
+def _parse_restore_hold(raw: bytes) -> RestoreHold | None:
+    """The hold ``raw`` holds, or ``None`` when any part of it cannot be read."""
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if type(data) is not dict:
+        return None
+    if data.get("kind") != RESTORE_HOLD_KIND or data.get("schema_version") != RESTORE_HOLD_SCHEMA:
+        return None
+    venue = data.get("venue")
+    engaged_at = data.get("engaged_at")
+    agreed_raw = data.get("agreed")
+    if not _hold_text(venue) or type(agreed_raw) is not list or "journal" not in data:
+        return None
+    if engaged_at is not None and not _hold_int(engaged_at):
+        return None
+    try:
+        journal = _parse_journal_extent(data.get("journal"))
+    except ValueError:
+        return None
+    agreed: list[AgreedArm] = []
+    for entry in agreed_raw:
+        if type(entry) is not dict:
+            return None
+        pack_id, pair, agreed_at = entry.get("pack_id"), entry.get("pair"), entry.get("agreed_at")
+        if not _hold_text(pack_id) or not _hold_text(pair) or not _hold_int(agreed_at):
+            return None
+        agreed.append(AgreedArm(pack_id, pair, agreed_at))
+    return RestoreHold(venue=venue, engaged_at=engaged_at, journal=journal, agreed=tuple(agreed))
+
+
+def restore_hold(home: Path, venue: str) -> RestoreHold | None:
+    """``venue``'s restore hold; ``None`` when there is none.
+
+    Never raises. A file that cannot be read, or that does not name
+    ``venue``, is an unreadable hold: it holds every live arm on the venue.
+    """
+    if type(venue) is not str or not venue:
+        return None  # no hold is ever written for such a name
+    try:
+        raw = restore_hold_path(home, venue).read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return _unreadable_hold(venue)
+    hold = _parse_restore_hold(raw)
+    if hold is None or hold.venue != venue:
+        return _unreadable_hold(venue)
+    return hold
+
+
+def restore_holds(home: Path) -> list[RestoreHold]:
+    """Every restore hold in the home, by venue. Never raises.
+
+    A file named for a digest that cannot be read names no venue, so it is
+    left out here; it still holds its venue through :func:`restore_hold`.
+    """
+    run_dir = Path(home) / "run"
+    try:
+        names = sorted(
+            p.name
+            for p in run_dir.iterdir()
+            if p.name.startswith(_RESTORE_HOLD_PREFIX) and p.name.endswith(_RESTORE_HOLD_SUFFIX)
+        )
+    except OSError:
+        return []
+    holds: dict[str, RestoreHold] = {}
+    for name in names:
+        stem = name[len(_RESTORE_HOLD_PREFIX) : -len(_RESTORE_HOLD_SUFFIX)]
+        if _RESTORE_HOLD_VENUE_RE.fullmatch(stem) is not None:
+            venue: str | None = stem
+        else:
+            try:
+                parsed = _parse_restore_hold((run_dir / name).read_bytes())
+            except OSError:
+                parsed = None
+            venue = parsed.venue if parsed is not None else None
+            if venue is None or restore_hold_path(home, venue).name != name:
+                continue
+        hold = restore_hold(home, venue)
+        if hold is not None:
+            holds[venue] = hold
+    return [holds[v] for v in sorted(holds)]
+
+
+def write_restore_hold(home: Path, hold: RestoreHold) -> None:
+    """Write ``hold`` atomically, as readable JSON with sorted keys. ``OSError`` propagates."""
+    payload = {
+        "kind": RESTORE_HOLD_KIND,
+        "schema_version": RESTORE_HOLD_SCHEMA,
+        "venue": hold.venue,
+        "engaged_at": hold.engaged_at,
+        "journal": None if hold.journal is None else [{"name": n, "size": s} for n, s in hold.journal],
+        "agreed": [{"pack_id": a.pack_id, "pair": a.pair, "agreed_at": a.agreed_at} for a in hold.agreed],
+    }
+    path = restore_hold_path(home, hold.venue)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    atomic_write(path, data, mode=0o600)
+
+
+def clear_restore_hold(home: Path, venue: str) -> None:
+    """Remove ``venue``'s restore hold. ``OSError`` other than a missing file propagates."""
+    try:
+        restore_hold_path(home, venue).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def clear_restore_holds(home: Path) -> None:
+    """Remove every restore hold file in the home, readable or not. ``OSError`` propagates."""
+    run_dir = Path(home) / "run"
+    try:
+        paths = [
+            p
+            for p in run_dir.iterdir()
+            if p.name.startswith(_RESTORE_HOLD_PREFIX) and p.name.endswith(_RESTORE_HOLD_SUFFIX)
+        ]
+    except FileNotFoundError:
+        return
+    for path in paths:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -494,7 +782,8 @@ def check_live_send(
     :func:`check_live_tick`, which keeps exits and stops running.
 
     Live state this build cannot manage refuses first, with
-    ``CODE_LIVE_READ_ONLY``.
+    ``CODE_LIVE_READ_ONLY``. A restore hold on ``venue``, readable or not,
+    refuses after the kill switch, with ``CODE_RESTORE_UNCONFIRMED``.
     """
     read_only = _read_only_refusal(home, venue=venue)
     if read_only is not None:
@@ -503,6 +792,8 @@ def check_live_send(
         return _refusal(CODE_PAPER_ONLY_RELEASE, release_policy.paper_only_message())
     if kill_state(home).engaged:
         return _refusal(CODE_KILL_SWITCH, "kill switch engaged; live send refused")
+    if restore_hold(home, venue) is not None:
+        return _refusal(CODE_RESTORE_UNCONFIRMED, _RESTORE_UNCONFIRMED_MESSAGE)
     return _check_operator_authorization(home, venue=venue, pair=pair, env=env, now=now)
 
 

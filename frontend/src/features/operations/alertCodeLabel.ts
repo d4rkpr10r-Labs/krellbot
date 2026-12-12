@@ -21,6 +21,11 @@ const KNOWN_ALERT_CODE_LABELS: Record<AlertCode, string> = {
   entries_resumed: "Entries resumed",
   kill_switch_released: "Kill switch released",
   acknowledged: "Acknowledged",
+  // A restored home holds its live runs (M46): why, in the person's words.
+  restore_unmatched: "Restored home: the exchange does not match the restored records yet",
+  restore_unconfirmed: "Restored home: waiting for you to confirm the account and records",
+  restore_unreadable: "Restored home: the restore record cannot be read",
+  restored_home_unconfirmed: "Restored home: waiting for you to confirm the account and records",
 };
 
 function sentenceCase(value: string): string {

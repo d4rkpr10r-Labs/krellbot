@@ -4252,6 +4252,65 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/v1/operations/restored-home")
+    async def operations_restored_home_get(request: Request) -> Response:
+        """Show a restored home's live records beside what each venue reports now (M46.C10).
+
+        Same session gate as ``GET /api/v1/operations`` (``_gate_get``).
+        Read-only: the venue account the live tick uses is read, nothing is
+        sent. ``venues`` is empty when no restore holds a venue.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        from krellbot.run import restored_home
+
+        view = await asyncio.to_thread(restored_home.read_view, s.home, transport=s.keys_transport)
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, **view}, status_code=200, headers={"Cache-Control": "no-store"}
+        )
+
+    @app.post("/api/v1/operations/restored-home/confirm")
+    async def operations_restored_home_confirm(request: Request) -> Response:
+        """Confirm a restored home's venue account and records (M46.C10).
+
+        Same state-change gate as ``POST /api/v1/commands``
+        (``_gate_state_change``): session cookie + CSRF + loopback Origin.
+        ``token`` names the comparison the person read; the venue is read
+        again and must still agree. Clears the restore's entries pause on
+        the venue's live arms; never releases the kill switch.
+        """
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+
+        try:
+            payload = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            return JSONResponse({"detail": "invalid body"}, status_code=400)
+        if not isinstance(payload, dict):
+            return JSONResponse({"detail": "invalid body"}, status_code=400)
+        venue = payload.get("venue")
+        token = payload.get("token")
+        if not isinstance(venue, str) or not isinstance(token, str):
+            return JSONResponse({"detail": "invalid body"}, status_code=400)
+
+        from krellbot.run import restored_home
+
+        result = await asyncio.to_thread(
+            restored_home.confirm_with_account, s.home, venue=venue, token=token, transport=s.keys_transport
+        )
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, **result.to_dict()},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/api/v1/operations/live-guardrails")
     async def operations_live_guardrails_get(request: Request) -> Response:
         """Return active live guardrails for Deploy preflight (M20.3).
