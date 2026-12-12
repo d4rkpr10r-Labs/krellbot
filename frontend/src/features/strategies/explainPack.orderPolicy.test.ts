@@ -10,6 +10,11 @@
  * `tests/test_order_policy_is_declared_per_venue.py` pins the Python tables
  * to what each adapter, the paper wallet and the research engine do.
  *
+ * Each row describes a venue's live adapter, and `paper` the paper wallet
+ * that every paper run uses whatever its venue. A live run reaches only the
+ * qualified live venues, so a screen beside a person's own runs says what a
+ * live run sends only for those (`liveRunOrderPolicyText`).
+ *
  * Every receipt below is a synthetic fixture, never market performance.
  */
 import { readFileSync } from "node:fs";
@@ -19,6 +24,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { formatVenueName } from "../../components/format/marketName";
+import { QUALIFIED_LIVE_VENUES } from "../../markets/qualifiedLiveVenues";
 import { RESEARCH_DEFAULT_SLIPPAGE_BPS } from "../research/client";
 import { ResearchView, type ResearchClient, type StoredResult } from "../research/ResearchView";
 import {
@@ -26,6 +32,8 @@ import {
   SIMULATED_SLIPPAGE_BPS,
   bpsAsPercent,
   explainPack,
+  liveRunOrderPolicyText,
+  paperRunOrderPolicyText,
   simulatedSlippageText,
   venueOrderPolicyText,
   type VenueOrderPolicy,
@@ -37,8 +45,9 @@ afterEach(() => {
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
+/** A repository file's text, with CRLF line endings (a Windows checkout) read as LF. */
 function repoFile(path: string): string {
-  return readFileSync(resolve(REPO, path), "utf8");
+  return readFileSync(resolve(REPO, path), "utf8").replace(/\r\n/g, "\n");
 }
 
 const CAPABILITIES = repoFile("src/krellbot/domain/capabilities.py");
@@ -188,9 +197,9 @@ function schemaVenues(): string[] {
 // ---- the copy people read ---------------------------------------------------
 
 const KRAKEN =
-  "Kraken: every entry is a market buy and every exit a market sell, with no limit price. The buy order carries the stop: once the price falls to it, Kraken submits a market sell. That stop hasn't been proven on the real venue yet. If a position has no resting stop, Krellbot places a new one, and sends a market sell for the position if Kraken refuses it.";
+  "Kraken: every entry is a market buy and every exit a market sell, with no limit price. The buy order carries the stop: once the price falls to it, Kraken submits a market sell. That stop hasn't been proven on the real venue yet. If a position has no resting stop, Krellbot places a new one when it can, and sends a market sell for the position if Kraken refuses it.";
 const COINBASE =
-  "Coinbase: every entry is a market buy and every exit a market sell, with no limit price. After the buy, Krellbot sends a stop-limit sell that waits at the stop with its limit 0.5% under it, so a fast fall can pass the limit unfilled. That stop hasn't been proven on the real venue yet. If a position has no resting stop, Krellbot places a new one, and sends a market sell for the position if Coinbase refuses it.";
+  "Coinbase: every entry is a market buy and every exit a market sell, with no limit price. After the buy, Krellbot sends a stop-limit sell that waits at the stop with its limit 0.5% under it, so a fast fall can pass the limit unfilled. That stop hasn't been proven on the real venue yet. If a position has no resting stop, Krellbot places a new one when it can, and sends a market sell for the position if Coinbase refuses it.";
 const BINANCE =
   "Binance: every entry is a market buy and every exit a market sell, with no limit price. After the buy, Krellbot sends a stop-limit sell that waits at the stop with its limit 0.5% under it, so a fast fall can pass the limit unfilled. That stop hasn't been proven on the real venue yet. If a position has no resting stop, Krellbot sends a market sell for the position, because it can place a stop on Binance only together with an entry.";
 const GATE =
@@ -202,9 +211,15 @@ const PIONEX =
 const BITGET = "Bitget takes no orders from Krellbot: no entry, exit or stop is sent there.";
 const BINGX = "BingX takes no orders from Krellbot: no entry, exit or stop is sent there.";
 const PAPER =
-  "Paper runs: every entry is a simulated market buy and every exit a simulated market sell, with no limit price. The stop is simulated: it fills when a price bar's low reaches the stop. If a position has no resting stop, Krellbot places a new one, and sends a simulated market sell for the position if the paper wallet refuses it.";
+  "Paper runs: every entry is a simulated market buy and every exit a simulated market sell, with no limit price. The stop is simulated: it fills when a price bar's low reaches the stop. If a position has no resting stop, Krellbot places a new one when it can, and sends a simulated market sell for the position if the paper wallet refuses it.";
 const SLIPPAGE =
-  "Paper runs and backtests assume 5 basis points (0.05%) of slippage: a simulated buy fills 0.05% above its price and a simulated sell 0.05% below it, where the price is the latest close in a paper run and the next bar's open in a backtest. A simulated stop fills 0.05% below the stop, or below the bar's open when the bar opens under the stop. A backtest can set its own figure. On a live run the venue sets the fill price.";
+  "Paper runs and backtests assume 5 basis points (0.05%) of slippage: a simulated buy fills 0.05% above its price and a simulated sell 0.05% below it, where the price is the latest close in a paper run and the next bar's open in a backtest. A simulated stop fills 0.05% below the stop, or below the bar's open when the bar opens under the stop. A paper run then rounds each fill price down to the pair's price step. A backtest can set its own figure. On a live run the venue sets the fill price.";
+
+// What a live run sends, said only for a venue a live run reaches.
+const LIVE_KRAKEN =
+  "On a live run on Kraken, every entry is a market buy and every exit a market sell, with no limit price. Each live buy order carries the stop: once the price falls to it, Kraken submits a market sell. That live stop hasn't been proven on Kraken yet. If a live position on Kraken has no resting stop, Krellbot places a new one when it can, and sends a market sell for the position if Kraken refuses it.";
+const LIVE_COINBASE =
+  "On a live run on Coinbase, every entry is a market buy and every exit a market sell, with no limit price. After each live buy, Krellbot sends Coinbase a stop-limit sell that waits at the stop with its limit 0.5% under it, so a fast fall can pass the limit unfilled. That live stop hasn't been proven on Coinbase yet. If a live position on Coinbase has no resting stop, Krellbot places a new one when it can, and sends a market sell for the position if Coinbase refuses it.";
 
 const BACKTEST_ORDERS =
   "Every entry in this backtest was a simulated market buy, and every exit the strategy signalled a simulated market sell, at the next bar's open, with no limit price.";
@@ -295,6 +310,46 @@ describe("order policy sentences", () => {
     for (const claim of RELEASE_CLAIMS) {
       expect(simulatedSlippageText()).not.toMatch(claim);
     }
+  });
+});
+
+describe("what a live run sends, said only for a venue a live run reaches", () => {
+  it("says what a live run on Kraken and on Coinbase sends", () => {
+    expect(liveRunOrderPolicyText("kraken")).toBe(LIVE_KRAKEN);
+    expect(liveRunOrderPolicyText("coinbase")).toBe(LIVE_COINBASE);
+  });
+
+  it("makes every sentence a statement about a live run on that venue, never the person's simulated run", () => {
+    expect(QUALIFIED_LIVE_VENUES.length).toBeGreaterThan(0);
+    for (const venue of QUALIFIED_LIVE_VENUES) {
+      const text = liveRunOrderPolicyText(venue) ?? "";
+      const name = formatVenueName(venue);
+      expect(text.startsWith(`On a live run on ${name}, `)).toBe(true);
+      const sentences = text.split(/(?<=\.)\s+/);
+      expect(sentences.length).toBeGreaterThanOrEqual(4);
+      for (const sentence of sentences) {
+        expect(sentence).toMatch(/\blive\b/);
+        expect(sentence).toContain(name);
+      }
+      expect(text).not.toMatch(/\b(?:simulated|paper)\b/i);
+      for (const claim of RELEASE_CLAIMS) {
+        expect(text).not.toMatch(claim);
+      }
+    }
+  });
+
+  it("says nothing about a venue no live run reaches, or one the table does not name", () => {
+    const qualified: readonly string[] = QUALIFIED_LIVE_VENUES;
+    const unreached = Object.keys(ORDER_POLICY_BY_VENUE).filter((venue) => !qualified.includes(venue));
+    expect(unreached).toEqual(expect.arrayContaining(["paper", "bybit", "binance", "gate", "pionex", "bitget"]));
+    for (const venue of [...unreached, "nonesuch", "Kraken", ""]) {
+      expect(liveRunOrderPolicyText(venue), venue).toBeNull();
+    }
+  });
+
+  it("says how every paper run fills its orders, whatever its venue", () => {
+    expect(paperRunOrderPolicyText()).toBe(PAPER);
+    expect(paperRunOrderPolicyText()).toBe(venueOrderPolicyText("paper"));
   });
 });
 
@@ -409,18 +464,24 @@ async function showResult(receipt: Record<string, unknown>): Promise<HTMLElement
   return screen.getByTestId("research-orders");
 }
 
+function follows(earlier: HTMLElement, later: HTMLElement): boolean {
+  return (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
 describe("the Research receipt shows the order policy", () => {
-  it("says how the backtest filled its orders, with the receipt's slippage, and how the venue takes them", async () => {
+  it("says how the backtest filled its orders, with the receipt's slippage, and how every paper run fills them", async () => {
     const panel = await showResult(receiptWith({}));
     expect(panel.getAttribute("aria-labelledby")).toBe("kbot-research-orders-title");
     expect(screen.getByRole("heading", { name: "Orders" })).toBeDefined();
-    expect(screen.getByTestId("research-orders-backtest").textContent).toBe(
+    const backtest = screen.getByTestId("research-orders-backtest");
+    expect(backtest.textContent).toBe(
       `${BACKTEST_ORDERS} Each buy filled 0.05% above that open and each of those sells 0.05% below it: 5 basis points of slippage. A stop filled on the bar whose low reached it, 0.05% below the stop, or 0.05% below that bar's open when the bar opened under the stop. ${LIVE_FILLS}`,
     );
-    expect(screen.getByTestId("research-orders-venue").textContent).toBe(BINANCE);
+    const paper = screen.getByTestId("research-orders-paper");
+    expect(paper.textContent).toBe(PAPER);
+    expect(follows(backtest, paper)).toBe(true);
     // The panel follows the costs it explains.
-    const costs = screen.getByTestId("research-costs");
-    expect(costs.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(follows(screen.getByTestId("research-costs"), panel)).toBe(true);
   });
 
   it("uses the slippage the run set, not the default", async () => {
@@ -428,7 +489,32 @@ describe("the Research receipt shows the order policy", () => {
     expect(screen.getByTestId("research-orders-backtest").textContent).toBe(
       `${BACKTEST_ORDERS} Each buy filled 0.2% above that open and each of those sells 0.2% below it: 20 basis points of slippage. A stop filled on the bar whose low reached it, 0.2% below the stop, or 0.2% below that bar's open when the bar opened under the stop. ${LIVE_FILLS}`,
     );
-    expect(screen.getByTestId("research-orders-venue").textContent).toBe(KRAKEN);
+  });
+
+  it("adds what a live run sends on a venue a live run reaches, after the paper-run line", async () => {
+    for (const [venue, line] of [
+      ["kraken", LIVE_KRAKEN],
+      ["coinbase", LIVE_COINBASE],
+    ] as const) {
+      cleanup();
+      await showResult(receiptWith({ venue }));
+      const paper = screen.getByTestId("research-orders-paper");
+      expect(paper.textContent).toBe(PAPER);
+      const live = screen.getByTestId("research-orders-venue");
+      expect(live.textContent).toBe(line);
+      expect(live.textContent?.startsWith(`On a live run on ${formatVenueName(venue)}, `)).toBe(true);
+      expect(follows(paper, live)).toBe(true);
+    }
+  });
+
+  it("states nothing about the adapter of a venue no run reaches: a backtest there is paper", async () => {
+    for (const venue of ["bybit", "binance", "gate", "bitget"]) {
+      cleanup();
+      const panel = await showResult(receiptWith({ venue }));
+      expect(screen.getByTestId("research-orders-paper").textContent).toBe(PAPER);
+      expect(screen.queryByTestId("research-orders-venue")).toBeNull();
+      expect(panel.textContent ?? "").not.toContain(formatVenueName(venue));
+    }
   });
 
   it("says a run with no slippage filled at the open", async () => {
@@ -469,19 +555,28 @@ describe("the Research receipt shows the order policy", () => {
     expect(screen.getByTestId("research-orders-backtest").textContent).toBe(
       `${BACKTEST_ORDERS} ${UNREADABLE_SLIPPAGE} ${LIVE_FILLS}`,
     );
+    expect(screen.getByTestId("research-orders-paper").textContent).toBe(PAPER);
     expect(screen.queryByTestId("research-orders-venue")).toBeNull();
     cleanup();
     await showResult(receiptWith({ slippage_mult: "2" }));
     expect(screen.getByTestId("research-orders-backtest").textContent).toBe(
       `${BACKTEST_ORDERS} ${UNREADABLE_SLIPPAGE} ${LIVE_FILLS}`,
     );
+    for (const venue of ["nonesuch", "Kraken", 7]) {
+      cleanup();
+      await showResult(receiptWith({ venue }));
+      expect(screen.getByTestId("research-orders-paper").textContent).toBe(PAPER);
+      expect(screen.queryByTestId("research-orders-venue")).toBeNull();
+    }
   });
 
-  it("makes no release claim", async () => {
-    const panel = await showResult(receiptWith({ venue: "gate" }));
-    expect(screen.getByTestId("research-orders-venue").textContent).toBe(GATE);
-    for (const claim of RELEASE_CLAIMS) {
-      expect(panel.textContent ?? "").not.toMatch(claim);
+  it("makes no release claim, whatever the receipt's venue", async () => {
+    for (const venue of ["kraken", "coinbase", "bybit", "nonesuch"]) {
+      cleanup();
+      const panel = await showResult(receiptWith({ venue }));
+      for (const claim of RELEASE_CLAIMS) {
+        expect(panel.textContent ?? "").not.toMatch(claim);
+      }
     }
   });
 });

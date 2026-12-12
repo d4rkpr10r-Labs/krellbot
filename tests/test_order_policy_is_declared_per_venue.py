@@ -8,16 +8,20 @@ the slippage that simulated fills assume.
 
 Here each adapter places an entry with a stop and then an exit through the
 fake transport its own tests use. The order type is read from the venue's own
-type field, and a market order must carry no field that sets a price.
+type field, and a market order must carry no key that names a price (one
+that contains ``price`` or ends in ``px``, in any case) at any depth of the
+request the adapter builds. Kraken's ``close[price]``, the trigger of the
+stop-loss attached to its entry, is the one exception.
 Adapters that refuse orders, and venues with no adapter, must send nothing.
 What happens to a position with no resting stop follows the run tick's own
 test, ``callable(getattr(venue, "place_stop", None))``: with ``place_stop``
-the tick places a new stop and sends a market sell only if the venue refuses
-it; without it the tick sends a market sell. Those two branches are pinned by
-``tests/test_live_missing_stop_is_replaced_not_sold.py``. The slippage is read
-back from the fills of the paper wallet and of a research backtest on
-synthetic bars, never market data. A change to an adapter, the paper wallet
-or the research engine fails here until the declaration changes with it.
+the tick places a new stop when it can and sends a market sell only if the
+venue refuses it; without it the tick sends a market sell. Those two
+branches are pinned by ``tests/test_live_missing_stop_is_replaced_not_sold.py``.
+The slippage is read back from the fills of the paper wallet and of a
+research backtest on synthetic bars, never market data. A change to an
+adapter, the paper wallet or the research engine fails here until the
+declaration changes with it.
 
 Fake transports only. Live order code is reached through the
 `live_capable_release` fixture, never through configuration.
@@ -87,29 +91,38 @@ class PlacedOrder:
     """One order request read from the venue's own fields.
 
     ``kind`` is ``market`` only when the venue's type field says market and
-    no field of the order sets a price; otherwise it names what was sent.
+    no key of the request names a price, at any depth; otherwise it names
+    what was sent.
     """
 
     side: str
     kind: str
 
 
-# Any of these on an order sets a price: a limit, a stop or a trigger.
-_PRICE_FIELDS = frozenset(
-    {
-        "price",
-        "price2",
-        "px",
-        "limit_price",
-        "stop_price",
-        "stopPrice",
-        "triggerPrice",
-        "ref_price",
-        "orderPrice",
-        "slOrdPx",
-        "slTriggerPx",
-    }
-)
+# Kraken attaches the protective stop to its market entry, and
+# ``close[price]`` is the trigger of that stop-loss (the M32.3 mechanism test
+# pins it), not a price for the entry: the one key that names a price that a
+# market order may carry.
+_KRAKEN_ATTACHED_STOP_TRIGGER = "close[price]"
+
+
+def _price_keys(request: object) -> list[str]:
+    """Every key, at any depth of ``request``, that names a price.
+
+    A key names a price when it contains ``price`` or ends in ``px``, in any
+    case: a limit, a stop or a trigger price, whatever the venue calls it.
+    """
+    found: list[str] = []
+    if isinstance(request, Mapping):
+        for key, value in request.items():
+            name = str(key).lower()
+            if "price" in name or name.endswith("px"):
+                found.append(str(key))
+            found.extend(_price_keys(value))
+    elif isinstance(request, list | tuple):
+        for item in request:
+            found.extend(_price_keys(item))
+    return found
 
 
 def _side(raw: str) -> str:
@@ -118,10 +131,18 @@ def _side(raw: str) -> str:
     return side
 
 
-def _placed(side: str, says_market: bool, fields: Mapping[str, object], sent: str) -> PlacedOrder:
+def _placed(
+    side: str,
+    says_market: bool,
+    request: Mapping[str, object],
+    sent: str,
+    *,
+    exempt: frozenset[str] = frozenset(),
+) -> PlacedOrder:
+    """Read one order from ``request``, the whole request the adapter built."""
     if not says_market:
         return PlacedOrder(_side(side), sent)
-    priced = sorted(key for key in fields if key in _PRICE_FIELDS)
+    priced = sorted(key for key in _price_keys(request) if key not in exempt)
     return PlacedOrder(_side(side), ORDER_MARKET if not priced else f"market priced by {', '.join(priced)}")
 
 
@@ -134,13 +155,15 @@ def _path(url: str) -> str:
 
 def _kraken_order(path: str, form: dict[str, str]) -> PlacedOrder:
     del path
-    return _placed(form["type"], form["ordertype"] == "market", form, form["ordertype"])
+    attached_stop = form.get("close[ordertype]") == "stop-loss"
+    exempt = frozenset({_KRAKEN_ATTACHED_STOP_TRIGGER}) if attached_stop else frozenset()
+    return _placed(form["type"], form["ordertype"] == "market", form, form["ordertype"], exempt=exempt)
 
 
 def _coinbase_order(path: str, body: dict) -> PlacedOrder:
     del path
-    ((name, config),) = body["order_configuration"].items()
-    return _placed(body["side"], name == "market_market_ioc", config, name)
+    ((name, _config),) = body["order_configuration"].items()
+    return _placed(body["side"], name == "market_market_ioc", body, name)
 
 
 def _binance_order(path: str, body: dict) -> PlacedOrder:
@@ -186,7 +209,7 @@ def _htx_order(path: str, body: dict) -> PlacedOrder:
 def _cryptocom_order(path: str, body: dict) -> PlacedOrder:
     params = body["params"]
     if path.endswith("/private/create-order"):
-        return _placed(params["side"], params["type"] == "MARKET", params, params["type"])
+        return _placed(params["side"], params["type"] == "MARKET", body, params["type"])
     assert path.endswith("/private/advanced/create-order"), path
     return _placed(params["side"], False, params, params["type"])
 
@@ -772,3 +795,32 @@ def test_stop_capability_table_is_unchanged_beside_the_order_policy() -> None:
     for entry in order_policies():
         expected = "emulated" if entry.venue == "paper" else "unsupported"
         assert stop_capability(entry.venue) == expected, entry.venue
+
+
+@pytest.mark.parametrize(
+    ("fields", "kind"),
+    [
+        ({"quantity": "1"}, ORDER_MARKET),
+        ({"price": "1"}, "market priced by price"),
+        ({"limitPrice": "1"}, "market priced by limitPrice"),
+        ({"triggerPx": "1"}, "market priced by triggerPx"),
+        ({"TRIGGER_PX": "1"}, "market priced by TRIGGER_PX"),
+        ({"attach": {"slOrdPx": "1"}}, "market priced by slOrdPx"),
+        ({"attachAlgoOrds": [{"stopPrice": "1"}]}, "market priced by stopPrice"),
+    ],
+)
+def test_a_market_order_is_priced_by_any_key_that_names_a_price_at_any_depth(fields: dict, kind: str) -> None:
+    body = {"side": "BUY", "type": "MARKET", **fields}
+    assert _plain_order("/api/v3/order", body).kind == kind
+
+
+def test_a_kraken_market_order_may_carry_only_the_trigger_of_its_attached_stop() -> None:
+    def kind(form: dict[str, str]) -> str:
+        return _kraken_order("/0/private/AddOrder", form).kind
+
+    entry = {"ordertype": "market", "type": "buy", "volume": "1", "close[ordertype]": "stop-loss", "close[price]": "9"}
+    assert kind(entry) == ORDER_MARKET
+    assert kind({**entry, "close[price2]": "8"}) == "market priced by close[price2]"
+    assert kind({**entry, "price": "10"}) == "market priced by price"
+    unattached = {key: value for key, value in entry.items() if key != "close[ordertype]"}
+    assert kind(unattached) == "market priced by close[price]"

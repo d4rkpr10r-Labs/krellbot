@@ -6,6 +6,7 @@
  * unsupported, with the raw detail shown safely as text.
  */
 import { formatVenueName } from "../../components/format/marketName";
+import { QUALIFIED_LIVE_VENUES } from "../../markets/qualifiedLiveVenues";
 
 export const NOT_SUPPLIED = "not supplied";
 
@@ -675,9 +676,15 @@ export function conditionLeafTriggers(condition: ConditionExplanation): LeafTrig
 }
 
 /*
- * M32.4 · Order policy. What each venue's adapter sends for an entry and an
- * exit, which protective stop guards the position, what the engine does when
- * a position has no resting stop, and the slippage simulated fills assume.
+ * M32.4 · Order policy. What each venue's live adapter sends for an entry and
+ * an exit, which protective stop guards the position, what a run tick does
+ * with that adapter when a position has no resting stop, and the slippage
+ * simulated fills assume. The `paper` row is the paper wallet, which every
+ * paper run uses whatever its venue. A live tick builds only the qualified
+ * live venues' adapters (`cli.venue_for_tick`), so every run on any other
+ * venue is a paper run: a screen beside a person's own runs shows the paper
+ * line (`paperRunOrderPolicyText`) and, for a qualified live venue only, what
+ * a live run there sends (`liveRunOrderPolicyText`).
  * A copy of `_ORDER_POLICY_BY_VENUE` and `_MECHANISM_BY_VENUE` in
  * `src/krellbot/domain/capabilities.py`: explainPack.orderPolicy.test.ts
  * reads that file and fails when the two differ.
@@ -691,10 +698,10 @@ export function conditionLeafTriggers(condition: ConditionExplanation): LeafTrig
 export type OrderKind = "market" | "none";
 
 /**
- * What the run tick does for a position with no resting stop: place a new
- * one (and send a market sell if the venue refuses it), send a market sell
- * because the venue's adapter sends a new stop only with an entry, or
- * nothing, because the venue takes no orders.
+ * What a run tick does, with the venue's adapter, for a position with no
+ * resting stop: place a new one when it can (and send a market sell if the
+ * venue refuses it), send a market sell because the adapter sends a new stop
+ * only with an entry, or nothing, because the venue takes no orders.
  */
 export type MissingStopAction = "placed_again" | "sold_at_market" | "none";
 
@@ -805,93 +812,156 @@ function expiryWords(seconds: number): string {
   return plural(seconds, "second");
 }
 
-function orderTypesSentence(venue: string, name: string, entry: OrderKind, exit: OrderKind): string {
+/**
+ * Whose orders a line describes. `adapter`: what the venue's adapter sends,
+ * in the present tense, with `paper` the paper wallet ("Paper runs: …").
+ * `liveRun`: what a live run on a qualified live venue sends, with every
+ * sentence a statement about that live run ("On a live run on Kraken, …"),
+ * so that beside a person's own paper runs and backtests none of it reads as
+ * something their run does.
+ */
+type Framing = "adapter" | "liveRun";
+
+function orderTypesSentence(venue: string, name: string, entry: OrderKind, exit: OrderKind, framing: Framing): string {
   if (entry === "none" && exit === "none") {
     return `${name} takes no orders from Krellbot: no entry, exit or stop is sent there.`;
   }
   const simulated = venue === PAPER_VENUE ? "simulated " : "";
   const entryWords = entry === "market" ? `every entry is a ${simulated}market buy` : "no entry is sent";
   const exitWords = exit === "market" ? `every exit a ${simulated}market sell` : "no exit is sent";
-  return `${venue === PAPER_VENUE ? "Paper runs" : name}: ${entryWords} and ${exitWords}, with no limit price.`;
+  const subject =
+    framing === "liveRun" ? `On a live run on ${name},` : `${venue === PAPER_VENUE ? "Paper runs" : name}:`;
+  return `${subject} ${entryWords} and ${exitWords}, with no limit price.`;
 }
 
 /**
  * How the stop works, as M32.3's tests show it: what Krellbot sends, never
  * which order types a venue offers, and a stop submits a sell rather than
- * promising the sale. Null when no stop is sent.
+ * promising the sale. Null when no stop is sent, and for a live run on a
+ * venue whose only stop is simulated.
  */
-function stopSentence(name: string, stop: VenueOrderPolicy["stop"]): string | null {
+function stopSentence(name: string, stop: VenueOrderPolicy["stop"], framing: Framing): string | null {
   const buffer = stop.limitBufferBps === null ? null : bpsAsPercent(stop.limitBufferBps);
   const by = buffer === null ? "" : `${buffer} `;
+  const live = framing === "liveRun";
+  const afterBuy = live ? "After each live buy" : "After the buy";
+  const sends = live ? `Krellbot sends ${name}` : "Krellbot sends";
   switch (stop.mechanism) {
     case "attached_stop_loss":
-      return `The buy order carries the stop: once the price falls to it, ${name} submits a market sell.`;
+      return `${live ? "Each live buy order" : "The buy order"} carries the stop: once the price falls to it, ${name} submits a market sell.`;
     case "stop_limit_with_buffer":
-      return `After the buy, Krellbot sends a stop-limit sell that waits at the stop with its limit ${by}under it, so a fast fall can pass the limit unfilled.`;
+      return `${afterBuy}, ${sends} a stop-limit sell that waits at the stop with its limit ${by}under it, so a fast fall can pass the limit unfilled.`;
     case "trigger_order": {
       const then =
         buffer === null
           ? "submits a market sell"
           : `places a limit sell ${by}under the stop, so a fast fall can pass the limit unfilled`;
-      const lasts = stop.expirySeconds === null ? "" : ` The trigger expires after ${expiryWords(stop.expirySeconds)}.`;
-      return `After the buy, Krellbot sends a trigger order that waits at the stop and then ${then}.${lasts}`;
+      const expiry = stop.expirySeconds === null ? null : expiryWords(stop.expirySeconds);
+      const lasts =
+        expiry === null
+          ? ""
+          : live
+            ? ` The live trigger on ${name} expires after ${expiry}.`
+            : ` The trigger expires after ${expiry}.`;
+      return `${afterBuy}, ${sends} a trigger order that waits at the stop and then ${then}.${lasts}`;
     }
     case "resting_limit_sell":
-      return `After the buy, Krellbot's stop on ${name} is a plain limit sell ${by}under the stop price, not a stop order, and a limit sell under the market price can fill straight away.`;
+      return `${afterBuy}, Krellbot's stop on ${name} is a plain limit sell ${by}under the stop price, not a stop order, and a limit sell under the market price can fill straight away.`;
     case "emulated_bar_low":
-      return "The stop is simulated: it fills when a price bar's low reaches the stop.";
+      return live ? null : "The stop is simulated: it fills when a price bar's low reaches the stop.";
     case "orders_disabled":
       return null;
   }
 }
 
 /** Whether the stop was proven on the real venue. Null for a simulated stop or none. */
-function qualificationSentence(stop: VenueOrderPolicy["stop"]): string | null {
+function qualificationSentence(name: string, stop: VenueOrderPolicy["stop"], framing: Framing): string | null {
   if (stop.mechanism === "emulated_bar_low" || stop.mechanism === "orders_disabled") {
     return null;
+  }
+  if (framing === "liveRun") {
+    return stop.qualification === "unqualified"
+      ? `That live stop hasn't been proven on ${name} yet.`
+      : `Whether that live stop was proven on ${name} isn't known.`;
   }
   return stop.qualification === "unqualified"
     ? "That stop hasn't been proven on the real venue yet."
     : "Whether that stop was proven on the real venue isn't known.";
 }
 
-/** What the run tick does for a position with no resting stop (`run.tick`'s ensure-stop path). */
-function missingStopSentence(venue: string, name: string, action: MissingStopAction): string | null {
+/**
+ * What a run tick does for a position with no resting stop (`run.tick`'s
+ * ensure-stop path), promising no more than the tick does. With `place_stop`
+ * the tick places a new stop only when it can: the repair waits while exits
+ * are held, leaves a bar the pack exits to that exit, and sends nothing (no
+ * stop and no sell, only a critical alert) when the stop rule gives no price
+ * and no stop was recorded at entry.
+ */
+function missingStopSentence(venue: string, name: string, action: MissingStopAction, framing: Framing): string | null {
   const sell = venue === PAPER_VENUE ? "a simulated market sell" : "a market sell";
+  const position = framing === "liveRun" ? `a live position on ${name}` : "a position";
   switch (action) {
     case "placed_again": {
       const refuser = venue === PAPER_VENUE ? "the paper wallet" : name;
-      return `If a position has no resting stop, Krellbot places a new one, and sends ${sell} for the position if ${refuser} refuses it.`;
+      return `If ${position} has no resting stop, Krellbot places a new one when it can, and sends ${sell} for the position if ${refuser} refuses it.`;
     }
     case "sold_at_market":
-      return `If a position has no resting stop, Krellbot sends ${sell} for the position, because it can place a stop on ${name} only together with an entry.`;
+      return `If ${position} has no resting stop, Krellbot sends ${sell} for the position, because it can place a stop on ${name} only together with an entry.`;
     case "none":
       return null;
   }
 }
 
-/**
- * One venue's order policy in plain words: what an entry and an exit are,
- * how the stop works and whether it was proven, and what happens to a
- * position with no resting stop. `paper` is the paper wallet. Null for a
- * venue the table does not name: nothing is claimed about it.
- */
-export function venueOrderPolicyText(venue: string): string | null {
-  const entry = Object.prototype.hasOwnProperty.call(ORDER_POLICY_BY_VENUE, venue)
-    ? ORDER_POLICY_BY_VENUE[venue]
-    : undefined;
-  if (entry === undefined) {
-    return null;
-  }
+function orderPolicyRow(venue: string): VenueOrderPolicy | undefined {
+  return Object.prototype.hasOwnProperty.call(ORDER_POLICY_BY_VENUE, venue) ? ORDER_POLICY_BY_VENUE[venue] : undefined;
+}
+
+function orderPolicyText(venue: string, row: VenueOrderPolicy, framing: Framing): string {
   const name = formatVenueName(venue);
   return [
-    orderTypesSentence(venue, name, entry.entry, entry.exit),
-    stopSentence(name, entry.stop),
-    qualificationSentence(entry.stop),
-    missingStopSentence(venue, name, entry.missingStop),
+    orderTypesSentence(venue, name, row.entry, row.exit, framing),
+    stopSentence(name, row.stop, framing),
+    qualificationSentence(name, row.stop, framing),
+    missingStopSentence(venue, name, row.missingStop, framing),
   ]
     .filter((sentence): sentence is string => sentence !== null)
     .join(" ");
+}
+
+/**
+ * One venue's order policy in plain words: what its adapter sends for an
+ * entry and an exit, how the stop works and whether it was proven, and what
+ * happens to a position with no resting stop. `paper` is the paper wallet.
+ * Null for a venue the table does not name: nothing is claimed about it.
+ * Every line is in the present tense, so a screen beside a person's own runs
+ * uses `paperRunOrderPolicyText` and `liveRunOrderPolicyText` instead.
+ */
+export function venueOrderPolicyText(venue: string): string | null {
+  const row = orderPolicyRow(venue);
+  return row === undefined ? null : orderPolicyText(venue, row, "adapter");
+}
+
+/** How every paper run fills its orders, whatever its venue: the paper wallet's line ("Paper runs: …"). */
+export function paperRunOrderPolicyText(): string {
+  return orderPolicyText(PAPER_VENUE, ORDER_POLICY_BY_VENUE[PAPER_VENUE], "adapter");
+}
+
+/**
+ * What a live run on `venue` sends, with every sentence a statement about
+ * that live run ("On a live run on Kraken, …"). Only a qualified live venue
+ * (`QUALIFIED_LIVE_VENUES`) has one: a live tick builds no other venue's
+ * adapter (`cli.venue_for_tick`), so every run on another venue is a paper
+ * run and nothing is said about an adapter no run reaches. Null for any
+ * other venue, and for a venue that takes no orders. It says nothing about
+ * whether a live run can be armed.
+ */
+export function liveRunOrderPolicyText(venue: string): string | null {
+  const qualified: readonly string[] = QUALIFIED_LIVE_VENUES;
+  const row = orderPolicyRow(venue);
+  if (!qualified.includes(venue) || row === undefined || (row.entry === "none" && row.exit === "none")) {
+    return null;
+  }
+  return orderPolicyText(venue, row, "liveRun");
 }
 
 /** What paper runs and backtests assume about slippage when nothing sets another figure. */
@@ -903,6 +973,8 @@ export function simulatedSlippageText(): string {
     `a simulated buy fills ${percent} above its price and a simulated sell ${percent} below it, ` +
     "where the price is the latest close in a paper run and the next bar's open in a backtest. " +
     `A simulated stop fills ${percent} below the stop, or below the bar's open when the bar opens under the stop. ` +
+    // `venues/paper.py` rounds each buy, sell and stop fill price down (ROUND_DOWN) to the pair's price step.
+    "A paper run then rounds each fill price down to the pair's price step. " +
     "A backtest can set its own figure. On a live run the venue sets the fill price."
   );
 }
@@ -918,8 +990,11 @@ export type OrderPolicyExplanation = {
 };
 
 /**
- * The order policy of a pack's markets. Markets the explanation reports as
- * unsupported get no line: nothing is claimed about them.
+ * The order policy of a pack's markets, as each venue's adapter carries it
+ * out (`venueOrderPolicyText`), with paper runs first. Markets the
+ * explanation reports as unsupported get no line: nothing is claimed about
+ * them. A live tick reaches only the qualified live venues' adapters, so the
+ * other venues' lines describe adapters that no run reaches.
  */
 export function orderPolicyExplanation(markets: MarketExplanation[]): OrderPolicyExplanation {
   const venues: OrderPolicyLine[] = [];

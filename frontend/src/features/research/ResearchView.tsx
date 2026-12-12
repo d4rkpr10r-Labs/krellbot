@@ -88,9 +88,10 @@ import { summarizeResearchJobError } from "./researchJobErrorLabel";
 import {
   basisPointWords,
   bpsAsPercent,
+  liveRunOrderPolicyText,
   operatorTrigger,
+  paperRunOrderPolicyText,
   TRIGGER_KIND_WORDS,
-  venueOrderPolicyText,
 } from "../strategies/explainPack";
 import { PreviewChip } from "../../shell/PreviewChip";
 import "./ResearchView.signal.css";
@@ -3119,12 +3120,14 @@ function backtestOrdersText(receipt: Record<string, unknown>): string {
 
 /**
  * M32.4 · The order policy beside the costs it explains
- * (KRELL-SIGNAL-20261010): how this backtest filled its orders, and how the
- * receipt's venue takes an entry, an exit and a stop
- * (`venueOrderPolicyText`). A venue the table does not name gets no line.
+ * (KRELL-SIGNAL-20261010): how this backtest filled its orders, how every
+ * paper run fills them whatever its venue (`paperRunOrderPolicyText`), and,
+ * only when the receipt's venue is a qualified live venue, what a live run
+ * there sends (`liveRunOrderPolicyText`). No other venue's adapter is
+ * described: no run reaches it, so every run there is a paper run.
  */
 function OrdersPanel({ receipt }: { receipt: Record<string, unknown> }): JSX.Element {
-  const venueText = typeof receipt.venue === "string" ? venueOrderPolicyText(receipt.venue) : null;
+  const liveRunText = typeof receipt.venue === "string" ? liveRunOrderPolicyText(receipt.venue) : null;
   return (
     <section
       className="kbot-research__panel"
@@ -3137,9 +3140,12 @@ function OrdersPanel({ receipt }: { receipt: Record<string, unknown> }): JSX.Ele
       <p className="kbot-research__panel-note" data-testid="research-orders-backtest">
         {backtestOrdersText(receipt)}
       </p>
-      {venueText !== null ? (
+      <p className="kbot-research__panel-note" data-testid="research-orders-paper">
+        {paperRunOrderPolicyText()}
+      </p>
+      {liveRunText !== null ? (
         <p className="kbot-research__panel-note" data-testid="research-orders-venue">
-          {venueText}
+          {liveRunText}
         </p>
       ) : null}
     </section>

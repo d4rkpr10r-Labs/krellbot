@@ -15,10 +15,14 @@ mechanism of each venue, meaning what its adapter actually sends (or
 refuses to send) to protect a long position. It changes nothing above.
 No order path reads it, and every entry is `unqualified`.
 
-A third, also descriptive, is each venue's order policy: the order type of
-its entries and exits, its protective stop (the mechanism above, never a
-copy), what the engine does when a position has no resting stop, and the
-slippage simulated fills assume. No order path reads it either.
+A third, also descriptive, is each venue's order policy as its live adapter
+carries it out: the order type of the entries and exits that adapter sends,
+its protective stop (the mechanism above, never a copy), what a run tick
+does with that adapter when a position has no resting stop, and the
+slippage simulated fills assume. The `paper` row is the paper wallet, which
+every paper run uses whatever its venue. A live tick reaches only the Kraken
+and Coinbase adapters, so the other rows describe adapters that no run
+reaches today. No order path reads it either.
 """
 
 from __future__ import annotations
@@ -224,14 +228,20 @@ def protective_stop_mechanisms() -> tuple[ProtectiveStopMechanism, ...]:
 
 # ---- Order policy per venue ----------------------------------------------
 #
-# What each venue's adapter sends for an entry and for an exit, which
-# protective stop guards the position (the mechanism above, read through
-# `protective_stop_mechanism`, never copied), what the engine does when a
-# position has no resting stop, and the slippage simulated fills assume. This
-# only describes: no order path reads it and nothing above changes. A test
-# drives each adapter's entry and exit through its fake transport, and reads
-# the slippage back from the paper wallet's fills and a research backtest's,
-# so a change to any of them fails until this table changes with it.
+# Each venue's row describes that venue's live adapter: what it sends for an
+# entry and for an exit, which protective stop guards the position (the
+# mechanism above, read through `protective_stop_mechanism`, never copied),
+# and what a run tick does with that adapter when a position has no resting
+# stop. The `paper` row is the paper wallet instead, which every paper run
+# uses whatever its venue: `cli.venue_for_tick` builds a `PaperVenue` for
+# each paper run, and for a live run only a `KrakenVenue` or a
+# `CoinbaseVenue`. So the other venues' rows describe adapters that no run
+# reaches today. Each row also gives the slippage simulated fills assume.
+# This only describes: no order path reads it and nothing above changes. A
+# test drives each adapter's entry and exit through its fake transport, and
+# reads the slippage back from the paper wallet's fills and a research
+# backtest's, so a change to any of them fails until this table changes
+# with it.
 
 # A market order: the venue's type field says market and no field sets a
 # price, so the venue, not Krellbot, sets the price it fills at.
@@ -242,12 +252,16 @@ ORDER_NONE = "none"
 
 ORDER_KINDS: frozenset[str] = frozenset({ORDER_MARKET, ORDER_NONE})
 
-# What the run tick does when a position it owns has no resting stop. It
-# places a new stop through the adapter's `place_stop`; if the venue refuses
-# that stop, it sends a market sell for the position.
+# What a run tick's stop repair does, with the row's adapter (for `paper`,
+# the paper wallet), when a position it owns has no resting stop. The repair
+# waits while exits are held, and leaves a bar the pack exits to that exit.
+# Here the adapter has `place_stop`: the tick places a new stop through it,
+# except when the stop rule gives no price and no stop was recorded at entry
+# (then nothing is sent and Operations raises a critical alert); if the
+# venue refuses that stop, the tick sends a market sell for the position.
 MISSING_STOP_PLACED_AGAIN = "placed_again"
 # The adapter has no `place_stop` (a new stop goes out only with an entry),
-# so the run tick sends a market sell for the position.
+# so a run tick with it sends a market sell for the position.
 MISSING_STOP_SOLD_AT_MARKET = "sold_at_market"
 # The venue takes no orders from Krellbot, so nothing is sent.
 MISSING_STOP_NONE = "none"
@@ -258,8 +272,9 @@ MISSING_STOP_ACTIONS: frozenset[str] = frozenset(
 
 # Basis points a simulated fill moves against the trade. The paper wallet
 # fills a buy at the latest close plus this and a sell or stop under it
-# (`venues.paper.SLIPPAGE_BPS`). A research backtest uses it when its run
-# sets no slippage of its own (`ResearchService`), at the next bar's open.
+# (`venues.paper.SLIPPAGE_BPS`), then rounds the price down to the pair's
+# price step. A research backtest uses it when its run sets no slippage of
+# its own (`ResearchService`), at the next bar's open.
 # A live order fills at whatever price the venue gives and nothing bounds
 # it; the run tick only sizes every entry, paper or live, as if the buy
 # filled this far above the latest close (`run._fundable_entry_qty` reads
@@ -269,14 +284,17 @@ SIMULATED_SLIPPAGE_BPS = 5
 
 @dataclass(frozen=True)
 class OrderPolicy:
-    """One venue's declared order policy.
+    """One venue's declared order policy, as its live adapter carries it out.
 
-    ``entry`` and ``exit`` are the order types its adapter sends.
-    ``missing_stop`` is what the run tick does for a position with no
-    resting stop. ``simulated_slippage_bps`` is what the paper wallet, and a
-    research backtest that sets no slippage of its own, move a simulated
-    fill by. ``stop`` is the venue's protective-stop mechanism, read from
-    its own table.
+    ``entry`` and ``exit`` are the order types that adapter sends.
+    ``missing_stop`` is what a run tick does with it for a position with no
+    resting stop. The ``paper`` row is the paper wallet, which every paper
+    run uses whatever its venue; a live tick reaches only the Kraken and
+    Coinbase adapters (``cli.venue_for_tick``), so the other rows describe
+    adapters that no run reaches today. ``simulated_slippage_bps`` is what
+    the paper wallet, and a research backtest that sets no slippage of its
+    own, move a simulated fill by. ``stop`` is the venue's protective-stop
+    mechanism, read from its own table.
     """
 
     venue: str
