@@ -12,13 +12,26 @@ The hosts are read from the code, never from a second list kept here:
   endpoints, the krellbot.dev endpoints, the community pack index and the
   command line's own hosts.
 
-A guard then reads every ``http(s)://`` address written in ``src/krellbot``
-and fails on a host that none of those sources names, so a new host cannot
-arrive without this file learning where it comes from.
+A guard then reads the hosts written in ``src/krellbot`` (docstrings aside)
+and fails on one that none of those sources names, unless this file names it
+as never contacted (``_NAMED_BUT_NEVER_CONTACTED``) or as no host at all
+(``_SHAPED_LIKE_A_HOST``). It finds a host in three ways:
+
+- inside an ``http(s)://`` address in a string;
+- as a string that is a host name on its own and ends in a top-level domain
+  it knows (every two-letter one, and ``_GENERIC_TLDS``);
+- as the host of a URL the code builds after a literal ``http(s)://``, from
+  literal text and the module's own string constants.
+
+A URL built around a host the code holds only at run time fails unless
+``_HOSTS_SET_AT_RUN_TIME`` names where that host comes from. A host the code
+would put together any other way while it runs (split across strings, read
+from a file, or ending in a domain this file does not know) is not seen.
 
 The doc's hosts are the backticked names in every table column whose header
 says "host". Nothing here opens a socket: urllib's opener records and refuses
-each request, and the socket layer refuses too.
+each request, and the socket layer refuses too. The source is read as text and
+parsed; nothing in it is imported for the guard.
 
 The backup telemetry event is checked here as well: its keys are the ones the
 doc lists, and it carries no local path.
@@ -52,8 +65,47 @@ _NAMED_BUT_NEVER_CONTACTED = {
     "www.apple.com": "the DOCTYPE of the launchd plist that service/render.py writes",
     "schemas.microsoft.com": "the XML namespace of the Task Scheduler file that service/render.py writes",
 }
+# Strings in the code that have a host name's shape but are not hosts.
+_SHAPED_LIKE_A_HOST = {
+    "upload.tar.gz": "the file name api/app.py gives an uploaded home backup",
+}
+# URLs the code builds around a host it holds only at run time, by file and the
+# expression that gives the host. Each says where that host comes from; any
+# other such URL fails until it is named here.
+_HOSTS_SET_AT_RUN_TIME = {
+    ("src/krellbot/api/serve.py", "self.bound_host"): "the workstation's own address, _BIND_HOST (127.0.0.1)",
+}
+# Generic top-level domains a bare host name in the code may end in, besides
+# every two-letter one. A test below checks that each host the code contacts
+# ends in one of them, so the scan knows every domain already in use.
+_GENERIC_TLDS = frozenset(
+    {
+        "app",
+        "biz",
+        "cloud",
+        "com",
+        "dev",
+        "exchange",
+        "finance",
+        "global",
+        "info",
+        "markets",
+        "net",
+        "network",
+        "org",
+        "pro",
+        "tech",
+        "trade",
+        "vision",
+        "xyz",
+    }
+)
 _HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
+_BARE_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+([a-z]{2,63})", re.IGNORECASE)
 _URL = re.compile(r"https?://[^\s'\"<>()]+")
+_SCHEME = re.compile(r"https?://", re.IGNORECASE)
+_HOST_END = re.compile(r"[/:?#]")
+_TEMPLATE_FIELD = re.compile(r"\{[^{}]*\}|%(?:\([^)]*\))?[sdr]")
 
 
 class _Refused(OSError):
@@ -218,12 +270,98 @@ def _table_hosts(text: str) -> dict[str, list[str]]:
     return dict(out)
 
 
-def _addresses_in_source() -> dict[str, set[str]]:
-    """Hosts of every http(s) address written in the engine's source, docstrings aside."""
+def _is_bare_host(value: str) -> bool:
+    """True for a string that is a host name on its own, in a top-level domain this file knows.
 
-    out: dict[str, set[str]] = defaultdict(set)
+    A dotted name that is a module under ``src`` (``krellbot.ai``) is not a host.
+    """
+    match = _BARE_HOST.fullmatch(value)
+    if match is None:
+        return False
+    tld = match.group(1).lower()
+    if len(tld) != 2 and tld not in _GENERIC_TLDS:
+        return False
+    module = SOURCE.parent.joinpath(*value.split("."))
+    return not (module.with_suffix(".py").is_file() or (module / "__init__.py").is_file())
+
+
+def _module_strings(tree: ast.Module) -> dict[str, str]:
+    """Names the module binds, at its top level, to one string."""
+    out: dict[str, str] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            target, value = node.target, node.value
+        else:
+            continue
+        if isinstance(target, ast.Name) and isinstance(value, ast.Constant) and isinstance(value.value, str):
+            out[target.id] = value.value
+    return out
+
+
+def _built_url_host(node: ast.AST, names: dict[str, str]) -> tuple[str, list[str]] | None:
+    """The host of a URL the code builds after a literal ``http(s)://``, or None for any other node.
+
+    Returns the host and the source of each piece in it that is neither literal
+    text nor one of the module's string constants (``names``). The URL may be an
+    f-string, a ``+`` chain, a ``str.format`` call or a ``%`` template.
+    """
+    template = False
+    if isinstance(node, ast.JoinedStr):
+        pieces: list[ast.AST] = [v.value if isinstance(v, ast.FormattedValue) else v for v in node.values]
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        pieces = []
+
+        def flatten(part: ast.AST) -> None:
+            if isinstance(part, ast.BinOp) and isinstance(part.op, ast.Add):
+                flatten(part.left)
+                flatten(part.right)
+            else:
+                pieces.append(part)
+
+        flatten(node)
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+        pieces, template = [node.func.value], True
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        pieces, template = [node.left], True
+    else:
+        return None
+    first = pieces[0] if pieces else None
+    if not (isinstance(first, ast.Constant) and isinstance(first.value, str) and _SCHEME.match(first.value)):
+        return None
+    if template:
+        host = _HOST_END.split(_SCHEME.sub("", first.value, count=1), maxsplit=1)[0]
+        return host, ([ast.unparse(node)] if _TEMPLATE_FIELD.search(host) else [])
+    text, unread = "", []
+    for piece in pieces:
+        if "://" in text and _HOST_END.search(text.split("://", 1)[1]):
+            break
+        if isinstance(piece, ast.Constant) and isinstance(piece.value, str):
+            text += piece.value
+        elif isinstance(piece, ast.Name) and piece.id in names:
+            text += names[piece.id]
+        else:
+            text += "\0"
+            unread.append(ast.unparse(piece))
+    return _HOST_END.split(text.split("://", 1)[1], maxsplit=1)[0], unread
+
+
+def _hosts_in_source() -> tuple[dict[str, set[str]], dict[tuple[str, str], set[str]]]:
+    """Hosts written in the engine's source, docstrings aside, and where.
+
+    Returns the hosts found (in an address, on their own, or built into a URL
+    from literal text and module constants), and the URLs built around a host
+    the code holds only at run time, keyed by file and the expression that
+    gives the host.
+    """
+
+    found: dict[str, set[str]] = defaultdict(set)
+    unread: dict[tuple[str, str], set[str]] = defaultdict(set)
     for path in sorted(SOURCE.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = _module_strings(tree)
+        relative = path.relative_to(REPO).as_posix()
         docstrings = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
@@ -231,12 +369,25 @@ def _addresses_in_source() -> dict[str, set[str]]:
                 if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
                     docstrings.add(id(first.value))
         for node in ast.walk(tree):
+            where = f"{relative}:{getattr(node, 'lineno', 0)}"
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
                 for url in _URL.findall(node.value):
                     host = urlsplit(url).hostname
                     if host:
-                        out[host.lower()].add(f"{path.relative_to(REPO)}:{node.lineno}")
-    return dict(out)
+                        found[host.lower()].add(where)
+                if _is_bare_host(node.value):
+                    found[node.value.lower()].add(where)
+                continue
+            built = _built_url_host(node, names)
+            if built is None:
+                continue
+            host, pieces = built
+            if pieces:
+                for piece in pieces:
+                    unread[(relative, piece)].add(where)
+            elif host:
+                found[host.lower()].add(where)
+    return dict(found), dict(unread)
 
 
 def test_every_host_the_code_can_contact_is_listed_in_the_telemetry_doc(reachable) -> None:
@@ -253,16 +404,27 @@ def test_every_host_the_telemetry_doc_lists_is_one_the_code_can_contact(reachabl
     assert unknown == {}, f"docs/telemetry.md lists hosts no code contacts: {unknown}"
 
 
-def test_every_address_written_in_the_engine_is_a_host_it_contacts_or_named_as_never_contacted(reachable) -> None:
-    addresses = _addresses_in_source()
-    unexplained = {
-        host: sorted(where)
-        for host, where in addresses.items()
-        if host not in reachable and host not in _LOOPBACK and host not in _NAMED_BUT_NEVER_CONTACTED
-    }
-    assert unexplained == {}, f"addresses in src/krellbot this test cannot trace to a request: {unexplained}"
-    stale = sorted(host for host in _NAMED_BUT_NEVER_CONTACTED if host not in addresses or host in reachable)
+def test_every_host_written_in_the_engine_is_one_it_contacts_or_named_as_never_contacted(reachable) -> None:
+    written, _unread = _hosts_in_source()
+    explained = {*reachable, *_LOOPBACK, *_NAMED_BUT_NEVER_CONTACTED, *_SHAPED_LIKE_A_HOST}
+    unexplained = {host: sorted(where) for host, where in written.items() if host not in explained}
+    assert unexplained == {}, f"hosts in src/krellbot this test cannot trace to a request: {unexplained}"
+    named = {*_NAMED_BUT_NEVER_CONTACTED, *_SHAPED_LIKE_A_HOST}
+    stale = sorted(host for host in named if host not in written or host in reachable)
     assert stale == [], f"no longer written in the code, or now contacted: {stale}"
+
+
+def test_a_url_built_around_a_run_time_host_names_where_that_host_comes_from() -> None:
+    _written, unread = _hosts_in_source()
+    unnamed = {key: sorted(where) for key, where in unread.items() if key not in _HOSTS_SET_AT_RUN_TIME}
+    assert unnamed == {}, f"URLs built around a host this test cannot read; name its source: {unnamed}"
+    stale = sorted(key for key in _HOSTS_SET_AT_RUN_TIME if key not in unread)
+    assert stale == [], f"no longer built this way: {stale}"
+
+
+def test_the_bare_host_scan_knows_the_domain_of_every_host_the_code_contacts(reachable) -> None:
+    unknown = sorted(host for host in reachable if host not in _LOOPBACK and not _is_bare_host(host))
+    assert unknown == [], f"add the top-level domain of these hosts to _GENERIC_TLDS: {unknown}"
 
 
 class _SpyTransport:

@@ -2,19 +2,24 @@
 
 Trust boundaries (loopback UI, OS keychain, paper vs live, opt-in
 telemetry, no exchange keys to krellbot.dev) are summarized in
-[docs/threat-model.md](docs/threat-model.md). Every host Krellbot can
-contact is listed in
+[docs/threat-model.md](docs/threat-model.md). The hosts Krellbot can
+contact, and when, are listed in
 [docs/telemetry.md](docs/telemetry.md#every-host-krellbot-contacts).
 
 The client is open so you can read what it does before you run it.
 
-- An exchange key is sent only to its own exchange. krellbot.dev receives
-  a license key if you add packs. It does not receive the exchange key.
+- Krellbot puts an exchange key only in requests it builds to that
+  exchange's own API, never in a request to krellbot.dev or an AI
+  provider, and it never sends the secret. If the exchange answered one of
+  those requests with a redirect, the key and that request's signature
+  could go to the host the redirect names: see
+  [Where a key is sent](#where-a-key-is-sent). krellbot.dev receives a
+  license key if you add packs. It does not receive the exchange key.
 - This repository does not contain the paid packs.
 - Paper fills are kept on this machine, inside
   `$KRELLBOT_HOME/run/paper-<venue>.json`. No exchange sees a paper fill.
-  Only if you turn telemetry on does krellbot.dev receive a record of each
-  paper fill, with a size bucket instead of the quantity and no balance.
+  Only if you turn telemetry on does krellbot.dev receive records of paper
+  fills, each with a size bucket instead of the quantity and no balance.
 - Telemetry is off until you turn it on: `krellbot telemetry enable`
   waits for `y`, and the workstation's opt-in switch writes the same flag.
   See [docs/telemetry.md](docs/telemetry.md).
@@ -38,16 +43,19 @@ report, an issue, a log or a screenshot.
 ### Where a key is read from
 
 When Krellbot needs an exchange key (the live arm, the live preflight, each
-live tick, `krellbot keys check`, and `krellbot doctor`, which only checks
-that a key is there), it looks in this order and stops at the first place
-that has one:
+live tick, the close of a live position, `krellbot keys check`, and
+`krellbot doctor`, which only checks that a key is there), it looks in this
+order and stops at the first place that has one:
 
 1. The environment variables `KRELLBOT_<EXCHANGE>_KEY` and
    `KRELLBOT_<EXCHANGE>_SECRET`, for example `KRELLBOT_KRAKEN_KEY`. If both
    are set, that pair is used and the keychain is not read. If only one is
    set, the read fails.
 2. The OS keychain: service `krellbot:<exchange>`, entries `key` and
-   `secret`. If only one of the two is there, the read fails.
+   `secret`. If only one of the two is there, the read fails. If the
+   keychain cannot be read at all, the read fails too and the file below
+   is never tried. That is the case on a computer with no keychain
+   service, such as a Linux server with no Secret Service or KDE Wallet.
 3. The file named by `KRELLBOT_<EXCHANGE>_KEYFILE`, only when the keychain
    has no entry for that exchange. Its first two lines that are not blank
    and do not start with `#` are the key and the secret. On macOS and Linux
@@ -55,27 +63,32 @@ that has one:
    access. On Windows it is read only when `$KRELLBOT_HOME/run/plaintext-ack`
    names the exchange.
 
-The Exchange step in the workstation reads the keychain only: the status
-and balances it shows come from the keychain entry, whatever the
-environment holds. With an override set, the Exchange step can show one
-key while the live path uses another.
+The Exchange step in the workstation (the key form under Settings →
+**Exchange keys**, which the live-ready path below also shows) reads the
+keychain only: the status and balances it shows come from the keychain
+entry, whatever the environment holds. With an override set, the Exchange
+step can show one key while the live path uses another.
 
 An older install kept a Kraken key in `$KRELLBOT_HOME/state.json`
 (`kraken_key` and `kraken_secret`). Most `krellbot` commands, including
 `krellbot workstation` and `krellbot tick`, first move such a key into the
-keychain and remove it from that file.
+keychain and remove it from that file. Like `krellbot keys add` below, the
+move does not check the key, or that the keychain is a native one.
 
 ### The keychain is the supported place
 
 The OS keychain is where Krellbot keeps an exchange key. The Exchange step
 saves a key only to a native keychain (the macOS Keychain, the Windows
-Credential Manager, the Secret Service on Linux, or KDE Wallet) and never
-to a file. `krellbot keys add <exchange> --file <path>` reads the key and
-the secret from the file's first two such lines and saves them through the
-same keyring library; unlike the Exchange step, it does not check that the
-backend is a native keychain. With `--delete-file` it then writes zeros
-over the file and deletes it, which does not promise that the old bytes
-are gone from the disk.
+Credential Manager, the Secret Service on Linux, or KDE Wallet), never to
+a file, and only once the check below passes. `krellbot keys add
+<exchange> --file <path>`, and `krellbot setup-kraken <path>` for a Kraken
+key, read the key and the secret from the file's first two such lines and
+save them through the same keyring library. Unlike the Exchange step, they
+do not check that the backend is a native keychain, and they do not check
+the key. With `--delete-file`, `krellbot keys add` then empties the file,
+writes zeros into it and deletes it. Because the file is emptied first,
+the zeros go into an empty file instead of over the key, and the key can
+stay readable on the disk.
 
 The environment variables and the keyfile are a developer override, not a
 place to keep a key you trade with. A key in a file or in the environment
@@ -86,17 +99,29 @@ Settings → **This computer** names it.
 
 ### Where a key is sent
 
-An exchange key is sent only to its own exchange, never to krellbot.dev
-and never to an AI provider. The requests are listed in
+Krellbot puts an exchange key only in the requests it builds to that
+exchange's API host, `api.kraken.com` or `api.coinbase.com`, never in a
+request to krellbot.dev or to an AI provider. The requests are listed in
 [docs/telemetry.md](docs/telemetry.md#every-host-krellbot-contacts).
 
-- Kraken: the key goes in the `API-Key` header. The secret only signs the
-  request; it is not sent.
-- Coinbase: each request carries a token that names the key, is valid for
-  two minutes and is signed with the private key. The private key is not
+- Kraken: the key goes in the `API-Key` header and the request's
+  signature in `API-Sign`. The secret only signs the request; it is not
   sent.
+- Coinbase: each request carries a token that names the key and that one
+  request's method and path, is valid for two minutes and is signed with
+  the private key. The private key is not sent.
 
-The loopback API never returns a stored key: `POST
+These requests follow a redirect, and their headers go with it. If
+`api.kraken.com` or `api.coinbase.com` ever answered one of them with a
+redirect, the Kraken key and that request's signature, or the Coinbase
+token, would be sent to the host the redirect names, even over plain
+`http://`. The secret and the private key would not. Only a request that
+sends a body stops instead at a redirect with status 307 or 308: every
+Kraken request that carries the key sends one, and on Coinbase only a
+request that places, changes or cancels an order does. Krellbot's requests
+to AI providers and to Kalshi and Polymarket refuse every redirect.
+
+The loopback API never returns a key from the keychain: `POST
 /api/v1/keys/{venue}/export` always refuses.
 
 ### Trade-only, and withdraw-capable keys refused
@@ -115,11 +140,18 @@ exchange what the key may do:
   Coinbase adds later, is not refused.
 
 If the check cannot reach the exchange, the key is not accepted either. The
-check runs when the Exchange step saves a key, at every live arm, in the
-live preflight, at every live tick and in `krellbot keys check`. A refused
-key is never reported as connected. `krellbot keys add` does not check the
-key; a key added that way, or set through an override, is checked when it
-is first used.
+check runs when the Exchange step saves a key, in `krellbot keys check`, in
+the live preflight before its other reads, and, in a release that allows
+live trading, at every live arm, every live tick and every close of a live
+position. A refused key is never reported as connected.
+
+A key stored by `krellbot keys add` or `krellbot setup-kraken`, or moved
+out of `state.json`, has not been checked. Each time the Exchange step
+opens, it still reads that key from the keychain and sends that exchange
+requests signed with it for the account's balances, open orders and recent
+trades, without the check. Run `krellbot keys check <exchange>` after
+storing a key that way. A key set through an override is never read by the
+Exchange step, and every other path that sends it runs the check first.
 
 Only Kraken and Coinbase keys can be checked or used for live trading.
 `krellbot keys add` also takes a key for the other exchanges Krellbot
@@ -129,16 +161,44 @@ names; nothing in this build sends such a key anywhere.
 
 `PAPER_ONLY_RELEASE` in `src/krellbot/release_policy.py` is `True`, so this
 release sends no live order, whatever key, grant or setting you have. The
-live arm and the live tick refuse before they read a key. The Exchange
-step, the live preflight and `krellbot keys check` still send the signed
-reads above, which never place an order. Only the owner changes that flag.
+live arm, the live tick and the close of a live position refuse before
+they read a key. The Exchange step, the live preflight and `krellbot keys
+check` still send the signed reads above, which never place an order. Only
+the owner changes that flag.
 
-In a release that allows live trading, a live order needs at least an
-operator live grant for that exchange and market (typed `LIVE` in the
-workstation), `KRELLBOT_ENABLE_LIVE=1`, the kill switch released, and a key
-that passes the check above. `krellbot arm --mode live` never arms a live
-run: it does not ask you to type `LIVE`, and it sends you to the
-workstation's live arm, the only path that arms one after that grant.
+In a release that allows live trading:
+
+- A live arm needs at least an operator live grant for that exchange and
+  market (typed `LIVE` in the workstation), `KRELLBOT_ENABLE_LIVE=1`, the
+  kill switch released, and a key that passes the check above.
+- Each live tick needs that grant and `KRELLBOT_ENABLE_LIVE=1` again, and
+  checks the key again, before it sends an order.
+- The kill switch refuses a new live or paper arm and the live preflight,
+  and it stops new buys in every run, except two kinds of paper run: a
+  prediction paper run on Kalshi or Polymarket, whose arm it does not
+  refuse and whose new positions it does not stop, and the synthetic paper
+  rehearsal, which uses no market data. It stops no other order: while it
+  is engaged, a live tick still sends the strategy's exits, places a
+  missing protective stop again, raises stops and asks the exchange about
+  orders whose outcome is unknown, and closing a live position still
+  sells. The kill switch does not sell anything by itself and does not
+  disarm a run.
+- Restoring a home backup engages the kill switch, with a reason that
+  starts "home restored", and pauses each restored live run's new buys.
+  Until the kill switch is released, Krellbot sends no order to an
+  exchange where such a run is armed, exits and stops included, does not
+  ask that exchange about orders whose outcome is unknown, and refuses to
+  close a live position there. Engaging the kill switch again while those
+  buys are still paused brings the same fence back.
+
+`krellbot arm --mode live` never arms a live run: it does not ask you to
+type `LIVE`, and it sends you to the workstation's live arm, the only path
+that arms one after that grant. In a release that allows live trading,
+once that grant and `KRELLBOT_ENABLE_LIVE=1` are in place and the kill
+switch is released, it still reads the key and runs the check before it
+refuses. See
+[docs/live-trading.md](docs/live-trading.md) for the kill switch and the
+restore fence.
 
 ## Code signing and notarization
 
@@ -181,12 +241,24 @@ runs.
 
 The workstation (`krellbot workstation`, `krellbot ui --open`, or bare
 `krellbot` on a frozen install — `ui` is an alias for `workstation`)
-binds `127.0.0.1` only and refuses non-loopback `Host` headers. Most
-status reads are local, nonsecret metadata under `$KRELLBOT_HOME` and do
-not read an exchange key or contact an exchange. The Exchange step's key
-status is the exception: it reads the key from the keychain and asks that
-exchange for the account's balances. No workstation path sends exchange
-credentials to `krellbot.dev`.
+binds `127.0.0.1` only and refuses a request whose `Host` header is not a
+loopback name with the workstation's own port. Started with
+`--tailscale-origin` and `--tailscale-user`,
+it instead answers only requests that come from this computer, as
+Tailscale Serve's do, with that `.ts.net` origin as their host and that
+Tailscale login. It then never serves the bootstrap token, and such a
+session can only read unless full access is stored for this home (see
+[docs/cli.md](docs/cli.md#private-access-from-your-tailscale-devices)).
+
+Most of what the workstation shows is read from `$KRELLBOT_HOME` on this
+computer. What it fetches from other hosts, and when, is listed in
+[docs/telemetry.md](docs/telemetry.md#when-you-ask-in-the-workstation).
+In this release only the Exchange step and the live preflight send an
+exchange key. Each time the Exchange step opens, it reads the key from
+the keychain and asks that exchange for the account's balances, open
+orders and recent trades. In a release that allows live trading, the
+live arm and the close of a live position send it too. No workstation
+path sends exchange credentials to `krellbot.dev`.
 
 Each start of the workstation makes a new bootstrap token with
 `secrets.token_urlsafe(32)`: 32 random bytes, written as URL-safe text.
@@ -226,10 +298,11 @@ krellbot.dev, and official packs are optional and recommended.
 
 The Live state step keeps **paper-only release** and **live grant** as
 separate rails: while `PAPER_ONLY_RELEASE` is True, a grant file (or a
-stored trade-only key) never makes the surface claim live-ready. An
-exchange key leaves this computer only in requests to its own exchange
-(see [Where a key is sent](#where-a-key-is-sent)); trust and keys status
-bodies never echo credentials and never claim a live connection.
+stored trade-only key) never makes the surface claim live-ready.
+Krellbot puts an exchange key only in requests it builds to its own
+exchange ([Where a key is sent](#where-a-key-is-sent) says what a redirect
+would carry); trust and keys status bodies never echo credentials and
+never claim a live connection.
 
 Static assets are entirely local — no CDN, no Google font, no
 external script.
