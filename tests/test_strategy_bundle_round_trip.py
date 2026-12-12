@@ -23,10 +23,12 @@ or a hand-made stand-in, never market performance.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import threading
 import time
+import tracemalloc
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -198,6 +200,58 @@ def _export(app, auth: tuple[str, str], strategy_id: str = STRATEGY_ID):
     return _call(app, "GET", EXPORT_PATH.format(strategy_id), _headers(csrf, session))
 
 
+def _listed(app, auth: tuple[str, str]) -> list[str]:
+    """The revision ids the library lists, read from the drafts route, which must answer."""
+
+    status, _headers_out, raw = _call(app, "GET", "/api/v1/strategies/drafts", _headers(*auth))
+    assert status == 200, raw
+    return [row["revision_id"] for row in json.loads(raw)["drafts"]]
+
+
+def _streamed_post(app, path: str, headers: list[tuple[str, str]], chunks: list[bytes]) -> tuple[int, bytes, int]:
+    """One POST whose body arrives in ``chunks``; returns the status, the body and how many chunks the app read.
+
+    No Content-Length is sent unless ``headers`` names one, as a chunked upload does.
+    """
+
+    pending = list(chunks)
+    read = {"chunks": 0}
+    captured: dict = {"status": None, "body": b""}
+
+    async def receive() -> dict:
+        if not pending:
+            return {"type": "http.disconnect"}
+        read["chunks"] += 1
+        chunk = pending.pop(0)
+        return {"type": "http.request", "body": chunk, "more_body": bool(pending)}
+
+    async def send(message: dict) -> None:
+        if message["type"] == "http.response.start":
+            captured["status"] = message["status"]
+        elif message["type"] == "http.response.body":
+            captured["body"] += message.get("body", b"")
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "server": ("127.0.0.1", TEST_PORT),
+        "client": ("127.0.0.1", 12345),
+        "headers": [(name.lower().encode("latin-1"), value.encode("latin-1")) for name, value in headers],
+        "root_path": "",
+    }
+    asyncio.run(app(scope, receive, send))
+    return captured["status"], captured["body"], read["chunks"]
+
+
+ONE_MIB = b" " * (1024 * 1024)
+
+
 def _reviewed_commit(app, auth: tuple[str, str], body: bytes) -> tuple[dict, dict]:
     """Dry-run ``body``, then commit the plan that dry run returned."""
 
@@ -363,6 +417,39 @@ def test_export_carries_each_revision_its_parent_and_the_results_that_name_it(ho
     assert _export(source["app"], source["auth"])[2] == raw
 
 
+class _StoredResults:
+    """A stand-in for the research job store: stored results and the run records listed with them; nothing runs."""
+
+    def __init__(self, evidence: list[dict]) -> None:
+        self._evidence = evidence
+
+    def run_evidence(self) -> list[dict]:
+        return [dict(row) for row in self._evidence]
+
+    def list_jobs(self) -> list:
+        return []
+
+
+def test_export_carries_a_run_record_only_with_the_result_it_names(home: Path) -> None:
+    StrategyDraftService(home, clock=lambda: T0_S).create(_fixture_pack())
+    named = _receipt(_fixture_pack())
+    other = _receipt(_fixture_pack(), to="2026-03-04")
+    stored = _StoredResults(
+        [
+            {"receipt": named, "run": _run_naming(named)},
+            # A run record listed with a result it does not name, as a damaged store could list it.
+            {"receipt": other, "run": _run_naming(named, run_id="2" * 64)},
+        ]
+    )
+
+    bundle = json.loads(strategy_bundle.export_bundle(home, STRATEGY_ID, jobs=stored))
+
+    carried = {entry["receipt"]["to"]: entry["run"] for entry in bundle["receipts"]}
+    assert set(carried) == {"2026-03-03", "2026-03-04"}
+    assert carried["2026-03-03"]["run_id"] == "1" * 64
+    assert carried["2026-03-04"] is None
+
+
 def test_round_trip_into_a_second_home_creates_drafts_only(home: Path, tmp_path_factory) -> None:
     source = _source_home(home)
     r1, r2, r3 = source["revisions"]
@@ -500,6 +587,50 @@ def test_a_dry_run_writes_nothing_and_a_commit_needs_the_plan_it_reviewed(home: 
     assert not StrategyDraftService(home).exists(revisions[1]["revision_id"])
 
 
+def test_a_plan_reviewed_for_the_same_revisions_with_other_dates_does_not_confirm_these_bytes(home: Path) -> None:
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    reviewed = _chain(_fixture_pack(), _fixture_pack(40))
+    redated = [dict(revision, created_at="2026-03-01T00:00:00Z") for revision in reviewed]
+    status, report = _dry_run(app, auth, _body(_bundle(reviewed)))
+    assert status == 200, report
+    _status, other = _dry_run(app, auth, _body(_bundle(redated)))
+    assert _actions(other) == _actions(report), "the same revisions, the same actions"
+
+    status, refused = _commit(app, auth, _body(_bundle(redated)), report["plan_sha256"])
+
+    assert status == 409, refused
+    assert refused["code"] == "plan_changed"
+    assert not (home / "drafts").exists()
+
+
+def test_the_review_says_when_a_new_draft_gets_the_import_time_instead_of_the_files_date(home: Path) -> None:
+    now = T0_S + 3600  # 2026-03-02T01:00:00Z
+    stamps = ["2026-03-02T00:00:00Z", "2026-03-02T02:00:00Z", "1999-12-31T23:59:59Z", "yesterday"]
+    revisions = [_revision(_fixture_pack(10 + index), created_at=stamp) for index, stamp in enumerate(stamps)]
+    body = _body(_bundle(revisions))
+
+    report = strategy_bundle.dry_run(home, body, clock=lambda: now)
+
+    assert [row["created_at_kept"] for row in report["revisions"]] == [True, False, False, False]
+    assert [row["created_at"] for row in report["revisions"]] == stamps
+    # Once the future date has passed, a draft would keep it: that is not the plan that was reviewed.
+    with pytest.raises(strategy_bundle.BundleRefused) as refused:
+        strategy_bundle.commit(home, body, plan_sha256=report["plan_sha256"], clock=lambda: now + 7200)
+    assert refused.value.code == "plan_changed"
+    assert not (home / "drafts").exists()
+
+    result = strategy_bundle.commit(home, body, plan_sha256=report["plan_sha256"], clock=lambda: now)
+
+    store = StrategyDraftService(home)
+    assert [store.get(revision_id)["created_at"] for revision_id in result["created"]] == [
+        "2026-03-02T00:00:00Z",
+        "2026-03-02T01:00:00Z",
+        "2026-03-02T01:00:00Z",
+        "2026-03-02T01:00:00Z",
+    ]
+
+
 def test_an_imported_created_at_is_kept_only_when_it_is_a_plain_past_utc_time(home: Path) -> None:
     app = _build_app(home)
     auth = _bootstrap_session(app)
@@ -616,6 +747,30 @@ def test_a_deeply_nested_file_is_refused_whole(home: Path) -> None:
     assert refused["code"] == "invalid_bundle"
 
 
+def _nested(levels: int, kind: type) -> dict | list:
+    value: dict | list = kind()
+    for _ in range(levels - 1):
+        value = {"a": value} if kind is dict else [value]
+    return value
+
+
+def test_checking_nesting_takes_memory_for_the_depth_not_for_the_width() -> None:
+    limit = strategy_bundle.MAX_JSON_DEPTH
+    for kind in (list, dict):
+        assert strategy_bundle._too_deep(_nested(limit, kind), limit) is False
+        assert strategy_bundle._too_deep(_nested(limit + 1, kind), limit) is True
+    wide = [[] for _ in range(200_000)]
+
+    tracemalloc.start()
+    try:
+        assert strategy_bundle._too_deep(wide, limit) is False
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 64 * 1024, f"checking 200,000 empty arrays took {peak} bytes"
+
+
 def test_a_file_over_the_size_bound_is_refused_before_it_is_read(home: Path, monkeypatch) -> None:
     app = _build_app(home)
     auth = _bootstrap_session(app)
@@ -651,6 +806,62 @@ def test_a_file_over_the_size_bound_is_refused_before_it_is_read(home: Path, mon
     assert status == 413, refused
     status, refused = _commit(app, auth, oversize, report["plan_sha256"])
     assert status == 413, refused
+    assert handed == []
+
+
+def _refusing_reader(monkeypatch) -> list[int]:
+    """Stand in for the module's dry run and commit; returns the sizes of the bodies they were handed."""
+
+    handed: list[int] = []
+
+    def reader(_home, body, **_kwargs):
+        handed.append(len(body))
+        raise AssertionError("an oversize file reached the reader")
+
+    monkeypatch.setattr(strategy_bundle, "dry_run", reader)
+    monkeypatch.setattr(strategy_bundle, "commit", reader)
+    return handed
+
+
+@pytest.mark.parametrize("path", [DRY_RUN_PATH, COMMIT_PATH])
+def test_an_oversize_upload_that_declares_no_length_is_refused_before_the_reader(
+    home: Path, monkeypatch, path: str
+) -> None:
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    small = _body(_bundle(_chain(_fixture_pack())))
+    handed = _refusing_reader(monkeypatch)
+    headers = _headers(csrf, session) + [("Content-Type", "application/json"), (PLAN_HEADER, "0" * 64)]
+
+    status, raw, _read = _streamed_post(app, path, headers, [small] + [ONE_MIB] * 16)
+
+    assert status == 413, raw
+    assert json.loads(raw)["code"] == "bundle_too_large"
+    assert handed == []
+
+
+@pytest.mark.parametrize(
+    "declared", [str(strategy_bundle.MAX_BUNDLE_BYTES + 1), "9" * 5000], ids=["one-byte-over", "5000-digits"]
+)
+@pytest.mark.parametrize("path", [DRY_RUN_PATH, COMMIT_PATH])
+def test_an_upload_declared_over_the_size_bound_is_refused_unread(
+    home: Path, monkeypatch, path: str, declared: str
+) -> None:
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    small = _body(_bundle(_chain(_fixture_pack())))
+    handed = _refusing_reader(monkeypatch)
+    headers = _headers(csrf, session) + [
+        ("Content-Type", "application/json"),
+        ("Content-Length", declared),
+        (PLAN_HEADER, "0" * 64),
+    ]
+
+    status, raw, read = _streamed_post(app, path, headers, [small] + [ONE_MIB] * 16)
+
+    assert status == 413, raw
+    assert json.loads(raw)["code"] == "bundle_too_large"
+    assert read == 0, "the body was read although its declared length is over the bound"
     assert handed == []
 
 
@@ -917,6 +1128,66 @@ def test_a_revision_whose_bytes_are_not_what_its_id_names_is_left_out(home: Path
     assert not (home.parent / "config").exists()
 
 
+def test_a_revision_whose_json_escapes_a_lone_surrogate_is_left_out_and_the_library_still_answers(home: Path) -> None:
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    plain = _revision(_fixture_pack())
+    # An ASCII-only canonical text whose escape decodes to half a character.
+    broken = _revision(dict(_fixture_pack(40), label="note \ud800 here"))
+    assert broken["canonical_json"].isascii()
+
+    report, result = _reviewed_commit(app, auth, _body(_bundle([plain, broken])))
+
+    assert [row[1:] for row in _actions(report)] == [("create", None), ("left_out", "not_text")]
+    assert result["created"] == [plain["revision_id"]]
+    assert _listed(app, auth) == [plain["revision_id"]]
+
+
+def test_text_shown_from_a_file_is_printable_and_never_half_a_character(home: Path) -> None:
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    pack = _fixture_pack()
+    revision = _revision(pack, created_at="\ud800\u202e2026")
+    shown = _receipt(pack, venue="\udc00\u202ekraken", pair="BTC\x00USD")
+    bundle = _bundle([revision], [{"receipt": shown, "run": None}], **{"\ud800x": 1, "note\u202e": 2})
+
+    status, report = _dry_run(app, auth, _body(bundle))
+
+    assert status == 200, report
+    assert report["revisions"][0]["created_at"] == "\ufffd\ufffd2026"
+    assert report["revisions"][0]["created_at_kept"] is False
+    assert (report["receipts"][0]["venue"], report["receipts"][0]["pair"]) == ("\ufffd\ufffdkraken", "BTC\ufffdUSD")
+    assert report["unknown_fields"] == ["note\ufffd", "\ufffdx"]
+
+
+def test_a_revision_saved_here_under_another_strategy_is_left_out(home: Path) -> None:
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    revision = _revision(_fixture_pack())
+    StrategyDraftService(home).create(_fixture_pack())
+    # A hand-moved folder: the same bytes, filed under another strategy.
+    (home / "drafts" / STRATEGY_ID).rename(home / "drafts" / "other-strategy")
+
+    report, result = _reviewed_commit(app, auth, _body(_bundle([revision])))
+
+    assert _actions(report) == [(revision["revision_id"], "left_out", "held_by_another_strategy")]
+    assert (result["created"], result["already_here"]) == ([], [])
+    assert not (home / "drafts" / STRATEGY_ID).exists()
+
+
+def test_a_revision_nested_deeper_than_the_bound_is_left_out(home: Path) -> None:
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    plain = _revision(_fixture_pack())
+    nested = _revision(dict(_fixture_pack(40), deep=_nested(strategy_bundle.MAX_JSON_DEPTH + 5, list)))
+
+    report, result = _reviewed_commit(app, auth, _body(_bundle([plain, nested])))
+
+    assert [row[1:] for row in _actions(report)] == [("create", None), ("left_out", "too_deep")]
+    assert report["revisions"][1]["errors"] == []
+    assert result["created"] == [plain["revision_id"]]
+
+
 @pytest.mark.parametrize(
     "strategy_id",
     ["../evil", "..", "a/b", "a\\b", "Sma-Cross", "", "-lead", "x" * 33, "sma-cross\n", 7, None],
@@ -991,11 +1262,290 @@ def test_a_commit_that_fails_part_way_says_exactly_which_drafts_it_created(home:
     assert result["code"] == "bundle_import_incomplete"
     assert result["created"] == [r1, r2]
     assert result["not_created"] == [r3]
+    assert result["not_usable"] == []
     assert "secret" not in json.dumps(result)
     store = StrategyDraftService(home)
     assert store.exists(r1)
     assert store.exists(r2)
     assert not store.exists(r3)
+
+
+def _meta_write_fails_at(monkeypatch, call: int, error: Exception) -> None:
+    """Make the draft store's ``call``-th write of a revision's details raise ``error``: the disk fills between files."""
+
+    real_write_meta = StrategyDraftService._write_meta
+    calls = {"meta": 0}
+
+    def write_meta(self, strategy_id, revision_id, meta):
+        calls["meta"] += 1
+        if calls["meta"] == call:
+            raise error
+        return real_write_meta(self, strategy_id, revision_id, meta)
+
+    monkeypatch.setattr(StrategyDraftService, "_write_meta", write_meta)
+
+
+def test_a_step_that_stops_between_a_drafts_two_files_leaves_nothing_half_saved_and_a_retry_saves_it(
+    home: Path, monkeypatch
+) -> None:
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    revisions = _chain(_fixture_pack(), _fixture_pack(40), _fixture_pack(30))
+    r1, r2, r3 = (revision["revision_id"] for revision in revisions)
+    body = _body(_bundle(revisions))
+    status, report = _dry_run(app, auth, body)
+    assert status == 200, report
+
+    with monkeypatch.context() as patched:
+        _meta_write_fails_at(patched, 2, OSError("No space left on device"))
+        status, result = _commit(app, auth, body, report["plan_sha256"])
+
+    assert status == 500, result
+    assert result["code"] == "bundle_import_incomplete"
+    assert (result["created"], result["not_created"], result["not_usable"]) == ([r1], [r2, r3], [])
+    assert sorted(path.name for path in (home / "drafts" / STRATEGY_ID).iterdir()) == sorted(
+        [f"{r1}.json", f"{r1}.meta.json"]
+    )
+    assert _listed(app, auth) == [r1]
+
+    status, again = _dry_run(app, auth, body)
+    assert status == 200, again
+    assert _actions(again) == [(r1, "exists", None), (r2, "create", None), (r3, "create", None)]
+    status, retried = _commit(app, auth, body, again["plan_sha256"])
+
+    assert status == 200, retried
+    assert (retried["created"], retried["already_here"]) == ([r2, r3], [r1])
+    assert sorted(_listed(app, auth)) == sorted([r1, r2, r3])
+    status, _headers_out, raw = _call(app, "GET", f"/api/v1/strategies/drafts/{r2}", _headers(*auth))
+    assert status == 200, raw
+    assert json.loads(raw)["parent_revision_id"] == r1
+
+
+def test_a_half_saved_revision_that_cannot_be_removed_is_reported_and_left_out_of_later_imports(
+    home: Path, monkeypatch
+) -> None:
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    revisions = _chain(_fixture_pack(), _fixture_pack(40), _fixture_pack(30))
+    r1, r2, r3 = (revision["revision_id"] for revision in revisions)
+    body = _body(_bundle(revisions))
+    status, report = _dry_run(app, auth, body)
+    assert status == 200, report
+    real_unlink = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        if self.name == f"{r2}.json":
+            raise PermissionError("read-only folder")
+        return real_unlink(self, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        _meta_write_fails_at(patched, 2, OSError("No space left on device"))
+        patched.setattr(Path, "unlink", unlink)
+        status, result = _commit(app, auth, body, report["plan_sha256"])
+
+    assert status == 500, result
+    assert (result["created"], result["not_created"], result["not_usable"]) == ([r1], [r3], [r2])
+    assert "not usable" in result["message"]
+    assert _listed(app, auth) == [r1]
+
+    status, again = _dry_run(app, auth, body)
+    assert status == 200, again
+    assert _actions(again) == [
+        (r1, "exists", None),
+        (r2, "left_out", "not_usable_here"),
+        (r3, "left_out", "parent_left_out"),
+    ]
+    assert "Moving that copy's file out of the drafts folder" in again["revisions"][1]["message"]
+    status, retried = _commit(app, auth, body, again["plan_sha256"])
+
+    assert status == 200, retried
+    assert (retried["created"], retried["already_here"], retried["left_out"]) == ([], [r1], [r2, r3])
+    assert _listed(app, auth) == [r1]
+
+
+def test_a_step_that_fails_after_its_draft_is_saved_reports_that_draft_as_created(home: Path, monkeypatch) -> None:
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    revisions = _chain(_fixture_pack(), _fixture_pack(40), _fixture_pack(30))
+    r1, r2, r3 = (revision["revision_id"] for revision in revisions)
+    body = _body(_bundle(revisions))
+    status, report = _dry_run(app, auth, body)
+    assert status == 200, report
+    real_summary = StrategyDraftService._summary
+    failed = {"once": False}
+
+    def summary(self, strategy_id, revision_id):
+        # Reading r2 back right after both of its files were written fails once.
+        if revision_id == r2 and not failed["once"]:
+            failed["once"] = True
+            raise OSError("Input/output error")
+        return real_summary(self, strategy_id, revision_id)
+
+    monkeypatch.setattr(StrategyDraftService, "_summary", summary)
+
+    status, result = _commit(app, auth, body, report["plan_sha256"])
+
+    assert status == 500, result
+    assert (result["created"], result["not_created"], result["not_usable"]) == ([r1, r2], [r3], [])
+    assert sorted(_listed(app, auth)) == sorted([r1, r2])
+
+
+def _another_writer_during(
+    monkeypatch, revision_id: str, *, before_step: bool, data: bytes, folder: str
+) -> dict[str, Path]:
+    """Stand in for another writer: it leaves ``data`` as ``revision_id``'s file in ``folder``, with no details.
+
+    With ``before_step`` it does so once the step before is saved; otherwise
+    during the step for ``revision_id``, which then fails. The returned
+    mapping holds the file's path under ``"path"`` once it is written.
+    """
+
+    real_create_draft = strategy_bundle._create_draft
+    target: dict[str, Path] = {}
+
+    def create_draft(home_path, entry, now):
+        target["path"] = home_path / "drafts" / folder / f"{revision_id}.json"
+        if before_step and entry.revision_id != revision_id:
+            outcome = real_create_draft(home_path, entry, now)
+            target["path"].write_bytes(data)
+            return outcome
+        if not before_step and entry.revision_id == revision_id:
+            target["path"].parent.mkdir(parents=True, exist_ok=True)
+            target["path"].write_bytes(data)
+            raise OSError("No space left on device")
+        return real_create_draft(home_path, entry, now)
+
+    monkeypatch.setattr(strategy_bundle, "_create_draft", create_draft)
+    return target
+
+
+@pytest.mark.parametrize(
+    ("before_step", "same_bytes", "folder"),
+    [(True, True, STRATEGY_ID), (False, False, STRATEGY_ID), (False, True, "other-strategy")],
+    ids=["file-there-before-the-step", "file-with-other-bytes", "file-in-another-strategy-folder"],
+)
+def test_a_failed_step_never_removes_a_file_it_did_not_write(
+    home: Path, monkeypatch, before_step: bool, same_bytes: bool, folder: str
+) -> None:
+    revisions = _chain(_fixture_pack(), _fixture_pack(40))
+    r1, r2 = (revision["revision_id"] for revision in revisions)
+    body = _body(_bundle(revisions))
+    plan = strategy_bundle.dry_run(home, body)["plan_sha256"]
+    data = revisions[1]["canonical_json"].encode("utf-8") if same_bytes else b'{"written":"by someone else"}'
+    written = _another_writer_during(monkeypatch, r2, before_step=before_step, data=data, folder=folder)
+
+    result = strategy_bundle.commit(home, body, plan_sha256=plan)
+
+    assert result["code"] == "bundle_import_incomplete"
+    assert (result["created"], result["not_created"], result["not_usable"]) == ([r1], [], [r2])
+    assert written["path"].read_bytes() == data
+
+
+def test_a_review_waits_for_a_commit_in_progress_and_shows_what_it_saved(home: Path, monkeypatch) -> None:
+    revisions = _chain(_fixture_pack(), _fixture_pack(40))
+    r1 = revisions[0]["revision_id"]
+    body = _body(_bundle(revisions))
+    plan = strategy_bundle.dry_run(home, body)["plan_sha256"]
+    real_create_draft = strategy_bundle._create_draft
+    paused, resume = threading.Event(), threading.Event()
+
+    def create_draft(home_path, entry, now):
+        outcome = real_create_draft(home_path, entry, now)
+        if entry.revision_id == r1:
+            paused.set()
+            resume.wait(10)
+        return outcome
+
+    monkeypatch.setattr(strategy_bundle, "_create_draft", create_draft)
+    committed: list = []
+    reviews: list = []
+    committer = threading.Thread(
+        target=lambda: committed.append(strategy_bundle.commit(home, body, plan_sha256=plan)), daemon=True
+    )
+    reviewer = threading.Thread(target=lambda: reviews.append(strategy_bundle.dry_run(home, body)), daemon=True)
+    committer.start()
+    assert paused.wait(10)
+    reviewer.start()
+    reviewer.join(0.5)
+    reviewed_mid_commit = not reviewer.is_alive()
+    resume.set()
+    committer.join(10)
+    reviewer.join(10)
+
+    assert not reviewed_mid_commit, "a review ran while a commit was half done"
+    assert committed[0]["code"] == "bundle_imported"
+    assert [row["action"] for row in reviews[0]["revisions"]] == ["exists", "exists"]
+
+
+def test_a_commit_stops_at_the_first_step_that_fails_and_tries_no_later_one(home: Path, monkeypatch) -> None:
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    roots = [_revision(_fixture_pack(stop)) for stop in (40, 30, 20)]
+    a, b, c = (revision["revision_id"] for revision in roots)
+    body = _body(_bundle(roots))
+    status, report = _dry_run(app, auth, body)
+    assert status == 200, report
+    real_create = StrategyDraftService.create
+    calls = {"create": 0}
+
+    def create(self, pack, **kwargs):
+        calls["create"] += 1
+        if calls["create"] == 2:
+            raise OSError("No space left on device")
+        return real_create(self, pack, **kwargs)
+
+    monkeypatch.setattr(StrategyDraftService, "create", create)
+
+    status, result = _commit(app, auth, body, report["plan_sha256"])
+
+    assert status == 500, result
+    assert (result["created"], result["not_created"], result["not_usable"]) == ([a], [b, c], [])
+    assert calls["create"] == 2, "a step after the failed one was tried"
+    store = StrategyDraftService(home)
+    assert [store.exists(revision_id) for revision_id in (a, b, c)] == [True, False, False]
+
+
+def test_two_commits_of_one_file_at_once_create_each_draft_once_and_the_later_one_is_told_the_plan_changed(
+    home: Path, monkeypatch
+) -> None:
+    revisions = _chain(*(_fixture_pack(stop) for stop in (None, 40, 30, 20, 15, 10)))
+    ids = [revision["revision_id"] for revision in revisions]
+    body = _body(_bundle(revisions))
+    plan = strategy_bundle.dry_run(home, body)["plan_sha256"]
+    # Both commits have worked their plan out before either writes, unless one waits for the other.
+    both_planned = threading.Barrier(2, timeout=1.0)
+    real_create_draft = strategy_bundle._create_draft
+    waited: set[int] = set()
+
+    def create_draft(home_path, entry, now):
+        if threading.get_ident() not in waited:
+            waited.add(threading.get_ident())
+            try:
+                both_planned.wait()
+            except threading.BrokenBarrierError:
+                pass
+        return real_create_draft(home_path, entry, now)
+
+    monkeypatch.setattr(strategy_bundle, "_create_draft", create_draft)
+    answers: list = []
+
+    def commit() -> None:
+        try:
+            answers.append(strategy_bundle.commit(home, body, plan_sha256=plan))
+        except strategy_bundle.BundleRefused as refused:
+            answers.append(refused.to_dict())
+
+    workers = [threading.Thread(target=commit, daemon=True) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(30)
+
+    assert not any(worker.is_alive() for worker in workers)
+    assert sorted(answer["code"] for answer in answers) == ["bundle_imported", "plan_changed"], answers
+    imported = next(answer for answer in answers if answer["code"] == "bundle_imported")
+    assert (imported["created"], imported["already_here"]) == (ids, [])
+    assert sorted(row["revision_id"] for row in StrategyDraftService(home).list_owned_summaries()) == sorted(ids)
 
 
 # ---------------------------------------------------------------------------
@@ -1113,3 +1663,17 @@ def test_dry_run_and_commit_are_refused_without_the_full_state_change_gate(home:
     assert json.loads(raw)["detail"] == EXPECTED_DETAIL.get(case, "csrf required")
     assert _snapshot(home) == before
     assert not (home / "drafts").exists()
+
+
+@pytest.mark.parametrize("path", [DRY_RUN_PATH, COMMIT_PATH])
+@pytest.mark.parametrize("case", ["no_session", "no_csrf"])
+def test_the_gate_refuses_an_upload_before_any_of_its_body_is_read(home: Path, path: str, case: str) -> None:
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    headers = _refused_headers(case, csrf, session) + [("Content-Type", "application/json"), (PLAN_HEADER, "0" * 64)]
+
+    status, raw, read = _streamed_post(app, path, headers, [ONE_MIB] * 17)
+
+    assert status == 403, raw
+    assert json.loads(raw)["detail"] == EXPECTED_DETAIL[case]
+    assert read == 0, "the body was read before the gate refused the request"

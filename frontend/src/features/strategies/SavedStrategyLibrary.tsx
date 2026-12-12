@@ -61,6 +61,8 @@ export type BundleRevisionReview = {
   revision_id: string;
   parent_revision_id: string | null;
   created_at: string;
+  /** False when a new draft gets the time of the import, not the file's date. */
+  created_at_kept: boolean;
   label: string;
   pair: string;
   timeframe: string;
@@ -103,7 +105,10 @@ export type BundleCommitResult = {
   message: string;
   created: ReadonlyArray<string>;
   already_here: ReadonlyArray<string>;
+  /** Not on this computer. */
   not_created: ReadonlyArray<string>;
+  /** On this computer but not saved completely: the library does not show them. */
+  not_usable: ReadonlyArray<string>;
   left_out: ReadonlyArray<string>;
 };
 
@@ -144,6 +149,8 @@ function adaptRevisionReview(raw: unknown): BundleRevisionReview {
     parent_revision_id:
       typeof row.parent_revision_id === "string" ? row.parent_revision_id : null,
     created_at: asText(row.created_at),
+    // The file's date is shown as kept only when the review says so.
+    created_at_kept: row.created_at_kept === true,
     label: asText(row.label),
     pair: asText(row.pair),
     timeframe: asText(row.timeframe),
@@ -206,6 +213,7 @@ function adaptCommit(raw: unknown): BundleCommitResult {
     created: asTexts(body.created),
     already_here: asTexts(body.already_here),
     not_created: asTexts(body.not_created),
+    not_usable: asTexts(body.not_usable),
     left_out: asTexts(body.left_out),
   };
 }
@@ -493,8 +501,13 @@ function StrategyFileReview({
                     ? "First revision"
                     : `After ${shortId(revision.parent_revision_id)}`}
                 </span>
-                <span className="kbot-strategy-library__identity-item">
-                  {revision.created_at || "(unknown date)"}
+                <span
+                  className="kbot-strategy-library__identity-item"
+                  data-testid="library-import-revision-date"
+                >
+                  {revision.action === "create" && !revision.created_at_kept
+                    ? "Dated when saved: the file's date is not used"
+                    : revision.created_at || "(unknown date)"}
                 </span>
               </p>
               {revision.action === "left_out" ? (
@@ -538,9 +551,10 @@ function StrategyFileReview({
             Research results in this file
           </h3>
           <p className="kbot-strategy-library__intro">
-            Simulated backtests stored on the computer that exported this file,
-            listed for reference only. Not market performance. Krellbot did not
-            re-run or check them here, and importing does not save them.
+            The file says these are simulated backtests stored on the computer
+            that exported it. They are listed for reference only and are not
+            market performance. Krellbot did not re-run or check them here, and
+            importing does not save them.
           </p>
           <ul className="kbot-strategy-library__list">
             {receiptsShown.map((receipt) => (
@@ -663,6 +677,17 @@ function StrategyFileOutcome({
             {result.not_created.length > 0 ? result.not_created.join(", ") : "none"}
           </span>
         </p>
+        {result.not_usable.length > 0 ? (
+          <p data-testid="library-import-not-usable">
+            Not saved completely, so not usable here:{" "}
+            <span className="kbot-strategy-library__identity-item">
+              {result.not_usable.join(", ")}
+            </span>
+            . The library does not show them, and importing this file again
+            leaves them out until their files are moved out of the drafts
+            folder in the Krellbot home.
+          </p>
+        ) : null}
       </div>
     );
   }

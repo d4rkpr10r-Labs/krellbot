@@ -40,8 +40,19 @@ must be the revision id the bundle gives. Nothing in a bundle is executed or
 evaluated, and every revision must pass ``pack.lint.check`` before it can
 become a draft. A revision that holds what looks like a private key or license
 token is left out, and an export that would carry one is refused, with the home
-export's own check. A commit that fails part way stops at once and says
-exactly which drafts it created and which it did not.
+export's own check.
+
+Reviews and commits run one at a time in this process (the workstation serves
+one process), so two commits of one file cannot interleave: the second finds
+the first's drafts and answers ``plan_changed``. Another process that saves
+drafts into the same home is not held back; every answer still comes from
+what is on disk when it is checked. A commit that fails part way
+stops at once and answers from what is on disk then: which drafts it created,
+which revisions are not on this computer, and which are on it but not usable.
+The draft store writes a revision's file and then its details as two steps;
+when a step stops between them, the commit removes the file that step wrote,
+so a retry can save it. A revision found on this computer that cannot be read
+as a draft is left out of later imports, never shown as already here.
 """
 
 from __future__ import annotations
@@ -52,6 +63,7 @@ import json
 import math
 import os
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -89,6 +101,16 @@ RECEIPT_LEFT_OUT = "left_out"
 RUN_NAMES_THIS_RESULT = "names_this_result"
 RUN_DOES_NOT_MATCH = "does_not_match"
 RUN_NONE = "none"
+
+# What the drafts folder holds for one revision id.
+_ON_DISK_DRAFT = "draft"  # its file and its details both read: the library lists it
+_ON_DISK_ABSENT = "absent"  # no file for it
+_ON_DISK_NOT_USABLE = "not_usable"  # a file without readable details, or it could not be checked
+
+# Reviews and commits of bundles run one at a time in this process. It is
+# taken only inside the synchronous functions below, which the routes run in a
+# worker thread, so it is never held across an await on the event loop.
+_IMPORT_LOCK = threading.Lock()
 
 _STRATEGY_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 _HEX_DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -144,6 +166,10 @@ _REVISION_REASONS: dict[str, str] = {
     "strategy_id_mismatch": "Its strategy id is not the one the file names.",
     "not_canonical": "Its contents are not in saved-revision form, so they would not keep this revision id.",
     "held_by_another_strategy": "A revision with these contents is filed under another strategy on this computer.",
+    "not_usable_here": (
+        "A copy of it on this computer was not saved completely, so Krellbot cannot use it or save it again here. "
+        "Moving that copy's file out of the drafts folder in the Krellbot home lets an import save it."
+    ),
     "holds_a_secret": "It holds what looks like a private key or license token, so it is not saved.",
     "unsupported_format": "Only spot strategies can be imported, and this revision is in another format.",
     "lint_failed": "It does not pass the strategy checks.",
@@ -235,21 +261,32 @@ def _strict_loads(text: str) -> Any:
     )
 
 
-def _too_deep(value: Any, limit: int) -> bool:
-    """Whether ``value`` nests objects or arrays more than ``limit`` levels deep (walked without recursion)."""
+def _children(container: dict | list) -> Any:
+    return iter(container.values() if isinstance(container, dict) else container)
 
-    stack: list[tuple[Any, int]] = [(value, 1)]
-    while stack:
-        item, depth = stack.pop()
-        if isinstance(item, dict):
-            children = item.values()
-        elif isinstance(item, list):
-            children = item
+
+def _too_deep(value: Any, limit: int) -> bool:
+    """Whether ``value`` nests objects or arrays more than ``limit`` levels deep.
+
+    Walked without recursion, one iterator per open level: the walk's own
+    memory grows with the depth it has reached, never with how many items a
+    level holds.
+    """
+
+    if not isinstance(value, (dict, list)):
+        return False
+    if limit < 1:
+        return True
+    open_levels = [_children(value)]
+    while open_levels:
+        for child in open_levels[-1]:
+            if isinstance(child, (dict, list)):
+                if len(open_levels) >= limit:
+                    return True
+                open_levels.append(_children(child))
+                break
         else:
-            continue
-        if depth > limit:
-            return True
-        stack.extend((child, depth + 1) for child in children)
+            open_levels.pop()
     return False
 
 
@@ -305,6 +342,8 @@ class _Revision:
     errors: list[dict] = field(default_factory=list)
     pack: dict | None = None
     identity: str | None = None
+    # The file's ``created_at`` in seconds when a draft made now would keep it; ``None`` when it gets the import time.
+    kept_created_at: float | None = None
 
     def leave_out(self, reason: str, errors: list[dict] | None = None) -> _Revision:
         self.action = ACTION_LEFT_OUT
@@ -472,6 +511,11 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
         if store.strategy_id_of(entry.revision_id) != strategy_id:
             entry.leave_out("held_by_another_strategy")
             return
+        if not _usable(store, entry.revision_id):
+            # Its file is here without readable details: the library does not show it, the draft
+            # store cannot save over it, and nothing in this file is built on it.
+            entry.leave_out("not_usable_here")
+            return
         entry.action = ACTION_EXISTS
         return
     if pack_format(pack) != "spot":
@@ -544,12 +588,15 @@ def _receipt_left_out(row: dict, reason: str) -> dict:
     return row
 
 
-def _plan(home: Path, body: bytes) -> _Plan:
+def _plan(home: Path, body: bytes, now: float) -> _Plan:
+    """What an import of ``body`` would do on this machine at ``now``; reads, never writes."""
+
     data, entries, receipts, unknown = _read_bundle(body)
     strategy_id = data["strategy_id"]
     store = StrategyDraftService(home)
     for entry in entries:
         _assess(entry, strategy_id, store)
+        entry.kept_created_at = _kept_created_at(entry.created_at, now)
     by_id = {entry.revision_id: entry for entry in entries}
     order = _parents_first(entries)
     for entry in order:
@@ -575,7 +622,17 @@ def _plan(home: Path, body: bytes) -> _Plan:
         unknown_fields=unknown,
         revisions_on_this_machine=on_machine,
     )
-    steps = [[entry.revision_id, entry.parent_revision_id, entry.action] for entry in entries]
+    # The bytes, and what this machine would do with each revision: a new draft (with or
+    # without the file's date), already here, or left out. A change to any of them is a new plan.
+    steps = [
+        [
+            entry.revision_id,
+            entry.parent_revision_id,
+            entry.action,
+            entry.kept_created_at is not None if entry.action == ACTION_CREATE else None,
+        ]
+        for entry in entries
+    ]
     digest_input = {"bundle_sha256": plan.bundle_sha256, "revisions": steps}
     plan.plan_sha256 = hashlib.sha256(
         json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -597,6 +654,9 @@ def _revision_row(entry: _Revision) -> dict:
         "revision_id": entry.revision_id,
         "parent_revision_id": entry.parent_revision_id,
         "created_at": _display(entry.created_at, MAX_CREATED_AT_CHARS),
+        # False when a draft made from it gets the time of the import instead: the file's
+        # date is in the future, before 2000, or not a plain UTC second.
+        "created_at_kept": entry.kept_created_at is not None,
         "label": _display(pack.get("label"), 120),
         "pair": _display(first.get("pair"), 40),
         "timeframe": _display(pack.get("timeframe"), 16),
@@ -608,10 +668,11 @@ def _revision_row(entry: _Revision) -> dict:
     }
 
 
-def dry_run(home: Path, body: bytes) -> dict:
+def dry_run(home: Path, body: bytes, *, clock: Callable[[], float] = time.time) -> dict:
     """Report what importing ``body`` would do on this machine; writes nothing."""
 
-    plan = _plan(Path(home), body)
+    with _IMPORT_LOCK:
+        plan = _plan(Path(home), body, float(clock()))
     counts = {
         "create": sum(1 for entry in plan.revisions if entry.action == ACTION_CREATE),
         "exists": sum(1 for entry in plan.revisions if entry.action == ACTION_EXISTS),
@@ -641,25 +702,25 @@ def dry_run(home: Path, body: bytes) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _created_at_seconds(created_at: str, now: float) -> float:
-    """The bundle's ``created_at`` when it is a plain UTC second from 2000 up to now; otherwise ``now``."""
+def _kept_created_at(created_at: str, now: float) -> float | None:
+    """The file's ``created_at`` in seconds when it is a plain UTC second from 2000 up to ``now``; else ``None``."""
 
     if _UTC_SECOND.fullmatch(created_at) is None:
-        return now
+        return None
     try:
         when = datetime.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     except ValueError:
-        return now
+        return None
     seconds = when.timestamp()
     if when < _EARLIEST_CREATED_AT or seconds > now:
-        return now
+        return None
     return seconds
 
 
 def _create_draft(home: Path, entry: _Revision, now: float) -> str:
     """Create one planned revision through the draft store; returns the store's outcome."""
 
-    seconds = _created_at_seconds(entry.created_at, now)
+    seconds = now if entry.kept_created_at is None else entry.kept_created_at
     store = StrategyDraftService(home, clock=lambda: seconds)
     assert entry.pack is not None
     if entry.parent_revision_id is None:
@@ -671,6 +732,50 @@ def _create_draft(home: Path, entry: _Revision, now: float) -> str:
     return str(summary.get("outcome"))
 
 
+def _usable(store: StrategyDraftService, revision_id: str) -> bool:
+    """Whether ``revision_id`` is a draft the library lists and opens: its file and its details both read."""
+
+    try:
+        summary = store.get(revision_id)
+    except Exception:  # noqa: BLE001 — a revision that cannot be read is not a usable draft.
+        return False
+    return isinstance(summary, dict) and summary.get("revision_id") == revision_id
+
+
+def _on_disk(store: StrategyDraftService, revision_id: str) -> str:
+    """What the drafts folder holds for ``revision_id`` now; a folder that cannot be read is not usable."""
+
+    try:
+        if not store.exists(revision_id):
+            return _ON_DISK_ABSENT
+    except OSError:
+        return _ON_DISK_NOT_USABLE
+    return _ON_DISK_DRAFT if _usable(store, revision_id) else _ON_DISK_NOT_USABLE
+
+
+def _undo_unfinished(store: StrategyDraftService, strategy_id: str, entry: _Revision) -> None:
+    """Remove the revision file a failed step wrote, when that file is all the step left.
+
+    The draft store writes a revision's file and then its details. A step
+    that stops between the two leaves a file the library does not show and
+    the draft store cannot save over. The caller checked, under the import
+    lock, that no file for this revision was here before the step; this
+    removes the file only when it is still not a usable draft, sits in this
+    strategy's folder and holds exactly this revision's bytes. Nothing else
+    is ever removed. If removing fails, the file stays and the answer lists
+    the revision as not usable.
+    """
+
+    if _on_disk(store, entry.revision_id) != _ON_DISK_NOT_USABLE:
+        return
+    try:
+        path = store.revision_path(entry.revision_id)
+        if path.parent.name == strategy_id and path.read_bytes() == entry.text.encode("utf-8"):
+            path.unlink()
+    except OSError:
+        return
+
+
 def commit(home: Path, body: bytes, *, plan_sha256: object, clock: Callable[[], float] = time.time) -> dict:
     """Create the reviewed plan's new drafts, and nothing else.
 
@@ -678,47 +783,75 @@ def commit(home: Path, body: bytes, *, plan_sha256: object, clock: Callable[[], 
     returned, and the plan worked out now must still be that plan:
     otherwise :class:`BundleRefused` (``confirmation_required`` or
     ``plan_changed``) and nothing is written. Drafts are created parents
-    first through :class:`StrategyDraftService`, each in state ``draft``.
-    If one cannot be written the commit stops there and returns
-    ``ok: false`` with ``created`` (already written) and ``not_created``.
+    first through :class:`StrategyDraftService`, each in state ``draft``,
+    one commit at a time. If a step fails, the commit stops there and
+    returns ``ok: false`` from what is on disk then: ``created`` (usable
+    drafts this import saved), ``already_here``, ``not_created`` (no file
+    on this computer) and ``not_usable`` (a file the library cannot read
+    as a draft), after removing the unfinished file the failed step itself
+    wrote (see :func:`_undo_unfinished`).
     """
 
     if not _is_digest(plan_sha256):
         raise BundleRefused("confirmation_required")
-    plan = _plan(Path(home), body)
-    if not hmac.compare_digest(plan.plan_sha256, str(plan_sha256)):
-        raise BundleRefused("plan_changed")
+    with _IMPORT_LOCK:
+        now = float(clock())
+        plan = _plan(Path(home), body, now)
+        if not hmac.compare_digest(plan.plan_sha256, str(plan_sha256)):
+            raise BundleRefused("plan_changed")
+        return _write_planned_drafts(Path(home), plan, now)
 
+
+def _write_planned_drafts(home: Path, plan: _Plan, now: float) -> dict:
+    store = StrategyDraftService(home)
     created: list[str] = []
     already_here = [entry.revision_id for entry in plan.revisions if entry.action == ACTION_EXISTS]
     left_out = [entry.revision_id for entry in plan.revisions if entry.action == ACTION_LEFT_OUT]
     steps = [entry for entry in plan.order if entry.action == ACTION_CREATE]
-    now = float(clock())
     for position, entry in enumerate(steps):
+        was_here = _on_disk(store, entry.revision_id) != _ON_DISK_ABSENT
         try:
-            outcome = _create_draft(Path(home), entry, now)
-        except Exception:  # noqa: BLE001 — stop at once and say exactly what was written.
+            outcome = _create_draft(home, entry, now)
+        except Exception:  # noqa: BLE001 — stop at once; what is on disk then decides the answer.
             outcome = None
         if outcome == "created":
             created.append(entry.revision_id)
-        elif outcome == "existing":
-            # Written by someone else since the plan was worked out: here, not created by this import.
+            continue
+        if outcome == "existing":
+            # Saved by something else since the plan was worked out: here, not created by this import.
             already_here.append(entry.revision_id)
-        else:
-            return {
-                "schema_version": REPORT_SCHEMA_VERSION,
-                "ok": False,
-                "code": "bundle_import_incomplete",
-                "message": (
-                    "The import stopped part way. The drafts listed as created were saved; "
-                    "the ones listed as not created were not."
-                ),
-                "strategy_id": plan.strategy_id,
-                "created": created,
-                "already_here": already_here,
-                "not_created": [step.revision_id for step in steps[position:]],
-                "left_out": left_out,
-            }
+            continue
+        if not was_here:
+            _undo_unfinished(store, plan.strategy_id, entry)
+        not_created: list[str] = []
+        not_usable: list[str] = []
+        for index, step in enumerate(steps[position:]):
+            state = _on_disk(store, step.revision_id)
+            if state == _ON_DISK_DRAFT:
+                # The failed step's own draft if nothing was here before it; otherwise saved by something else.
+                (created if index == 0 and not was_here else already_here).append(step.revision_id)
+            elif state == _ON_DISK_ABSENT:
+                not_created.append(step.revision_id)
+            else:
+                not_usable.append(step.revision_id)
+        return {
+            "schema_version": REPORT_SCHEMA_VERSION,
+            "ok": False,
+            "code": "bundle_import_incomplete",
+            "message": (
+                "The import stopped part way. The drafts listed as created were saved here. "
+                "None of the revisions listed as not created is on this computer. "
+                "The ones listed as not usable were not saved completely: the library does not show them, "
+                "and importing this file again leaves them out until their files are moved out of the drafts "
+                "folder in the Krellbot home."
+            ),
+            "strategy_id": plan.strategy_id,
+            "created": created,
+            "already_here": already_here,
+            "not_created": not_created,
+            "not_usable": not_usable,
+            "left_out": left_out,
+        }
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
         "ok": True,

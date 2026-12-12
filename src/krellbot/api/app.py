@@ -7386,8 +7386,11 @@ def create_app(
         """The request body, or ``None`` once it is longer than ``limit`` bytes."""
 
         declared = request.headers.get("content-length", "")
-        if declared.isascii() and declared.isdigit() and int(declared) > limit:
-            return None
+        if declared.isascii() and declared.isdigit():
+            digits = declared.lstrip("0")
+            # Counted before int(): a length of thousands of digits is too large, never a crash.
+            if len(digits) > len(str(limit)) or int(digits or "0") > limit:
+                return None
         body = bytearray()
         async for chunk in request.stream():
             if len(body) + len(chunk) > limit:

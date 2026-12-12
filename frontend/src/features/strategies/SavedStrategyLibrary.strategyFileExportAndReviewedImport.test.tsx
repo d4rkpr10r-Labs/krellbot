@@ -51,6 +51,7 @@ function revision(overrides: Partial<BundleRevisionReview> = {}): BundleRevision
     revision_id: R1,
     parent_revision_id: null,
     created_at: "2026-03-02T00:00:00Z",
+    created_at_kept: true,
     label: "SMA cross",
     pair: "BTC/USD",
     timeframe: "1h",
@@ -83,6 +84,7 @@ function saved(overrides: Partial<BundleCommitResult> = {}): BundleCommitResult 
     created: [R1, R2],
     already_here: [],
     not_created: [],
+    not_usable: [],
     left_out: [],
     ...overrides,
   };
@@ -407,8 +409,11 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
 
     const section = screen.getByTestId("library-import-receipts");
     expect(within(section).getByRole("heading", { name: "Research results in this file" })).toBeDefined();
-    expect(section.textContent).toContain("Simulated backtests");
-    expect(section.textContent).toContain("Not market performance.");
+    expect(section.textContent).toContain(
+      "The file says these are simulated backtests stored on the computer that exported it.",
+    );
+    expect(section.textContent).toContain("not market performance.");
+    expect(section.textContent).toContain("Krellbot did not re-run or check them here");
     expect(section.textContent).toContain("importing does not save them");
     expect(section.textContent).not.toMatch(/verified|live|profit|return|%/i);
     const receipts = within(section).getAllByTestId("library-import-receipt");
@@ -472,7 +477,55 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
     expect(alert.textContent).toContain("The import stopped part way.");
     expect(alert.textContent).toContain(`Saved as new drafts: ${R1}`);
     expect(alert.textContent).toContain(`Not saved: ${R2}, ${R3}`);
+    expect(screen.queryByTestId("library-import-not-usable")).toBeNull();
     await waitFor(() => expect(client.listOwned).toHaveBeenCalledTimes(2));
+  });
+
+  it("names a revision that was not saved completely, apart from the ones not saved", async () => {
+    const bundles = fakeBundles(
+      report({ revisions: [revision(), revision({ revision_id: R2, parent_revision_id: R1 }), revision({ revision_id: R3, parent_revision_id: R2 })] }),
+      saved({
+        ok: false,
+        message: "The import stopped part way.",
+        created: [R1],
+        not_created: [R3],
+        not_usable: [R2],
+      }),
+    );
+    await renderLibrary(bundles);
+    const review = await openReview();
+
+    fireEvent.click(within(review).getByRole("button", { name: "Save 3 new drafts" }));
+
+    const alert = await screen.findByTestId("library-import-incomplete");
+    expect(alert.textContent).toContain(`Saved as new drafts: ${R1}`);
+    expect(alert.textContent).toContain(`Not saved: ${R3}`);
+    expect(within(alert).getByTestId("library-import-not-usable").textContent).toBe(
+      `Not saved completely, so not usable here: ${R2}. ` +
+        "The library does not show them, and importing this file again leaves them out " +
+        "until their files are moved out of the drafts folder in the Krellbot home.",
+    );
+  });
+
+  it("says when a new draft gets the time it is saved instead of the file's date", async () => {
+    const bundles = fakeBundles(
+      report({
+        revisions: [
+          revision(),
+          revision({ revision_id: R2, parent_revision_id: R1, created_at: "2999-01-01T00:00:00Z", created_at_kept: false }),
+          revision({ revision_id: R3, created_at: "2999-01-01T00:00:00Z", created_at_kept: false, action: "exists" }),
+        ],
+      }),
+    );
+    await renderLibrary(bundles);
+    const review = await openReview();
+
+    const dates = within(review).getAllByTestId("library-import-revision-date");
+    expect(dates.map((date) => date.textContent)).toEqual([
+      "2026-03-02T00:00:00Z",
+      "Dated when saved: the file's date is not used",
+      "2999-01-01T00:00:00Z",
+    ]);
   });
 });
 
@@ -532,6 +585,43 @@ describe("The default strategy file client speaks the gated loopback API", () =>
     );
     await expect(client.commit(bytes, PLAN)).resolves.toMatchObject({ ok: false, created: [R1], not_created: [R2] });
     await expect(client.dryRun(bytes)).rejects.toThrow("The file could not be reviewed (502)");
+  });
+
+  it("reads which revisions were not saved completely, and keeps a file's date only when the review says so", async () => {
+    stubFetch(
+      json(
+        {
+          ok: false,
+          code: "bundle_import_incomplete",
+          message: "The import stopped part way.",
+          created: [R1],
+          not_created: [R3],
+          not_usable: [R2, 7],
+        },
+        500,
+      ),
+      json({
+        ok: true,
+        strategy_id: "sma-cross",
+        plan_sha256: PLAN,
+        revisions: [
+          { revision_id: R1, action: "create", created_at_kept: true },
+          { revision_id: R2, action: "create", created_at_kept: false },
+          { revision_id: R3, action: "create" },
+        ],
+      }),
+    );
+    const client = createStrategyBundleClient();
+    const bytes = new ArrayBuffer(2);
+
+    await expect(client.commit(bytes, PLAN)).resolves.toMatchObject({
+      ok: false,
+      created: [R1],
+      not_created: [R3],
+      not_usable: [R2],
+    });
+    const review = await client.dryRun(bytes);
+    expect(review.revisions.map((row) => row.created_at_kept)).toEqual([true, false, false]);
   });
 
   it("exports with a GET of the encoded strategy id", async () => {
