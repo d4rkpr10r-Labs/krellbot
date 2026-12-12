@@ -6,20 +6,22 @@ finds the arm's stops on the pair as ``own_stops`` finds them for a cancel:
 by ``client_order_id``, an arm coid (a repaired stop) or one plus ``_stop``
 (an entry's protective stop), read in full from List Orders for the product
 and every status that is not final. It sends one Edit Order
-(``orders/edit``, the stop's ``order_id`` and the new ``stop_price``), and
-only when:
+(``orders/edit``, the stop's ``order_id`` and the new ``stop_price``) for
+each stop of the arm's that:
 
-* exactly one stop of the arm's rests on the pair;
-* it is a sell whose status is ``OPEN``;
-* its own trigger is below the new price, quantized down to the product's
+* is a sell whose status is ``OPEN``;
+* has its own trigger below the new price, quantized down to the product's
   ``quote_increment``.
 
-Otherwise nothing is sent: no stop of the arm's, more than one, one whose
-status is not ``OPEN``, or one already at or above the new price. A stop the
-person placed by hand, or one another arm left on the pair, is never edited,
-whether it is listed before the arm's or after it, lower or higher. A read
-that is not complete, or a row it cannot read, raises before anything is
-sent; a refused edit raises after its one request. ``raise_stop``, which
+Two such stops get two edits, as Kraken amends each linked stop, lowest
+trigger first and then in order of order id, whatever order List Orders lists
+them in. Nothing is sent for a stop of the arm's that is not ``OPEN``, a buy,
+or one already at or above the new price, and no stop is placed. A stop the
+person placed by hand, one another arm left on the pair, or one under the
+arm's coid on another product, is never edited, whether it is listed before
+the arm's or after it, lower or higher. A read that is not complete, or a row
+it cannot read, raises before anything is sent. The first refused edit raises
+at once, and no edit is sent for the stops after it. ``raise_stop``, which
 names no order of the arm's, reads and sends nothing.
 
 ``run.tick`` asks for the raise whenever the lowest sell stop listed on the
@@ -149,16 +151,17 @@ class _Account(FakeCoinbaseTransport):
     """A Coinbase account whose orders and balances answer as documented.
 
     List Orders applies the ``product_ids``, ``order_status`` and ``order_ids``
-    filters and answers one page; with ``stop_list`` set, a read filtered by
+    filters and answers one page; with ``product_filter`` False it answers
+    every product's rows, and with ``stop_list`` set, a read filtered by
     product and status answers that instead. List Accounts answers each
     currency's ``available_balance`` and ``hold``: a working sell holds the
     base it has left to sell, and the account holds nothing else. List Fills
     lists none. Edit Order moves the named order's ``stop_price`` in place,
     keeping its ``order_id`` and ``client_order_id``, and answers ``success``
     true; it answers ``success`` false for an order it does not list, one
-    that is final, or any order while ``refuse_edits`` is set. Every other
-    POST is recorded and answered as the shared fake answers it; the tests
-    here expect none.
+    that is final, one whose order id is in ``refused_ids``, or any order
+    while ``refuse_edits`` is set. Every other POST is recorded and answered
+    as the shared fake answers it; the tests here expect none.
     """
 
     def __init__(self, rows: list[dict]) -> None:
@@ -166,6 +169,8 @@ class _Account(FakeCoinbaseTransport):
         self.rows = [json.loads(json.dumps(row)) for row in rows]
         self.totals = {QUOTE: Decimal(1000), BASE: self.held(BASE)}
         self.refuse_edits = False
+        self.refused_ids: set[str] = set()
+        self.product_filter = True
         self.stop_list: dict | None = None
 
     def cancel_rows(self) -> list[dict]:
@@ -204,11 +209,10 @@ class _Account(FakeCoinbaseTransport):
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
             if self.stop_list is not None and "product_ids" in query and "order_status" in query:
                 return json.loads(json.dumps(self.stop_list))
-            rows = [
-                json.loads(json.dumps(row))
-                for row in self.rows
-                if all(row.get(field) in query[name] for name, field in LIST_ORDERS_FILTERS if name in query)
+            filters = [
+                (n, f) for n, f in LIST_ORDERS_FILTERS if n in query and (self.product_filter or n != "product_ids")
             ]
+            rows = [json.loads(json.dumps(row)) for row in self.rows if all(row.get(f) in query[n] for n, f in filters)]
             return {"orders": rows, "has_next": False, "cursor": ""}
         if "orders/historical/fills" in url:
             self.calls.append(RecordedCall(method="GET", url=url, headers=dict(headers)))
@@ -223,7 +227,8 @@ class _Account(FakeCoinbaseTransport):
         )
         row = next((r for r in self.rows if r["order_id"] == body.get("order_id")), None)
         box = (row or {}).get("order_configuration", {}).get("stop_limit_stop_limit_gtc")
-        if self.refuse_edits or row is None or row["status"] in FINAL or box is None:
+        refused = self.refuse_edits or body.get("order_id") in self.refused_ids
+        if refused or row is None or row["status"] in FINAL or box is None:
             return {"success": False}
         box["stop_price"] = body["stop_price"]
         return {"success": True}
@@ -349,16 +354,115 @@ def test_nothing_is_sent_while_no_stop_of_the_arms_rests_on_the_pair(arms):
     assert account.stops() == before
 
 
-@pytest.mark.parametrize("second", RESTING)
+TWO_OF_THE_ARMS = pytest.mark.parametrize("listed", ["entry-first", "repaired-first"])
+
+
+def _two_of_the_arms(entry: str, repaired: str, listed: str, **repaired_fields) -> list[dict]:
+    """The entry's stop and a repaired stop, listed in either order, among the stops that are not the arm's."""
+    arms = [_arms_stop("entry", entry), _arms_stop("repaired", repaired, **repaired_fields)]
+    return _rows(arms if listed == "entry-first" else arms[::-1])
+
+
+@TWO_OF_THE_ARMS
 @pytest.mark.usefixtures("live_capable_release")
-def test_nothing_is_sent_while_more_than_one_stop_of_the_arms_rests(second):
-    account = _Account(_rows([_arms_stop("entry"), _arms_stop("repaired", "5", status=second)]))
+def test_each_of_the_arms_stops_below_the_price_is_raised_lowest_first(listed):
+    account = _Account(_two_of_the_arms("6", "5", listed))
     before = account.stops()
 
     _raise(account, "7")
 
-    assert account.posts() == []
+    assert account.edits() == [
+        {"order_id": f"order-{REPAIRED}", "stop_price": "7.00"},
+        {"order_id": f"order-{ENTRY_STOP}", "stop_price": "7.00"},
+    ], "lowest trigger first, whatever order List Orders lists them in"
+    assert account.stops() == {**before, f"order-{REPAIRED}": "7.00", f"order-{ENTRY_STOP}": "7.00"}, (
+        "the person's stops and the other arm's, all below 7 too, stay where they were"
+    )
+
+
+@TWO_OF_THE_ARMS
+@pytest.mark.usefixtures("live_capable_release")
+def test_the_arms_stops_at_one_trigger_are_raised_in_order_of_order_id(listed):
+    assert f"order-{ENTRY_STOP}" < f"order-{REPAIRED}", "the order ids these coids give"
+    account = _Account(_two_of_the_arms("6", "6", listed))
+
+    _raise(account, "7")
+
+    assert [edit["order_id"] for edit in account.edits()] == [f"order-{ENTRY_STOP}", f"order-{REPAIRED}"]
+
+
+@pytest.mark.parametrize("other", ["7", "7.004", "8"], ids=["at-the-price", "at-it-once-quantized", "above-it"])
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_stop_of_the_arms_already_at_or_above_the_price_stays_where_it_is(other):
+    account = _Account(_two_of_the_arms("6", other, "repaired-first"))
+    before = account.stops()
+
+    _raise(account, "7.009")  # 7.00 once quantized
+
+    assert account.edits() == [{"order_id": f"order-{ENTRY_STOP}", "stop_price": "7.00"}]
+    assert account.stops() == {**before, f"order-{ENTRY_STOP}": "7.00"}, f"the repaired stop stays at {other}"
+
+
+@pytest.mark.parametrize("status", NOT_OPEN)
+@pytest.mark.usefixtures("live_capable_release")
+def test_only_the_arms_open_stops_are_raised(status):
+    account = _Account(_two_of_the_arms("6", "5", "repaired-first", status=status))
+    before = account.stops()
+
+    _raise(account, "7")
+
+    assert account.edits() == [{"order_id": f"order-{ENTRY_STOP}", "stop_price": "7.00"}]
+    assert account.stops() == {**before, f"order-{ENTRY_STOP}": "7.00"}
+
+
+@TWO_OF_THE_ARMS
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_refused_edit_raises_at_once_and_nothing_is_sent_for_the_stops_after_it(listed):
+    account = _Account(_two_of_the_arms("6", "5", listed))
+    account.refused_ids = {f"order-{REPAIRED}"}  # the lowest stop's edit, which goes first
+    before = account.stops()
+
+    with pytest.raises(RuntimeError):
+        _raise(account, "7")
+
+    assert account.edits() == [{"order_id": f"order-{REPAIRED}", "stop_price": "7.00"}], "one request, then none"
     assert account.stops() == before
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_refused_edit_after_one_that_went_through_raises_and_the_first_stays_raised():
+    account = _Account(_two_of_the_arms("6", "5", "entry-first"))
+    account.refused_ids = {f"order-{ENTRY_STOP}"}
+    before = account.stops()
+
+    with pytest.raises(RuntimeError):
+        _raise(account, "7")
+
+    assert [edit["order_id"] for edit in account.edits()] == [f"order-{REPAIRED}", f"order-{ENTRY_STOP}"]
+    assert account.stops() == {**before, f"order-{REPAIRED}": "7.00"}
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_stop_under_the_arms_coid_on_another_product_is_never_edited():
+    account = _Account(_rows([_arms_stop("entry")]))
+    account.product_filter = False  # List Orders also answers the ETH-USD stop under the arm's coid, at 3
+    before = account.stops()
+
+    _raise(account, "7")
+
+    assert account.edits() == [{"order_id": f"order-{ENTRY_STOP}", "stop_price": "7.00"}]
+    assert account.stops() == {**before, f"order-{ENTRY_STOP}": "7.00"}, "the ETH-USD stop stays at 3"
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_status_listed_in_lower_case_reads_as_the_documented_one():
+    row = _arms_stop("entry") | {"status": "open"}
+    account = _Account([_entry_row(), row])
+    account.stop_list = {"orders": [row], "has_next": False, "cursor": ""}  # past the fake's own status filter
+
+    _raise(account, "7")
+
+    assert account.edits() == [{"order_id": f"order-{ENTRY_STOP}", "stop_price": "7.00"}]
 
 
 @pytest.mark.parametrize("status", NOT_OPEN)
@@ -583,9 +687,12 @@ def arm(home, monkeypatch, live_capable_release) -> Path:
     return home
 
 
-def _tick(home: Path, account: _Account, close: str) -> None:
-    """Tick on the bar after the entry's, whose close is ``close``: the pack's stop for it is half that."""
-    bars = [_candle(i, c) for i, c in enumerate(("12", "12", "12", close))]
+def _tick(home: Path, account: _Account, close: str, *, bar: int = 3) -> None:
+    """Tick on bar ``bar`` (the one after the entry's by default), whose close is ``close``.
+
+    The pack's stop for that bar is half of ``close``; every bar before it closes at 12.
+    """
+    bars = [_candle(i, c) for i, c in enumerate(("12",) * bar + (close,))]
     rc = run.tick(
         venue="coinbase",
         venue_obj=_venue(account),
@@ -638,6 +745,46 @@ def test_a_higher_stop_listed_first_does_not_hold_back_the_arms_raise(arm):
 
     assert account.edits() == [{"order_id": f"order-{ENTRY_STOP}", "stop_price": "7.00"}]
     assert account.stops() == {"order-my-own-stop": "9", f"order-{ENTRY_STOP}": "7.00"}
+
+
+def _journal_repair(home: Path) -> None:
+    """The record the tick writes on bar 3H once it has put the arm's missing stop back, as REPAIRED."""
+    kb_journal.append(
+        {
+            "ts": 3,
+            "kind": "tick",
+            "venue": "coinbase",
+            "pack": PACK,
+            "bar_ts": ENTRY_BAR + H,
+            "detail": {
+                "pair": PAIR,
+                "mode": "live",
+                "reason": "entry",
+                "entry_qty": "0",
+                "exit_qty": "0",
+                "stop_qty": "0",
+                "owned_qty_after": str(QTY),
+                "entry_coid": REPAIRED,
+                "no_double_order": True,
+            },
+        }
+    )
+
+
+def test_the_tick_raises_each_stop_of_the_arms_its_journal_names(arm):
+    _journal_repair(arm)
+    account = _Account(
+        [_entry_row(), _arms_stop("entry"), _arms_stop("repaired"), _stop_row("my-own-stop", "5", size=THEIRS)]
+    )
+    before = account.stops()
+
+    _tick(arm, account, "14", bar=4)  # bar 4H: the pack's stop for it is 7
+
+    assert account.edits() == [
+        {"order_id": f"order-{ENTRY_STOP}", "stop_price": "7.00"},
+        {"order_id": f"order-{REPAIRED}", "stop_price": "7.00"},
+    ], "both at 6, so in order of order id"
+    assert account.stops() == {**before, f"order-{ENTRY_STOP}": "7.00", f"order-{REPAIRED}": "7.00"}
 
 
 def test_the_tick_sends_nothing_while_the_arms_stop_already_rests_at_the_bars_stop(arm):

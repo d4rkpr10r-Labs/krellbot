@@ -834,7 +834,7 @@ class CoinbaseVenue:
         self.raise_linked_stop(pair, new_stop, order_coids=())
 
     def raise_linked_stop(self, pair: str, new_stop: Decimal, *, order_coids: Collection[str]) -> None:
-        """Move the arm's resting sell stop on ``pair`` up to ``new_stop``, through Edit Order.
+        """Move each of the arm's resting sell stops on ``pair`` up to ``new_stop``, through Edit Order.
 
         ``order_coids`` are the orders the arm journaled: its entries and its
         repaired stops. The arm's stops are the ones ``own_stops`` finds for
@@ -846,29 +846,33 @@ class CoinbaseVenue:
         one without a ``client_order_id``, wherever List Orders lists it and
         whatever its trigger.
 
-        One Edit Order is sent, and only when exactly one stop of the arm's
-        rests on ``pair``, it is a sell whose status is ``OPEN``, and its own
-        trigger is below ``new_stop`` quantized down to the product's
-        ``quote_increment``. Otherwise nothing is sent: no stop of the arm's
-        rests (none is placed here), more than one does (which of them to
-        move cannot be told), its status is ``PENDING``, ``QUEUED``,
-        ``CANCEL_QUEUED``, ``EDIT_QUEUED`` or one this adapter does not know,
-        or its trigger is already at or above the new price. So the arm's
-        stop is only ever raised, and no other stop on the pair, lower or
-        higher, decides whether or where it moves.
+        Each stop of the arm's that is a sell whose status is ``OPEN``, and
+        whose own trigger is below ``new_stop`` quantized down to the
+        product's ``quote_increment``, gets one Edit Order, as Kraken's
+        ``raise_linked_stop`` amends each linked stop. Each is judged by its
+        own trigger alone, so none is ever lowered, and no other stop on the
+        pair, lower or higher, decides whether or where one moves. Any other
+        stop of the arm's stays as it is: a buy, one whose status is
+        ``PENDING``, ``QUEUED``, ``CANCEL_QUEUED``, ``EDIT_QUEUED`` or one this
+        adapter does not know, and one already at or above the new price. No
+        stop is placed here. The edits go out lowest trigger first, then in
+        order of order id, whatever order List Orders lists them in.
 
         Edit Order (``EDIT_ORDER_PATH``) is sent the stop's ``order_id`` and
         the new ``stop_price``, the fields this adapter has always sent it,
         and nothing else. It keeps the order and its ids (``_link_fills``),
-        so a fill of the raised stop still names the entry it protects. A
-        reply whose ``success`` is not true raises ``RuntimeError``: the stop
-        is taken to be where it was, and nothing is placed or cancelled.
+        so a fill of a raised stop still names the entry it protects. The
+        first reply whose ``success`` is not true raises ``RuntimeError`` at
+        once: that stop is taken to be where it was, no edit is sent for the
+        stops after it, which stay where they were until the next raise asks
+        again, and nothing is placed or cancelled.
 
         With no ``order_coids`` nothing is read or sent. A ``new_stop`` that
         is not a finite number raises ``ValueError`` before anything is read.
         A read ``own_stops`` cannot complete raises ``RuntimeError`` before
-        anything is sent, as does a stop of the arm's whose trigger is not a
-        finite number.
+        anything is sent, as does any stop of the arm's whose trigger is not
+        a finite number. The product's rules are read only when a stop of the
+        arm's is below ``new_stop``.
         """
         release_policy.ensure_live_orders_allowed()
         if not new_stop.is_finite():
@@ -880,19 +884,25 @@ class CoinbaseVenue:
         stops, _resting = self._own_stop_rows(pair, wanted)
         if any(not order.stop_price.is_finite() for _raw, order, _coid in stops):
             raise RuntimeError("coinbase listed a stop of the strategy without a readable trigger price")
-        if len(stops) != 1:
+        below = sorted(
+            (
+                order
+                for raw, order, _coid in stops
+                if order.side == "sell"
+                and str(raw.get("status") or "").upper() == "OPEN"
+                and order.stop_price < new_stop
+            ),
+            key=lambda order: (order.stop_price, order.id),
+        )
+        if not below:
             return
-        [(raw, order, _coid)] = stops
-        if order.side != "sell" or str(raw.get("status") or "").upper() != "OPEN":
-            return
-        if new_stop <= order.stop_price:
-            return  # a stop is only ever raised
         price = _quantize_price(new_stop, self.rules(pair).price_decimals)
-        if price <= order.stop_price:
-            return
-        reply = self._post(EDIT_ORDER_PATH, {"order_id": order.id, "stop_price": format(price, "f")})
-        if not _order_ok(reply):
-            raise RuntimeError("coinbase did not edit the strategy's stop")
+        for order in below:
+            if price <= order.stop_price:
+                continue  # a stop is only ever raised
+            reply = self._post(EDIT_ORDER_PATH, {"order_id": order.id, "stop_price": format(price, "f")})
+            if not _order_ok(reply):
+                raise RuntimeError("coinbase did not edit the strategy's stop")
 
     def order_by_coid(self, coid: str) -> OpenOrder | None:
         ref = self._recent.get(coid)
