@@ -193,7 +193,7 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
     "user_policy_denied",
     {
       why: "Paper arming is turned off, or Krellbot can't read your limits.",
-      next: `In ${AGENT_LIMITS}, turn on Allow paper arming, or choose Reset to default limits if your limits can't be read.`,
+      next: `In ${AGENT_LIMITS}, turn on Allow paper arming and choose Save limits, or choose Reset to default limits if your limits can't be read.`,
     },
   ],
   [
@@ -373,7 +373,7 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
     "agent_live_change_refused",
     {
       why: "This strategy isn't armed on paper, so Krell can't change it.",
-      next: "To stop its new entries yourself, engage the kill switch in Operations. It stops new entries on every run.",
+      next: "Nothing was changed. Open Details to see what Krellbot sent.",
     },
   ],
   ["not_armed", { why: "Nothing is armed on that venue and pair.", next: "See what's running in Run, then ask Krell again." }],
