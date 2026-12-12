@@ -13,6 +13,7 @@ import type {
   PacksClient,
 } from "./client";
 import { PackLibraryHttpError } from "./client";
+import { plainTime, type PlainTime, type TimeOptions } from "../../components/format/timeFormat";
 import {
   isLaunchPackFamilySku,
   LAUNCH_PACK_FAMILY_HONESTY,
@@ -59,6 +60,35 @@ function checkoutFailureMessage(err: unknown): string {
     return `Checkout failed (HTTP ${err.status})`;
   }
   return "Checkout failed";
+}
+
+/*
+ * When the engine can't reach the pack store it serves the list it saved the
+ * last time it did (`stale`). Packs says so above that list, in plain words,
+ * with the time in the person's own zone. A list from the store has no note.
+ */
+const SAVED_LIST_LEAD =
+  "Krellbot can't reach the pack store right now, so this is the list it saved";
+const INSTALLED_PACKS_KEEP_WORKING = "Your installed packs keep working.";
+
+/** When the saved list was last checked, if the engine sent a time that reads as a date. */
+function savedListTime(
+  verifiedAt: string | null | undefined,
+  options: TimeOptions = {},
+): PlainTime | null {
+  if (typeof verifiedAt !== "string") return null;
+  const time = plainTime(Date.parse(verifiedAt), options);
+  return time.iso === null ? null : time;
+}
+
+/** The saved-list note as a person reads it. */
+export function savedListSentence(
+  verifiedAt: string | null | undefined,
+  options: TimeOptions = {},
+): string {
+  const time = savedListTime(verifiedAt, options);
+  const when = time === null ? "earlier" : `on ${time.text}`;
+  return `${SAVED_LIST_LEAD} ${when}. ${INSTALLED_PACKS_KEEP_WORKING}`;
 }
 
 export function PackCatalogue({
@@ -200,6 +230,8 @@ export function PackCatalogue({
 
   const packs = document?.packs ?? [];
   const hasLaunchFamily = packs.some((pack) => isLaunchPackFamilySku(pack.id));
+  const isSavedList = document?.stale === true;
+  const savedAt = isSavedList ? savedListTime(document.verified_at) : null;
 
   return (
     <section
@@ -249,6 +281,26 @@ export function PackCatalogue({
         <p className="kbot-pack-catalogue__meta" data-testid="pack-catalogue-version">
           catalogue {document.catalogue_version}
           {document.updated ? ` · updated ${document.updated}` : ""}
+        </p>
+      ) : null}
+      {isSavedList ? (
+        <p
+          className="kbot-pack-catalogue__status"
+          role="status"
+          data-testid="pack-catalogue-saved-list-note"
+        >
+          {`${SAVED_LIST_LEAD} `}
+          {savedAt === null ? (
+            "earlier"
+          ) : (
+            <>
+              {"on "}
+              <time dateTime={savedAt.iso ?? undefined} title={savedAt.iso ?? undefined}>
+                {savedAt.text}
+              </time>
+            </>
+          )}
+          {`. ${INSTALLED_PACKS_KEEP_WORKING}`}
         </p>
       ) : null}
 

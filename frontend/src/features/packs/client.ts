@@ -71,6 +71,16 @@ export type CatalogueDocument = {
   catalogue_version: string;
   updated: string | null;
   packs: CataloguePack[];
+  /**
+   * True only when the engine could not reach the pack store and served the
+   * list it saved the last time it did (`"stale": true`, nothing else).
+   */
+  stale?: boolean;
+  /**
+   * When the engine last checked the saved list against the store, if it sent
+   * a time that reads as a date. For display only.
+   */
+  verified_at?: string | null;
 };
 
 export type PackInstallResult = {
@@ -405,6 +415,11 @@ async function getCatalogue(url: string): Promise<CatalogueDocument> {
     catalogue_version: typeof raw.catalogue_version === "string" ? raw.catalogue_version : "0",
     updated: typeof raw.updated === "string" ? raw.updated : null,
     packs,
+    stale: raw.stale === true,
+    verified_at:
+      typeof raw.verified_at === "string" && !Number.isNaN(Date.parse(raw.verified_at))
+        ? raw.verified_at
+        : null,
   };
 }
 
