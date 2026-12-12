@@ -233,7 +233,8 @@ describe("RevisionCompare — the draft against the revision that runs now", () 
 
     const mode = screen.getByTestId("revision-compare-running-mode").textContent ?? "";
     expect(mode).toBe("Running live on Kraken · SUI/USD. Nothing here changes the live run.");
-    // No steps to run it live: this build has no surface that disarms a live run or arms one.
+    // No steps to run it live: nothing in this build disarms a live run, and arming one is
+    // refused while the release is paper-only.
     expect(mode).not.toContain("armed live");
     const region = screen.getByTestId("revision-compare");
     const buttons = within(region)
