@@ -14,6 +14,11 @@ Beside that table sits a second, descriptive one: the protective-stop
 mechanism of each venue, meaning what its adapter actually sends (or
 refuses to send) to protect a long position. It changes nothing above.
 No order path reads it, and every entry is `unqualified`.
+
+A third, also descriptive, is each venue's order policy: the order type of
+its entries and exits, its protective stop (the mechanism above, never a
+copy), what the engine does when a position has no resting stop, and the
+slippage simulated fills assume. No order path reads it either.
 """
 
 from __future__ import annotations
@@ -215,3 +220,136 @@ def protective_stop_mechanism(venue: str) -> ProtectiveStopMechanism:
 def protective_stop_mechanisms() -> tuple[ProtectiveStopMechanism, ...]:
     """Every declared entry, sorted by venue."""
     return tuple(_MECHANISM_BY_VENUE[venue] for venue in sorted(_MECHANISM_BY_VENUE))
+
+
+# ---- Order policy per venue ----------------------------------------------
+#
+# What each venue's adapter sends for an entry and for an exit, which
+# protective stop guards the position (the mechanism above, read through
+# `protective_stop_mechanism`, never copied), what the engine does when a
+# position has no resting stop, and the slippage simulated fills assume. This
+# only describes: no order path reads it and nothing above changes. A test
+# drives each adapter's entry and exit through its fake transport, and reads
+# the slippage back from the paper wallet's fills and a research backtest's,
+# so a change to any of them fails until this table changes with it.
+
+# A market order: the venue's type field says market and no field sets a
+# price, so the venue, not Krellbot, sets the price it fills at.
+ORDER_MARKET = "market"
+# Nothing is sent: the adapter refuses every order before any request, or
+# there is no adapter for the venue.
+ORDER_NONE = "none"
+
+ORDER_KINDS: frozenset[str] = frozenset({ORDER_MARKET, ORDER_NONE})
+
+# What the run tick does when a position it owns has no resting stop. It
+# places a new stop through the adapter's `place_stop`; if the venue refuses
+# that stop, it sends a market sell for the position.
+MISSING_STOP_PLACED_AGAIN = "placed_again"
+# The adapter has no `place_stop` (a new stop goes out only with an entry),
+# so the run tick sends a market sell for the position.
+MISSING_STOP_SOLD_AT_MARKET = "sold_at_market"
+# The venue takes no orders from Krellbot, so nothing is sent.
+MISSING_STOP_NONE = "none"
+
+MISSING_STOP_ACTIONS: frozenset[str] = frozenset(
+    {MISSING_STOP_PLACED_AGAIN, MISSING_STOP_SOLD_AT_MARKET, MISSING_STOP_NONE}
+)
+
+# Basis points a simulated fill moves against the trade. The paper wallet
+# fills a buy at the latest close plus this and a sell or stop under it
+# (`venues.paper.SLIPPAGE_BPS`). A research backtest uses it when its run
+# sets no slippage of its own (`ResearchService`), at the next bar's open.
+# A live order fills at whatever price the venue gives and nothing bounds
+# it; the run tick only sizes every entry, paper or live, as if the buy
+# filled this far above the latest close (`run._fundable_entry_qty` reads
+# `venues.paper.SLIPPAGE_BPS`).
+SIMULATED_SLIPPAGE_BPS = 5
+
+
+@dataclass(frozen=True)
+class OrderPolicy:
+    """One venue's declared order policy.
+
+    ``entry`` and ``exit`` are the order types its adapter sends.
+    ``missing_stop`` is what the run tick does for a position with no
+    resting stop. ``simulated_slippage_bps`` is what the paper wallet, and a
+    research backtest that sets no slippage of its own, move a simulated
+    fill by. ``stop`` is the venue's protective-stop mechanism, read from
+    its own table.
+    """
+
+    venue: str
+    entry: str
+    exit: str
+    missing_stop: str
+    simulated_slippage_bps: int = SIMULATED_SLIPPAGE_BPS
+
+    @property
+    def stop(self) -> ProtectiveStopMechanism:
+        return protective_stop_mechanism(self.venue)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "venue": self.venue,
+            "entry": self.entry,
+            "exit": self.exit,
+            "stop": self.stop.to_dict(),
+            "missing_stop": self.missing_stop,
+            "simulated_slippage_bps": self.simulated_slippage_bps,
+        }
+
+
+# One line per venue, in the order of the mechanism table.
+# frontend/src/features/strategies/explainPack.orderPolicy.test.ts reads it.
+_ORDER_POLICY_BY_VENUE: dict[str, OrderPolicy] = {
+    entry.venue: entry
+    for entry in (
+        OrderPolicy(PAPER, ORDER_MARKET, ORDER_MARKET, MISSING_STOP_PLACED_AGAIN),
+        OrderPolicy("kraken", ORDER_MARKET, ORDER_MARKET, MISSING_STOP_PLACED_AGAIN),
+        OrderPolicy("coinbase", ORDER_MARKET, ORDER_MARKET, MISSING_STOP_PLACED_AGAIN),
+        # These adapters have no `place_stop`: a new stop goes out only with an
+        # entry (`raise_stop` moves the stops that rest, it places none).
+        OrderPolicy("binance", ORDER_MARKET, ORDER_MARKET, MISSING_STOP_SOLD_AT_MARKET),
+        OrderPolicy("bybit", ORDER_MARKET, ORDER_MARKET, MISSING_STOP_SOLD_AT_MARKET),
+        OrderPolicy("okx", ORDER_MARKET, ORDER_MARKET, MISSING_STOP_SOLD_AT_MARKET),
+        OrderPolicy("kucoin", ORDER_MARKET, ORDER_MARKET, MISSING_STOP_SOLD_AT_MARKET),
+        OrderPolicy("gate", ORDER_MARKET, ORDER_MARKET, MISSING_STOP_SOLD_AT_MARKET),
+        OrderPolicy("htx", ORDER_MARKET, ORDER_MARKET, MISSING_STOP_SOLD_AT_MARKET),
+        OrderPolicy("cryptocom", ORDER_MARKET, ORDER_MARKET, MISSING_STOP_SOLD_AT_MARKET),
+        OrderPolicy("pionex", ORDER_MARKET, ORDER_MARKET, MISSING_STOP_SOLD_AT_MARKET),
+        OrderPolicy("ourbit", ORDER_MARKET, ORDER_MARKET, MISSING_STOP_SOLD_AT_MARKET),
+        OrderPolicy("toobit", ORDER_MARKET, ORDER_MARKET, MISSING_STOP_SOLD_AT_MARKET),
+        # These adapters refuse every order before any request.
+        OrderPolicy("bitget", ORDER_NONE, ORDER_NONE, MISSING_STOP_NONE),
+        OrderPolicy("deepcoin", ORDER_NONE, ORDER_NONE, MISSING_STOP_NONE),
+        OrderPolicy("lbank", ORDER_NONE, ORDER_NONE, MISSING_STOP_NONE),
+        OrderPolicy("mexc", ORDER_NONE, ORDER_NONE, MISSING_STOP_NONE),
+        OrderPolicy("xt", ORDER_NONE, ORDER_NONE, MISSING_STOP_NONE),
+        # These venues have no adapter at all.
+        OrderPolicy("binanceus", ORDER_NONE, ORDER_NONE, MISSING_STOP_NONE),
+        OrderPolicy("bingx", ORDER_NONE, ORDER_NONE, MISSING_STOP_NONE),
+        OrderPolicy("bitmart", ORDER_NONE, ORDER_NONE, MISSING_STOP_NONE),
+        OrderPolicy("btcc", ORDER_NONE, ORDER_NONE, MISSING_STOP_NONE),
+        OrderPolicy("coinex", ORDER_NONE, ORDER_NONE, MISSING_STOP_NONE),
+        OrderPolicy("phemex", ORDER_NONE, ORDER_NONE, MISSING_STOP_NONE),
+        OrderPolicy("weex", ORDER_NONE, ORDER_NONE, MISSING_STOP_NONE),
+    )
+}
+
+
+def order_policy(venue: str) -> OrderPolicy:
+    """Return the declared order policy for ``venue``.
+
+    A venue missing from the table sends nothing: the engine has no adapter
+    that places orders there, and its stop is ``orders_disabled``.
+    """
+    found = _ORDER_POLICY_BY_VENUE.get(venue)
+    if found is not None:
+        return found
+    return OrderPolicy(venue, ORDER_NONE, ORDER_NONE, MISSING_STOP_NONE)
+
+
+def order_policies() -> tuple[OrderPolicy, ...]:
+    """Every declared order policy, sorted by venue."""
+    return tuple(_ORDER_POLICY_BY_VENUE[venue] for venue in sorted(_ORDER_POLICY_BY_VENUE))

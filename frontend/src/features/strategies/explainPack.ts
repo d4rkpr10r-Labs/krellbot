@@ -5,6 +5,7 @@
  * marks anything "valid" or "safe": unknown constructs are reported as
  * unsupported, with the raw detail shown safely as text.
  */
+import { formatVenueName } from "../../components/format/marketName";
 
 export const NOT_SUPPLIED = "not supplied";
 
@@ -91,6 +92,12 @@ export type ExplainResult = {
    * (see `operatorFiringNotes`). Optional so hand-built results stay valid.
    */
   firing?: OperatorFiringNote[];
+  /**
+   * How paper runs and each market venue the pack names send an entry, an
+   * exit and a stop, and the slippage simulated fills assume (see
+   * `orderPolicyExplanation`). Optional so hand-built results stay valid.
+   */
+  orderPolicy?: OrderPolicyExplanation;
   /** True when at least one construct was unsupported or malformed. */
   hasUnknowns: boolean;
   /** Number of characters of the stored bytes. */
@@ -667,6 +674,264 @@ export function conditionLeafTriggers(condition: ConditionExplanation): LeafTrig
   return [];
 }
 
+/*
+ * M32.4 · Order policy. What each venue's adapter sends for an entry and an
+ * exit, which protective stop guards the position, what the engine does when
+ * a position has no resting stop, and the slippage simulated fills assume.
+ * A copy of `_ORDER_POLICY_BY_VENUE` and `_MECHANISM_BY_VENUE` in
+ * `src/krellbot/domain/capabilities.py`: explainPack.orderPolicy.test.ts
+ * reads that file and fails when the two differ.
+ * tests/test_order_policy_is_declared_per_venue.py pins the order policy to
+ * what the adapters, the paper wallet and the research engine do, and
+ * tests/test_protective_stop_mechanism_is_declared_per_venue.py (M32.3) pins
+ * each stop mechanism to what its adapter sends.
+ */
+
+/** `market`: no field sets a price. `none`: the venue takes no orders from Krellbot. */
+export type OrderKind = "market" | "none";
+
+/**
+ * What the run tick does for a position with no resting stop: place a new
+ * one (and send a market sell if the venue refuses it), send a market sell
+ * because the venue's adapter sends a new stop only with an entry, or
+ * nothing, because the venue takes no orders.
+ */
+export type MissingStopAction = "placed_again" | "sold_at_market" | "none";
+
+/** The protective-stop mechanisms of `capabilities.py` (M32.3). */
+export type StopMechanism =
+  | "attached_stop_loss"
+  | "stop_limit_with_buffer"
+  | "trigger_order"
+  | "resting_limit_sell"
+  | "orders_disabled"
+  | "emulated_bar_low";
+
+export type VenueOrderPolicy = {
+  entry: OrderKind;
+  exit: OrderKind;
+  stop: {
+    mechanism: StopMechanism;
+    /** `unqualified` until the owner proves the mechanism on the real venue. */
+    qualification: string;
+    limitBufferBps: number | null;
+    expirySeconds: number | null;
+  };
+  missingStop: MissingStopAction;
+  simulatedSlippageBps: number;
+};
+
+/** Basis points a simulated fill moves against the trade when nothing sets another figure. */
+export const SIMULATED_SLIPPAGE_BPS = 5;
+
+/** The adapters set a stop's limit 0.5% under the stop. */
+const LIMIT_BUFFER_BPS = 50;
+/** Gate's adapter makes its price-triggered order expire after 30 days. */
+const GATE_TRIGGER_EXPIRY_SECONDS = 2_592_000;
+
+function policy(
+  entry: OrderKind,
+  exit: OrderKind,
+  missingStop: MissingStopAction,
+  mechanism: StopMechanism,
+  limitBufferBps: number | null = null,
+  expirySeconds: number | null = null,
+): VenueOrderPolicy {
+  return {
+    entry,
+    exit,
+    stop: { mechanism, qualification: "unqualified", limitBufferBps, expirySeconds },
+    missingStop,
+    simulatedSlippageBps: SIMULATED_SLIPPAGE_BPS,
+  };
+}
+
+/** One entry per venue, plus `paper` for the paper wallet every paper run uses. */
+export const ORDER_POLICY_BY_VENUE: Readonly<Record<string, VenueOrderPolicy>> = {
+  paper: policy("market", "market", "placed_again", "emulated_bar_low"),
+  kraken: policy("market", "market", "placed_again", "attached_stop_loss"),
+  coinbase: policy("market", "market", "placed_again", "stop_limit_with_buffer", LIMIT_BUFFER_BPS),
+  binance: policy("market", "market", "sold_at_market", "stop_limit_with_buffer", LIMIT_BUFFER_BPS),
+  bybit: policy("market", "market", "sold_at_market", "stop_limit_with_buffer", LIMIT_BUFFER_BPS),
+  okx: policy("market", "market", "sold_at_market", "stop_limit_with_buffer", LIMIT_BUFFER_BPS),
+  kucoin: policy("market", "market", "sold_at_market", "stop_limit_with_buffer", LIMIT_BUFFER_BPS),
+  gate: policy("market", "market", "sold_at_market", "trigger_order", LIMIT_BUFFER_BPS, GATE_TRIGGER_EXPIRY_SECONDS),
+  htx: policy("market", "market", "sold_at_market", "trigger_order"),
+  cryptocom: policy("market", "market", "sold_at_market", "trigger_order"),
+  pionex: policy("market", "market", "sold_at_market", "resting_limit_sell", LIMIT_BUFFER_BPS),
+  ourbit: policy("market", "market", "sold_at_market", "resting_limit_sell", LIMIT_BUFFER_BPS),
+  toobit: policy("market", "market", "sold_at_market", "resting_limit_sell", LIMIT_BUFFER_BPS),
+  bitget: policy("none", "none", "none", "orders_disabled"),
+  deepcoin: policy("none", "none", "none", "orders_disabled"),
+  lbank: policy("none", "none", "none", "orders_disabled"),
+  mexc: policy("none", "none", "none", "orders_disabled"),
+  xt: policy("none", "none", "none", "orders_disabled"),
+  binanceus: policy("none", "none", "none", "orders_disabled"),
+  bingx: policy("none", "none", "none", "orders_disabled"),
+  bitmart: policy("none", "none", "none", "orders_disabled"),
+  btcc: policy("none", "none", "none", "orders_disabled"),
+  coinex: policy("none", "none", "none", "orders_disabled"),
+  phemex: policy("none", "none", "none", "orders_disabled"),
+  weex: policy("none", "none", "none", "orders_disabled"),
+};
+
+const PAPER_VENUE = "paper";
+
+/**
+ * Whole basis points as a percentage without a float artifact: 5 → "0.05%",
+ * 50 → "0.5%", 150 → "1.5%". Null for anything else.
+ */
+export function bpsAsPercent(bps: number): string | null {
+  if (!Number.isSafeInteger(bps) || bps < 0) {
+    return null;
+  }
+  const fraction = String(bps % 100)
+    .padStart(2, "0")
+    .replace(/0+$/, "");
+  const whole = Math.floor(bps / 100);
+  return fraction === "" ? `${whole}%` : `${whole}.${fraction}%`;
+}
+
+/** "1 basis point", "5 basis points". */
+export function basisPointWords(bps: number): string {
+  return `${bps} basis ${bps === 1 ? "point" : "points"}`;
+}
+
+/** An expiry in seconds as whole days or hours when it divides evenly. */
+function expiryWords(seconds: number): string {
+  const plural = (count: number, unit: string): string => `${count} ${unit}${count === 1 ? "" : "s"}`;
+  if (seconds % 86_400 === 0) return plural(seconds / 86_400, "day");
+  if (seconds % 3_600 === 0) return plural(seconds / 3_600, "hour");
+  return plural(seconds, "second");
+}
+
+function orderTypesSentence(venue: string, name: string, entry: OrderKind, exit: OrderKind): string {
+  if (entry === "none" && exit === "none") {
+    return `${name} takes no orders from Krellbot: no entry, exit or stop is sent there.`;
+  }
+  const simulated = venue === PAPER_VENUE ? "simulated " : "";
+  const entryWords = entry === "market" ? `every entry is a ${simulated}market buy` : "no entry is sent";
+  const exitWords = exit === "market" ? `every exit a ${simulated}market sell` : "no exit is sent";
+  return `${venue === PAPER_VENUE ? "Paper runs" : name}: ${entryWords} and ${exitWords}, with no limit price.`;
+}
+
+/**
+ * How the stop works, as M32.3's tests show it: what Krellbot sends, never
+ * which order types a venue offers, and a stop submits a sell rather than
+ * promising the sale. Null when no stop is sent.
+ */
+function stopSentence(name: string, stop: VenueOrderPolicy["stop"]): string | null {
+  const buffer = stop.limitBufferBps === null ? null : bpsAsPercent(stop.limitBufferBps);
+  const by = buffer === null ? "" : `${buffer} `;
+  switch (stop.mechanism) {
+    case "attached_stop_loss":
+      return `The buy order carries the stop: once the price falls to it, ${name} submits a market sell.`;
+    case "stop_limit_with_buffer":
+      return `After the buy, Krellbot sends a stop-limit sell that waits at the stop with its limit ${by}under it, so a fast fall can pass the limit unfilled.`;
+    case "trigger_order": {
+      const then =
+        buffer === null
+          ? "submits a market sell"
+          : `places a limit sell ${by}under the stop, so a fast fall can pass the limit unfilled`;
+      const lasts = stop.expirySeconds === null ? "" : ` The trigger expires after ${expiryWords(stop.expirySeconds)}.`;
+      return `After the buy, Krellbot sends a trigger order that waits at the stop and then ${then}.${lasts}`;
+    }
+    case "resting_limit_sell":
+      return `After the buy, Krellbot's stop on ${name} is a plain limit sell ${by}under the stop price, not a stop order, and a limit sell under the market price can fill straight away.`;
+    case "emulated_bar_low":
+      return "The stop is simulated: it fills when a price bar's low reaches the stop.";
+    case "orders_disabled":
+      return null;
+  }
+}
+
+/** Whether the stop was proven on the real venue. Null for a simulated stop or none. */
+function qualificationSentence(stop: VenueOrderPolicy["stop"]): string | null {
+  if (stop.mechanism === "emulated_bar_low" || stop.mechanism === "orders_disabled") {
+    return null;
+  }
+  return stop.qualification === "unqualified"
+    ? "That stop hasn't been proven on the real venue yet."
+    : "Whether that stop was proven on the real venue isn't known.";
+}
+
+/** What the run tick does for a position with no resting stop (`run.tick`'s ensure-stop path). */
+function missingStopSentence(venue: string, name: string, action: MissingStopAction): string | null {
+  const sell = venue === PAPER_VENUE ? "a simulated market sell" : "a market sell";
+  switch (action) {
+    case "placed_again": {
+      const refuser = venue === PAPER_VENUE ? "the paper wallet" : name;
+      return `If a position has no resting stop, Krellbot places a new one, and sends ${sell} for the position if ${refuser} refuses it.`;
+    }
+    case "sold_at_market":
+      return `If a position has no resting stop, Krellbot sends ${sell} for the position, because it can place a stop on ${name} only together with an entry.`;
+    case "none":
+      return null;
+  }
+}
+
+/**
+ * One venue's order policy in plain words: what an entry and an exit are,
+ * how the stop works and whether it was proven, and what happens to a
+ * position with no resting stop. `paper` is the paper wallet. Null for a
+ * venue the table does not name: nothing is claimed about it.
+ */
+export function venueOrderPolicyText(venue: string): string | null {
+  const entry = Object.prototype.hasOwnProperty.call(ORDER_POLICY_BY_VENUE, venue)
+    ? ORDER_POLICY_BY_VENUE[venue]
+    : undefined;
+  if (entry === undefined) {
+    return null;
+  }
+  const name = formatVenueName(venue);
+  return [
+    orderTypesSentence(venue, name, entry.entry, entry.exit),
+    stopSentence(name, entry.stop),
+    qualificationSentence(entry.stop),
+    missingStopSentence(venue, name, entry.missingStop),
+  ]
+    .filter((sentence): sentence is string => sentence !== null)
+    .join(" ");
+}
+
+/** What paper runs and backtests assume about slippage when nothing sets another figure. */
+export function simulatedSlippageText(): string {
+  const bps = SIMULATED_SLIPPAGE_BPS;
+  const percent = bpsAsPercent(bps) ?? `${bps / 100}%`;
+  return (
+    `Paper runs and backtests assume ${basisPointWords(bps)} (${percent}) of slippage: ` +
+    `a simulated buy fills ${percent} above its price and a simulated sell ${percent} below it, ` +
+    "where the price is the latest close in a paper run and the next bar's open in a backtest. " +
+    `A simulated stop fills ${percent} below the stop, or below the bar's open when the bar opens under the stop. ` +
+    "A backtest can set its own figure. On a live run the venue sets the fill price."
+  );
+}
+
+/** One venue's order policy as shown in the explanation; `paper` is the paper wallet. */
+export type OrderPolicyLine = { venue: string; text: string };
+
+export type OrderPolicyExplanation = {
+  /** Paper runs first, then each venue of the pack's supported markets once, in pack order. */
+  venues: OrderPolicyLine[];
+  /** What simulated fills assume. */
+  slippage: string;
+};
+
+/**
+ * The order policy of a pack's markets. Markets the explanation reports as
+ * unsupported get no line: nothing is claimed about them.
+ */
+export function orderPolicyExplanation(markets: MarketExplanation[]): OrderPolicyExplanation {
+  const venues: OrderPolicyLine[] = [];
+  for (const venue of [PAPER_VENUE, ...markets.filter((market) => market.supported).map((market) => market.venue)]) {
+    const text = venueOrderPolicyText(venue);
+    if (text !== null && !venues.some((line) => line.venue === venue)) {
+      venues.push({ venue, text });
+    }
+  }
+  return { venues, slippage: simulatedSlippageText() };
+}
+
 function readMetadataString(pack: Record<string, Json>, key: string): string | null {
   const value = pack[key];
   return typeof value === "string" && value.length > 0 ? value : null;
@@ -751,6 +1016,7 @@ export function explainPack(bytes: string, revisionId: string | null): ExplainRe
     allocation,
     stop,
     firing: operatorFiringNotes(pack),
+    orderPolicy: orderPolicyExplanation(markets),
     hasUnknowns,
     byteLength: bytes.length,
   };
