@@ -154,9 +154,10 @@ def render_windows(executable: str, home: Path) -> bytes:
     With no encoding named, a reader may take the bytes as UTF-8 or as an
     ANSI or OEM code page, so a character outside ASCII in ``home`` or
     ``executable`` is written as an XML character reference (``ü`` as
-    ``&#252;``): the bytes then mean the same text whichever way they are
-    read. A lone surrogate in either, which no encoding can write, raises
-    ``UnicodeEncodeError``, a ``ValueError``.
+    ``&#252;``): the bytes then read as the same text in any encoding that
+    agrees with ASCII (the tests show ASCII, UTF-8, cp1252 and cp437). A lone
+    surrogate in either is not a character, so UTF-8 cannot write it and XML
+    cannot refer to it: it raises ``UnicodeEncodeError``, a ``ValueError``.
     """
     home_s = str(home)
     for ch in _CMD_METACHARS:
@@ -314,9 +315,11 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
     example for ``schtasks /create /XML`` names no encoding
     (https://learn.microsoft.com/en-us/windows/win32/taskschd/daily-trigger-example--xml-).
     A character outside ASCII in ``home`` or ``executable`` is written as an
-    XML character reference, so the bytes mean the same text whether they
-    are read as ASCII, UTF-8 or an ANSI or OEM code page. A lone surrogate
-    in either raises ``UnicodeEncodeError``, a ``ValueError``.
+    XML character reference, so the bytes read as the same text in any
+    encoding that agrees with ASCII (the tests show ASCII, UTF-8, cp1252 and
+    cp437). A lone surrogate in either is not a character, so UTF-8 cannot
+    write it and XML cannot refer to it: it raises ``UnicodeEncodeError``, a
+    ``ValueError``.
     """
     home_s = str(home)
     for ch in _CMD_METACHARS:

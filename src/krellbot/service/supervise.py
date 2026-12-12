@@ -374,9 +374,11 @@ def uninstall_heartbeat_units(write_root: Path) -> None:
 # heartbeat's, in a form Windows does not register. On Windows 11,
 # ``schtasks /Create /XML`` refused those files at their first line, which
 # declares ``encoding="UTF-8"`` (``(1,40)::ERROR: unable to switch the
-# encoding``), before the Task Scheduler schema is reached. Whether it would
-# also refuse their ``version="1.2"``, their calendar trigger with no schedule
-# or their ``Actions`` ``Context`` that names no principal is not known. The
+# encoding``). That it stopped there, before the Task Scheduler schema is
+# reached, is inferred from the error's position (line 1, column 40), not
+# shown. Whether it would also refuse their ``version="1.2"``, their calendar
+# trigger with no schedule or their ``Actions`` ``Context`` that names no
+# principal is not known. The
 # two functions below are frozen copies of those renderers, kept only to
 # recognise such a file byte for byte; nothing is written with them. The tick
 # is ``render.render_windows`` as v0.9.5 to v0.9.8 (render.py blob 868fb77)

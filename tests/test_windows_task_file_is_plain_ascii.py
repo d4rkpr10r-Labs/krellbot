@@ -14,12 +14,16 @@ https://learn.microsoft.com/en-us/windows/win32/taskschd/daily-trigger-example--
 So the hourly check's and the missed-check alert's task files start
 ``<?xml version="1.0"?>`` and hold nothing but ASCII. A character outside
 ASCII in the home or the executable is written as an XML character reference,
-so the bytes read as the same text whether a reader takes them as ASCII, UTF-8
-or a Windows code page. Parsed, each file is the document it was before, and
-for ASCII paths the first line is the only change. A path holding a lone
-surrogate, which no encoding can write, is still refused. Install and Enable
-still rewrite a file v0.9.9 wrote for this home, now in this form, and leave a
-file in this form as it is.
+so the bytes read as the same text in any encoding that agrees with ASCII;
+these tests show it for ASCII, UTF-8, cp1252 and cp437. Parsed, each file is
+the document it was before, and for ASCII paths the first line is the only
+change. A path holding a lone surrogate is still refused: a lone surrogate is
+not a character, so UTF-8 cannot write it and XML cannot refer to it. A
+surrogate pair is refused while its halves are two code points in the text
+the renderer is handed, and written as one character reference once they are
+joined, as Python 3.13 on Windows joins them in a ``PureWindowsPath``. Install
+and Enable still rewrite a file v0.9.9 wrote for this home, now in this form,
+and leave a file in this form as it is.
 
 The renderers are pure, and the repair runs with ``sys.platform`` reading
 ``win32`` and a fake supervisor, so these tests run on every platform.
@@ -277,29 +281,87 @@ def test_for_ascii_paths_the_first_line_is_the_only_change(render_task, template
     assert render_task(executable, home) == FIRST_LINE + before.split(b"\n", 1)[1]
 
 
-# ---- what is refused --------------------------------------------------------
+# ---- surrogates, and a character outside the Basic Multilingual Plane -------
+
+
+def _paths_holding(text: str, where: str) -> tuple[str, PureWindowsPath]:
+    """An executable and a home, with ``text`` inside the one ``where`` names."""
+    if where == "home":
+        return r"C:\Users\me\krellbot.exe", PureWindowsPath(f"C:\\Users\\me{text}\\.krellbot")
+    return f"C:\\Users\\me{text}\\krellbot.exe", PureWindowsPath(r"C:\Users\me\.krellbot")
+
+
+def _handed(executable: str, home, where: str) -> str:
+    """The text of the path ``where`` names, as the renderer reads it."""
+    return str(home) if where == "home" else executable
+
+
+def _holds_a_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+GRINNING_FACE = "\U0001f600"
+GRINNING_FACE_REFERENCE = b"&#128512;"
+# The same character held as its two UTF-16 halves, U+D83D and U+DE00.
+SURROGATE_PAIR = "\ud83d\ude00"
+
+
+def _assert_written_as_one_reference(body: bytes, executable: str, home, where: str) -> None:
+    """U+1F600 in the path ``where`` names is one character reference, and parses back as U+1F600."""
+    assert body.isascii(), [hex(byte) for byte in body if byte >= 0x80]
+    # Once in ``Arguments`` for either path, and once more in
+    # ``WorkingDirectory`` for the home. Never as two references to its
+    # UTF-16 halves (U+D83D is 55357, U+DE00 is 56832).
+    assert body.count(GRINNING_FACE_REFERENCE) == (2 if where == "home" else 1), body
+    assert b"&#55357;" not in body and b"&#56832;" not in body
+    action = _exec(body)
+    assert GRINNING_FACE in action["Arguments"]
+    assert action["Arguments"].startswith(f'/d /c set "KRELLBOT_HOME={home}" && "{executable}" ')
+    assert action["WorkingDirectory"] == str(home)
+    if where == "home":
+        assert GRINNING_FACE in action["WorkingDirectory"]
 
 
 @pytest.mark.parametrize("render_task", RENDERERS)
 @pytest.mark.parametrize("where", ["home", "executable"])
-@pytest.mark.parametrize(
-    "surrogate",
-    [
-        pytest.param("\udcff", id="a lone surrogate, as os.fsdecode gives for a byte it can't decode"),
-        pytest.param("\ud83d\ude00", id="a surrogate pair held as two code points"),
-    ],
-)
-def test_a_path_holding_a_lone_surrogate_is_refused(render_task, where, surrogate):
-    executable = r"C:\Users\me\krellbot.exe"
-    home = PureWindowsPath(r"C:\Users\me\.krellbot")
-    if where == "home":
-        home = PureWindowsPath(f"C:\\Users\\me{surrogate}\\.krellbot")
-    else:
-        executable = f"C:\\Users\\me{surrogate}\\krellbot.exe"
+def test_a_path_holding_a_lone_surrogate_is_refused(render_task, where):
+    # A lone surrogate, as os.fsdecode gives for a byte it can't decode.
+    executable, home = _paths_holding("\udcff", where)
 
-    # No encoding can write it, and a character reference to it is not XML.
+    # A lone surrogate is not a character: UTF-8 cannot write it, and a
+    # character reference to it is not XML.
     with pytest.raises(ValueError):
         render_task(executable, home)
+
+
+@pytest.mark.parametrize("render_task", RENDERERS)
+@pytest.mark.parametrize("where", ["home", "executable"])
+def test_a_character_outside_the_basic_multilingual_plane_is_written_as_one_reference(render_task, where):
+    executable, home = _paths_holding(GRINNING_FACE, where)
+
+    _assert_written_as_one_reference(render_task(executable, home), executable, home, where)
+
+
+@pytest.mark.parametrize("render_task", RENDERERS)
+@pytest.mark.parametrize("where", ["home", "executable"])
+def test_a_surrogate_pair_is_refused_while_its_halves_are_apart_and_is_one_reference_once_joined(render_task, where):
+    executable, home = _paths_holding(SURROGATE_PAIR, where)
+    handed = _handed(executable, home, where)
+
+    # What the renderer is handed decides the outcome, not the platform.
+    # ``executable`` is a plain ``str`` and keeps the two halves everywhere.
+    # ``str(home)`` keeps them too, except where ``PureWindowsPath`` splits
+    # the path with ``nt._path_splitroot_ex`` (Python 3.13 on Windows; 3.10's
+    # pathlib splits in Python): that takes the text through UTF-16
+    # ``wchar_t`` and back, which joins a pair into the one character U+1F600,
+    # as a Windows file name holds it.
+    if _holds_a_surrogate(handed):
+        assert SURROGATE_PAIR in handed
+        with pytest.raises(ValueError):
+            render_task(executable, home)
+    else:
+        assert handed == _handed(*_paths_holding(GRINNING_FACE, where), where)
+        _assert_written_as_one_reference(render_task(executable, home), executable, home, where)
 
 
 # ---- the files v0.9.9 wrote -------------------------------------------------

@@ -229,9 +229,10 @@ def _files(folder: Path) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in sorted(folder.iterdir())}
 
 
-# What ``schtasks /Create /XML`` wrote on a Windows 11 computer (build
+# The text ``schtasks /Create /XML`` printed on a Windows 11 computer (build
 # 26300.9457) for a task file whose first line declares ``encoding="UTF-8"``,
-# as every file in the old form does; and what Enable then records: the label
+# as every file in the old form does. The text is what was observed; its CR LF
+# line ends are assumed, not observed. And what Enable then records: the label
 # ``_run_checked`` gives it, then that text as ``subprocess.run(text=True)``
 # reads it, its line ends as LF, stripped.
 REFUSAL = b"ERROR: The task XML is malformed.\r\n\r\n(1,40)::ERROR: unable to switch the encoding\r\n"
