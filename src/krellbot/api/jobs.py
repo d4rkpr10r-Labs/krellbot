@@ -31,11 +31,14 @@ from __future__ import annotations
 
 import copy
 import datetime as _dt
+import errno
 import hashlib
 import json
 import math
+import os
 import re
 import secrets
+import stat
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -297,6 +300,14 @@ SWEEPS_DIRNAME = "research-sweeps"
 # A research.portfolio job's declared order, run id and shared-capital result
 # (``application/research_portfolio``), one file per job.
 PORTFOLIOS_DIRNAME = "research-portfolios"
+# The job files the last start skipped (``_restore_jobs``), named for
+# Operations' alerts by ``skipped_job_files``. It sits beside, never inside,
+# ``research-jobs/``, and exists only when the last start skipped a file.
+SKIPPED_JOB_FILES_FILENAME = "research-jobs-skipped.json"
+# That record keeps at most this many files, the first in sorted order, so it
+# stays far below the most of it ``skipped_job_files`` reads.
+MAX_SKIPPED_JOB_FILES_KEPT = 100
+_SKIPPED_JOB_FILES_MAX_BYTES = 1024 * 1024
 # Job ids are ``secrets.token_urlsafe`` text; a side-car path is only ever
 # built from such an id, so a restored record cannot point outside its dir.
 _SIDE_CAR_JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -387,6 +398,143 @@ class EventV1:
 
 def _now_iso() -> str:
     return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _read_regular_file(path: Path, max_bytes: int | None) -> bytes | None:
+    """The bytes of ``path``, or ``None`` unless it is a regular file of at most ``max_bytes``.
+
+    A link is followed, as ``open`` follows it. Anything that is not then a
+    regular file (a folder, a FIFO, a socket, a device, a dangling link),
+    and a file larger than ``max_bytes``, is never opened, so a read can
+    neither wait for a writer nor run without end. A file that cannot be
+    read, or that grows past ``max_bytes`` while it is read, reads as
+    ``None`` too. ``max_bytes`` of ``None`` sets no limit.
+    """
+
+    try:
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode) or (max_bytes is not None and info.st_size > max_bytes):
+            return None
+        # O_NONBLOCK: a file swapped for a FIFO after the check opens without waiting.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    except (OSError, ValueError):
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or (max_bytes is not None and info.st_size > max_bytes):
+            return None
+        with open(fd, "rb", closefd=False) as handle:
+            data = handle.read() if max_bytes is None else handle.read(max_bytes + 1)
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+    return data if max_bytes is None or len(data) <= max_bytes else None
+
+
+def _read_stored_job(path: Path) -> tuple[JobV1, dict] | None:
+    """A stored job file's JobV1 and payload, or ``None`` when the file is not a job record.
+
+    The workstation writes each ``research-jobs/<id>.json`` as a regular file
+    holding a JSON object with ``job`` (the JobV1 fields) and ``result``.
+    Anything else is not a job record: a folder, a FIFO, a socket, a device
+    or a dangling link with a ``.json`` name (never opened), a file the user
+    cannot read or too large to hold in memory, bytes that are not UTF-8,
+    broken JSON, JSON nested past the parser's depth or with a number past
+    its digit limit, JSON of another shape, a ``job`` with a field JobV1
+    does not have, or one whose ``id``, ``kind``, ``state`` or
+    ``created_at`` is not text (the manager keys, compares and orders jobs
+    by them). A job file has no size limit: a long run's result is large.
+    """
+
+    try:
+        raw = _read_regular_file(path, None)
+        payload = json.loads(raw.decode("utf-8")) if raw is not None else None
+    except (ValueError, RecursionError, MemoryError):
+        return None
+    if not isinstance(payload, dict) or not isinstance(payload.get("job"), dict) or "result" not in payload:
+        return None
+    try:
+        job = JobV1(**payload["job"])
+    except TypeError:
+        return None
+    if not all(isinstance(value, str) for value in (job.id, job.kind, job.state, job.created_at)):
+        return None
+    return job, payload
+
+
+def _changed_at(path: Path) -> int | None:
+    """When ``path`` last changed, in whole seconds, or ``None`` once it is gone.
+
+    ``None`` too when no file can have the name (too long, or not a file
+    name here), as an entry of a record no start wrote can hold. A link's
+    target's time; a dangling link's own time; 0 when it cannot be told.
+    """
+
+    try:
+        info = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return None
+    except OSError as exc:
+        return None if exc.errno in (errno.ENAMETOOLONG, errno.EINVAL) else 0
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        pass
+    try:
+        return max(0, int(info.st_mtime))
+    except (ValueError, OverflowError):
+        return 0
+
+
+def _skipped_job_file_name(relative: object) -> str | None:
+    """The ``<name>`` of a ``research-jobs/<name>`` path a start keeps for a skipped file; else ``None``."""
+
+    if not isinstance(relative, str):
+        return None
+    folder, separator, name = relative.partition("/")
+    if folder != "research-jobs" or not separator or not name.endswith(".json") or "\x00" in name:
+        return None
+    if name in {".", ".."} or os.path.basename(name) != name:
+        return None
+    return name
+
+
+def skipped_job_files(home: Path) -> list[tuple[str, int]]:
+    """The job files the workstation's last start skipped: ``(path under the home, last change)``.
+
+    Read from the record that start kept (``SKIPPED_JOB_FILES_FILENAME``),
+    never from ``research-jobs/``, so every process names the same files
+    without reading the job records again: Operations, and the scheduled
+    tick's alert pass, which never restores jobs. A skipped job stays out
+    of the job list until a later start reads its file; a file removed
+    since that start is named no more. The record is read only when it is
+    a regular file of at most ``_SKIPPED_JOB_FILES_MAX_BYTES``; any other
+    record, and any entry that names something other than a file in
+    ``research-jobs/``, names nothing. The next start writes it again.
+    Nothing is written, moved or deleted.
+    """
+
+    home = Path(home)
+    try:
+        raw = _read_regular_file(home / SKIPPED_JOB_FILES_FILENAME, _SKIPPED_JOB_FILES_MAX_BYTES)
+        record = json.loads(raw.decode("utf-8")) if raw is not None else None
+    except (ValueError, RecursionError):
+        return []
+    files = record.get("files") if isinstance(record, dict) else None
+    named: list[tuple[str, int]] = []
+    for entry in files if isinstance(files, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        relative, changed_at = entry.get("path"), entry.get("changed_at")
+        if type(changed_at) is not int or changed_at < 0:
+            continue
+        name = _skipped_job_file_name(relative)
+        # ``None`` from ``_changed_at``: the file is gone since that start.
+        if name is None or _changed_at(home / "research-jobs" / name) is None:
+            continue
+        named.append((relative, changed_at))
+    return named
 
 
 def _new_job_id() -> str:
@@ -1482,9 +1630,15 @@ class JobManager:
 
     def _restore_jobs(self) -> None:
         records = []
+        skipped: list[Path] = []
         for path in (self._home / "research-jobs").glob("*.json"):
-            payload = json.loads(path.read_text(encoding="utf-8"))
-            job = JobV1(**payload["job"])
+            stored = _read_stored_job(path)
+            if stored is None:
+                # One file that is not a job record never stops the start: it is
+                # left as it is, and Operations' alerts name it.
+                skipped.append(path)
+                continue
+            job, payload = stored
             # Older files have no ``run`` or ``coverage``; both are evidence, never a replay request.
             run = payload.get("run")
             coverage = payload.get("coverage")
@@ -1523,6 +1677,36 @@ class JobManager:
         for internal in sorted(records, key=lambda record: record.created_at):
             self._jobs[internal.id] = internal
         # No recovered job is queued or started; only a new explicit submission runs.
+        self._record_skipped_job_files(skipped)
+
+    def _record_skipped_job_files(self, skipped: list[Path]) -> None:
+        """Keep the job files this start skipped for ``skipped_job_files``; best effort.
+
+        Each is kept as its ``/``-separated path under the home and its last
+        change, at most ``MAX_SKIPPED_JOB_FILES_KEPT`` of them in sorted
+        order; one removed since it was read is not kept. A start that kept
+        none removes the record. A record that cannot be written or removed
+        (a read-only or full home) never stops the start. No skipped file is
+        written, moved or deleted.
+        """
+
+        record_path = self._home / SKIPPED_JOB_FILES_FILENAME
+        try:
+            files: list[dict] = []
+            for path in sorted(skipped):
+                changed_at = _changed_at(path)
+                if changed_at is not None:
+                    files.append({"path": path.relative_to(self._home).as_posix(), "changed_at": changed_at})
+                if len(files) == MAX_SKIPPED_JOB_FILES_KEPT:
+                    break
+            if not files:
+                record_path.unlink(missing_ok=True)
+                return
+            # A leftover temporary file is removed, never opened: as a FIFO it would hold the write forever.
+            record_path.with_name(record_path.name + ".tmp").unlink(missing_ok=True)
+            atomic_write(record_path, json.dumps({"schema_version": SCHEMA_VERSION, "files": files}).encode("utf-8"))
+        except OSError:
+            return
 
     def _fills_path(self, job_id: str) -> Path | None:
         if not isinstance(job_id, str) or _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:

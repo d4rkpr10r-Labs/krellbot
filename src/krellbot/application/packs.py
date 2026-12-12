@@ -38,6 +38,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,6 +48,61 @@ _PACK_SIDECAR_SUFFIXES = (
     ".configured.json",
     ".download_pending.json",
 )
+
+# The most of one pack folder file the Packs list reads. A pack is a small
+# JSON object (Krellbot's own are under 2 KB), and Krellbot already holds a
+# pack to this size elsewhere (``agent.core.MAX_PACK_BYTES``; a community
+# pack body is at most 1,000,000 bytes). These files are read on every
+# Packs list request and every alert pass, the scheduled tick's included,
+# so a larger file is skipped unread, like any other file that is not a pack.
+MAX_PACK_FILE_BYTES = 1024 * 1024
+
+
+def _read_regular_file(path: str | os.PathLike[str], max_bytes: int | None) -> bytes | None:
+    """The bytes of ``path``, or ``None`` unless it is a regular file of at most ``max_bytes``.
+
+    A link is followed, as ``open`` follows it. Anything that is not then a
+    regular file (a folder, a FIFO, a socket, a device, a dangling link),
+    and a file larger than ``max_bytes``, is never opened, so a read can
+    neither wait for a writer nor run without end. A file that cannot be
+    read, or that grows past ``max_bytes`` while it is read, reads as
+    ``None`` too. ``max_bytes`` of ``None`` sets no limit.
+    """
+    try:
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode) or (max_bytes is not None and info.st_size > max_bytes):
+            return None
+        # O_NONBLOCK: a file swapped for a FIFO after the check opens without waiting.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    except (OSError, ValueError):
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or (max_bytes is not None and info.st_size > max_bytes):
+            return None
+        with open(fd, "rb", closefd=False) as handle:
+            data = handle.read() if max_bytes is None else handle.read(max_bytes + 1)
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+    return data if max_bytes is None or len(data) <= max_bytes else None
+
+
+def _json_object(raw: bytes | None) -> dict | None:
+    """``raw`` as a UTF-8 JSON object, or ``None``.
+
+    Bytes that are not UTF-8, broken JSON, JSON nested past the parser's
+    depth or with a number past its digit limit, and JSON that is not an
+    object all read as ``None``.
+    """
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _safe_pack_id_name(pack_id: str) -> str | None:
@@ -88,14 +145,7 @@ def _open_under_dir(base_dir: str, filename: str) -> dict | None:
     fullpath = os.path.normpath(os.path.join(base_path, name))
     if fullpath != base_path and not fullpath.startswith(base_path + os.sep):
         return None
-    try:
-        with open(fullpath, encoding="utf-8") as handle:
-            data = json.loads(handle.read())
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    return data
+    return _json_object(_read_regular_file(fullpath, MAX_PACK_FILE_BYTES))
 
 
 BUCKET_DEPLOYED = "deployed"
@@ -145,15 +195,16 @@ class PackRow:
     rollback_ref: dict | None
 
 
-def _read_json(path: Path) -> dict | None:
-    """Read JSON from a trusted fixed path (catalog, etc.)."""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    return data
+def _read_json(path: Path, max_bytes: int | None = None) -> dict | None:
+    """Read JSON from a trusted fixed path (catalog, etc.).
+
+    A file that cannot be read as a UTF-8 JSON object reads as ``None``, as
+    in ``_open_under_dir``: anything but a regular file (a folder, a FIFO, a
+    socket, a device, a dangling link), a file the user cannot read or one
+    larger than ``max_bytes``, bytes that are not UTF-8, broken JSON, or JSON
+    that is not an object (``_json_object``).
+    """
+    return _json_object(_read_regular_file(path, max_bytes))
 
 
 def _read_pack_sidecar(home: Path, pack_id: str, suffix: str) -> dict | None:
@@ -332,33 +383,92 @@ def _row_from_download_pending(pack_id: str, marker: dict | None = None) -> Pack
     )
 
 
+def _pack_folder_files(home: Path) -> list[tuple[Path, dict | None]]:
+    """Every ``*.json`` file in the pack folders, in lookup order, with its JSON object or ``None``.
+
+    Lists ``<home>/packs``, then ``packs/community``, then
+    ``packs/catalog``, each in sorted order. ``None`` marks a file that
+    cannot be read as a JSON object of at most ``MAX_PACK_FILE_BYTES``
+    (``_read_json``). A folder that is missing, is not a folder or cannot
+    be listed lists nothing.
+    """
+    home = Path(home)
+    files: list[tuple[Path, dict | None]] = []
+    for root in (
+        home / "packs",
+        home / "packs" / "community",
+        home / "packs" / "catalog",
+    ):
+        try:
+            if not root.is_dir():
+                continue
+            paths = sorted(root.glob("*.json"))
+        except OSError:
+            continue
+        for path in paths:
+            files.append((path, _read_json(path, MAX_PACK_FILE_BYTES)))
+    return files
+
+
 def installed_pack_files(home: Path) -> list[tuple[str, dict]]:
     """Every installed ``*.json`` file as ``(file name, JSON object)``, in lookup order.
 
     Lists ``<home>/packs``, then ``packs/community``, then
     ``packs/catalog``, each in sorted order, and reads every ``*.json``
-    file found there that holds a JSON object. That root order is the one
+    file found there that holds a JSON object; any other file there is
+    skipped (``skipped_pack_files`` names it). That root order is the one
     ``_installed_pack`` (the Packs row) tries ``<id>.json`` in, so the
     first entry named ``<id>.json`` is the file the row reads. Paths come
     only from the listing, never from a caller's id, so a requested id
     can be matched against these names and ids without reaching a path
     expression.
     """
+    return [(path.name, data) for path, data in _pack_folder_files(home) if data is not None]
+
+
+def _changed_at(path: Path) -> int | None:
+    """When ``path`` last changed, in whole seconds, or ``None`` once it is gone.
+
+    A link's target's time; a dangling link's own time; 0 when it cannot
+    be told.
+    """
+
+    try:
+        info = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except (OSError, ValueError):
+        return 0
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        pass
+    try:
+        return max(0, int(info.st_mtime))
+    except (ValueError, OverflowError):
+        return 0
+
+
+def skipped_pack_files(home: Path) -> list[tuple[str, int]]:
+    """Every ``*.json`` file the Packs list skips: ``(path under the home, last change)``.
+
+    The ``*.json`` files in the pack folders that ``installed_pack_files``
+    leaves out because they cannot be read as a JSON object, in its order;
+    the path is ``/``-separated (``packs/community/x.json``). Only regular
+    files are opened, so a FIFO, socket or device there is named unread.
+    Read afresh on each call, as the Packs list reads the folders on every
+    request, so a file fixed or removed is named no more, and one removed
+    while it is read is not named. Nothing is written, moved or deleted.
+    """
     home = Path(home)
-    files: list[tuple[str, dict]] = []
-    for root in (
-        home / "packs",
-        home / "packs" / "community",
-        home / "packs" / "catalog",
-    ):
-        if not root.is_dir():
+    skipped: list[tuple[str, int]] = []
+    for path, data in _pack_folder_files(home):
+        if data is not None:
             continue
-        for path in sorted(root.glob("*.json")):
-            data = _read_json(path)
-            if data is None:
-                continue
-            files.append((path.name, data))
-    return files
+        changed_at = _changed_at(path)
+        if changed_at is not None:
+            skipped.append((path.relative_to(home).as_posix(), changed_at))
+    return skipped
 
 
 def installed_packs(home: Path) -> dict[str, dict]:
@@ -407,11 +517,13 @@ def collect_pack_ids(home: Path) -> list[str]:
     # ``download_pending`` ids are the download markers that do NOT have
     # an installed file on disk. A pending download for an installed
     # pack is meaningless (the pack is already there).
+    try:
+        markers = list((home / "packs").glob("*.download_pending.json"))
+    except OSError:
+        markers = []
     pending_ids = sorted(
         candidate
-        for candidate in (
-            path.stem.removesuffix(".download_pending") for path in (home / "packs").glob("*.download_pending.json")
-        )
+        for candidate in (path.stem.removesuffix(".download_pending") for path in markers)
         if candidate and candidate not in installed
     )
 
@@ -500,6 +612,7 @@ __all__ = [
     "BUCKET_DOWNLOAD_PENDING",
     "BUCKET_INSTALLED",
     "BUCKET_PURCHASED",
+    "MAX_PACK_FILE_BYTES",
     "PackRow",
     "classify",
     "collect_pack_ids",
@@ -507,4 +620,5 @@ __all__ = [
     "installed_packs",
     "installed_revision_id",
     "list_packs",
+    "skipped_pack_files",
 ]
