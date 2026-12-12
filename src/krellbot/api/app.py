@@ -183,6 +183,9 @@ class _AppState:
     krell_ledger: object = None  # agent.confirm.ConfirmLedger
     krell_loop_factory: object = None  # Callable[[], agent.krell_loop.KrellLoop]
     krell_lock: object = None  # threading.Lock
+    # True while one strategy-file review or commit of this app is in the
+    # default thread pool (M31.4). Read and set only on the event loop.
+    bundle_import_running: bool = False
 
 
 def _app_now(s: _AppState) -> int:
@@ -7373,9 +7376,42 @@ def create_app(
     # behind ``_gate_state_change`` and read a bounded raw body: the bundle
     # file's own bytes, untrusted. Only the commit writes, and only new
     # drafts through the draft store (``application.strategy_bundle``).
+    # After the gate and the body bound, ``_run_bundle_import`` admits one
+    # dry run or commit of this app to the default thread pool at a time.
 
     def _bundle_refusal(refused) -> Response:
         return JSONResponse(refused.to_dict(), status_code=refused.status, headers={"Cache-Control": "no-store"})
+
+    async def _run_bundle_import(s: _AppState, work: Callable[..., dict], *args, **kwargs) -> dict:
+        """Run one strategy-file dry run or commit in the default thread pool, or refuse it at once.
+
+        Every ``asyncio.to_thread`` route shares that pool (``positions.close``
+        among them), so admission is decided here, on the event loop, before
+        anything is handed to it: while this app has a dry run or commit
+        there, another raises ``BundleRefused("import_in_progress")`` (409)
+        and takes no worker. The engine's own lock still orders imports, and
+        no request of this app waits for it in a worker.
+
+        The place is given back when the job's thread is done, whether it
+        answered or raised. A request cancelled while its job runs does not
+        give it back early: the job is shielded and keeps its place until its
+        thread is done, so no second job waits in the pool behind it. Another
+        app on the same home in this process has its own place; its job
+        waits for the engine's lock in a worker of its own loop's pool.
+        """
+
+        from krellbot.application import strategy_bundle as bundle_app
+
+        if s.bundle_import_running:
+            raise bundle_app.BundleRefused("import_in_progress")
+        job = asyncio.ensure_future(asyncio.to_thread(work, *args, **kwargs))
+        s.bundle_import_running = True
+
+        def give_back(_job: asyncio.Future) -> None:
+            s.bundle_import_running = False
+
+        job.add_done_callback(give_back)
+        return await asyncio.shield(job)
 
     def _bundle_failed(code: str, message: str) -> Response:
         # Never the exception text (CodeQL: information exposure).
@@ -7428,7 +7464,11 @@ def create_app(
 
     @app.post("/api/v1/strategies/bundles/dry-run")
     async def dry_run_strategy_bundle(request: Request) -> Response:
-        """Report what importing the posted bundle would do; writes nothing."""
+        """Report what importing the posted bundle would do; writes nothing.
+
+        While this app runs another dry run or commit, 409
+        ``import_in_progress`` at once (``_run_bundle_import``).
+        """
 
         from krellbot.application import strategy_bundle as bundle_app
 
@@ -7440,7 +7480,7 @@ def create_app(
         if body is None:
             return _bundle_refusal(bundle_app.BundleRefused("bundle_too_large"))
         try:
-            report = await asyncio.to_thread(bundle_app.dry_run, s.home, body)
+            report = await _run_bundle_import(s, bundle_app.dry_run, s.home, body)
         except bundle_app.BundleRefused as refused:
             return _bundle_refusal(refused)
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
@@ -7454,6 +7494,8 @@ def create_app(
         The ``X-Krellbot-Import-Plan`` header must carry the ``plan_sha256``
         the dry run of these same bytes returned, and the plan must still
         hold (409 ``confirmation_required`` / ``plan_changed`` otherwise).
+        While this app runs another dry run or commit, 409
+        ``import_in_progress`` at once and nothing is written.
         A commit that stops part way is 500 ``bundle_import_incomplete``,
         answered from the disk just after the step that failed: the drafts it
         saved, those already here, the revisions with no file in the drafts
@@ -7472,7 +7514,7 @@ def create_app(
             return _bundle_refusal(bundle_app.BundleRefused("bundle_too_large"))
         plan = request.headers.get(bundle_app.PLAN_HEADER, "")
         try:
-            result = await asyncio.to_thread(bundle_app.commit, s.home, body, plan_sha256=plan)
+            result = await _run_bundle_import(s, bundle_app.commit, s.home, body, plan_sha256=plan)
         except bundle_app.BundleRefused as refused:
             return _bundle_refusal(refused)
         except Exception:  # noqa: BLE001 — the commit reports its own writes; this is before any.

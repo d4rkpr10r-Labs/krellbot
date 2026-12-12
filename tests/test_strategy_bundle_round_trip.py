@@ -1728,6 +1728,300 @@ def test_two_commits_of_one_file_at_once_create_each_draft_once_and_the_later_on
 
 
 # ---------------------------------------------------------------------------
+# One import at a time per app, admitted before the shared thread pool
+# ---------------------------------------------------------------------------
+
+# A read on main that runs in the default thread pool (``asyncio.to_thread``), as ``positions.close`` does.
+UNRELATED_READ_PATH = "/api/v1/paper/position-age?venue=kraken&pair=SUIUSD"
+IMPORT_IN_PROGRESS = (
+    "Krellbot is already reviewing or importing a strategy file, so it did not read this one. "
+    "Nothing was saved. Wait until that is done, then choose this file again."
+)
+
+
+async def _request(app, method: str, path: str, headers, body: bytes = b"") -> tuple[int, dict[str, str], bytes]:
+    """One request on the running event loop, from a client that stays connected until it is answered."""
+
+    path_only, _, query = path.partition("?")
+    unread = [body]
+    answered = asyncio.Event()
+    captured: dict = {"status": None, "headers": {}, "body": b""}
+
+    async def receive() -> dict:
+        if unread:
+            return {"type": "http.request", "body": unread.pop(), "more_body": False}
+        await answered.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        if message["type"] == "http.response.start":
+            captured["status"] = message["status"]
+            captured["headers"] = {
+                name.decode("latin-1").lower(): value.decode("latin-1") for name, value in message.get("headers", [])
+            }
+        elif message["type"] == "http.response.body":
+            captured["body"] += message.get("body", b"")
+            if not message.get("more_body", False):
+                answered.set()
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path_only,
+        "raw_path": path_only.encode("ascii"),
+        "query_string": query.encode("ascii"),
+        "server": ("127.0.0.1", TEST_PORT),
+        "client": ("127.0.0.1", 12345),
+        "headers": [(name.lower().encode("latin-1"), value.encode("latin-1")) for name, value in headers],
+        "root_path": "",
+    }
+    await app(scope, receive, send)
+    return captured["status"], captured["headers"], captured["body"]
+
+
+class _HeldImport:
+    """Holds the first review or commit inside the engine's lock until ``release`` is set.
+
+    ``began`` names each review or commit the engine began, each in a worker
+    thread of the default pool; one that waits for the engine's lock has begun.
+    """
+
+    def __init__(self, monkeypatch) -> None:
+        self.release = threading.Event()
+        self.began: list[str] = []
+        self._first = threading.Lock()
+        self._signal = lambda: None
+        real_plan, real_dry_run, real_commit = strategy_bundle._plan, strategy_bundle.dry_run, strategy_bundle.commit
+
+        def plan(home_path, body, now):
+            if self._first.acquire(blocking=False):
+                self._signal()
+                if not self.release.wait(60):
+                    raise RuntimeError("the held import was never released")
+            return real_plan(home_path, body, now)
+
+        def dry_run(*args, **kwargs):
+            self.began.append("review")
+            return real_dry_run(*args, **kwargs)
+
+        def commit(*args, **kwargs):
+            self.began.append("commit")
+            return real_commit(*args, **kwargs)
+
+        monkeypatch.setattr(strategy_bundle, "_plan", plan)
+        monkeypatch.setattr(strategy_bundle, "dry_run", dry_run)
+        monkeypatch.setattr(strategy_bundle, "commit", commit)
+
+    def inside(self) -> asyncio.Event:
+        """An event of the running loop, set once the held import is inside the engine's lock."""
+
+        loop = asyncio.get_running_loop()
+        event = asyncio.Event()
+        self._signal = lambda: loop.call_soon_threadsafe(event.set)
+        return event
+
+
+def _busy(answer: tuple[int, dict[str, str], bytes] | None) -> bool:
+    """Whether ``answer`` is the import-in-progress refusal, with its fixed words and no caching."""
+
+    if answer is None:
+        return False
+    status, headers, raw = answer
+    body = {"schema_version": "1", "ok": False, "code": "import_in_progress", "message": IMPORT_IN_PROGRESS}
+    return status == 409 and json.loads(raw) == body and headers.get("cache-control") == "no-store"
+
+
+def test_imports_sent_while_one_runs_wait_in_no_worker_so_an_unrelated_request_still_answers(
+    home: Path, monkeypatch
+) -> None:
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    body = _body(_bundle(_chain(_fixture_pack(), _fixture_pack(40))))
+    held = _HeldImport(monkeypatch)
+    seen: dict = {}
+
+    async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        inside = held.inside()
+        first = asyncio.ensure_future(_request(app, "POST", DRY_RUN_PATH, _headers(*auth, body=body), body))
+        more: list = []
+        unrelated = None
+        try:
+            await asyncio.wait_for(inside.wait(), 30)
+            # The held review's job made this loop's default pool; its size depends on the machine, so read it.
+            seen["workers"] = workers = loop._default_executor._max_workers
+            paths = [COMMIT_PATH if index % 2 else DRY_RUN_PATH for index in range(workers + 1)]
+            more = [
+                asyncio.ensure_future(
+                    _request(app, "POST", path, _headers(*auth, body=body, extra=[(PLAN_HEADER, "0" * 64)]), body)
+                )
+                for path in paths
+            ]
+            answered, _waiting = await asyncio.wait(more, timeout=10)
+            seen["more"] = [task.result() if task in answered else None for task in more]
+            unrelated = asyncio.ensure_future(_request(app, "GET", UNRELATED_READ_PATH, _headers(*auth)))
+            answered, _waiting = await asyncio.wait([unrelated], timeout=10)
+            seen["unrelated"] = unrelated.result() if answered else None
+            seen["held_when_it_answered"] = not first.done()
+            seen["began"] = list(held.began)
+        finally:
+            held.release.set()
+        seen["first"] = await asyncio.wait_for(first, 30)
+        await asyncio.wait_for(asyncio.gather(*more, *([unrelated] if unrelated is not None else [])), 60)
+        seen["next"] = await asyncio.wait_for(_request(app, "POST", DRY_RUN_PATH, _headers(*auth, body=body), body), 30)
+
+    asyncio.run(scenario())
+
+    assert seen["unrelated"] is not None, "an unrelated read waited behind imports that only waited for another import"
+    status, _headers_out, raw = seen["unrelated"]
+    assert (status, json.loads(raw)["state"]) == (200, "not_armed"), raw
+    assert seen["held_when_it_answered"], "the held import had finished before the unrelated read answered"
+    assert len(seen["more"]) == seen["workers"] + 1
+    assert all(_busy(answer) for answer in seen["more"]), seen["more"]
+    assert seen["began"] == ["review"], "an import that had to wait for another reached the engine in a worker"
+    status, _headers_out, raw = seen["first"]
+    assert (status, json.loads(raw)["code"]) == (200, "bundle_dry_run"), raw
+    status, _headers_out, raw = seen["next"]
+    assert (status, json.loads(raw)["code"]) == (200, "bundle_dry_run"), raw
+
+
+def test_an_import_sent_while_a_commit_runs_is_refused_at_once_saves_nothing_and_the_stale_plan_still_refuses(
+    home: Path, monkeypatch
+) -> None:
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    csrf, session = auth
+    revisions = _chain(_fixture_pack(), _fixture_pack(40))
+    ids = [revision["revision_id"] for revision in revisions]
+    body = _body(_bundle(revisions))
+    status, report = _dry_run(app, auth, body)
+    assert status == 200, report
+    plan = report["plan_sha256"]
+    commit_headers = _headers(csrf, session, body=body, extra=[(PLAN_HEADER, plan)])
+    held = _HeldImport(monkeypatch)
+    seen: dict = {}
+
+    async def scenario() -> None:
+        inside = held.inside()
+        first = asyncio.ensure_future(_request(app, "POST", COMMIT_PATH, commit_headers, body))
+        try:
+            await asyncio.wait_for(inside.wait(), 30)
+            seen["review"] = await asyncio.wait_for(
+                _request(app, "POST", DRY_RUN_PATH, _headers(csrf, session, body=body), body), 30
+            )
+            seen["commit"] = await asyncio.wait_for(_request(app, "POST", COMMIT_PATH, commit_headers, body), 30)
+            # The gates and the size bound answer before the admission: a request they refuse never reaches it.
+            no_csrf = _refused_headers("no_csrf", csrf, session) + [
+                ("Content-Type", "application/json"),
+                ("Content-Length", str(len(body))),
+                (PLAN_HEADER, plan),
+            ]
+            seen["no_csrf"] = await asyncio.wait_for(_request(app, "POST", COMMIT_PATH, no_csrf, body), 30)
+            too_large = _headers(csrf, session) + [
+                ("Content-Type", "application/json"),
+                ("Content-Length", str(strategy_bundle.MAX_BUNDLE_BYTES + 1)),
+            ]
+            seen["too_large"] = await asyncio.wait_for(_request(app, "POST", DRY_RUN_PATH, too_large), 30)
+            seen["drafts_while_held"] = (home / "drafts").exists()
+            seen["began"] = list(held.began)
+        finally:
+            held.release.set()
+        seen["first"] = await asyncio.wait_for(first, 30)
+
+    asyncio.run(scenario())
+
+    assert _busy(seen["review"]), seen["review"]
+    assert _busy(seen["commit"]), seen["commit"]
+    status, _headers_out, raw = seen["no_csrf"]
+    assert (status, json.loads(raw)) == (403, {"detail": "csrf required"})
+    status, _headers_out, raw = seen["too_large"]
+    assert (status, json.loads(raw)["code"]) == (413, "bundle_too_large")
+    assert not seen["drafts_while_held"]
+    assert seen["began"] == ["commit"]
+    status, _headers_out, raw = seen["first"]
+    result = json.loads(raw)
+    assert (status, result["code"], result["created"]) == (200, "bundle_imported", ids), raw
+    # The commit that ran saved the drafts, so the plan reviewed before it no longer holds.
+    status, answer = _commit(app, auth, body, plan)
+    assert (status, answer["code"]) == (409, "plan_changed"), answer
+    status, report = _dry_run(app, auth, body)
+    assert [row["action"] for row in report["revisions"]] == ["exists", "exists"]
+    assert sorted(row["revision_id"] for row in StrategyDraftService(home).list_owned_summaries()) == sorted(ids)
+
+
+@pytest.mark.parametrize("path", [DRY_RUN_PATH, COMMIT_PATH])
+def test_an_import_that_fails_or_is_refused_gives_its_place_back(home: Path, monkeypatch, path: str) -> None:
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    body = _body(_bundle(_chain(_fixture_pack())))
+    status, report = _dry_run(app, auth, body)
+    assert status == 200, report
+    plan = [(PLAN_HEADER, report["plan_sha256"])]
+    real_plan = strategy_bundle._plan
+    failures = {"left": 1}
+
+    def plan_fails_once(home_path, raw, now):
+        if failures["left"]:
+            failures["left"] -= 1
+            raise OSError("Input/output error")
+        return real_plan(home_path, raw, now)
+
+    monkeypatch.setattr(strategy_bundle, "_plan", plan_fails_once)
+
+    status, _headers_out, raw = _call(app, "POST", path, _headers(*auth, body=body, extra=plan), body)
+    assert (status, json.loads(raw)["code"]) == (500, "bundle_unavailable"), raw
+    status, _headers_out, raw = _call(app, "POST", path, _headers(*auth, body=b"[]", extra=plan), b"[]")
+    assert (status, json.loads(raw)["code"]) == (400, "invalid_bundle"), raw
+    status, _headers_out, raw = _call(app, "POST", path, _headers(*auth, body=body, extra=plan), body)
+    assert status == 200, raw
+    assert json.loads(raw)["code"] == ("bundle_dry_run" if path == DRY_RUN_PATH else "bundle_imported")
+
+
+def test_a_review_whose_request_is_cancelled_keeps_its_place_until_its_job_is_done(home: Path, monkeypatch) -> None:
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    body = _body(_bundle(_chain(_fixture_pack())))
+    review_headers = _headers(*auth, body=body)
+    held = _HeldImport(monkeypatch)
+    seen: dict = {}
+
+    async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        inside = held.inside()
+        first = asyncio.ensure_future(_request(app, "POST", DRY_RUN_PATH, review_headers, body))
+        try:
+            await asyncio.wait_for(inside.wait(), 30)
+            first.cancel()
+            seen["first"] = (await asyncio.gather(first, return_exceptions=True))[0]
+            # Its job still runs in the pool and holds the engine's lock: no second job is let in behind it.
+            seen["while_its_job_runs"] = await asyncio.wait_for(
+                _request(app, "POST", DRY_RUN_PATH, review_headers, body), 10
+            )
+            seen["began"] = list(held.began)
+        finally:
+            held.release.set()
+        # Once that job is done, its place is free again.
+        deadline = loop.time() + 30
+        while True:
+            answer = await asyncio.wait_for(_request(app, "POST", DRY_RUN_PATH, review_headers, body), 30)
+            if not _busy(answer) or loop.time() > deadline:
+                break
+            await asyncio.sleep(0.01)
+        seen["after"] = answer
+
+    asyncio.run(scenario())
+
+    assert isinstance(seen["first"], asyncio.CancelledError), seen["first"]
+    assert _busy(seen["while_its_job_runs"]), seen["while_its_job_runs"]
+    assert seen["began"] == ["review"]
+    status, _headers_out, raw = seen["after"]
+    assert (status, json.loads(raw)["code"]) == (200, "bundle_dry_run"), raw
+
+
+# ---------------------------------------------------------------------------
 # Export refusals
 # ---------------------------------------------------------------------------
 

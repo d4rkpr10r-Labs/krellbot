@@ -23,6 +23,10 @@ const R2 = "2".repeat(64);
 const R3 = "3".repeat(64);
 const PLAN = "a".repeat(64);
 const FILE_TEXT = '{"bundle_schema":"1","strategy_id":"sma-cross"}';
+// The engine's refusal while another review or commit runs (`import_in_progress`, 409).
+const IMPORT_IN_PROGRESS =
+  "Krellbot is already reviewing or importing a strategy file, so it did not read this one. " +
+  "Nothing was saved. Wait until that is done, then choose this file again.";
 
 function summary(overrides: Partial<OwnedDraftSummary> = {}): OwnedDraftSummary {
   return {
@@ -127,6 +131,36 @@ function chooseStrategyFile(file = new File([FILE_TEXT], "sma-cross.strategy-bun
 
 function decoded(bytes: ArrayBuffer): string {
   return new TextDecoder().decode(bytes);
+}
+
+/** Make the next dry run wait; the returned function answers it. */
+function pendingDryRun(bundles: FakeBundles): (value: BundleDryRun) => void {
+  let settle: (value: BundleDryRun) => void = () => {};
+  bundles.dryRun.mockImplementation(
+    () =>
+      new Promise<BundleDryRun>((resolve) => {
+        settle = resolve;
+      }),
+  );
+  return (value) => {
+    settle(value);
+  };
+}
+
+/**
+ * Wait until every file read the screen started before this call has
+ * finished and what follows it has run. jsdom finishes file reads in the
+ * order they began, so this read of its own ends after the screen's.
+ */
+async function afterFileReads(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      resolve();
+    };
+    reader.readAsArrayBuffer(new Blob(["{}"]));
+  });
+  await act(async () => {});
 }
 
 /**
@@ -594,6 +628,119 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
   });
 });
 
+describe("The engine reads one strategy file at a time, so the picker waits for each answer", () => {
+  it("keeps the picker disabled while a review is in flight, and a file chosen meanwhile sends nothing", async () => {
+    const bundles = fakeBundles();
+    const settle = pendingDryRun(bundles);
+    await renderLibrary(bundles);
+
+    chooseStrategyFile();
+    expect(fileInput().disabled).toBe(true);
+    await waitFor(() => expect(bundles.dryRun).toHaveBeenCalledTimes(1));
+    expect(fileInput().disabled).toBe(true);
+    // A change that still reaches the disabled picker is not sent.
+    chooseStrategyFile(new File([FILE_TEXT], "second.strategy-bundle.json"));
+    await afterFileReads();
+    expect(bundles.dryRun).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("heading", { name: "Reviewing sma-cross.strategy-bundle.json…" })).toBeDefined();
+
+    await act(async () => {
+      settle(report());
+    });
+
+    expect(fileInput().disabled).toBe(false);
+    expect(
+      screen.getByRole("heading", { name: /^Review sma-cross\.strategy-bundle\.json before saving$/ }),
+    ).toBeDefined();
+    expect(bundles.dryRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("enables the picker again when the review fails", async () => {
+    const bundles = fakeBundles();
+    bundles.dryRun.mockRejectedValue(new Error("The file could not be reviewed (502)"));
+    await renderLibrary(bundles);
+
+    chooseStrategyFile();
+    expect(fileInput().disabled).toBe(true);
+
+    await screen.findByTestId("library-import-error");
+    expect(fileInput().disabled).toBe(false);
+  });
+
+  it("after Cancel, keeps the picker disabled until the cancelled review's answer lands, then gives it focus", async () => {
+    const bundles = fakeBundles();
+    const settle = pendingDryRun(bundles);
+    await renderLibrary(bundles);
+    chooseStrategyFile();
+    await waitFor(() => expect(bundles.dryRun).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByTestId("library-import-cancel"));
+
+    expect(screen.queryByTestId("library-import-review")).toBeNull();
+    expect(fileInput().disabled).toBe(true);
+    const hint = document.getElementById(fileInput().getAttribute("aria-describedby") ?? "");
+    expect(hint?.textContent).toBe(
+      "Krellbot is finishing the review you cancelled. You can choose a file once it is done.",
+    );
+    chooseStrategyFile();
+    await afterFileReads();
+    expect(bundles.dryRun).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      settle(report());
+    });
+
+    expect(fileInput().disabled).toBe(false);
+    expect(document.activeElement).toBe(fileInput());
+    expect(hint?.textContent).toBe("You review what a file adds before anything is saved.");
+    expect(screen.queryByTestId("library-import-review")).toBeNull();
+    expect(bundles.dryRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends no review when Cancel is pressed while the file is still being read", async () => {
+    const bundles = fakeBundles();
+    await renderLibrary(bundles);
+
+    chooseStrategyFile();
+    fireEvent.click(screen.getByTestId("library-import-cancel"));
+    await afterFileReads();
+
+    expect(bundles.dryRun).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("library-import-review")).toBeNull();
+    expect(fileInput().disabled).toBe(false);
+    expect(document.activeElement).toBe(fileInput());
+  });
+
+  it("says another import is running and nothing was saved, and reviews the file when it is chosen again", async () => {
+    const bundles = fakeBundles();
+    bundles.dryRun.mockRejectedValueOnce(new Error(IMPORT_IN_PROGRESS));
+    await renderLibrary(bundles);
+
+    chooseStrategyFile();
+
+    const alert = await screen.findByTestId("library-import-error");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.textContent).toBe(`This file was not imported: ${IMPORT_IN_PROGRESS}`);
+    expect(fileInput().disabled).toBe(false);
+    await openReview(bundles);
+    expect(bundles.dryRun).toHaveBeenCalledTimes(2);
+    expect(bundles.commit).not.toHaveBeenCalled();
+  });
+
+  it("says so in plain words when the save is the one refused", async () => {
+    const bundles = fakeBundles();
+    bundles.commit.mockRejectedValueOnce(new Error(IMPORT_IN_PROGRESS));
+    await renderLibrary(bundles);
+    const review = await openReview(bundles);
+
+    fireEvent.click(within(review).getByRole("button", { name: "Save 2 new drafts" }));
+
+    const alert = await screen.findByTestId("library-import-error");
+    expect(alert.textContent).toBe(`Saving did not finish: ${IMPORT_IN_PROGRESS}`);
+    expect(fileInput().disabled).toBe(false);
+  });
+});
+
 describe("The default strategy file client speaks the gated loopback API", () => {
   function stubFetch(...responses: Response[]) {
     const fetchMock = vi.fn<typeof fetch>();
@@ -650,6 +797,16 @@ describe("The default strategy file client speaks the gated loopback API", () =>
     );
     await expect(client.commit(bytes, PLAN)).resolves.toMatchObject({ ok: false, created: [R1], not_created: [R2] });
     await expect(client.dryRun(bytes)).rejects.toThrow("The file could not be reviewed (502)");
+  });
+
+  it("reads the refusal of a review or a commit sent while another runs as its plain message", async () => {
+    const busy = { schema_version: "1", ok: false, code: "import_in_progress", message: IMPORT_IN_PROGRESS };
+    stubFetch(json(busy, 409), json(busy, 409));
+    const client = createStrategyBundleClient();
+    const bytes = new ArrayBuffer(2);
+
+    await expect(client.dryRun(bytes)).rejects.toThrow(IMPORT_IN_PROGRESS);
+    await expect(client.commit(bytes, PLAN)).rejects.toThrow(IMPORT_IN_PROGRESS);
   });
 
   it("reads which revisions are not usable here, and keeps a file's date only when the review says so", async () => {

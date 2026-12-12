@@ -48,7 +48,10 @@ first has finished, and answers ``plan_changed`` if the first changed what that
 plan would do. Only they take that lock. It does not hold back the
 other writers of drafts: the draft routes (on the event loop), Krell's draft
 tool (in a worker thread) and any other process saving into the same home.
-Every answer comes from what is on disk when it is checked.
+Every answer comes from what is on disk when it is checked. The routes admit
+one review or commit per app to the thread pool they share with other routes,
+and answer another ``import_in_progress`` at once, so none of theirs waits for
+the lock in a worker.
 
 A commit that fails part way stops at once and answers from the disk then:
 which drafts are saved, which revisions have no file on this computer, and
@@ -117,7 +120,10 @@ _ON_DISK_NOT_USABLE = "not_usable"  # a file that does not read as a complete dr
 # Reviews and commits of bundles run one at a time in this process. It is
 # taken only inside the synchronous functions below, which the routes run in a
 # worker thread, so it is never held across an await on the event loop. Only
-# they take it: the draft routes and Krell's draft tool are not held back.
+# they take it: the draft routes and Krell's draft tool are not held back. The
+# routes hand one of them per app to that worker at a time
+# (``api.app._run_bundle_import``), so a request of the same app never waits
+# for this lock in a worker; it still orders every other caller.
 _IMPORT_LOCK = threading.Lock()
 
 _STRATEGY_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
@@ -163,6 +169,13 @@ _REFUSALS: dict[str, tuple[int, str]] = {
     "parent_cycle": (400, "The file's parent links loop back on themselves."),
     "confirmation_required": (409, "Review the file first, then confirm the plan the review shows."),
     "plan_changed": (409, "What this file would add has changed since it was reviewed. Review it again."),
+    "import_in_progress": (
+        409,
+        (
+            "Krellbot is already reviewing or importing a strategy file, so it did not read this one. "
+            "Nothing was saved. Wait until that is done, then choose this file again."
+        ),
+    ),
 }
 
 _REVISION_REASONS: dict[str, str] = {

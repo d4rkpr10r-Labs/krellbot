@@ -804,6 +804,17 @@ export function SavedStrategyLibrary({
   // Each file pick, Cancel or Confirm takes a new token: a dry run or a
   // commit that settles after a newer one started is not shown.
   const importTokenRef = useRef(0);
+  // Dry runs and commits sent and not yet answered, one whose answer is
+  // dropped after Cancel included. The engine reads one strategy file at a
+  // time, so the picker stays disabled until each answer lands.
+  const [importRequestsInFlight, setImportRequestsInFlight] = useState(0);
+  // Cancel returns focus to the picker; while it is disabled, focus moves
+  // there once it is enabled again.
+  const focusPickerWhenEnabledRef = useRef(false);
+  const importBusy =
+    importState.kind === "reading" ||
+    importState.kind === "saving" ||
+    importRequestsInFlight > 0;
   const mountedRef = useRef(true);
   // Each list read takes a number; only the latest read decides what the
   // list shows, so a slow earlier read cannot hide drafts an import saved.
@@ -847,6 +858,19 @@ export function SavedStrategyLibrary({
       importTokenRef.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    if (importBusy || !focusPickerWhenEnabledRef.current) {
+      return;
+    }
+    focusPickerWhenEnabledRef.current = false;
+    // Only when the closed review left focus nowhere: never take it from
+    // where the person has moved it since.
+    const active = document.activeElement;
+    if (active === null || active === document.body) {
+      importFileRef.current?.focus();
+    }
+  }, [importBusy]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1047,12 +1071,24 @@ export function SavedStrategyLibrary({
       });
   };
 
+  /** Count one dry run or commit as in flight until it is answered, whatever becomes of the answer. */
+  const trackImportRequest = <T,>(request: Promise<T>): Promise<T> => {
+    setImportRequestsInFlight((count) => count + 1);
+    return request.finally(() => {
+      if (mountedRef.current) {
+        setImportRequestsInFlight((count) => count - 1);
+      }
+    });
+  };
+
   const handleImportFile = (event: ChangeEvent<HTMLInputElement>): void => {
     const input = event.currentTarget;
     const file = input.files?.[0] ?? null;
     // Clear the picker so choosing the same file again starts a new review.
     input.value = "";
-    if (file === null) {
+    // The picker is disabled while a file is read or an import is in
+    // flight; a file that still arrives then is not sent.
+    if (file === null || importBusy) {
       return;
     }
     const token = ++importTokenRef.current;
@@ -1066,14 +1102,26 @@ export function SavedStrategyLibrary({
     }
     setImportState({ kind: "reading", fileName: file.name });
     readFileBytes(file)
-      .then((bytes) =>
-        bundles.dryRun(bytes).then((report) => ({ bytes, report })),
-      )
-      .then(({ bytes, report }) => {
+      .then((bytes) => {
+        // Cancelled while the file was read: nothing is sent.
         if (importTokenRef.current !== token) {
+          return null;
+        }
+        return trackImportRequest(bundles.dryRun(bytes)).then((report) => ({
+          bytes,
+          report,
+        }));
+      })
+      .then((reviewed) => {
+        if (reviewed === null || importTokenRef.current !== token) {
           return;
         }
-        setImportState({ kind: "review", fileName: file.name, bytes, report });
+        setImportState({
+          kind: "review",
+          fileName: file.name,
+          bytes: reviewed.bytes,
+          report: reviewed.report,
+        });
       })
       .catch((err: unknown) => {
         if (importTokenRef.current !== token) {
@@ -1091,8 +1139,7 @@ export function SavedStrategyLibrary({
     const token = ++importTokenRef.current;
     setImportState({ kind: "saving", fileName, bytes, report });
     // The same bytes the review read, bound to the plan it showed.
-    bundles
-      .commit(bytes, report.plan_sha256)
+    trackImportRequest(bundles.commit(bytes, report.plan_sha256))
       .then((result) => {
         if (importTokenRef.current !== token) {
           return;
@@ -1119,7 +1166,13 @@ export function SavedStrategyLibrary({
     }
     importTokenRef.current += 1;
     setImportState({ kind: "idle" });
-    importFileRef.current?.focus();
+    const picker = importFileRef.current;
+    if (picker !== null && !picker.disabled) {
+      picker.focus();
+    } else {
+      // Disabled while the file is read or its review is in flight.
+      focusPickerWhenEnabledRef.current = true;
+    }
   };
 
   const clearQuery = (): void => {
@@ -1244,12 +1297,14 @@ export function SavedStrategyLibrary({
             className="kbot-strategy-library__search-input"
             data-testid="library-import-file"
             aria-describedby={importHintId}
-            disabled={importState.kind === "saving"}
+            disabled={importBusy}
             onChange={handleImportFile}
           />
         </div>
         <p className="kbot-strategy-library__count" id={importHintId}>
-          You review what a file adds before anything is saved.
+          {importState.kind === "idle" && importRequestsInFlight > 0
+            ? "Krellbot is finishing the review you cancelled. You can choose a file once it is done."
+            : "You review what a file adds before anything is saved."}
         </p>
       </div>
       {importState.kind === "reading" ||
