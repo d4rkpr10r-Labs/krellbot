@@ -32,8 +32,10 @@ Command contracts:
     stored armed record and refuse with `stored_mode_not_paper` when its
     `mode` is not `paper`. The caller payload does not influence the
     stored-mode check; a missing `mode` or a `mode: paper` payload still
-    refuses when the stored record is live. No `PaperService` method
-    changes a live record.
+    refuses when the stored record is live. They read only the first record
+    on a market, so on a market holding a live record behind a paper one
+    (only a hand edit makes one) `disarm` removes the live record with the
+    paper one; otherwise none of the four changes a live record.
   * `stop_live_run`, beside the service, is Run's Stop on a live arm (the
     workstation's `live.disarm`): it removes the stored live record as
     `run.disarm_pack` does, refuses a record that is not live with
@@ -4801,7 +4803,10 @@ class PaperService:
 # because another writer armed the market again while it was being stopped.
 CODE_STORED_MODE_NOT_LIVE = "stored_mode_not_live"
 CODE_ARMED_AGAIN = "armed_again"
-_LIVE_STOP_TICK_RUNNING = "A check is running for this market right now. Try again in a moment."
+# The venue's tick lock is held by a check on any of its pairs, or by another
+# Stop (and its settle), a Close, a stop raise, a reconcile or an operator
+# resolve there: the words name no market, and no check in particular.
+_LIVE_STOP_TICK_RUNNING = "A check or another command is running on this exchange right now. Try again in a moment."
 _LIVE_STOP_BUSY = "Another command is changing this run right now. Try again in a moment."
 
 
@@ -4825,21 +4830,35 @@ def stop_live_run(
     not live is refused (``stored_mode_not_live``), whatever the request says.
 
     The venue's ``TickLock`` is taken first, without waiting, as Close
-    position takes it (``tick_running`` while a check runs there), then the
-    paper command lock (``config_busy`` when another command holds it past
-    its deadline). So no tick, close or second stop runs on the venue while
-    the record is read and removed, and the settle runs once both are
-    released. The kill switch does not hold a stop back: stopping trades
-    nothing.
+    position takes it (``tick_running`` while a check on any of the venue's
+    pairs, or another command there, holds it), then the paper command lock
+    (``config_busy`` when another command holds it past its deadline). So no
+    tick, close or second stop runs on the venue while the record is read
+    and removed, and the settle runs once both are released. The kill switch
+    does not hold a stop back: stopping trades nothing.
 
-    Nothing reaches a venue: no order is sent, cancelled or placed, and a
-    position the run holds and the stop resting at the exchange stay there.
-    Unresolved live orders, a held stop sale, an unfinished stop cancel and
-    the journal stay for a live check or the operator. Each answer for a
-    known venue leaves one ``disarm`` receipt, as a paper stop does, with the
-    mode of the record it acted on (``live`` when there is none), so the
-    paper ledger never reads it as a paper run's end. A venue Krellbot does
-    not know is refused before anything is read or written.
+    Nothing reaches a venue: no order is sent, cancelled or placed. Any
+    position the run holds stays open, and any stop resting at the exchange
+    for it stays there and can still sell. Nothing reads whether one rests:
+    a Close cancels the stop before it sells, so a Close the exchange
+    refused or that was held leaves none, and a stop may have executed or
+    been cancelled by hand. Once the record is gone, Krellbot no longer
+    manages the position: no tick raises or re-places a stop for it or acts
+    on an exit signal, and Close position has no arm to close.
+
+    Unresolved live orders and a held stop sale stay for a live check on the
+    venue or the operator. An unfinished stop cancel stays for the same
+    strategy armed live again on the market: only its next check or Close
+    reads it, and no operator resolve settles one. The journal stays as it
+    is.
+
+    Each answer for a known venue leaves one ``disarm`` receipt, as a paper
+    stop does, with the mode of the record it acted on (``live`` when there
+    is none), so the paper ledger never reads it as a paper run's end. An
+    error raised inside the locks (a config save that times out, say) leaves
+    none, and both locks are released. A venue Krellbot does not know is
+    refused with no receipt, before any lock is taken or anything is
+    written.
 
     Not a ``PaperService`` method, so an agent's paper tools never reach it.
     """
@@ -4925,9 +4944,10 @@ def stop_live_run(
         code=CODE_DISARMED,
         ok=True,
         message=(
-            f"Stopped the live run on {stopped.venue} {stopped.pair}. Nothing was sent to the exchange: a position "
-            "the run holds there stays open and its stop stays resting there, until you close the position and "
-            "cancel the stop on the exchange."
+            f"Stopped the live run on {stopped.venue} {stopped.pair}. Nothing was sent to the exchange: any position "
+            "the run holds there stays open, and any stop resting there for it stays and can still sell. Krellbot no "
+            "longer manages that position or re-places a stop for it. To end it, close the position and cancel any "
+            "stop left for it on the exchange."
         ),
         effect="changed",
         revision_before=rev_before,

@@ -12,16 +12,24 @@ live record, through the same code (``run.remove_armed``):
 
 The stored record decides: only a live record is stopped as live, whatever the
 request says, never a paper run, a record of neither mode or a market that
-also holds a paper record, and ``paper.disarm`` still refuses a live run. The
-stop takes the venue's tick lock, as Close position does, so it never lands
-while a check runs there (it is refused, and the check keeps everything it
-wrote), and no check, close or second stop runs while it holds the venue; a
-check in the moment between the stop and its settle finds no run. It sends
-nothing to the exchange: the position and the stop resting there stay. Each
-stop leaves one receipt in the journal, as a paper stop does, with the live
-mode, so the paper ledger never reads it as a paper run's end. The
-workstation's command passes the loopback API's host, origin, session and CSRF
-checks like every other command.
+also holds a paper record, and ``paper.disarm`` still refuses a live run. A
+market holding two live records loses both, as a live disarm removes every
+record there. The guard is the whole home's, so a marker recording live state
+on another venue refuses the stop too, and a paper-only build with no marker
+file in the home stops a live arm as ``run.disarm_pack`` does.
+
+The stop takes the venue's tick lock, as Close position does, so it never
+lands while a check runs there (it is refused, and the check keeps everything
+it wrote), and no check, close or second stop runs while it holds the venue; a
+check in the moment between the stop and its settle finds no run. Its receipt
+is written while it holds both locks, a stop that fails partway lets go of
+both, and no settle follows a refusal. It sends nothing to the exchange: any
+position and any stop resting there for it stay, and its words say so without
+claiming that a stop rests. Each stop leaves one receipt in the journal, as a
+paper stop does, with the live mode, so the paper ledger never reads it as a
+paper run's end. The workstation's command passes the loopback API's host,
+origin, session and CSRF checks like every other command, and its answer is
+never cached.
 
 What a stop leaves is pinned too: an unresolved live order and a held stop
 sale stay for a live check or the operator and hold only live buys on the
@@ -33,18 +41,23 @@ be replaced.
 
 Every venue here is an in-memory fake that records each call, the transport
 is a fake, the keyring is the fake backend and the home is a temporary
-directory. ``PAPER_ONLY_RELEASE`` stays True in source: a build that can
-manage live state is simulated in-process by patching the flag and
-``krellbot.__version__``.
+directory. Where a stop runs under ``no_network``, every connection and name
+lookup is refused but the one connect that builds the event loop's own socket
+pair, on every OS the way Windows builds it. ``PAPER_ONLY_RELEASE`` stays True
+in source: a build that can manage live state is simulated in-process by
+patching the flag and ``krellbot.__version__``.
 """
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import json
 import socket
 import threading
 from decimal import Decimal
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 from fakes.fake_kraken import FakeKrakenTransport
@@ -94,7 +107,7 @@ HOST = f"127.0.0.1:{TEST_PORT}"
 ORIGIN = f"http://127.0.0.1:{TEST_PORT}"
 BOOTSTRAP_TOKEN = "boot-live-run-stops"
 
-TICK_RUNNING_WORDS = "A check is running for this market right now. Try again in a moment."
+TICK_RUNNING_WORDS = "A check or another command is running on this exchange right now. Try again in a moment."
 
 
 # ---- builds -----------------------------------------------------------------------------------
@@ -128,21 +141,62 @@ def cannot_manage(request, monkeypatch):
     return request.param
 
 
+def _loopback_literal(address: object) -> bool:
+    """An address whose host is a loopback IP literal: a name never counts."""
+    if not (isinstance(address, tuple) and address and isinstance(address[0], str)):
+        return False
+    try:
+        return ipaddress.ip_address(address[0]).is_loopback
+    except ValueError:
+        return False
+
+
 @pytest.fixture
 def no_network(monkeypatch):
-    """Every outbound connection attempt, refused and remembered."""
+    """Every outbound connection attempt and name lookup, refused and remembered.
+
+    One connect is let through: the one ``socket.socketpair`` makes. The
+    ASGI helper runs each request under ``asyncio.run``, and the event loop
+    builds its self-pipe with ``socket.socketpair()``. Windows has no native
+    socketpair, so Python's fallback (``socket._fallback_socketpair``)
+    connects a new socket to a listener it has just bound on 127.0.0.1. The
+    guard lets a connect through only while ``socket.socketpair`` runs, only
+    in the thread that called it (the stop itself runs in a worker thread),
+    and only to a loopback IP literal. Any other connect, loopback included,
+    and every ``connect_ex``, ``socket.create_connection`` and name lookup
+    are refused. Every OS builds the pair with the fallback where Python has
+    one, so each CI runner takes the path Windows takes.
+    """
     attempts: list[object] = []
+    real_connect = socket.socket.connect
+    real_socketpair = getattr(socket, "_fallback_socketpair", socket.socketpair)
+    pairing = threading.local()
+
+    def refuse(target: object, words: str = "network connection attempted to") -> NoReturn:
+        attempts.append(target)
+        raise AssertionError(f"{words} {target!r}")
+
+    def socketpair(*args, **kwargs):
+        pairing.depth = getattr(pairing, "depth", 0) + 1
+        try:
+            return real_socketpair(*args, **kwargs)
+        finally:
+            pairing.depth -= 1
 
     def connect(self, address):
-        attempts.append(address)
-        raise AssertionError(f"network connection attempted to {address!r}")
+        if getattr(pairing, "depth", 0) and _loopback_literal(address):
+            return real_connect(self, address)
+        refuse(address)
 
-    def create_connection(address, *args, **kwargs):
-        attempts.append(address)
-        raise AssertionError(f"network connection attempted to {address!r}")
+    def lookup(host, *args, **kwargs):
+        refuse(host, "name lookup attempted for")
 
+    monkeypatch.setattr(socket, "socketpair", socketpair)
     monkeypatch.setattr(socket.socket, "connect", connect)
-    monkeypatch.setattr(socket, "create_connection", create_connection)
+    monkeypatch.setattr(socket.socket, "connect_ex", lambda self, address: refuse(address))
+    monkeypatch.setattr(socket, "create_connection", lambda address, *args, **kwargs: refuse(address))
+    for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getnameinfo"):
+        monkeypatch.setattr(socket, name, lookup)
     return attempts
 
 
@@ -272,14 +326,14 @@ def _commit_lost_live_entry(home: Path) -> str:
     return lost
 
 
-def _newer_marker(home: Path) -> bytes:
-    """The marker as a newer, live-capable build writes it."""
+def _newer_marker(home: Path, *, venue: str = VENUE) -> bytes:
+    """The marker as a newer, live-capable build writes it, recording live state on ``venue``."""
     payload = {
         "kind": "krellbot.live_state_marker",
         "note": "written by a newer build",
         "oldest_build": NEWER,
         "schema_version": 1,
-        "venues": {VENUE: ["arm", "position", "stop", "outbox_intent"]},
+        "venues": {venue: ["arm", "position", "stop", "outbox_intent"]},
     }
     data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
     (home / MARKER).write_bytes(data)
@@ -319,6 +373,12 @@ def _state(home: Path) -> tuple:
         _unresolved(home),
         _not_receipts(home),
     )
+
+
+def _anywhere(state: tuple, twin: Path) -> tuple:
+    """``_state`` of a twin home without its own path: each twin's records name its own copy of the pack."""
+    config, *rest = state
+    return (config.replace(json.dumps(str(twin))[1:-1].encode("utf-8"), b"<home>"), *rest)
 
 
 def _stop(home: Path, *, venue: str = VENUE, pair: str = PAIR, correlation_id: str = ""):
@@ -415,9 +475,11 @@ def test_a_stop_removes_the_live_arm_and_leaves_a_live_receipt(home, managing, m
     assert (result.ok, result.code, result.effect) == (True, "disarmed", "changed"), result.message
     assert result.correlation_id == "stop-1"
     assert result.revision_before != result.revision_after
+    # Nothing reads whether a stop rests at the exchange, so the words never say one does.
     assert result.message == (
-        "Stopped the live run on kraken SUIUSD. Nothing was sent to the exchange: a position the run holds there "
-        "stays open and its stop stays resting there, until you close the position and cancel the stop on the "
+        "Stopped the live run on kraken SUIUSD. Nothing was sent to the exchange: any position the run holds there "
+        "stays open, and any stop resting there for it stays and can still sell. Krellbot no longer manages that "
+        "position or re-places a stop for it. To end it, close the position and cancel any stop left for it on the "
         "exchange."
     )
     assert _config_bytes(home) != before
@@ -466,12 +528,7 @@ def test_a_stop_leaves_the_home_exactly_as_a_live_disarm_does(tmp_path, managing
     assert _stop(stopped).ok
     assert run.disarm_pack(venue=VENUE, pair=PAIR, home=disarmed) == 0
 
-    def anywhere(state: tuple, twin: Path) -> tuple:
-        # Each twin's records name its own copy of the pack.
-        config, *rest = state
-        return (config.replace(json.dumps(str(twin))[1:-1].encode("utf-8"), b"<home>"), *rest)
-
-    assert anywhere(_state(stopped), stopped) == anywhere(_state(disarmed), disarmed)
+    assert _anywhere(_state(stopped), stopped) == _anywhere(_state(disarmed), disarmed)
     expected = {
         "nothing": None,
         # A held position keeps its recorded stop with it.
@@ -517,6 +574,60 @@ def test_a_build_that_cannot_manage_the_live_state_refuses_the_stop_and_changes_
     assert _state(home) == before
 
 
+def test_live_state_recorded_on_another_venue_also_refuses_the_stop_in_a_build_that_cannot_manage_it(
+    home, monkeypatch, cannot_manage
+):
+    """The guard is the whole home's, as ``run.disarm_pack`` reads it: a marker naming only another venue refuses."""
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+    write_grant(home, venue=VENUE, pair=PAIR)
+    save_config(home, Config(armed=[_record(home)], live_first_armed=True))
+    marker = _newer_marker(home, venue="coinbase")
+    before = _state(home)
+
+    result = _stop(home)
+
+    _refused(result, READ_ONLY)
+    assert result.message.startswith("The live run was not stopped. ")
+    assert f"Reinstall Krellbot {NEWER} or later" in result.message
+    assert _state(home) == before
+    assert (home / MARKER).read_bytes() == marker
+    detail = _receipt(home)["detail"]
+    assert (detail["mode"], detail["pack_id"], detail["code"]) == ("live", PACK, READ_ONLY)
+    assert run.disarm_pack(venue=VENUE, pair=PAIR, home=home) == 1
+    assert _state(home) == before
+
+
+@pytest.mark.parametrize("build", ["shipped", "paper_only"])
+def test_a_paper_only_build_stops_a_live_arm_in_a_home_without_a_marker_as_a_live_disarm_does(
+    tmp_path, monkeypatch, build
+):
+    """No marker file means no live state this build cannot manage, so the record goes, as ``run.disarm_pack`` does.
+
+    Whether a paper-only build may stop a live arm in such a home is the
+    owner's decision (PARKING); this pins what both do today.
+    """
+    _build(monkeypatch, **CANNOT_MANAGE[build])
+    assert release_policy.paper_only_release_active()
+    stopped, disarmed = tmp_path / "stopped", tmp_path / "disarmed"
+    lost: dict[Path, str] = {}
+    for twin in (stopped, disarmed):
+        twin.mkdir()
+        _arm(twin, monkeypatch, _record(twin))
+        lost[twin] = _commit_lost_live_entry(twin)
+        assert not (twin / MARKER).exists()
+
+    result = _stop(stopped)
+
+    assert (result.ok, result.code, result.effect) == (True, "disarmed", "changed"), result.message
+    assert run.disarm_pack(venue=VENUE, pair=PAIR, home=disarmed) == 0
+    assert _anywhere(_state(stopped), stopped) == _anywhere(_state(disarmed), disarmed)
+    for twin in (stopped, disarmed):
+        assert load_config(twin).armed == []
+        assert not (twin / MARKER).exists(), "a build that cannot manage the marker writes none"
+        assert lost[twin] in _unresolved(twin), "the lost live order stays for a live check or the operator"
+    assert [r["detail"]["code"] for r in _receipts(stopped)] == ["disarmed"]
+
+
 def test_the_stored_record_decides_so_a_paper_run_is_never_stopped_as_live(home, managing, monkeypatch):
     _arm(home, monkeypatch, _record(home, mode="paper"))
     before = _state(home)
@@ -557,6 +668,19 @@ def test_a_market_that_also_holds_a_paper_record_is_never_stopped_as_live(home, 
     assert _state(home) == before
     detail = _receipt(home)["detail"]
     assert (detail["mode"], detail["pack_id"]) == ("paper", OTHER_PACK)
+
+
+def test_a_stop_removes_every_live_record_on_the_market(home, managing, monkeypatch):
+    """Two live records on one market (only a hand edit makes them): both go, as a live disarm removes them."""
+    _arm(home, monkeypatch, _record(home), _record(home, pack_id=OTHER_PACK))
+    assert [(a.mode, a.pack_id) for a in load_config(home).armed] == [("live", PACK), ("live", OTHER_PACK)]
+
+    result = _stop(home)
+
+    assert (result.ok, result.code) == (True, "disarmed"), result.message
+    assert load_config(home).armed == []
+    assert _receipt(home)["detail"]["pack_id"] == PACK, "the receipt names the record read first"
+    assert _marker(home) is None, "no live arm is left on the venue"
 
 
 def test_paper_stop_still_refuses_a_live_run(home, managing, monkeypatch):
@@ -623,7 +747,8 @@ def test_a_stop_refuses_as_busy_and_changes_nothing_while_another_command_holds_
     _refused(result, "config_busy")
     assert result.message == "Another command is changing this run right now. Try again in a moment."
     assert _state(home) == before
-    assert _receipt(home)["detail"]["code"] == "config_busy"
+    detail = _receipt(home)["detail"]
+    assert (detail["mode"], detail["pack_id"], detail["code"]) == ("live", PACK, "config_busy"), "it names the run"
     tick = TickLock(home, VENUE)
     assert tick.acquire(), "the refused stop let go of the venue"
     tick.release()
@@ -651,6 +776,129 @@ def test_a_run_armed_again_meanwhile_is_not_stopped(home, managing, monkeypatch)
     assert _stored(home).armed_at_ts == ARMED_AT + 60, "the run armed meanwhile stays"
     assert (home / MARKER).read_bytes() == marker_before
     assert _receipt(home)["detail"]["code"] == "armed_again"
+
+
+def _venue_free(home: Path) -> bool:
+    tick = TickLock(home, VENUE)
+    free = tick.acquire()
+    tick.release()
+    return free
+
+
+def _run_free(home: Path) -> bool:
+    with kb_config._paper_command_transaction(home, timeout=0) as acquired:
+        return acquired
+
+
+def test_a_stop_that_fails_partway_lets_go_of_the_venue_and_the_run_and_leaves_no_receipt(home, managing, monkeypatch):
+    """The save inside both locks raises (one that times out, say): the error reaches the caller and nothing is held.
+
+    A tick lock left held would refuse every check on the venue, for every
+    pair, for the life of the process.
+    """
+    _arm(home, monkeypatch, _record(home))
+    before = _state(home)
+    real_save = kb_config.save_config
+
+    def save_times_out(h, config):
+        raise TimeoutError("config.json was not saved in time")
+
+    monkeypatch.setattr(kb_config, "save_config", save_times_out)
+
+    with pytest.raises(TimeoutError):
+        _stop(home)
+
+    assert _venue_free(home), "the venue's tick lock was released"
+    assert _run_free(home), "the paper command lock was released"
+    assert _receipts(home) == []
+    assert _state(home) == before
+    monkeypatch.setattr(kb_config, "save_config", real_save)
+    assert _stop(home).ok, "the next stop goes through"
+
+
+def test_a_stops_receipt_is_written_while_it_holds_the_venue_and_the_run(home, managing, monkeypatch):
+    _arm(home, monkeypatch, _record(home))
+    real = paper_app._append_paper_command_receipt
+    written: list[tuple[str, bool, bool]] = []
+
+    def note_the_locks(h, **receipt):
+        written.append((receipt["outcome"], _venue_free(h), _run_free(h)))
+        real(h, **receipt)
+
+    monkeypatch.setattr(paper_app, "_append_paper_command_receipt", note_the_locks)
+
+    assert _stop(home).ok
+
+    assert written == [("applied", False, False)], "both locks were held while the receipt was written"
+    assert _receipt(home)["detail"]["outcome"] == "applied"
+
+
+def _refusal_without_a_settle(home: Path, monkeypatch: pytest.MonkeyPatch, refusal: str, hold: list) -> dict:
+    """Set up ``refusal``; return the ``_stop`` arguments that meet it. ``hold`` collects what the test must let go."""
+    if refusal == "stored_mode_not_live":
+        _arm(home, monkeypatch, _record(home), _record(home, mode="paper", pack_id=OTHER_PACK))
+    else:
+        _arm(home, monkeypatch, _record(home))
+    # Reasons nothing holds any more: a settle of the venue would drop all of them but the arm.
+    stale = {live_marker.REASON_POSITION, live_marker.REASON_STOP, live_marker.REASON_OUTBOX_INTENT}
+    live_marker.raise_marker(home, VENUE, stale)
+    if refusal == "unknown_venue":
+        return {"venue": "nowhere"}
+    if refusal == "not_armed":
+        return {"pair": OTHER_PAIR}
+    if refusal == READ_ONLY:
+        _build(monkeypatch, **CANNOT_MANAGE["shipped"])
+    elif refusal == "armed_again":
+        real_save = kb_config.save_config
+        again = _record(home, armed_at_ts=ARMED_AT + 60)
+
+        def armed_again_first(h, config):
+            other = load_config(h)
+            other.armed = [again]
+            real_save(h, other)
+            monkeypatch.setattr(kb_config, "save_config", real_save)
+            real_save(h, config)
+
+        monkeypatch.setattr(kb_config, "save_config", armed_again_first)
+    elif refusal == "config_busy":
+        real = kb_config._paper_command_transaction
+        monkeypatch.setattr(kb_config, "_paper_command_transaction", lambda h, timeout=5.0: real(h, timeout=0.2))
+        command = real(home)
+        assert command.__enter__()
+        hold.append(lambda: command.__exit__(None, None, None))
+    elif refusal == "tick_running":
+        tick = TickLock(home, VENUE)
+        assert tick.acquire()
+        hold.append(tick.release)
+    return {}
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    ["unknown_venue", "not_armed", "stored_mode_not_live", READ_ONLY, "armed_again", "config_busy", "tick_running"],
+)
+def test_no_settle_follows_a_refused_stop(home, managing, monkeypatch, refusal):
+    """Only a stop that removed the record lists the venue's live state again; a refusal leaves the marker as it is."""
+    hold: list = []
+    stop_at = _refusal_without_a_settle(home, monkeypatch, refusal, hold)
+    marker = (home / MARKER).read_bytes()
+    real_settle = run._settle_live_state
+    settled: list[str] = []
+
+    def settle(h, venue):
+        settled.append(venue)
+        real_settle(h, venue)
+
+    monkeypatch.setattr(run, "_settle_live_state", settle)
+    try:
+        result = _stop(home, **stop_at)
+    finally:
+        for release in hold:
+            release()
+
+    _refused(result, refusal)
+    assert settled == []
+    assert (home / MARKER).read_bytes() == marker
 
 
 # ---- a stop and a check on the venue ------------------------------------------------------------
@@ -868,7 +1116,10 @@ def _session(app) -> dict[str, str]:
     }
 
 
-def _post_stop(app, session: dict[str, str], payload: dict | None = None, *, host: str = HOST) -> tuple[int, dict]:
+def _post_stop_answer(
+    app, session: dict[str, str], payload: dict | None = None, *, host: str = HOST
+) -> tuple[int, dict[str, str], dict]:
+    """POST ``live.disarm``; the status, the answer's headers (names in lower case) and its body."""
     envelope = {
         "schema_version": "1",
         "command": "live.disarm",
@@ -877,10 +1128,15 @@ def _post_stop(app, session: dict[str, str], payload: dict | None = None, *, hos
     }
     body = json.dumps(envelope).encode("utf-8")
     headers = [("Host", host), ("Content-Type", "application/json"), ("Content-Length", str(len(body)))]
-    status, _headers, raw, _cookies = asgi_call(
+    status, answered, raw, _cookies = asgi_call(
         app, method="POST", path="/api/v1/commands", body=body, headers=[*headers, *session.items()]
     )
-    return status, json.loads(raw)
+    return status, {name.lower(): value for name, value in answered}, json.loads(raw)
+
+
+def _post_stop(app, session: dict[str, str], payload: dict | None = None, *, host: str = HOST) -> tuple[int, dict]:
+    status, _headers, body = _post_stop_answer(app, session, payload, host=host)
+    return status, body
 
 
 def _workstation(home: Path, monkeypatch: pytest.MonkeyPatch):
@@ -913,6 +1169,70 @@ def test_the_workstation_stops_a_live_run_and_reaches_no_venue(home, fresh_keyri
     assert _stored(home) is None
     assert (transport.calls, transport.gets, opened, no_network) == ([], [], [], [])
     assert _receipt(home)["detail"]["mode"] == "live"
+
+
+def test_the_network_guard_lets_through_only_the_event_loops_own_socket_pair(no_network):
+    """The pair Windows builds for the event loop gets through; nothing else does, loopback included.
+
+    The far ends are reserved (TEST-NET-1 and ``.invalid``), so a guard that
+    let one through would still reach nothing real.
+    """
+    left, right = socket.socketpair()
+    with left, right:
+        left.sendall(b"x")
+        assert right.recv(1) == b"x"
+    asyncio.run(asyncio.sleep(0))
+    assert no_network == []
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        here = listener.getsockname()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            # Bounded, so a guard that let a connect through could not hang the run.
+            sock.settimeout(1)
+            with pytest.raises(AssertionError, match="network connection attempted"):
+                sock.connect(here)
+            with pytest.raises(AssertionError, match="network connection attempted"):
+                sock.connect_ex(here)
+            with pytest.raises(AssertionError, match="network connection attempted"):
+                sock.connect(("192.0.2.1", 443))
+        with pytest.raises(AssertionError, match="network connection attempted"):
+            socket.create_connection(here, timeout=1)
+    with pytest.raises(AssertionError, match="name lookup attempted"):
+        socket.getaddrinfo("venue.invalid", 443)
+    with pytest.raises(AssertionError, match="name lookup attempted"):
+        socket.gethostbyname("venue.invalid")
+
+    # The stop runs in a worker thread under the loop (``asyncio.to_thread``).
+    async def reach_out_as_the_stop_runs():
+        await asyncio.to_thread(socket.create_connection, ("venue.invalid", 443), 1)
+
+    with pytest.raises(AssertionError, match="network connection attempted"):
+        asyncio.run(reach_out_as_the_stop_runs())
+    assert no_network == [
+        here,
+        here,
+        ("192.0.2.1", 443),
+        here,
+        "venue.invalid",
+        "venue.invalid",
+        ("venue.invalid", 443),
+    ]
+
+
+def test_the_workstations_stop_answer_is_never_cached(home, managing, monkeypatch):
+    _arm(home, monkeypatch, _record(home))
+    app, _transport, _opened = _workstation(home, monkeypatch)
+    session = _session(app)
+
+    stopped = _post_stop_answer(app, session)
+    refused = _post_stop_answer(app, session)
+
+    assert (stopped[0], stopped[2]["code"]) == (200, "disarmed"), stopped
+    assert (refused[0], refused[2]["code"]) == (200, "not_armed"), refused
+    for _status, headers, _body in (stopped, refused):
+        assert headers.get("cache-control") == "no-store"
 
 
 def _without(session: dict[str, str], name: str) -> dict[str, str]:

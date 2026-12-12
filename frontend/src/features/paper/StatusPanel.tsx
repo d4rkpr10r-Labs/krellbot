@@ -542,9 +542,13 @@ async function postLiveDisarm(venue: string, pair: string): Promise<PaperCommand
  * removes the stored live record through ``run.remove_armed``, as
  * ``run.disarm_pack`` does, and sends nothing to the exchange: no order is
  * sent, cancelled or placed. ``run.tick`` evaluates armed records only, so
- * afterwards nothing raises or re-places the stop resting at the exchange or
- * acts on an exit signal for the position, and Close position has no arm to
- * close. A resting stop still sells if the price reaches it.
+ * afterwards Krellbot no longer manages the position: nothing raises or
+ * re-places a stop for it or acts on an exit signal for it, and Close
+ * position has no arm to close. A stop resting at the exchange still sells
+ * if the price reaches it. Neither this panel nor the engine reads whether
+ * one rests (a Close cancels the stop before it sells, so a Close the
+ * exchange refused or that was held leaves none, and a stop may have
+ * executed or been cancelled by hand), so the words say "any stop".
  */
 
 /** "trend-follow on Kraken · SUI/USD", or as much of it as the status names. */
@@ -557,8 +561,9 @@ function liveStopDisclosure(venue: string): string {
   const where = formatVenueName(venue);
   return (
     `Stop live run removes the arm only and sends nothing to ${where}. Any position this run holds on ${where} ` +
-    "stays open, and its stop keeps resting there and can still sell: nothing raises or re-places that stop or " +
-    `acts on an exit signal for it. To end both, close the position and cancel the stop on ${where}.`
+    "stays open, and any stop resting there for it stays and can still sell. After the stop, Krellbot no longer " +
+    "manages that position: it raises or re-places no stop for it and acts on no exit signal. To end it, close " +
+    `the position and cancel any stop left for it on ${where}.`
   );
 }
 
@@ -566,7 +571,8 @@ function liveStoppedNote(stopped: PaperStatus | null): string {
   const where = stopped?.venue ? formatVenueName(stopped.venue) : "the exchange";
   return (
     `Stopped ${liveRunLabel(stopped)}. Nothing was sent to ${where}: any position the run held there stays ` +
-    `open and its stop keeps resting there until you close the position and cancel the stop on ${where}.`
+    "open, and any stop resting there for it stays and can still sell. Krellbot no longer manages that position " +
+    `or re-places a stop for it. To end it, close the position and cancel any stop left for it on ${where}.`
   );
 }
 

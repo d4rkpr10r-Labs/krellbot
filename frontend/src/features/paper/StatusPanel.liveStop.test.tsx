@@ -2,11 +2,12 @@
  * Run's Stop on a live run: the live branch of Paper status offers one
  * control, Stop live run, says beside it that nothing is sent to the
  * exchange and what stays there, POSTs `live.disarm` once, and after a
- * confirmed stop says what stays at the exchange. A refusal shows the
- * backend's own words, a transport failure is an unknown outcome that is
- * never retried, and a paper run, or a run whose mode the status does not
- * give, offers no live stop. Nothing is read for a live run until Stop is
- * pressed.
+ * confirmed stop says what stays at the exchange. What stays is said as
+ * "any stop resting there", never as a stop that rests: nothing reads
+ * whether one does. A refusal shows the backend's own words, a transport
+ * failure is an unknown outcome that is never retried, and a paper run, or a
+ * run whose mode the status does not give, offers no live stop. Nothing is
+ * read for a live run until Stop is pressed.
  *
  * Engine evidence: `live.disarm` is `application.paper.stop_live_run`, which
  * removes the stored live record through `run.remove_armed` (as
@@ -33,12 +34,14 @@ afterEach(() => {
 
 const DISCLOSURE =
   "Stop live run removes the arm only and sends nothing to Kraken. Any position this run holds on Kraken " +
-  "stays open, and its stop keeps resting there and can still sell: nothing raises or re-places that stop or " +
-  "acts on an exit signal for it. To end both, close the position and cancel the stop on Kraken.";
+  "stays open, and any stop resting there for it stays and can still sell. After the stop, Krellbot no longer " +
+  "manages that position: it raises or re-places no stop for it and acts on no exit signal. To end it, close " +
+  "the position and cancel any stop left for it on Kraken.";
 
 const STOPPED_NOTE =
   "Stopped trend-follow on Kraken · SUI/USD. Nothing was sent to Kraken: any position the run held there " +
-  "stays open and its stop keeps resting there until you close the position and cancel the stop on Kraken.";
+  "stays open, and any stop resting there for it stays and can still sell. Krellbot no longer manages that " +
+  "position or re-places a stop for it. To end it, close the position and cancel any stop left for it on Kraken.";
 
 const STOPPED: PaperCommandResult = {
   schema_version: "1",
@@ -46,8 +49,10 @@ const STOPPED: PaperCommandResult = {
   ok: true,
   effect: "changed",
   message:
-    "Stopped the live run on kraken SUIUSD. Nothing was sent to the exchange: a position the run holds there " +
-    "stays open and its stop stays resting there, until you close the position and cancel the stop on the exchange.",
+    "Stopped the live run on kraken SUIUSD. Nothing was sent to the exchange: any position the run holds there " +
+    "stays open, and any stop resting there for it stays and can still sell. Krellbot no longer manages that " +
+    "position or re-places a stop for it. To end it, close the position and cancel any stop left for it on the " +
+    "exchange.",
   revision_before: "before",
   revision_after: "after",
 };
