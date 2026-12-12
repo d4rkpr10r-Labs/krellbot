@@ -733,6 +733,47 @@ class CoinbaseVenue:
             mine.append((order, coid))
         return mine, resting
 
+    def held_by_own_stops(self, truth: Truth, pair: str, *, base: str, own: Collection[str]) -> Decimal:
+        """How much of ``truth``'s ``base`` hold the arm's own stops resting on ``pair`` have left to sell.
+
+        List Accounts answers each account's ``available_balance`` and ``hold``
+        (https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/accounts/list-accounts),
+        which ``snapshot`` keeps as ``Balance.free`` and ``Balance.locked``. Base
+        that a resting sell holds is not available. So while the arm's stop
+        holds the whole position, the free balance shows none of it, and the
+        caller adds what this returns.
+
+        The orders counted are ``truth``'s open orders that are sell stops on
+        ``pair`` whose ``client_order_id`` belongs to ``own``: an arm coid, or
+        an arm coid plus ``STOP_COID_SUFFIX``, as ``own_stops`` tells them.
+        Each counts for what it has left to sell: its size less what it
+        executed. A stop whose size or executed size cannot be read counts for
+        nothing. The sum is never more than the ``base`` account's ``hold``,
+        so base that Coinbase leaves available is never counted twice. Another
+        order's hold, such as a sell the person placed or a transfer, is never
+        the arm's.
+
+        Nothing is counted with no ``own``, or with no ``base`` account or more
+        than one, since their holds cannot be told apart. Nothing is read or
+        sent.
+        """
+        wanted = {coid for coid in own if coid}
+        accounts = [balance for balance in truth.balances if balance.asset == base]
+        if not wanted or len(accounts) != 1:
+            return Decimal(0)
+        left = sum(
+            (
+                _left_to_sell(order)
+                for order in truth.open_orders
+                if order.pair == pair
+                and order.side == "sell"
+                and order.stop_price is not None
+                and _owning_coid(order.coid, wanted) is not None
+            ),
+            Decimal(0),
+        )
+        return min(left, max(accounts[0].locked, Decimal(0)))
+
     def raise_stop(self, pair: str, new_stop: Decimal) -> None:
         release_policy.ensure_live_orders_allowed()
         snapshot = self.snapshot()
@@ -1067,6 +1108,13 @@ def _owning_coid(client: str, wanted: set[str]) -> str | None:
     return None
 
 
+def _left_to_sell(order: OpenOrder) -> Decimal:
+    """What a resting order has left to sell: its size less what it executed, or 0 when either cannot be read."""
+    if order.filled_qty is None or not order.filled_qty.is_finite() or not order.qty.is_finite():
+        return Decimal(0)
+    return max(order.qty - order.filled_qty, Decimal(0))
+
+
 def _stop_configured(raw: dict) -> bool:
     """True unless the row's ``order_configuration`` is readable and names no stop.
 
@@ -1174,6 +1222,12 @@ def _extract_order_id(resp: Any) -> str:
 
 
 def _parse_coinbase_balances(payload: Any) -> list[Balance]:
+    """Each List Accounts account as a ``Balance``: ``available_balance`` is free and ``hold`` is locked.
+
+    An account without a readable ``available_balance`` is left out. A
+    ``hold`` that is missing, cannot be read, is not finite or is negative is
+    0: nothing counts as held unless Coinbase says it is.
+    """
     accounts = payload.get("accounts") if isinstance(payload, dict) else None
     if not isinstance(accounts, list):
         return []
@@ -1185,7 +1239,11 @@ def _parse_coinbase_balances(payload: Any) -> list[Balance]:
         free = _optional_decimal(balance.get("value") if isinstance(balance, dict) else None)
         if free is None:
             continue
-        out.append(Balance(asset=str(raw.get("currency", "")), free=free))
+        hold = raw.get("hold")
+        locked = _optional_decimal(hold.get("value") if isinstance(hold, dict) else None)
+        if locked is None or not locked.is_finite() or locked < 0:
+            locked = Decimal(0)
+        out.append(Balance(asset=str(raw.get("currency", "")), free=free, locked=locked))
     return out
 
 

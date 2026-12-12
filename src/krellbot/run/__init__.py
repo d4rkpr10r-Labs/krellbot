@@ -810,8 +810,10 @@ def tick(
                 continue
 
             base, _quote = _base_quote(armed.pair)
-            venue_base = snap_balances.get(base, Decimal(0))
             identity = _ownership_identity(armed, venue)
+            venue_base = snap_balances.get(base, Decimal(0)) + _held_by_own_stops(
+                venue_obj, snap, home, armed, venue, identity, candles, obligations_view
+            )
             ownership = project_ownership(home, identity)
             # A resting stop of this strategy that filled (possibly inside this
             # tick's own snapshot) is a decrease the journal has not recorded
@@ -2280,7 +2282,9 @@ def _close_locked(
         # A sell the venue cannot link may be this arm's stop: the tick would
         # hold it for an operator resolve, so what is owned is not known.
         return ClosePositionResult(code=OWNERSHIP_AMBIGUOUS, mode=mode)
-    venue_base = _snapshot_balances(snap).get(base, Decimal(0))
+    venue_base = _snapshot_balances(snap).get(base, Decimal(0)) + _held_by_own_stops(
+        venue_obj, snap, home, armed, venue, identity, candles, view
+    )
     recognized = _recognized_open_qty(armed, venue, candles, _snapshot_orders(snap))
     attributed = max(journal_qty, recognized)
     owned = min(venue_base, attributed)
@@ -2795,6 +2799,32 @@ def _own_order_coids(
         for intent in ("entry", "stop")
     )
     return coids
+
+
+def _held_by_own_stops(
+    venue_obj: Any,
+    snap: Any,
+    home: Path,
+    armed: kb_config.ArmedPack,
+    venue: str,
+    identity: OwnershipIdentity,
+    candles: list,
+    view: kb_obligations.ObligationsView,
+) -> Decimal:
+    """Base the arm's own resting stops hold out of the snapshot's free balance, added to what the arm can own.
+
+    Coinbase leaves base that a resting sell holds out of
+    ``available_balance``, which its snapshot gives as free. Its
+    ``held_by_own_stops`` says how much of that hold the arm's own stops
+    (``_own_order_coids``) have left to sell, never another order's hold.
+    The journal still bounds what is owned. A venue without that method
+    (paper, and Kraken, whose balance counts held base) adds nothing.
+    """
+    held_by = getattr(venue_obj, "held_by_own_stops", None)
+    if not callable(held_by):
+        return Decimal(0)
+    base, _quote = _base_quote(armed.pair)
+    return held_by(snap, armed.pair, base=base, own=_own_order_coids(home, armed, venue, identity, candles, view))
 
 
 def _set_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> bool:
