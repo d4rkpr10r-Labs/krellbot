@@ -193,10 +193,11 @@ while it runs fails the test unless the test names where that host comes
 from. A host written any other way escapes it: in a bytes literal; after a
 scheme that is not all lower case, in a plain string; with the scheme split
 across two strings; as a bare name in a top-level domain it does not know,
-or with a port; as a bare IP address; read from a file; or put together
-while the code runs, from parts it holds only then, by `urlunsplit`,
-`urljoin` or anything else that does not start with a literal `http://` or
-`https://`.
+or with a port; as a bare name that is also the dotted name of a module in
+`src/krellbot`, such as `krellbot.ai`; as a bare IP address; read from a
+file; or put together while the code runs, from parts it holds only then,
+by `urlunsplit`, `urljoin` or anything else that does not start with a
+literal `http://` or `https://`.
 
 Unless a row says otherwise, a request follows a redirect its host answers
 with, to whatever host the redirect names. A POST is sent on as a GET

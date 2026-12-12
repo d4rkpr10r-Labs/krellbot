@@ -79,17 +79,17 @@ move does not check the key, or that the keychain is a native one.
 
 The OS keychain is where Krellbot keeps an exchange key. The Exchange step
 saves a key only to a native keychain (the macOS Keychain, the Windows
-Credential Manager, the Secret Service on Linux, or KDE Wallet), never to
-a file, and only once the check below passes. `krellbot keys add
-<exchange> --file <path>`, and `krellbot setup-kraken <path>` for a Kraken
-key, read the key and the secret from the file's first two such lines and
-save them through the same keyring library. Unlike the Exchange step, they
-do not check that the backend is a native keychain, and they do not check
-the key. With `--delete-file`, `krellbot keys add` then empties the file,
-writes zeros into it and deletes it. Because the file is emptied first,
-the zeros go into an empty file instead of over the key, and the key can
-stay readable on the disk. If that file held a key you trade with, delete
-that key at the exchange and create a new one.
+Credential Manager, the Secret Service on Linux, or KDE Wallet), never to a
+file, and only once the check below passes. `krellbot keys add <exchange> --file
+<path>`, and `krellbot setup-kraken <path>` for a Kraken key, read the key and
+the secret from the file's first two such lines and save them through the same
+keyring library. Unlike the Exchange step, they do not check that the backend is
+a native keychain, and they do not check the key. With `--delete-file`,
+`krellbot keys add` then empties the file, writes zeros into it and deletes it.
+Because the file is emptied first, the zeros go into an empty file instead of
+over the key, and the key can stay readable on the disk. If that file held a key
+you trade with, delete that key at the exchange and create a new one; for Kraken
+or Coinbase, store the new one through the Exchange step, not from a file.
 
 The environment variables and the keyfile are a developer override, not a
 place to keep a key you trade with. A key in a file or in the environment
@@ -285,7 +285,7 @@ which is served only until the token is used, and never in the printed
 URL. The page exchanges it once, from a loopback origin, for an HttpOnly,
 SameSite=Strict session cookie and a CSRF token.
 
-## First-run wizard and trust screen
+## Live-ready path and trust screen
 
 The web workstation shows the live-ready path under Settings →
 **Paper & safety**, in the panel "Exchange keys and trading permissions":
@@ -312,10 +312,10 @@ required, withdraw permission never granted. No exchange key is
 probed from the Security step."), not a validated connection — the
 Security step does not probe a key. The Exchange POST does.
 
-The wizard's Welcome step states three truthful things: the engine
-is free and open-source, exchange keys are stored locally and not sent to
-krellbot.dev, and you can run a paper strategy without an exchange account
-or a paid pack.
+The wizard's Welcome step states three truthful things: "The engine is
+free and open-source.", "Exchange keys are stored locally in the OS
+keychain and are not sent to krellbot.dev." and "You can run a paper
+strategy without an exchange account or a paid pack."
 
 The Live state step keeps **paper-only release** and **live grant** as
 separate rails: while `PAPER_ONLY_RELEASE` is True, a grant file (or a
