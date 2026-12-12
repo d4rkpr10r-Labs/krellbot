@@ -85,7 +85,14 @@ import {
 import { ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
 import { TraceCsvExport } from "./TraceCsvExport";
 import { summarizeResearchJobError } from "./researchJobErrorLabel";
-import { operatorTrigger, TRIGGER_KIND_WORDS } from "../strategies/explainPack";
+import {
+  basisPointWords,
+  bpsAsPercent,
+  liveRunOrderPolicyText,
+  operatorTrigger,
+  paperRunOrderPolicyText,
+  TRIGGER_KIND_WORDS,
+} from "../strategies/explainPack";
 import { PreviewChip } from "../../shell/PreviewChip";
 import "./ResearchView.signal.css";
 import "./ResearchView.local-preview.signal.css";
@@ -2663,6 +2670,7 @@ function ResultPanel({
         canLoad={canLoadCosts}
         onLoad={onLoadCosts}
       />
+      <OrdersPanel receipt={receipt} />
       <AnalyticsPanel
         load={analytics}
         canLoad={canLoadAnalytics}
@@ -3068,6 +3076,77 @@ function CostsPanel({
         >
           {load?.status === "loading" ? COSTS_LOADING_LABEL : "Show cost figures"}
         </button>
+      ) : null}
+    </section>
+  );
+}
+
+const ORDERS_BACKTEST =
+  "Every entry in this backtest was a simulated market buy, and every exit the strategy signalled a simulated market sell, at the next bar's open, with no limit price.";
+const ORDERS_LIVE_FILLS = "On a live run the venue sets the fill price.";
+
+/**
+ * How this backtest filled its orders (`backtest/engine.py`: a signal fills
+ * at the next bar's open, a stop on the bar whose low reaches it at
+ * min(stop, open), each moved by slippage_bps × slippage_mult), from the
+ * figures its own receipt records. The job API takes any whole number of
+ * basis points and any finite multiplier, so only a positive figure with a
+ * multiplier of 1 says which way a fill moved.
+ */
+function backtestOrdersText(receipt: Record<string, unknown>): string {
+  const bps = receipt.slippage_bps;
+  // `backtest/receipt.py` always writes the multiplier; the engine's default is 1.
+  const mult = receipt.slippage_mult ?? 1;
+  const percent = typeof bps === "number" ? bpsAsPercent(bps) : null;
+  let fills: string;
+  if (typeof bps !== "number" || !Number.isSafeInteger(bps) || typeof mult !== "number" || !Number.isFinite(mult)) {
+    fills = "The slippage this backtest assumed can't be read from its receipt.";
+  } else if (bps === 0 || mult === 0) {
+    fills =
+      "Each of those buys and sells filled at that open, with no slippage. " +
+      "A stop filled on the bar whose low reached it, at the stop, or at that bar's open when the bar opened under the stop.";
+  } else if (mult !== 1 || percent === null) {
+    const times = mult === 1 ? "" : ` times this run's slippage multiplier of ${mult}`;
+    fills =
+      `Each fill's slippage was ${basisPointWords(bps)}${times}. ` +
+      "A stop filled on the bar whose low reached it, at the stop, or at that bar's open when the bar opened under the stop, moved by the same slippage.";
+  } else {
+    fills =
+      `Each buy filled ${percent} above that open and each of those sells ${percent} below it: ${basisPointWords(bps)} of slippage. ` +
+      `A stop filled on the bar whose low reached it, ${percent} below the stop, or ${percent} below that bar's open when the bar opened under the stop.`;
+  }
+  return `${ORDERS_BACKTEST} ${fills} ${ORDERS_LIVE_FILLS}`;
+}
+
+/**
+ * M32.4 · The order policy beside the costs it explains
+ * (KRELL-SIGNAL-20261010): how this backtest filled its orders, how every
+ * paper run fills them whatever its venue (`paperRunOrderPolicyText`), and,
+ * only when the receipt's venue is a qualified live venue, what a live run
+ * there sends (`liveRunOrderPolicyText`). No other venue's adapter is
+ * described: no run reaches it, so every run there is a paper run.
+ */
+function OrdersPanel({ receipt }: { receipt: Record<string, unknown> }): JSX.Element {
+  const liveRunText = typeof receipt.venue === "string" ? liveRunOrderPolicyText(receipt.venue) : null;
+  return (
+    <section
+      className="kbot-research__panel"
+      data-testid="research-orders"
+      aria-labelledby="kbot-research-orders-title"
+    >
+      <h2 className="kbot-research__panel-title" id="kbot-research-orders-title">
+        Orders
+      </h2>
+      <p className="kbot-research__panel-note" data-testid="research-orders-backtest">
+        {backtestOrdersText(receipt)}
+      </p>
+      <p className="kbot-research__panel-note" data-testid="research-orders-paper">
+        {paperRunOrderPolicyText()}
+      </p>
+      {liveRunText !== null ? (
+        <p className="kbot-research__panel-note" data-testid="research-orders-venue">
+          {liveRunText}
+        </p>
       ) : null}
     </section>
   );
