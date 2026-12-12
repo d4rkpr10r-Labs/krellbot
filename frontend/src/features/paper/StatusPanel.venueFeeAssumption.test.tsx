@@ -4,10 +4,14 @@
  *
  * The figure and its note come from the engine's venue capability matrix
  * (`fee_assumption`, read once per session by `markets/qualifiedLiveVenues`):
- * the fee the paper engine charges on every simulated buy and sell, and a
+ * the rate the paper engine applies to every simulated buy and sell, and a
  * backtest's fee when it sets none of its own. The picker calls it
  * Krellbot's assumption, never what the exchange charges, and never a
  * result. It follows the venue picked, and a late read of the matrix.
+ *
+ * In paper runs `PaperVenue` rounds each fee down to the market's price step
+ * (`venues/paper.py`), so a small trade pays less than the rate: the line
+ * says so, except at 0%, where nothing rounds.
  *
  * Where there is no figure to show, it shows none: a venue the engine lists
  * no fee for reads "not listed", and a matrix read that failed, or held a fee
@@ -49,15 +53,22 @@ afterEach(() => {
 const NOTE = "fee-token discount not applied";
 const NOT_LISTED = { taker_bps: null, note: null };
 
+const ROUNDING = "In paper runs each fee is rounded down to the market's price step, so a small trade can pay less.";
+
 const KRAKEN_FEE =
   "Krellbot assumes a 0.40% taker fee (40 bps) on every Kraken buy and sell in paper runs, " +
-  "and by default in backtests. Fee-token discount not applied. The fee Kraken charges you may differ.";
+  "and in backtests that set no fee. " +
+  "In paper runs each fee is rounded down to the market's price step, so a small trade can pay less. " +
+  "Fee-token discount not applied. The fee Kraken charges you may differ.";
 const COINBASE_FEE =
   "Krellbot assumes a 1.20% taker fee (120 bps) on every Coinbase buy and sell in paper runs, " +
-  "and by default in backtests. Fee-token discount not applied. The fee Coinbase charges you may differ.";
+  "and in backtests that set no fee. " +
+  "In paper runs each fee is rounded down to the market's price step, so a small trade can pay less. " +
+  "Fee-token discount not applied. The fee Coinbase charges you may differ.";
+// A 0% rate has nothing to round down, so its line says nothing of rounding.
 const OURBIT_FEE =
   "Krellbot assumes a 0.00% taker fee (0 bps) on every Ourbit buy and sell in paper runs, " +
-  "and by default in backtests. Fee-token discount not applied. The fee Ourbit charges you may differ.";
+  "and in backtests that set no fee. Fee-token discount not applied. The fee Ourbit charges you may differ.";
 
 /** One record as the engine serves it, with `fee` as its fee group (left out when undefined). */
 function record(venue: string, fee?: unknown): Record<string, unknown> {
@@ -201,13 +212,28 @@ describe("the paper venue picker says which fee Krellbot assumes", () => {
 
     expect(feeLine().textContent).toBe(
       "Krellbot assumes a 0.40% taker fee (40 bps) on every Kraken buy and sell in paper runs, " +
-        "and by default in backtests. Example caveat. The fee Kraken charges you may differ.",
+        `and in backtests that set no fee. ${ROUNDING} Example caveat. The fee Kraken charges you may differ.`,
     );
     pick(picker, "coinbase");
     expect(feeLine().textContent).toBe(
       "Krellbot assumes a 1.20% taker fee (120 bps) on every Coinbase buy and sell in paper runs, " +
-        "and by default in backtests. The fee Coinbase charges you may differ.",
+        `and in backtests that set no fee. ${ROUNDING} The fee Coinbase charges you may differ.`,
     );
+  });
+
+  it("says each paper fee is rounded down to the market's price step, except at 0%, where nothing rounds", async () => {
+    await engineAnswers(body(record("kraken", listed(40)), record("mexc", listed(5, null)), record("ourbit", listed(0))));
+    const picker = await renderPicker();
+
+    // After the backtests clause, before the note.
+    expect(feeLine().textContent).toContain(`and in backtests that set no fee. ${ROUNDING} Fee-token discount not applied.`);
+
+    // With no note, before the closing sentence.
+    pick(picker, "mexc");
+    expect(feeLine().textContent).toContain(`and in backtests that set no fee. ${ROUNDING} The fee MEXC charges you may differ.`);
+
+    pick(picker, "ourbit");
+    expect(feeLine().textContent).not.toMatch(/round/i);
   });
 
   it("offers no figure for a venue the engine lists no fee for, or does not list at all", async () => {

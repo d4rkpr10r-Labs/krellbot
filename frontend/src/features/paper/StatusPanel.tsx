@@ -1539,16 +1539,22 @@ function noteSentence(note: string): string {
   return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
 }
 
+// `PaperVenue` rounds each fee down to the pair's price step on every entry,
+// exit and stop fill (`venues/paper.py`), so a small fill pays less than the
+// rate. A 0% rate has nothing to round.
+const PAPER_FEE_ROUNDING = "In paper runs each fee is rounded down to the market's price step, so a small trade can pay less.";
+
 /**
  * What the venue picker says about the taker fee Krellbot assumes on
  * `venue`, read from the engine's venue capability matrix
- * (`fee_assumption`): the fee the paper engine charges on every simulated
- * buy and sell, and a backtest's fee when it sets none of its own. It is
- * Krellbot's assumption, never what the exchange charges. Where there is no
- * figure, none is shown: "not listed" when the engine lists no fee for the
- * venue or has no record of it, "could not be read" when the read failed.
- * Null, saying nothing, before the matrix is read and when the engine's
- * answer carries no fee fields.
+ * (`fee_assumption`): the rate the paper engine applies to every simulated
+ * buy and sell, rounding each fee down to the market's price step, and a
+ * backtest's fee when it sets none of its own. It is Krellbot's assumption,
+ * never what the exchange charges. Where there is no figure, none is shown:
+ * "not listed" when the engine lists no fee for the venue or has no record
+ * of it, "could not be read" when the read failed. Null, saying nothing,
+ * before the matrix is read and when the engine's answer carries no fee
+ * fields.
  */
 function venueFeeAssumptionSentence(venue: string, read: VenueMatrixRead): string | null {
   const name = formatVenueName(venue);
@@ -1566,10 +1572,12 @@ function venueFeeAssumptionSentence(venue: string, read: VenueMatrixRead): strin
   if (fee === undefined || fee.taker_bps === null) {
     return `The fee Krellbot assumes for ${name} is not listed.`;
   }
+  const rounding = fee.taker_bps > 0 ? ` ${PAPER_FEE_ROUNDING}` : "";
   const note = fee.note !== null && fee.note.trim() !== "" ? ` ${noteSentence(fee.note)}` : "";
   return (
     `Krellbot assumes a ${bpsPercentText(fee.taker_bps)}% taker fee (${fee.taker_bps} bps) on every ${name} ` +
-    `buy and sell in paper runs, and by default in backtests.${note} The fee ${name} charges you may differ.`
+    `buy and sell in paper runs, and in backtests that set no fee.${rounding}${note} ` +
+    `The fee ${name} charges you may differ.`
   );
 }
 

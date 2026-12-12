@@ -40,9 +40,10 @@ export type VenueStop = {
 
 /**
  * The taker fee the engine assumes on the venue (M32.5,
- * `application/paper._PAPER_TAKER_BPS`): charged on every simulated paper buy
- * and sell, and a backtest's fee when it sets none. Whole basis points, with
- * the engine's note; both null when the engine lists no fee for the venue.
+ * `application/paper._PAPER_TAKER_BPS`): the rate applied to every simulated
+ * paper buy and sell, each fee rounded down to the pair's price step, and a
+ * backtest's fee when it sets none. Whole basis points, with the engine's
+ * note; both null when the engine lists no fee for the venue.
  */
 export type VenueFeeAssumption = {
   taker_bps: number | null;

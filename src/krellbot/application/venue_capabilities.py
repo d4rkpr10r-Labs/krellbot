@@ -65,9 +65,10 @@ Binance.US, is one such venue with its own endpoint. ``keys`` says only
 whether the workstation offers key onboarding for the venue, never
 whether a key is stored.
 
-``fee_assumption`` is the taker fee the paper engine charges on every
-simulated buy and sell on the venue, and the fee research assumes when a
-backtest sets none of its own: the venue's entry in
+``fee_assumption`` is the taker rate the paper engine applies to every
+simulated buy and sell on the venue (``PaperVenue`` rounds each fee down to
+the pair's price step, so a small fill pays less), and the rate research
+assumes when a backtest sets none of its own: the venue's entry in
 ``application.paper._PAPER_TAKER_BPS``. Its copies in ``venues.paper`` and
 ``run``, and research's default fee, agree with it on every venue it lists
 (tests/test_venue_fee_assumption_disclosure.py). It is Krellbot's

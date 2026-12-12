@@ -6,13 +6,14 @@ matrix (``GET /api/v1/venues/capabilities``) one more group::
     "fee_assumption": {"taker_bps": 40, "note": "fee-token discount not applied"}
 
 ``taker_bps`` is read from ``application.paper._PAPER_TAKER_BPS`` when the
-matrix is built: the taker fee the paper engine charges on every simulated
-buy and sell on that venue, and the fee research assumes when a backtest sets
-none of its own. It crosses the API as a JSON integer of whole basis points,
-never a float that could round. ``note`` says what the figure leaves out. A
-venue the table does not list reads ``{"taker_bps": null, "note": null}``: no
-figure and no fallback, because the engine's fallbacks for an unlisted venue
-differ (``docs/milestones/PARKING.md``).
+matrix is built: the taker rate the paper engine applies to every simulated
+buy and sell on that venue (each fee rounded down to the pair's price step),
+and the rate research assumes when a backtest sets none of its own. It
+crosses the API as a JSON integer of whole basis points, never a float that
+could round. ``note`` says what the figure leaves out. A venue the table does
+not list reads ``{"taker_bps": null, "note": null}``: no figure and no
+fallback, because the engine's fallbacks for an unlisted venue differ
+(``docs/milestones/PARKING.md``).
 
 The figure is only as true as the engine's copies of the fee table are
 consistent, so the copies are read here, never edited:
