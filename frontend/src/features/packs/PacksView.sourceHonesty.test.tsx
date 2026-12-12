@@ -174,11 +174,16 @@ describe("PacksView community vs signed-catalogue distinction", () => {
     expect(isCommunitySource("community")).toBe(true);
 
     const communityHonesty = screen.getByTestId("community-index-honesty").textContent ?? "";
-    expect(communityHonesty.toLowerCase()).toMatch(/not ed25519-signed/);
-    expect(communityHonesty.toLowerCase()).toMatch(/not a paid sku/);
+    // M46.A4: the exact terms moved from the visible line to its title.
+    const communityExact =
+      screen.getByTestId("community-index-honesty").getAttribute("title") ?? "";
+    expect(communityExact.toLowerCase()).toMatch(/not ed25519-signed/);
+    expect(communityExact.toLowerCase()).toMatch(/not a paid sku/);
     expect(communityHonesty).not.toMatch(/Signed catalogue · ed25519/);
     expect(COMMUNITY_BADGE.toLowerCase()).not.toMatch(/ed25519/);
-    expect(SIGNED_CATALOGUE_BADGE.toLowerCase()).toMatch(/ed25519/);
+    expect(
+      screen.getByTestId("pack-catalogue-source-badge").getAttribute("title")?.toLowerCase(),
+    ).toMatch(/ed25519/);
 
     const signedHonesty = screen.getByTestId("pack-catalogue-honesty").textContent ?? "";
     expect(signedHonesty.toLowerCase()).toMatch(/ed25519/);
