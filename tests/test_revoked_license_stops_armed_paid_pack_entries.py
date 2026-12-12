@@ -1,16 +1,17 @@
 """A revoked or lapsed license stops an installed paid pack's new entries, however it was armed.
 
 A pack installed from the paid catalogue lives at ``packs/catalog/<id>.json``
-(``license_activation.install_catalog`` writes it there). The tick lets every
-run of it open a new position only while the license covers it
+(``license_activation.install_catalog`` writes it there). The tick lets a run
+of it open a new position only while the license covers it
 (``license.entries_allowed``: an ``active`` or ``past_due`` status and a clock
-not past the grace date last verified on this computer), whichever route
-armed it:
+not past the grace date last verified on this computer), whichever of these
+routes armed it unchanged:
 
 * ``paper.arm`` by name, which arms the installed file. The CLI's ``arm`` and
   an agent's ``paper_arm`` by path arm the file they are given the same way;
 * the workstation's Run and live arm, which arm a saved draft by
-  ``revision_id``: the draft lives under ``drafts/`` and keeps the pack's id;
+  ``revision_id``: the draft lives under ``drafts/`` and keeps the pack's
+  content, in the canonical form its revision id hashes;
 * an agent's ``paper_arm`` of such a draft, which arms a snapshot of it;
 * a copy of the file elsewhere: in ``packs/`` (which ``paper.arm`` by name
   reads first), in the home (``live.arm`` by name), or anywhere for the CLI;
@@ -21,9 +22,13 @@ past its grace date (c), none (d) and one the tick cannot read (e), the next
 entry signal buys in (a) only. In every case a position opened under the
 covering license keeps its protective stop (repaired when it is gone) and is
 sold by its exit rule. A free starter saved as the person's own pack, a
-community pack and the person's own drafts still buy in (b) to (e). The hold
-is the one the tick journals for any license hold: ``entries_blocked``, the
-printed line, and the paper run's health and ledger.
+community pack, the person's own drafts, and a pack whose content differs
+from the installed paid pack's (one the person wrote under its id, an edited
+copy, or one renamed to another pack id) still buy in (b) to (e): only the
+paid pack itself is gated (ADR 0002), and the gate is not copy protection.
+The hold is the one the tick journals for any license hold:
+``entries_blocked``, the printed line, and the paper run's health and
+ledger.
 
 The paper venue for paper arms and an in-memory venue for live arms, an
 isolated ``KRELLBOT_HOME``, fake keys and key transport, a throwaway signing
@@ -37,6 +42,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import shutil
 from collections.abc import Callable
 from decimal import Decimal
@@ -54,6 +60,7 @@ from krellbot.agent.actors import Actor
 from krellbot.agent.core import AgentToolCore
 from krellbot.application import entitlements as kb_entitlements
 from krellbot.application import license_activation, live_gate
+from krellbot.application import strategy as kb_strategy
 from krellbot.application.paper import project_forward_paper_ledger
 from krellbot.pack.model import Candle
 from krellbot.venues.base import UNKNOWN_OUTCOME, Balance, KeyPerms, OpenOrder, OrderOutcome, OrderRef, PairRules, Truth
@@ -750,41 +757,72 @@ def test_own_live_draft_still_buys_when_the_license_does_not_cover(state, home, 
     assert venue.sent(PAIR) == []
 
 
-# ------------------------------------------ where the origin is told apart
+def _with_risk(pack: dict, **risk: object) -> dict:
+    return {**pack, "risk": {**pack["risk"], **risk}}
 
 
-def test_a_pack_with_an_installed_paid_pack_id_is_judged_as_that_pack(home, fresh_keyring):
-    """Fail closed: a draft or copy carries only the id, so a pack with that id is the paid pack's run.
+# Packs on the paid pack's market whose content is not the installed paid pack's.
+OTHER_CONTENT: dict[str, Callable[[], dict]] = {
+    # The person's own pack, written under the paid pack's id.
+    "written_under_the_paid_id": lambda: {**_pack(label="Written here"), "author": "the person"},
+    # The paid pack with one setting changed.
+    "edited_copy": lambda: _with_risk(_pack(), max_account_pct=40),
+    # The paid pack saved under another id.
+    "renamed_copy": lambda: _pack("paid-sma-copy"),
+}
 
-    The person's own pack under the id of a pack installed from the paid
-    catalogue cannot be told from an edited copy of it. Its new entries wait
-    for a covering license; its stop and exit run as for any pack.
+
+@pytest.mark.parametrize("variant", sorted(OTHER_CONTENT))
+def test_a_pack_whose_content_is_not_the_installed_paid_pack_buys_while_the_license_does_not_cover(
+    variant, home, fresh_keyring, monkeypatch
+):
+    """Only the paid pack itself is gated (ADR 0002): other content buys, whatever its id.
+
+    The tick cannot tell an edited copy from a pack the person wrote, and holds
+    neither: the gate is not copy protection.
     """
     _install_paid(home)
     _apply(home, "covering")
-    mine = _pack(PAID, label="Written here", sma=2)
-    mine["author"] = "the person"
-    _paper_arm_api(home, revision_id=_saved_draft(home, mine))
+    pack = OTHER_CONTENT[variant]()
+    _paper_arm_api(home, revision_id=_saved_draft(home, pack))
     feed = _Feed(CROSS)
     venue = _paper_venue(home, feed)
-    assert Decimal(_paper_tick(home, venue, feed, ENTRY)["entry_qty"]) > 0
+    assert Decimal(_paper_tick(home, venue, feed, ENTRY, pack_id=pack["id"])["entry_qty"]) > 0
     held = venue.owned_qty(PAIR)
     _apply(home, "revoked")
+    judged: list[bool] = []
+    real_allowed = kb_license.entries_allowed
 
-    assert _paper_tick(home, venue, feed, HOLD)["entries_blocked"] is True
-    assert Decimal(_paper_tick(home, venue, feed, EXIT)["exit_qty"]) == held
-    detail = _paper_tick(home, venue, feed, REENTRY)
-    assert detail["entries_blocked"] is True
-    assert Decimal(detail["entry_qty"]) == 0
-    assert venue.owned_qty(PAIR) == 0
+    def counting(cache, *, now):
+        judged.append(True)
+        return real_allowed(cache, now=now)
+
+    monkeypatch.setattr(kb_license, "entries_allowed", counting)
+
+    assert _paper_tick(home, venue, feed, HOLD, pack_id=pack["id"])["entries_blocked"] is False
+    assert Decimal(_paper_tick(home, venue, feed, EXIT, pack_id=pack["id"])["exit_qty"]) == held
+    detail = _paper_tick(home, venue, feed, REENTRY, pack_id=pack["id"])
+    assert detail["entries_blocked"] is False
+    assert Decimal(detail["entry_qty"]) > 0
+    # The license was never asked about it.
+    assert judged == []
 
 
-def test_a_community_pack_file_is_never_judged_whatever_its_id(home, fresh_keyring):
-    """Where the armed file lives tells its origin: packs/community/ is never a paid catalogue pack."""
+# ------------------------------------------ where the origin is told apart
+
+
+def test_a_community_pack_file_is_never_judged_whatever_it_holds(home, fresh_keyring):
+    """Where the armed file lives tells its origin: packs/community/ is never a paid catalogue pack.
+
+    Not even when it holds exactly the installed paid pack's content.
+    """
     _install_paid(home)
-    _community_by_name(home, PAID, PAIR)
+    community = home / "packs" / "community" / f"{PAID}.json"
+    community.parent.mkdir(parents=True)
+    shutil.copyfile(_catalogue_file(home), community)
+    _paper_arm_api(home, pack_path=f"{PAID}.json")
     [armed] = kb_config.load_config(home).armed
-    assert Path(armed.pack_path).parent.name == "community"
+    assert (Path(armed.pack_path).parent.name, Path(armed.pack_path).name) == ("community", f"{PAID}.json")
     _apply(home, "revoked")
     feed = _Feed(CROSS)
 
@@ -794,22 +832,224 @@ def test_a_community_pack_file_is_never_judged_whatever_its_id(home, fresh_keyri
     assert Decimal(detail["entry_qty"]) > 0
 
 
+def _keys_reversed(value: object) -> object:
+    if isinstance(value, dict):
+        return {key: _keys_reversed(value[key]) for key in reversed(list(value))}
+    if isinstance(value, list):
+        return [_keys_reversed(item) for item in value]
+    return value
+
+
+# The installed paid file written in a form other than the draft store's.
+INSTALLED_FORMS: dict[str, Callable[[dict], bytes]] = {
+    # With editor layout state, which the draft store drops.
+    "with_editor_state": lambda pack: _canonical({**pack, "editor": {"nodes": [{"id": "n1", "x": 1.5}]}}),
+    # Keys in another order, at every level.
+    "keys_in_another_order": lambda pack: json.dumps(_keys_reversed(pack), separators=(",", ":")).encode("utf-8"),
+    # Indented, with a final newline.
+    "spaced": lambda pack: json.dumps(pack, indent=2, sort_keys=True).encode("utf-8") + b"\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(INSTALLED_FORMS))
+def test_a_draft_that_differs_from_the_installed_file_only_in_form_is_held(form, home, fresh_keyring):
+    """The content is compared in the draft store's canonical form, never as the file's raw bytes."""
+    installed = _install_paid(home)
+    installed.write_bytes(INSTALLED_FORMS[form](_pack()))
+    assert installed.read_bytes() != _canonical(_pack())
+    _apply(home, "revoked")
+    _draft_by_revision(home)
+    [armed] = kb_config.load_config(home).armed
+    # The draft holds the canonical bytes, whatever form it was saved from.
+    assert Path(armed.pack_path).read_bytes() == _canonical(_pack())
+    feed = _Feed(CROSS)
+
+    detail = _paper_tick(home, _paper_venue(home, feed), feed, ENTRY)
+
+    assert detail["entries_blocked"] is True
+    assert Decimal(detail["entry_qty"]) == 0
+
+
+def test_a_draft_folder_named_community_or_catalog_says_nothing_about_the_pack(home, fresh_keyring):
+    """Drafts live in ``drafts/<id>/``, and ``community`` and ``catalog`` are valid pack ids.
+
+    Where a file resolves decides, never the name of its folder: a draft of an
+    installed paid pack whose id is ``community`` is held, and the person's
+    own pack whose id is ``catalog`` buys.
+    """
+    _install_paid(home, "community")
+    _apply(home, "revoked")
+    _paper_arm_api(home, revision_id=_saved_draft(home, _pack("community")))
+    _paper_arm_api(home, revision_id=_saved_draft(home, _pack("catalog", pair=OTHER_PAIR, label="Mine")))
+    folders = {armed.pack_id: Path(armed.pack_path).parent for armed in kb_config.load_config(home).armed}
+    assert {pack_id: (f.parent.name, f.name) for pack_id, f in folders.items()} == {
+        "community": ("drafts", "community"),
+        "catalog": ("drafts", "catalog"),
+    }
+    feed = _Feed(CROSS)
+
+    _paper_tick(home, _paper_venue(home, feed), feed, ENTRY, pack_id="community")
+
+    paid = _detail(home, "community", T0 + (ENTRY - 1) * H)
+    assert paid["entries_blocked"] is True
+    assert Decimal(paid["entry_qty"]) == 0
+    own = _detail(home, "catalog", T0 + (ENTRY - 1) * H)
+    assert own["entries_blocked"] is False
+    assert Decimal(own["entry_qty"]) > 0
+
+
 @pytest.mark.parametrize(
     "error",
     [
-        PermissionError(13, "Permission denied"),  # is_dir on Python 3.10 and 3.11
-        RuntimeError("Symlink loop"),  # Path.resolve before Python 3.13
+        RuntimeError("Symlink loop"),  # Path.resolve on a symlink loop, Python 3.10 to 3.12
+        FileNotFoundError(2, "No such file or directory"),  # os.getcwd once the working folder is gone
+        ValueError("embedded null byte"),
+    ],
+    ids=["symlink_loop", "os_error", "bad_name"],
+)
+def test_an_armed_file_whose_place_cannot_be_resolved_is_judged_by_its_content(error, home, fresh_keyring, monkeypatch):
+    """A fault resolving one arm's file never stops the tick: its content decides that arm.
+
+    The paid draft (armed first) is still held and the own draft beside it
+    still buys; both keep their stop repair and exits.
+    """
+    _install_paid(home)
+    _apply(home, "covering")
+    _draft_by_revision(home)
+    _own_draft(home, "own-sma", OTHER_PAIR)
+    assert [armed.pack_id for armed in kb_config.load_config(home).armed] == [PAID, "own-sma"]
+    [paid_path] = [armed.pack_path for armed in kb_config.load_config(home).armed if armed.pack_id == PAID]
+    feed = _Feed(CROSS)
+    venue = _paper_venue(home, feed)
+    _paper_tick(home, venue, feed, ENTRY)
+    held = {pair: venue.owned_qty(pair) for pair in (PAIR, OTHER_PAIR)}
+    assert all(qty > 0 for qty in held.values())
+    _apply(home, "revoked")
+    real_resolve = Path.resolve
+
+    def resolve(self, strict=False):
+        if os.fspath(self) == paid_path:
+            raise error
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    for pair in held:
+        venue.cancel_stops(pair)
+
+    _paper_tick(home, venue, feed, HOLD)
+
+    hold_bar = T0 + (HOLD - 1) * H
+    assert _detail(home, PAID, hold_bar)["entries_blocked"] is True
+    assert _detail(home, "own-sma", hold_bar)["entries_blocked"] is False
+    stops = sorted((o.pair, o.qty) for o in venue.snapshot().open_orders if o.stop_price is not None)
+    assert stops == sorted(held.items())
+    _paper_tick(home, venue, feed, EXIT)
+    assert venue.owned_qty(PAIR) == 0
+    assert venue.owned_qty(OTHER_PAIR) == 0
+    _paper_tick(home, venue, feed, REENTRY)
+    reentry_bar = T0 + (REENTRY - 1) * H
+    assert Decimal(_detail(home, PAID, reentry_bar)["entry_qty"]) == 0
+    assert Decimal(_detail(home, "own-sma", reentry_bar)["entry_qty"]) > 0
+
+
+# An installed paid file the gate cannot read as a pack.
+BROKEN_INSTALLS: dict[str, bytes] = {
+    "not_utf8": b"\xff\xfe\x00not utf-8",
+    "not_json": b'{"id": "paid-sma",',
+    "nested_too_deep": b"[" * 100_000 + b"]" * 100_000,
+    "not_an_object": b"[]",
+    "empty_object": b"{}",
+    "editor_state_only": b'{"editor":{"nodes":[]}}',
+}
+
+
+def _break_install(installed: Path, how: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave the installed paid file as ``how`` says."""
+    if how == "unreadable":
+        # The file is there but cannot be opened (EACCES, which root never meets).
+        real_read_text = Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            if self == installed:
+                raise PermissionError(13, "Permission denied", str(installed))
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+    else:
+        installed.write_bytes(BROKEN_INSTALLS[how])
+
+
+BROKEN = sorted([*BROKEN_INSTALLS, "unreadable"])
+
+
+@pytest.mark.parametrize("how", BROKEN)
+def test_an_installed_file_that_cannot_be_read_as_a_pack_holds_no_draft_and_never_stops_the_tick(
+    how, home, fresh_keyring, monkeypatch
+):
+    """Nothing to compare: a draft with what the file held buys, and drafts of other installed packs stay held."""
+    broken = _install_paid(home)
+    _install_paid(home, "paid-two", pair=OTHER_PAIR)
+    _apply(home, "covering")
+    _draft_by_revision(home)
+    _paper_arm_api(home, revision_id=_saved_draft(home, _pack("paid-two", pair=OTHER_PAIR)))
+    _break_install(broken, how, monkeypatch)
+    _apply(home, "revoked")
+    # Settings still lists it.
+    assert kb_entitlements.license_gated_packs(home) == [PAID, "paid-two"]
+    feed = _Feed(CROSS)
+
+    detail = _paper_tick(home, _paper_venue(home, feed), feed, ENTRY)
+
+    assert detail["entries_blocked"] is False
+    assert Decimal(detail["entry_qty"]) > 0
+    other = _detail(home, "paid-two", T0 + (ENTRY - 1) * H)
+    assert other["entries_blocked"] is True
+    assert Decimal(other["entry_qty"]) == 0
+
+
+@pytest.mark.parametrize("how", BROKEN)
+def test_an_armed_file_the_tick_cannot_read_is_never_held_by_its_content(how, home, fresh_keyring, monkeypatch):
+    """An armed file the tick cannot read loads as ``{}``, which matches nothing, not even a broken install."""
+    installed = _install_paid(home)
+    _apply(home, "covering")
+    _draft_by_revision(home)
+    [armed] = kb_config.load_config(home).armed
+    feed = _Feed(CROSS)
+    venue = _paper_venue(home, feed)
+    assert Decimal(_paper_tick(home, venue, feed, ENTRY)["entry_qty"]) > 0
+    held = venue.owned_qty(PAIR)
+    Path(armed.pack_path).write_bytes(b"not json")
+    _break_install(installed, how, monkeypatch)
+    _apply(home, "revoked")
+    venue.cancel_stops(PAIR)
+
+    detail = _paper_tick(home, venue, feed, HOLD)
+
+    # What the tick does for a pack it cannot read is unchanged: no signal, and
+    # the stop recorded at entry re-placed; the license holds nothing here.
+    assert detail["reason"] == "flat"
+    assert detail["entries_blocked"] is False
+    assert detail["stop_price_unavailable"] is True
+    assert [o.qty for o in venue.snapshot().open_orders if o.stop_price is not None] == [held]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        PermissionError(13, "Permission denied"),  # Path.is_dir once packs/ cannot be searched
+        RuntimeError("Symlink loop"),  # Path.resolve on a looped folder, Python 3.10 to 3.12
         ValueError("embedded null byte"),
     ],
     ids=["permission", "symlink_loop", "bad_name"],
 )
-def test_a_catalogue_folder_that_cannot_be_listed_never_holds_free_packs(error, home, fresh_keyring, monkeypatch):
-    """Fail open on the folder listing only: the installed file's own runs stay held.
+def test_installed_packs_that_cannot_be_listed_never_hold_free_packs(error, home, fresh_keyring, monkeypatch):
+    """Fail open on the listing only: the installed file's own runs stay held.
 
-    When ``packs/catalog/`` cannot be listed, the tick has no catalogue ids
-    for that tick. A run of the installed file is still held (its record and
-    its path say so), and no free pack is held for a fault that has nothing to
-    do with the license. A draft of the paid pack is then not told apart.
+    When any of ``packs/``, ``packs/community/`` and ``packs/catalog/`` cannot
+    be listed, the tick has no installed content to compare for that tick. A
+    run of the installed file is still held (its record and its path say so),
+    and no free pack is held for a fault that has nothing to do with the
+    license. A draft of an installed paid pack is then not told apart.
     """
     _install_paid(home)
     _apply(home, "covering")
@@ -820,20 +1060,24 @@ def test_a_catalogue_folder_that_cannot_be_listed_never_holds_free_packs(error, 
     def unlistable(_home):
         raise error
 
-    monkeypatch.setattr(kb_entitlements, "license_gated_packs", unlistable)
+    monkeypatch.setattr(kb_entitlements, "_license_gated_files", unlistable)
     feed = _Feed(CROSS)
 
     _paper_tick(home, _paper_venue(home, feed), feed, ENTRY)
 
-    assert _detail(home, PAID, T0 + (ENTRY - 1) * H)["entries_blocked"] is True
-    assert _detail(home, "own-sma", T0 + (ENTRY - 1) * H)["entries_blocked"] is False
+    bar = T0 + (ENTRY - 1) * H
+    assert _detail(home, PAID, bar)["entries_blocked"] is True
+    assert _detail(home, "own-sma", bar)["entries_blocked"] is False
+    # A draft with the installed pack's content has nothing to be compared with.
+    gate = kb_entitlements.entry_gate(home, now=LIVE_NOW)
+    assert gate.blocks_arm(_record(home, home / "drafts" / PAID / ("0" * 64 + ".json")), _pack()) is False
 
 
 def test_tick_reads_the_installed_catalogue_once_before_any_venue_call(home, fresh_keyring):
     """A paid pack installed during a tick is judged from the next tick on, never halfway through one."""
     _apply(home, "revoked")
     _paper_arm_api(home, revision_id=_saved_draft(home, _pack(PAID, pair=PAIR)))
-    _paper_arm_api(home, revision_id=_saved_draft(home, _pack(PAID, pair=OTHER_PAIR)))
+    _paper_arm_api(home, revision_id=_saved_draft(home, _pack("paid-two", pair=OTHER_PAIR)))
     feed = _Feed(CROSS)
 
     class _InstallsDuringTheTick(PaperVenue):
@@ -843,6 +1087,7 @@ def test_tick_reads_the_installed_catalogue_once_before_any_venue_call(home, fre
             self.snapshots += 1
             if self.snapshots == 1:
                 _install_paid(home)
+                _install_paid(home, "paid-two", pair=OTHER_PAIR)
             return super().snapshot()
 
     venue = _InstallsDuringTheTick(
@@ -861,10 +1106,10 @@ def test_tick_reads_the_installed_catalogue_once_before_any_venue_call(home, fre
 
     # Both runs are judged by the catalogue as it was when the tick began.
     entry = tick(ENTRY)
-    assert venue.snapshots >= 1 and _catalogue_file(home).is_file()
+    assert venue.snapshots >= 1 and kb_entitlements.license_gated_packs(home) == [PAID, "paid-two"]
     assert sorted((d["pair"], d["entries_blocked"]) for d in entry) == [(OTHER_PAIR, False), (PAIR, False)]
     assert venue.owned_qty(PAIR) > 0 and venue.owned_qty(OTHER_PAIR) > 0
-    # From the next tick on, both are runs of the installed paid pack.
+    # From the next tick on, each is a run of an installed paid pack.
     assert [d["entries_blocked"] for d in tick(HOLD)] == [True, True]
 
 
@@ -888,44 +1133,71 @@ def _record(home: Path, pack_path: Path | str, *, pack_id: str = PAID, flag: boo
     )
 
 
-def test_gate_judges_an_arm_by_its_record_its_file_and_its_pack_id(home):
+def _nested(depth: int) -> dict:
+    """An object nested ``depth`` levels deep, deeper than ``json.dumps`` can go."""
+    root: dict = {}
+    level = root
+    for _ in range(depth):
+        level["next"] = {}
+        level = level["next"]
+    return root
+
+
+def test_gate_judges_an_arm_by_its_record_its_file_and_its_content(home):
     installed = _install_paid(home)
+    paid = _pack()
     community = home / "packs" / "community" / f"{PAID}.json"
     draft = home / "drafts" / PAID / ("0" * 64 + ".json")
+    written_here = {**_pack(label="Written here"), "author": "the person"}
     judged = {
-        # The arm record says so.
-        "flagged_own_file": (home / "packs" / "own.json", "own", True),
-        # The armed file is the installed one.
-        "installed_file": (installed, PAID, False),
-        "installed_file_under_another_id": (installed, "renamed", False),
-        # A draft, a snapshot or a copy keeps the installed pack's id.
-        "draft": (draft, PAID, False),
-        "agent_snapshot": (home / "agent-packs" / ("1" * 64 + ".json"), PAID, False),
-        "copy_in_packs": (home / "packs" / f"{PAID}.json", PAID, False),
-        "copy_in_home": (home / f"{PAID}.json", PAID, False),
-        "missing_file": (home / "gone" / f"{PAID}.json", PAID, False),
-        "unusable_path": ("bad\x00path.json", PAID, False),
+        # The arm record says so, wherever its file lives and whatever it holds.
+        "flagged_own_file": (home / "packs" / "own.json", "own", True, _pack("own")),
+        "flagged_community_file": (community, PAID, True, paid),
+        "flagged_file_the_tick_cannot_read": (draft, PAID, True, {}),
+        # The armed file is the installed one, whatever it holds now.
+        "installed_file": (installed, PAID, False, paid),
+        "installed_file_under_another_id": (installed, "renamed", False, paid),
+        "installed_file_the_tick_cannot_read": (installed, PAID, False, {}),
+        # A draft, a snapshot or a copy with the installed pack's content.
+        "draft": (draft, PAID, False, paid),
+        "draft_with_editor_state": (draft, PAID, False, {**paid, "editor": {"nodes": []}}),
+        "draft_with_keys_in_another_order": (draft, PAID, False, _keys_reversed(paid)),
+        "agent_snapshot": (home / "agent-packs" / ("1" * 64 + ".json"), PAID, False, paid),
+        "copy_in_packs": (home / "packs" / f"{PAID}.json", PAID, False, paid),
+        "copy_in_home": (home / f"{PAID}.json", PAID, False, paid),
+        "copy_under_another_file_name": (home / "downloads" / "strategy.json", PAID, False, paid),
         # No folder name other than packs/community/ says a copy is free.
-        "copy_in_a_tests_fixtures_folder": (home / "tests" / "fixtures" / f"{PAID}.json", PAID, False),
+        "copy_in_a_tests_fixtures_folder": (home / "tests" / "fixtures" / f"{PAID}.json", PAID, False, paid),
+        # A path that cannot be resolved says nothing; the content decides.
+        "copy_at_an_unusable_path": ("bad\x00path.json", PAID, False, paid),
     }
     not_judged = {
-        # A community pack file is told apart by where it lives.
-        "community_file": (community, PAID, False),
-        # Any other id is a pack the person wrote, imported or got free.
-        "own_draft": (home / "drafts" / "mine" / ("2" * 64 + ".json"), "mine", False),
-        "own_file": (home / "packs" / "mine.json", "mine", False),
-        "id_differs_by_case": (draft, PAID.upper(), False),
-        "empty_id": (draft, "", False),
-        # A path that cannot be resolved says nothing; the id decides.
-        "own_pack_at_an_unusable_path": ("bad\x00path.json", "mine", False),
+        # A community pack file is told apart by where it lives, whatever it holds.
+        "community_file": (community, PAID, False, paid),
+        # Other content is not the paid pack, whatever its id.
+        "written_under_the_paid_id": (draft, PAID, False, written_here),
+        "edited_copy": (draft, PAID, False, _with_risk(paid, max_account_pct=40)),
+        "renamed_copy": (draft, "paid-sma-copy", False, {**paid, "id": "paid-sma-copy"}),
+        "id_differs_by_case": (draft, PAID.upper(), False, {**paid, "id": PAID.upper()}),
+        "own_draft": (home / "drafts" / "mine" / ("2" * 64 + ".json"), "mine", False, _pack("mine")),
+        "own_file": (home / "packs" / "mine.json", "mine", False, _pack("mine")),
+        "own_pack_at_an_unusable_path": ("bad\x00path.json", "mine", False, _pack("mine")),
+        # What the tick could not read, and what cannot be serialised, matches nothing.
+        "file_the_tick_cannot_read": (draft, PAID, False, {}),
+        "missing_file": (home / "gone" / f"{PAID}.json", PAID, False, {}),
+        "editor_state_only": (draft, PAID, False, {"editor": {"nodes": []}}),
+        "not_an_object": (draft, PAID, False, [paid]),
+        "not_serialisable": (draft, PAID, False, _with_risk(paid, max_account_pct=Decimal(50))),
+        "nested_too_deep": (draft, PAID, False, {**paid, "parameters": _nested(100_000)}),
     }
     for state, covering in (("covering", True), ("revoked", False), ("absent", False), ("unreadable", False)):
         _apply(home, state)
         gate = kb_entitlements.entry_gate(home, now=LIVE_NOW)
-        for name, (path, pack_id, flag) in judged.items():
-            assert gate.blocks_arm(_record(home, path, pack_id=pack_id, flag=flag)) is (not covering), (state, name)
-        for name, (path, pack_id, flag) in not_judged.items():
-            assert gate.blocks_arm(_record(home, path, pack_id=pack_id, flag=flag)) is False, (state, name)
+        for name, (path, pack_id, flag, pack) in judged.items():
+            record = _record(home, path, pack_id=pack_id, flag=flag)
+            assert gate.blocks_arm(record, pack) is (not covering), (state, name)
+        for name, (path, pack_id, flag, pack) in not_judged.items():
+            assert gate.blocks_arm(_record(home, path, pack_id=pack_id, flag=flag), pack) is False, (state, name)
         # The license-only answer is unchanged.
         assert gate.blocks_entries(True) is (not covering)
         assert gate.blocks_entries(False) is False
@@ -933,22 +1205,110 @@ def test_gate_judges_an_arm_by_its_record_its_file_and_its_pack_id(home):
     # With no paid pack installed, only the record and the path can say so.
     installed.unlink()
     gate = kb_entitlements.entry_gate(home, now=LIVE_NOW)
-    assert gate.blocks_arm(_record(home, draft)) is False
-    assert gate.blocks_arm(_record(home, draft, flag=True)) is True
-    assert gate.blocks_arm(_record(home, installed, pack_id="renamed")) is True
+    assert gate.blocks_arm(_record(home, draft), paid) is False
+    assert gate.blocks_arm(_record(home, draft, flag=True), paid) is True
+    assert gate.blocks_arm(_record(home, installed, pack_id="renamed"), {}) is True
 
 
-def test_gate_writes_nothing_and_judges_the_ids_settings_lists(home):
+@pytest.mark.parametrize("how", BROKEN)
+def test_gate_takes_no_content_from_an_installed_file_it_cannot_read_as_a_pack(how, home, monkeypatch):
+    installed = _install_paid(home)
+    _install_paid(home, "paid-two", pair=OTHER_PAIR)
+    _break_install(installed, how, monkeypatch)
+    _apply(home, "revoked")
+    draft = home / "drafts" / PAID / ("0" * 64 + ".json")
+
+    gate = kb_entitlements.entry_gate(home, now=LIVE_NOW)
+
+    # Nothing to compare: neither a draft with what the file held, nor a pack
+    # the tick could not read, nor one with nothing but editor state.
+    assert gate.blocks_arm(_record(home, draft), _pack()) is False
+    assert gate.blocks_arm(_record(home, draft), {}) is False
+    assert gate.blocks_arm(_record(home, draft), {"editor": {"nodes": []}}) is False
+    # The installed file's own runs are still held by their record and their place.
+    assert gate.blocks_arm(_record(home, installed), {}) is True
+    assert gate.blocks_arm(_record(home, draft, flag=True), {}) is True
+    # The other installed paid pack still holds its drafts.
+    other = home / "drafts" / "paid-two" / ("1" * 64 + ".json")
+    assert gate.blocks_arm(_record(home, other, pack_id="paid-two"), _pack("paid-two", pair=OTHER_PAIR)) is True
+
+
+def _symlink_or_skip(link: Path, target: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"cannot create a symlink here: {exc}")
+
+
+def test_gate_judges_where_an_armed_file_resolves_not_the_folder_it_is_named_in(home):
+    installed = _install_paid(home)
+    community = home / "packs" / "community" / f"{PAID}.json"
+    community.parent.mkdir(parents=True)
+    shutil.copyfile(installed, community)
+    # A link in packs/community/ to the installed file is the installed file.
+    into_the_catalogue = home / "packs" / "community" / "linked.json"
+    _symlink_or_skip(into_the_catalogue, installed)
+    # A link anywhere else to a community file is that community file.
+    into_community = home / "links" / f"{PAID}.json"
+    _symlink_or_skip(into_community, community)
+    _apply(home, "revoked")
+
+    gate = kb_entitlements.entry_gate(home, now=LIVE_NOW)
+
+    assert gate.blocks_arm(_record(home, into_the_catalogue), _pack()) is True
+    assert gate.blocks_arm(_record(home, into_community), _pack()) is False
+
+
+def test_gate_judges_an_armed_file_in_a_symlink_loop_without_raising(home):
+    """``Path.resolve`` raises RuntimeError on a symlink loop on Python 3.10 to 3.12; the gate never does."""
+    _install_paid(home)
+    loop = home / "drafts" / PAID / "loop.json"
+    _symlink_or_skip(loop, loop)
+    _apply(home, "revoked")
+
+    gate = kb_entitlements.entry_gate(home, now=LIVE_NOW)
+
+    # The tick loads such a file as {}: nothing to match, unless the record says so.
+    assert gate.blocks_arm(_record(home, loop), {}) is False
+    assert gate.blocks_arm(_record(home, loop, flag=True), {}) is True
+    # Its place says nothing, so content would decide.
+    assert gate.blocks_arm(_record(home, loop), _pack()) is True
+
+
+# Values the draft store and the gate must serialise alike.
+CANONICAL_CASES: dict[str, dict] = {
+    "pack": _pack(),
+    "with_editor_state": {**_pack(), "editor": {"nodes": [{"id": "n1", "x": 1.5}]}},
+    "keys_unsorted_at_every_level": {"b": {"z": 1, "a": [3, {"y": None, "c": True}]}, "a": "x"},
+    "non_ascii": {"id": "café", "label": "Ünïcödé ✓ 日本  ", "author": "\U0001f600"},
+    "floats": {"a": 0.1, "b": -0.0, "c": 1e300, "d": 1.0, "e": 5e-324},
+    "not_finite": {"a": float("nan"), "b": float("inf"), "c": float("-inf")},
+    "integers_and_literals": {"a": 10**200, "b": -1, "c": True, "d": False, "e": None},
+    "editor_below_the_top_is_kept": {"a": {"editor": 1}, "editor": 2},
+    "empty": {},
+}
+
+
+def test_gate_serialises_a_pack_exactly_as_the_draft_store_does(home):
+    for name, pack in CANONICAL_CASES.items():
+        assert kb_entitlements._canonical_pack_bytes(pack) == kb_strategy._canonical_bytes(pack), name
+    # An unchanged draft's revision id is the digest the gate compares.
+    revision_id = _saved_draft(home, {**_pack(), "editor": {"nodes": []}})
+    assert revision_id == kb_entitlements._content_digest(_pack())
+
+
+def test_gate_writes_nothing_and_reads_the_files_settings_lists(home):
     _install_paid(home)
     _apply(home, "revoked")
     before = sorted((p.relative_to(home).as_posix(), p.read_bytes()) for p in home.rglob("*") if p.is_file())
 
     gate = kb_entitlements.entry_gate(home, now=LIVE_NOW)
-    assert gate.blocks_arm(_record(home, home / "drafts" / PAID / "r.json")) is True
+    assert gate.blocks_arm(_record(home, home / "drafts" / PAID / "r.json"), _pack()) is True
 
     after = sorted((p.relative_to(home).as_posix(), p.read_bytes()) for p in home.rglob("*") if p.is_file())
     assert after == before
-    # Settings lists exactly the ids the tick judges by.
+    # Settings lists, by id, the installed paid files whose content the tick compares.
     assert kb_entitlements.license_gated_packs(home) == [PAID]
 
 
@@ -1023,7 +1383,11 @@ def sign(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPat
 
 
 def test_a_store_revocation_reaches_the_tick_through_the_next_verified_refresh(home, fresh_keyring, sign, capsys):
-    """Redeem installs the catalogue; a full refund revokes the license (D5); the next refresh stops new buys."""
+    """Redeem installs the catalogue; a full refund revokes the license (D5); the next verified refresh stops new buys.
+
+    In this build only a redeem refreshes the cache (refreshing on its own is
+    M46.B4); this calls ``license.refresh`` as a redeem does.
+    """
     key = "test-license-key"
     url = "https://license.example.test/v1/license"
     catalogue = _Transport(sign({"packs": [{"pack": _pack()}]}))

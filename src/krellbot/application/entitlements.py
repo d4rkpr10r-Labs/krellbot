@@ -12,9 +12,10 @@ Two records on this computer hold commercial entitlement state:
 
 These readers go through this module, each for the record it needs:
 
-* the tick's entry gate (``run.tick``): the license cache, and the ids of the
-  packs installed from the paid catalogue (``license_gated_packs``, the list
-  Settings shows). It never reads the SKU record;
+* the tick's entry gate (``run.tick``): the license cache, and the content of
+  the packs installed from the paid catalogue (the files behind
+  ``license_gated_packs``, the list Settings shows). It never reads the SKU
+  record;
 * paid install (``pack_library.install_from_catalogue``): the SKU record only;
 * the Packs view's entitlement lists (checkout and refund outcomes, through
   ``checkout.read_entitlements``): the SKU record only;
@@ -49,38 +50,72 @@ broken one reach the tick through the license cache:
   never raises and decides nothing;
 * nothing is force-closed.
 
-Which runs the gate judges. A pack installed from the paid catalogue is the
-file ``packs/catalog/<id>.json`` that ``license_activation.install_catalog``
-writes. The gate judges every run of it, paper or live, however it was armed:
-the installed file by name or path, a saved draft of it (the workstation's
-Run and live arm address drafts), an agent's snapshot of either, a copy of
-the file anywhere but ``packs/community/``, and an arm record an older build
-wrote without ``requires_license``. An arm is judged when
+Which runs the gate judges. ``license_activation.install_catalog`` installs
+each pack the license lane returns as ``packs/catalog/<id>.json``; nothing
+else in the engine installs there. The installed paid files are the ones
+``license_gated_packs`` lists by name for Settings: every ``*.json`` file in
+``packs/``, ``packs/community/`` or ``packs/catalog/`` that resolves into
+``packs/catalog/`` (``catalog.requires_license_for``, which also leaves out
+paths through the in-repo test fixtures), symlinks included, whether or not
+it holds a pack. An arm is judged when
 
 1. its record says ``requires_license``; or
-2. its armed file lives under ``packs/catalog/``; or
-3. where its armed file lives says nothing of its origin (a draft, a
-   snapshot, a copy), and its pack id is the id of an installed paid pack.
+2. its armed file resolves into ``packs/catalog/`` (the same test); or
+3. its armed file resolves into neither ``packs/catalog/`` nor
+   ``packs/community/`` (a draft, an agent's snapshot, a copy elsewhere, a
+   missing file, or a path that cannot be resolved), and the pack the tick
+   loaded from it has the canonical JSON of an installed paid file: the
+   top-level ``editor`` key dropped, keys sorted, ``(",", ":")`` separators,
+   UTF-8, the form the draft store hashes for a revision id
+   (``strategy._canonical_bytes``).
 
-A file under ``packs/community/`` is never judged by its id, and nor is any
-pack whose id no installed paid pack has. A pack the person wrote under an
-installed paid pack's id is judged as that pack: the tick cannot tell it from
-an edited copy, so it fails closed, for new entries only. A ``packs/catalog/``
-folder that cannot be listed gives no ids for that tick: runs that 1 or 2
-judge stay judged, and no other pack is held for a fault that is not the
-license's. The ids are read once, with the cache, before the tick's first
-venue call.
+The record decides first and the file's place next, so a pack's content never
+clears a run that rules 1 and 2 judge, and a file that resolves into
+``packs/community/`` is never judged by its content. So an installed paid
+pack, or an unchanged copy of it, is judged, paper or live, however it was
+armed: the installed file by name or path, a saved draft of it (the
+workstation's Run and live arm address drafts, which keep the pack's
+content), an agent's snapshot, a copy outside ``packs/community/`` under any
+file name, and an arm record an older build wrote without
+``requires_license``. An edited copy is not, nor one renamed to another pack
+id, nor a pack the person wrote under an installed paid pack's id, nor a copy
+in ``packs/community/`` (or one that resolves there) whose record has no flag:
+a pack with other content is not the paid pack, and packs the person writes
+and community packs are never gated (ADR 0002). The gate is not copy
+protection.
 
-A refund reaches the tick through the license. The store revokes the license
-on a full refund, and the next verified refresh writes ``revoked`` here,
-which holds every run of the refunded pack. The in-app refund
-(``checkout.request_refund``) removes the SKU entitlement only and leaves
-the license cache as it was, so under a license that still covers it a
-refunded pack keeps opening new positions until the license lapses.
+Rule 3 matches only packs with content. An armed file the tick cannot read
+loads as ``{}``, and no installed file gives a digest for an object that
+holds nothing, or nothing but ``editor``, nor for a file that cannot be read,
+decoded as UTF-8, parsed as a JSON object or serialised. An armed pack that
+is not a JSON object or cannot be serialised is not judged by rule 3.
+
+An error while listing any of the three folders (``OSError``, ``ValueError``
+or ``RuntimeError``, such as the ``PermissionError`` ``Path.is_dir`` raises
+when ``packs/`` cannot be searched) drops every installed digest for that
+tick: runs that rules 1 and 2 judge stay judged, and no other pack is held
+for a fault that is not the license's. A folder that can be found but not
+read raises nothing: ``Path.glob`` skips it on Python 3.10 to 3.13, so its
+files are simply missing for that tick, with nothing to tell. The cache and
+the digests are read once per tick, before the tick's first venue call.
+
+A refund reaches the tick only through the license cache, once a verified
+refresh writes it here. In this build only a redeem refreshes the cache
+(``license_activation.redeem``, from the workstation's activation and the
+CLI's ``setup``); refreshing on its own is M46.B4. A refresh can write any
+signed status: the store revokes the license on a full refund, and once a
+refresh writes ``revoked`` (or any status other than ``active`` or
+``past_due``), the next tick holds the runs this gate judges. Until a refresh
+does, the cache keeps the status it last verified, and a refunded pack's
+runs keep opening new positions until the grace date last verified here
+passes. The in-app refund (``checkout.request_refund``) never changes the
+license cache: it removes the SKU entitlement, the purchased catalogue row
+and the claim cache, so on its own it stops no new entry.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections.abc import Iterable
@@ -113,15 +148,15 @@ def sku_entitlements_path(home: Path) -> Path:
 
 
 class EntryGate:
-    """The tick's entry gate: the license cache and the installed paid packs, read once for one tick."""
+    """The tick's entry gate: the license cache and the installed paid packs' content, read once for one tick."""
 
-    __slots__ = ("_cache", "_home", "_now", "_paid_pack_ids")
+    __slots__ = ("_cache", "_home", "_now", "_paid_digests")
 
-    def __init__(self, cache: dict | None, now: float, *, home: Path, paid_pack_ids: Iterable[str]) -> None:
+    def __init__(self, cache: dict | None, now: float, *, home: Path, paid_digests: Iterable[str]) -> None:
         self._cache = cache
         self._now = now
         self._home = Path(home)
-        self._paid_pack_ids = frozenset(paid_pack_ids)
+        self._paid_digests = frozenset(paid_digests)
 
     def blocks_entries(self, requires_license: bool) -> bool:
         """True when the license holds the new entries of a run that needs it.
@@ -131,35 +166,42 @@ class EntryGate:
         """
         return requires_license and not kb_license.entries_allowed(self._cache, now=int(self._now))
 
-    def blocks_arm(self, armed: ArmedPack) -> bool:
+    def blocks_arm(self, armed: ArmedPack, pack: object) -> bool:
         """True when the license holds this arm's new entries.
 
-        The arm needs a license when it runs a pack installed from the paid
-        catalogue, however it was armed (``runs_paid_catalogue_pack``).
+        ``pack`` is the pack the tick loaded for this arm
+        (``run.armed_pack_dict``, ``{}`` when it could not read the armed
+        file). The arm needs a license when ``runs_paid_catalogue_pack``
+        judges it a run of a pack installed from the paid catalogue.
         """
-        return self.blocks_entries(self.runs_paid_catalogue_pack(armed))
+        return self.blocks_entries(self.runs_paid_catalogue_pack(armed, pack))
 
-    def runs_paid_catalogue_pack(self, armed: ArmedPack) -> bool:
-        """True when ``armed`` runs a pack installed from the paid catalogue.
+    def runs_paid_catalogue_pack(self, armed: ArmedPack, pack: object) -> bool:
+        """True when ``armed`` is judged a run of a pack installed from the paid catalogue.
 
-        Its record says so, its armed file lives under ``packs/catalog/``, or
-        its armed file's location says nothing of its origin and its pack id
-        is an installed paid pack's id. Never raises.
+        In this order: its record says ``requires_license``; its armed file
+        resolves into ``packs/catalog/`` (True) or ``packs/community/``
+        (False); otherwise ``pack`` has the canonical JSON of an installed
+        paid file read at tick start. Never raises.
         """
         if armed.requires_license:
             return True
         paid = _paid_by_location(armed.pack_path, self._home)
         if paid is not None:
             return paid
-        return armed.pack_id in self._paid_pack_ids
+        digest = _content_digest(pack)
+        return digest is not None and digest in self._paid_digests
 
 
 def _paid_by_location(pack_path: str, home: Path) -> bool | None:
-    """What the armed file's location says of its origin, for the path the tick reads.
+    """Where the armed file resolves, for the path as the tick reads it.
 
-    True under ``packs/catalog/`` (``catalog.requires_license_for``), False
-    under ``packs/community/``, and None when it says neither or the path
-    cannot be resolved.
+    True when it resolves into ``packs/catalog/``
+    (``catalog.requires_license_for``), False when it resolves into
+    ``packs/community/``, and None when it resolves into neither or cannot
+    be resolved: an unusable name (``ValueError``), an ``OSError``, or a
+    symlink loop, which ``Path.resolve`` raises as ``RuntimeError`` on
+    Python 3.10 to 3.12.
     """
     try:
         path = Path(pack_path)
@@ -172,23 +214,74 @@ def _paid_by_location(pack_path: str, home: Path) -> bool | None:
     return None
 
 
-def _installed_paid_pack_ids(home: Path) -> frozenset[str]:
-    """The ids ``license_gated_packs`` lists, or none when its folders cannot be listed."""
+def _canonical_pack_bytes(pack: dict) -> bytes:
+    """``pack`` as the draft store hashes it: ``strategy._canonical_bytes``, line for line.
+
+    The top-level ``editor`` key (layout state) is dropped; the rest is JSON
+    with sorted keys, ``(",", ":")`` separators and ``json.dumps``' other
+    defaults (ASCII escapes, ``NaN`` and ``Infinity`` written as such),
+    encoded as UTF-8. It is not imported, so the tick does not load the
+    draft store.
+    """
+    cleaned = {k: v for k, v in pack.items() if k != "editor"}
+    return json.dumps(cleaned, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _content_digest(pack: object) -> str | None:
+    """The SHA-256 of ``pack``'s canonical JSON (a draft's revision id), or None.
+
+    None when ``pack`` is not a JSON object or cannot be serialised. Never
+    raises.
+    """
+    if not isinstance(pack, dict):
+        return None
     try:
-        return frozenset(license_gated_packs(home))
+        canonical = _canonical_pack_bytes(pack)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def _installed_digest(path: Path) -> str | None:
+    """The digest of an installed paid file's content, read as the tick reads an armed file.
+
+    None for a file that cannot be read, is not UTF-8, does not parse as a
+    JSON object, holds nothing but ``editor``, or cannot be serialised. So no
+    installed file gives the digest of ``{}``, which is what an armed file
+    the tick cannot read loads as. Never raises.
+    """
+    try:
+        pack = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(pack, dict) or set(pack) <= {"editor"}:
+        return None
+    return _content_digest(pack)
+
+
+def _installed_paid_digests(home: Path) -> frozenset[str]:
+    """The digests of the files ``license_gated_packs`` lists, or none when listing any of its three folders raises.
+
+    One digest per file with content, whatever order the folders list in.
+    """
+    try:
+        files = _license_gated_files(home)
     except (OSError, ValueError, RuntimeError):
         return frozenset()
+    digests = (_installed_digest(path) for path in files)
+    return frozenset(digest for digest in digests if digest is not None)
 
 
 def entry_gate(home: Path, *, now: float) -> EntryGate:
-    """Read, once for a tick's entry decisions, the license cache and the installed paid packs.
+    """Read, once for a tick's entry decisions, the license cache and the installed paid packs' content.
 
     It never raises for either: a cache that cannot be read as one holds paid
-    entries, as no cache does, and folders that cannot be listed give no
-    installed ids for this tick.
+    entries, as no cache does; an installed paid file that cannot be read
+    gives no digest, and an error while listing the folders gives none for
+    this tick.
     """
     home = Path(home)
-    return EntryGate(kb_license.read_cache(home), now, home=home, paid_pack_ids=_installed_paid_pack_ids(home))
+    return EntryGate(kb_license.read_cache(home), now, home=home, paid_digests=_installed_paid_digests(home))
 
 
 def read_sku_entitlements(home: Path) -> list[str]:
@@ -223,17 +316,25 @@ def has_sku_entitlement(home: Path, sku: str) -> bool:
     return safe in set(read_sku_entitlements(home))
 
 
-def license_gated_packs(home: Path) -> list[str]:
-    """Return the installed pack ids whose new entries the license gates."""
+def _license_gated_files(home: Path) -> list[Path]:
+    """Every ``*.json`` file in ``packs/``, ``packs/community/`` and ``packs/catalog/`` that resolves into ``packs/catalog/``.
+
+    Folder by folder, each in sorted order. Raises what listing them raises.
+    """
     home = Path(home)
-    gated: list[str] = []
+    files: list[Path] = []
     for root in (home / "packs", home / "packs" / "community", home / "packs" / "catalog"):
         if not root.is_dir():
             continue
         for path in sorted(root.glob("*.json")):
-            if path.is_file() and kb_catalog.requires_license_for(path, home) and path.stem not in gated:
-                gated.append(path.stem)
-    return sorted(gated)
+            if path.is_file() and kb_catalog.requires_license_for(path, home):
+                files.append(path)
+    return files
+
+
+def license_gated_packs(home: Path) -> list[str]:
+    """Return the installed pack ids whose new entries the license gates."""
+    return sorted({path.stem for path in _license_gated_files(home)})
 
 
 @dataclass(frozen=True)
