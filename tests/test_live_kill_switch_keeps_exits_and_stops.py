@@ -65,7 +65,9 @@ KILLED_AT = 1_700_000_000
 
 KRAKEN_KEY = "FAKE_KEY_FOR_KRAKEN_TESTS"
 KRAKEN_SECRET = "kQH5HW/8p1uGOVjbgWA7FunAmGO8lsSUXNsu3eow76sz84Q18fWxnyRzBHCd3pd5nE9qa99HAZtuZuj6F1huXg=="
-TRADE_ONLY = {"permissions": ["query-funds", "query-open-trades", "modify-trades", "close-trades"]}
+TRADE_ONLY = {
+    "permissions": ["query-funds", "query-open-trades", "modify-trades", "close-trades", "query-closed-trades"]
+}
 
 # The pack enters when close crosses above sma2 and exits when it crosses below.
 ENTRY = ("10", "10", "12")  # entry signal on bar 2 (stop 6)

@@ -21,7 +21,9 @@ from krellbot.venues.kraken import NONCE_FILENAME, KrakenVenue, RateLimitStop
 
 KEY = "FAKE_KEY_FOR_KRAKEN_SPACING_TESTS"
 SECRET = "kQH5HW/8p1uGOVjbgWA7FunAmGO8lsSUXNsu3eow76sz84Q18fWxnyRzBHCd3pd5nE9qa99HAZtuZuj6F1huXg=="
-TRADE_ONLY = {"permissions": ["query-funds", "query-open-trades", "modify-trades", "close-trades"]}
+TRADE_ONLY = {
+    "permissions": ["query-funds", "query-open-trades", "modify-trades", "close-trades", "query-closed-trades"]
+}
 
 T0_US = 1_700_000_000_000_000  # 2023-11-14T22:13:20Z in epoch microseconds
 US_PER_MS = 1_000

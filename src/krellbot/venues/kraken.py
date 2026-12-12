@@ -69,10 +69,18 @@ US_PER_S = 1_000_000
 # `GetApiKeyInfo` permissions as documented at
 # https://docs.kraken.com/api-reference/account-data/get-api-key-info.
 # The endpoint requires no extra permission: it returns the calling key's
-# own permission set. The engine accepts the key only when all four trade
-# permissions are present and no withdrawal/address-management rights are
+# own permission set. The engine accepts the key only when every required
+# permission is present and no withdrawal/address-management rights are
 # granted.
-REQUIRED_PERMISSIONS = frozenset({"modify-trades", "close-trades", "query-funds", "query-open-trades"})
+#
+# The four trade permissions.
+TRADE_PERMISSIONS = frozenset({"modify-trades", "close-trades", "query-funds", "query-open-trades"})
+# Query Closed Orders & Trades. Every snapshot reads TradesHistory. The order
+# lookups (`_lookup`, `_lookup_client_order`) read ClosedOrders whenever the
+# order is not open, so the check each order send runs first reads it too:
+# without this permission no snapshot completes and no order is sent.
+CLOSED_TRADES_PERMISSION = "query-closed-trades"
+REQUIRED_PERMISSIONS = TRADE_PERMISSIONS | {CLOSED_TRADES_PERMISSION}
 FORBIDDEN_PERMISSIONS = frozenset(
     {
         "withdraw-funds",
@@ -103,7 +111,6 @@ FORBIDDEN_PERMISSIONS = frozenset(
 # the API reference or the guide above.
 DOCUMENTED_HARMLESS_EXTRAS = frozenset(
     {
-        "query-closed-trades",
         "query-ledger",
         "export-data",
         "create-ws-token",
@@ -877,15 +884,19 @@ class KrakenVenue:
         #
         # A key that cannot probe its own permissions (invalid key,
         # permission denied) cannot be verified — refuse. A key whose
-        # permission set is missing, malformed, lacks the four required
-        # trade permissions, or grants withdrawal/address-management
-        # rights is also refused. Only a documented trade-only permission
-        # set is accepted.
+        # permission set is missing, malformed, lacks a required
+        # permission, or grants withdrawal/address-management rights is
+        # also refused. Only a documented trade-only permission set is
+        # accepted.
         #
         # Unknown permission strings fail closed so a future Kraken-added
         # token (e.g. `transfer-funds`) cannot silently make a verified
         # key partially-trusted. Each refusal subclass is still
         # `isinstance(WithdrawCapableError)` so the engine never weakens.
+        #
+        # `CLOSED_TRADES_PERMISSION` is checked last, so a key refused for
+        # anything else is refused exactly as it was before that permission
+        # was required.
         try:
             data = self._private(GET_API_KEY_INFO, {})
         except _PermissionDenied:
@@ -900,12 +911,15 @@ class KrakenVenue:
         forbidden = FORBIDDEN_PERMISSIONS & perm_set
         if forbidden:
             raise WithdrawCapableError(f"kraken key grants forbidden permissions: {sorted(forbidden)}; refused")
-        missing = REQUIRED_PERMISSIONS - perm_set
+        missing = TRADE_PERMISSIONS - perm_set
         if missing:
-            raise KeyTradeOffError(f"kraken key missing required trade permissions: {sorted(missing)}; refused")
+            raise _missing_permissions(missing)
         unknown = sorted(perm_set - ALL_KNOWN_PERMISSIONS)
         if unknown:
             raise KrakenKeyUnknownPermissionError(f"kraken key grants unrecognized permissions: {unknown}; refused")
+        missing = REQUIRED_PERMISSIONS - perm_set
+        if missing:
+            raise _missing_permissions(missing)
         return KeyPerms(can_trade=True, can_withdraw=False)
 
     # ---- internals ------------------------------------------------------
@@ -1258,6 +1272,11 @@ class KrakenVenue:
 
 class _PermissionDenied(RuntimeError):
     """Internal marker: the venue rejected a private call as not authorized."""
+
+
+def _missing_permissions(missing: Collection[str]) -> KeyTradeOffError:
+    """The ``check_key`` refusal that names the required permissions ``missing``, sorted."""
+    return KeyTradeOffError(f"kraken key missing required trade permissions: {sorted(missing)}; refused")
 
 
 def _result(payload: Any) -> dict:
