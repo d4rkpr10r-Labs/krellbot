@@ -987,7 +987,7 @@ def _diagnostic_alerts(home: Path, *, now: int, armed: list[kb_config.ArmedPack]
     from krellbot import secrets as kb_secrets
 
     try:
-        collected = alerts_app.collect(home, now=now)
+        collected = alerts_app.collect(home, now=now, read_license_cache=False)
     except Exception:  # noqa: BLE001 — diagnostics must survive an unreadable source.
         return _UNAVAILABLE
     paper_venues, paper_feeds = _diagnostic_paper_scope(armed or [], _read_journal_records(home))
