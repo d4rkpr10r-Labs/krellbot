@@ -1,17 +1,17 @@
 """A live Coinbase raise moves only the arm's own stop, and only ever up.
 
-``CoinbaseVenue.raise_linked_stop`` takes the orders the arm journaled
-(``order_coids``: its entries and its repaired stops), as Kraken's does, and
-finds the arm's stops on the pair as ``own_stops`` finds them for a cancel:
-by ``client_order_id``, an arm coid (a repaired stop) or one plus ``_stop``
-(an entry's protective stop), read in full from List Orders for the product
-and every status that is not final. It sends one Edit Order
-(``orders/edit``, the stop's ``order_id`` and the new ``stop_price``) for
-each stop of the arm's that:
+``CoinbaseVenue.raise_linked_stop`` takes the arm's orders (``order_coids``:
+its entries and its repaired stops), as Kraken's does, and finds the arm's
+stops on the pair as ``own_stops`` finds them for a cancel: by
+``client_order_id``, an arm coid (a repaired stop) or one plus ``_stop`` (an
+entry's protective stop), read in full from List Orders for the product and
+every status that is not final. It sends one Edit Order (``orders/edit``, the
+stop's ``order_id`` and the new ``stop_price``) for each stop of the arm's
+that:
 
 * is a sell whose status is ``OPEN``;
-* has its own trigger below the new price, quantized down to the product's
-  ``quote_increment``.
+* has its own trigger below the new price, rounded down to as many decimal
+  places as the product's ``quote_increment`` has.
 
 Two such stops get two edits, as Kraken amends each linked stop, lowest
 trigger first and then in order of order id, whatever order List Orders lists
@@ -29,17 +29,28 @@ pair is below the bar's stop, or none is listed, as it does for Kraken, since
 the first stop listed may be the person's. So a lower stop listed first never
 moves the arm's stop down, and a higher one never holds back its raise.
 
-The account answers as Coinbase documents List Orders, List Accounts and
-List Fills. Its Edit Order changes the named order's ``stop_price`` in place,
-keeping its ``order_id`` and ``client_order_id``, and the adapter reads only
-``success`` from the reply; nothing here checks Edit Order against the live
-API. The release gate is patched in-process (``live_capable_release``);
-``PAPER_ONLY_RELEASE`` stays True.
+The orders ``run._raise_arm_stop`` names are those the arm's journal records
+and those of the entry and stop intents the arm committed to the Outbox
+(``<home>/ops.sqlite``), whose record names the arm's venue and mode and whose
+body names its pack and pair. So a stop the tick repaired still trails when
+the process stopped after the Outbox marked it sent and before the tick's
+record named it. An exit, a hold, a paper intent, an intent of another pack,
+venue or pair, and a row that cannot be read name nothing, and a ledger that
+cannot be read leaves the raise to the orders the journal records. Any venue
+that tells its stops apart, Kraken's too, is named the same orders.
+
+The account answers as Coinbase documents List Orders, List Accounts, List
+Fills and Create Order. Its Edit Order changes the named order's
+``stop_price`` in place, keeping its ``order_id`` and ``client_order_id``, and
+the adapter reads only ``success`` from the reply; nothing here checks Edit
+Order against the live API. The release gate is patched in-process
+(``live_capable_release``); ``PAPER_ONLY_RELEASE`` stays True.
 """
 
 from __future__ import annotations
 
 import json
+import sqlite3
 import urllib.parse
 from decimal import Decimal
 from pathlib import Path
@@ -53,6 +64,9 @@ from krellbot import run
 from krellbot.config import ArmedPack, Config, save_config
 from krellbot.pack.model import Candle
 from krellbot.release_policy import PaperOnlyReleaseError
+from krellbot.run.reconcile import OwnershipIdentity
+from krellbot.storage.database import OperationalStore
+from krellbot.storage.outbox import Outbox
 from krellbot.venues.coinbase import CoinbaseVenue
 
 PACK = "coinbase-raised-stop"
@@ -68,6 +82,7 @@ THEIRS = Decimal(2)  # the size of each stop someone else rests on BTC
 COINBASE_KEY = "organizations/fake-org/apiKeys/fake-coinbase-key-001"
 COINBASE_SECRET = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXA=="
 EDIT_PATH = "/api/v3/brokerage/orders/edit"
+CREATE_PATH = "/api/v3/brokerage/orders"
 FINAL = frozenset({"FILLED", "CANCELLED", "EXPIRED", "FAILED"})
 NOT_OPEN = ("PENDING", "QUEUED", "CANCEL_QUEUED", "EDIT_QUEUED")
 RESTING = ("OPEN", *NOT_OPEN)
@@ -156,12 +171,14 @@ class _Account(FakeCoinbaseTransport):
     product and status answers that instead. List Accounts answers each
     currency's ``available_balance`` and ``hold``: a working sell holds the
     base it has left to sell, and the account holds nothing else. List Fills
-    lists none. Edit Order moves the named order's ``stop_price`` in place,
-    keeping its ``order_id`` and ``client_order_id``, and answers ``success``
-    true; it answers ``success`` false for an order it does not list, one
-    that is final, one whose order id is in ``refused_ids``, or any order
-    while ``refuse_edits`` is set. Every other POST is recorded and answered
-    as the shared fake answers it; the tests here expect none.
+    lists none. Create Order of a stop-limit GTC sell rests it as an OPEN row
+    whose ``order_id`` is ``order-<client_order_id>`` and answers that id in
+    ``success_response``. Edit Order moves the named order's ``stop_price``
+    in place, keeping its ``order_id`` and ``client_order_id``, and answers
+    ``success`` true; it answers ``success`` false for an order it does not
+    list, one that is final, one whose order id is in ``refused_ids``, or any
+    order while ``refuse_edits`` is set. Every other POST is recorded and
+    answered as the shared fake answers it; the tests here expect none.
     """
 
     def __init__(self, rows: list[dict]) -> None:
@@ -220,6 +237,20 @@ class _Account(FakeCoinbaseTransport):
         return super().get(url, headers)
 
     def post(self, url: str, body: dict, headers: dict[str, str]) -> dict:
+        stop = body.get("order_configuration", {}).get("stop_limit_stop_limit_gtc")
+        if urllib.parse.urlsplit(url).path == CREATE_PATH and stop is not None:
+            self.calls.append(
+                RecordedCall(method="POST", url=url, headers=dict(headers), body=json.loads(json.dumps(body)))
+            )
+            row = _stop_row(
+                body["client_order_id"],
+                stop["stop_price"],
+                size=Decimal(stop["base_size"]),
+                product_id=body["product_id"],
+            )
+            row["order_configuration"]["stop_limit_stop_limit_gtc"]["limit_price"] = stop["limit_price"]
+            self.rows.append(row)
+            return {"success": True, "success_response": {"order_id": row["order_id"], "product_id": row["product_id"]}}
         if not url.endswith(EDIT_PATH):
             return super().post(url, body, headers)
         self.calls.append(
@@ -804,3 +835,355 @@ def test_a_refused_edit_leaves_the_arms_stop_where_it_was_and_the_tick_carries_o
     assert account.posts() == [EDIT_PATH], "one edit, and nothing placed or cancelled after it"
     assert account.stops()[f"order-{ENTRY_STOP}"] == STOP
     assert _owned_after(arm) == QTY
+
+
+# ---- the orders the arm committed ------------------------------------------------------------
+
+IDENTITY = OwnershipIdentity(pack_id=PACK, venue="coinbase", pair=PAIR, mode="live")
+LATER_ENTRY = _coid("entry", ENTRY_BAR + 2 * H)  # an entry of a later bar whose record the journal does not have
+DROP = object()  # a field left out
+
+
+def _without_dropped(fields: dict) -> dict:
+    return {key: value for key, value in fields.items() if value is not DROP}
+
+
+def _intent(kind: str = "stop", **fields) -> str:
+    """An intent's body as ``run._dispatch_place`` commits it: the order, then the arm's pack, version and bar."""
+    body = {
+        "kind": kind,
+        "qty": str(QTY),
+        "stop": STOP,
+        "pair": PAIR,
+        "pack_id": PACK,
+        "pack_version": VERSION,
+        "bar_ts": ENTRY_BAR + H,
+        **fields,
+    }
+    return json.dumps(_without_dropped(body), separators=(",", ":"), sort_keys=True)
+
+
+def _commit(
+    home: Path,
+    coid: str,
+    body: str,
+    *,
+    mode: str | None = "live",
+    venue: str | None = "coinbase",
+    reply: bool = True,
+) -> None:
+    """Commit ``body`` under ``coid`` through the Outbox, as ``run._dispatch_place`` does.
+
+    The send reaches no venue. With ``reply`` False its reply is lost: the intent stays
+    committed and is never marked sent.
+    """
+
+    def send(_coid: str, _body: str) -> None:
+        if not reply:
+            raise OSError("the reply was lost")
+
+    outbox = Outbox(OperationalStore(home / "ops.sqlite"))
+    if reply:
+        assert outbox.dispatch(coid, body, send, mode=mode, venue=venue) == "sent"
+    else:
+        with pytest.raises(OSError):
+            outbox.dispatch(coid, body, send, mode=mode, venue=venue)
+
+
+def _write_row(home: Path, payload: str, *, kind: str = "outbox") -> None:
+    """A ledger row as it stands, whether anything can read it or not."""
+    with OperationalStore(home / "ops.sqlite").transaction() as conn:
+        conn.execute("INSERT INTO ledger (kind, payload) VALUES (?, ?)", (kind, payload))
+
+
+def _record(**fields) -> str:
+    """REPAIRED's record as the Outbox writes it once sent, with ``fields`` in place of its own."""
+    record = {"coid": REPAIRED, "body": _intent(), "sent": True, "mode": "live", "venue": "coinbase", **fields}
+    return json.dumps(_without_dropped(record))
+
+
+def _outbox_records(home: Path) -> list[dict]:
+    return [
+        json.loads(payload)
+        for _id, kind, payload in OperationalStore(home / "ops.sqlite").read_ledger()
+        if kind == "outbox"
+    ]
+
+
+def _raise_arm(home: Path, venue, new_stop: str = "7") -> None:
+    """The raise ``run.tick`` asks for, for the arm, on its own."""
+    run._raise_arm_stop(venue, home, IDENTITY, PAIR, Decimal(new_stop))
+
+
+def _the_arms_two_stops() -> _Account:
+    """The entry's stop, which the arm's journal names, and REPAIRED, which it does not: both at 6."""
+    return _Account([_entry_row(), _arms_stop("entry"), _arms_stop("repaired")])
+
+
+class _LinkedVenue:
+    """A venue that tells the arm's stops apart, as Kraken's and Coinbase's do: it keeps the orders each raise names."""
+
+    def __init__(self) -> None:
+        self.named: list[frozenset[str]] = []
+
+    def raise_linked_stop(self, pair: str, new_stop: Decimal, *, order_coids) -> None:
+        assert (pair, new_stop) == (PAIR, Decimal(7))
+        self.named.append(frozenset(order_coids))
+
+
+class _UnlinkedVenue:
+    """A venue that cannot tell the arm's stops apart, as the paper venue cannot: it only has ``raise_stop``."""
+
+    def __init__(self) -> None:
+        self.raised: list[tuple[str, Decimal]] = []
+
+    def raise_stop(self, pair: str, new_stop: Decimal) -> None:
+        self.raised.append((pair, new_stop))
+
+
+class _ProcessStopped(BaseException):
+    """The process stops here: nothing after this point of the tick runs."""
+
+
+@pytest.mark.parametrize(
+    ("bar", "close", "raised"),
+    [(3, "14", "7.00"), (4, "16", "8.00")],
+    ids=["its-bar-again", "the-next-bar"],
+)
+def test_a_repaired_stop_whose_record_was_lost_still_trails(arm, monkeypatch, bar, close, raised):
+    account = _Account([_entry_row(), _arms_stop("entry", status="CANCELLED")])
+    account.totals[BASE] = QTY  # with the arm's stop gone, its base is free
+
+    def stopped(*_args, **_kwargs) -> None:
+        raise _ProcessStopped
+
+    with monkeypatch.context() as crash:
+        crash.setattr(run, "_record_tick", stopped)
+        with pytest.raises(_ProcessStopped):
+            _tick(arm, account, "12")  # bar 3H: no stop rests, so the tick rests REPAIRED at 6, then stops
+
+    [repaired] = [record for record in _outbox_records(arm) if record["coid"] == REPAIRED]
+    assert repaired["sent"] is True, "the Outbox committed the stop, sent it and marked it sent"
+    journaled = {r["detail"].get("entry_coid") for r in kb_journal.read_records_lenient(arm) if r.get("kind") == "tick"}
+    assert journaled == {ENTRY_COID}, "no record names the stop"
+    assert account.stops()[f"order-{REPAIRED}"] == "6.00"
+
+    # Bar 3H runs again, as no record of it was written, or bar 4H runs; the pack's stop is half of ``close``.
+    _tick(arm, account, close, bar=bar)
+
+    assert account.edits() == [{"order_id": f"order-{REPAIRED}", "stop_price": raised}]
+    assert account.posts() == [CREATE_PATH, EDIT_PATH]
+    assert account.stops()[f"order-{REPAIRED}"] == raised
+
+
+@pytest.mark.parametrize("reply", [True, False], ids=["sent", "reply-lost"])
+def test_a_stop_only_its_committed_intent_names_is_raised(arm, reply):
+    _commit(arm, REPAIRED, _intent(), reply=reply)
+    account = _the_arms_two_stops()
+
+    _raise_arm(arm, _venue(account))
+
+    assert account.stops() == {f"order-{ENTRY_STOP}": "7.00", f"order-{REPAIRED}": "7.00"}
+
+
+def test_the_stop_of_an_entry_only_its_committed_intent_names_is_raised(arm):
+    _commit(arm, LATER_ENTRY, _intent("entry", bar_ts=ENTRY_BAR + 2 * H))
+    account = _Account(
+        [_entry_row(), _stop_row(LATER_ENTRY + "_stop", STOP), _stop_row("my-own-stop", "5", size=THEIRS)]
+    )
+
+    _raise_arm(arm, _venue(account))
+
+    assert account.edits() == [{"order_id": f"order-{LATER_ENTRY}_stop", "stop_price": "7.00"}]
+
+
+def test_a_committed_intent_no_order_carries_moves_nothing_else(arm):
+    _commit(arm, REPAIRED, _intent(), reply=False)  # its send never reached the venue
+    account = _Account([_entry_row(), _arms_stop("entry"), _stop_row("my-own-stop", "5", size=THEIRS)])
+
+    _raise_arm(arm, _venue(account))
+
+    assert account.edits() == [{"order_id": f"order-{ENTRY_STOP}", "stop_price": "7.00"}]
+    assert account.stops()["order-my-own-stop"] == "5"
+
+
+# Each is committed under REPAIRED's coid, so only what the row says decides whether REPAIRED moves.
+NOT_THE_ARMS = {
+    "another-pack": {"body": _intent(pack_id="another-pack")},
+    "another-pair": {"body": _intent(pair="ETH-USD")},
+    "another-venue": {"venue": "kraken"},
+    "a-paper-arm": {"mode": "paper"},
+    "a-paper-send": {"mode": "paper", "venue": None},
+    "no-mode-or-venue": {"mode": None, "venue": None},
+    "no-pack": {"body": _intent(pack_id=DROP, pack_version=DROP, bar_ts=DROP)},
+    "an-exit": {"body": _intent("exit", stop=DROP)},
+    "an-exit-hold": {"body": _intent(run.UNLINKED_SELL_KIND, stop=DROP)},
+    "a-stop-hold": {"body": _intent(run.UNLISTED_STOP_KIND, stop=DROP, order_coid=ENTRY_STOP)},
+}
+
+
+@pytest.mark.parametrize("row", sorted(NOT_THE_ARMS))
+def test_a_committed_intent_that_is_not_the_arms_entry_or_stop_moves_nothing(arm, row):
+    _commit(arm, REPAIRED, **{"body": _intent(), **NOT_THE_ARMS[row]})
+    account = _the_arms_two_stops()
+
+    _raise_arm(arm, _venue(account))
+
+    assert account.stops() == {f"order-{ENTRY_STOP}": "7.00", f"order-{REPAIRED}": STOP}
+
+
+def test_any_linked_venue_is_named_the_journals_orders_and_the_arms_committed_entries_and_stops(arm):
+    _commit(arm, REPAIRED, _intent())
+    _commit(arm, LATER_ENTRY, _intent("entry", bar_ts=ENTRY_BAR + 2 * H), reply=False)
+    for name, fields in sorted(NOT_THE_ARMS.items()):
+        _commit(arm, f"not-the-arms-{name}", **{"body": _intent(), **fields})
+    venue = _LinkedVenue()
+
+    _raise_arm(arm, venue)
+
+    assert venue.named == [frozenset({ENTRY_COID, REPAIRED, LATER_ENTRY})]
+
+
+TOO_DEEP = "[" * 100_000 + "]" * 100_000
+UNREADABLE_ROWS = {
+    "not-json": "{not json",
+    "a-list": json.dumps([REPAIRED, _intent()]),
+    "a-string": json.dumps(REPAIRED),
+    "a-number": "7",
+    "null": "null",
+    "too-deep": TOO_DEEP,
+    "no-body": _record(body=DROP),
+    "body-an-object": _record(body=json.loads(_intent())),
+    "body-not-json": _record(body="stop"),
+    "body-a-list": _record(body=json.dumps([json.loads(_intent())])),
+    "body-too-deep": _record(body=TOO_DEEP),
+    "no-coid": _record(coid=DROP),
+    "empty-coid": _record(coid=""),
+    "blank-coid": _record(coid="   "),
+    "coid-a-number": _record(coid=7),
+}
+
+
+@pytest.mark.parametrize("row", sorted(UNREADABLE_ROWS))
+def test_a_ledger_row_that_cannot_be_read_names_nothing_and_the_rest_still_count(arm, row):
+    _commit(arm, LATER_ENTRY, _intent("entry", bar_ts=ENTRY_BAR + 2 * H))
+    _write_row(arm, UNREADABLE_ROWS[row])  # after: the Outbox itself cannot read past such a row
+    venue = _LinkedVenue()
+
+    _raise_arm(arm, venue)
+
+    assert venue.named == [frozenset({ENTRY_COID, LATER_ENTRY})]
+
+
+def test_a_record_of_another_kind_than_an_intent_names_nothing(arm):
+    _write_row(arm, _record(), kind="needs_reconcile")
+    venue = _LinkedVenue()
+
+    _raise_arm(arm, venue)
+
+    assert venue.named == [frozenset({ENTRY_COID})]
+
+
+def _corrupt_ledger_page(path: Path) -> None:
+    """REPAIRED's sent intent, then the ledger table's first page overwritten."""
+    _commit(path.parent, REPAIRED, _intent())
+    conn = sqlite3.connect(path)
+    try:
+        [(root,)] = conn.execute("SELECT rootpage FROM sqlite_master WHERE name = 'ledger'").fetchall()
+        [(size,)] = conn.execute("PRAGMA page_size").fetchall()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        conn.close()
+    data = bytearray(path.read_bytes())
+    data[(root - 1) * size : root * size] = b"\xff" * size
+    path.write_bytes(bytes(data))
+
+
+def _no_ledger_table(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO schema_migrations (version) VALUES (1)")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+UNREADABLE_LEDGERS = {
+    "not-sqlite": lambda path: path.write_bytes(b"this is not a database"),
+    "a-directory": lambda path: path.mkdir(),
+    "no-ledger-table": _no_ledger_table,
+    "a-corrupt-page": _corrupt_ledger_page,
+}
+
+
+@pytest.mark.parametrize("ledger", sorted(UNREADABLE_LEDGERS))
+def test_a_ledger_that_cannot_be_read_leaves_the_raise_to_the_journals_orders(arm, ledger):
+    UNREADABLE_LEDGERS[ledger](arm / "ops.sqlite")
+    account = _the_arms_two_stops()
+
+    _raise_arm(arm, _venue(account))
+
+    assert account.stops() == {f"order-{ENTRY_STOP}": "7.00", f"order-{REPAIRED}": STOP}
+
+
+def test_a_ledger_another_writer_holds_locked_leaves_the_raise_to_the_journals_orders(arm):
+    conn = sqlite3.connect(arm / "ops.sqlite", isolation_level=None)
+    try:
+        conn.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO schema_migrations (version) VALUES (1)")
+        conn.execute("CREATE TABLE ledger (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL)")
+        conn.execute("INSERT INTO ledger (kind, payload) VALUES ('outbox', ?)", (_record(),))
+        conn.execute("BEGIN EXCLUSIVE")
+        account = _the_arms_two_stops()
+
+        _raise_arm(arm, _venue(account))
+
+        assert account.stops() == {f"order-{ENTRY_STOP}": "7.00", f"order-{REPAIRED}": STOP}
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("error", [sqlite3.OperationalError("database is locked"), PermissionError(13, "denied")])
+def test_a_ledger_read_that_fails_leaves_the_raise_to_the_journals_orders(arm, monkeypatch, error):
+    _commit(arm, REPAIRED, _intent())
+
+    def fails(_store) -> list:
+        raise error
+
+    monkeypatch.setattr(OperationalStore, "read_ledger", fails)
+    account = _the_arms_two_stops()
+
+    _raise_arm(arm, _venue(account))
+
+    assert account.stops() == {f"order-{ENTRY_STOP}": "7.00", f"order-{REPAIRED}": STOP}
+
+
+def test_without_a_ledger_the_raise_names_the_journals_orders_and_makes_none(arm):
+    venue = _LinkedVenue()
+
+    _raise_arm(arm, venue)
+
+    assert venue.named == [frozenset({ENTRY_COID})]
+    assert not (arm / "ops.sqlite").exists()
+
+
+def test_a_raise_reads_the_ledger_once_and_only_for_a_venue_that_tells_its_stops_apart(arm, monkeypatch):
+    _commit(arm, REPAIRED, _intent())
+    reads: list[Path] = []
+    read = OperationalStore.read_ledger
+
+    def counted(store) -> list:
+        reads.append(store.path)
+        return read(store)
+
+    monkeypatch.setattr(OperationalStore, "read_ledger", counted)
+
+    _raise_arm(arm, _LinkedVenue())
+    assert reads == [arm / "ops.sqlite"]
+
+    reads.clear()
+    unlinked = _UnlinkedVenue()
+    _raise_arm(arm, unlinked)
+    assert reads == []
+    assert unlinked.raised == [(PAIR, Decimal(7))]

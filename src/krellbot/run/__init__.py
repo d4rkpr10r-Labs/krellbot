@@ -58,6 +58,7 @@ import errno
 import hashlib
 import json
 import os
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -3491,16 +3492,66 @@ def _raise_arm_stop(venue_obj: Any, home: Path, identity: OwnershipIdentity, pai
     """Raise the arm's stop on ``pair`` to ``stop_price``.
 
     A venue that can tell its stops apart offers ``raise_linked_stop``: it is
-    given the orders this identity journaled and moves only a stop linked to
-    one of them, never a stop the person placed by hand. Any other venue
-    raises as before.
+    given the orders this identity journaled and those of the entry and stop
+    intents it committed (``_committed_order_coids``), and moves only a stop
+    linked to one of them, never a stop the person placed by hand. Any other
+    venue raises as before.
     """
     raise_linked = getattr(venue_obj, "raise_linked_stop", None)
     if callable(raise_linked):
         order_coids, _accounted = stop_fill_history(home, identity)
+        order_coids = order_coids | _committed_order_coids(home, identity)
         raise_linked(pair, stop_price, order_coids=frozenset(order_coids))
     else:
         venue_obj.raise_stop(pair, stop_price)
+
+
+def _committed_order_coids(home: Path, identity: OwnershipIdentity) -> set[str]:
+    """The coids of the entry and stop intents ``identity`` committed to the Outbox; for ``_raise_arm_stop``.
+
+    ``_dispatch_place`` commits each entry and repaired stop to
+    ``<home>/ops.sqlite`` before it sends it, and the ledger keeps the row,
+    so a stop is named here even when the tick's record that names it was
+    lost: the process stopped after the send and before ``_record_tick``. A
+    row counts only when its record names this identity's venue and mode,
+    and its body this identity's pack and pair and the kind ``entry`` or
+    ``stop``, as ``_dispatch_place`` writes them: an exit, a hold, a paper
+    intent and an intent of another pack, venue or pair never count. A coid
+    no order carries (a send that never reached the venue) names no stop
+    there. A row that cannot be read is skipped. A ledger that is missing or
+    cannot be read gives nothing, and none is created, so the raise names
+    only the orders the journal records: fewer stops, never another one.
+    """
+    path = Path(home) / "ops.sqlite"
+    if not path.exists():
+        return set()
+    try:
+        rows = OperationalStore(path).read_ledger()
+    except (StoreError, sqlite3.Error, OSError):
+        return set()
+    coids: set[str] = set()
+    for _row_id, kind, payload in rows:
+        if kind != "outbox":
+            continue
+        try:
+            record = json.loads(payload)
+            body = json.loads(record["body"]) if isinstance(record, dict) else None
+        except (ValueError, TypeError, KeyError, RecursionError):
+            continue  # not a record and body as the Outbox writes them
+        if not isinstance(body, dict):
+            continue
+        coid = record.get("coid")
+        if (
+            isinstance(coid, str)
+            and coid.strip()
+            and record.get("venue") == identity.venue
+            and record.get("mode") == identity.mode
+            and body.get("pack_id") == identity.pack_id
+            and body.get("pair") == identity.pair
+            and body.get("kind") in ("entry", "stop")
+        ):
+            coids.add(coid)
+    return coids
 
 
 def _fills_named_as(venue_obj: Any, fills: list, pair: str) -> tuple[list, list[str]]:

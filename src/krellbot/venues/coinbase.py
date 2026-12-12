@@ -826,37 +826,41 @@ class CoinbaseVenue:
     def raise_stop(self, pair: str, new_stop: Decimal) -> None:
         """Edit nothing: without the arm's orders, no stop on ``pair`` is proven the arm's.
 
-        The run raises through ``raise_linked_stop`` and names the orders the
-        arm journaled. A caller that cannot name them would move a stop the
-        person placed by hand, so this only applies the release gate and the
-        price check, and leaves every stop where it is: nothing is read or sent.
+        The run raises through ``raise_linked_stop`` and names the arm's
+        orders (``run._raise_arm_stop``). A caller that cannot name them would
+        move a stop the person placed by hand, so this only applies the
+        release gate and the price check, and leaves every stop where it is:
+        nothing is read or sent.
         """
         self.raise_linked_stop(pair, new_stop, order_coids=())
 
     def raise_linked_stop(self, pair: str, new_stop: Decimal, *, order_coids: Collection[str]) -> None:
         """Move each of the arm's resting sell stops on ``pair`` up to ``new_stop``, through Edit Order.
 
-        ``order_coids`` are the orders the arm journaled: its entries and its
-        repaired stops. The arm's stops are the ones ``own_stops`` finds for
-        them in one complete read of List Orders for the product and every
-        status that is not final: those whose ``client_order_id`` is one of
-        them (a repaired stop) or one of them plus ``STOP_COID_SUFFIX`` (an
-        entry's protective stop). Nothing is ever sent for any other order: a
-        stop the person placed by hand, one another arm left on the pair, or
-        one without a ``client_order_id``, wherever List Orders lists it and
-        whatever its trigger.
+        ``order_coids`` are the arm's orders as the run names them
+        (``run._raise_arm_stop``): its entries and its repaired stops, from
+        its journal and from the intents it committed. The arm's stops are
+        the ones ``own_stops`` finds for them in one complete read of List
+        Orders for the product and every status that is not final: those
+        whose ``client_order_id`` is one of them (a repaired stop) or one of
+        them plus ``STOP_COID_SUFFIX`` (an entry's protective stop). Nothing
+        is ever sent for any other order: a stop the person placed by hand,
+        one another arm left on the pair, or one without a
+        ``client_order_id``, wherever List Orders lists it and whatever its
+        trigger.
 
         Each stop of the arm's that is a sell whose status is ``OPEN``, and
-        whose own trigger is below ``new_stop`` quantized down to the
-        product's ``quote_increment``, gets one Edit Order, as Kraken's
-        ``raise_linked_stop`` amends each linked stop. Each is judged by its
-        own trigger alone, so none is ever lowered, and no other stop on the
-        pair, lower or higher, decides whether or where one moves. Any other
-        stop of the arm's stays as it is: a buy, one whose status is
-        ``PENDING``, ``QUEUED``, ``CANCEL_QUEUED``, ``EDIT_QUEUED`` or one this
-        adapter does not know, and one already at or above the new price. No
-        stop is placed here. The edits go out lowest trigger first, then in
-        order of order id, whatever order List Orders lists them in.
+        whose own trigger is below ``new_stop`` rounded down to as many
+        decimal places as the product's ``quote_increment`` has, gets one Edit
+        Order to that price, as Kraken's ``raise_linked_stop`` amends each
+        linked stop. Each is compared with that price by its own trigger
+        alone, so none is ever lowered, and no other stop's trigger decides
+        where one moves. Any other stop of the arm's stays as it is: a buy,
+        one whose status is ``PENDING``, ``QUEUED``, ``CANCEL_QUEUED``,
+        ``EDIT_QUEUED`` or one this adapter does not know, and one already at
+        or above the new price. No stop is placed here. The edits go out
+        lowest trigger first, then in order of order id, whatever order List
+        Orders lists them in.
 
         Edit Order (``EDIT_ORDER_PATH``) is sent the stop's ``order_id`` and
         the new ``stop_price``, the fields this adapter has always sent it,
