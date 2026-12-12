@@ -1540,7 +1540,7 @@ function noteSentence(note: string): string {
 }
 
 // `PaperVenue` rounds each fee down to the pair's price step on every entry,
-// exit and stop fill (`venues/paper.py`), so a small fill pays less than the
+// exit and stop fill (`venues/paper.py`), so a small fill can pay less than the
 // rate. A 0% rate has nothing to round.
 const PAPER_FEE_ROUNDING = "In paper runs each fee is rounded down to the market's price step, so a small trade can pay less.";
 

@@ -10,7 +10,7 @@
  * result. It follows the venue picked, and a late read of the matrix.
  *
  * In paper runs `PaperVenue` rounds each fee down to the market's price step
- * (`venues/paper.py`), so a small trade pays less than the rate: the line
+ * (`venues/paper.py`), so a small trade can pay less than the rate: the line
  * says so, except at 0%, where nothing rounds.
  *
  * Where there is no figure to show, it shows none: a venue the engine lists

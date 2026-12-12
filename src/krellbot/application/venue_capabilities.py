@@ -67,7 +67,7 @@ whether a key is stored.
 
 ``fee_assumption`` is the taker rate the paper engine applies to every
 simulated buy and sell on the venue (``PaperVenue`` rounds each fee down to
-the pair's price step, so a small fill pays less), and the rate research
+the pair's price step, so a small fill can pay less), and the rate research
 assumes when a backtest sets none of its own: the venue's entry in
 ``application.paper._PAPER_TAKER_BPS``. Its copies in ``venues.paper`` and
 ``run``, and research's default fee, agree with it on every venue it lists
