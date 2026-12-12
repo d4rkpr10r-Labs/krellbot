@@ -172,14 +172,31 @@ in the same way. The closed candles are stored under
 
 These tables list every host written in Krellbot's code that it can
 contact, grouped by what starts the contact. Only the rows that say so are
-telemetry. A test (`tests/test_telemetry_doc_lists_every_egress_host.py`)
-compares the tables with the code. It fails when a table leaves out a host
-the code can reach, or names one no code reaches. It reads the hosts
-written in the code: inside an address, on their own when they end in a
-domain it knows, and joined into an address from the code's own text. A
-host spelled any other way, such as one the code puts together while it
-runs, would escape it. Hosts you type in yourself are not in the code: see
+telemetry. Hosts you type in yourself are not in the code: see
 [Hosts you choose](#hosts-you-choose).
+
+A test (`tests/test_telemetry_doc_lists_every_egress_host.py`) compares the
+tables with the code. It fails when a table leaves out a host the code can
+reach, or names one no code reaches. It compares which hosts the tables
+name, not which row names them, and it reads only a table column whose
+heading contains "host". It also fails on a host written in `src/krellbot`,
+outside docstrings, that it cannot trace to a request the code makes,
+unless it is a loopback name or the test itself names it, as a host never
+contacted or as a string that only looks like a host. It finds a written
+host in three ways: in a string, inside an address whose scheme is a
+lower-case `http://` or `https://`; as a string that is a host name on its
+own, in a top-level domain it knows; and as the host of an address the
+code builds with an f-string, `+`, `.format` or `%` that starts with a
+literal `http://` or `https://`, from literal text and the module's own
+string constants. Such an address built around a host the code holds only
+while it runs fails the test unless the test names where that host comes
+from. A host written any other way escapes it: in a bytes literal; after a
+scheme that is not all lower case, in a plain string; with the scheme split
+across two strings; as a bare name in a top-level domain it does not know,
+or with a port; as a bare IP address; read from a file; or put together
+while the code runs, from parts it holds only then, by `urlunsplit`,
+`urljoin` or anything else that does not start with a literal `http://` or
+`https://`.
 
 Unless a row says otherwise, a request follows a redirect its host answers
 with, to whatever host the redirect names. A POST is sent on as a GET
@@ -293,7 +310,7 @@ before it reads a key.
 | `krellbot doctor` | `api.kraken.com` | `GET /0/public/Time`, to check this computer's clock. No key. |
 | `krellbot keys check <venue>` | `api.kraken.com`, `api.coinbase.com` | For Kraken or Coinbase, a request signed with the key Krellbot reads for that exchange, asking what the key may do. For any other exchange, nothing is sent. |
 | `krellbot setup <license key>` | `krellbot.dev` | The license key, to check it and download the catalogue. |
-| `krellbot list`, `show`, `search` and `run`, when an older install saved a license key in `~/.krellbot/state.json` | `krellbot.dev`, then `krellbot.pages.dev` if that does not answer | The license key, to check it. |
+| `krellbot list`, `show`, `search` and `run`, when an older install saved a license key in `~/.krellbot/state.json` | `krellbot.dev`, then `krellbot.pages.dev` if `krellbot.dev` gives no answer the check can use (see [Hosts you choose](#hosts-you-choose)) | The license key, to check it. |
 | `krellbot run <pack>` for a catalogue pack, when `~/.krellbot/state.json` still holds a Kraken key | `demo-futures.kraken.com` | One public `GET /derivatives/api/v3/tickers`, with no key. No order is sent and no redirect is followed. |
 | `krellbot community install <id>` | `raw.githubusercontent.com` | As for community packs above. `krellbot community list` reads only this computer. |
 | `krellbot mcp`, when a local MCP client calls Krell's tools | `api.hollaex.com`, `api.hyperliquid.xyz`, every candles host in the first table, `external-api.kalshi.com`, `gamma-api.polymarket.com` | The same requests as `load_candles`, `prediction_markets` and `prediction_market` in the workstation, with no card to confirm from Krellbot: the MCP client decides whether to ask you first. No key, no account. The Kalshi and Polymarket requests follow no redirect. |
@@ -310,8 +327,11 @@ set it:
 - The older license check of `krellbot list`, `show`, `search` and `run`
   tries `KRELLBOT_API` whatever its scheme, plain `http://` included, then an
   address saved in `~/.krellbot/api-base`, then `krellbot.dev`, then
-  `krellbot.pages.dev`. It sends the license key to each in turn and stops
-  at the first that answers.
+  `krellbot.pages.dev`. It sends the license key to each in turn until one
+  answers with JSON, or with an error whose JSON body gives a `status`.
+  After any other error, an answer that is not JSON, or no answer at all, it
+  sends the key to the next. If none answers that way, the command prints
+  "License check failed" and stops.
 - A custom OpenAI- or Anthropic-compatible endpoint, or a model on this
   computer, for Krell.
 - The SMTP server you set for email alerts. Once email alerts are on, the

@@ -64,10 +64,10 @@ order and stops at the first place that has one:
    names the exchange.
 
 The Exchange step in the workstation (the key form under Settings →
-**Exchange keys**, which the live-ready path below also shows) reads the
-keychain only: the status and balances it shows come from the keychain
-entry, whatever the environment holds. With an override set, the Exchange
-step can show one key while the live path uses another.
+**Exchange keys**, which the live-ready path below also shows for Kraken)
+reads the keychain only: the status and balances it shows come from the
+keychain entry, whatever the environment holds. With an override set, the
+Exchange step can show one key while the live path uses another.
 
 An older install kept a Kraken key in `$KRELLBOT_HOME/state.json`
 (`kraken_key` and `kraken_secret`). Most `krellbot` commands, including
@@ -88,14 +88,31 @@ do not check that the backend is a native keychain, and they do not check
 the key. With `--delete-file`, `krellbot keys add` then empties the file,
 writes zeros into it and deletes it. Because the file is emptied first,
 the zeros go into an empty file instead of over the key, and the key can
-stay readable on the disk.
+stay readable on the disk. If that file held a key you trade with, delete
+that key at the exchange and create a new one.
 
 The environment variables and the keyfile are a developer override, not a
 place to keep a key you trade with. A key in a file or in the environment
 can be read by other programs running as you: any of them can open a file
 you can open, and every program started from that shell inherits its
-environment. When the workstation sees an override set for an exchange,
+environment. A native keychain does not hide a key from every program
+running as you either: such a program may still be able to read the entry.
+What keeping the key there adds is that it is not in a plain file, not in
+a shell's environment and not in `$KRELLBOT_HOME`, which a Krellbot backup
+copies. When the workstation sees an override set for an exchange,
 Settings → **This computer** names it.
+
+`krellbot backup create` and the workstation's home export
+(**Download home backup** in Operations) copy every regular file in
+`$KRELLBOT_HOME` into their archive, except the live grant file
+`live-authorization.json`, anything in a folder named `logs`, and files
+whose names end in `.lock`, `.bak`, `-wal`, `-shm` or `-journal`. The only
+content they look for is a PEM private key or a `kb_live_` token: if one of
+those files holds either, they write no archive at all. A key in any other
+form goes into the archive with the file that holds it: a Kraken key in a
+keyfile kept there, for example, or the key an older install left in
+`state.json` when `krellbot backup create` runs before that key has been
+moved out. Keep a keyfile outside `$KRELLBOT_HOME`.
 
 ### Where a key is sent
 
@@ -107,9 +124,9 @@ request to krellbot.dev or to an AI provider. The requests are listed in
 - Kraken: the key goes in the `API-Key` header and the request's
   signature in `API-Sign`. The secret only signs the request; it is not
   sent.
-- Coinbase: each request carries a token that names the key and that one
-  request's method and path, is valid for two minutes and is signed with
-  the private key. The private key is not sent.
+- Coinbase: each signed request carries a token that names the key and
+  that one request's method and path, is valid for two minutes and is
+  signed with the private key. The private key is not sent.
 
 These requests follow a redirect, and their headers go with it. If
 `api.kraken.com` or `api.coinbase.com` ever answered one of them with a
@@ -229,13 +246,14 @@ build**.
 
 ## Unknown permissions are fail-closed
 
-`krellbot doctor` only reports `trade` and `withdraw` after a real
-permission probe ran. Without a probe, the dashboard and the doctor
-treat the key's permissions as unknown and refuse to mark
-`trading_ready = True`. The key may come from the keychain or from a
-developer override (see [Where a key is read from](#where-a-key-is-read-from));
-its presence alone cannot satisfy a green readiness light until the probe
-runs.
+`krellbot doctor` reports only whether a key for each exchange can be
+read, as `present` or `absent`. It sends no permission check, so it never
+reports what a key may do, and the `trading_ready` it prints is always
+false: it needs, among other things, a key that a permission check found
+can trade and cannot withdraw. The key the doctor finds may come from the
+keychain or from a developer override (see
+[Where a key is read from](#where-a-key-is-read-from)). `krellbot keys
+check <exchange>` asks Kraken or Coinbase what a key may do.
 
 ## Where the workstation talks
 
@@ -269,13 +287,15 @@ SameSite=Strict session cookie and a CSRF token.
 
 ## First-run wizard and trust screen
 
-The web workstation exposes the live-ready path on Workspace home
-(Advanced → **Live-ready path**): Welcome, Security (trust snapshot),
-Exchange (trade-only probe), and Live state. Welcome and Security are
-read-only; the Exchange step accepts a key and secret in one
-credential-bearing `POST /api/v1/keys/{venue}`, probes the selected
-venue, then stores only a trade-only pair in the native keychain.
-No wizard step asks for a license token. The Security step renders
+The web workstation shows the live-ready path under Settings →
+**Paper & safety**, in the panel "Exchange keys and trading permissions":
+Welcome, Security (trust snapshot), Exchange (trade-only probe of a Kraken
+key), and Live state. Welcome and Security are read-only; the Exchange
+step is the Kraken key form from Settings → **Exchange keys**, which
+accepts a key and secret in one credential-bearing
+`POST /api/v1/keys/{venue}`, checks the key with Kraken, then stores only
+a trade-only pair in a native keychain. No wizard step asks for a license
+token. The Security step renders
 the local trust posture from `trust_snapshot()` (also served as
 `GET /api/v1/trust`): the detected keychain backend class, the
 resolved `$KRELLBOT_HOME` path and POSIX mode, the loopback bind,
@@ -289,12 +309,13 @@ banner names `krellbot doctor` as the next CLI action. A null backend
 is never reported as a green check. The "Key permissions" line on
 the Security step is a REQUIREMENT statement ("Trade-only permission
 required, withdraw permission never granted. No exchange key is
-probed from this page."), not a validated connection — the Security
-step does not probe a key. The Exchange POST does.
+probed from the Security step."), not a validated connection — the
+Security step does not probe a key. The Exchange POST does.
 
 The wizard's Welcome step states three truthful things: the engine
 is free and open-source, exchange keys are stored locally and not sent to
-krellbot.dev, and official packs are optional and recommended.
+krellbot.dev, and you can run a paper strategy without an exchange account
+or a paid pack.
 
 The Live state step keeps **paper-only release** and **live grant** as
 separate rails: while `PAPER_ONLY_RELEASE` is True, a grant file (or a
