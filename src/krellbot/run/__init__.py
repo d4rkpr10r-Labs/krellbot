@@ -47,7 +47,8 @@ live arm is saved and before a live intent is committed, and when a live
 tick sees the arm's position or resting stop. A build that cannot manage the
 marker (older, or paper-only) is read-only for live state: ``tick`` skips
 live arms before any venue call and settles no live intent, live arm and
-close refuse at the live gate, ``disarm_pack``, ``reconcile_intents`` and
+close refuse at the live gate, ``remove_armed`` (so ``disarm_pack`` and the
+workstation's live Stop), ``reconcile_intents`` and
 ``resolve_order_by_operator`` refuse, and no live record is rewritten. The
 tick prints the guard's message, which names the build to reinstall and says
 the stop resting at the venue stays there. Paper runs carry on.
@@ -411,6 +412,64 @@ def arm_pack(
     return 0
 
 
+# What ``remove_armed`` did with the record on a venue and pair.
+REMOVE_DISARMED = "disarmed"
+REMOVE_NOT_ARMED = "not_armed"
+REMOVE_OTHER_MODE = "other_mode"
+REMOVE_LIVE_REFUSED = "live_refused"
+REMOVE_ARMED_AGAIN = "armed_again"
+
+
+@dataclass(frozen=True)
+class Removal:
+    """What ``remove_armed`` did: ``code`` is one of the ``REMOVE_*`` codes above.
+
+    ``armed`` is the record the removal read (``None`` when nothing was armed
+    there): the one removed, or the one that refused it. ``detail`` is the
+    guard's words for ``live_refused`` and the conflict's for ``armed_again``.
+    """
+
+    code: str
+    armed: kb_config.ArmedPack | None = None
+    detail: str = ""
+
+
+def remove_armed(home: Path, *, venue: str, pair: str, mode: str | None = None) -> Removal:
+    """Remove the armed record on ``venue`` ``pair`` from config.json: the step every disarm of a run shares.
+
+    It reads the first record on the market, as ``kb_config.find_armed`` does.
+    With ``mode``, a market holding any record of another mode is left as it
+    is (``other_mode``): the stored record decides, never the caller. When
+    that first record is live, a build that cannot manage the home's live
+    state removes nothing (``live_refused``, with ``live_marker.guard``'s
+    words). Otherwise every record on the market is removed in one save, and
+    when another writer armed it again meanwhile nothing is written
+    (``armed_again``).
+
+    It takes no lock, sends nothing to a venue and does not list the venue's
+    live state again: after a live removal the caller runs
+    ``_settle_live_state``, once it holds no lock on the venue.
+    """
+    config = kb_config.load_config(home)
+    found = kb_config.find_armed(config, venue, pair)
+    if found is None:
+        return Removal(REMOVE_NOT_ARMED)
+    if mode is not None:
+        other = next((a for a in config.armed if a.venue == venue and a.pair == pair and a.mode != mode), None)
+        if other is not None:
+            return Removal(REMOVE_OTHER_MODE, other)
+    if found.mode == "live":
+        guard = live_marker.guard(home)
+        if guard.blocked:
+            return Removal(REMOVE_LIVE_REFUSED, found, guard.message(venue))
+    config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
+    try:
+        kb_config.save_config(home, config)
+    except kb_config.ConfigConflict as exc:
+        return Removal(REMOVE_ARMED_AGAIN, found, str(exc))
+    return Removal(REMOVE_DISARMED, found)
+
+
 def disarm_pack(
     *,
     venue: str,
@@ -422,26 +481,22 @@ def disarm_pack(
     A live record is never removed by a build that cannot manage the home's
     live state (``storage.live_marker``). After a live disarm, a build that
     can manage it lists the venue's live state again, so the marker clears
-    once nothing live remains there.
+    once nothing live remains there. The workstation's live Stop
+    (``application.paper.stop_live_run``) removes a live record through the
+    same ``remove_armed``.
     """
     home = Path(home) if home is not None else kb_paths.home()
-    config = kb_config.load_config(home)
-    found = kb_config.find_armed(config, venue, pair)
-    if found is None:
+    removal = remove_armed(home, venue=venue, pair=pair)
+    if removal.code == REMOVE_LIVE_REFUSED:
+        print(f"live refused: {removal.detail}", flush=True)
+        return 1
+    if removal.code == REMOVE_ARMED_AGAIN:
+        print(f"not disarmed: {removal.detail}", flush=True)
+        return 1
+    if removal.code != REMOVE_DISARMED or removal.armed is None:
         print(f"not armed: {venue} {pair}", flush=True)
         return 1
-    if found.mode == "live":
-        guard = live_marker.guard(home)
-        if guard.blocked:
-            print(f"live refused: {guard.message(venue)}", flush=True)
-            return 1
-    config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
-    try:
-        kb_config.save_config(home, config)
-    except kb_config.ConfigConflict as exc:
-        print(f"not disarmed: {exc}", flush=True)
-        return 1
-    if found.mode == "live":
+    if removal.armed.mode == "live":
         _settle_live_state(home, venue)
     print(f"disarmed {venue} {pair}", flush=True)
     return 0

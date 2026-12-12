@@ -32,8 +32,13 @@ Command contracts:
     stored armed record and refuse with `stored_mode_not_paper` when its
     `mode` is not `paper`. The caller payload does not influence the
     stored-mode check; a missing `mode` or a `mode: paper` payload still
-    refuses when the stored record is live. Live authority stays in the
-    legacy CLI path.
+    refuses when the stored record is live. No `PaperService` method
+    changes a live record.
+  * `stop_live_run`, beside the service, is Run's Stop on a live arm (the
+    workstation's `live.disarm`): it removes the stored live record as
+    `run.disarm_pack` does, refuses a record that is not live with
+    `stored_mode_not_live`, sends nothing to the exchange and leaves the
+    same `disarm` receipt, with the live mode.
   * `arm` may carry a daily loss limit (`daily_loss_limit_pct`, M28.31). It
     is validated before any write, set in the same paper command transaction
     as the arm, and an arm whose limit cannot be set is rolled back. Without
@@ -4239,7 +4244,7 @@ class PaperService:
 
             # F01: paper commands read the stored record's mode and refuse to
             # mutate a non-paper target. The caller payload does not override
-            # this check; live authority stays in the legacy CLI path.
+            # this check; a live run is stopped by ``stop_live_run``.
             if armed.mode != "paper":
                 return refuse(
                     CODE_STORED_MODE_NOT_PAPER,
@@ -4788,6 +4793,146 @@ class PaperService:
             revision_before=revision,
             revision_after=revision,
         )
+
+
+# ---- the workstation's live Stop ----------------------------------------------------
+
+# A live Stop refused because the stored record on the market is not live, or
+# because another writer armed the market again while it was being stopped.
+CODE_STORED_MODE_NOT_LIVE = "stored_mode_not_live"
+CODE_ARMED_AGAIN = "armed_again"
+_LIVE_STOP_TICK_RUNNING = "A check is running for this market right now. Try again in a moment."
+_LIVE_STOP_BUSY = "Another command is changing this run right now. Try again in a moment."
+
+
+def stop_live_run(
+    home: Path,
+    *,
+    venue: str,
+    pair: str,
+    correlation_id: str = "",
+    clock: Callable[[], float] | None = None,
+) -> CommandResultV1:
+    """Run's Stop on a live arm (the workstation's ``live.disarm``): remove the record, send nothing.
+
+    It does what ``run.disarm_pack`` does for a live record, through the same
+    ``run.remove_armed``: a build that cannot manage the home's live state
+    refuses with the guard's words (``live_state_needs_newer_build``);
+    otherwise the record is removed unless another writer armed the market
+    again meanwhile (``armed_again``), and then the venue's live state is
+    listed again (``run._settle_live_state``), so the marker keeps what still
+    holds it. The stored record decides: a market holding any record that is
+    not live is refused (``stored_mode_not_live``), whatever the request says.
+
+    The venue's ``TickLock`` is taken first, without waiting, as Close
+    position takes it (``tick_running`` while a check runs there), then the
+    paper command lock (``config_busy`` when another command holds it past
+    its deadline). So no tick, close or second stop runs on the venue while
+    the record is read and removed, and the settle runs once both are
+    released. The kill switch does not hold a stop back: stopping trades
+    nothing.
+
+    Nothing reaches a venue: no order is sent, cancelled or placed, and a
+    position the run holds and the stop resting at the exchange stay there.
+    Unresolved live orders, a held stop sale, an unfinished stop cancel and
+    the journal stay for a live check or the operator. Each answer for a
+    known venue leaves one ``disarm`` receipt, as a paper stop does, with the
+    mode of the record it acted on (``live`` when there is none), so the
+    paper ledger never reads it as a paper run's end. A venue Krellbot does
+    not know is refused before anything is read or written.
+
+    Not a ``PaperService`` method, so an agent's paper tools never reach it.
+    """
+    from krellbot import run as kb_run
+    from krellbot.run.lock import TickLock
+    from krellbot.storage import live_marker
+
+    home = Path(home)
+    now = clock or _now_seconds_default
+    rev_before = _revision(home)
+
+    # A venue name is a lock file's name below: only a known, plain one goes on.
+    if not _names_a_market(venue):
+        return PaperService._refusal(
+            CODE_UNKNOWN_VENUE, "Unknown venue. Nothing was changed.", correlation_id, rev_before
+        )
+
+    def receipt(armed: kb_config.ArmedPack | None, outcome: str, code: str, values: dict[str, object]) -> None:
+        _append_paper_command_receipt(
+            home,
+            ts=int(now()),
+            command=COMMAND_DISARM,
+            mode=armed.mode if armed is not None else "live",
+            venue=armed.venue if armed is not None else venue,
+            pair=armed.pair if armed is not None else pair,
+            pack_id=armed.pack_id if armed is not None else None,
+            values=values,
+            outcome=outcome,
+            code=code,
+        )
+
+    def stored() -> kb_config.ArmedPack | None:
+        """The record on the market, read without a lock, for a refusal's receipt."""
+        try:
+            return kb_config.find_armed(kb_config.load_config(home), venue, pair)
+        except (OSError, ValueError):
+            return None
+
+    def refuse(code: str, message: str, armed: kb_config.ArmedPack | None) -> CommandResultV1:
+        receipt(armed, OUTCOME_REFUSED, code, _NO_ARM_ENDED)
+        return PaperService._refusal(code, message, correlation_id, rev_before)
+
+    tick_lock = TickLock(home, venue)
+    if not tick_lock.acquire():
+        return refuse(CODE_TICK_RUNNING, _LIVE_STOP_TICK_RUNNING, stored())
+    try:
+        with kb_config._paper_command_transaction(home) as acquired:
+            if not acquired:
+                return refuse(CODE_CONFIG_BUSY, _LIVE_STOP_BUSY, stored())
+            removal = kb_run.remove_armed(home, venue=venue, pair=pair, mode="live")
+            stopped = removal.armed
+            if removal.code == kb_run.REMOVE_OTHER_MODE:
+                paper = stopped is not None and stopped.mode == "paper"
+                kind = "a paper run, not a live one" if paper else "not a live run"
+                return refuse(CODE_STORED_MODE_NOT_LIVE, f"This run is {kind}. Nothing was changed.", stopped)
+            if removal.code == kb_run.REMOVE_LIVE_REFUSED:
+                return refuse(
+                    live_marker.CODE_LIVE_READ_ONLY, f"The live run was not stopped. {removal.detail}", stopped
+                )
+            if removal.code == kb_run.REMOVE_ARMED_AGAIN:
+                return refuse(
+                    CODE_ARMED_AGAIN,
+                    "This run was armed again while it was being stopped. Nothing was changed.",
+                    stopped,
+                )
+            if removal.code != kb_run.REMOVE_DISARMED or stopped is None:
+                return refuse(CODE_NOT_ARMED, "No run is armed on this market, so there was nothing to stop.", None)
+            # The receipt lands inside the locks, in the order the changes did, and names the arm it ended.
+            receipt(
+                stopped,
+                OUTCOME_APPLIED,
+                CODE_DISARMED,
+                {"armed_at_ts": int(stopped.armed_at_ts), "pack_version": stopped.pack_version or None},
+            )
+    finally:
+        tick_lock.release()
+
+    # As ``run.disarm_pack`` does after a live disarm, once no lock is held: the settle takes the tick lock itself.
+    kb_run._settle_live_state(home, venue)
+    return CommandResultV1(
+        schema_version=SCHEMA_VERSION,
+        correlation_id=correlation_id,
+        code=CODE_DISARMED,
+        ok=True,
+        message=(
+            f"Stopped the live run on {stopped.venue} {stopped.pair}. Nothing was sent to the exchange: a position "
+            "the run holds there stays open and its stop stays resting there, until you close the position and "
+            "cancel the stop on the exchange."
+        ),
+        effect="changed",
+        revision_before=rev_before,
+        revision_after=_revision(home),
+    )
 
 
 # ---- M30.5: next-entry size preview (read-only) --------------------------------
