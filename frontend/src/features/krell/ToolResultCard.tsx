@@ -259,7 +259,7 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
     "agent_change_not_allowed",
     {
       why: "Your settings don't let Krell make this kind of change.",
-      next: `Do it yourself in Run, or allow Krell under Changes agents may make to paper strategies in ${AGENT_LIMITS}.`,
+      next: `If the strategy runs on paper, do it yourself in Run, or allow Krell under Changes agents may make to paper strategies in ${AGENT_LIMITS}.`,
     },
   ],
   ["agent_arm_unverified", { why: "Krellbot couldn't check or finish this arm, so it stopped it again.", next: ASK_AGAIN }],
@@ -378,7 +378,7 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
   ],
   ["not_armed", { why: "Nothing is armed on that venue and pair.", next: "See what's running in Run, then ask Krell again." }],
   ["invalid_request", { why: "Krellbot's paper service turned this request down.", next: "Open Details for its reason, then ask Krell to try again." }],
-  ["config_busy", { why: "Another change to your paper strategies was in progress.", next: "Wait a moment, then ask Krell to try again." }],
+  ["config_busy", { why: "Another change to your armed strategies was in progress.", next: "Wait a moment, then ask Krell to try again." }],
   ["kill_switch_engaged", { why: "The kill switch is on, so nothing can be armed.", next: "Check the kill switch in Operations." }],
   ["invalid_balance", { why: "The paper balance has to be more than zero.", next: "Ask Krell to arm it with a balance above zero." }],
   ["invalid_loss_limit", { why: "The daily loss limit has to be a percent above 0 and at most 100.", next: "Ask Krell to use a limit in that range." }],
@@ -389,7 +389,7 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
       next: "Stop paper runs you no longer need in Run to free their cash, then ask Krell again.",
     },
   ],
-  ["already_armed", { why: "A strategy is already armed on that venue and pair.", next: "Stop that paper run in Run first, or ask Krell for another pair." }],
+  ["already_armed", { why: "A strategy is already armed on that venue and pair.", next: "If it's a paper run, stop it in Run first, or ask Krell for another pair." }],
   [
     "minimum_not_met",
     {

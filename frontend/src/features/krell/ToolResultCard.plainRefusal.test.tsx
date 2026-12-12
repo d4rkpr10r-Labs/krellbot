@@ -285,6 +285,30 @@ describe("A refused card speaks plainly", () => {
     for (const text of texts) for (const claim of releaseClaims) expect(text).not.toMatch(claim);
   });
 
+  it("calls a run paper only where the engine checked that it is on paper", () => {
+    // These codes are decided without reading the stored mode: `already_armed` by venue and pair
+    // (`config.find_armed`), `agent_change_not_allowed` by the agent limits before the tool's own
+    // mode check, and `config_busy` by a lock every armed-record change takes. A live run there
+    // cannot be stopped from Run. `kill_switch_engaged` names no mode: the kill switch refuses a
+    // paper arm and, at the live gate (`live_gate.check_live_send`), a live arm too.
+    expect(plainRefusal("already_armed")).toEqual({
+      why: "A strategy is already armed on that venue and pair.",
+      next: "If it's a paper run, stop it in Run first, or ask Krell for another pair.",
+    });
+    expect(plainRefusal("agent_change_not_allowed")).toEqual({
+      why: "Your settings don't let Krell make this kind of change.",
+      next: "If the strategy runs on paper, do it yourself in Run, or allow Krell under Changes agents may make to paper strategies in Settings → Agents & limits.",
+    });
+    expect(plainRefusal("config_busy")).toEqual({
+      why: "Another change to your armed strategies was in progress.",
+      next: "Wait a moment, then ask Krell to try again.",
+    });
+    expect(plainRefusal("kill_switch_engaged")).toEqual({
+      why: "The kill switch is on, so nothing can be armed.",
+      next: "Check the kill switch in Operations.",
+    });
+  });
+
   it("knows no code the engine does not send", () => {
     const codes = new Set(cardCodes());
     for (const code of plainRefusalCodes()) expect(codes.has(code), `${code} is not a refusal the engine sends`).toBe(true);
