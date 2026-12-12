@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import threading
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -279,9 +280,29 @@ def test_the_route_reads_no_key_grant_network_or_venue(
 
         return tripped
 
+    # The request runs on a fresh event loop. On Windows its self-pipe is ``socket.socketpair()``,
+    # which there connects two loopback sockets of its own: only a connect made inside it goes through.
+    real_socketpair = socket.socketpair
+    real_connect = socket.socket.connect
+    connect_tripwire = tripwire("socket.connect")
+    pairing: set[int] = set()
+
+    def socketpair(*args, **kwargs):
+        pairing.add(threading.get_ident())
+        try:
+            return real_socketpair(*args, **kwargs)
+        finally:
+            pairing.discard(threading.get_ident())
+
+    def connect(sock, *args, **kwargs):
+        if threading.get_ident() in pairing:
+            return real_connect(sock, *args, **kwargs)
+        return connect_tripwire(sock, *args, **kwargs)
+
     for name in ("get_password", "set_password", "delete_password"):
         monkeypatch.setattr(fresh_keyring, name, tripwire(f"keyring.{name}"))
-    monkeypatch.setattr(socket.socket, "connect", tripwire("socket.connect"))
+    monkeypatch.setattr(socket, "socketpair", socketpair)
+    monkeypatch.setattr(socket.socket, "connect", connect)
     monkeypatch.setattr(socket, "create_connection", tripwire("socket.create_connection"))
     monkeypatch.setattr(socket, "getaddrinfo", tripwire("socket.getaddrinfo"))
     for venue_class in (KrakenVenue, CoinbaseVenue, PaperVenue):

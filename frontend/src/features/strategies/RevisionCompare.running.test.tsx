@@ -7,7 +7,7 @@
  * changes a run, paper or live; a live run's revision is shown with no
  * action and without suggesting the change applies by itself.
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LibraryClient, OwnedDraftSummary, OwnedRevisionBytes, RunningRevision } from "./libraryClient";
 import { RevisionCompare, changeTakesEffect } from "./RevisionCompare";
@@ -186,15 +186,22 @@ describe("RevisionCompare — the draft against the revision that runs now", () 
     expect(within(details).getByTestId("revision-compare-running-details-draft").textContent).toBe(DRAFT_ID);
   });
 
-  it("names no revision when what runs is not a saved revision", async () => {
+  it("says it couldn't match the run to a saved revision when the API names none", async () => {
     const client = clientWith([run({ revision_id: null, reason: "not a saved revision" })]);
     renderCompare(client);
     openRunning();
 
     const unsaved = await screen.findByTestId("revision-compare-running-unsaved");
     expect(unsaved.textContent).toBe(
-      "What runs on Kraken · SUI/USD is not a saved revision, so this revision can't be compared with it.",
+      "Krellbot couldn't match what runs on Kraken · SUI/USD to a saved revision, so this revision can't be " +
+        "compared with it.",
     );
+    const value = within(screen.getByTestId("revision-compare-running-details")).getByText(
+      "couldn't match it to a saved revision",
+    );
+    expect(value.previousElementSibling?.textContent).toBe("Running revision");
+    // A null can also mean the store couldn't be read: never claim the run trades an unsaved file.
+    expect(screen.getByTestId("revision-compare").textContent ?? "").not.toContain("not a saved revision");
     expect(screen.queryByTestId("revision-compare-running-change")).toBeNull();
     expect(client.getJson).not.toHaveBeenCalled();
   });
@@ -224,10 +231,10 @@ describe("RevisionCompare — the draft against the revision that runs now", () 
     openRunning();
     await waitFor(() => expect(screen.getAllByTestId("revision-compare-running-change").length).toBe(6));
 
-    expect(screen.getByTestId("revision-compare-running-mode").textContent).toBe(
-      "Running live on Kraken · SUI/USD. Nothing here changes the live run. To run live there, this revision must " +
-        "be armed live after that run is disarmed, with an unexpired live authorization for that venue and pair.",
-    );
+    const mode = screen.getByTestId("revision-compare-running-mode").textContent ?? "";
+    expect(mode).toBe("Running live on Kraken · SUI/USD. Nothing here changes the live run.");
+    // No steps to run it live: this build has no surface that disarms a live run or arms one.
+    expect(mode).not.toContain("armed live");
     const region = screen.getByTestId("revision-compare");
     const buttons = within(region)
       .getAllByRole("button")
@@ -280,6 +287,47 @@ describe("RevisionCompare — the draft against the revision that runs now", () 
       "timeframe",
     );
     expect(client.getJson).toHaveBeenCalledWith(OTHER_RUNNING_ID);
+  });
+
+  it("keeps the run picked last when an earlier pick's comparison finishes after it", async () => {
+    const client = clientWith([
+      run({ venue: "coinbase", pair: "SUI-USD", mode: "live", revision_id: OTHER_RUNNING_ID }),
+      run(),
+    ]);
+    const readNow = client.getJson.getMockImplementation() as (id: string) => Promise<OwnedRevisionBytes>;
+    let finishLive: (bytes: OwnedRevisionBytes) => void = () => undefined;
+    client.getJson.mockImplementation((revisionId: string) =>
+      revisionId === OTHER_RUNNING_ID
+        ? new Promise<OwnedRevisionBytes>((resolve) => {
+            finishLive = resolve;
+          })
+        : readNow(revisionId),
+    );
+    renderCompare(client);
+    openRunning();
+    // The live Coinbase run is picked first and its comparison is still reading.
+    await waitFor(() => expect(client.getJson).toHaveBeenCalledWith(OTHER_RUNNING_ID));
+    expect(screen.getByTestId("revision-compare-running-diff-loading")).toBeTruthy();
+
+    const pick = screen.getByTestId("revision-compare-running-pick") as HTMLSelectElement;
+    fireEvent.change(pick, { target: { value: pick.options[1].value } });
+    await waitFor(() => expect(screen.getAllByTestId("revision-compare-running-change").length).toBe(6));
+
+    // The live run's comparison finishes last, with a pack that differs from the paper run's.
+    await act(async () => {
+      finishLive({
+        revision_id: OTHER_RUNNING_ID,
+        state: "validated",
+        bytes: JSON.stringify({ ...runningPack, timeframe: "4h" }),
+      });
+    });
+
+    expect(screen.getByTestId("revision-compare-running-mode").textContent).toBe(
+      "Running on paper on Kraken · SUI/USD. Nothing here changes that run.",
+    );
+    expect(screen.getAllByTestId("revision-compare-running-change").length).toBe(6);
+    expect(takesEffect("timeframe")).toBe(MARKET);
+    expect(takesEffect("risk.stop.pct")).toBe(STOP_ON_PAPER);
   });
 
   it("says plainly when what runs can't be read, with the raw text only under Details", async () => {

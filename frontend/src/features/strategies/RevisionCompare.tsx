@@ -627,18 +627,10 @@ function runOptionLabel(run: RunningRevision): string {
   return run.mode === "paper" ? `${runMarket(run)}, on paper` : runMarket(run);
 }
 
-/**
- * What a run is, and that nothing here changes it. For a live run, what any
- * other revision needs before it runs live there (the arm path refuses a
- * second record on a venue and pair, and a live arm without an unexpired
- * authorization for them): necessary steps, never a promise that they suffice.
- */
+/** What a run is, and that nothing here changes it. */
 function runModeLine(run: RunningRevision): string {
   if (run.mode === "live") {
-    return (
-      `Running live on ${runMarket(run)}. Nothing here changes the live run. To run live there, this revision ` +
-      "must be armed live after that run is disarmed, with an unexpired live authorization for that venue and pair."
-    );
+    return `Running live on ${runMarket(run)}. Nothing here changes the live run.`;
   }
   if (run.mode === "paper") {
     return `Running on paper on ${runMarket(run)}. Nothing here changes that run.`;
@@ -818,8 +810,8 @@ function RunningCompare({
           </p>
           {runningId === null ? (
             <p className="kbot-shell__revision-empty" data-testid="revision-compare-running-unsaved">
-              What runs on {runMarket(picked)} is not a saved revision, so this revision can&apos;t be
-              compared with it.
+              Krellbot couldn&apos;t match what runs on {runMarket(picked)} to a saved revision, so this
+              revision can&apos;t be compared with it.
             </p>
           ) : null}
           {runningId !== null && !comparable ? (
@@ -857,7 +849,7 @@ function RunningCompare({
               <dt>Running revision</dt>
               <dd>
                 {runningId === null ? (
-                  "not a saved revision"
+                  "couldn't match it to a saved revision"
                 ) : (
                   <code data-testid="revision-compare-running-details-running">{runningId}</code>
                 )}
