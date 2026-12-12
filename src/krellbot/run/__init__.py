@@ -4,7 +4,11 @@
     1. Acquires `$KRELLBOT_HOME/run/<venue>.lock`. If held, exit 0 silently
        with `another tick running` on stdout.
     2. Loads the license cache + armed packs config.
-    3. Snapshots the venue.
+    3. Snapshots the venue and settles, from its evidence, the unresolved
+       intents of the tick's mode (``_resolve_obligations``): those whose
+       Outbox record stores the mode its arms share. Another mode's intent
+       waits for its own mode's tick, and one with no readable mode for the
+       operator.
     4. For each armed pack on the venue: ensure a resting stop if owned > 0
        (the venue's ``place_stop``), priced by the pack's own stop rule
        (``_stop_price``). When that rule gives no price, the stop recorded at
@@ -764,11 +768,19 @@ def tick(
                 )
             return 1
 
+        # The scheduler chose its adapter from an earlier config read. Check
+        # against this lock's arms before using any evidence or sending.
+        mode = _settling_mode(armed_for_venue)
+        if mode is None or not _adapter_matches(venue_obj, mode, scheduled=tick_lock is not None):
+            print("tick refused: unknown or conflicting venue mode", flush=True)
+            return 0 if mode is None and tick_lock is None else 1
+
         license_gate = kb_entitlements.entry_gate(home, now=now)
 
         snap = venue_obj.snapshot()
         # Settle durable intents from venue evidence before any new decision,
-        # independent of signals, bars or which packs are armed now.
+        # independent of signals, bars or which packs are armed now, but only
+        # those of the mode the armed packs and adapter share.
         stops_seen = _resolve_obligations(
             home,
             venue=venue,
@@ -776,6 +788,7 @@ def tick(
             snap=snap,
             journal=journal,
             now=now,
+            mode=mode,
             paper_intents_only=guard.blocked,
         )
         snap = venue_obj.snapshot()
@@ -1724,6 +1737,10 @@ def reconcile_intents(*, venue: str, venue_obj: Any, home: Path | None = None, c
     scheduled tick cannot account the same outcome twice. Returns ``"busy"``
     when a tick holds the lock, otherwise ``"done"``. It never sends orders.
 
+    As the tick does, it settles only the intents of the one mode the venue's
+    arms share (``_settling_mode``). With no arm, mixed arms or a
+    conflicting adapter (``_adapter_matches``), it settles nothing.
+
     Returns ``"read_only"``, before the lock and any venue call, when the
     venue holds live state this build cannot manage (``storage.live_marker``).
     Such a build settles no live intent on any venue.
@@ -1738,6 +1755,16 @@ def reconcile_intents(*, venue: str, venue_obj: Any, home: Path | None = None, c
         return "busy"
     try:
         now = clock() if clock is not None else _now_seconds()
+        try:
+            config = kb_config.load_config(home)
+        except UnicodeDecodeError:
+            # Bytes that are not text name no arm, as a config that is not JSON
+            # does (``load_config``): no mode, so nothing is settled.
+            config = kb_config.Config()
+        armed = [a for a in config.armed if a.venue == venue]
+        mode = _settling_mode(armed)
+        if mode is None or not _adapter_matches(venue_obj, mode, scheduled=False):
+            return "done"
         _resolve_obligations(
             home,
             venue=venue,
@@ -1745,6 +1772,7 @@ def reconcile_intents(*, venue: str, venue_obj: Any, home: Path | None = None, c
             snap=venue_obj.snapshot(),
             journal=kb_journal.append,
             now=now,
+            mode=mode,
             paper_intents_only=guard.blocked,
         )
         return "done"
@@ -2853,10 +2881,61 @@ def _unrecorded_unlinked_sell(home: Path, identity: OwnershipIdentity, fills: li
     return any(f.id not in accounted and _unlinked_sell_coid(identity, f.id) not in held for f in unknown)
 
 
+def _settling_mode(armed: list[kb_config.ArmedPack]) -> str | None:
+    """The mode whose intents a settle over ``armed`` may retire: the one mode they all share.
+
+    A venue's evidence is its own mode's: a paper venue never saw a live order,
+    so its authoritative ``absent`` proves nothing about one, and a live venue
+    never saw a paper order. Arms of both modes (``cli`` refuses to tick them),
+    or no arm at all, share no mode: ``None``, and nothing is settled.
+    """
+    modes = {a.mode for a in armed}
+    if modes == {"live"}:
+        return "live"
+    if modes == {"paper"}:
+        return "paper"
+    return None
+
+
+def _adapter_matches(venue_obj: Any, mode: str, *, scheduled: bool) -> bool:
+    """All scheduler paths build one of the three known adapters.
+
+    Standalone callers can inject a duck-typed venue. If it has no mode
+    attribute the caller still owns that contract. The scheduler must never
+    rely on such an assumption across its two config reads.
+    """
+    from krellbot.venues.coinbase import CoinbaseVenue
+    from krellbot.venues.kraken import KrakenVenue
+    from krellbot.venues.paper import PaperVenue
+
+    if isinstance(venue_obj, PaperVenue):
+        return mode == "paper"
+    if isinstance(venue_obj, (KrakenVenue, CoinbaseVenue)):
+        return mode == "live"
+    return not scheduled and getattr(venue_obj, "mode", mode) == mode
+
+
 def _resolve_obligations(
-    home: Path, *, venue: str, venue_obj: Any, snap: Any, journal, now: float, paper_intents_only: bool = False
+    home: Path,
+    *,
+    venue: str,
+    venue_obj: Any,
+    snap: Any,
+    journal,
+    now: float,
+    mode: str | None,
+    paper_intents_only: bool = False,
 ) -> dict[str, OrderOutcome]:
-    """Record evidence for each unresolved intent on ``venue`` and retire what it settles.
+    """Record evidence for each unresolved intent of ``mode`` on ``venue`` and retire what it settles.
+
+    Only intents whose Outbox record stores ``mode`` are considered, since
+    ``venue_obj``'s evidence can be only one mode's. Both callers check the
+    adapter before taking a snapshot (``_adapter_matches``).
+    Every other intent is left as it is, with no lookup and no
+    write: another mode's, one whose record has no readable mode (it may be
+    either mode's), and every intent when ``mode`` is ``None``. Another mode's
+    intent waits for its own mode's tick; one with no readable mode waits for
+    the operator.
 
     ``paper_intents_only`` (a build that cannot manage the home's live state) leaves
     every intent that is not a paper intent as it is: no lookup, no write.
@@ -2890,6 +2969,8 @@ def _resolve_obligations(
     for intent in view.unresolved:
         if intent.venue != venue or intent.pair is None:
             continue
+        if mode is None or intent.mode != mode:
+            continue
         if paper_intents_only and intent.mode != "paper":
             continue
         if intent.kind == UNLINKED_SELL_KIND:
@@ -2902,7 +2983,10 @@ def _resolve_obligations(
             # The stop's record is final and no lookup adds to it: the hold
             # settles once the journal has debited fills naming the stop, by
             # id, for all it holds (``_unlisted_stop_listed``). Otherwise it
-            # stays audited, once, for the operator.
+            # stays audited, once, for the operator. Only a settle of the
+            # hold's own mode gets here (the mode filter above): another
+            # mode's hold is left for a tick of its own mode or the operator,
+            # even when the journal already explains it.
             listed = _unlisted_stop_listed(home, intent)
             if listed is not None and listed[2] >= listed[1]:
                 kb_obligations.record_resolution(
