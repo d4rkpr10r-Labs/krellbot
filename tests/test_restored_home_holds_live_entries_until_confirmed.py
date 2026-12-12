@@ -20,10 +20,14 @@ Then:
 
 The hold never reaches paper arms, live arms in a home that was never
 restored, or an arm after confirmation. It is durable: a restart keeps it in
-the same form, an unreadable record holds every live arm, and restoring again
-holds again. Unknown outcomes in a restored outbox are reconciled from the
-venue's record and never sent again. Nothing touches an order Krellbot did
-not place.
+the same form, an unreadable record holds every live arm, a restore that
+stops part-way is finished before the kill switch releases, and restoring
+again holds again. Only a restore records it: a kill switch engaged with the
+same words does not. The restored records are only ever records the tick
+reads too. Unknown outcomes in a restored outbox are reconciled from the
+venue's record and never sent again; a restored buy that filled with no stop
+is shown as unprotected, never as waiting for the venue. While a run is
+held, nothing touches an order on its market that Krellbot did not place.
 
 Venue reads come from fake transports behind the real Kraken and Coinbase
 adapters, and from in-memory venues for the multi-tick runs.
@@ -33,7 +37,9 @@ in-process (``live_capable_release``).
 
 from __future__ import annotations
 
+import hashlib
 import json
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -49,7 +55,10 @@ from krellbot.api.app import CSRF_HEADER, SESSION_COOKIE
 from krellbot.application import alerts as alerts_app
 from krellbot.application import live_gate
 from krellbot.config import ArmedPack, Config, load_config, save_config
+from krellbot.execution.obligations import Obligation
 from krellbot.pack.model import Candle
+from krellbot.run.lock import TickLock
+from krellbot.run.reconcile import OwnershipIdentity
 from krellbot.storage import home_backup
 from krellbot.storage.database import OperationalStore
 from krellbot.storage.outbox import Outbox
@@ -226,6 +235,54 @@ def _restored_home():
     from krellbot.run import restored_home
 
     return restored_home
+
+
+def _held(home: Path, *bars: tuple[str, ...]) -> list[tuple[str, str]]:
+    """What the hold let the arm do on each of these bars' ticks, and the alert code each journaled."""
+    details = [
+        next(
+            r["detail"]
+            for r in _ticks(home, bar_ts=_bar_ts(closes))
+            if r["detail"].get("reason") != run.RECONCILED_REASON
+        )
+        for closes in bars
+    ]
+    return [(d.get("restore_hold"), d.get("intent_refused")) for d in details]
+
+
+def _lose(source: Path, coid: str, **body) -> None:
+    """Commit ``coid`` to the saved outbox and lose the venue's reply, so its outcome is unknown.
+
+    ``body`` is the intent as the engine commits it; a ``None`` value leaves that
+    field out, as an older engine did.
+    """
+    fields = {"pair": KRAKEN_PAIR, "pack_id": PACK, "pack_version": "1.0.0", **body}
+    payload = json.dumps({k: v for k, v in fields.items() if v is not None}, separators=(",", ":"), sort_keys=True)
+
+    def reply_lost(_coid: str, _body: str) -> None:
+        raise OSError("connection reset before the reply")
+
+    with pytest.raises(OSError):
+        Outbox(OperationalStore(source / "ops.sqlite")).dispatch(coid, payload, reply_lost, mode="live", venue=KRAKEN)
+
+
+def _archive(source: Path, tmp_path_factory) -> tuple[Path, Path]:
+    """``source`` saved as a backup, and the new, empty home it is restored into."""
+    archive = tmp_path_factory.mktemp("backup") / "home-backup.tar.gz"
+    home_backup.create(source, archive, now=SAVED_AT)
+    return archive, tmp_path_factory.mktemp("restore") / "home"
+
+
+def _refuse_writes(patched: pytest.MonkeyPatch, *names: str) -> None:
+    """The file system refuses to write the named files of the live gate."""
+    write = live_gate.atomic_write
+
+    def refusing(path: Path, data: bytes, *args, **kwargs) -> None:
+        if Path(path).name in names:
+            raise PermissionError(f"{Path(path).name} could not be written")
+        write(path, data, *args, **kwargs)
+
+    patched.setattr(live_gate, "atomic_write", refusing)
 
 
 # ---- venues -------------------------------------------------------------------------------
@@ -531,6 +588,206 @@ def test_a_restore_replaces_the_holds_the_archive_carried(tmp_path_factory, monk
     live_gate.release_kill(restored)
     _live(restored, monkeypatch, venue=COINBASE)
     assert live_gate.check_live_send(restored, venue=COINBASE, pair=COINBASE_PAIR).ok is True
+
+
+@pytest.mark.parametrize("restored", [False, True], ids=["home never restored", "restored home already confirmed"])
+def test_a_kill_switch_engaged_with_the_restore_words_is_only_a_kill_switch(
+    restored, home, tmp_path_factory, monkeypatch
+):
+    from krellbot.api.app import create_app
+
+    if restored:
+        source = _saved_home(tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)])
+        target = _restore(source, tmp_path_factory, monkeypatch)
+        assert _confirm(target, KRAKEN, _Exchange(pair=KRAKEN_PAIR)).ok is True
+        live_gate.release_kill(target)
+    else:
+        target = home
+        save_config(target, Config(armed=[_arm(target, venue=KRAKEN)]))
+    _live(target, monkeypatch, venue=KRAKEN)
+    assert live_gate.check_live_send(target, venue=KRAKEN, pair=KRAKEN_PAIR).ok is True
+    app = create_app(home=target, port=TEST_PORT, bootstrap_token="boot-restored")
+    command = {"command": "operations.kill", "payload": {"reason": live_gate.RESTORE_FENCE_REASON}}
+
+    status, body, _cookies = _asgi(
+        app,
+        method="POST",
+        path="/api/v1/commands",
+        body=json.dumps(command).encode("utf-8"),
+        headers=[("Content-Type", "application/json"), *_session(app)],
+    )
+
+    assert status == 200, body
+    assert json.loads(body)["ok"] is True
+    state = live_gate.kill_state(target)
+    assert (state.engaged, state.reason) == (True, live_gate.RESTORE_FENCE_REASON)
+    assert live_gate.auth_path(target).exists(), "the grant typed on this workstation stays"
+    assert live_gate.restore_holds(target) == []
+    assert not list((target / "run").glob("restore-*")), "no restore hold, and no restore fence under way"
+    live_gate.release_kill(target)
+    assert live_gate.check_live_send(target, venue=KRAKEN, pair=KRAKEN_PAIR).ok is True
+
+
+def test_a_restore_that_stops_part_way_is_finished_before_the_kill_switch_releases(tmp_path_factory, monkeypatch):
+    # The archive carries the saved grant, as an older build's could.
+    monkeypatch.setattr(home_backup, "EXCLUDE", ())
+    source = _saved_home(
+        tmp_path_factory,
+        monkeypatch,
+        arms=[lambda d: _arm(d, venue=KRAKEN), lambda d: _arm(d, venue=COINBASE)],
+        records=[_entry_record(venue=KRAKEN)],
+        setup=lambda d: write_grant(d, venue=KRAKEN, pair=KRAKEN_PAIR),
+    )
+    archive, restored = _archive(source, tmp_path_factory)
+    kraken_hold = live_gate.restore_hold_path(restored, KRAKEN).name
+
+    with monkeypatch.context() as failing:
+        _refuse_writes(failing, kraken_hold)
+        with pytest.raises(OSError):
+            home_backup.restore(archive, restored)
+    monkeypatch.setenv("KRELLBOT_HOME", str(restored))
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+
+    state = live_gate.kill_state(restored)
+    assert (state.engaged, state.reason) == (True, live_gate.RESTORE_FENCE_REASON), "the kill switch comes first"
+    refused = live_gate.check_live_send(restored, venue=KRAKEN, pair=KRAKEN_PAIR)
+    assert (refused.ok, refused.code) == (False, live_gate.CODE_KILL_SWITCH)
+    assert [h.venue for h in live_gate.restore_holds(restored)] == [COINBASE], "Kraken's hold was not written"
+    assert live_gate.restore_fence_path(restored).exists(), "the fence is on record as unfinished"
+
+    # While the hold still cannot be written, the kill switch stays engaged.
+    with monkeypatch.context() as failing:
+        _refuse_writes(failing, kraken_hold)
+        with pytest.raises(OSError):
+            live_gate.release_kill(restored)
+    assert live_gate.kill_state(restored).engaged is True
+    assert live_gate.restore_fence_path(restored).exists()
+
+    assert live_gate.release_kill(restored).engaged is False
+
+    assert not live_gate.restore_fence_path(restored).exists()
+    assert not live_gate.auth_path(restored).exists(), "a grant from the saved home never counts"
+    assert [(h.venue, h.unreadable, h.journal) for h in live_gate.restore_holds(restored)] == [
+        (COINBASE, False, None),
+        (KRAKEN, False, None),
+    ], "every venue with a paused live arm is held, every record counted as restored"
+    _live(restored, monkeypatch, venue=KRAKEN)
+    refused = live_gate.check_live_send(restored, venue=KRAKEN, pair=KRAKEN_PAIR)
+    assert (refused.ok, refused.code) == (False, live_gate.CODE_RESTORE_UNCONFIRMED)
+    # After the save, the run's stop sold its position: the account holds 5 of the person's own coins.
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED)
+    for bars in (HOLD, EXIT):
+        assert _tick(restored, KRAKEN, venue, bars) == 0
+    assert venue.sent() == [], "the stale restored record never sells or re-places a stop"
+    assert [state for state, _code in _held(restored, HOLD, EXIT)] == ["unmatched", "unmatched"]
+
+
+def test_a_venue_confirmed_before_an_unfinished_restore_is_finished_is_not_held_again(tmp_path_factory, monkeypatch):
+    source = _saved_home(
+        tmp_path_factory,
+        monkeypatch,
+        arms=[lambda d: _arm(d, venue=KRAKEN), lambda d: _arm(d, venue=COINBASE)],
+        records=[_entry_record(venue=KRAKEN)],
+    )
+    archive, restored = _archive(source, tmp_path_factory)
+    with monkeypatch.context() as failing:
+        _refuse_writes(failing, live_gate.restore_hold_path(restored, KRAKEN).name)
+        with pytest.raises(OSError):
+            home_backup.restore(archive, restored)
+    monkeypatch.setenv("KRELLBOT_HOME", str(restored))
+    # The restore did record Coinbase's hold: the person compares and confirms it, kill switch still on.
+    assert _confirm(restored, COINBASE, _Exchange(pair=COINBASE_PAIR)).ok is True
+
+    live_gate.release_kill(restored)
+
+    assert [h.venue for h in live_gate.restore_holds(restored)] == [KRAKEN]
+    assert [(a.venue, a.entries_paused) for a in load_config(restored).armed] == [(KRAKEN, True), (COINBASE, False)]
+    _live(restored, monkeypatch, venue=COINBASE)
+    assert live_gate.check_live_send(restored, venue=COINBASE, pair=COINBASE_PAIR).ok is True
+    _live(restored, monkeypatch, venue=KRAKEN)
+    refused = live_gate.check_live_send(restored, venue=KRAKEN, pair=KRAKEN_PAIR)
+    assert (refused.ok, refused.code) == (False, live_gate.CODE_RESTORE_UNCONFIRMED)
+
+
+def test_a_restore_that_cannot_record_its_progress_still_holds_and_drops_the_saved_grant(tmp_path_factory, monkeypatch):
+    monkeypatch.setattr(home_backup, "EXCLUDE", ())
+    source = _saved_home(
+        tmp_path_factory,
+        monkeypatch,
+        arms=[lambda d: _arm(d, venue=KRAKEN)],
+        records=[_entry_record(venue=KRAKEN)],
+        setup=lambda d: write_grant(d, venue=KRAKEN, pair=KRAKEN_PAIR),
+    )
+    archive, restored = _archive(source, tmp_path_factory)
+
+    with monkeypatch.context() as failing:
+        _refuse_writes(failing, live_gate.RESTORE_FENCE_FILE)
+        with pytest.raises(OSError):
+            home_backup.restore(archive, restored)
+    monkeypatch.setenv("KRELLBOT_HOME", str(restored))
+
+    assert live_gate.kill_state(restored).reason == live_gate.RESTORE_FENCE_REASON
+    assert not live_gate.auth_path(restored).exists()
+    hold = _hold(restored, KRAKEN)
+    assert hold is not None and hold.unreadable is False and hold.journal is not None
+    live_gate.release_kill(restored)
+    _live(restored, monkeypatch, venue=KRAKEN)
+    refused = live_gate.check_live_send(restored, venue=KRAKEN, pair=KRAKEN_PAIR)
+    assert (refused.ok, refused.code) == (False, live_gate.CODE_RESTORE_UNCONFIRMED)
+
+
+def test_a_journal_the_restore_cannot_list_counts_every_record_as_restored(tmp_path_factory, monkeypatch):
+    source = _saved_home(
+        tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)], records=[_entry_record(venue=KRAKEN)]
+    )
+    archive, restored = _archive(source, tmp_path_factory)
+    glob = Path.glob
+
+    def unlistable(self: Path, pattern: str, *args, **kwargs):
+        if self.name == "journal":
+            raise PermissionError("the journal folder could not be listed")
+        return glob(self, pattern, *args, **kwargs)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(Path, "glob", unlistable)
+        home_backup.restore(archive, restored)
+    monkeypatch.setenv("KRELLBOT_HOME", str(restored))
+    hold = _hold(restored, KRAKEN)
+    assert hold is not None and hold.unreadable is False
+    assert hold.journal is None, "not an empty journal: what was restored is not known"
+    live_gate.release_kill(restored)
+    _live(restored, monkeypatch, venue=KRAKEN)
+    # After the save, the run's stop sold its position: the account holds 5 of the person's own coins.
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED)
+
+    for bars in (HOLD, EXIT):
+        assert _tick(restored, KRAKEN, venue, bars) == 0
+
+    assert venue.sent() == [], "the restored entry still counts, so nothing is sold or re-protected"
+    assert [state for state, _code in _held(restored, HOLD, EXIT)] == ["unmatched", "unmatched"]
+
+
+PLAIN_VENUE_NAMES = ["kraken", "coinbase", "kraken-pro_2"]
+UNUSUAL_VENUE_NAMES = ["Kraken Pro", "../evil", "a/b", "a\\b", "/abs", ".", "..", "-x", "kraken.json", "x" * 65]
+
+
+@pytest.mark.parametrize("venue", PLAIN_VENUE_NAMES + UNUSUAL_VENUE_NAMES)
+def test_a_restore_hold_is_one_file_in_the_run_folder_whatever_the_venue_is_called(venue, home):
+    path = live_gate.restore_hold_path(home, venue)
+
+    if venue in PLAIN_VENUE_NAMES:
+        assert path.name == f"restore-hold-{venue}.json"
+    else:
+        digest = hashlib.sha256(venue.encode("utf-8")).hexdigest()[:24]
+        assert path.name == f"restore-hold-~{digest}.json"
+    assert path.parent == home / "run"
+    before = {p.relative_to(home).as_posix() for p in home.rglob("*")}
+    live_gate.write_restore_hold(home, live_gate.RestoreHold(venue=venue, engaged_at=SAVED_AT, journal=()))
+    written = {p.relative_to(home).as_posix() for p in home.rglob("*")} - before - {"run"}
+    assert written == {f"run/{path.name}"}, "nothing is written outside the run folder"
+    hold = live_gate.restore_hold(home, venue)
+    assert hold is not None and (hold.venue, hold.unreadable) == (venue, False)
+    assert [h.venue for h in live_gate.restore_holds(home)] == [venue]
 
 
 # ---- entries wait for the person ----------------------------------------------------------
@@ -863,6 +1120,337 @@ def test_unknown_outcomes_in_the_restored_outbox_are_reconciled_never_resent(tmp
     assert ("exit", exit_coid, OWNED) in venue.sent()
 
 
+LOST_BUY = _coid("entry", H, venue=KRAKEN, pair=KRAKEN_PAIR)
+UNANSWERED_MESSAGE = (
+    "An order in the restored records has an unknown outcome. Krellbot asks the exchange for that "
+    "order's own record and never sends it again; the comparison runs again once the exchange answers."
+)
+UNPROTECTED_MESSAGE = (
+    "The exchange has answered: this run's buy, whose outcome the backup did not know, filled 5. "
+    "Now the account holds 5, no stop from this run rests on this market, and Krellbot leaves the other order "
+    "there alone. "
+    "Krellbot does not place a stop or sell for this run, and never sends the buy again: the restored records "
+    "cannot show these 5 are still this run's, because another copy of this home may have traded after the "
+    "backup. "
+    "So nothing from Krellbot protects these 5. "
+    "You can place a stop or sell at the exchange yourself, and Krellbot leaves those orders alone while this run "
+    "is held. "
+    "This run's buys, sales and stop changes stay held, the account and records cannot be confirmed, and the hold "
+    "does not clear by itself."
+)
+SETTLING_MESSAGE = (
+    "The exchange has answered: this run's buy, whose outcome the backup did not know, filled 5. "
+    "A stop rests on this market now, so Krellbot settles the buy from the exchange's record and never sends it "
+    "again; the comparison runs again once it is settled."
+)
+
+
+def _restored_with_a_lost_buy(tmp_path_factory, monkeypatch) -> Path:
+    """Saved between a buy's send and its answer: the restored outbox does not know what it did."""
+    source = _saved_home(
+        tmp_path_factory,
+        monkeypatch,
+        arms=[lambda d: _arm(d, venue=KRAKEN)],
+        setup=lambda d: _lose(d, LOST_BUY, kind="entry", qty="5", stop="6", bar_ts=H),
+    )
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    live_gate.release_kill(restored)
+    _live(restored, monkeypatch, venue=KRAKEN)
+    return restored
+
+
+def _their_order(*, stop: Decimal | None = None) -> OpenOrder:
+    """An order the person placed on the run's market: a limit sell, or a stop."""
+    return OpenOrder(id="OMINE-1", coid="", pair=KRAKEN_PAIR, side="sell", qty=Decimal(2), stop_price=stop)
+
+
+def test_a_restored_buy_the_exchange_has_not_answered_for_waits_for_its_answer(tmp_path_factory, monkeypatch):
+    restored = _restored_with_a_lost_buy(tmp_path_factory, monkeypatch)
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED, others=[_their_order()])
+
+    for bars in (HOLD, EXIT):
+        assert _tick(restored, KRAKEN, venue, bars) == 0
+
+    assert ("order_outcome", LOST_BUY) in venue.calls
+    assert venue.sent() == []
+    assert _held(restored, HOLD, EXIT) == [("unmatched", "restore_unmatched")] * 2
+    view = _compare(restored, KRAKEN, venue)
+    assert view["can_confirm"] is False
+    [row] = view["arms"]
+    assert row["message"] == UNANSWERED_MESSAGE
+    assert row["restored"]["unknown_orders"] == 1
+    assert row["venue"]["stops"] is None, "this run's stops are not read while an order's outcome is unknown"
+
+
+def test_a_restored_buy_that_filled_with_nothing_protecting_it_is_shown_as_unprotected(tmp_path_factory, monkeypatch):
+    restored = _restored_with_a_lost_buy(tmp_path_factory, monkeypatch)
+    # The exchange's own record of the buy says it filled 5. No stop rests on the
+    # market, so the buy is not settled, and the hold places no stop for it.
+    filled = OrderOutcome(status="filled", filled_qty=OWNED, authoritative=True)
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED, others=[_their_order()], outcomes={LOST_BUY: filled})
+
+    for bars in (HOLD, EXIT, REENTRY):
+        assert _tick(restored, KRAKEN, venue, bars) == 0
+
+    assert venue.sent() == [], "no stop, no sale, and the buy is never sent again"
+    assert ("order_outcome", LOST_BUY) in venue.calls
+    assert _held(restored, HOLD, EXIT, REENTRY) == [("unmatched", "restore_unprotected")] * 3
+    alerts = [a for a in alerts_app.collect(restored, now=NOW) if a.code == "restore_unprotected"]
+    assert [(a.kind, a.venue, a.pair) for a in alerts] == [("intent_refused", KRAKEN, KRAKEN_PAIR)]
+
+    view = _compare(restored, KRAKEN, venue)
+    assert view["can_confirm"] is False
+    [row] = view["arms"]
+    assert row["message"] == UNPROTECTED_MESSAGE
+    assert "once the exchange answers" not in row["message"]
+    assert row["restored"]["unknown_orders"] == 0, "the exchange has answered for it"
+    assert row["venue"] == {"position": "5", "stops": [], "other_orders": 1}
+    assert all("_" not in text for text in _visible_text(view))
+
+    closed = run.close_position(
+        venue=KRAKEN,
+        pair=KRAKEN_PAIR,
+        confirmation=KRAKEN_PAIR,
+        open_venue=lambda _arms: (_Untouchable(), lambda v, p: _bars(EXIT)),
+        home=restored,
+    )
+    assert (closed.ok, closed.code) == (False, "restore_unmatched")
+    result = _confirm(restored, KRAKEN, venue, token=view["confirm_token"])
+    assert (result.ok, result.code) == (False, "restore_unmatched")
+    assert _hold(restored, KRAKEN) is not None
+    assert [a.entries_paused for a in load_config(restored).armed] == [True]
+    assert venue.sent() == []
+
+
+def test_a_stop_the_person_places_for_a_restored_buy_is_left_alone(tmp_path_factory, monkeypatch):
+    restored = _restored_with_a_lost_buy(tmp_path_factory, monkeypatch)
+    filled = OrderOutcome(status="filled", filled_qty=OWNED, authoritative=True)
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED, outcomes={LOST_BUY: filled})
+    assert _tick(restored, KRAKEN, venue, HOLD) == 0
+    assert _held(restored, HOLD) == [("unmatched", "restore_unprotected")]
+
+    # The person protects the coins with a stop of their own at the exchange.
+    venue.others.append(_their_order(stop=Decimal(4)))
+    assert _compare(restored, KRAKEN, venue)["arms"][0]["message"] == SETTLING_MESSAGE
+    for bars in (EXIT, REENTRY):
+        assert _tick(restored, KRAKEN, venue, bars) == 0
+
+    assert venue.sent() == [], "their stop is never cancelled or moved, and nothing is sold"
+    assert _held(restored, EXIT, REENTRY) == [("unmatched", "restore_unmatched")] * 2
+    view = _compare(restored, KRAKEN, venue)
+    assert view["can_confirm"] is False
+    [row] = view["arms"]
+    assert row["message"] == "The restored records say this run holds 5, but no stop of this run rests at the exchange."
+    assert row["venue"] == {"position": "5", "stops": [], "other_orders": 1}
+
+
+def _unsettled(**fields) -> Obligation:
+    """An intent of the run the restored outbox did not know the outcome of, as the tick reads it."""
+    intent = {
+        "coid": LOST_BUY,
+        "venue": KRAKEN,
+        "mode": "live",
+        "kind": "entry",
+        "pair": KRAKEN_PAIR,
+        "qty": OWNED,
+        "pack_id": PACK,
+        "pack_version": "1.0.0",
+        "bar_ts": H,
+    }
+    return Obligation(**{**intent, **fields})
+
+
+def _evidence(unsettled: tuple[Obligation, ...], **fields):
+    """What the venue says now for a run whose records cannot be compared while ``unsettled`` stand."""
+    evidence = {
+        "current": Decimal(0),
+        "venue_base": OWNED,
+        "own_stops": None,
+        "stop_on_pair": False,
+        "obligations_readable": True,
+        "unsettled": unsettled,
+        "records_settled": True,
+        "orders_on_pair": 0,
+    }
+    return _restored_home().Evidence(**{**evidence, **fields})
+
+
+@pytest.mark.parametrize(
+    "intent",
+    [
+        {"observed_status": None, "observed_qty": None},
+        {"observed_status": "partial", "observed_qty": Decimal(2)},
+        {"kind": "exit", "observed_status": "filled", "observed_qty": OWNED},
+    ],
+    ids=["a buy with no answer", "a buy that filled in part and may fill more", "a sale the exchange says filled"],
+)
+def test_only_a_buy_the_exchange_says_filled_is_told_apart_from_an_unknown_outcome(intent):
+    restored_home = _restored_home()
+    unsettled = (_unsettled(**intent),)
+
+    verdict = restored_home.judge(Decimal(0), _evidence(unsettled))
+
+    assert (verdict.agrees, verdict.message, verdict.code) == (False, UNANSWERED_MESSAGE, None)
+    assert restored_home.unknown_count(unsettled) == 1
+
+
+def test_restored_buys_that_filled_are_told_together():
+    restored_home = _restored_home()
+    later = _coid("entry", 2 * H, venue=KRAKEN, pair=KRAKEN_PAIR)
+    buys = (
+        _unsettled(observed_status="filled", observed_qty=Decimal(3)),
+        _unsettled(coid=later, bar_ts=2 * H, observed_status="filled", observed_qty=Decimal(2)),
+    )
+    evidence = _evidence(buys, venue_base=Decimal(7))
+
+    unprotected = restored_home.judge(Decimal(0), evidence)
+    settling = restored_home.judge(Decimal(0), replace(evidence, stop_on_pair=True, orders_on_pair=1))
+
+    assert restored_home.unknown_count(buys) == 0
+    assert (unprotected.agrees, unprotected.code) == (False, restored_home.CODE_UNPROTECTED)
+    assert unprotected.message == (
+        "The exchange has answered: this run's 2 buys, whose outcomes the backup did not know, filled 5 in all. "
+        "Now the account holds 7, and no stop from this run or any other order rests on this market. "
+        "Krellbot does not place a stop or sell for this run, and never sends the buys again: the restored records "
+        "cannot show these 5 are still this run's, because another copy of this home may have traded after the "
+        "backup. "
+        "So nothing from Krellbot protects these 5. "
+        "You can place a stop or sell at the exchange yourself, and Krellbot leaves those orders alone while this run "
+        "is held. "
+        "This run's buys, sales and stop changes stay held, the account and records cannot be confirmed, and the hold "
+        "does not clear by itself."
+    )
+    assert (settling.agrees, settling.code) == (False, None)
+    assert settling.message == (
+        "The exchange has answered: this run's 2 buys, whose outcomes the backup did not know, filled 5 in all. "
+        "A stop rests on this market now, so Krellbot settles the buys from the exchange's records and never sends "
+        "them again; the comparison runs again once they are settled."
+    )
+
+
+def test_an_unresolved_order_that_names_no_run_holds_the_comparison(tmp_path_factory, monkeypatch):
+    # An outbox from an engine that did not record which run sent the order.
+    source = _saved_home(
+        tmp_path_factory,
+        monkeypatch,
+        arms=[lambda d: _arm(d, venue=KRAKEN)],
+        records=[_entry_record(venue=KRAKEN)],
+        setup=lambda d: _lose(d, LOST_BUY, kind="entry", qty="5", stop="6", bar_ts=H, pack_id=None, pack_version=None),
+    )
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED, stops=[_own_stop()])
+
+    view = _compare(restored, KRAKEN, venue)
+
+    assert view["can_confirm"] is False, "the order may be this run's"
+    [row] = view["arms"]
+    assert (row["message"], row["restored"]["unknown_orders"]) == (UNANSWERED_MESSAGE, 1)
+
+
+def test_a_sale_the_exchange_cannot_link_keeps_the_restored_home_from_being_confirmed(tmp_path_factory, monkeypatch):
+    source = _saved_home(
+        tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)], records=[_entry_record(venue=KRAKEN)]
+    )
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    # The account and this run's stop agree with the records, but a sale on the market
+    # names no order the exchange can find, so it may be this run's stop. No tick has
+    # held it for the person yet.
+    sale = Fill(
+        id="T-UNLINKED-1",
+        coid="T-UNLINKED-1",
+        pair=KRAKEN_PAIR,
+        side="sell",
+        qty=Decimal(1),
+        price=Decimal(12),
+        ts_ms=3 * H,
+        order_unknown=True,
+    )
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED, stops=[_own_stop()], fills=[sale])
+
+    view = _compare(restored, KRAKEN, venue)
+
+    assert view["can_confirm"] is False
+    [row] = view["arms"]
+    assert row["message"] == "Krellbot is still checking a sale or a stop of this run against the exchange's records."
+    result = _confirm(restored, KRAKEN, venue, token=view["confirm_token"])
+    assert (result.ok, result.code) == (False, "restore_unmatched")
+    assert _hold(restored, KRAKEN) is not None
+
+
+def test_a_stop_cancel_still_being_read_back_keeps_the_restored_home_from_being_confirmed(
+    tmp_path_factory, monkeypatch
+):
+    # Saved after an exit cancelled this run's stop, before what the stop executed was read back.
+    source = _saved_home(
+        tmp_path_factory,
+        monkeypatch,
+        arms=[lambda d: _arm(d, venue=KRAKEN)],
+        records=[_entry_record(venue=KRAKEN)],
+        setup=lambda d: run._commit_stop_cancel(d, _identity(), {"OSTOP-1": OWNED}, bar_ts=_bar_ts(EXIT)),
+    )
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED, stops=[_own_stop()])
+
+    view = _compare(restored, KRAKEN, venue)
+
+    assert view["can_confirm"] is False
+    [row] = view["arms"]
+    assert row["message"] == "Krellbot is still checking a sale or a stop of this run against the exchange's records."
+
+
+def test_an_agreement_that_cannot_be_recorded_keeps_exits_and_stops_held(tmp_path_factory, monkeypatch):
+    source = _saved_home(
+        tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)], records=[_entry_record(venue=KRAKEN)]
+    )
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    live_gate.release_kill(restored)
+    _live(restored, monkeypatch, venue=KRAKEN)
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED, stops=[_own_stop()])
+
+    with monkeypatch.context() as failing:
+        _refuse_writes(failing, live_gate.restore_hold_path(restored, KRAKEN).name)
+        assert _tick(restored, KRAKEN, venue, EXIT) == 0
+
+    assert venue.sent() == [], "the exit waits: the exchange's agreement is not on record"
+    assert _held(restored, EXIT) == [("unmatched", "restore_unmatched")]
+    assert _hold(restored, KRAKEN).agreed_at(PACK, KRAKEN_PAIR) is None
+
+    assert _tick(restored, KRAKEN, venue, REENTRY) == 0
+    assert _hold(restored, KRAKEN).agreed_at(PACK, KRAKEN_PAIR) is not None, "the next tick checks again"
+    assert _held(restored, REENTRY) == [("unconfirmed", "restore_unconfirmed")]
+
+
+@pytest.mark.parametrize("unknown", ["no candle", "its stops cannot be read"])
+def test_a_flat_run_does_not_agree_while_a_stop_that_may_be_its_own_rests_on_its_market(
+    unknown, tmp_path_factory, monkeypatch
+):
+    # Saved while flat. Now a stop rests on the run's market, and Krellbot cannot tell whose it is.
+    source = _saved_home(tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)])
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    live_gate.release_kill(restored)
+    _live(restored, monkeypatch, venue=KRAKEN)
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED, stops=[_own_stop()])
+    if unknown == "no candle":
+        tick_reader, view_reader = (lambda v, p: []), None
+    else:
+
+        def unreadable(_pair, _own):
+            raise RuntimeError("the open orders could not be read")
+
+        venue.own_stops = unreadable
+        tick_reader = view_reader = _now_bars
+
+    assert run.tick(venue=KRAKEN, venue_obj=venue, reader=tick_reader, home=restored) == 0
+
+    assert venue.sent() == []
+    assert _hold(restored, KRAKEN).agreed_at(PACK, KRAKEN_PAIR) is None
+    view = _restored_home().comparison(restored, KRAKEN, venue_obj=venue, reader=view_reader)
+    assert view["can_confirm"] is False
+    [row] = view["arms"]
+    assert row["message"] == "A stop rests on this pair, and Krellbot could not tell whether it is this run's."
+    assert row["venue"]["stops"] is None, "not read, so never shown as no stop"
+
+
 def test_an_unreadable_restore_record_holds_every_live_arm(tmp_path_factory, monkeypatch):
     source = _saved_home(
         tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)], records=[_entry_record(venue=KRAKEN)]
@@ -889,6 +1477,239 @@ def test_an_unreadable_restore_record_holds_every_live_arm(tmp_path_factory, mon
     result = _confirm(restored, KRAKEN, venue)
     assert result.ok is True, result
     assert _hold(restored, KRAKEN) is None
+
+
+def test_a_restore_hold_the_file_system_cannot_read_holds_every_live_arm(tmp_path_factory, monkeypatch):
+    source = _saved_home(
+        tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)], records=[_entry_record(venue=KRAKEN)]
+    )
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    live_gate.release_kill(restored)
+    _live(restored, monkeypatch, venue=KRAKEN)
+    path = live_gate.restore_hold_path(restored, KRAKEN)
+    path.unlink()
+    path.mkdir()  # reading it fails on every system
+    # After the save, the run's stop sold its position: the account holds 5 of the person's own coins.
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED)
+
+    for bars in (HOLD, EXIT):
+        assert _tick(restored, KRAKEN, venue, bars) == 0
+
+    assert venue.sent() == [], "a hold that cannot be read is still a hold"
+    assert _held(restored, HOLD, EXIT) == [("unreadable", "restore_unreadable")] * 2
+    refused = live_gate.check_live_send(restored, venue=KRAKEN, pair=KRAKEN_PAIR)
+    assert (refused.ok, refused.code) == (False, live_gate.CODE_RESTORE_UNCONFIRMED)
+
+
+def test_a_restore_hold_that_names_another_venue_holds_its_own_venue_as_unreadable(tmp_path_factory, monkeypatch):
+    source = _saved_home(
+        tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)], records=[_entry_record(venue=KRAKEN)]
+    )
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    live_gate.release_kill(restored)
+    _live(restored, monkeypatch, venue=KRAKEN)
+    # Kraken's hold replaced by Coinbase's, which says the venue already agreed with this run.
+    agreed = live_gate.AgreedArm(PACK, KRAKEN_PAIR, SAVED_AT)
+    live_gate.write_restore_hold(
+        restored, live_gate.RestoreHold(venue=COINBASE, engaged_at=SAVED_AT, journal=(), agreed=(agreed,))
+    )
+    coinbase_hold = live_gate.restore_hold_path(restored, COINBASE)
+    live_gate.restore_hold_path(restored, KRAKEN).write_bytes(coinbase_hold.read_bytes())
+    coinbase_hold.unlink()
+    # After the save, the run's stop sold its position: the account holds 5 of the person's own coins.
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED)
+
+    for bars in (HOLD, EXIT):
+        assert _tick(restored, KRAKEN, venue, bars) == 0
+
+    assert venue.sent() == [], "another venue's agreement never releases this venue's exits"
+    assert _held(restored, HOLD, EXIT) == [("unreadable", "restore_unreadable")] * 2
+    assert _hold(restored, KRAKEN).unreadable is True
+
+
+# ---- the restored records are records the tick reads too ----------------------------------
+
+SETTLED_MONTH = "2023-11.jsonl"  # NOW's month: a tick clocked at NOW journals there
+
+
+def _tick_at_now(home: Path, venue_obj, closes: tuple[str, ...]) -> int:
+    return run.tick(venue=KRAKEN, venue_obj=venue_obj, reader=lambda v, p: _bars(closes), home=home, clock=lambda: NOW)
+
+
+@pytest.mark.parametrize("torn", [False, True], ids=["journal intact", "journal ends part-way through a line"])
+def test_a_restored_journal_that_ends_part_way_through_a_line_holds_the_run(torn, tmp_path_factory, monkeypatch):
+    exit_coid = _coid("exit", 3 * H, venue=KRAKEN, pair=KRAKEN_PAIR)
+
+    def setup(source: Path) -> None:
+        _lose(source, exit_coid, kind="exit", qty="5", bar_ts=3 * H)
+        if torn:
+            # A write the backup caught half-way: the month's file ends without a newline.
+            with open(source / "journal" / SETTLED_MONTH, "ab") as fh:
+                fh.write(b'{"ts":1700000000,"kind":"tick","venue":"kraken","pack":"restored-hold","det')
+
+    source = _saved_home(
+        tmp_path_factory,
+        monkeypatch,
+        arms=[lambda d: _arm(d, venue=KRAKEN)],
+        records=[_entry_record(venue=KRAKEN)],
+        setup=setup,
+    )
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    live_gate.release_kill(restored)
+    _live(restored, monkeypatch, venue=KRAKEN)
+    # After the save, the run's exit sold its 5: the account holds 5 of the person's own coins and no stop.
+    sold = OrderOutcome(status="filled", filled_qty=OWNED, authoritative=True)
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED, outcomes={exit_coid: sold})
+
+    assert _tick_at_now(restored, venue, HOLD) == 0
+    assert _tick_at_now(restored, venue, EXIT) == 0
+
+    assert ("order_outcome", exit_coid) in venue.calls, "the lost exit is settled from the venue's record"
+    assert venue.sent() == [], "no stop and no sale for coins that are not this run's"
+    agreed = _hold(restored, KRAKEN).agreed_at(PACK, KRAKEN_PAIR)
+    if torn:
+        # The settlement was joined to the torn line, so the tick never reads it: by
+        # the tick's records the run still holds 5, and so do the restored records.
+        assert [state for state, _code in _held(restored, HOLD, EXIT)] == ["unmatched", "unmatched"]
+        assert agreed is None
+        assert _compare(restored, KRAKEN, venue)["can_confirm"] is False
+    else:
+        assert [state for state, _code in _held(restored, HOLD, EXIT)] == ["unconfirmed", "unconfirmed"]
+        assert agreed is not None
+        assert _compare(restored, KRAKEN, venue)["can_confirm"] is True
+
+
+def test_a_restored_journal_file_rewritten_since_the_restore_holds_the_run(tmp_path_factory, monkeypatch):
+    source = _saved_home(
+        tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)], records=[_entry_record(venue=KRAKEN)]
+    )
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    live_gate.release_kill(restored)
+    _live(restored, monkeypatch, venue=KRAKEN)
+    # Rewritten longer: the restored bytes are gone, and the entry the restore left
+    # now sits past where the restore ended, as if it were written since.
+    path = restored / "journal" / "1970-01.jsonl"
+    data = path.read_bytes()
+    path.write_bytes(b" " * (len(data) - 1) + b"\n" + data)
+    # After the save, the run's stop sold its position: the account holds 5 of the person's own coins.
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED)
+
+    for bars in (HOLD, EXIT):
+        assert _tick(restored, KRAKEN, venue, bars) == 0
+
+    assert venue.sent() == [], "the entry still counts as restored, so nothing is sold or re-protected"
+    assert [state for state, _code in _held(restored, HOLD, EXIT)] == ["unmatched", "unmatched"]
+    assert _compare(restored, KRAKEN, venue)["can_confirm"] is False
+
+
+def _line(record: dict) -> bytes:
+    return json.dumps(record, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
+def _settlement_record() -> dict:
+    return {
+        "ts": NOW,
+        "kind": "tick",
+        "venue": KRAKEN,
+        "pack": PACK,
+        "bar_ts": 3 * H,
+        "detail": {"pair": KRAKEN_PAIR, "mode": "live", "reason": run.RECONCILED_REASON, "exit_qty": "5"},
+    }
+
+
+@pytest.mark.parametrize("change", ["gone", "shorter", "same length, other bytes", "ends part-way through a line"])
+def test_the_restored_records_are_not_read_from_a_journal_file_the_restore_did_not_leave(change, home):
+    restored_home = _restored_home()
+    entry, settlement = _entry_record(venue=KRAKEN), _settlement_record()
+    later = {**settlement, "detail": {"pair": KRAKEN_PAIR, "mode": "live", "reason": "hold"}}
+    journal = home / "journal"
+    journal.mkdir()
+    path = journal / "1970-01.jsonl"
+    left = _line(entry)
+    if change == "ends part-way through a line":
+        left += b'{"ts":1,"kind":"tick","venue":"kraken","det'
+    path.write_bytes(left)
+    hold = live_gate.RestoreHold(
+        venue=KRAKEN,
+        engaged_at=SAVED_AT,
+        journal=(live_gate.JournalFile(path.name, len(left), hashlib.sha256(left).hexdigest()),),
+    )
+    if change != "ends part-way through a line":
+        # Whole lines written since: the settlement counts with the restored records, the rest does not.
+        path.write_bytes(left + _line(settlement) + _line(later))
+        assert restored_home.restored_records(home, hold) == [entry, settlement]
+
+    if change == "gone":
+        path.unlink()
+    elif change == "shorter":
+        path.write_bytes(left[:-1])
+    elif change == "same length, other bytes":
+        path.write_bytes(left.replace(b'"entry_qty":"5"', b'"entry_qty":"6"') + _line(settlement))
+    else:
+        path.write_bytes(left + _line(settlement))
+
+    assert restored_home.restored_records(home, hold) is None
+    assert restored_home.restored_baseline(home, hold, _identity()) is None, "every record counts as restored"
+
+
+@pytest.mark.parametrize("left", ["empty", "lines ending in CRLF"])
+def test_a_restored_journal_file_left_empty_or_with_crlf_endings_is_read_as_the_tick_reads_it(left, home):
+    restored_home = _restored_home()
+    entry, settlement = _entry_record(venue=KRAKEN), _settlement_record()
+    later = {**settlement, "detail": {"pair": KRAKEN_PAIR, "mode": "live", "reason": "hold"}}
+    journal = home / "journal"
+    journal.mkdir()
+    path = journal / "1970-01.jsonl"
+    restored_bytes = b"" if left == "empty" else _line(entry)[:-1] + b"\r\n"
+    path.write_bytes(restored_bytes)
+    hold = live_gate.RestoreHold(
+        venue=KRAKEN,
+        engaged_at=SAVED_AT,
+        journal=(live_gate.JournalFile(path.name, len(restored_bytes), hashlib.sha256(restored_bytes).hexdigest()),),
+    )
+    # Written since the restore: a record that is not a settlement, then a settlement.
+    path.write_bytes(restored_bytes + _line(later) + _line(settlement))
+    ticks = [r for r in kb_journal.read_records_lenient(home) if r.get("kind") == "tick"]
+
+    records = restored_home.restored_records(home, hold)
+
+    assert records == ([] if left == "empty" else [entry]) + [settlement]
+    assert ticks == ([] if left == "empty" else [entry]) + [later, settlement], "the tick reads every line too"
+
+
+def test_the_restored_records_are_the_tick_records_in_the_order_the_tick_reads_them(tmp_path_factory, monkeypatch):
+    # Saved with the run's entry in one month's file and its sale in the next.
+    sale = {
+        **_entry_record(venue=KRAKEN),
+        "ts": 40 * 86_400,
+        "bar_ts": 3 * H,
+        "detail": {"pair": KRAKEN_PAIR, "mode": "live", "reason": "exit", "exit_qty": str(OWNED)},
+    }
+    source = _saved_home(
+        tmp_path_factory,
+        monkeypatch,
+        arms=[lambda d: _arm(d, venue=KRAKEN)],
+        records=[_entry_record(venue=KRAKEN), sale],
+    )
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    # Written since the restore, in a later month: a settlement, and a record that is not one.
+    kb_journal.append(_settlement_record())
+    kb_journal.append({**_settlement_record(), "detail": {"pair": KRAKEN_PAIR, "mode": "live", "reason": "hold"}})
+    ticks = [r for r in kb_journal.read_records_lenient(restored) if r.get("kind") == "tick"]
+    assert sorted(p.name for p in (restored / "journal").glob("*.jsonl")) == [
+        "1970-01.jsonl",
+        "1970-02.jsonl",
+        SETTLED_MONTH,
+    ]
+
+    records = _restored_home().restored_records(restored, _hold(restored, KRAKEN))
+
+    assert [r["detail"]["reason"] for r in records] == ["entry", "exit", run.RECONCILED_REASON]
+    assert records == ticks[:3], "the records the tick reads, in its order"
+
+
+def _identity() -> OwnershipIdentity:
+    return OwnershipIdentity(pack_id=PACK, venue=KRAKEN, pair=KRAKEN_PAIR, mode="live")
 
 
 # ---- confirming, and the kill switch ------------------------------------------------------
@@ -958,6 +1779,45 @@ def test_confirming_refuses_an_answer_that_changed_since_the_person_looked(tmp_p
     result = _confirm(restored, KRAKEN, venue, token=_compare(restored, KRAKEN, venue)["confirm_token"])
     assert result.ok is True, result
     assert venue.sent() == []
+
+
+def test_confirming_waits_while_a_tick_of_the_venue_runs(tmp_path_factory, monkeypatch):
+    source = _saved_home(tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)])
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    venue = _Exchange(pair=KRAKEN_PAIR)
+    token = _compare(restored, KRAKEN, venue)["confirm_token"]
+
+    running = TickLock(restored, KRAKEN)
+    assert running.acquire()
+    try:
+        result = _confirm(restored, KRAKEN, venue, token=token)
+    finally:
+        running.release()
+
+    assert (result.ok, result.code) == (False, "tick_running")
+    assert "_" not in result.message
+    assert _hold(restored, KRAKEN) is not None
+    assert [a.entries_paused for a in load_config(restored).armed] == [True]
+    assert _confirm(restored, KRAKEN, venue, token=token).ok is True, "once the tick is done, the same view confirms"
+
+
+def test_confirming_one_venue_leaves_another_venue_held(tmp_path_factory, monkeypatch):
+    source = _saved_home(
+        tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN), lambda d: _arm(d, venue=COINBASE)]
+    )
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+
+    assert _confirm(restored, KRAKEN, _Exchange(pair=KRAKEN_PAIR)).ok is True
+
+    assert {(a.venue, a.entries_paused) for a in load_config(restored).armed} == {(KRAKEN, False), (COINBASE, True)}
+    assert _hold(restored, KRAKEN) is None
+    assert _hold(restored, COINBASE) is not None
+    live_gate.release_kill(restored)
+    _live(restored, monkeypatch, venue=COINBASE)
+    venue = _Exchange(pair=COINBASE_PAIR)
+    assert _tick(restored, COINBASE, venue, ENTRY) == 0
+    assert venue.sent() == [], "Coinbase's buys still wait for the person"
+    assert _held(restored, ENTRY) == [("unconfirmed", "restore_unconfirmed")]
 
 
 def test_new_buys_wait_while_the_hold_stands_even_with_the_pause_cleared(tmp_path_factory, monkeypatch):

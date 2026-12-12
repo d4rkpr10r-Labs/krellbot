@@ -164,6 +164,82 @@ describe("RestoredHomePanel", () => {
     expect(venue.textContent).toContain("This run's stops were not read.");
   });
 
+  const HELD_MESSAGE =
+    "This home was restored from a backup. New live buys on Kraken wait until you confirm the account and " +
+    "the records below, and sales and stop changes wait until the exchange agrees with the records.";
+
+  it("says a restored buy the exchange has not answered for waits for its answer", async () => {
+    const unanswered =
+      "An order in the restored records has an unknown outcome. Krellbot asks the exchange for that order's own " +
+      "record and never sends it again; the comparison runs again once the exchange answers.";
+    const waiting = held({
+      message: HELD_MESSAGE,
+      arms: [
+        arm({
+          agrees: false,
+          message: unanswered,
+          restored: { position: "0", stop_qty: "0", unknown_orders: 1 },
+          venue: { position: "5", stops: null, other_orders: null },
+        }),
+      ],
+      can_confirm: false,
+    });
+    const fake = client([{ venues: [waiting] }]);
+    render(<RestoredHomePanel client={fake} />);
+    const block = await screen.findByTestId("ops-restored-home-venue-kraken");
+
+    expect(within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-message").textContent).toBe(unanswered);
+    const restored = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-restored");
+    expect(restored.textContent).toContain(
+      "1 order with an unknown outcome. Krellbot asks Kraken about it and never sends it again.",
+    );
+    expect(within(block).queryByRole("button", { name: /Confirm/ })).toBeNull();
+    expect(fake.confirmRestoredHome).not.toHaveBeenCalled();
+  });
+
+  it("says a restored buy that filled has nothing from Krellbot protecting it, and offers no confirmation", async () => {
+    const unprotected =
+      "The exchange has answered: this run's buy, whose outcome the backup did not know, filled 5. Now the account " +
+      "holds 5, no stop from this run rests on this market, and Krellbot leaves the other order there alone. " +
+      "Krellbot does not place a stop or sell for this run, and never sends the buy again: the restored records " +
+      "cannot show these 5 are still this run's, because another copy of this home may have traded after the " +
+      "backup. So nothing from Krellbot protects these 5. You can place a stop or sell at the exchange yourself, " +
+      "and Krellbot leaves those orders alone while this run is held. This run's buys, sales and stop changes " +
+      "stay held, the account and records cannot be confirmed, and the hold does not clear by itself.";
+    const filled = held({
+      message: HELD_MESSAGE,
+      arms: [
+        arm({
+          agrees: false,
+          message: unprotected,
+          restored: { position: "5", stop_qty: "5", unknown_orders: 0 },
+          venue: { position: "5", stops: [], other_orders: 1 },
+        }),
+      ],
+      can_confirm: false,
+    });
+    const fake = client([{ venues: [filled] }]);
+    render(<RestoredHomePanel client={fake} />);
+    const block = await screen.findByTestId("ops-restored-home-venue-kraken");
+
+    const message = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-message");
+    expect(message.textContent).toBe(unprotected);
+    expect(message.className).toContain("--caution");
+    expect(message.textContent).not.toContain("once the exchange answers");
+    // The exchange has answered: no order of this run is left with an unknown outcome.
+    const restored = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-restored");
+    expect(restored.textContent).toContain("No order with an unknown outcome.");
+    expect(restored.textContent).not.toContain("Krellbot asks Kraken");
+    const venue = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-venue");
+    expect(venue.textContent).toContain("5 SUI in the account.");
+    expect(venue.textContent).toContain("No stop from this run.");
+    expect(venue.textContent).toContain("1 other order on this market, left as it is.");
+    // No control the build lacks: no confirmation, and nothing is sent from here.
+    expect(within(block).queryByRole("button", { name: /Confirm/ })).toBeNull();
+    expect(within(block).queryAllByRole("button")).toEqual([]);
+    expect(fake.confirmRestoredHome).not.toHaveBeenCalled();
+  });
+
   it("confirms the venue with the comparison it showed, then reads again", async () => {
     const confirmRestoredHome = vi
       .fn<RestoredHomeClient["confirmRestoredHome"]>()

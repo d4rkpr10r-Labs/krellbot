@@ -2093,7 +2093,7 @@ _CLOSE_MESSAGES = {
         "Nothing was sent."
     ),
     "restore_unmatched": (
-        "This home was restored, and the exchange does not agree with the restored records for this run yet, "
+        "This home was restored, and the exchange does not agree with the restored records for this run, "
         "so nothing is sold. Compare them in Operations. Nothing was sent."
     ),
     "tick_running": "A tick for this venue is running. Try again in a moment.",

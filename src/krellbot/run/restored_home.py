@@ -1,11 +1,12 @@
 """A restored home holds live entries until the person confirms.
 
 A home restore (``storage.home_backup.restore``, behind the workstation's
-Home restore) fences the home: it pauses every live arm's entries and engages
-the kill switch with ``live_gate.RESTORE_FENCE_REASON``. That kill switch
-also records, for each venue with a live arm, a restore hold
-(``live_gate.restore_hold``) that keeps where the restored journal ends, and
-drops a live grant the archive carried. The restored records
+Home restore) fences the home (``live_gate.engage_restore_fence``): it pauses
+every live arm's entries, engages the kill switch with
+``live_gate.RESTORE_FENCE_REASON``, records for each venue with a live arm a
+restore hold (``live_gate.restore_hold``) that keeps each restored journal
+file as the restore left it, and drops a live grant the archive carried. A
+kill switch engaged any other way records no hold. The restored records
 (:func:`restored_records`) are the journal as the restore left it, plus the
 settlements written since: an intent whose outcome the restored outbox did
 not know is settled from the venue's own record.
@@ -22,7 +23,10 @@ While a venue's hold stands:
   and an ``intent_refused`` code that Operations raises as an alert);
 * an intent whose outcome the restored outbox did not know is reconciled by
   the tick from the venue's own record (``run._resolve_obligations``), never
-  sent again, and holds its arm until it is settled.
+  sent again, and holds its arm until it is settled. A buy that record says
+  filled is settled only once a stop rests on its pair, and the hold places
+  no stop: until the person protects or sells what it bought at the venue,
+  nothing from Krellbot does, and the tick says so (``CODE_UNPROTECTED``).
 
 The first tick that finds the venue agreeing with an arm's records records it
 (``agreed_at``): from then on that arm's exits and stops run, and only its
@@ -68,6 +72,10 @@ CODE_UNREADABLE = "restore_unreadable"
 CODE_UNMATCHED = "restore_unmatched"
 CODE_UNCONFIRMED = "restore_unconfirmed"
 REFUSAL_CODES = {UNREADABLE: CODE_UNREADABLE, UNMATCHED: CODE_UNMATCHED, UNCONFIRMED: CODE_UNCONFIRMED}
+# ``UNMATCHED``'s code when the venue's own record says a buy the restored
+# outbox did not know filled, and no stop rests on its pair: nothing from
+# Krellbot protects what it bought (:func:`judge`).
+CODE_UNPROTECTED = "restore_unprotected"
 
 # ``confirm`` codes.
 CODE_CONFIRMED = "restore_confirmed"
@@ -112,11 +120,33 @@ def _may_be_theirs(obligation: kb_obligations.Obligation, identity: OwnershipIde
     )
 
 
-def unsettled_count(view: kb_obligations.ObligationsView, identity: OwnershipIdentity) -> int | None:
-    """How many unresolved intents may be ``identity``'s; ``None`` when the outbox cannot be read."""
+def unsettled_intents(
+    view: kb_obligations.ObligationsView, identity: OwnershipIdentity
+) -> tuple[kb_obligations.Obligation, ...] | None:
+    """The unresolved intents that may be ``identity``'s; ``None`` when the outbox cannot be read."""
     if not view.available:
         return None
-    return sum(1 for o in view.unresolved if _may_be_theirs(o, identity))
+    return tuple(o for o in view.unresolved if _may_be_theirs(o, identity))
+
+
+def filled_buy(obligation: kb_obligations.Obligation) -> bool:
+    """True when the venue's own record says this unresolved buy filled.
+
+    The tick settles such a buy only once a stop rests on its pair
+    (``run._resolve_obligations``), so its outcome is known and it waits for
+    a stop. Kraken and Coinbase answer ``filled`` only from the order's own
+    record. Every other unresolved intent has no outcome the tick can settle
+    yet.
+    """
+    qty = obligation.observed_qty
+    return obligation.kind == "entry" and obligation.observed_status == "filled" and qty is not None and qty > 0
+
+
+def unknown_count(intents: tuple[kb_obligations.Obligation, ...] | None) -> int | None:
+    """How many of ``intents`` have no outcome from the venue yet (:func:`filled_buy`); ``None`` passes through."""
+    if intents is None:
+        return None
+    return sum(1 for o in intents if not filled_buy(o))
 
 
 # ---------------------------------------------------------------------------
@@ -138,30 +168,41 @@ def restored_records(home: Path, hold: live_gate.RestoreHold) -> list[dict] | No
     file are what the restore wrote. A settlement (``run.RECONCILED_REASON``)
     records an order's outcome from the venue's own record, or the person's
     resolve in Operations, so it belongs with the records it settles.
-    Records are in journal order. ``None`` when they cannot be read: the
-    hold did not record the journal, or a restored file is gone, shorter or
-    unreadable.
+
+    The files are read in the tick's order (``reconcile._tick_records``),
+    and each is cut where the restore left it only at the end of a line, so
+    every record here is one the tick reads too. ``None`` when they cannot
+    be read that way: the hold did not record the journal, or a restored
+    file is gone, unreadable, shorter, no longer the bytes the restore
+    wrote, or was left ending part-way through a line (the next record
+    written is joined to that line, and the tick never reads it).
     """
     if hold.unreadable or hold.journal is None:
         return None
-    extent = dict(hold.journal)
+    extent = {f.name: f for f in hold.journal}
     journal_dir = Path(home) / "journal"
     try:
         names = {p.name for p in journal_dir.glob("*.jsonl")} if journal_dir.is_dir() else set()
     except OSError:
         return None
     records: list[dict] = []
-    for name in sorted(names | set(extent)):
-        restored = extent.get(name)
+    for path in sorted(journal_dir / name for name in names | set(extent)):
+        restored = extent.get(path.name)
         try:
-            data = (journal_dir / name).read_bytes()
+            data = path.read_bytes()
         except OSError:
             if restored is not None:
                 return None
             continue  # the journal's own reader skips such a file too
-        if restored is not None and len(data) < restored:
-            return None
-        cut = restored or 0
+        cut = 0
+        if restored is not None:
+            cut = restored.size
+            if len(data) < cut:
+                return None
+            if cut and data[cut - 1 : cut] != b"\n":
+                return None
+            if hashlib.sha256(data[:cut]).hexdigest() != restored.sha256:
+                return None
         try:
             head, tail = data[:cut].decode("utf-8"), data[cut:].decode("utf-8")
         except UnicodeDecodeError:
@@ -195,6 +236,9 @@ class Evidence:
     the arm's coids from, or the venue could not tell).
     ``records_settled`` is False while any other hold of the tick stands on
     the arm's records (an unlinked sale, a stop cancel, ambiguous history).
+    ``unsettled`` are the unresolved intents that may be the arm's
+    (:func:`unsettled_intents`), and ``orders_on_pair`` counts every order
+    resting on the arm's pair at the venue.
     """
 
     current: Decimal
@@ -202,15 +246,19 @@ class Evidence:
     own_stops: tuple | None
     stop_on_pair: bool
     obligations_readable: bool
-    unsettled: int
+    unsettled: tuple[kb_obligations.Obligation, ...]
     records_settled: bool
+    orders_on_pair: int = 0
 
 
 @dataclass(frozen=True)
 class Judgement:
+    """``code`` is the tick's ``intent_refused`` code for a disagreement (``None``: ``CODE_UNMATCHED``)."""
+
     agrees: bool
     expected: Decimal
     message: str
+    code: str | None = None
 
 
 def expected_qty(baseline: Decimal | None, current: Decimal) -> Decimal:
@@ -232,10 +280,80 @@ def _remaining(order: Any) -> Decimal:
     return left if left > 0 else Decimal(0)
 
 
+_UNKNOWN_OUTCOME_MESSAGE = (
+    "An order in the restored records has an unknown outcome. Krellbot asks the exchange for that "
+    "order's own record and never sends it again; the comparison runs again once the exchange answers."
+)
+
+
+def _bought_message(buys: int, bought: str) -> str:
+    """What the venue's own records say the restored buys of :func:`filled_buy` filled."""
+    if buys == 1:
+        return f"The exchange has answered: this run's buy, whose outcome the backup did not know, filled {bought}."
+    return (
+        f"The exchange has answered: this run's {buys} buys, whose outcomes the backup did not know, "
+        f"filled {bought} in all."
+    )
+
+
+def _settling_message(buys: int, bought: str) -> str:
+    """The buys filled and a stop rests on the pair: the tick settles them, then compares."""
+    if buys == 1:
+        rest = (
+            "A stop rests on this market now, so Krellbot settles the buy from the exchange's record and never "
+            "sends it again; the comparison runs again once it is settled."
+        )
+    else:
+        rest = (
+            "A stop rests on this market now, so Krellbot settles the buys from the exchange's records and never "
+            "sends them again; the comparison runs again once they are settled."
+        )
+    return f"{_bought_message(buys, bought)} {rest}"
+
+
+def _unprotected_message(buys: int, bought: str, account: str, others: int) -> str:
+    """Restored buys filled, and no stop rests on the pair: nothing from Krellbot protects what they bought."""
+    if others == 0:
+        now = f"Now the account holds {account}, and no stop from this run or any other order rests on this market."
+    else:
+        orders = "the other order" if others == 1 else f"the {others} other orders"
+        now = (
+            f"Now the account holds {account}, no stop from this run rests on this market, and Krellbot leaves "
+            f"{orders} there alone."
+        )
+    the_buys = "the buy" if buys == 1 else "the buys"
+    return " ".join(
+        (
+            _bought_message(buys, bought),
+            now,
+            (
+                f"Krellbot does not place a stop or sell for this run, and never sends {the_buys} again: the "
+                f"restored records cannot show these {bought} are still this run's, because another copy of this "
+                "home may have traded after the backup."
+            ),
+            f"So nothing from Krellbot protects these {bought}.",
+            (
+                "You can place a stop or sell at the exchange yourself, and Krellbot leaves those orders alone "
+                "while this run is held."
+            ),
+            (
+                "This run's buys, sales and stop changes stay held, the account and records cannot be confirmed, "
+                "and the hold does not clear by itself."
+            ),
+        )
+    )
+
+
 def judge(baseline: Decimal | None, evidence: Evidence) -> Judgement:
     """Whether the venue's answer agrees with the restored records for one arm.
 
-    Every branch the answer cannot decide disagrees, so the arm holds.
+    Every branch the answer cannot decide disagrees, so the arm holds. While
+    an unresolved intent may be the arm's, the records are not compared:
+    either the venue has not given its outcome yet, or every one is a buy the
+    venue's own record says filled (:func:`filled_buy`). Such a buy is
+    settled once a stop rests on its pair; while none does, the hold places
+    no stop for it, so nothing from Krellbot protects what it bought
+    (``CODE_UNPROTECTED``).
     """
     expected = expected_qty(baseline, evidence.current)
     held = _amount(expected)
@@ -246,9 +364,19 @@ def judge(baseline: Decimal | None, evidence: Evidence) -> Judgement:
     if not evidence.obligations_readable:
         return no("Krellbot cannot read its own order records right now, so it cannot compare them with the exchange.")
     if evidence.unsettled:
-        return no(
-            "An order in the restored records has an unknown outcome. Krellbot asks the exchange for that "
-            "order's own record and never sends it again; the comparison runs again once the exchange answers."
+        buys = [o for o in evidence.unsettled if filled_buy(o)]
+        if len(buys) < len(evidence.unsettled):
+            return no(_UNKNOWN_OUTCOME_MESSAGE)
+        bought = _amount(sum((o.observed_qty or Decimal(0) for o in buys), Decimal(0)))
+        if evidence.venue_base is None:
+            return no("The exchange account could not be read.")
+        if evidence.stop_on_pair:
+            return no(_settling_message(len(buys), bought))
+        return Judgement(
+            False,
+            expected,
+            _unprotected_message(len(buys), bought, _amount(evidence.venue_base), evidence.orders_on_pair),
+            CODE_UNPROTECTED,
         )
     if not evidence.records_settled:
         return no("Krellbot is still checking a sale or a stop of this run against the exchange's records.")
@@ -317,14 +445,18 @@ def _read_own_stops(venue_obj: Any, pair: str, own: Callable[[], set[str]] | Non
 
 @dataclass(frozen=True)
 class ArmHold:
-    """What a venue's restore hold lets one live arm do on this tick."""
+    """What a venue's restore hold lets one live arm do on this tick.
+
+    ``refusal`` is the judgement's own ``intent_refused`` code, when it has one.
+    """
 
     state: str
     message: str
+    refusal: str | None = None
 
     @property
     def code(self) -> str:
-        return REFUSAL_CODES[self.state]
+        return self.refusal or REFUSAL_CODES[self.state]
 
     @property
     def holds_exits(self) -> bool:
@@ -370,7 +502,7 @@ def tick_hold(
     if hold.agreed_at(armed.pack_id, armed.pair) is not None:
         return ArmHold(UNCONFIRMED, _UNCONFIRMED_MESSAGE)
     identity = _identity(armed)
-    unsettled = unsettled_count(view, identity)
+    unsettled = unsettled_intents(view, identity)
     readable = unsettled is not None
     needs_stops = readable and not unsettled and records_settled
     verdict = judge(
@@ -381,12 +513,13 @@ def tick_hold(
             own_stops=_read_own_stops(venue_obj, armed.pair, own) if needs_stops else None,
             stop_on_pair=_stop_on_pair(snap_orders, armed.pair),
             obligations_readable=readable,
-            unsettled=unsettled or 0,
+            unsettled=unsettled or (),
             records_settled=records_settled,
+            orders_on_pair=sum(1 for o in snap_orders if getattr(o, "pair", None) == armed.pair),
         ),
     )
     if not verdict.agrees:
-        return ArmHold(UNMATCHED, verdict.message)
+        return ArmHold(UNMATCHED, verdict.message, verdict.code)
     try:
         _record_agreement(home, armed, now=int(now))
     except OSError:
@@ -508,7 +641,7 @@ def _arm_row(
     baseline = restored_baseline(home, hold, identity)
     ownership = project_ownership(home, identity)
     base_asset = kb_run._base_quote(armed.pair)[0]
-    unsettled = unsettled_count(view, identity)
+    unsettled = unsettled_intents(view, identity)
     restored_qty = _amount(expected_qty(baseline, ownership.attributable_qty))
     row: dict = {
         "pack_id": armed.pack_id,
@@ -517,8 +650,9 @@ def _arm_row(
         "label": _pack_label(home, armed),
         "agrees": False,
         "message": "",
-        # What the restored records hold, and the stop cover they need at the venue.
-        "restored": {"position": restored_qty, "stop_qty": restored_qty, "unknown_orders": unsettled},
+        # What the restored records hold, the stop cover they need at the venue, and how many of
+        # the run's orders the venue has not given an outcome for (:func:`unknown_count`).
+        "restored": {"position": restored_qty, "stop_qty": restored_qty, "unknown_orders": unknown_count(unsettled)},
         "venue": {"position": None, "stops": None, "other_orders": None},
     }
     if blocked is not None:
@@ -550,10 +684,14 @@ def _arm_row(
             own_stops=own_stops,
             stop_on_pair=_stop_on_pair(orders, armed.pair),
             obligations_readable=readable,
-            unsettled=unsettled or 0,
+            unsettled=unsettled or (),
             records_settled=records_settled,
+            orders_on_pair=len(orders),
         ),
     )
+    if verdict.code == CODE_UNPROTECTED:
+        # No stop rests on the pair at all, so none is this run's: every order there is another's.
+        own_stops = ()
     own_ids = {getattr(o, "id", None) for o in own_stops or ()}
     row["agrees"] = verdict.agrees
     row["message"] = verdict.message
@@ -654,8 +792,7 @@ def comparison(
     else:
         message = (
             f"This home was restored from a backup. New live buys on {label} wait until you confirm the account "
-            "and the records below, and sales and stop changes wait until the exchange agrees with the records. "
-            "Krellbot never touches an order it did not place."
+            "and the records below, and sales and stop changes wait until the exchange agrees with the records."
         )
     block = {
         "venue": venue,
@@ -852,7 +989,7 @@ def confirm(
             return ConfirmResult(
                 CODE_UNMATCHED,
                 False,
-                f"{label} does not agree with the restored records yet, so nothing was confirmed.",
+                f"{label} does not agree with the restored records, so nothing was confirmed.",
             )
         with kb_config._paper_command_transaction(home) as acquired:
             if not acquired:

@@ -22,7 +22,11 @@ const KNOWN_ALERT_CODE_LABELS: Record<AlertCode, string> = {
   kill_switch_released: "Kill switch released",
   acknowledged: "Acknowledged",
   // A restored home holds its live runs (M46): why, in the person's words.
-  restore_unmatched: "Restored home: the exchange does not match the restored records yet",
+  restore_unmatched: "Restored home: the exchange does not match the restored records",
+  // The exchange says a buy the backup did not know about filled, and the hold places no stop for it.
+  restore_unprotected:
+    "Restored home: the exchange says a restored run's buy filled, no stop from that run rests on this " +
+    "market, and nothing from Krellbot protects what it bought. See Restored home in Operations.",
   restore_unconfirmed: "Restored home: waiting for you to confirm the account and records",
   restore_unreadable: "Restored home: the restore record cannot be read",
   restored_home_unconfirmed: "Restored home: waiting for you to confirm the account and records",

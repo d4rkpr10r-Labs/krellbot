@@ -21,7 +21,11 @@ export type RestoredHomeArm = {
   label: string;
   agrees: boolean;
   message: string;
-  /** What the restored records hold. `null` where it cannot be read. */
+  /**
+   * What the restored records hold. `null` where it cannot be read.
+   * `unknown_orders` counts this run's orders the exchange has not given an
+   * outcome for; a buy the exchange says filled is not one of them.
+   */
   restored: {
     position: string | null;
     stop_qty: string | null;

@@ -22,14 +22,16 @@ refuses under it, so live arm, web live arm and promotion stay refused.
 variable and the grant allow it. The restore fence (a home restore's kill
 switch and entries pause) still refuses every send.
 
-A home restore also leaves a restore hold for each venue with a live arm
-(``<home>/run/restore-hold-<venue>.json``, :func:`restore_hold`), which
-keeps where the restored journal ends, and drops a live grant the archive
-carried. Until the person confirms the venue account and the restored records
-in Operations (``run.restored_home``), the hold refuses every new live arm
-and promotion on that venue here, with ``CODE_RESTORE_UNCONFIRMED``, and the
-tick holds the venue's live entries. A hold that cannot be read holds just
-the same.
+A home restore fences the home through :func:`engage_restore_fence`, and
+nothing else does: the kill switch, a restore hold for each venue with a
+live arm (``<home>/run/restore-hold-<venue>.json``, :func:`restore_hold`),
+which keeps each restored journal file as the restore left it, and no live
+grant from the archive. A kill switch engaged through :func:`engage_kill`
+is a kill switch only, whatever its reason says. Until the person confirms
+the venue account and the restored records in Operations
+(``run.restored_home``), the hold refuses every new live arm and promotion
+on that venue here, with ``CODE_RESTORE_UNCONFIRMED``, and the tick holds
+the venue's live entries. A hold that cannot be read holds just the same.
 
 This module is the ONLY place that reads or writes the authorization
 record. The workstation grants and revokes it through
@@ -97,8 +99,9 @@ CODE_LIVE_READ_ONLY = "live_state_needs_newer_build"
 # ``storage.home_backup`` engages the kill switch with a reason that starts
 # with this when it fences a restored home.
 RESTORE_FENCE_REASON_PREFIX = "home restored"
-# The exact reason ``storage.home_backup`` fences a restored home with. A kill
-# switch engaged with it also records the restore hold (``engage_kill``).
+# The exact reason a restored home's kill switch carries
+# (:func:`engage_restore_fence`). Only the fence records the restore hold: a
+# kill switch engaged with this reason through ``engage_kill`` does not.
 RESTORE_FENCE_REASON = "home restored; release entries pause and kill switch before live sends"
 # A restored home whose venue account and records the person has not confirmed.
 CODE_RESTORE_UNCONFIRMED = "restored_home_unconfirmed"
@@ -109,6 +112,11 @@ _RESTORE_HOLD_SUFFIX = ".json"
 _RESTORE_HOLD_VENUE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 # A journal file's name, as the restore hold records it: no folder, no leading dot.
 _JOURNAL_FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.jsonl")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+# While a restore fence is being recorded (:func:`engage_restore_fence`);
+# :func:`release_kill` finishes a fence that stopped part-way.
+RESTORE_FENCE_FILE = "restore-fence.json"
+RESTORE_FENCE_KIND = "krellbot.restore_fence"
 _RESTORE_UNCONFIRMED_MESSAGE = (
     "This home was restored from a backup. Confirm the exchange account and the restored records "
     "in Operations before new live buys on this exchange."
@@ -174,20 +182,29 @@ class AgreedArm:
 
 
 @dataclass(frozen=True)
+class JournalFile:
+    """One ``journal/*.jsonl`` file as a restore left it: its name, size in bytes, and their SHA-256."""
+
+    name: str
+    size: int
+    sha256: str
+
+
+@dataclass(frozen=True)
 class RestoreHold:
     """A venue's restore hold.
 
-    ``journal`` is the restored journal as the restore left it: each
-    ``journal/*.jsonl`` file's name and size in bytes. The journal is only
-    appended to, so those bytes are the restored records (``()``: there was
-    no journal; ``None``: it could not be listed, so every record counts as
-    restored). ``agreed`` names the arms a tick found the venue agreeing
-    with. ``unreadable`` holds every live arm on the venue.
+    ``journal`` is the restored journal as the restore left it
+    (:class:`JournalFile`). The journal is only appended to, so those bytes
+    are the restored records (``()``: there was no journal; ``None``: it
+    could not be listed, so every record counts as restored). ``agreed``
+    names the arms a tick found the venue agreeing with. ``unreadable``
+    holds every live arm on the venue.
     """
 
     venue: str
     engaged_at: int | None
-    journal: tuple[tuple[str, int], ...] | None = ()
+    journal: tuple[JournalFile, ...] | None = ()
     agreed: tuple[AgreedArm, ...] = ()
     unreadable: bool = False
 
@@ -211,12 +228,28 @@ def kill_path(home: Path) -> Path:
 
 
 def restore_hold_path(home: Path, venue: str) -> Path:
-    """Path to ``venue``'s restore hold: named for the venue, or for its digest when the name is unusual."""
+    """Path to ``venue``'s restore hold: named for the venue, or for its digest when the name is unusual.
+
+    The file name is always one path segment under ``<home>/run``: a venue
+    name with a separator, a dot or any other unusual character is named by
+    its digest. ``ValueError`` if the name were ever more than one segment.
+    """
     if _RESTORE_HOLD_VENUE_RE.fullmatch(venue) is not None:
         name = venue
     else:
         name = "~" + hashlib.sha256(venue.encode("utf-8")).hexdigest()[:24]
-    return Path(home) / "run" / f"{_RESTORE_HOLD_PREFIX}{name}{_RESTORE_HOLD_SUFFIX}"
+    file_name = f"{_RESTORE_HOLD_PREFIX}{name}{_RESTORE_HOLD_SUFFIX}"
+    # CodeQL-recognized sanitizer, as in ``application.packs._safe_pack_id_name``:
+    # basename strips directory components, and a name it changes is refused.
+    safe = os.path.basename(file_name)
+    if not safe or safe in {".", ".."} or safe != file_name:
+        raise ValueError("restore hold file name is not one path segment")
+    return Path(home) / "run" / safe
+
+
+def restore_fence_path(home: Path) -> Path:
+    """Path to the record of a restore fence still being recorded (:func:`engage_restore_fence`)."""
+    return Path(home) / "run" / RESTORE_FENCE_FILE
 
 
 # ---------------------------------------------------------------------------
@@ -480,11 +513,9 @@ def _validate_engage_now(now: object) -> int:
 def engage_kill(home: Path, *, reason: str, now: int) -> KillState:
     """Write the kill switch file and return the new state.
 
-    With ``RESTORE_FENCE_REASON`` (a home restore's fence) the kill switch is
-    written first, then the restore hold of each venue with a live arm
-    (:func:`_record_restore_holds`), then a live grant the archive carried is
-    removed: a grant from the saved home never counts. A failure in either
-    raises with the kill switch engaged.
+    Only the kill switch: whatever ``reason`` says, no restore hold is
+    recorded and no grant is removed. A restored home is fenced by
+    :func:`engage_restore_fence`.
     """
     clean_reason = _validate_engage_reason(reason)
     clean_now = _validate_engage_now(now)
@@ -496,17 +527,46 @@ def engage_kill(home: Path, *, reason: str, now: int) -> KillState:
         separators=(",", ":"),
     )
     atomic_write(path, payload.encode("utf-8"), mode=0o600)
-    if clean_reason == RESTORE_FENCE_REASON:
-        _record_restore_holds(home, now=clean_now)
-        try:
-            auth_path(home).unlink()
-        except FileNotFoundError:
-            pass
     return KillState(True, clean_reason, clean_now)
 
 
+def engage_restore_fence(home: Path, *, now: int) -> KillState:
+    """Fence a restored ``home``: its kill switch, its restore holds, and no saved grant.
+
+    ``storage.home_backup.restore`` calls this once the archive is in place;
+    nothing else does. The kill switch is engaged first, with
+    ``RESTORE_FENCE_REASON``. Then a record that the fence is being recorded
+    is written (:func:`restore_fence_path`), the restore hold of each venue
+    with a live arm (:func:`_record_restore_holds`), the live grant the
+    archive carried is removed (a grant from the saved home never counts),
+    and the record is removed. ``OSError`` propagates with the kill switch
+    engaged. While the record stands, :func:`release_kill` finishes the
+    fence before it releases anything. When the record itself cannot be
+    written, the holds and the grant are still tried before the error is
+    raised.
+    """
+    clean_now = _validate_engage_now(now)
+    state = engage_kill(home, reason=RESTORE_FENCE_REASON, now=clean_now)
+    try:
+        _write_restore_fence(home, now=clean_now)
+    except OSError:
+        _record_restore_holds(home, now=clean_now)
+        _drop_saved_grant(home)
+        raise
+    _record_restore_holds(home, now=clean_now)
+    _drop_saved_grant(home)
+    restore_fence_path(home).unlink()
+    return state
+
+
 def release_kill(home: Path) -> KillState:
-    """Remove the kill switch file if present and return the released state."""
+    """Remove the kill switch file if present and return the released state.
+
+    A restore fence that stopped part-way is finished first
+    (:func:`_finish_restore_fence`). When it cannot be, ``OSError``
+    propagates and the kill switch stays engaged.
+    """
+    _finish_restore_fence(home)
     path = kill_path(home)
     try:
         path.unlink()
@@ -520,15 +580,77 @@ def release_kill(home: Path) -> KillState:
 # ---------------------------------------------------------------------------
 
 
-def _journal_extent(home: Path) -> tuple[tuple[str, int], ...] | None:
-    """Each ``journal/*.jsonl`` file's name and size in bytes, by name.
+def _write_restore_fence(home: Path, *, now: int) -> None:
+    """Record that a restore fence engaged at ``now`` is being recorded. ``OSError`` propagates."""
+    path = restore_fence_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"kind": RESTORE_FENCE_KIND, "schema_version": RESTORE_HOLD_SCHEMA, "engaged_at": now}
+    atomic_write(path, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"), mode=0o600)
 
-    ``()`` when there is no journal. ``None`` when it cannot be listed, or a
-    file has a name the hold cannot record: then every record counts as
-    restored, which compares all of them with the venue.
+
+def _restore_fence_engaged_at(raw: bytes) -> int | None:
+    """When the fence a record names was engaged; ``None`` when the record cannot be read."""
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if type(data) is not dict or data.get("kind") != RESTORE_FENCE_KIND:
+        return None
+    engaged_at = data.get("engaged_at")
+    return engaged_at if _hold_int(engaged_at) else None
+
+
+def _drop_saved_grant(home: Path) -> None:
+    """Remove the live grant: the one in a restored home came from the saved home. ``OSError`` propagates."""
+    try:
+        auth_path(home).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _finish_restore_fence(home: Path) -> None:
+    """Finish a restore fence that stopped part-way. Nothing to do without its record.
+
+    The live grant is removed, and every restore hold is replaced by a
+    strict one (``journal`` ``None``: every record counts as restored) for
+    each venue with a live arm whose entries are still paused. A venue the
+    person confirmed meanwhile has none, so it is not held again. Then the
+    record is removed. ``OSError`` propagates, and the record stays.
+    """
+    # A leaf module (it imports only ``paths``); needed only after a restore.
+    from krellbot.config import load_config
+
+    path = restore_fence_path(home)
+    try:
+        raw: bytes | None = path.read_bytes()
+    except FileNotFoundError:
+        return
+    except OSError:
+        raw = None  # it stands, but cannot be read: finished all the same
+    engaged_at = None if raw is None else _restore_fence_engaged_at(raw)
+    venues = sorted(
+        {
+            a.venue
+            for a in load_config(home).armed
+            if a.mode == "live" and a.entries_paused and isinstance(a.venue, str) and a.venue
+        }
+    )
+    _drop_saved_grant(home)
+    clear_restore_holds(home)
+    for venue in venues:
+        write_restore_hold(home, RestoreHold(venue=venue, engaged_at=engaged_at, journal=None))
+    path.unlink()
+
+
+def _journal_extent(home: Path) -> tuple[JournalFile, ...] | None:
+    """Each ``journal/*.jsonl`` file as it is now (:class:`JournalFile`), by name.
+
+    ``()`` when there is no journal. ``None`` when it cannot be listed or
+    read, or a file has a name the hold cannot record: then every record
+    counts as restored, which compares all of them with the venue.
     """
     journal_dir = Path(home) / "journal"
-    extent: list[tuple[str, int]] = []
+    extent: list[JournalFile] = []
     try:
         if not journal_dir.is_dir():
             return ()
@@ -537,7 +659,8 @@ def _journal_extent(home: Path) -> tuple[tuple[str, int], ...] | None:
                 continue
             if _JOURNAL_FILE_RE.fullmatch(path.name) is None:
                 return None
-            extent.append((path.name, path.stat().st_size))
+            data = path.read_bytes()
+            extent.append(JournalFile(path.name, len(data), hashlib.sha256(data).hexdigest()))
     except OSError:
         return None
     return tuple(extent)
@@ -548,8 +671,8 @@ def _record_restore_holds(home: Path, *, now: int) -> None:
 
     Every hold the archive carried is removed first, so a home restored
     again is held again from the start. Each hold keeps the restored
-    journal's extent (:class:`RestoreHold`): ``run.restored_home`` reads
-    the restored records from it. Reads only ``home``: the restore may run
+    journal (:class:`RestoreHold`): ``run.restored_home`` reads the
+    restored records from it. Reads only ``home``: the restore may run
     while ``KRELLBOT_HOME`` names another home. ``OSError`` propagates.
     """
     # A leaf module (it imports only ``paths``); needed only on a restore.
@@ -578,21 +701,23 @@ def _hold_text(raw: object) -> bool:
     return type(raw) is str and bool(raw)
 
 
-def _parse_journal_extent(raw: object) -> tuple[tuple[str, int], ...] | None:
-    """The journal extent ``raw`` records; ``ValueError`` when it cannot be read."""
+def _parse_journal_extent(raw: object) -> tuple[JournalFile, ...] | None:
+    """The restored journal ``raw`` records; ``ValueError`` when it cannot be read."""
     if raw is None:
         return None
     if type(raw) is not list:
         raise ValueError("journal")
-    extent: dict[str, int] = {}
+    extent: dict[str, JournalFile] = {}
     for entry in raw:
         if type(entry) is not dict:
             raise ValueError("journal")
-        name, size = entry.get("name"), entry.get("size")
+        name, size, digest = entry.get("name"), entry.get("size"), entry.get("sha256")
         if type(name) is not str or _JOURNAL_FILE_RE.fullmatch(name) is None or name in extent or not _hold_int(size):
             raise ValueError("journal")
-        extent[name] = size
-    return tuple(sorted(extent.items()))
+        if type(digest) is not str or _SHA256_RE.fullmatch(digest) is None:
+            raise ValueError("journal")
+        extent[name] = JournalFile(name, size, digest)
+    return tuple(extent[name] for name in sorted(extent))
 
 
 def _parse_restore_hold(raw: bytes) -> RestoreHold | None:
@@ -688,7 +813,9 @@ def write_restore_hold(home: Path, hold: RestoreHold) -> None:
         "schema_version": RESTORE_HOLD_SCHEMA,
         "venue": hold.venue,
         "engaged_at": hold.engaged_at,
-        "journal": None if hold.journal is None else [{"name": n, "size": s} for n, s in hold.journal],
+        "journal": None
+        if hold.journal is None
+        else [{"name": f.name, "size": f.size, "sha256": f.sha256} for f in hold.journal],
         "agreed": [{"pack_id": a.pack_id, "pair": a.pair, "agreed_at": a.agreed_at} for a in hold.agreed],
     }
     path = restore_hold_path(home, hold.venue)
