@@ -49,7 +49,9 @@ Sources (all read-only):
      ``license_cache_broken`` alert whose code names the file. The tick
      reads it as no license: paid catalogue packs open nothing new, while
      free packs, exits and stop repair run. It clears once the file reads
-     again or is gone; a missing cache raises nothing.
+     again or is gone; a missing cache raises nothing. The diagnostic
+     Operations section leaves this source out
+     (``collect(..., read_license_cache=False)``).
 
 Alerts are deduped, severity-sorted (critical first), and ordered by
 ``last_ts`` descending inside each severity band. Acknowledgements
@@ -59,8 +61,8 @@ ongoing ``scheduler_stale``, ``unresolved_order_aging``, ``feed_stale``
 and ``stop_price_unavailable`` conditions the occurrence is ``first_ts``,
 so an ack holds until the condition clears and recurs. ``tick_failure``
 is dated from its ``last_error`` write, and ``license_cache_broken`` from
-the file's last change. A corrupt ack file is treated as empty and
-overwritten on the next ack.
+the file's last change (0 when that time is unknown or ahead of the read).
+A corrupt ack file is treated as empty and overwritten on the next ack.
 """
 
 from __future__ import annotations
@@ -624,7 +626,11 @@ def _collect_license_cache_broken(home: Path, *, now: int) -> list[Alert]:
 
     The alert is dated from the file's last change, not from the read, so
     each change is one occurrence however often Operations polls. A change
-    dated after the read is clamped to the read, and an unknown one is 0.
+    time that is unknown, before 1970, or ahead of the read (a clock set
+    back, or a file restored with its old times) dates it 0 instead: a date
+    the next read does not move, so an ack holds and the occurrence is
+    notified once. Once the clock passes a change time that was ahead, that
+    time dates it, as one new occurrence.
     """
 
     from krellbot.application import entitlements as kb_entitlements
@@ -632,7 +638,8 @@ def _collect_license_cache_broken(home: Path, *, now: int) -> list[Alert]:
     fault = kb_entitlements.license_cache_fault(home)
     if fault is None:
         return []
-    occurred_at = 0 if fault.changed_at is None else max(0, min(fault.changed_at, int(now)))
+    changed_at = fault.changed_at
+    occurred_at = changed_at if changed_at is not None and 0 <= changed_at <= int(now) else 0
     return [
         Alert(
             id=_alert_id(KIND_LICENSE_CACHE_BROKEN, fault.file, None, None),
@@ -997,9 +1004,13 @@ def _collect_stop_price_unavailable(home: Path) -> list[Alert]:
     ]
 
 
-def collect(home: Path, *, now: int) -> list[Alert]:
+def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Alert]:
     """Collect alerts from every read-only source and return them in a
     stable order.
+
+    ``read_license_cache=False`` leaves out the broken license cache source
+    and so never opens the cache. The diagnostic Operations section passes
+    it: diagnostics do not read the license.
 
     Sources:
 
@@ -1038,7 +1049,8 @@ def collect(home: Path, *, now: int) -> list[Alert]:
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
     alerts.extend(_collect_unresolved_order_aging(Path(home), now=now))
     alerts.extend(_collect_feed_stale(Path(home)))
-    alerts.extend(_collect_license_cache_broken(Path(home), now=now))
+    if read_license_cache:
+        alerts.extend(_collect_license_cache_broken(Path(home), now=now))
     alerts = _apply_acks(alerts, acks)
     return _order(alerts)
 

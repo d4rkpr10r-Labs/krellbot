@@ -2,8 +2,14 @@
 
 The tick reads ``catalog/license-cache.json`` once, before any venue call,
 for one decision: whether packs from the paid catalogue may open new
-positions. When that file cannot be read as a license cache, the tick reads
-it as no license at all:
+positions. They may only while the status is ``active`` or ``past_due`` and
+the clock is not past ``grace_until``.
+
+A broken cache file is one the gate cannot read as a cache at all
+(``BROKEN``): bytes that are not UTF-8 JSON or that the parser cannot hold, a
+file larger than the gate reads, JSON that is not an object, an object
+without a whole-number grace date, and a path that is not a regular file or
+cannot be opened. The tick reads it as no license:
 
 * a paid catalogue pack opens no new position;
 * a free starter (saved as your own copy) and a community pack enter as they
@@ -12,38 +18,45 @@ it as no license at all:
   included;
 * the tick completes and journals what it did.
 
-"Cannot be read" covers every shape in ``BROKEN``: bytes that are not UTF-8,
-not JSON or JSON this parser cannot hold, JSON that is not an object, an
-object with a missing or wrong-typed field, a directory, a file that cannot
-be opened, and grace dates that are infinite, not a number, negative, a
-string, or absurdly large. Each runs through the tick on paper and live side
-by side, and each tick is compared with the same tick when no cache exists:
-a broken cache grants no more than an absent one, and no less. A valid cache
-answers exactly as before. Operations names the broken file while it is
-broken, never for an absent or valid cache, and the file is never deleted,
-moved or rewritten.
+Each broken shape runs through the tick on paper and live side by side, and
+each tick is compared with the same tick when no cache exists: a broken
+cache grants no more than an absent one, and no less. The gate checks types
+only: a status of any type and dates of any size are not broken (``VALID``),
+every cache ``refresh`` writes reads as the gate read it before, and
+Settings is never given a date it cannot print. Operations names the broken
+file while it is broken, never for an absent or valid cache, and the file is
+never deleted, moved or rewritten. Diagnostics never open it.
 
-Fake venues, an isolated ``KRELLBOT_HOME``, and the release gate patched
-in-process (``live_capable_release``); ``PAPER_ONLY_RELEASE`` stays True in
-source. No network, keys, signing or license server. The candles are
-fixtures, not market data, and nothing here describes performance.
+Fake venues, an isolated ``KRELLBOT_HOME``, a throwaway signing key, and the
+release gate patched in-process (``live_capable_release``);
+``PAPER_ONLY_RELEASE`` stays True in source. No network, real keys or
+license server. The candles are fixtures, not market data, and nothing here
+describes performance.
 """
 
 from __future__ import annotations
 
+import base64
 import builtins
+import contextlib
 import errno
+import io
 import json
 import os
 import stat
+import threading
+from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from krellbot import catalog as kb_catalog
 from krellbot import journal as kb_journal
 from krellbot import license as kb_license
+from krellbot import notifications as kb_notifications
 from krellbot import run
 from krellbot.application import alerts, live_gate
 from krellbot.application import entitlements as kb_entitlements
@@ -60,9 +73,11 @@ NOW = 1_800_000_000
 H = 3_600_000
 PAST = 1
 FAR = 10**12
-# The last second a JavaScript ``Date`` holds (275760-09-13): the latest grace
-# date the workstation can show.
-LAST_DATE = 8_640_000_000_000
+# The dates Settings can print, in epoch seconds: 0001-01-01 00:00:00 to
+# 9999-12-31 23:59:59 UTC. Past the last, the card's date line printed
+# "+033658-09 27T01 UTC" for FAR, and threw for anything after 8.64e12.
+FIRST_PRINTABLE = -62_135_596_800
+LAST_PRINTABLE = 253_402_300_799
 OWNED = Decimal(5)
 ENTRY_STOP = Decimal(6)
 CACHE_FILE = "catalog/license-cache.json"
@@ -91,15 +106,22 @@ MODES = pytest.mark.parametrize("mode", ["paper", "live"])
 ACTIVE = {"status": "active", "period_end": PAST, "grace_until": FAR}
 _DROP = object()
 
+# ``os.open`` as the file system gives it, before any test refuses a path.
+_REAL_OS_OPEN = os.open
+
 
 def _json(value: object) -> bytes:
     return json.dumps(value).encode("utf-8")
 
 
-def _active(**fields: object) -> bytes:
+def _cache(**fields: object) -> dict:
     """An active license cache with ``fields`` replaced (``_DROP`` removes one)."""
     cache = {**ACTIVE, **fields}
-    return _json({key: value for key, value in cache.items() if value is not _DROP})
+    return {key: value for key, value in cache.items() if value is not _DROP}
+
+
+def _active(**fields: object) -> bytes:
+    return _json(_cache(**fields))
 
 
 def _active_raw(grace_until: bytes) -> bytes:
@@ -108,6 +130,7 @@ def _active_raw(grace_until: bytes) -> bytes:
 
 
 DIRECTORY = "directory"
+FIFO = "fifo"
 UNREADABLE = "unreadable"
 
 # Every broken shape: the file's bytes, or how the path is broken.
@@ -117,57 +140,125 @@ BROKEN: dict[str, bytes | str] = {
     "not_json": b'{"status": "active", "period_end": 1, "grace_until": ',
     "empty": b"",
     "integer_too_long_to_parse": _active_raw(b"1" + b"0" * 5000),
-    "nested_too_deep_to_parse": _active_raw(b"[" * 100_000 + b"]" * 100_000),
+    "nested_too_deep_to_parse": _active_raw(b"[" * 30_000 + b"]" * 30_000),
+    # A valid active cache padded past the most the gate reads.
+    "larger_than_the_gate_reads": _active() + b" " * kb_license.CACHE_MAX_BYTES,
     # JSON of the wrong type.
     "array": _json([ACTIVE]),
     "string": _json("active"),
     "null": b"null",
-    # An object with a missing or wrong-typed field.
+    # An object without a whole-number grace date.
     "empty_object": b"{}",
-    "status_missing": _active(status=_DROP),
-    "status_list": _active(status=["active"]),
-    "status_object": _active(status={"active": True}),
-    "status_number": _active(status=1),
-    "status_empty": _active(status=""),
-    "period_end_missing": _active(period_end=_DROP),
-    "period_end_string": _active(period_end="1"),
     "grace_missing": _active(grace_until=_DROP),
-    # A cache that claims "active" with a grace date that is not a whole
-    # number of seconds from 0 to the last date the workstation can show.
     "grace_infinity": _active_raw(b"Infinity"),
     "grace_minus_infinity": _active_raw(b"-Infinity"),
     "grace_nan": _active_raw(b"NaN"),
     "grace_overflowing_float": _active_raw(b"1e400"),
-    "grace_negative": _active(grace_until=-1),
     "grace_string": _active(grace_until=str(FAR)),
     "grace_float": _active(grace_until=float(FAR)),
     "grace_boolean": _active(grace_until=True),
     "grace_null": _active(grace_until=None),
-    "grace_absurdly_large": _active(grace_until=10**30),
-    "grace_after_the_last_date": _active(grace_until=LAST_DATE + 1),
-    # The path is not a file the tick can read.
+    "grace_list": _active(grace_until=[FAR]),
+    "grace_object": _active(grace_until={"seconds": FAR}),
+    # The path is not a regular file the tick can read.
     "directory": DIRECTORY,
+    "fifo": FIFO,
     "unreadable": UNREADABLE,
 }
 SHAPES = pytest.mark.parametrize("shape", sorted(BROKEN))
 
-# Valid caches, each with the answer the gate gave before broken caches were
-# handled: whether packs from the paid catalogue may open positions at NOW.
+# Caches that are not broken, each with the answer the gate gave before
+# broken caches were handled (``_main_rule``) for paid catalogue entries at
+# NOW. The gate still gives it.
 VALID: dict[str, tuple[dict | None, bool]] = {
     "absent": (None, False),
     "active": (ACTIVE, True),
-    "active_at_grace_date": ({"status": "active", "period_end": PAST, "grace_until": NOW}, True),
-    "active_after_grace": ({"status": "active", "period_end": PAST, "grace_until": NOW - 1}, False),
-    "past_due_in_grace": ({"status": "past_due", "period_end": PAST, "grace_until": FAR}, True),
-    "past_due_after_grace": ({"status": "past_due", "period_end": PAST, "grace_until": PAST}, False),
-    "lapsed": ({"status": "lapsed", "period_end": PAST, "grace_until": FAR}, False),
-    "dead": ({"status": "dead", "period_end": PAST, "grace_until": FAR}, False),
-    "revoked": ({"status": "revoked", "period_end": PAST, "grace_until": FAR}, False),
-    "unknown_status": ({"status": "cancelled", "period_end": PAST, "grace_until": FAR}, False),
-    "epoch_dates": ({"status": "active", "period_end": 0, "grace_until": 0}, False),
-    "grace_at_the_last_date": ({"status": "active", "period_end": PAST, "grace_until": LAST_DATE}, True),
+    "active_at_grace_date": (_cache(grace_until=NOW), True),
+    "active_after_grace": (_cache(grace_until=NOW - 1), False),
+    "past_due_in_grace": (_cache(status="past_due"), True),
+    "past_due_after_grace": (_cache(status="past_due", grace_until=PAST), False),
+    "lapsed": (_cache(status="lapsed"), False),
+    "dead": (_cache(status="dead"), False),
+    "revoked": (_cache(status="revoked"), False),
+    "unknown_status": (_cache(status="cancelled"), False),
+    "epoch_dates": (_cache(period_end=0, grace_until=0), False),
     "extra_field": ({**ACTIVE, "plan": "maintained"}, True),
+    # Any other status, of any type, is no license.
+    "status_missing": (_cache(status=_DROP), False),
+    "status_null": (_cache(status=None), False),
+    "status_empty": (_cache(status=""), False),
+    "status_number": (_cache(status=5), False),
+    "status_boolean": (_cache(status=True), False),
+    "status_list": (_cache(status=["active"]), False),
+    "status_object": (_cache(status={"active": True}), False),
+    # ``period_end`` decides nothing.
+    "period_end_missing": (_cache(period_end=_DROP), True),
+    "period_end_string": (_cache(period_end="1"), True),
+    "period_end_negative": (_cache(period_end=-1), True),
+    # A whole-number grace date of any size or sign.
+    "grace_negative": (_cache(grace_until=-1), False),
+    "grace_last_printable_date": (_cache(grace_until=LAST_PRINTABLE), True),
+    "grace_after_the_last_printable_date": (_cache(grace_until=LAST_PRINTABLE + 1), True),
+    "grace_after_the_last_javascript_date": (_cache(grace_until=8_640_000_000_001), True),
+    "grace_largest_exact_double": (_cache(grace_until=2**53 - 1), True),
+    "grace_largest_signed_64_bit": (_cache(grace_until=2**63 - 1), True),
+    "grace_beyond_any_date": (_cache(grace_until=10**30), True),
 }
+
+# Signed payloads ``refresh`` accepts, as a license server could send them.
+# ``refresh`` writes the status as it came and ``int`` of both dates.
+SIGNED: dict[str, str] = {
+    "ordinary": json.dumps({"status": "active", "period_end": NOW, "grace_until": NOW + 86_400}),
+    "grace_after_the_last_javascript_date": (
+        '{"grace_until":9007199254740991,"period_end":1800000000,"status":"active"}'
+    ),
+    "grace_ten_trillion": json.dumps({"status": "active", "period_end": NOW, "grace_until": 10**13}),
+    "grace_largest_signed_64_bit": json.dumps({"status": "active", "period_end": NOW, "grace_until": 2**63 - 1}),
+    "grace_never_expires": json.dumps({"status": "active", "period_end": NOW, "grace_until": 10**30}),
+    # The longest integers Python parses (4,300 digits): the largest cache
+    # ``refresh`` writes for a status that allows entries.
+    "longest_dates_python_parses": (
+        '{"grace_until":' + "9" * 4300 + ',"period_end":-' + "9" * 4300 + ',"status":"past_due"}'
+    ),
+    "period_end_negative": json.dumps({"status": "active", "period_end": -1, "grace_until": FAR}),
+    "grace_negative": json.dumps({"status": "active", "period_end": NOW, "grace_until": -1}),
+    "past_due_at_the_grace_date": json.dumps({"status": "past_due", "period_end": NOW, "grace_until": NOW}),
+    "past_due_after_grace": json.dumps({"status": "past_due", "period_end": NOW, "grace_until": NOW - 1}),
+    "dates_as_floats": '{"grace_until":1900000000.9,"period_end":1.8e9,"status":"active"}',
+    "grace_largest_float": '{"grace_until":1.7976931348623157e308,"period_end":0,"status":"active"}',
+    "dates_as_strings": '{"grace_until":"1900000000","period_end":"-5","status":"active"}',
+    "grace_true": '{"grace_until":true,"period_end":false,"status":"active"}',
+    "status_null": json.dumps({"status": None, "period_end": NOW, "grace_until": FAR}),
+    "status_empty": json.dumps({"status": "", "period_end": NOW, "grace_until": FAR}),
+    "status_number": json.dumps({"status": 5, "period_end": NOW, "grace_until": FAR}),
+    "status_canceled": json.dumps({"status": "canceled", "period_end": NOW, "grace_until": FAR}),
+    "status_boolean": json.dumps({"status": True, "period_end": NOW, "grace_until": FAR}),
+    "status_list": json.dumps({"status": ["active"], "period_end": NOW, "grace_until": FAR}),
+    "status_object": json.dumps({"status": {"active": True}, "period_end": NOW, "grace_until": FAR}),
+    "status_nan": '{"grace_until":1000000000000,"period_end":0,"status":NaN}',
+    "status_long": json.dumps({"status": "active " * 1000, "period_end": NOW, "grace_until": FAR}),
+    "extra_fields": json.dumps({"status": "active", "period_end": NOW, "grace_until": FAR, "issued_at": 10}),
+}
+
+
+def _main_rule(cache: dict | None, now: int) -> bool:
+    """The gate's answer before broken caches were handled.
+
+    An active or past-due status and ``now <= int(grace_until)``. Where that
+    gate raised (a list or object status, an infinite grace date), its rule
+    gives no license, and so does this.
+    """
+    if not isinstance(cache, dict) or cache.get("status") not in ("active", "past_due"):
+        return False
+    try:
+        return int(now) <= int(cache.get("grace_until", 0))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _printable(value: object) -> int | None:
+    """``value`` when Settings can print it as a date, else None."""
+    return value if type(value) is int and FIRST_PRINTABLE <= value <= LAST_PRINTABLE else None
 
 
 # ----------------------------------------------------------------- helpers
@@ -326,32 +417,65 @@ class _Venue:
         return KeyPerms(can_trade=True, can_withdraw=False)
 
 
-def _deny_reads(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _same_path(target: object, path: Path) -> bool:
+    if not isinstance(target, (str, os.PathLike)):
+        return False
+    name = os.fspath(target)
+    return isinstance(name, str) and os.path.normcase(os.path.abspath(name)) == os.path.normcase(os.path.abspath(path))
+
+
+def _deny_reads(path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Refuse to open ``path`` for anyone, as the file system does for a mode-0 file.
 
-    The file is also made mode 0. Root still opens such a file, so opening it
-    through ``pathlib`` or ``open`` is refused here as the kernel refuses
-    everyone else.
+    The file is also made mode 0. Root still opens such a file and Windows
+    only marks it read-only, so every way to open it (``os.open``, ``open``,
+    ``Path.open``) is refused here as the kernel refuses everyone else.
+    Returns the list that records each refusal.
     """
     path.chmod(0)
-    denied = os.path.abspath(path)
-    real_path_open = Path.open
-    real_open = builtins.open
+    refused: list[str] = []
 
-    def refuse(target: object) -> None:
-        if isinstance(target, (str, os.PathLike)) and os.path.abspath(os.fspath(target)) == denied:
-            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), os.fspath(target))
+    def refusing(name: str, real: Callable) -> Callable:
+        def wrapper(target, *args, **kwargs):
+            if _same_path(target, path):
+                refused.append(name)
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), os.fspath(target))
+            return real(target, *args, **kwargs)
 
-    def path_open(self, *args, **kwargs):
-        refuse(self)
-        return real_path_open(self, *args, **kwargs)
+        return wrapper
 
-    def builtin_open(file, *args, **kwargs):
-        refuse(file)
-        return real_open(file, *args, **kwargs)
+    monkeypatch.setattr(os, "open", refusing("os.open", os.open))
+    monkeypatch.setattr(Path, "open", refusing("Path.open", Path.open))
+    monkeypatch.setattr(builtins, "open", refusing("open", builtins.open))
+    return refused
 
-    monkeypatch.setattr(Path, "open", path_open)
-    monkeypatch.setattr(builtins, "open", builtin_open)
+
+def _promptly(fifo: Path, call: Callable[[], object], *, seconds: float = 10.0) -> object:
+    """Return ``call()``, or fail if it has not returned in ``seconds`` rather than hang.
+
+    ``fifo`` is the FIFO a blocked reader would be waiting on: it is opened
+    for writing once, which releases such a reader, before the test fails.
+    """
+    outcome: list[tuple[str, object]] = []
+
+    def target() -> None:
+        try:
+            outcome.append(("returned", call()))
+        except BaseException as exc:  # noqa: BLE001 — re-raised in the test's own thread.
+            outcome.append(("raised", exc))
+
+    worker = threading.Thread(target=target, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        with contextlib.suppress(OSError):
+            os.close(_REAL_OS_OPEN(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(5)
+        pytest.fail(f"reading a FIFO at the license cache path did not return in {seconds} s")
+    [(how, value)] = outcome
+    if how == "raised":
+        raise value  # type: ignore[misc]
+    return value
 
 
 def _break(home: Path, shape: str, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -361,10 +485,19 @@ def _break(home: Path, shape: str, monkeypatch: pytest.MonkeyPatch) -> Path:
     raw = BROKEN[shape]
     if raw == DIRECTORY:
         path.mkdir()
+    elif raw == FIFO:
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("this platform has no FIFOs")
+        os.mkfifo(path)
+        # Fail here, not hang in a tick, if reading the FIFO waits for a writer.
+        assert _promptly(path, lambda: kb_license.cache_broken(home)) is True
     elif raw == UNREADABLE:
         # An active license that nobody can read.
         path.write_bytes(_json(ACTIVE))
-        _deny_reads(path, monkeypatch)
+        refused = _deny_reads(path, monkeypatch)
+        # The reader meets the refusal on every platform, as root too.
+        assert kb_license.cache_broken(home) is True
+        assert refused
     else:
         assert isinstance(raw, bytes)
         path.write_bytes(raw)
@@ -385,12 +518,33 @@ def _fingerprint(path: Path) -> tuple:
     st = os.lstat(path)
     content = None
     if stat.S_ISREG(st.st_mode) and st.st_mode & 0o444:
-        fd = os.open(path, os.O_RDONLY)
+        fd = _REAL_OS_OPEN(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
         try:
             content = os.read(fd, st.st_size + 1)
         finally:
             os.close(fd)
     return (stat.S_IFMT(st.st_mode), st.st_ino, st.st_size, st.st_mtime_ns, stat.S_IMODE(st.st_mode), content)
+
+
+def _watch_cache(home: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record, from here on, every open or stat of the license cache path."""
+    path = kb_license.cache_path(home)
+    seen: list[str] = []
+
+    def watching(name: str, real: Callable) -> Callable:
+        def wrapper(target, *args, **kwargs):
+            if _same_path(target, path):
+                seen.append(name)
+            return real(target, *args, **kwargs)
+
+        return wrapper
+
+    for module, name in ((os, "open"), (os, "stat"), (os, "lstat"), (io, "open"), (builtins, "open")):
+        monkeypatch.setattr(module, name, watching(f"{module.__name__}.{name}", getattr(module, name)))
+    # ``Path`` methods too: before Python 3.11 they reach the file system without ``os.stat``.
+    for name in ("open", "stat", "lstat"):
+        monkeypatch.setattr(Path, name, watching(f"Path.{name}", getattr(Path, name)))
+    return seen
 
 
 def _ticks(home: Path) -> list[tuple]:
@@ -468,6 +622,33 @@ def _cache_alerts(home: Path, *, now: int = NOW) -> list[alerts.Alert]:
     return [a for a in alerts.collect(home, now=now) if a.kind == ALERT_KIND]
 
 
+class _Transport:
+    """The license server's reply, handed to ``refresh`` without a network."""
+
+    def __init__(self, response: dict) -> None:
+        self.response = response
+
+    def post(self, url: str, body: dict, headers: dict) -> dict:
+        return self.response
+
+
+@pytest.fixture
+def sign(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], str]:
+    """Trust a throwaway DEV key for license payloads, and sign with it."""
+    private = Ed25519PrivateKey.generate()
+    public = private.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    keys = tmp_path_factory.mktemp("license-keys")
+    pub_line = base64.urlsafe_b64encode(public).rstrip(b"=").decode("ascii")
+    (keys / "license-test.pub").write_text(f"# DEV\n{pub_line}\n", encoding="utf-8")
+    monkeypatch.setattr(kb_license, "_KEYS_DIR", keys)
+    monkeypatch.delenv("KRELLBOT_RELEASE", raising=False)
+
+    def signature(payload: str) -> str:
+        return base64.urlsafe_b64encode(private.sign(payload.encode("utf-8"))).rstrip(b"=").decode("ascii")
+
+    return signature
+
+
 # ------------------------------------------------- the tick, paper and live
 
 
@@ -541,7 +722,8 @@ def test_valid_cache_decides_paid_entries_as_before(mode, state, home, monkeypat
 def test_broken_cache_never_reads_as_a_license(shape, home, monkeypatch):
     _break(home, shape, monkeypatch)
 
-    for now in (0, PAST, NOW, FAR, LAST_DATE, 10**30):
+    assert kb_license.cache_broken(home) is True
+    for now in (0, PAST, NOW, FAR, 2**63, 10**30):
         gate = kb_entitlements.entry_gate(home, now=now)
         assert gate.blocks_entries(True) is True, now
         assert gate.blocks_entries(False) is False, now
@@ -559,6 +741,8 @@ def test_valid_cache_reads_as_before(state, home):
     cache, allowed = VALID[state]
     _write_valid(home, cache)
 
+    assert allowed is _main_rule(cache, NOW)
+    assert kb_license.cache_broken(home) is False
     assert kb_license.read_cache(home) == cache
     assert kb_license.entries_allowed(kb_license.read_cache(home), now=NOW) is allowed
     assert kb_entitlements.entry_gate(home, now=NOW).blocks_entries(True) is (not allowed)
@@ -567,9 +751,170 @@ def test_valid_cache_reads_as_before(state, home):
     if cache is None:
         assert (license_state.status, license_state.period_end, license_state.grace_until) == ("missing", None, None)
     else:
-        known = cache["status"] in kb_entitlements.LICENSE_STATUSES
-        assert license_state.status == (cache["status"] if known else "other")
-        assert (license_state.period_end, license_state.grace_until) == (cache["period_end"], cache["grace_until"])
+        status = cache.get("status")
+        known = isinstance(status, str) and status in kb_entitlements.LICENSE_STATUSES
+        assert license_state.status == (status if known else "other")
+        assert (license_state.period_end, license_state.grace_until) == (
+            _printable(cache.get("period_end")),
+            _printable(cache["grace_until"]),
+        )
+
+
+@pytest.mark.parametrize("payload", sorted(SIGNED))
+def test_every_cache_refresh_writes_reads_as_the_gate_read_it_before(payload, sign, home):
+    """Nothing ``refresh`` writes is broken, and the gate answers as it did before for each."""
+    text = SIGNED[payload]
+    verified = json.loads(text)
+    transport = _Transport({"payload": text, "sig": sign(text)})
+
+    returned = kb_license.refresh(
+        home, key="kb_test_activation", url="https://license.invalid/api/license", transport=transport, now=NOW
+    )
+
+    assert json.dumps(returned, sort_keys=True) == json.dumps(verified, sort_keys=True)
+    written = {
+        "status": verified["status"],
+        "period_end": int(verified["period_end"]),
+        "grace_until": int(verified["grace_until"]),
+    }
+    assert json.dumps(kb_license.read_cache(home), sort_keys=True) == json.dumps(written, sort_keys=True)
+    assert kb_license.cache_broken(home) is False
+    assert _cache_alerts(home) == []
+    for now in (0, NOW - 1, NOW, NOW + 1, FAR, 2**63, 10**30):
+        expected = _main_rule(written, now)
+        assert kb_license.entries_allowed(kb_license.read_cache(home), now=now) is expected, now
+        assert kb_entitlements.entry_gate(home, now=now).blocks_entries(True) is (not expected), now
+        license_state = kb_entitlements.snapshot(home, now=now).license
+        assert license_state.paid_catalogue_entries_allowed is expected, now
+        assert (license_state.period_end, license_state.grace_until) == (
+            _printable(written["period_end"]),
+            _printable(written["grace_until"]),
+        )
+
+
+def test_settings_is_never_given_a_date_it_cannot_print(home):
+    """A grace or period date Settings cannot print as a date is reported as none; the gate still honours it."""
+    shown = {
+        0: 0,
+        -1: -1,
+        NOW: NOW,
+        FIRST_PRINTABLE: FIRST_PRINTABLE,
+        FIRST_PRINTABLE - 1: None,
+        LAST_PRINTABLE: LAST_PRINTABLE,
+        LAST_PRINTABLE + 1: None,
+        FAR: None,
+        8_640_000_000_001: None,
+        2**53 - 1: None,
+        2**63 - 1: None,
+        10**30: None,
+        -(10**30): None,
+    }
+    for date, expected in shown.items():
+        _write_valid(home, {"status": "past_due", "period_end": date, "grace_until": date})
+        license_state = kb_entitlements.snapshot(home, now=NOW).license
+        assert (license_state.period_end, license_state.grace_until) == (expected, expected), date
+        assert license_state.status == "past_due", date
+        assert license_state.paid_catalogue_entries_allowed is (NOW <= date), date
+
+    # The route hands the workstation what the snapshot reports.
+    _write_valid(home, {"status": "active", "period_end": NOW, "grace_until": 2**53 - 1})
+    app = _build_app(home)
+    status, body = _get(app, "/api/v1/entitlements", headers=_auth(*_bootstrap(app)))
+    assert status == 200, body
+    assert json.loads(body)["license"] == {
+        "status": "active",
+        "period_end": NOW,
+        "grace_until": None,
+        "paid_catalogue_entries_allowed": True,
+    }
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFOs")
+def test_a_fifo_at_the_cache_path_reads_as_broken_without_waiting(home):
+    path = kb_license.cache_path(home)
+    path.parent.mkdir(parents=True)
+    os.mkfifo(path)
+
+    checks: dict[str, Callable[[], object]] = {
+        "read_cache": lambda: kb_license.read_cache(home),
+        "cache_broken": lambda: kb_license.cache_broken(home),
+        "fault": lambda: kb_entitlements.license_cache_fault(home).file,
+        "paid_entries_blocked": lambda: kb_entitlements.entry_gate(home, now=NOW).blocks_entries(True),
+        "settings": lambda: kb_entitlements.snapshot(home, now=NOW).license.status,
+        "alerts": lambda: [a.code for a in _cache_alerts(home)],
+    }
+
+    answers = {name: _promptly(path, check) for name, check in checks.items()}
+
+    assert answers == {
+        "read_cache": None,
+        "cache_broken": True,
+        "fault": CACHE_FILE,
+        "paid_entries_blocked": True,
+        "settings": "missing",
+        "alerts": [CACHE_FILE],
+    }
+
+    # A FIFO is never read, even with a valid active cache waiting in it.
+    reader_end = _REAL_OS_OPEN(path, os.O_RDONLY | os.O_NONBLOCK)
+    writer_end = _REAL_OS_OPEN(path, os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        os.write(writer_end, _active())
+        assert _promptly(path, lambda: kb_license.read_cache(home)) is None
+        assert _promptly(path, lambda: kb_entitlements.entry_gate(home, now=NOW).blocks_entries(True)) is True
+        assert json.loads(os.read(reader_end, 4096)) == ACTIVE
+    finally:
+        os.close(writer_end)
+        os.close(reader_end)
+    assert stat.S_ISFIFO(os.lstat(path).st_mode)
+
+
+def test_an_oversized_cache_is_broken_and_never_read_whole(home, monkeypatch):
+    limit = kb_license.CACHE_MAX_BYTES
+    # Above the largest cache ``refresh`` writes for a status that allows entries, and small.
+    assert len(SIGNED["longest_dates_python_parses"]) < limit <= 1 << 20
+    path = kb_license.cache_path(home)
+    path.parent.mkdir(parents=True)
+    # An active cache that would allow entries if it were read whole.
+    path.write_bytes(_active() + b" " * (16 * limit))
+    assert _main_rule(json.loads(path.read_bytes()), NOW) is True
+    cache_file = os.stat(path)
+    read: list[int] = []
+    real_read = os.read
+
+    def counting_read(fd: int, size: int) -> bytes:
+        data = real_read(fd, size)
+        with contextlib.suppress(OSError):
+            if os.path.samestat(os.fstat(fd), cache_file):
+                read.append(len(data))
+        return data
+
+    monkeypatch.setattr(os, "read", counting_read)
+
+    for check, expected in (
+        (kb_license.read_cache, None),
+        (kb_license.cache_broken, True),
+        (lambda h: kb_entitlements.entry_gate(h, now=NOW).blocks_entries(True), True),
+        (lambda h: [a.code for a in _cache_alerts(h)], [CACHE_FILE]),
+    ):
+        read.clear()
+        assert check(home) == expected
+        assert sum(read) <= limit + 1
+
+
+def test_a_catalog_that_is_a_file_holds_no_cache(home):
+    """A ``catalog`` path that is a regular file is no cache: no license and no alert."""
+    catalog_dir = kb_license.cache_path(home).parent
+    catalog_dir.parent.mkdir(parents=True, exist_ok=True)
+    catalog_dir.write_bytes(b"not a directory")
+
+    assert kb_license.read_cache(home) is None
+    assert kb_license.cache_broken(home) is False
+    assert kb_entitlements.license_cache_fault(home) is None
+    assert _cache_alerts(home) == []
+    assert kb_entitlements.entry_gate(home, now=NOW).blocks_entries(True) is True
+    assert kb_entitlements.snapshot(home, now=NOW).license.status == "missing"
+    assert catalog_dir.read_bytes() == b"not a directory"
 
 
 # ------------------------------------------------------- the Operations alert
@@ -627,3 +972,65 @@ def test_acknowledged_alert_returns_when_the_file_is_broken_again(home, monkeypa
     os.utime(path, (NOW + 30, NOW + 30))
     [again] = _cache_alerts(home, now=NOW + 60)
     assert (again.id, again.acknowledged, again.first_ts) == (alert.id, False, NOW + 30)
+
+
+def test_alert_for_a_file_changed_ahead_of_the_clock_keeps_one_date(home, monkeypatch):
+    """A broken file stamped an hour ahead: one date across polls, an ack holds, one notification."""
+    path = _break(home, "not_json", monkeypatch)
+    os.utime(path, (NOW + 3_600, NOW + 3_600))
+    kb_notifications.update_settings(home, {"desktop_enabled": True})
+    notifier = kb_notifications.FakeNotifier()
+    seen = set()
+
+    # Operations polls every 5 seconds for a minute; the alert is acknowledged on the third poll.
+    for now in range(NOW, NOW + 60, 5):
+        [alert] = _cache_alerts(home, now=now)
+        seen.add((alert.id, alert.first_ts, alert.last_ts))
+        assert alert.acknowledged is (now > NOW + 10), now
+        if now == NOW + 10:
+            alerts.acknowledge(home, alert.id, now=now)
+        kb_notifications.maybe_notify(home, alerts.collect(home, now=now), notifier=notifier, now=now)
+
+    [(alert_id, first_ts, last_ts)] = seen
+    assert (first_ts, last_ts) == (0, 0)
+    assert [row["alert_id"] for row in notifier.sent] == [alert_id]
+
+
+def test_a_broken_cache_whose_change_time_cannot_be_read_is_dated_0(home, monkeypatch):
+    path = _break(home, "not_json", monkeypatch)
+    real_stat = os.stat
+
+    def stat_refused(target, *args, **kwargs):
+        if _same_path(target, path):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), os.fspath(target))
+        return real_stat(target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat_refused)
+
+    assert kb_entitlements.license_cache_fault(home) == kb_entitlements.LicenseCacheFault(
+        file=CACHE_FILE, changed_at=None
+    )
+    [alert] = _cache_alerts(home)
+    assert (alert.code, alert.first_ts, alert.last_ts) == (CACHE_FILE, 0, 0)
+
+
+def test_diagnostics_never_open_the_license_cache(home, monkeypatch):
+    """Diagnostics do not read the license, while Operations names the broken cache."""
+    _break(home, "not_json", monkeypatch)
+    app = _build_app(home)
+    headers = _auth(*_bootstrap(app))
+    touched = _watch_cache(home, monkeypatch)
+
+    # The diagnostic Operations section collects the other alerts without the cache.
+    status, body = _get(app, "/api/v1/diagnostics/operations", headers=headers)
+    assert status == 200, body
+    assert isinstance(json.loads(body)["alerts"], list)
+    status, body = _get(app, "/api/v1/diagnostics/report", headers=headers)
+    assert status == 200, body
+    assert touched == []
+
+    status, body = _get(app, "/api/v1/operations", headers=headers)
+    assert status == 200, body
+    assert [a["code"] for a in json.loads(body)["alerts"] if a["kind"] == ALERT_KIND] == [CACHE_FILE]
+    # The same watch sees the reads Operations makes.
+    assert touched

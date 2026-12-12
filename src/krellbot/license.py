@@ -1,14 +1,21 @@
 """Offline license cache + entries-allowed gate.
 
-The cache file lives at `$KRELLBOT_HOME/catalog/license-cache.json`. The
-shape is `{status, period_end, grace_until}`: a non-empty string and two
-whole-second dates from 0 to `MAX_CACHE_TIMESTAMP` (`well_formed`). Status
-is one of `active`, `past_due`, `lapsed`, `dead`. `refresh` verifies a
-signed payload and writes that cache. It does not open a socket; the caller
-injects the transport. `tick` only reads the cache. The gate is fail-closed:
-a missing cache refuses entries, and a broken one (a file that cannot be
-read, is not UTF-8 JSON, or does not have that shape) is read as no
-license, never as more. Reading the cache never raises. Exits are not gated.
+The cache file lives at `$KRELLBOT_HOME/catalog/license-cache.json`.
+`refresh` verifies a signed payload and writes `{status, period_end,
+grace_until}` there: the signed status as it came, and both dates as whole
+seconds of any size and sign. It does not open a socket; the caller injects
+the transport. `tick` only reads the cache.
+
+The gate is fail-closed. Entries are allowed only while the status is the
+string `active` or `past_due` and the clock is not past `grace_until`. A
+missing cache, any other status of any JSON type, and a broken cache file
+refuse entries. Broken (`cache_broken`) means a file that cannot be read as
+a cache: a path that is not a regular file or cannot be opened, a file over
+`CACHE_MAX_BYTES`, bytes that are not UTF-8 JSON, JSON other than an object,
+or an object whose `grace_until` is missing or not a JSON integer
+(`well_formed`). The gate checks types only: every cache `refresh` writes
+has that shape. Reading the cache never raises, never waits on a special
+file and changes nothing on disk. Exits are not gated.
 
 The gate applies ONLY to packs whose armed record says `requires_license:
 true`. Fixture and community packs do not require a license.
@@ -18,8 +25,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import json
 import os
+import stat
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
@@ -32,10 +41,21 @@ _REJECT_MSG = "license signature rejected"
 _DEV_MARKER = "# DEV"
 _VALID_CATALOGUE_TIERS = frozenset({"free", "paid"})
 
-# The latest date a license cache may hold, in epoch seconds: the last second
-# a JavaScript ``Date`` holds (275760-09-13), so the workstation can show any
-# date the gate honours. A later date makes the cache broken.
-MAX_CACHE_TIMESTAMP = 8_640_000_000_000
+# The largest license cache file the gate reads, in bytes. `refresh` writes
+# about 70. With a status that allows entries its largest cache is under
+# 9 KB: two dates of 4,300 digits, the most Python parses into an integer.
+# Only a signed status of tens of kilobytes, which allows no entries anyway,
+# could take a cache it writes past this. A larger file is broken and is
+# never read.
+CACHE_MAX_BYTES = 64 * 1024
+
+# Open the cache without waiting on a FIFO or taking a terminal, and read its
+# bytes as they are on Windows. Flags a platform lacks are left out.
+_CACHE_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_BINARY", 0)
+
+# The statuses under which the gate allows entries. A tuple, so a status of
+# any JSON type, a list or an object included, is compared, never hashed.
+_ENTRY_STATUSES = ("active", "past_due")
 
 
 def cache_path(home: Path) -> Path:
@@ -48,47 +68,65 @@ def catalogue_cache_path(home: Path) -> Path:
     return Path(home) / "catalog" / _CATALOGUE_CACHE_FILENAME
 
 
-def cache_timestamp(value: object) -> int | None:
-    """Return ``value`` when it is a cache date, else None.
-
-    A cache date is a JSON integer from 0 to ``MAX_CACHE_TIMESTAMP`` seconds.
-    A boolean, a float (``Infinity`` and ``NaN`` included), a string, null,
-    or an integer outside that range is not one.
-    """
-    if isinstance(value, bool) or not isinstance(value, int):
-        return None
-    return value if 0 <= value <= MAX_CACHE_TIMESTAMP else None
-
-
 def well_formed(cache: object) -> bool:
-    """True when ``cache`` has the shape ``write_cache`` writes.
+    """True when ``cache`` is an object whose ``grace_until`` is a JSON integer.
 
-    That is an object whose ``status`` is a non-empty string and whose
-    ``period_end`` and ``grace_until`` are cache dates (``cache_timestamp``).
-    Other keys are ignored. ``entries_allowed`` reads anything else as no
-    license.
+    That is all the gate needs, and every cache ``refresh`` writes has it.
+    The integer may have any size or sign; a boolean is not one, nor is a
+    float (``Infinity`` and ``NaN`` included), a string, null, a list or an
+    object. ``status`` and ``period_end`` are not checked and other keys are
+    ignored: ``entries_allowed`` reads a status other than ``active`` or
+    ``past_due``, whatever its type, as no license, not as a broken file.
     """
     if not isinstance(cache, dict):
         return False
-    status = cache.get("status")
-    if not isinstance(status, str) or not status:
-        return False
-    return all(cache_timestamp(cache.get(key)) is not None for key in ("period_end", "grace_until"))
+    grace_until = cache.get("grace_until")
+    return isinstance(grace_until, int) and not isinstance(grace_until, bool)
+
+
+def _read_at_most(fd: int, limit: int) -> bytes:
+    """Read from ``fd`` until end of file or ``limit`` bytes, whichever comes first."""
+    chunks: list[bytes] = []
+    size = 0
+    while size < limit:
+        chunk = os.read(fd, limit - size)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    return b"".join(chunks)
 
 
 def _read_cache_file(home: Path) -> tuple[dict | None, bool]:
     """Read the cache file once: the object it holds (or None), and whether it is broken.
 
-    No file is ``(None, False)``. A path that cannot be read (a directory,
-    no permission, any other ``OSError``), bytes that are not UTF-8 JSON or
-    that the JSON parser cannot hold, and JSON other than an object are
-    ``(None, True)``. Never raises, and changes nothing on disk.
+    No file is ``(None, False)``, and so is a path through a ``catalog`` that
+    is not a directory. These are ``(None, True)``: a path that cannot be
+    opened (no permission, a socket, a symlink loop, any other ``OSError``);
+    one that is not a regular file (a directory, a FIFO, a device), which is
+    never read; a file over ``CACHE_MAX_BYTES``, which is never read past
+    that; bytes that are not UTF-8 JSON or that the JSON parser cannot hold;
+    and JSON other than an object. Never raises, never waits on a FIFO, and
+    changes nothing on disk.
     """
     try:
-        raw = cache_path(home).read_bytes()
+        fd = os.open(cache_path(home), _CACHE_OPEN_FLAGS)
     except (FileNotFoundError, NotADirectoryError):
         return None, False
+    except (OSError, ValueError):
+        return None, True
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > CACHE_MAX_BYTES:
+            return None, True
+        # One byte past the limit shows a file that grew after the check.
+        raw = _read_at_most(fd, CACHE_MAX_BYTES + 1)
     except OSError:
+        return None, True
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    if len(raw) > CACHE_MAX_BYTES:
         return None, True
     try:
         data = json.loads(raw.decode("utf-8"))
@@ -105,10 +143,9 @@ def _read_cache_file(home: Path) -> tuple[dict | None, bool]:
 def read_cache(home: Path) -> dict | None:
     """Return the parsed cache object, or None when there is none to read.
 
-    None means no file, or one that cannot be read, is not UTF-8 JSON, or
-    holds JSON other than an object. It never raises. An object comes back
-    as parsed: ``entries_allowed`` reads one that is not ``well_formed`` as
-    no license.
+    None means no file, or a broken one that holds no JSON object (see
+    ``_read_cache_file``). It never raises. An object comes back as parsed:
+    ``entries_allowed`` reads one that is not ``well_formed`` as no license.
     """
     return _read_cache_file(home)[0]
 
@@ -116,9 +153,10 @@ def read_cache(home: Path) -> dict | None:
 def cache_broken(home: Path) -> bool:
     """True when a cache file exists that cannot be read as a license cache.
 
-    That is a file ``read_cache`` reads as None, or an object that is not
-    ``well_formed``. No file at all is not broken. Never raises, and changes
-    nothing on disk.
+    That is a path ``_read_cache_file`` finds broken, or an object that is
+    not ``well_formed``. No file at all is not broken, and neither is any
+    status: an unknown one is no license. Never raises, and changes nothing
+    on disk.
     """
     cache, unreadable = _read_cache_file(home)
     return unreadable or (cache is not None and not well_formed(cache))
@@ -145,7 +183,8 @@ def entries_allowed(cache: dict | None, *, now: int) -> bool:
       * `cache is None` => False (fail-closed).
       * a cache that is not `well_formed` => False: a broken cache is read
         as no license, never as more.
-      * `status not in {"active", "past_due"}` => False.
+      * `status` other than the string `active` or `past_due`, or none at
+        all => False.
       * `now > grace_until` => False.
       * else True.
 
@@ -153,7 +192,7 @@ def entries_allowed(cache: dict | None, *, now: int) -> bool:
     """
     if not well_formed(cache):
         return False
-    if cache["status"] not in {"active", "past_due"}:
+    if cache.get("status") not in _ENTRY_STATUSES:
         return False
     return int(now) <= cache["grace_until"]
 

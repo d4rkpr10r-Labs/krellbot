@@ -18,7 +18,8 @@ These readers go through this module, each for the record it needs:
   ``checkout.read_entitlements``): the SKU record only;
 * Settings' Trust & billing (``GET /api/v1/entitlements``): both;
 * Operations alerts (``alerts.collect``): only whether the license cache
-  file is broken (``license_cache_fault``).
+  file is broken (``license_cache_fault``). The diagnostic Operations
+  section collects alerts without that source, so it reads neither record.
 
 The one reader outside it is the CLI diagnostics line,
 ``doctor._license_status``, which still calls ``license.read_cache``.
@@ -34,11 +35,14 @@ broken one reach the tick through the license cache:
 * packs from the paid catalogue open no new position once
   ``license.entries_allowed`` is false: after the grace date last verified
   here, for any status other than ``active`` or ``past_due``, or when no
-  verified cache exists. A cache file that cannot be read as one (it cannot
-  be opened, is not UTF-8 JSON, or does not have the cache's shape) is read
+  verified cache exists. A cache file that cannot be read as one
+  (``license.cache_broken``: not a regular file, unopenable, too large, not
+  UTF-8 JSON, not an object, or without a whole-number grace date) is read
   as no license, never as more, and Operations names it;
 * the gate holds entries only. Exits and protective stops in the tick never
-  consult it, and export and the diagnostic report never read this module.
+  consult it. Export and diagnostics never read this module: home export
+  copies the cache file as it copies any other and never judges it, and the
+  diagnostic report and the diagnostic Operations section never open it.
   Operations alerts ask it only whether the cache file is broken, which
   never raises and decides nothing;
 * nothing is force-closed.
@@ -51,6 +55,7 @@ opening new positions until the license lapses.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,6 +66,13 @@ _SKU_ENTITLEMENTS_FILENAME = "sku-entitlements.json"
 
 # License cache statuses reported as-is; anything else reads ``other``.
 LICENSE_STATUSES: frozenset[str] = frozenset({"active", "past_due", "lapsed", "dead", "revoked"})
+
+# The license dates Settings is given, in epoch seconds: 0001-01-01 00:00:00
+# to 9999-12-31 23:59:59 UTC, the years the workstation prints as four
+# digits. The gate honours any whole-number date; outside these the snapshot
+# reports no date rather than one the workstation cannot print.
+_FIRST_SHOWN_DATE = -62_135_596_800
+_LAST_SHOWN_DATE = 253_402_300_799
 
 
 def sku_entitlements_path(home: Path) -> Path:
@@ -154,16 +166,18 @@ class LicenseCacheFault:
 def license_cache_fault(home: Path) -> LicenseCacheFault | None:
     """Name the license cache file when it is broken, else return None.
 
-    Broken is ``license.cache_broken``: a file that cannot be read, is not
-    UTF-8 JSON, or does not have the cache's shape. A missing cache is not a
-    fault. Never raises; it reads the file and its time and changes nothing.
+    Broken is ``license.cache_broken``: a path that is not a regular file or
+    cannot be opened, a file too large, not UTF-8 JSON or not an object, or
+    an object without a whole-number ``grace_until``. A missing cache is not
+    a fault, nor is any status. Never raises and never waits on a special
+    file; it reads the file and its time and changes nothing.
     """
     home = Path(home)
     if not kb_license.cache_broken(home):
         return None
     path = kb_license.cache_path(home)
     try:
-        changed_at: int | None = int(path.stat().st_mtime)
+        changed_at: int | None = int(os.stat(path).st_mtime)
     except (OSError, ValueError, OverflowError):
         changed_at = None
     return LicenseCacheFault(file=path.relative_to(home).as_posix(), changed_at=changed_at)
@@ -188,14 +202,23 @@ class EntitlementSnapshot:
     sku_entitlements: tuple[str, ...]
 
 
+def _shown_date(value: object) -> int | None:
+    """``value`` when it is a whole-number date Settings can print, else None."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if _FIRST_SHOWN_DATE <= value <= _LAST_SHOWN_DATE else None
+
+
 def snapshot(home: Path, *, now: float) -> EntitlementSnapshot:
     """Read both records once: the license cache and the SKU entitlements.
 
     ``status`` is ``missing`` without a readable cache, the cached status
-    when it is a known one, and ``other`` otherwise. A cache without the
-    shape the gate reads (``license.well_formed``) is ``other`` with no
-    dates: the gate reads it as no license. The entry answer is the tick
-    gate's own (``license.entries_allowed``).
+    when it is a known one, and ``other`` otherwise, whatever its type. A
+    cache without the shape the gate reads (``license.well_formed``) is
+    ``other`` with no dates: the gate reads it as no license. A date is
+    reported only as a whole number of seconds from year 1 to year 9999
+    UTC; any other value, however the gate reads it, is reported as no date.
+    The entry answer is the tick gate's own (``license.entries_allowed``).
     """
     home = Path(home)
     cache = kb_license.read_cache(home)
@@ -206,8 +229,9 @@ def snapshot(home: Path, *, now: float) -> EntitlementSnapshot:
     elif not kb_license.well_formed(cache):
         status = "other"
     else:
-        status = cache["status"] if cache["status"] in LICENSE_STATUSES else "other"
-        period_end, grace_until = cache["period_end"], cache["grace_until"]
+        raw_status = cache.get("status")
+        status = raw_status if isinstance(raw_status, str) and raw_status in LICENSE_STATUSES else "other"
+        period_end, grace_until = _shown_date(cache.get("period_end")), _shown_date(cache["grace_until"])
     gated = license_gated_packs(home)
     license_state = LicenseState(
         status=status,
