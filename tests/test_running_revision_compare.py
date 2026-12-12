@@ -25,14 +25,23 @@ comparison diffs a draft against that revision.
 - ``GET /api/v1/paper/fleet`` names the same revision for the record, case
   by case, as it did before it shared ``running_revision_id``.
 - ``GET /api/v1/paper/armed`` keeps its closed row shape.
+- The armed file and the stored revision are read only when each is a
+  regular file of at most ``MAX_REVISION_BYTES``: a named pipe, a device or a
+  directory is never read and never waited on, a larger file is never read
+  whole, and either is "not a saved revision". Both routes read them off the
+  event loop, so a slow read holds no other request.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import os
 import socket
+import stat
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -41,6 +50,7 @@ from fakes.live_grant import write_grant
 
 from krellbot import secrets
 from krellbot.application import live_gate
+from krellbot.application import strategy as strategy_app
 from krellbot.application.strategy import NOT_A_SAVED_REVISION, RevisionNotFound, StrategyDraftService
 from krellbot.venues.coinbase import CoinbaseVenue
 from krellbot.venues.kraken import KrakenVenue
@@ -53,7 +63,7 @@ from tests.test_fleet_armed_list import (
     _read_json,
     _session_headers,
 )
-from tests.test_ns06_api import TEST_PORT, _build_app, asgi_call
+from tests.test_ns06_api import TEST_PORT, _ascii_headers, _build_app, asgi_call
 
 VENUE = "kraken"
 PAIR = "SUIUSD"
@@ -133,6 +143,10 @@ def _tree(home: Path) -> dict[str, tuple[str, bytes | None]]:
             found[str(path.relative_to(home))] = ("dir", None)
         for name in files:
             path = Path(root) / name
+            if stat.S_ISFIFO(path.lstat().st_mode):
+                # Reading a named pipe would wait for a writer; that it is still there is what counts.
+                found[str(path.relative_to(home))] = ("fifo", None)
+                continue
             found[str(path.relative_to(home))] = ("file", path.read_bytes())
     return found
 
@@ -606,6 +620,8 @@ def test_a_hash_that_is_not_a_sha256_reads_no_file(home: Path, monkeypatch: pyte
     service = StrategyDraftService(home=home)
     read: list[object] = []
     monkeypatch.setattr(Path, "read_bytes", lambda path: read.append(path) or b"")
+    real_open = os.open
+    monkeypatch.setattr(os, "open", lambda path, *args, **kwargs: read.append(path) or real_open(path, *args, **kwargs))
     monkeypatch.setattr(
         StrategyDraftService, "revision_path", lambda _self, revision_id: read.append(revision_id) or home
     )
@@ -706,3 +722,279 @@ def test_the_route_appears_in_openapi(home: Path) -> None:
     )
     assert status == 200, status
     assert ROUTE in (_read_json(body).get("paths") or {})
+
+
+# ---- files the read will not use, and the event loop --------------------------
+
+# Long enough for a loaded machine to answer; a read that waits on a file never answers at all.
+PROMPT_S = 10.0
+
+needs_named_pipes = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes (os.mkfifo) are POSIX only")
+
+
+def _release_pipe_readers(pipe: Path) -> None:
+    """Open ``pipe`` for writing and close it at once, so a reader stuck opening it reads end-of-file."""
+
+    try:
+        fd = os.open(pipe, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        # No reader is waiting (ENXIO), or it is not a pipe.
+        return
+    os.close(fd)
+
+
+def _answered_within(seconds: float, call: Callable[[], object], *, unblock: Callable[[], None] | None = None):
+    """``call()``'s answer, run in a thread; fails, instead of hanging the suite, when it takes longer.
+
+    ``unblock`` frees a call that is still waiting, so a failed run leaves no thread stuck behind it.
+    """
+
+    outcome: list[tuple[str, object]] = []
+
+    def run() -> None:
+        try:
+            outcome.append(("answer", call()))
+        except BaseException as exc:  # noqa: BLE001 — handed back to the test thread below.
+            outcome.append(("error", exc))
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        if unblock is not None:
+            unblock()
+            worker.join(seconds)
+        pytest.fail(f"no answer within {seconds} s: the read waited on a file")
+    kind, value = outcome[0]
+    if kind == "error":
+        assert isinstance(value, BaseException)
+        raise value
+    return value
+
+
+def _os_reads(monkeypatch: pytest.MonkeyPatch) -> list[list]:
+    """Every ``os.read`` from now on, as ``[thread id, bytes returned]`` (``None`` while or when it fails)."""
+
+    real_read = os.read
+    reads: list[list] = []
+
+    def read(fd: int, size: int) -> bytes:
+        entry: list = [threading.get_ident(), None]
+        reads.append(entry)
+        data = real_read(fd, size)
+        entry[1] = len(data)
+        return data
+
+    monkeypatch.setattr(os, "read", read)
+    return reads
+
+
+def _hashed_sizes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The length of every input ``hashlib.sha256`` is given from now on."""
+
+    real_sha256 = hashlib.sha256
+    sizes: list[int] = []
+
+    def sha256(data: bytes = b"", **kwargs: object):
+        sizes.append(len(data))
+        return real_sha256(data, **kwargs)
+
+    monkeypatch.setattr(hashlib, "sha256", sha256)
+    return sizes
+
+
+def _arm_path(home: Path, pack_path: Path, revision_id: str) -> None:
+    (home / "config.json").write_text(
+        _config_text([_record(pack_path=str(pack_path), pack_sha256=revision_id)]), encoding="utf-8"
+    )
+
+
+@needs_named_pipes
+def test_an_armed_pack_path_that_is_a_named_pipe_is_not_a_saved_revision_and_answers_promptly(home: Path) -> None:
+    revision_id = _saved_revision(home, _pack())
+    pipe = home / "packs" / "pipe.json"
+    pipe.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(pipe)
+    _arm_path(home, pipe, revision_id)
+
+    status, body = _answered_within(
+        PROMPT_S, lambda: _ask_writes_nothing(home), unblock=lambda: _release_pipe_readers(pipe)
+    )
+
+    assert status == 200, body
+    assert (body["pack_id"], body["revision_id"], body["reason"]) == ("trend-follow", None, NOT_A_SAVED_REVISION)
+    fleet = _answered_within(PROMPT_S, lambda: _fleet_revision_ids(home), unblock=lambda: _release_pipe_readers(pipe))
+    assert fleet == [None]
+
+
+@needs_named_pipes
+def test_a_stored_revision_that_is_a_named_pipe_is_not_a_saved_revision_and_answers_promptly(home: Path) -> None:
+    revision_id = _saved_revision(home, _pack())
+    _arm_copy(home, revision_id)
+    stored = StrategyDraftService(home=home).revision_path(revision_id)
+    stored.unlink()
+    os.mkfifo(stored)
+
+    status, body = _answered_within(
+        PROMPT_S, lambda: _ask_writes_nothing(home), unblock=lambda: _release_pipe_readers(stored)
+    )
+
+    assert (status, body["revision_id"], body["reason"]) == (200, None, NOT_A_SAVED_REVISION), body
+    fleet = _answered_within(PROMPT_S, lambda: _fleet_revision_ids(home), unblock=lambda: _release_pipe_readers(stored))
+    assert fleet == [None]
+
+
+@pytest.mark.parametrize("kind", ["a named pipe", "a directory", "a device"])
+def test_a_pack_path_that_is_not_a_regular_file_is_never_read(
+    home: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    revision_id = _saved_revision(home, _pack())
+    if kind == "a named pipe":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("named pipes (os.mkfifo) are POSIX only")
+        path = home / "pipe.json"
+        os.mkfifo(path)
+    elif kind == "a directory":
+        path = home / "drafts"
+    else:
+        path = Path("/dev/null")
+        if os.name == "nt" or not path.exists():
+            pytest.skip("/dev/null is a POSIX device")
+    service = StrategyDraftService(home=home)
+    reads = _os_reads(monkeypatch)
+    callers: list[int] = []
+
+    def compare() -> str | None:
+        callers.append(threading.get_ident())
+        return service.running_revision_id(path, revision_id)
+
+    assert _answered_within(PROMPT_S, compare, unblock=lambda: _release_pipe_readers(path)) is None
+    assert [entry for entry in reads if entry[0] in callers] == []
+
+
+@pytest.mark.parametrize("over", [0, 1], ids=["at the bound", "one byte over"])
+def test_files_up_to_the_size_bound_are_compared_and_a_larger_one_is_not_a_saved_revision(
+    home: Path, over: int
+) -> None:
+    size = strategy_app.MAX_REVISION_BYTES + over
+    digest = hashlib.sha256(bytes(size)).hexdigest()
+    armed = home / "packs" / "large.json"
+    stored = home / "drafts" / "trend-follow" / f"{digest}.json"
+    for path in (armed, stored):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("wb") as handle:
+            # Zeros, sparse where the file system allows it: nothing large is written.
+            handle.truncate(size)
+    _arm_path(home, armed, digest)
+
+    status, body = _ask_writes_nothing(home)
+
+    assert status == 200, body
+    expected = digest if over == 0 else None
+    assert (body["revision_id"], body["reason"]) == (expected, None if expected else NOT_A_SAVED_REVISION), body
+    assert _fleet_revision_ids(home) == [expected]
+
+
+def test_a_stored_revision_larger_than_the_bound_is_not_a_saved_revision_and_is_never_hashed_whole(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = StrategyDraftService(home=home)
+    revision_id = _saved_revision(home, _pack())
+    copy = _arm_copy(home, revision_id)
+    stored = service.revision_path(revision_id)
+    with stored.open("r+b") as handle:
+        # The revision's own bytes, then zeros (sparse where the file system allows it).
+        handle.truncate(8 * strategy_app.MAX_REVISION_BYTES)
+
+    status, body = _ask_writes_nothing(home)
+
+    assert (status, body["revision_id"], body["reason"]) == (200, None, NOT_A_SAVED_REVISION), body
+    hashed = _hashed_sizes(monkeypatch)
+    assert service.running_revision_id(copy, revision_id) is None
+    assert hashed, "the armed copy was not compared"
+    assert max(hashed) <= strategy_app.MAX_REVISION_BYTES, hashed
+
+
+async def _asgi_get(app, path: str, headers: list[tuple[str, str]]) -> tuple[int, bytes]:
+    """One GET to ``app`` on the running event loop (``asgi_call`` runs a loop of its own)."""
+
+    raw_path, _, query = path.encode("latin-1").partition(b"?")
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": raw_path.decode("latin-1"),
+        "raw_path": raw_path,
+        "query_string": query,
+        "server": ("127.0.0.1", 0),
+        "client": ("127.0.0.1", 12345),
+        "headers": _ascii_headers([("Host", f"127.0.0.1:{TEST_PORT}"), *headers]),
+        "root_path": "",
+    }
+    received = False
+    answer: dict = {"status": 500, "body": b""}
+
+    async def receive() -> dict:
+        nonlocal received
+        if received:
+            return {"type": "http.disconnect"}
+        received = True
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict) -> None:
+        if message["type"] == "http.response.start":
+            answer["status"] = int(message["status"])
+        elif message["type"] == "http.response.body":
+            answer["body"] += message.get("body", b"")
+
+    await app(scope, receive, send)
+    return answer["status"], answer["body"]
+
+
+@pytest.mark.parametrize("route", ["running-revision", "paper/fleet"])
+def test_a_slow_read_of_an_armed_pack_does_not_hold_other_requests(
+    home: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    revision_id = _saved_revision(home, _pack())
+    _arm_revision(home, revision_id)
+    path = (
+        f"{ROUTE}?{urlencode({'venue': VENUE, 'pair': PAIR})}" if route == "running-revision" else "/api/v1/paper/fleet"
+    )
+    app, session = _session(home)
+    entered = threading.Event()
+    release = threading.Event()
+    waits: list[bool] = []
+    real_compare = StrategyDraftService.running_revision_id
+
+    def slow_compare(self: StrategyDraftService, pack_path: str | Path, pack_sha256: object) -> str | None:
+        # The read in progress: it waits until another request has answered, or gives up after PROMPT_S.
+        entered.set()
+        waits.append(release.wait(PROMPT_S))
+        return real_compare(self, pack_path, pack_sha256)
+
+    monkeypatch.setattr(StrategyDraftService, "running_revision_id", slow_compare)
+
+    async def both() -> tuple[bool, tuple[int, bytes], tuple[int, bytes]]:
+        first = asyncio.ensure_future(_asgi_get(app, path, _session_headers(session)))
+        started = await asyncio.to_thread(entered.wait, PROMPT_S)
+        other = await asyncio.wait_for(_asgi_get(app, "/api/v1/capabilities", []), PROMPT_S)
+        answered_while_reading = started and not first.done()
+        release.set()
+        return answered_while_reading, other, await asyncio.wait_for(first, PROMPT_S)
+
+    try:
+        answered_while_reading, other, (status, raw) = asyncio.run(both())
+    finally:
+        release.set()
+
+    assert other[0] == 200, other
+    assert answered_while_reading, "another request waited for the armed pack read to finish"
+    assert waits == [True], "the armed pack read held the event loop"
+    assert status == 200, raw
+    body = _read_json(raw)
+    if route == "running-revision":
+        assert (body["revision_id"], body["reason"]) == (revision_id, None), body
+    else:
+        assert [row["revision_id"] for row in body["deployments"]] == [revision_id], body
