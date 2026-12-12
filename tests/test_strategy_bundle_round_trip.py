@@ -26,14 +26,16 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import subprocess
+import sys
 import threading
 import time
-import tracemalloc
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from krellbot import paths as kb_paths
 from krellbot.api.jobs import receipt_canonical_sha256
 from krellbot.application import strategy_bundle
 from krellbot.application.strategy import StrategyDraftService
@@ -754,21 +756,44 @@ def _nested(levels: int, kind: type) -> dict | list:
     return value
 
 
-def test_checking_nesting_takes_memory_for_the_depth_not_for_the_width() -> None:
+# Run by a fresh interpreter: tracemalloc counts every thread of its process, and
+# this test process holds other tests' threads (job workers wake every 0.1 s).
+_NESTING_MEMORY_PROBE = """
+import gc, sys, threading, tracemalloc
+
+from krellbot.application import strategy_bundle
+
+wide = [[] for _ in range(int(sys.argv[1]))]
+assert threading.active_count() == 1, f"the probe needs a process of its own: {threading.enumerate()}"
+gc.collect()
+gc.disable()
+tracemalloc.start()
+too_deep = strategy_bundle._too_deep(wide, strategy_bundle.MAX_JSON_DEPTH)
+peak = tracemalloc.get_traced_memory()[1]
+tracemalloc.stop()
+print(too_deep, peak)
+"""
+
+
+def test_checking_nesting_takes_memory_for_the_depth_not_for_the_width(home: Path) -> None:
     limit = strategy_bundle.MAX_JSON_DEPTH
     for kind in (list, dict):
         assert strategy_bundle._too_deep(_nested(limit, kind), limit) is False
         assert strategy_bundle._too_deep(_nested(limit + 1, kind), limit) is True
-    wide = [[] for _ in range(200_000)]
 
-    tracemalloc.start()
-    try:
-        assert strategy_bundle._too_deep(wide, limit) is False
-        _current, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
+    probe = subprocess.run(
+        [sys.executable, "-c", _NESTING_MEMORY_PROBE, "200000"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
 
-    assert peak < 64 * 1024, f"checking 200,000 empty arrays took {peak} bytes"
+    assert probe.returncode == 0, probe.stderr
+    too_deep, peak = probe.stdout.split()
+    assert too_deep == "False"
+    # A walk that keeps anything for every child costs at least 8 bytes a child: 1.6 MB for these.
+    assert int(peak) < 64 * 1024, f"checking 200,000 empty arrays took {peak} bytes"
 
 
 def test_a_file_over_the_size_bound_is_refused_before_it_is_read(home: Path, monkeypatch) -> None:
@@ -1285,13 +1310,14 @@ def _meta_write_fails_at(monkeypatch, call: int, error: Exception) -> None:
     monkeypatch.setattr(StrategyDraftService, "_write_meta", write_meta)
 
 
-def test_a_step_that_stops_between_a_drafts_two_files_leaves_nothing_half_saved_and_a_retry_saves_it(
+def test_a_step_that_stops_between_a_drafts_two_files_keeps_its_file_and_a_retry_saves_it_once_the_file_is_moved(
     home: Path, monkeypatch
 ) -> None:
     app = _build_app(home)
     auth = _bootstrap_session(app)
     revisions = _chain(_fixture_pack(), _fixture_pack(40), _fixture_pack(30))
     r1, r2, r3 = (revision["revision_id"] for revision in revisions)
+    r2_bytes = revisions[1]["canonical_json"].encode("utf-8")
     body = _body(_bundle(revisions))
     status, report = _dry_run(app, auth, body)
     assert status == 200, report
@@ -1302,50 +1328,13 @@ def test_a_step_that_stops_between_a_drafts_two_files_leaves_nothing_half_saved_
 
     assert status == 500, result
     assert result["code"] == "bundle_import_incomplete"
-    assert (result["created"], result["not_created"], result["not_usable"]) == ([r1], [r2, r3], [])
-    assert sorted(path.name for path in (home / "drafts" / STRATEGY_ID).iterdir()) == sorted(
-        [f"{r1}.json", f"{r1}.meta.json"]
-    )
-    assert _listed(app, auth) == [r1]
-
-    status, again = _dry_run(app, auth, body)
-    assert status == 200, again
-    assert _actions(again) == [(r1, "exists", None), (r2, "create", None), (r3, "create", None)]
-    status, retried = _commit(app, auth, body, again["plan_sha256"])
-
-    assert status == 200, retried
-    assert (retried["created"], retried["already_here"]) == ([r2, r3], [r1])
-    assert sorted(_listed(app, auth)) == sorted([r1, r2, r3])
-    status, _headers_out, raw = _call(app, "GET", f"/api/v1/strategies/drafts/{r2}", _headers(*auth))
-    assert status == 200, raw
-    assert json.loads(raw)["parent_revision_id"] == r1
-
-
-def test_a_half_saved_revision_that_cannot_be_removed_is_reported_and_left_out_of_later_imports(
-    home: Path, monkeypatch
-) -> None:
-    app = _build_app(home)
-    auth = _bootstrap_session(app)
-    revisions = _chain(_fixture_pack(), _fixture_pack(40), _fixture_pack(30))
-    r1, r2, r3 = (revision["revision_id"] for revision in revisions)
-    body = _body(_bundle(revisions))
-    status, report = _dry_run(app, auth, body)
-    assert status == 200, report
-    real_unlink = Path.unlink
-
-    def unlink(self, *args, **kwargs):
-        if self.name == f"{r2}.json":
-            raise PermissionError("read-only folder")
-        return real_unlink(self, *args, **kwargs)
-
-    with monkeypatch.context() as patched:
-        _meta_write_fails_at(patched, 2, OSError("No space left on device"))
-        patched.setattr(Path, "unlink", unlink)
-        status, result = _commit(app, auth, body, report["plan_sha256"])
-
-    assert status == 500, result
     assert (result["created"], result["not_created"], result["not_usable"]) == ([r1], [r3], [r2])
-    assert "not usable" in result["message"]
+    assert "moving such a file out of the drafts folder" in result["message"]
+    folder = home / "drafts" / STRATEGY_ID
+    half_saved = folder / f"{r2}.json"
+    # Nothing is removed: the half-written revision file stays, byte for byte.
+    assert sorted(path.name for path in folder.iterdir()) == sorted([f"{r1}.json", f"{r1}.meta.json", f"{r2}.json"])
+    assert half_saved.read_bytes() == r2_bytes
     assert _listed(app, auth) == [r1]
 
     status, again = _dry_run(app, auth, body)
@@ -1360,7 +1349,22 @@ def test_a_half_saved_revision_that_cannot_be_removed_is_reported_and_left_out_o
 
     assert status == 200, retried
     assert (retried["created"], retried["already_here"], retried["left_out"]) == ([], [r1], [r2, r3])
+    assert half_saved.read_bytes() == r2_bytes
     assert _listed(app, auth) == [r1]
+
+    # The person moves the file out of the drafts folder: the next import saves the rest.
+    half_saved.rename(home / f"{r2}.json.moved")
+    status, after = _dry_run(app, auth, body)
+    assert status == 200, after
+    assert _actions(after) == [(r1, "exists", None), (r2, "create", None), (r3, "create", None)]
+    status, saved = _commit(app, auth, body, after["plan_sha256"])
+
+    assert status == 200, saved
+    assert (saved["created"], saved["already_here"]) == ([r2, r3], [r1])
+    assert sorted(_listed(app, auth)) == sorted([r1, r2, r3])
+    status, _headers_out, raw = _call(app, "GET", f"/api/v1/strategies/drafts/{r2}", _headers(*auth))
+    assert status == 200, raw
+    assert json.loads(raw)["parent_revision_id"] == r1
 
 
 def test_a_step_that_fails_after_its_draft_is_saved_reports_that_draft_as_created(home: Path, monkeypatch) -> None:
@@ -1421,10 +1425,20 @@ def _another_writer_during(
 
 @pytest.mark.parametrize(
     ("before_step", "same_bytes", "folder"),
-    [(True, True, STRATEGY_ID), (False, False, STRATEGY_ID), (False, True, "other-strategy")],
-    ids=["file-there-before-the-step", "file-with-other-bytes", "file-in-another-strategy-folder"],
+    [
+        (True, True, STRATEGY_ID),
+        (False, True, STRATEGY_ID),
+        (False, False, STRATEGY_ID),
+        (False, True, "other-strategy"),
+    ],
+    ids=[
+        "file-there-before-the-step",
+        "file-written-during-the-step",
+        "file-with-other-bytes",
+        "file-in-another-strategy-folder",
+    ],
 )
-def test_a_failed_step_never_removes_a_file_it_did_not_write(
+def test_a_failed_step_never_removes_a_revision_file_whoever_wrote_it(
     home: Path, monkeypatch, before_step: bool, same_bytes: bool, folder: str
 ) -> None:
     revisions = _chain(_fixture_pack(), _fixture_pack(40))
@@ -1439,6 +1453,107 @@ def test_a_failed_step_never_removes_a_file_it_did_not_write(
     assert result["code"] == "bundle_import_incomplete"
     assert (result["created"], result["not_created"], result["not_usable"]) == ([r1], [], [r2])
     assert written["path"].read_bytes() == data
+
+
+class _OsWithAnotherWriterFirst:
+    """``os`` as ``krellbot.paths`` sees it: before the first replace onto ``target``, ``first()`` runs once."""
+
+    def __init__(self, real_os, target: Path, first) -> None:
+        self._real_os, self._target, self._first = real_os, target, first
+        self._ran = False
+
+    def __getattr__(self, name: str):
+        return getattr(self._real_os, name)
+
+    def replace(self, source, destination) -> None:
+        if not self._ran and Path(destination) == self._target:
+            self._ran = True
+            self._first()
+        self._real_os.replace(source, destination)
+
+
+@pytest.mark.parametrize("its_details_land", ["after-the-import-answers", "before-the-import-reads-the-disk"])
+def test_a_failed_step_never_removes_the_file_of_another_writer_saving_the_same_revision(
+    home: Path, monkeypatch, its_details_land: str
+) -> None:
+    revisions = _chain(_fixture_pack(), _fixture_pack(40))
+    r1, r2 = (revision["revision_id"] for revision in revisions)
+    r1_bytes = revisions[0]["canonical_json"].encode("utf-8")
+    body = _body(_bundle(revisions))
+    plan = strategy_bundle.dry_run(home, body)["plan_sha256"]
+    target = home / "drafts" / STRATEGY_ID / f"{r1}.json"
+    file_written, details_may_land = threading.Event(), threading.Event()
+    saved: list[dict] = []
+    real_write_meta = StrategyDraftService._write_meta
+
+    def write_meta(self, strategy_id, revision_id, meta):
+        if threading.current_thread() is editor:
+            file_written.set()
+            assert details_may_land.wait(10)
+        return real_write_meta(self, strategy_id, revision_id, meta)
+
+    # An editor save of the same pack, as the draft route makes it: same revision, same temporary file.
+    editor = threading.Thread(
+        target=lambda: saved.append(StrategyDraftService(home).create(json.loads(r1_bytes))), daemon=True
+    )
+
+    def editor_gets_there_first() -> None:
+        # Called inside the import's own replace of its written temporary file onto r1's file: the editor
+        # rewrites that same temporary file and replaces it first, so the import's replace finds it gone.
+        editor.start()
+        assert file_written.wait(10)
+        if its_details_land == "before-the-import-reads-the-disk":
+            details_may_land.set()
+            editor.join(10)
+
+    monkeypatch.setattr(StrategyDraftService, "_write_meta", write_meta)
+    monkeypatch.setattr(kb_paths, "os", _OsWithAnotherWriterFirst(kb_paths.os, target, editor_gets_there_first))
+
+    result = strategy_bundle.commit(home, body, plan_sha256=plan)
+    details_may_land.set()
+    editor.join(10)
+
+    assert result["code"] == "bundle_import_incomplete"
+    if its_details_land == "after-the-import-answers":
+        assert (result["created"], result["not_created"], result["not_usable"]) == ([], [r2], [r1])
+    else:
+        # A usable draft with no file before the step: listed as created, though the editor finished it.
+        assert (result["created"], result["not_created"], result["not_usable"]) == ([r1], [r2], [])
+    assert not editor.is_alive()
+    assert [(answer["outcome"], answer["revision_id"]) for answer in saved] == [("created", r1)]
+    assert target.read_bytes() == r1_bytes
+    store = StrategyDraftService(home)
+    assert [row["revision_id"] for row in store.list_owned_summaries()] == [r1]
+    assert store.get(r1)["revision_id"] == r1
+
+
+def test_a_drafts_folder_that_cannot_be_read_after_a_failed_step_is_never_called_not_on_this_computer(
+    home: Path, monkeypatch
+) -> None:
+    revisions = _chain(_fixture_pack(), _fixture_pack(40), _fixture_pack(30))
+    r1, r2, r3 = (revision["revision_id"] for revision in revisions)
+    body = _body(_bundle(revisions))
+    plan = strategy_bundle.dry_run(home, body)["plan_sha256"]
+    real_exists = StrategyDraftService.exists
+    failed = {"now": False}
+
+    def edit(self, parent_revision_id, pack, **kwargs):
+        failed["now"] = True
+        raise OSError("Input/output error")
+
+    def exists(self, revision_id):
+        if failed["now"]:
+            raise PermissionError("Permission denied: the drafts folder")
+        return real_exists(self, revision_id)
+
+    monkeypatch.setattr(StrategyDraftService, "edit", edit)
+    monkeypatch.setattr(StrategyDraftService, "exists", exists)
+
+    result = strategy_bundle.commit(home, body, plan_sha256=plan)
+
+    assert result["code"] == "bundle_import_incomplete"
+    assert (result["created"], result["not_created"], result["not_usable"]) == ([r1], [], [r2, r3])
+    assert "the folder could not be read" in result["message"]
 
 
 def test_a_review_waits_for_a_commit_in_progress_and_shows_what_it_saved(home: Path, monkeypatch) -> None:

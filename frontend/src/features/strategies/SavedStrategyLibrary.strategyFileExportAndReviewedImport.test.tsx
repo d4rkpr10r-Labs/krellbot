@@ -481,7 +481,7 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
     await waitFor(() => expect(client.listOwned).toHaveBeenCalledTimes(2));
   });
 
-  it("names a revision that was not saved completely, apart from the ones not saved", async () => {
+  it("names a revision whose file is not a complete draft, apart from the ones not saved, and says how to save it", async () => {
     const bundles = fakeBundles(
       report({ revisions: [revision(), revision({ revision_id: R2, parent_revision_id: R1 }), revision({ revision_id: R3, parent_revision_id: R2 })] }),
       saved({
@@ -501,9 +501,10 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
     expect(alert.textContent).toContain(`Saved as new drafts: ${R1}`);
     expect(alert.textContent).toContain(`Not saved: ${R3}`);
     expect(within(alert).getByTestId("library-import-not-usable").textContent).toBe(
-      `Not saved completely, so not usable here: ${R2}. ` +
-        "The library does not show them, and importing this file again leaves them out " +
-        "until their files are moved out of the drafts folder in the Krellbot home.",
+      `Not usable here: ${R2}. ` +
+        "Their files in the drafts folder do not read as complete drafts, or the folder could not be read, " +
+        "so the library does not show them. " +
+        "Moving such a file out of the drafts folder in the Krellbot home lets an import save it.",
     );
   });
 
@@ -587,7 +588,7 @@ describe("The default strategy file client speaks the gated loopback API", () =>
     await expect(client.dryRun(bytes)).rejects.toThrow("The file could not be reviewed (502)");
   });
 
-  it("reads which revisions were not saved completely, and keeps a file's date only when the review says so", async () => {
+  it("reads which revisions are not usable here, and keeps a file's date only when the review says so", async () => {
     stubFetch(
       json(
         {

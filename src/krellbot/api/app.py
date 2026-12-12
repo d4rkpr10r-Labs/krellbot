@@ -7454,8 +7454,9 @@ def create_app(
         The ``X-Krellbot-Import-Plan`` header must carry the ``plan_sha256``
         the dry run of these same bytes returned, and the plan must still
         hold (409 ``confirmation_required`` / ``plan_changed`` otherwise).
-        A commit that stops part way is 500 ``bundle_import_incomplete``
-        with the drafts it created and the ones it did not.
+        A commit that stops part way is 500 ``bundle_import_incomplete``,
+        answered from the disk then: the drafts saved, the revisions with no
+        file here and those whose file is not a complete draft.
         """
 
         from krellbot.application import strategy_bundle as bundle_app

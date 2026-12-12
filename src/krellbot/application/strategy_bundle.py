@@ -42,17 +42,23 @@ become a draft. A revision that holds what looks like a private key or license
 token is left out, and an export that would carry one is refused, with the home
 export's own check.
 
-Reviews and commits run one at a time in this process (the workstation serves
-one process), so two commits of one file cannot interleave: the second finds
-the first's drafts and answers ``plan_changed``. Another process that saves
-drafts into the same home is not held back; every answer still comes from
-what is on disk when it is checked. A commit that fails part way
-stops at once and answers from what is on disk then: which drafts it created,
-which revisions are not on this computer, and which are on it but not usable.
-The draft store writes a revision's file and then its details as two steps;
-when a step stops between them, the commit removes the file that step wrote,
-so a retry can save it. A revision found on this computer that cannot be read
-as a draft is left out of later imports, never shown as already here.
+Reviews and commits of bundles run one at a time in this process, so two
+commits of one file cannot interleave: the second finds the first's drafts and
+answers ``plan_changed``. Only they take that lock. It does not hold back the
+other writers of drafts: the draft routes (on the event loop), Krell's draft
+tool (in a worker thread) and any other process saving into the same home.
+Every answer comes from what is on disk when it is checked.
+
+A commit that fails part way stops at once and answers from the disk then:
+which drafts are saved, which revisions have no file on this computer, and
+which have a file that does not read as a complete draft (or could not be
+checked because the drafts folder could not be read). The draft store writes a
+revision's file and then its details as two steps, so a step that stops
+between them, or another writer still between them, leaves such a file. A
+commit never removes a revision's file or its details, and after a failed step
+it writes nothing more. While a revision's file does not read as a complete
+draft, later imports leave that revision out and never show it as already here;
+once the file is moved out of the drafts folder, an import saves it.
 """
 
 from __future__ import annotations
@@ -105,11 +111,12 @@ RUN_NONE = "none"
 # What the drafts folder holds for one revision id.
 _ON_DISK_DRAFT = "draft"  # its file and its details both read: the library lists it
 _ON_DISK_ABSENT = "absent"  # no file for it
-_ON_DISK_NOT_USABLE = "not_usable"  # a file without readable details, or it could not be checked
+_ON_DISK_NOT_USABLE = "not_usable"  # a file that does not read as a complete draft, or the folder could not be read
 
 # Reviews and commits of bundles run one at a time in this process. It is
 # taken only inside the synchronous functions below, which the routes run in a
-# worker thread, so it is never held across an await on the event loop.
+# worker thread, so it is never held across an await on the event loop. Only
+# they take it: the draft routes and Krell's draft tool are not held back.
 _IMPORT_LOCK = threading.Lock()
 
 _STRATEGY_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
@@ -167,8 +174,8 @@ _REVISION_REASONS: dict[str, str] = {
     "not_canonical": "Its contents are not in saved-revision form, so they would not keep this revision id.",
     "held_by_another_strategy": "A revision with these contents is filed under another strategy on this computer.",
     "not_usable_here": (
-        "A copy of it on this computer was not saved completely, so Krellbot cannot use it or save it again here. "
-        "Moving that copy's file out of the drafts folder in the Krellbot home lets an import save it."
+        "A copy of it on this computer does not read as a complete draft, so Krellbot cannot use it or save it "
+        "again here. Moving that copy's file out of the drafts folder in the Krellbot home lets an import save it."
     ),
     "holds_a_secret": "It holds what looks like a private key or license token, so it is not saved.",
     "unsupported_format": "Only spot strategies can be imported, and this revision is in another format.",
@@ -753,29 +760,6 @@ def _on_disk(store: StrategyDraftService, revision_id: str) -> str:
     return _ON_DISK_DRAFT if _usable(store, revision_id) else _ON_DISK_NOT_USABLE
 
 
-def _undo_unfinished(store: StrategyDraftService, strategy_id: str, entry: _Revision) -> None:
-    """Remove the revision file a failed step wrote, when that file is all the step left.
-
-    The draft store writes a revision's file and then its details. A step
-    that stops between the two leaves a file the library does not show and
-    the draft store cannot save over. The caller checked, under the import
-    lock, that no file for this revision was here before the step; this
-    removes the file only when it is still not a usable draft, sits in this
-    strategy's folder and holds exactly this revision's bytes. Nothing else
-    is ever removed. If removing fails, the file stays and the answer lists
-    the revision as not usable.
-    """
-
-    if _on_disk(store, entry.revision_id) != _ON_DISK_NOT_USABLE:
-        return
-    try:
-        path = store.revision_path(entry.revision_id)
-        if path.parent.name == strategy_id and path.read_bytes() == entry.text.encode("utf-8"):
-            path.unlink()
-    except OSError:
-        return
-
-
 def commit(home: Path, body: bytes, *, plan_sha256: object, clock: Callable[[], float] = time.time) -> dict:
     """Create the reviewed plan's new drafts, and nothing else.
 
@@ -785,11 +769,9 @@ def commit(home: Path, body: bytes, *, plan_sha256: object, clock: Callable[[], 
     ``plan_changed``) and nothing is written. Drafts are created parents
     first through :class:`StrategyDraftService`, each in state ``draft``,
     one commit at a time. If a step fails, the commit stops there and
-    returns ``ok: false`` from what is on disk then: ``created`` (usable
-    drafts this import saved), ``already_here``, ``not_created`` (no file
-    on this computer) and ``not_usable`` (a file the library cannot read
-    as a draft), after removing the unfinished file the failed step itself
-    wrote (see :func:`_undo_unfinished`).
+    returns ``ok: false`` from what is on disk then (see
+    :func:`_write_planned_drafts`). It never removes a revision's file or its
+    details.
     """
 
     if not _is_digest(plan_sha256):
@@ -803,6 +785,20 @@ def commit(home: Path, body: bytes, *, plan_sha256: object, clock: Callable[[], 
 
 
 def _write_planned_drafts(home: Path, plan: _Plan, now: float) -> dict:
+    """Create the plan's drafts in order; after a failed step, answer from what is on disk then.
+
+    Each revision the plan would add is then ``created`` (a step of this
+    import saved it, or the failed step's revision is a usable draft now and
+    had no file when that step began, whoever finished writing it),
+    ``already_here``, ``not_created`` (no file for it on this computer) or
+    ``not_usable`` (a file for it that does not read as a complete draft,
+    whoever wrote it, or the drafts folder could not be read). No revision
+    file or details file is removed: a file the draft store's two writes left
+    half done stays where it is, and later imports leave that revision out
+    while it does not read as a complete draft; moving the file out of the
+    drafts folder lets one save it.
+    """
+
     store = StrategyDraftService(home)
     created: list[str] = []
     already_here = [entry.revision_id for entry in plan.revisions if entry.action == ACTION_EXISTS]
@@ -821,14 +817,12 @@ def _write_planned_drafts(home: Path, plan: _Plan, now: float) -> dict:
             # Saved by something else since the plan was worked out: here, not created by this import.
             already_here.append(entry.revision_id)
             continue
-        if not was_here:
-            _undo_unfinished(store, plan.strategy_id, entry)
         not_created: list[str] = []
         not_usable: list[str] = []
         for index, step in enumerate(steps[position:]):
             state = _on_disk(store, step.revision_id)
             if state == _ON_DISK_DRAFT:
-                # The failed step's own draft if nothing was here before it; otherwise saved by something else.
+                # The failed step's own revision counts as created when it had no file before the step.
                 (created if index == 0 and not was_here else already_here).append(step.revision_id)
             elif state == _ON_DISK_ABSENT:
                 not_created.append(step.revision_id)
@@ -839,11 +833,11 @@ def _write_planned_drafts(home: Path, plan: _Plan, now: float) -> dict:
             "ok": False,
             "code": "bundle_import_incomplete",
             "message": (
-                "The import stopped part way. The drafts listed as created were saved here. "
+                "The import stopped part way. The drafts listed as created are saved here. "
                 "None of the revisions listed as not created is on this computer. "
-                "The ones listed as not usable were not saved completely: the library does not show them, "
-                "and importing this file again leaves them out until their files are moved out of the drafts "
-                "folder in the Krellbot home."
+                "The ones listed as not usable have a file in the drafts folder that does not read as a complete "
+                "draft, or the folder could not be read: the library does not show them, and moving such a file "
+                "out of the drafts folder in the Krellbot home lets an import save it."
             ),
             "strategy_id": plan.strategy_id,
             "created": created,

@@ -107,7 +107,7 @@ export type BundleCommitResult = {
   already_here: ReadonlyArray<string>;
   /** Not on this computer. */
   not_created: ReadonlyArray<string>;
-  /** On this computer but not saved completely: the library does not show them. */
+  /** A file that does not read as a complete draft, or an unreadable drafts folder: the library does not show them. */
   not_usable: ReadonlyArray<string>;
   left_out: ReadonlyArray<string>;
 };
@@ -679,13 +679,14 @@ function StrategyFileOutcome({
         </p>
         {result.not_usable.length > 0 ? (
           <p data-testid="library-import-not-usable">
-            Not saved completely, so not usable here:{" "}
+            Not usable here:{" "}
             <span className="kbot-strategy-library__identity-item">
               {result.not_usable.join(", ")}
             </span>
-            . The library does not show them, and importing this file again
-            leaves them out until their files are moved out of the drafts
-            folder in the Krellbot home.
+            . Their files in the drafts folder do not read as complete drafts,
+            or the folder could not be read, so the library does not show them.
+            Moving such a file out of the drafts folder in the Krellbot home
+            lets an import save it.
           </p>
         ) : null}
       </div>
