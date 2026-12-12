@@ -7,6 +7,7 @@
     paper.pause_entries
     paper.resume_entries
     paper.raise_stop
+    paper.apply_revision (switch a paper run to another revision of its strategy)
     paper.export       (read the on-disk pack bytes for an armed paper record)
 
 Every method validates completely before mutating the armed-pack config and
@@ -43,6 +44,15 @@ Command contracts:
     never writes config: `armed.stop` keeps the pack's stop setting.
   * `set_daily_loss_limit` is the workstation's ``risk.set_daily_loss_limit``:
     it sets or clears an arm's daily loss limit under the paper command lock.
+  * `apply_revision` switches a paper run to another saved revision of the
+    same strategy on the same venue and pair: a stop and a start of the run,
+    made as one config write under the paper command lock and the venue's
+    tick lock. The run keeps the position, quantity and resting stop it owns
+    and its own settings, and the switch sends no order. It refuses, changing
+    no config byte and leaving no receipt, for a live run, when the run no
+    longer uses the revision it was compared with, when the arm's own checks
+    refuse the revision, when its markets or timeframe differ, and while an
+    order on the venue has no known outcome.
   * Receipts: each stop, pause, resume, stop raise and loss-limit change that
     names a known venue leaves one `paper_command` record in the journal:
     who gave it (the person, ``krell`` or ``mcp:<client>``), the command,
@@ -52,12 +62,16 @@ Command contracts:
     the arm it ended, so the forward ledger keeps that arm's row and Paper
     runs dates the run's end at the stop. An agent's new arm that its limits
     refused and that was removed again is no stop: its one receipt is an
-    ``undo_arm`` (``agent_arm_undone``), never an arm row or an end time.
+    ``undo_arm`` (``agent_arm_undone``), never an arm row or an end time. An
+    applied revision leaves one ``apply_revision`` receipt naming the arm it
+    replaced and the new one: the ledger keeps the replaced arm's row, and
+    the run, which did not stop, gets no end time.
 """
 
 from __future__ import annotations
 
 import base64
+import dataclasses
 import datetime
 import hashlib
 import json
@@ -122,6 +136,21 @@ CODE_LOSS_LIMIT_ROLLBACK_FAILED = "loss_limit_rollback_failed"
 CODE_NO_RESTING_STOP = "no_resting_stop"
 CODE_TICK_RUNNING = "tick_running"
 CODE_STOP_NOT_APPLIED = "stop_not_applied"
+# Applying a saved revision to a paper run: it went through; the run no longer
+# uses the revision it was compared with; the revision is another strategy's,
+# or the one the run uses; its markets or timeframe differ (a stop and a start
+# changes those); an order on the venue has no known outcome, or the Outbox
+# cannot be read; the revision the run uses cannot be read.
+CODE_REVISION_APPLIED = "revision_applied"
+CODE_RUNNING_REVISION_CHANGED = "running_revision_changed"
+CODE_DIFFERENT_STRATEGY = "different_strategy"
+CODE_REVISION_ALREADY_RUNNING = "revision_already_running"
+CODE_MARKETS_CHANGED = "markets_changed"
+CODE_TIMEFRAME_CHANGED = "timeframe_changed"
+CODE_UNRESOLVED_ORDER = "unresolved_order"
+CODE_OBLIGATIONS_UNAVAILABLE = "obligations_unavailable"
+CODE_RUNNING_PACK_UNREADABLE = "running_pack_unreadable"
+_TICK_RUNNING = "A check is running for this market right now. Try again in a moment."
 _NO_RESTING_STOP = "No resting stop to raise: this run holds nothing."
 _NOT_CHECKED_FIRST = (
     "Another run's stop on this market is checked first, so this raise wouldn't take effect. "
@@ -135,6 +164,8 @@ COMMAND_PAUSE_ENTRIES = "pause_entries"
 COMMAND_RESUME_ENTRIES = "resume_entries"
 COMMAND_RAISE_STOP = "raise_stop"
 COMMAND_SET_DAILY_LOSS_LIMIT = "set_daily_loss_limit"
+# A paper run switched to another revision: it names the arm it replaced, as a stop does, and the new one.
+COMMAND_APPLY_REVISION = "apply_revision"
 # An agent's new arm that its limits refused (or that could not be checked),
 # removed again: not a stop anyone gave, so never a run's end or arm row.
 COMMAND_UNDO_ARM = "undo_arm"
@@ -1288,21 +1319,23 @@ def _percent_text(pct: Decimal | None) -> str | None:
     return (text.rstrip("0").rstrip(".") if "." in text else text) or "0"
 
 
-def _paper_stops(records: list[dict]) -> list[dict]:
+def _paper_stops(records: list[dict], *, commands: tuple[str, ...] = (COMMAND_DISARM,)) -> list[dict]:
     """The journal's applied paper stops, in journal order.
 
     One ``{"ts", "venue", "pack_id", "pair", "armed_at_ts", "pack_version"}``
     per ``disarm`` receipt whose outcome is ``applied`` and whose record was
     paper. ``armed_at_ts`` and ``pack_version`` are the arm the stop ended,
-    or ``None`` when the receipt does not carry them. Read-only.
+    or ``None`` when the receipt does not carry them. ``commands`` names the
+    receipts read: the forward ledger also reads ``apply_revision``, whose
+    arm was replaced by another of the same run, so the run did not stop.
+    Read-only.
     """
     stops: list[dict] = []
     for record in records:
         detail = record.get("detail")
         if record.get("kind") != PAPER_COMMAND_KIND or not isinstance(detail, dict):
             continue
-        if (detail.get("command"), detail.get("outcome"), detail.get("mode")) != (
-            COMMAND_DISARM,
+        if detail.get("command") not in commands or (detail.get("outcome"), detail.get("mode")) != (
             OUTCOME_APPLIED,
             "paper",
         ):
@@ -2229,8 +2262,9 @@ def project_forward_paper_ledger(home: Path, *, max_events: int | None = FORWARD
 
     Projects journal-backed ticks and refusals, paper-state fills, and
     paper-mode arm records into a single chronological ``events`` list.
-    An arm is listed while it is armed and after it is stopped: a stop's
-    journal receipt names the arm it ended. Never fabricates live P&L: fill
+    An arm is listed while it is armed and after it is stopped or replaced by
+    an applied revision: the stop's or the apply's journal receipt names the
+    arm it ended. Never fabricates live P&L: fill
     qty/price and owned cash stay off the wire; the body is labeled ``mode:
     paper`` / ``presentation: local_evidence``. Read-only over
     ``<home>/journal`` + ``<home>/run/paper-*.json`` + paper armed config.
@@ -2264,8 +2298,8 @@ def project_forward_paper_ledger(home: Path, *, max_events: int | None = FORWARD
         events.append(
             arm_row(ts=ts, venue=armed.venue, pack_id=armed.pack_id, pair=armed.pair, pack_version=armed.pack_version)
         )
-    # A stopped run's arm: its stop's receipt names it. Each arm is listed once.
-    for stop in _paper_stops(records):
+    # A stopped run's arm, or an arm an applied revision replaced: the receipt names it. Each arm is listed once.
+    for stop in _paper_stops(records, commands=(COMMAND_DISARM, COMMAND_APPLY_REVISION)):
         if stop["armed_at_ts"] is None:
             continue
         key = (stop["armed_at_ts"], stop["venue"], stop["pack_id"], stop["pair"])
@@ -3859,6 +3893,30 @@ def _classify_invalid_input(pack_path: Path, venue: str) -> tuple[str, str]:
     return CODE_INVALID_REQUEST, "invalid input refused by paper service"
 
 
+def _running_pack(armed: kb_config.ArmedPack) -> dict | None:
+    """The pack a run reads now, from the file its record armed; ``None`` when it cannot be read as a JSON object."""
+    try:
+        data = json.loads(Path(armed.pack_path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _over_reserved_replacing(home: Path, armed: kb_config.ArmedPack, *, cap: Decimal) -> bool:
+    """``reservations.would_over_reserve`` for an arm that replaces ``armed`` at its paper balance with ``cap``.
+
+    The arm-time check's own terms and pool, with the replaced arm's own term
+    (``_capital_commitment``, written as ``reserved_cash`` writes it) taken out,
+    so the run's reservation is counted once: what a stop and a start of the
+    run would check at the start.
+    """
+    cash = Decimal(str(armed.starting_cash))
+    new_reservation = cash * Decimal(str(cap)) / Decimal(100)
+    pool = reservations.paper_account_cash(home, new_starting_cash=cash)
+    replaced = _capital_commitment(armed) or Decimal(0)
+    return reservations.reserved_cash(home) - replaced + new_reservation > pool
+
+
 def _now_seconds_default() -> float:
     return time.time()
 
@@ -4205,6 +4263,213 @@ class PaperService:
             revision_after=_revision(self._home),
         )
 
+    # ---- apply a revision ------------------------------------------------
+
+    def apply_revision(
+        self,
+        pack_path: Path,
+        *,
+        venue: str,
+        pair: str,
+        running_revision_id: str,
+        correlation_id: str = "",
+    ) -> CommandResultV1:
+        """Switch the paper run on ``venue`` ``pair`` to the revision at ``pack_path``, in one step.
+
+        A stop of the run and a start of the same venue and pair with the new
+        revision, saved as one config write while this service holds the
+        paper command lock and then the venue's tick lock: no other paper
+        command and no tick on the venue runs meanwhile, and ``config.json``
+        holds the run that was or the new one, never neither or both. The
+        lock order is ``raise_stop``'s, and the tick lock is never waited for.
+
+        ``running_revision_id`` is the revision the person compared the new
+        one with (the ``pack_sha256`` the run's record held then). Only that
+        revision is replaced: a run switched to another one since then (by
+        another tab, an agent or a stop and a start) is refused, so a
+        confirmed diff is never applied over a revision nobody compared.
+
+        The new record is the one an arm of ``pack_path`` makes
+        (``run.armed_record``: path, hash, version, cap and stop, a new arm
+        time from the clock and a new arm number), carrying the run's own
+        state: the quantity it owns, its paper balance, a pause on new buys,
+        an operator close's hold and its daily loss limit. A version waiting
+        on the old record is dropped, as a stop drops it. The position, the
+        owned quantity and the resting stop belong to the strategy, venue,
+        pair and mode (``run.reconcile.OwnershipIdentity``), never to a
+        version, so they stay the run's. The switch sends, places and cancels
+        no order and changes no wallet: the next tick does what a re-armed
+        run does, and never lowers a resting stop.
+
+        Refuses, changing no config byte and leaving no receipt: with
+        ``unknown_venue`` before any lock; ``config_busy`` and
+        ``tick_running`` when a lock is held; then ``not_armed``,
+        ``stored_mode_not_paper`` (a live run keeps its human arm),
+        ``running_revision_changed`` (the run no longer uses the revision
+        it was compared with), the arm's own checks
+        (``user_policy_denied``, whose own refusal record the policy
+        journals; ``kill_switch_engaged``; the pack checks of
+        ``run.read_arm_terms`` as ``arm`` classifies them: ``invalid_request``
+        for a missing file, ``invalid_pack``, ``legacy_pack_not_runnable``,
+        ``pack_has_no_market``), ``different_strategy``,
+        ``running_pack_unreadable``, ``revision_already_running``,
+        ``markets_changed`` and ``timeframe_changed`` (those take a stop and
+        a start), ``obligations_unavailable`` and ``unresolved_order`` (an
+        order on the venue whose outcome is not known holds entries until
+        the person resolves it in Operations: the apply never resolves,
+        retires or resends it), and the arm's cash checks
+        (``invalid_balance``; ``over_reserved``, counting the replaced run's
+        reservation once; ``minimum_not_met``). A save another writer's arm
+        conflicts with is ``config_busy``. An applied revision leaves one
+        ``apply_revision`` receipt naming the arm it replaced and the new one.
+        """
+        if not _names_a_market(venue):
+            # The venue names the tick lock's file, so nothing is opened for an unknown one.
+            return self._refusal(CODE_UNKNOWN_VENUE, f"unknown venue: {venue}", correlation_id, _revision(self._home))
+        with kb_config._paper_command_transaction(self._home) as acquired:
+            if not acquired:
+                return self._refusal(CODE_CONFIG_BUSY, _BUSY_MESSAGE, correlation_id, _revision(self._home))
+            from krellbot.run.lock import TickLock
+
+            lock = TickLock(self._home, venue)
+            if not lock.acquire():
+                return self._refusal(CODE_TICK_RUNNING, _TICK_RUNNING, correlation_id, _revision(self._home))
+            try:
+                return self._apply_revision_locked(
+                    Path(pack_path),
+                    venue=venue,
+                    pair=pair,
+                    running_revision_id=running_revision_id,
+                    correlation_id=correlation_id,
+                )
+            finally:
+                lock.release()
+
+    def _apply_revision_locked(
+        self, pack_path: Path, *, venue: str, pair: str, running_revision_id: str, correlation_id: str
+    ) -> CommandResultV1:
+        """``apply_revision`` under the paper command lock and the venue's tick lock: check, then one save."""
+        from krellbot import run as kb_run
+        from krellbot.application import live_gate as kb_live_gate
+        from krellbot.application import user_policy as kb_user_policy
+        from krellbot.execution import obligations as kb_obligations
+
+        rev_before = _revision(self._home)
+
+        def refuse(code: str, message: str) -> CommandResultV1:
+            return self._refusal(code, message, correlation_id, rev_before)
+
+        config = kb_config.load_config(self._home)
+        armed = kb_config.find_armed(config, venue, pair)
+        if armed is None:
+            return refuse(CODE_NOT_ARMED, f"not armed: {venue} {pair}")
+        # F01: the stored record's mode decides. Live authority stays with the human arm.
+        if armed.mode != "paper":
+            return refuse(
+                CODE_STORED_MODE_NOT_PAPER,
+                f"stored mode is {armed.mode!r}; paper service only mutates paper targets",
+            )
+        # Only the revision the person compared with is replaced, never one the run switched to since.
+        if armed.pack_sha256 != running_revision_id:
+            return refuse(
+                CODE_RUNNING_REVISION_CHANGED,
+                "the run no longer uses the revision it was compared with; nothing was applied",
+            )
+
+        # The arm's own checks, as ``arm`` and ``run.arm_pack`` make them.
+        policy = kb_user_policy.ensure_allowed(self._home, kb_user_policy.ACTION_PAPER_ARM, clock=self._clock)
+        if not policy.ok:
+            return refuse(CODE_USER_POLICY_DENIED, policy.message)
+        if kb_live_gate.kill_state(self._home).engaged:
+            return refuse(CODE_KILL_SWITCH_ENGAGED, "kill switch engaged; paper arm refused")
+        terms = kb_run.read_arm_terms(pack_path, venue=venue, mode="paper")
+        if isinstance(terms, int):
+            return refuse(*_classify_invalid_input(pack_path, venue))
+        try:
+            record = kb_run.armed_record(
+                pack_path,
+                terms,
+                venue=armed.venue,
+                mode="paper",
+                paper_balance=armed.starting_cash,
+                requires_license=kb_catalog.requires_license_for(pack_path, self._home),
+                armed_at_ts=int(self._clock()),
+            )
+        except OSError:
+            return refuse(CODE_INVALID_REQUEST, "pack file not found")
+
+        # What the run is: its strategy (the ownership identity), the revision it
+        # uses, and the markets and timeframe its ticks read.
+        if record.pack_id != armed.pack_id:
+            return refuse(CODE_DIFFERENT_STRATEGY, "the revision is another strategy's; a run keeps its strategy")
+        running = _running_pack(armed)
+        if running is None:
+            return refuse(CODE_RUNNING_PACK_UNREADABLE, "the revision this run uses cannot be read")
+        if record.pack_sha256 == armed.pack_sha256:
+            return refuse(CODE_REVISION_ALREADY_RUNNING, "this run already uses that revision")
+        if terms.pack.get("markets") != running.get("markets") or record.pair != armed.pair:
+            return refuse(CODE_MARKETS_CHANGED, "the revision changes the markets; stop the run and start it again")
+        if terms.pack.get("timeframe") != running.get("timeframe"):
+            return refuse(CODE_TIMEFRAME_CHANGED, "the revision changes the timeframe; stop the run and start it again")
+
+        # An order on the venue whose outcome is not known holds new entries,
+        # as the tick holds them. Only the person resolves it, in Operations.
+        obligations = kb_obligations.read_obligations(self._home)
+        if not obligations.available:
+            return refuse(CODE_OBLIGATIONS_UNAVAILABLE, "unresolved orders cannot be read right now")
+        if obligations.blocks_entries(venue=venue, mode="paper"):
+            return refuse(CODE_UNRESOLVED_ORDER, "an order on this venue has no known outcome; resolve it first")
+
+        cash = armed.starting_cash
+        if cash is None or not cash.is_finite() or cash <= 0:
+            return refuse(CODE_INVALID_BALANCE, "this run records no positive paper balance")
+        if terms.cap > 0 and _over_reserved_replacing(self._home, armed, cap=terms.cap):
+            return refuse(CODE_OVER_RESERVED, "combined paper reservation would exceed account cash")
+        short = kb_run.paper_cash_refusal(cash, terms.cap)
+        if short is not None:
+            if short == 1:
+                return refuse(CODE_MINIMUM_NOT_MET, "cap cannot meet the pair minimum")
+            return refuse(CODE_INVALID_BALANCE, "this run records no positive paper balance")
+
+        # The run's own state carries over; the run identity (arm time and number) is new.
+        record = dataclasses.replace(
+            record,
+            owned_qty=armed.owned_qty,
+            entries_paused=armed.entries_paused,
+            closed_by_operator_at=armed.closed_by_operator_at,
+            daily_loss_limit_pct=armed.daily_loss_limit_pct,
+        )
+        config.armed = [record if a is armed else a for a in config.armed]
+        try:
+            kb_config.save_config(self._home, config)
+        except kb_config.ConfigConflict:
+            return refuse(CODE_CONFIG_BUSY, "another writer changed this run meanwhile; nothing was applied")
+        # Inside the locks, as the stop's: receipts land in the order the changes did.
+        self._command_receipt(
+            COMMAND_APPLY_REVISION,
+            venue,
+            pair,
+            armed,
+            outcome=OUTCOME_APPLIED,
+            code=CODE_REVISION_APPLIED,
+            values={
+                "armed_at_ts": int(armed.armed_at_ts),
+                "pack_version": armed.pack_version or None,
+                "to_armed_at_ts": int(record.armed_at_ts),
+                "to_pack_version": record.pack_version or None,
+            },
+        )
+        return CommandResultV1(
+            schema_version=SCHEMA_VERSION,
+            correlation_id=correlation_id,
+            code=CODE_REVISION_APPLIED,
+            ok=True,
+            message=f"applied {record.pack_id} {record.pack_version} on {venue} {record.pair}",
+            effect="changed",
+            revision_before=rev_before,
+            revision_after=_revision(self._home),
+        )
+
     # ---- disarm ----------------------------------------------------------
 
     def disarm(self, *, venue: str, pair: str, correlation_id: str = "") -> CommandResultV1:
@@ -4495,11 +4760,7 @@ class PaperService:
 
         lock = TickLock(self._home, armed.venue)
         if not lock.acquire():
-            return refuse(
-                CODE_TICK_RUNNING,
-                "A check is running for this market right now. Try again in a moment.",
-                to=requested,
-            )
+            return refuse(CODE_TICK_RUNNING, _TICK_RUNNING, to=requested)
         try:
             return self._raise_run_stop(armed, new_stop, refuse=refuse, correlation_id=correlation_id, rev=rev_before)
         finally:

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type JSX } from "react";
-import { formatMarket } from "../../components/format/marketName";
+import { formatMarket, formatVenueName } from "../../components/format/marketName";
+import { getCsrf } from "../../session";
 import type { LibraryClient, OwnedDraftSummary, RunningRevision } from "./libraryClient";
 import "./RevisionCompare.signal.css";
 
@@ -12,7 +13,13 @@ import "./RevisionCompare.signal.css";
  * When the client can read what runs (`listRunning`), a second mode compares
  * the revision that opened this surface with the saved revision an armed run
  * of the same strategy uses (M31.2), and says when each change would take
- * effect on that run. It offers no action, on a paper run or a live one.
+ * effect on that run. On a paper run, once that diff is shown and this
+ * revision is validated to run, it offers to apply this revision to the run
+ * in one confirmed step (M31.6): a stop and a start of the same venue and pair
+ * that keeps the run's position, what it owns and its resting stop. The apply
+ * names the running revision whose diff was shown, and replaces only that one.
+ * A change of markets or timeframe is not applied: the person is told to stop
+ * the run and start it again. A live run gets no action.
  */
 
 export type RevisionCompareChange = {
@@ -25,6 +32,30 @@ export type RevisionCompareChange = {
   next: string | null;
 };
 
+/** A saved revision to apply to the paper run on `venue` and `pair`. */
+export type ApplyRevisionRequest = {
+  venue: string;
+  pair: string;
+  revisionId: string;
+  /**
+   * The running revision whose changes were shown: the only one the apply
+   * replaces. A run switched to another revision since then is refused.
+   */
+  runningRevisionId: string;
+};
+
+/**
+ * What an apply answered: applied; refused with a typed code, which changed
+ * nothing; or an outcome Krellbot couldn't confirm (no answer, a failed write,
+ * an answer the screen can't read).
+ */
+export type ApplyRevisionAnswer =
+  | { outcome: "applied" }
+  | { outcome: "refused"; code: string; detail: string }
+  | { outcome: "unknown"; detail: string };
+
+export type ApplyToPaperRun = (request: ApplyRevisionRequest) => Promise<ApplyRevisionAnswer>;
+
 export type RevisionCompareProps = {
   client: LibraryClient;
   /** The already-listed revisions this surface can choose between. */
@@ -32,7 +63,74 @@ export type RevisionCompareProps = {
   /** The row whose Compare control opened this surface. */
   row: OwnedDraftSummary;
   onClose?: () => void;
+  /**
+   * Switches a paper run to `row`'s revision. Defaults to
+   * `applyRevisionOverHttp` (`POST /api/v1/paper/apply-revision`).
+   */
+  applyToPaperRun?: ApplyToPaperRun;
 };
+
+const APPLY_ROUTE = "/api/v1/paper/apply-revision";
+const CODE_REVISION_APPLIED = "revision_applied";
+/** The state-change gate's 403 with no code (no session, no CSRF token, not a loopback origin). */
+const CODE_GATE_REFUSED = "http_403";
+
+/** An apply's answer, from the route's status and body. Only a typed refusal counts as "changed nothing". */
+export function readApplyAnswer(status: number, body: unknown): ApplyRevisionAnswer {
+  const code = isRecord(body) && typeof body.code === "string" ? body.code : "";
+  if (isRecord(body)) {
+    if (status === 200 && body.ok === true && code === CODE_REVISION_APPLIED) {
+      return { outcome: "applied" };
+    }
+    // The paper command's refusals, once it has read the run.
+    if (status === 200 && body.ok === false && body.effect === "refused" && code !== "") {
+      return { outcome: "refused", code, detail: code };
+    }
+    // The route's refusals of the request, before any run is read.
+    if ((status === 400 || status === 403 || status === 404) && body.ok === false && code !== "") {
+      return { outcome: "refused", code, detail: code };
+    }
+    // The state-change gate, before the route runs: a read-only remote session, or no session.
+    if (status === 403 && code === "remote_read_only") {
+      return { outcome: "refused", code, detail: code };
+    }
+    if (status === 403 && code === "") {
+      const why = typeof body.detail === "string" ? body.detail : "";
+      return { outcome: "refused", code: CODE_GATE_REFUSED, detail: why === "" ? "403" : `403 ${why}` };
+    }
+  }
+  return { outcome: "unknown", detail: `apply answered ${status}${code === "" ? "" : ` ${code}`}` };
+}
+
+/** `POST /api/v1/paper/apply-revision`, behind the state-change gate's session cookie and CSRF header. */
+export async function applyRevisionOverHttp(request: ApplyRevisionRequest): Promise<ApplyRevisionAnswer> {
+  let response: Response;
+  try {
+    response = await fetch(APPLY_ROUTE, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Krellbot-CSRF": getCsrf(),
+      },
+      body: JSON.stringify({
+        venue: request.venue,
+        pair: request.pair,
+        revision_id: request.revisionId,
+        running_revision_id: request.runningRevisionId,
+      }),
+    });
+  } catch (err: unknown) {
+    return { outcome: "unknown", detail: reasonText(err) };
+  }
+  let body: unknown = null;
+  try {
+    body = (await response.json()) as unknown;
+  } catch {
+    body = null;
+  }
+  return readApplyAnswer(response.status, body);
+}
 
 type ComparePhase = "idle" | "loading" | "done" | "error";
 
@@ -315,6 +413,7 @@ export function RevisionCompare({
   rows,
   row,
   onClose,
+  applyToPaperRun = applyRevisionOverHttp,
 }: RevisionCompareProps): JSX.Element {
   const parentInRows =
     row.parent_revision_id !== null &&
@@ -439,7 +538,7 @@ export function RevisionCompare({
         </div>
       ) : null}
       {mode === "running" ? (
-        <RunningCompare client={client} row={row} />
+        <RunningCompare client={client} row={row} apply={applyToPaperRun} />
       ) : (
       <>
       <p className="kbot-revision-compare__note" data-testid="revision-compare-note">
@@ -627,15 +726,131 @@ function runOptionLabel(run: RunningRevision): string {
   return run.mode === "paper" ? `${runMarket(run)}, on paper` : runMarket(run);
 }
 
-/** What a run is, and that nothing here changes it. */
-function runModeLine(run: RunningRevision): string {
+/** What a run is, and that nothing here changes it, or only an apply the person confirms. */
+function runModeLine(run: RunningRevision, canApply: boolean): string {
   if (run.mode === "live") {
     return `Running live on ${runMarket(run)}. Nothing here changes the live run.`;
   }
   if (run.mode === "paper") {
-    return `Running on paper on ${runMarket(run)}. Nothing here changes that run.`;
+    return canApply
+      ? `Running on paper on ${runMarket(run)}. Nothing changes that run until you apply this revision and confirm.`
+      : `Running on paper on ${runMarket(run)}. Nothing here changes that run.`;
   }
   return `Running on ${runMarket(run)}. Nothing here changes that run.`;
+}
+
+/** True when a change at `path` is to the markets or timeframe: a run keeps those until it is stopped. */
+function changesMarket(path: string): boolean {
+  return MARKET_KEYS.has(PATH_HEAD.exec(path)?.[1] ?? "");
+}
+
+/**
+ * What a refused apply says, by its code: that nothing was changed, and what
+ * to do. The code itself stays under Details.
+ */
+function applyRefusalText(code: string, run: RunningRevision): string {
+  const where = runMarket(run);
+  const venue = formatVenueName(run.venue);
+  switch (code) {
+    case "running_revision_changed":
+      return (
+        `The revision the run on ${where} uses changed since this comparison was shown, so nothing was changed. ` +
+        "Check the changes shown now, then apply this revision again."
+      );
+    case "unresolved_order":
+      return (
+        `An order on ${venue} is still unresolved, so nothing was changed. Resolve it in Operations, under ` +
+        "Unresolved orders, then apply this revision again."
+      );
+    case "obligations_unavailable":
+      return (
+        `Krellbot couldn't check ${venue} for unresolved orders, so nothing was changed. Check Unresolved orders ` +
+        "in Operations, then try again."
+      );
+    case "markets_changed":
+      return (
+        `This revision changes the markets the run trades, so nothing was changed. To use it on ${where}, stop ` +
+        "the run and start it again with this revision."
+      );
+    case "timeframe_changed":
+      return (
+        `This revision changes the timeframe, so nothing was changed. To use it on ${where}, stop the run and ` +
+        "start it again with this revision."
+      );
+    case "running_pack_unreadable":
+      return (
+        `Krellbot couldn't read the revision the run on ${where} uses, so nothing was changed. To use this ` +
+        "revision there, stop the run and start it again with this revision."
+      );
+    case "invalid_balance":
+      return (
+        `The run on ${where} has no paper balance on record, so nothing was changed. To use this revision there, ` +
+        "stop the run and start it again with this revision."
+      );
+    case "tick_running":
+      return `A check is running for ${where} right now, so nothing was changed. Try again in a moment.`;
+    case "config_busy":
+      return `Another change to the run on ${where} was being saved, so nothing was changed. Try again in a moment.`;
+    case "kill_switch_engaged":
+      return "The kill switch is on, so nothing was changed. Release the kill switch first.";
+    case "user_policy_denied":
+      return (
+        "Your Agents & limits settings don't allow paper arming, so nothing was changed. Turn on Allow paper " +
+        "arming in Settings → Agents & limits first."
+      );
+    case "over_reserved":
+      return (
+        "With this revision's risk cap, your paper runs together would set aside more paper cash than there is, " +
+        "so nothing was changed. Save a revision with a lower risk cap, or stop another paper run first."
+      );
+    case "minimum_not_met":
+      return (
+        "With this revision's risk cap, each entry from the run's paper balance would be too small to place, so " +
+        "nothing was changed. Save a revision with a higher risk cap to use it there."
+      );
+    case "not_armed":
+      return `Nothing runs on ${where} now, so nothing was changed. To use this revision there, start a paper run with it.`;
+    case "stored_mode_not_paper":
+      return `The run on ${where} isn't on paper, so nothing was changed. Only a paper run can switch revisions here.`;
+    case "revision_already_running":
+      return `This revision already runs on ${where}, so nothing was changed.`;
+    case "different_strategy":
+      return `The run on ${where} uses another strategy now, so nothing was changed.`;
+    case "invalid_pack":
+    case "legacy_pack_not_runnable":
+    case "pack_has_no_market":
+    case "draft_not_runnable":
+      return "Krellbot can't run this revision as it is saved, so nothing was changed. Open it in the editor and validate it again.";
+    case "draft_not_found":
+      return "This revision is no longer saved, so nothing was changed.";
+    case "remote_read_only":
+      return (
+        "This Tailscale session can view but can't change anything, so nothing was changed. Apply this revision " +
+        "from a local session."
+      );
+    case CODE_GATE_REFUSED:
+      return "This page's session has ended, so nothing was changed. Reload the page, then apply this revision again.";
+    default:
+      return `Krellbot refused to apply this revision to the run on ${where}, so nothing was changed.`;
+  }
+}
+
+/** One run's apply of this revision: asked to confirm, sent, or answered. */
+type ApplyState =
+  | { phase: "confirm" }
+  | { phase: "pending" }
+  | { phase: "applied" }
+  | { phase: "refused"; code: string; detail: string }
+  | { phase: "unknown"; detail: string };
+
+function applyStateFor(answer: ApplyRevisionAnswer): ApplyState {
+  if (answer.outcome === "applied") {
+    return { phase: "applied" };
+  }
+  if (answer.outcome === "refused") {
+    return { phase: "refused", code: answer.code, detail: answer.detail };
+  }
+  return { phase: "unknown", detail: answer.detail };
 }
 
 type RunningListState =
@@ -669,23 +884,49 @@ function ReadFailureDetails({ detail, testId }: { detail: string; testId: string
 
 /**
  * The revision that opened the surface (`row`) against the saved revision an
- * armed run of the same strategy uses. Reads only: the armed runs through
- * `listRunning`, then both revisions' stored bytes through `getJson`.
+ * armed run of the same strategy uses. Reads the armed runs through
+ * `listRunning`, then both revisions' stored bytes through `getJson`. On a
+ * paper run, once the diff is shown, it offers to apply `row` to that run
+ * (`apply`); nothing is sent until the person confirms.
  */
 function RunningCompare({
   client,
   row,
+  apply,
 }: {
   client: LibraryClient;
   row: OwnedDraftSummary;
+  apply: ApplyToPaperRun;
 }): JSX.Element {
   const packId = row.id || row.strategy_id;
   const [list, setList] = useState<RunningListState>({ phase: "loading" });
   const [pickedKey, setPickedKey] = useState<string | null>(null);
   const [diff, setDiff] = useState<RunningDiffState>({ phase: "idle" });
+  // Each run's apply of this revision, by run and revision, so an answer only ever shows on its own run.
+  const [applies, setApplies] = useState<Readonly<Record<string, ApplyState>>>({});
   const listSeq = useRef(0);
   const diffSeq = useRef(0);
+  const mounted = useRef(true);
+  // Applies sent and not yet answered, by run: one at a time per run, whatever the clicks.
+  const inFlight = useRef(new Set<string>());
+  const openerRef = useRef<HTMLButtonElement>(null);
+  const focusOpener = useRef(false);
   const pickId = useId();
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  // A cancelled confirm hands focus back to the control that opened it.
+  useEffect(() => {
+    if (focusOpener.current) {
+      focusOpener.current = false;
+      openerRef.current?.focus();
+    }
+  });
 
   useEffect(() => {
     const seq = listSeq.current + 1;
@@ -752,11 +993,98 @@ function RunningCompare({
     };
   }, [client, comparable, runningId, row.revision_id]);
 
+  // After an apply answers, read what runs again, keeping the pick and what is shown until that read answers.
+  const rereadRuns = useCallback((): void => {
+    const read = client.listRunning;
+    if (typeof read !== "function") {
+      return;
+    }
+    const seq = listSeq.current + 1;
+    listSeq.current = seq;
+    read
+      .call(client, packId)
+      .then((runs) => {
+        if (seq === listSeq.current) {
+          setList({ phase: "ready", runs });
+        }
+      })
+      .catch(() => {
+        // Keep the runs shown: the apply's own answer already says what happened.
+      });
+  }, [client, packId]);
+
+  const setApplyFor = useCallback((key: string, state: ApplyState | null): void => {
+    setApplies((current) => {
+      const next = { ...current };
+      if (state === null) {
+        delete next[key];
+      } else {
+        next[key] = state;
+      }
+      return next;
+    });
+  }, []);
+
+  // Apply only to a paper run, with this revision validated to run, once its diff is shown and the
+  // diff changes something. A change of markets or timeframe needs a stop and a start instead.
+  const applyKey = picked !== null ? `${runKey(picked)}\u0000${row.revision_id}` : null;
+  const applyState = applyKey !== null ? applies[applyKey] ?? null : null;
+  const applyConsidered =
+    picked !== null &&
+    picked.mode === "paper" &&
+    comparable &&
+    row.runnable === true &&
+    shown.phase === "done" &&
+    shown.changes.length > 0;
+  const mustRestart = applyConsidered && shown.changes.some((change) => changesMarket(change.path));
+  const canApply = applyConsidered && !mustRestart;
+  const offerApply =
+    canApply && (applyState === null || applyState.phase === "refused" || applyState.phase === "unknown");
+
+  const confirmApply = (): void => {
+    // The running revision whose diff is on screen: the apply replaces that one or nothing.
+    const comparedWith = shown.phase === "done" ? shown.runningId : null;
+    if (picked === null || applyKey === null || comparedWith === null) {
+      return;
+    }
+    const key = applyKey;
+    if (inFlight.current.has(key)) {
+      return;
+    }
+    inFlight.current.add(key);
+    const request: ApplyRevisionRequest = {
+      venue: picked.venue,
+      pair: picked.pair,
+      revisionId: row.revision_id,
+      runningRevisionId: comparedWith,
+    };
+    setApplyFor(key, { phase: "pending" });
+    let answer: Promise<ApplyRevisionAnswer>;
+    try {
+      answer = apply(request);
+    } catch (err: unknown) {
+      answer = Promise.reject(err);
+    }
+    answer
+      .catch((err: unknown): ApplyRevisionAnswer => ({ outcome: "unknown", detail: reasonText(err) }))
+      .then((result) => {
+        inFlight.current.delete(key);
+        if (!mounted.current) {
+          return;
+        }
+        setApplyFor(key, applyStateFor(result));
+        rereadRuns();
+      });
+  };
+
   return (
     <div data-testid="revision-compare-running">
       <p className="kbot-revision-compare__note" data-testid="revision-compare-running-note">
         Compare this revision with the one a run uses now, field by field, and see when each
-        change would take effect. Nothing here arms, disarms or changes a run.
+        change would take effect.{" "}
+        {canApply
+          ? "Nothing changes a paper run until you apply this revision to it and confirm."
+          : "Nothing here arms, disarms or changes a run."}
       </p>
       {list.phase === "loading" ? (
         <p
@@ -806,7 +1134,7 @@ function RunningCompare({
             </div>
           ) : null}
           <p className="kbot-revision-compare__note" data-testid="revision-compare-running-mode">
-            {runModeLine(picked)}
+            {runModeLine(picked, canApply)}
           </p>
           {runningId === null ? (
             <p className="kbot-shell__revision-empty" data-testid="revision-compare-running-unsaved">
@@ -843,6 +1171,70 @@ function RunningCompare({
           {shown.phase === "done" ? (
             <RunningChanges run={picked} changes={shown.changes} />
           ) : null}
+          {mustRestart ? (
+            <p className="kbot-revision-compare__hint" data-testid="revision-compare-apply-restart">
+              This revision changes the market or timeframe, so it can&apos;t be applied to the paper run on{" "}
+              {runMarket(picked)}. To use it there, stop the run and start it again with this revision.
+            </p>
+          ) : null}
+          {offerApply ? (
+            <div className="kbot-revision-compare__picks">
+              <button
+                ref={openerRef}
+                type="button"
+                className="kbot-revision-compare__run"
+                data-testid="revision-compare-apply-open"
+                onClick={() => {
+                  if (applyKey !== null) {
+                    setApplyFor(applyKey, { phase: "confirm" });
+                  }
+                }}
+              >
+                Apply to the paper run
+              </button>
+            </div>
+          ) : null}
+          {canApply && applyState !== null && (applyState.phase === "confirm" || applyState.phase === "pending") ? (
+            <ApplyConfirm
+              where={runMarket(picked)}
+              pending={applyState.phase === "pending"}
+              onConfirm={confirmApply}
+              onCancel={() => {
+                if (applyKey !== null) {
+                  focusOpener.current = true;
+                  setApplyFor(applyKey, null);
+                }
+              }}
+            />
+          ) : null}
+          {applyState?.phase === "applied" ? (
+            <p className="kbot-revision-compare__note" role="status" data-testid="revision-compare-apply-applied">
+              Applied. The paper run on {runMarket(picked)} now uses this revision. It kept its open position,
+              what it owns and its resting stop.
+            </p>
+          ) : null}
+          {applyState?.phase === "refused" ? (
+            <>
+              <p
+                className="kbot-revision-compare__error"
+                role="alert"
+                data-testid="revision-compare-apply-refused"
+                data-code={applyState.code}
+              >
+                {applyRefusalText(applyState.code, picked)}
+              </p>
+              <ReadFailureDetails detail={applyState.detail} testId="revision-compare-apply-refused-details" />
+            </>
+          ) : null}
+          {applyState?.phase === "unknown" ? (
+            <>
+              <p className="kbot-revision-compare__error" role="alert" data-testid="revision-compare-apply-unknown">
+                Krellbot couldn&apos;t confirm whether this revision was applied to the run on {runMarket(picked)}.
+                Check what runs there before you try again.
+              </p>
+              <ReadFailureDetails detail={applyState.detail} testId="revision-compare-apply-unknown-details" />
+            </>
+          ) : null}
           <details data-testid="revision-compare-running-details">
             <summary>Details</summary>
             <dl>
@@ -868,6 +1260,64 @@ function RunningCompare({
           </details>
         </>
       ) : null}
+    </div>
+  );
+}
+
+/** The question before an apply: what it does, what the run keeps, and the two answers. */
+function ApplyConfirm({
+  where,
+  pending,
+  onConfirm,
+  onCancel,
+}: {
+  where: string;
+  pending: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}): JSX.Element {
+  const titleId = useId();
+  const effectId = useId();
+  const keepsId = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
+  return (
+    <div role="region" aria-labelledby={titleId} data-testid="revision-compare-apply-confirm">
+      <h4 id={titleId} ref={headingRef} tabIndex={-1} className="kbot-revision-compare__title">
+        Apply this revision to the paper run on {where}?
+      </h4>
+      <p className="kbot-revision-compare__note" id={effectId} data-testid="revision-compare-apply-effect">
+        Applying stops the paper run on {where} and starts it again with this revision, in one step: the re-arm
+        each change above takes effect from.
+      </p>
+      <p className="kbot-revision-compare__note" id={keepsId} data-testid="revision-compare-apply-keeps">
+        The run keeps its open position, what it owns and its resting stop. The switch buys, sells and cancels
+        nothing, and never lowers a resting stop. Its paper balance, its daily loss limit and any hold on new buys
+        stay as they are.
+      </p>
+      <div className="kbot-revision-compare__picks">
+        <button
+          type="button"
+          className="kbot-revision-compare__run"
+          data-testid="revision-compare-apply-go"
+          aria-describedby={`${effectId} ${keepsId}`}
+          disabled={pending}
+          onClick={onConfirm}
+        >
+          {pending ? "Applying…" : "Apply this revision"}
+        </button>
+        <button
+          type="button"
+          className="kbot-revision-compare__run"
+          data-testid="revision-compare-apply-cancel"
+          disabled={pending}
+          onClick={onCancel}
+        >
+          Cancel
+        </button>
+      </div>
     </div>
   );
 }
