@@ -99,7 +99,7 @@ export function PackBillingForms({
       const trimmed = refundSku.trim();
       if (trimmed === "") {
         setRefundFeedback(null);
-        setRefundError("Enter a catalogue SKU to request a refund.");
+        setRefundError("Enter a pack ID to request a refund.");
         return;
       }
       refundInFlight.current = true;
@@ -121,7 +121,7 @@ export function PackBillingForms({
         } else if (result.status === "refused") {
           setRefundError(
             result.message === "sku not entitled"
-              ? "That SKU is not entitled on this machine."
+              ? "This computer has no purchase recorded for that pack."
               : "Refund refused.",
           );
         } else {
@@ -219,13 +219,15 @@ export function PackBillingForms({
           <div className="kbot-pack-library__refund-copy">
             <h3 className="kbot-pack-library__refund-title">Request pack refund</h3>
             <p className="kbot-pack-library__refund-helper">
-              Request a refund for a paid catalogue SKU. On success the local
-              entitlement is revoked and journaled. Billing failure cannot block
-              exits or export. See docs/refunds.md.
+              Request a refund for a paid Krellbot pack by its pack ID. On
+              success the local entitlement is revoked and journaled. Billing
+              failure cannot block exits or export. See docs/refunds.md.
             </p>
           </div>
           <label className="kbot-pack-library__refund-label" htmlFor={refundSkuId}>
-            <span className="kbot-pack-library__refund-caption">Catalogue SKU</span>
+            <span className="kbot-pack-library__refund-caption" title="Catalogue SKU">
+              Pack ID
+            </span>
             <input
               id={refundSkuId}
               type="text"

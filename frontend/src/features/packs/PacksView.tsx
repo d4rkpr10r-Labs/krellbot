@@ -62,9 +62,11 @@ export function PacksView({ client, onOpenSettings }: PacksViewProps): JSX.Eleme
           <details className="kbot-packs-view__how" data-testid="packs-how-packs-work">
             <summary className="kbot-packs-view__how-summary">How packs work</summary>
             <p className="kbot-packs-view__how-copy" data-testid="packs-lanes">
-              Three pack lanes stay distinct: the ed25519-signed catalogue, the
-              unpaid community index, and starter examples on Strategies. Community
-              entries are never paid SKUs.
+              Three pack lanes stay distinct. Krellbot packs come from the
+              ed25519-signed catalogue and install under packs/catalog/.
+              Community packs come from the unpaid community index. Community
+              entries are never paid SKUs. Free starters are the read-only
+              starter examples on Strategies.
             </p>
             <ul
               className="kbot-packs-view__sources"
@@ -97,7 +99,7 @@ export function PacksView({ client, onOpenSettings }: PacksViewProps): JSX.Eleme
               </li>
             </ul>
             <p className="kbot-packs-view__how-copy" data-testid="pack-catalogue-honesty">
-              {PACK_SOURCES.signed_catalogue.honesty} One-click install queues a free
+              {PACK_SOURCES.signed_catalogue.exact} One-click install queues a free
               pack into the local library. Paid SKUs use Checkout to start a local
               entitlement (fake processor in CI). This lane is not the community
               index and not starter examples.

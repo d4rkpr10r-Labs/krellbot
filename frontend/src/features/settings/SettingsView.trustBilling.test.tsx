@@ -205,7 +205,15 @@ describe("Settings → Trust & billing — what entitlements gate", () => {
 
     const gated = within(card).getByTestId("entitlements-group-gated");
     expect(gated.textContent).toMatch(/What the license gates/);
-    expect(gated.textContent).toContain(RULES[0].text);
+    // M46.A4: "packs/catalog/" leaves the visible sentence; the title keeps it as served.
+    expect(gated.textContent).toContain(
+      "In the tick, the license decides one thing: whether packs installed from the paid catalogue may open new positions.",
+    );
+    expect(
+      within(gated)
+        .getByTestId("entitlements-rule-paid_catalogue_entries_need_license")
+        .getAttribute("title"),
+    ).toBe(RULES[0].text);
     expect(gated.textContent).toContain(RULES[1].text);
     expect(gated.textContent).toContain(RULES[2].text);
 
@@ -246,7 +254,7 @@ describe("Settings → Trust & billing — what entitlements gate", () => {
       "Paid catalogue packs installed here: paid-sma.",
     );
     expect(within(card).getByTestId("entitlements-sku").textContent).toBe(
-      "SKU entitlements recorded here: paid-sma.",
+      "Per-pack purchases recorded here: paid-sma.",
     );
 
     // No price and no plan names anywhere in the card (M28.34 is undecided).
@@ -277,7 +285,7 @@ describe("Settings → Trust & billing — what entitlements gate", () => {
       "No paid catalogue packs are installed here.",
     );
     expect(within(card).getByTestId("entitlements-sku").textContent).toBe(
-      "No SKU entitlements are recorded here.",
+      "No per-pack purchases are recorded here.",
     );
   });
 

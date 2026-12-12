@@ -14,13 +14,23 @@ export const PAID_DISCLOSURES_REFUNDS_URL =
 export const PAID_DISCLOSURES_TELEMETRY_URL =
   "https://github.com/d4rkpr10r-Labs/krellbot/blob/main/docs/telemetry.md";
 
+/**
+ * The one price the app shows (M46 decision D2): one subscription to the
+ * Krellbot packs catalogue, at the price the owner sets. krellbot.dev and
+ * docs/getting-started.md say the same; change them together.
+ */
+export const SUBSCRIPTION_PRICE = "$39 a month";
+
+/** What a buyer pays, and what stays free. */
+export const PAID_DISCLOSURES_PRICE = `Price: the Krellbot packs subscription is ${SUBSCRIPTION_PRICE}. Krellbot itself, free starters and community packs stay free.`;
+
 /** Packs / Settings summary: packs are tools, not personalized advice. */
 export const PAID_DISCLOSURES_NOT_ADVICE =
   "Packs are tools — not personalized advice. Fixture and backtest results stay labeled. Does not promise gains.";
 
 /** Refund window pointer (owner-set terms at M21.6; path in docs/refunds.md). */
 export const PAID_DISCLOSURES_REFUND_WINDOW =
-  "Refund window: request a pack refund from Packs for a catalogue SKU. On success the local entitlement is revoked. See docs/refunds.md for the refund path and refund-window pointer.";
+  "Refund window: request a pack refund in Settings → Trust & billing. On success the local entitlement is revoked. See docs/refunds.md for the refund path and refund-window pointer.";
 
 /** Telemetry stays opt-in; default off. */
 export const PAID_DISCLOSURES_TELEMETRY_OPT_IN =
@@ -32,7 +42,7 @@ export const PAID_DISCLOSURES_FEE_SHARE_REFERRAL = REFERRAL_PACKS_DISCLOSURE;
 export const PAID_DISCLOSURES_TITLE = "Paid disclosures";
 
 export const PAID_DISCLOSURES_LEDE =
-  "Paid catalogue purchases stay honest: fee share / referral when shown, packs not advice, refund window pointer, telemetry opt-in.";
+  "What Krellbot packs cost, and what stays true when you pay: fee share / referral when shown, packs are not advice, a refund window, and opt-in telemetry.";
 
 /** Phrases the M21.5 accept command must find in docs/ + frontend/src. */
 export const PAID_DISCLOSURES_ACCEPT_PHRASES = [
