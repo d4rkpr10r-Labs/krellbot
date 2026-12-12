@@ -58,15 +58,23 @@ _PACK_SIDECAR_SUFFIXES = (
 MAX_PACK_FILE_BYTES = 1024 * 1024
 
 
-def _read_regular_file(path: str | os.PathLike[str], max_bytes: int | None) -> bytes | None:
+# What a read with no size limit asks for once it has read the file's size
+# (the file grew while it was read).
+_READ_CHUNK_BYTES = 64 * 1024
+
+
+def read_regular_file(path: str | os.PathLike[str], max_bytes: int | None) -> bytes | None:
     """The bytes of ``path``, or ``None`` unless it is a regular file of at most ``max_bytes``.
 
     A link is followed, as ``open`` follows it. Anything that is not then a
     regular file (a folder, a FIFO, a socket, a device, a dangling link),
     and a file larger than ``max_bytes``, is never opened, so a read can
     neither wait for a writer nor run without end. A file that cannot be
-    read, or that grows past ``max_bytes`` while it is read, reads as
-    ``None`` too. ``max_bytes`` of ``None`` sets no limit.
+    read, that grows past ``max_bytes`` while it is read, whose read would
+    block (``EAGAIN``), or that is larger than one read can ask for (a
+    sparse file at the 8 EiB a file offset reaches) reads as ``None`` too.
+    ``max_bytes`` of ``None`` sets no limit. The workstation's start reads
+    its stored jobs with it too (``api.jobs``).
     """
     try:
         info = os.stat(path)
@@ -80,13 +88,24 @@ def _read_regular_file(path: str | os.PathLike[str], max_bytes: int | None) -> b
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or (max_bytes is not None and info.st_size > max_bytes):
             return None
-        with open(fd, "rb", closefd=False) as handle:
-            data = handle.read() if max_bytes is None else handle.read(max_bytes + 1)
-    except (OSError, ValueError):
+        chunks: list[bytes] = []
+        total = 0
+        # ``os.read``, never a buffered read, which answers ``None`` where a read would block.
+        while max_bytes is None or total <= max_bytes:
+            if max_bytes is None:
+                wanted = max(info.st_size + 1 - total, _READ_CHUNK_BYTES)
+            else:
+                wanted = max_bytes + 1 - total
+            chunk = os.read(fd, wanted)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    except (OSError, OverflowError):
         return None
     finally:
         os.close(fd)
-    return data if max_bytes is None or len(data) <= max_bytes else None
+    return b"".join(chunks) if max_bytes is None or total <= max_bytes else None
 
 
 def _json_object(raw: bytes | None) -> dict | None:
@@ -145,7 +164,7 @@ def _open_under_dir(base_dir: str, filename: str) -> dict | None:
     fullpath = os.path.normpath(os.path.join(base_path, name))
     if fullpath != base_path and not fullpath.startswith(base_path + os.sep):
         return None
-    return _json_object(_read_regular_file(fullpath, MAX_PACK_FILE_BYTES))
+    return _json_object(read_regular_file(fullpath, MAX_PACK_FILE_BYTES))
 
 
 BUCKET_DEPLOYED = "deployed"
@@ -204,7 +223,7 @@ def _read_json(path: Path, max_bytes: int | None = None) -> dict | None:
     larger than ``max_bytes``, bytes that are not UTF-8, broken JSON, or JSON
     that is not an object (``_json_object``).
     """
-    return _json_object(_read_regular_file(path, max_bytes))
+    return _json_object(read_regular_file(path, max_bytes))
 
 
 def _read_pack_sidecar(home: Path, pack_id: str, suffix: str) -> dict | None:
@@ -456,14 +475,18 @@ def skipped_pack_files(home: Path) -> list[tuple[str, int]]:
     leaves out because they cannot be read as a JSON object, in its order;
     the path is ``/``-separated (``packs/community/x.json``). Only regular
     files are opened, so a FIFO, socket or device there is named unread.
-    Read afresh on each call, as the Packs list reads the folders on every
-    request, so a file fixed or removed is named no more, and one removed
-    while it is read is not named. Nothing is written, moved or deleted.
+    A file whose name starts with a dot is never named: a Packs row never
+    reads one (``_installed_pack``), and such files are an editor's lock
+    (``.#x.json``) or the AppleDouble file macOS writes beside a copy
+    (``._x.json``), not packs. Read afresh on each call, as the Packs list
+    reads the folders on every request, so a file fixed or removed is named
+    no more, and one removed while it is read is not named. Nothing is
+    written, moved or deleted.
     """
     home = Path(home)
     skipped: list[tuple[str, int]] = []
     for path, data in _pack_folder_files(home):
-        if data is not None:
+        if data is not None or path.name.startswith("."):
             continue
         changed_at = _changed_at(path)
         if changed_at is not None:
@@ -620,5 +643,6 @@ __all__ = [
     "installed_packs",
     "installed_revision_id",
     "list_packs",
+    "read_regular_file",
     "skipped_pack_files",
 ]

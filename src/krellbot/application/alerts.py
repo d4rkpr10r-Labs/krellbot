@@ -139,6 +139,12 @@ STALE_CANDLE_TIMEFRAMES = 2
 _ONGOING_KINDS = frozenset(
     {KIND_SCHEDULER_STALE, KIND_UNRESOLVED_ORDER_AGING, KIND_FEED_STALE, KIND_STOP_PRICE_UNAVAILABLE}
 )
+# Alerts dated by a file's last change, which can lie ahead of the clock (a
+# file unpacked from an archive made on a fast clock). Their ack records the
+# change it acknowledged, not when it was made, and holds while the file
+# keeps that change, whatever the clock reads; any other change is a new
+# occurrence. Every other kind's ack records when it was made.
+_FILE_CHANGE_KINDS = frozenset({KIND_JOB_FILE_SKIPPED, KIND_PACK_FILE_SKIPPED})
 
 RESTORE_FENCE_REASON_PREFIX = "home restored"
 
@@ -560,7 +566,8 @@ def _apply_acks(alerts: list[Alert], acks: _Mapping[str, int]) -> list[Alert]:
     A new occurrence (greater ``last_ts``, or a greater ``first_ts`` for an
     ongoing condition) un-acknowledges the alert, so the comparison uses
     ``>=`` so the alert stays acknowledged until a strictly later event
-    arrives.
+    arrives. A file's alert (``_FILE_CHANGE_KINDS``) is acknowledged while
+    its ``last_ts`` is the change its ack recorded.
     """
 
     if not acks:
@@ -568,7 +575,12 @@ def _apply_acks(alerts: list[Alert], acks: _Mapping[str, int]) -> list[Alert]:
     out: list[Alert] = []
     for alert in alerts:
         ack_ts = acks.get(alert.id)
-        acknowledged = ack_ts is not None and ack_ts >= _occurrence_ts(alert)
+        if ack_ts is None:
+            acknowledged = False
+        elif alert.kind in _FILE_CHANGE_KINDS:
+            acknowledged = ack_ts == alert.last_ts
+        else:
+            acknowledged = ack_ts >= _occurrence_ts(alert)
         out.append(
             Alert(
                 id=alert.id,
@@ -982,10 +994,13 @@ def _file_words(relative: str) -> str:
 
     Each byte of the name's UTF-8 form that is not printable ASCII reads
     ``\\xNN`` (``é`` reads ``\\xc3\\xa9``; a stray byte that is not UTF-8,
-    ``\\xe9``), and a backslash reads ``\\\\``, so no two names read alike.
-    Every response and every notification channel then carries the code as
-    it is: no line break, control character or character a channel's own
-    quoting could reject reaches an email or a desktop notification.
+    ``\\xe9``), and a backslash reads ``\\\\``. Two names read alike only
+    on Windows, whose names may hold lone UTF-16 surrogates: ``\\ud800``
+    and ``\\udced\\udca0\\udc80`` both read ``\\xed\\xa0\\x80``, and the
+    alert then names one of them. Every response and every notification
+    channel carries the code as it is: no line break, control character or
+    character a channel's own quoting could reject reaches an email or a
+    desktop notification.
     """
 
     try:
@@ -1023,7 +1038,8 @@ def _collect_skipped_files(home: Path) -> list[Alert]:
     skipped job stays out of the job list until a later start reads its
     file. Pack files are read now, as the Packs list reads its folders on
     every request. Each alert is dated by the file's last change, so an ack
-    holds until the file changes again. At most ``MAX_SKIPPED_FILE_ALERTS``
+    holds until the file changes again, even when that change is dated ahead
+    of the clock (``_FILE_CHANGE_KINDS``). At most ``MAX_SKIPPED_FILE_ALERTS``
     files of each kind are named, the first in the order they are read. No
     job file is read here, only regular files are opened, and no file is
     written, moved or deleted.
@@ -1123,6 +1139,8 @@ def collect_scheduler(home: Path, *, now: int) -> list[Alert]:
 def acknowledge(home: Path, alert_id: str, *, now: int) -> Alert:
     """Record an ack for ``alert_id`` at ``now`` and return the alert.
 
+    A file's alert (``_FILE_CHANGE_KINDS``) records the file's change it
+    acknowledges (its ``last_ts``) instead of ``now``.
     A :class:`KeyError` is raised when ``alert_id`` is not in the
     current ``collect(...)`` output — callers cannot ack a phantom id.
     The ack file is written atomically with mode ``0o600``; a corrupt
@@ -1134,7 +1152,7 @@ def acknowledge(home: Path, alert_id: str, *, now: int) -> Alert:
     for alert in alerts:
         if alert.id == alert_id:
             acks = _load_acks(home)
-            acks[alert_id] = now
+            acks[alert_id] = alert.last_ts if alert.kind in _FILE_CHANGE_KINDS else now
             _save_acks(home, acks)
             return Alert(
                 id=alert.id,

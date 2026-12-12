@@ -38,7 +38,6 @@ import math
 import os
 import re
 import secrets
-import stat
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -48,6 +47,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from krellbot.application.packs import read_regular_file
 from krellbot.application.research_batch import (
     BATCH_PROGRESS_UNIT,
     CODE_MEMBER_CANCELLED,
@@ -308,8 +308,9 @@ SKIPPED_JOB_FILES_FILENAME = "research-jobs-skipped.json"
 # stays far below the most of it ``skipped_job_files`` reads.
 MAX_SKIPPED_JOB_FILES_KEPT = 100
 _SKIPPED_JOB_FILES_MAX_BYTES = 1024 * 1024
-# Job ids are ``secrets.token_urlsafe`` text; a side-car path is only ever
-# built from such an id, so a restored record cannot point outside its dir.
+# Job ids are ``secrets.token_urlsafe`` text; a side-car path, and the job file
+# a start saves a restored job to, is only ever built from such an id, so a
+# restored record cannot point outside its dir.
 _SIDE_CAR_JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 CODE_INVALID_DATASET = "invalid_dataset"
@@ -400,38 +401,6 @@ def _now_iso() -> str:
     return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _read_regular_file(path: Path, max_bytes: int | None) -> bytes | None:
-    """The bytes of ``path``, or ``None`` unless it is a regular file of at most ``max_bytes``.
-
-    A link is followed, as ``open`` follows it. Anything that is not then a
-    regular file (a folder, a FIFO, a socket, a device, a dangling link),
-    and a file larger than ``max_bytes``, is never opened, so a read can
-    neither wait for a writer nor run without end. A file that cannot be
-    read, or that grows past ``max_bytes`` while it is read, reads as
-    ``None`` too. ``max_bytes`` of ``None`` sets no limit.
-    """
-
-    try:
-        info = os.stat(path)
-        if not stat.S_ISREG(info.st_mode) or (max_bytes is not None and info.st_size > max_bytes):
-            return None
-        # O_NONBLOCK: a file swapped for a FIFO after the check opens without waiting.
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-    except (OSError, ValueError):
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or (max_bytes is not None and info.st_size > max_bytes):
-            return None
-        with open(fd, "rb", closefd=False) as handle:
-            data = handle.read() if max_bytes is None else handle.read(max_bytes + 1)
-    except (OSError, ValueError):
-        return None
-    finally:
-        os.close(fd)
-    return data if max_bytes is None or len(data) <= max_bytes else None
-
-
 def _read_stored_job(path: Path) -> tuple[JobV1, dict] | None:
     """A stored job file's JobV1 and payload, or ``None`` when the file is not a job record.
 
@@ -444,11 +413,15 @@ def _read_stored_job(path: Path) -> tuple[JobV1, dict] | None:
     its digit limit, JSON of another shape, a ``job`` with a field JobV1
     does not have, or one whose ``id``, ``kind``, ``state`` or
     ``created_at`` is not text (the manager keys, compares and orders jobs
-    by them). A job file has no size limit: a long run's result is large.
+    by them). So is a job whose ``id`` is not one the workstation writes
+    (``_new_job_id``, every release's ``token_urlsafe`` text): the start
+    saves a stored running job as ``research-jobs/<id>.json``, and any other
+    id could steer that write out of ``research-jobs/``. A job file has no
+    size limit: a long run's result is large.
     """
 
     try:
-        raw = _read_regular_file(path, None)
+        raw = read_regular_file(path, None)
         payload = json.loads(raw.decode("utf-8")) if raw is not None else None
     except (ValueError, RecursionError, MemoryError):
         return None
@@ -459,6 +432,8 @@ def _read_stored_job(path: Path) -> tuple[JobV1, dict] | None:
     except TypeError:
         return None
     if not all(isinstance(value, str) for value in (job.id, job.kind, job.state, job.created_at)):
+        return None
+    if _SIDE_CAR_JOB_ID.fullmatch(job.id) is None:
         return None
     return job, payload
 
@@ -485,6 +460,20 @@ def _changed_at(path: Path) -> int | None:
         return max(0, int(info.st_mtime))
     except (ValueError, OverflowError):
         return 0
+
+
+def _json_string_of_escapes(text: str) -> str:
+    """``text`` as a JSON string in which every character is a ``\\uXXXX`` escape.
+
+    ``json.loads`` reads it back as ``text``, a lone surrogate (a name's
+    stray byte) included. The record of skipped job files names each file
+    so, never as plain text: a file name that reads like a key
+    (``kb_live_…``) would otherwise make the record look like a file
+    holding one, which a backup refuses to capture.
+    """
+
+    units = text.encode("utf-16-be", "surrogatepass")
+    return '"' + "".join(f"\\u{units[at]:02x}{units[at + 1]:02x}" for at in range(0, len(units), 2)) + '"'
 
 
 def _skipped_job_file_name(relative: object) -> str | None:
@@ -517,7 +506,7 @@ def skipped_job_files(home: Path) -> list[tuple[str, int]]:
 
     home = Path(home)
     try:
-        raw = _read_regular_file(home / SKIPPED_JOB_FILES_FILENAME, _SKIPPED_JOB_FILES_MAX_BYTES)
+        raw = read_regular_file(home / SKIPPED_JOB_FILES_FILENAME, _SKIPPED_JOB_FILES_MAX_BYTES)
         record = json.loads(raw.decode("utf-8")) if raw is not None else None
     except (ValueError, RecursionError):
         return []
@@ -1684,27 +1673,31 @@ class JobManager:
 
         Each is kept as its ``/``-separated path under the home and its last
         change, at most ``MAX_SKIPPED_JOB_FILES_KEPT`` of them in sorted
-        order; one removed since it was read is not kept. A start that kept
-        none removes the record. A record that cannot be written or removed
-        (a read-only or full home) never stops the start. No skipped file is
-        written, moved or deleted.
+        order; one removed since it was read is not kept. The path is kept
+        as JSON escapes only (``_json_string_of_escapes``), so no file name
+        appears in the record as text. A start that kept none removes the
+        record. A record that cannot be written or removed (a read-only or
+        full home) never stops the start. No skipped file is written, moved
+        or deleted.
         """
 
         record_path = self._home / SKIPPED_JOB_FILES_FILENAME
         try:
-            files: list[dict] = []
+            files: list[str] = []
             for path in sorted(skipped):
                 changed_at = _changed_at(path)
                 if changed_at is not None:
-                    files.append({"path": path.relative_to(self._home).as_posix(), "changed_at": changed_at})
+                    relative = _json_string_of_escapes(path.relative_to(self._home).as_posix())
+                    files.append(f'{{"path": {relative}, "changed_at": {changed_at}}}')
                 if len(files) == MAX_SKIPPED_JOB_FILES_KEPT:
                     break
             if not files:
                 record_path.unlink(missing_ok=True)
                 return
+            record = f'{{"schema_version": {json.dumps(SCHEMA_VERSION)}, "files": [{", ".join(files)}]}}'
             # A leftover temporary file is removed, never opened: as a FIFO it would hold the write forever.
             record_path.with_name(record_path.name + ".tmp").unlink(missing_ok=True)
-            atomic_write(record_path, json.dumps({"schema_version": SCHEMA_VERSION, "files": files}).encode("utf-8"))
+            atomic_write(record_path, record.encode("utf-8"))
         except OSError:
             return
 

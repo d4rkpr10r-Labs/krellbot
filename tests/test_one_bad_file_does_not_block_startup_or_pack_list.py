@@ -13,12 +13,18 @@ The behaviour pinned here:
 
   * The workstation starts and lists every good job as it did without the bad
     file; the Packs list shows every good pack as it did without it. A link to
-    a regular file is still followed.
+    a regular file is still followed. A stored job whose ``id`` is not one the
+    workstation writes is skipped too, so a start never writes outside the
+    home for it.
   * Only regular files are opened. A FIFO, socket or device is skipped and
     named without being opened, so nothing waits on it or reads it without
     end: not the start, not the Packs list, not the alert pass, not the
-    scheduled tick. Each of those cases runs in a child process with a time
-    limit, so a regression fails the test instead of hanging the suite.
+    scheduled tick. A file swapped for a FIFO between the check and the open
+    opens without waiting, and a read that would block skips the file for
+    that read. A job file too large to hold, or larger than one read can ask
+    for, is skipped and named. Each case that could hang runs in a child
+    process with a time limit, so a regression fails the test instead of
+    hanging the suite.
   * The bad file is skipped, never deleted, moved, replaced or rewritten, and
     collecting alerts writes nothing at all.
   * Operations' alerts name it by its path under the Krellbot home, in
@@ -26,8 +32,10 @@ The behaviour pinned here:
     ASCII reads ``\\xNN``, a backslash ``\\\\``): kind
     ``job_file_skipped`` or ``pack_file_skipped``, severity ``warning``, dated
     by the file's last change, so an acknowledgement holds until the file
-    changes again. At most ``alerts.MAX_SKIPPED_FILE_ALERTS`` files of each
-    kind are named, and naming them changes no other alert.
+    changes again, even when that change is dated ahead of the clock. At most
+    ``alerts.MAX_SKIPPED_FILE_ALERTS`` files of each kind are named, and
+    naming them changes no other alert. A dot-named file in a pack folder (an
+    editor's lock, a macOS AppleDouble file) is never a pack and is not named.
   * The scheduled tick, which collects alerts in its own process and never
     restores jobs, names the same files, keeps its exit code and trading work,
     sends one notification per occurrence whichever process sees it first, and
@@ -35,7 +43,8 @@ The behaviour pinned here:
   * The record of the job files a start skipped is read only when it is a
     regular file of a sane size naming files in ``research-jobs/``; a file it
     names that is gone is named no more, and a start that cannot write it
-    (a full or read-only home) still starts.
+    (a full or read-only home) still starts. It holds no file name as plain
+    text, so a name that reads like a key never makes a backup refuse it.
 
 Every test uses an isolated ``KRELLBOT_HOME``, a fake notifier and no network.
 """
@@ -270,15 +279,36 @@ def _audit(event, args):
 
 
 sys.addaudithook(_audit)
+# Paths whose check (``os.stat``) finds a small regular file, as when the file
+# is swapped for what is there now between that check and the open.
+swapped = {_where(path) for path in json.loads(os.environ.get("SWAPPED_AFTER_THE_CHECK", "[]"))}
+
+
+def _swap_after_the_check():
+    import stat
+
+    real_stat = os.stat
+
+    def _stat(path, *args, **kwargs):
+        found = real_stat(path, *args, **kwargs)
+        if isinstance(path, (str, bytes, os.PathLike)) and _where(path) in swapped:
+            return os.stat_result((stat.S_IFREG | 0o644, *found[1:6], 2, *found[7:10]))
+        return found
+
+    os.stat = _stat
+
+
 out = {}
 if mode == "start":
     from krellbot.api.jobs import JobManager
 
+    _swap_after_the_check()
     for _ in range(int(sys.argv[5]) if len(sys.argv) > 5 else 1):
         out["jobs"] = sorted(job.id for job in JobManager(home=home).list_jobs())
 elif mode == "read":
     from krellbot.application import alerts, packs
 
+    _swap_after_the_check()
     out["packs"] = [row["pack_id"] for row in packs.list_packs(home)]
     out["named"] = sorted(
         [alert.kind, alert.code]
@@ -324,8 +354,12 @@ print(json.dumps(out))
 """
 
 
-def _child(home: Path, mode: str, watched: list[Path], *extra: str) -> dict:
-    """Run ``mode`` (``start``, ``read`` or ``tick``) in a fresh process over ``home``; a hang fails the test."""
+def _child(home: Path, mode: str, watched: list[Path], *extra: str, swapped: tuple[Path, ...] = ()) -> dict:
+    """Run ``mode`` (``start``, ``read`` or ``tick``) in a fresh process over ``home``; a hang fails the test.
+
+    Each path in ``swapped`` passes the start's or the read's check as a
+    small regular file and is then opened as what it is.
+    """
 
     done = subprocess.run(
         [
@@ -340,7 +374,13 @@ def _child(home: Path, mode: str, watched: list[Path], *extra: str) -> dict:
         ],
         capture_output=True,
         text=True,
-        env={**os.environ, "KRELLBOT_HOME": str(home), "HOME": str(home), "USERPROFILE": str(home)},
+        env={
+            **os.environ,
+            "KRELLBOT_HOME": str(home),
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "SWAPPED_AFTER_THE_CHECK": json.dumps([str(path) for path in swapped]),
+        },
         timeout=_CHILD_LIMIT_S + 30,
         check=False,
     )
@@ -468,6 +508,8 @@ BAD_JOB_FILES: dict[str, Callable[[Path], None]] = {
     "no-created-at": _json_file({"job": _bad_job(created_at=_DROP), "result": None}),
     "state-is-not-text": _json_file({"job": _bad_job(state=["running"]), "result": None}),
     "id-is-not-text": _json_file({"job": _bad_job(id=["bad-job"]), "result": None}),
+    # Every release names a job ``secrets.token_urlsafe(12)``: letters, digits, ``_`` and ``-``.
+    "id-is-not-a-job-id": _json_file({"job": _bad_job(id="bad job"), "result": None}),
     "a-directory": lambda path: path.mkdir(),
     "a-dangling-link": _make_dangling_link,
     "unreadable": lambda path: _make_unreadable(path, json.dumps({"job": _bad_job(), "result": None}).encode()),
@@ -533,6 +575,45 @@ def test_a_job_file_that_links_to_a_regular_file_is_still_restored(home: Path) -
     _status, body = _get(app, "/api/v1/jobs", session)
     assert sorted(job["id"] for job in body["jobs"]) == sorted([*GOOD_JOBS, "linked-job"])
     assert _named(_alerts(app, session), JOB_FILE_SKIPPED) == []
+
+
+# Stored ids no release writes. A start saves a stored running job as
+# ``research-jobs/<id>.json``, so each of these would steer that write out of
+# ``research-jobs/`` (up two folders, into a folder that is not there) or give
+# a name no job has. None is absolute: a regression must stay in this test's folder.
+STRANGE_JOB_IDS = {
+    "parent-folders": "../../escaped",
+    "parent-folders-windows": "..\\..\\escaped",
+    "a-sub-folder": "nested/escaped",
+    "empty": "",
+    "too-long": "x" * 65,
+    "a-dot": "escaped.v2",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(STRANGE_JOB_IDS))
+def test_a_stored_job_whose_id_no_release_writes_is_skipped_and_nothing_is_written_outside_the_home(
+    home: Path, shape: str
+) -> None:
+    # The workstation's home sits two folders down, so a write steered up stays in this test's folder.
+    workstation = home / "outer" / "home"
+    _write_good_jobs(workstation, terminal_only=True)
+    strange = workstation / "research-jobs" / "strange.json"
+    _json_file({"job": _bad_job(id=STRANGE_JOB_IDS[shape]), "result": None})(strange)
+    os.utime(strange, (CHANGED_AT, CHANGED_AT))
+    before = _tree(home)
+
+    manager = api_jobs.JobManager(home=workstation)
+
+    assert sorted(job.id for job in manager.list_jobs()) == ["good-failed", "good-succeeded"]
+    # The start wrote its record of the skipped file, in the home, and nothing else anywhere.
+    after = _tree(home)
+    record = f"outer/home/{api_jobs.SKIPPED_JOB_FILES_FILENAME}"
+    assert sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key)) == [
+        "outer/home",
+        record,
+    ]
+    assert _collected(workstation, JOB_FILE_SKIPPED) == [("research-jobs/strange.json", CHANGED_AT)]
 
 
 def test_the_skipped_job_file_alert_names_the_file_and_an_ack_holds_across_a_restart(home: Path) -> None:
@@ -711,6 +792,39 @@ def test_two_workstations_starting_at_once_both_start_and_keep_one_record(home: 
     record = json.loads((home / api_jobs.SKIPPED_JOB_FILES_FILENAME).read_text(encoding="utf-8"))
     assert record["files"] == [{"path": "research-jobs/bad-job.json", "changed_at": CHANGED_AT}]
     assert api_jobs.skipped_job_files(home) == [("research-jobs/bad-job.json", CHANGED_AT)]
+
+
+# File names a backup's secret scan would read as a key if a file held them as text.
+NAMES_THAT_READ_LIKE_KEYS = (
+    "kb_live_ABCDEFGHIJKLMNOPQRSTUVWX.json",
+    "-----BEGIN PRIVATE KEY-----.json",
+)
+
+
+@pytest.mark.parametrize("name", NAMES_THAT_READ_LIKE_KEYS)
+def test_a_backup_captures_a_home_whose_skipped_job_file_is_named_like_a_key(
+    home: Path, tmp_path_factory, name: str
+) -> None:
+    from krellbot.storage import home_backup
+
+    _write_good_jobs(home, terminal_only=True)
+    bad = home / "research-jobs" / name
+    BAD_JOB_FILES["invalid-json"](bad)
+    os.utime(bad, (CHANGED_AT, CHANGED_AT))
+    api_jobs.JobManager(home=home)
+    assert api_jobs.skipped_job_files(home) == [(f"research-jobs/{name}", CHANGED_AT)]
+
+    # The record names the file without holding its name as text: the backup captures the home, as without it.
+    manifest = home_backup.create(home, tmp_path_factory.mktemp("backup") / "home.tar.gz", now=int(time.time()))
+
+    assert sorted(entry["path"] for entry in manifest["files"]) == sorted(
+        [
+            *(f"research-jobs/{job_id}.json" for job_id in GOOD_JOBS if job_id != "good-running"),
+            f"research-jobs/{name}",
+            api_jobs.SKIPPED_JOB_FILES_FILENAME,
+        ]
+    )
+    assert _collected(home, JOB_FILE_SKIPPED) == [(f"research-jobs/{name}", CHANGED_AT)]
 
 
 def _record(*entries: object) -> bytes:
@@ -1032,10 +1146,10 @@ def test_a_pack_file_whose_name_is_not_utf8_is_named_with_the_stray_byte_escaped
 
 # Names a file system may hold, each with the code its alert shows. Every byte
 # of the UTF-8 name that is not printable ASCII reads ``\xNN`` and a backslash
-# reads ``\\``, so no two names read alike, and the code is printable ASCII
-# like every other alert code: a notification's text (an email, a desktop
-# notification) carries it as it is. Neither ``ß`` nor ``€`` changes under
-# Unicode normalisation, so every file system lists the name as written.
+# reads ``\\``, so the code is printable ASCII like every other alert code: a
+# notification's text (an email, a desktop notification) carries it as it is.
+# Neither ``ß`` nor ``€`` changes under Unicode normalisation, so every file
+# system lists the name as written.
 UNUSUAL_NAMES = {
     "maße-€.json": "ma\\xc3\\x9fe-\\xe2\\x82\\xac.json",
     "line\nbreak.json": "line\\x0abreak.json",
@@ -1080,6 +1194,35 @@ def test_a_skipped_file_is_named_in_printable_ascii_whatever_its_name(home: Path
     assert [code for code, _changed_at in _collected(home, PACK_FILE_SKIPPED)] == pack_codes
     for code in [*_named(shown, PACK_FILE_SKIPPED), *_named(shown, JOB_FILE_SKIPPED)]:
         assert code.isascii() and code.isprintable(), code
+
+
+# The header of the AppleDouble file macOS writes beside a file it copies to a
+# volume without its own metadata (``._<name>``): binary, not a JSON object.
+APPLE_DOUBLE = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        \x00\x02\x00\x00\x00\x09\x00\x00\x00\x32\xff\xff"
+
+
+def test_a_dot_named_file_in_a_pack_folder_is_never_named(home: Path) -> None:
+    _write_good_packs(home)
+    # The lock link Emacs keeps beside a file it edits: a link to text that names no file.
+    lock = home / "packs" / ".#alpha.json"
+    try:
+        lock.symlink_to("person@workstation.4242:1700000000")
+    except (OSError, NotImplementedError):  # Windows without the symlink privilege
+        lock.write_bytes(b"person@workstation.4242:1700000000")
+    for folder, name in zip(PACK_FOLDERS, ("._alpha.json", "._beta.json", "._gamma.json"), strict=True):
+        (home / folder / name).write_bytes(APPLE_DOUBLE)
+    (home / "packs" / ".hidden.json").write_bytes(b"{not json")
+
+    app, _csrf, session = _started(home)
+
+    status, listed = _get(app, "/api/v1/packs", session)
+    assert status == 200, listed
+    assert [row["pack_id"] for row in listed] == EXPECTED_PACK_IDS
+    assert _named(_alerts(app, session), PACK_FILE_SKIPPED) == []
+    assert app_packs.skipped_pack_files(home) == []
+    # A file whose name does not start with a dot is still named.
+    BAD_PACK_FILES["invalid-json"](home / "packs" / "zz-bad.json")
+    assert _named(_alerts(app, session), PACK_FILE_SKIPPED) == ["packs/zz-bad.json"]
 
 
 PACK_FOLDER_SHAPES = (
@@ -1250,6 +1393,161 @@ def test_a_job_file_too_large_to_hold_in_memory_is_skipped_and_named(home: Path,
     assert _fingerprint(huge) == before
 
 
+def test_a_job_file_larger_than_one_read_can_ask_for_is_skipped_and_named(home: Path, monkeypatch) -> None:
+    # A sparse file can reach the largest size a file offset holds (2**63 - 1
+    # bytes, on tmpfs or XFS), more than one read can ask for. Here the file's
+    # descriptor reports that size; the file itself is a small, valid job.
+    _write_good_jobs(home, terminal_only=True)
+    giant = home / "research-jobs" / "zz-giant.json"
+    stored = {"job": _job("zz-giant", "succeeded", "2026-11-01T00:00:05Z"), "result": None}
+    giant.write_text(json.dumps(stored), encoding="utf-8")
+    os.utime(giant, (CHANGED_AT, CHANGED_AT))
+    target = os.path.realpath(giant)
+    real_open, real_fstat = os.open, os.fstat
+    # Each descriptor opened on the file, with the file's identity as that descriptor reports it.
+    opened: dict[int, tuple[int, int]] = {}
+
+    def opening(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if isinstance(path, (str, bytes, os.PathLike)) and os.path.realpath(os.fsdecode(path)) == target:
+            found = real_fstat(fd)
+            opened[fd] = (found.st_dev, found.st_ino)
+        return fd
+
+    def status(fd, *args, **kwargs):
+        found = real_fstat(fd, *args, **kwargs)
+        if opened.get(fd) == (found.st_dev, found.st_ino):
+            return os.stat_result((*found[:6], 2**63 - 1, *found[7:10]))
+        return found
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", opening)
+        patch.setattr(os, "fstat", status)
+        started = sorted(job.id for job in api_jobs.JobManager(home=home).list_jobs())
+
+    assert started == ["good-failed", "good-succeeded"]
+    assert api_jobs.skipped_job_files(home) == [("research-jobs/zz-giant.json", CHANGED_AT)]
+    # Read at its real size, the same file is a job again.
+    restarted = api_jobs.JobManager(home=home)
+    assert sorted(job.id for job in restarted.list_jobs()) == ["good-failed", "good-succeeded", "zz-giant"]
+
+
+def test_a_file_swapped_for_a_fifo_after_its_check_opens_without_waiting(home: Path) -> None:
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("this platform has no FIFOs")
+    _write_good_jobs(home)
+    _write_good_packs(home)
+    swapped = (home / "packs" / "zz-swapped.json", home / "research-jobs" / "zz-swapped.json")
+    for path in swapped:
+        os.mkfifo(path)
+
+    # Each check finds a small regular file; the open then meets a FIFO no writer ever opens.
+    assert _child(home, "start", [], swapped=swapped)["jobs"] == sorted(GOOD_JOBS)
+    read = _child(home, "read", [], swapped=swapped)
+
+    assert read["packs"] == EXPECTED_PACK_IDS
+    assert read["named"] == [
+        [JOB_FILE_SKIPPED, "research-jobs/zz-swapped.json"],
+        [PACK_FILE_SKIPPED, "packs/zz-swapped.json"],
+    ]
+
+
+def _reads_would_block(monkeypatch, paths: list[Path]) -> list[int]:
+    """Each open of ``paths`` gives a descriptor whose read would block (``EAGAIN``), as some file systems can.
+
+    The open returns the read end of a pipe whose write end stays open and
+    empty, so a read finds neither data nor the end of the file; the
+    descriptor's status is the file's own, a regular file. Returns the
+    write ends, for the caller to close.
+    """
+
+    targets = {os.path.realpath(path) for path in paths}
+    real_open, real_fstat = os.open, os.fstat
+    write_ends: list[int] = []
+    pipes: dict[int, tuple[int, os.stat_result]] = {}
+
+    def opening(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if not isinstance(path, (str, bytes, os.PathLike)) or os.path.realpath(os.fsdecode(path)) not in targets:
+            return fd
+        try:
+            seen_as = real_fstat(fd)
+        finally:
+            os.close(fd)
+        read_end, write_end = os.pipe()
+        os.set_blocking(read_end, False)
+        write_ends.append(write_end)
+        pipes[read_end] = (real_fstat(read_end).st_ino, seen_as)
+        return read_end
+
+    def status(fd, *args, **kwargs):
+        found = real_fstat(fd, *args, **kwargs)
+        pipe = pipes.get(fd)
+        if pipe is not None and stat.S_ISFIFO(found.st_mode) and found.st_ino == pipe[0]:
+            return pipe[1]
+        return found
+
+    monkeypatch.setattr(os, "open", opening)
+    monkeypatch.setattr(os, "fstat", status)
+    return write_ends
+
+
+@pytest.mark.parametrize("where", ["pack-folder", "research-jobs", "record"])
+def test_a_file_whose_read_would_block_is_skipped_for_that_read_and_nothing_raises(
+    home: Path, monkeypatch, where: str
+) -> None:
+    if os.name == "nt":
+        pytest.skip("Windows opens no file without blocking")
+    _write_good_jobs(home, terminal_only=True)
+    _write_good_packs(home)
+    if where == "pack-folder":
+        # Named for its id, as a Packs row reads ``<id>.json``.
+        blocked = home / "packs" / "blocked.json"
+        blocked.write_text(json.dumps(_pack("blocked")), encoding="utf-8")
+    elif where == "research-jobs":
+        blocked = home / "research-jobs" / "zz-blocked.json"
+        stored = {"job": _job("zz-blocked", "succeeded", "2026-11-01T00:00:05Z"), "result": None}
+        blocked.write_text(json.dumps(stored), encoding="utf-8")
+    else:
+        BAD_JOB_FILES["invalid-json"](home / "research-jobs" / "bad-job.json")
+        os.utime(home / "research-jobs" / "bad-job.json", (CHANGED_AT, CHANGED_AT))
+        api_jobs.JobManager(home=home)
+        blocked = home / api_jobs.SKIPPED_JOB_FILES_FILENAME
+    os.utime(blocked, (CHANGED_AT, CHANGED_AT))
+
+    with monkeypatch.context() as patch:
+        write_ends = _reads_would_block(patch, [blocked])
+        try:
+            listed = [row["pack_id"] for row in app_packs.list_packs(home)]
+            started = [] if where == "record" else sorted(job.id for job in api_jobs.JobManager(home=home).list_jobs())
+            recorded = api_jobs.skipped_job_files(home)
+            named = _collected(home, PACK_FILE_SKIPPED) + _collected(home, JOB_FILE_SKIPPED)
+        finally:
+            for fd in write_ends:
+                os.close(fd)
+
+    assert listed == EXPECTED_PACK_IDS
+    if where == "pack-folder":
+        assert named == [("packs/blocked.json", CHANGED_AT)]
+        # The next read does not block: the pack is listed and nothing is named.
+        assert [row["pack_id"] for row in app_packs.list_packs(home)] == ["alpha", "beta", "blocked", "gamma", "delta"]
+        assert _collected(home, PACK_FILE_SKIPPED) == []
+    elif where == "research-jobs":
+        assert started == ["good-failed", "good-succeeded"]
+        assert named == recorded == [("research-jobs/zz-blocked.json", CHANGED_AT)]
+        # The next start's read does not block: the job is back and nothing is named.
+        assert sorted(job.id for job in api_jobs.JobManager(home=home).list_jobs()) == [
+            "good-failed",
+            "good-succeeded",
+            "zz-blocked",
+        ]
+        assert _collected(home, JOB_FILE_SKIPPED) == []
+    else:
+        # The record cannot be read this time, so it names nothing; the next read names the file again.
+        assert named == recorded == []
+        assert _collected(home, JOB_FILE_SKIPPED) == [("research-jobs/bad-job.json", CHANGED_AT)]
+
+
 # ---------------------------------------------------------------------------
 # The alert pass: read-only, and no other alert changes
 # ---------------------------------------------------------------------------
@@ -1378,6 +1676,90 @@ def test_a_skipped_file_source_that_fails_names_nothing_and_costs_no_other_alert
     assert [alert.kind for alert in found if alert.kind in SKIPPED_KINDS] == [
         kind for kind in SKIPPED_KINDS if kind != failing
     ]
+
+
+# ---------------------------------------------------------------------------
+# A file dated ahead of the clock
+# ---------------------------------------------------------------------------
+
+# A file unpacked from an archive made on a fast clock, copied across time
+# zones, or written before the clock was stepped back is dated ahead of now.
+
+
+def _bad_file_dated(home: Path, kind: str, changed_at: int) -> None:
+    """A bad file of ``kind`` last changed at ``changed_at``, as the alert pass sees it (a start records a job file)."""
+
+    if kind == JOB_FILE_SKIPPED:
+        bad = home / "research-jobs" / "bad-job.json"
+        if not bad.exists():
+            BAD_JOB_FILES["invalid-json"](bad)
+        os.utime(bad, (changed_at, changed_at))
+        api_jobs.JobManager(home=home)
+    else:
+        bad = home / "packs" / "latin-1.json"
+        if not bad.exists():
+            bad.write_bytes(LATIN_1_PACK)
+        os.utime(bad, (changed_at, changed_at))
+
+
+def _skipped_alert(home: Path, kind: str, now: int) -> dict:
+    [alert] = [alert.to_dict() for alert in app_alerts.collect(home, now=now) if alert.kind == kind]
+    return alert
+
+
+@pytest.mark.parametrize("kind", SKIPPED_KINDS)
+def test_an_ack_of_a_skipped_file_dated_ahead_of_the_clock_holds_until_the_file_changes(home: Path, kind: str) -> None:
+    _write_good_jobs(home, terminal_only=True)
+    _write_good_packs(home)
+    now = int(time.time())
+    ahead = now + 3600
+    _bad_file_dated(home, kind, ahead)
+
+    # Operations lists it dated by the file; the person acknowledges it; the next poll shows it acknowledged.
+    app, csrf, session = _started(home)
+    [alert] = [alert for alert in _alerts(app, session) if alert["kind"] == kind]
+    assert (alert["first_ts"], alert["last_ts"], alert["acknowledged"]) == (ahead, ahead, False)
+    assert _acknowledge(app, csrf, session, alert["id"]) == {**alert, "acknowledged": True}
+    assert [polled for polled in _alerts(app, session) if polled["kind"] == kind] == [{**alert, "acknowledged": True}]
+
+    # It stays acknowledged while the clock is behind the file and after the clock has passed it.
+    for later in (now + 5, ahead - 1, ahead, ahead + 1, ahead + 86_400):
+        assert _skipped_alert(home, kind, later) == {**alert, "acknowledged": True}
+
+    # The file changes again, to a time before the acknowledged one (the clock was put right): a new occurrence.
+    put_right = now - 60
+    _bad_file_dated(home, kind, put_right)
+    assert _skipped_alert(home, kind, now + 120) == {**alert, "first_ts": put_right, "last_ts": put_right}
+    # And so is a change to a later time.
+    _bad_file_dated(home, kind, ahead + 60)
+    assert _skipped_alert(home, kind, now + 180) == {**alert, "first_ts": ahead + 60, "last_ts": ahead + 60}
+
+
+def test_a_skipped_file_dated_ahead_of_the_clock_is_notified_once_and_not_again_once_acknowledged(home: Path) -> None:
+    kb_notifications.update_settings(home, {"desktop_enabled": True})
+    _write_good_jobs(home, terminal_only=True)
+    _write_good_packs(home)
+    now = int(time.time())
+    ahead = now + 3600
+    for kind in SKIPPED_KINDS:
+        _bad_file_dated(home, kind, ahead)
+    notifier = kb_notifications.FakeNotifier()
+
+    def sent_after_passes_at(*times: int) -> list[str]:
+        for at in times:
+            kb_notifications.maybe_notify(home, app_alerts.collect(home, now=at), notifier=notifier, now=at)
+        return sorted(row["title"] for row in notifier.sent)
+
+    # One notification per file, however many passes read it while the clock is behind it.
+    once = sorted([JOB_FILE_SKIPPED_TITLE, PACK_FILE_SKIPPED_TITLE])
+    assert sent_after_passes_at(now, now + 5, now + 65, now + 600) == once
+
+    for alert in app_alerts.collect(home, now=now + 600):
+        if alert.kind in SKIPPED_KINDS:
+            assert app_alerts.acknowledge(home, alert.id, now=now + 600).acknowledged is True
+
+    # Acknowledged: never notified again, before or after the clock passes the files.
+    assert sent_after_passes_at(now + 605, ahead, ahead + 65, ahead + 86_400) == once
 
 
 # ---------------------------------------------------------------------------
