@@ -64,6 +64,11 @@ STATE_ARCHIVED = "archived"
 
 _RUNNABLE_STATES = frozenset({STATE_VALIDATED, STATE_DEPLOYED})
 
+# Why an armed record names no saved revision (``running_revision_id`` is None).
+NOT_A_SAVED_REVISION = "not a saved revision"
+
+_HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
+
 _IS_WINDOWS = sys.platform == "win32"
 
 
@@ -514,6 +519,33 @@ class StrategyDraftService:
         """Return the on-disk canonical bytes of ``revision_id``."""
 
         return self.revision_path(revision_id).read_bytes()
+
+    def running_revision_id(self, pack_path: str | Path, pack_sha256: object) -> str | None:
+        """The saved revision an armed record runs, by exact content, or ``None``.
+
+        ``pack_path`` and ``pack_sha256`` are the armed record's. A revision's
+        id is the sha256 of its stored bytes, and the armed record keeps the
+        sha256 of the file it armed, so they are equal only when the run armed
+        exactly that revision's bytes, however it was armed. The tick reads
+        ``pack_path`` again each time without checking that digest, so the
+        file there must still hash to it too. Any other pack (a different
+        file armed by path, an armed file that is missing, unreadable or
+        changed since, or a draft store that cannot be read) is ``None``:
+        :data:`NOT_A_SAVED_REVISION`. A hash that is not a lowercase sha256
+        is never looked up. Reads only; nothing is created or rewritten.
+        """
+
+        if not isinstance(pack_sha256, str) or _HEX_SHA256.fullmatch(pack_sha256) is None:
+            return None
+        try:
+            armed_now = hashlib.sha256(Path(pack_path).read_bytes()).hexdigest()
+            if armed_now != pack_sha256:
+                return None
+            stored = hashlib.sha256(self.revision_path(pack_sha256).read_bytes()).hexdigest()
+        except OSError:
+            # RevisionNotFound is a FileNotFoundError.
+            return None
+        return pack_sha256 if stored == pack_sha256 else None
 
     def list_owned_summaries(self) -> list[dict]:
         """Return one read-only summary per owned revision, newest first.

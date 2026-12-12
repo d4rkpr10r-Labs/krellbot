@@ -1,0 +1,687 @@
+"""The saved revision an armed record runs, read on its own route.
+
+``GET /api/v1/strategies/running-revision?venue=<venue>&pair=<pair>`` answers
+for the one armed record on that venue and pair: the saved library revision
+whose exact bytes it runs (``StrategyDraftService.running_revision_id``), or
+``revision_id: null`` with ``reason: "not a saved revision"``. The strategy
+comparison diffs a draft against that revision.
+
+- Same session gate as the other read routes (``_gate_get``), with the
+  app's loopback Host check: no session, an invented or revoked one, a
+  foreign Origin or a foreign Host is refused before anything is read.
+  Through Tailscale Serve a read-only tailnet session reads it, and a
+  request without that session is refused as ``/api/v1/paper/fleet`` is.
+- It answers only for the record named: exactly that venue and pair, each
+  sent once. Another spelling names no record.
+- Read-only: nothing under the home changes, whatever the home holds: no
+  armed record, a record armed from a file that is not a saved revision, a
+  draft store that cannot be read, or a damaged ``config.json``.
+- Every failure is a chosen answer with a fixed message: a damaged
+  ``config.json`` is 500 ``armed_records_unreadable``, an armed path no file
+  can have is ``revision_id: null``. No exception text, no unchosen 500.
+- The answer names only what the workstation already shows (venue, pair,
+  mode, pack id, a library revision id). No pack path, hash, cash, cap or
+  stop.
+- ``GET /api/v1/paper/fleet`` names the same revision for the record, case
+  by case, as it did before it shared ``running_revision_id``.
+- ``GET /api/v1/paper/armed`` keeps its closed row shape.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+from pathlib import Path
+from urllib.parse import urlencode
+
+import pytest
+from fakes.live_grant import write_grant
+
+from krellbot import secrets
+from krellbot.application import live_gate
+from krellbot.application.strategy import NOT_A_SAVED_REVISION, RevisionNotFound, StrategyDraftService
+from krellbot.venues.coinbase import CoinbaseVenue
+from krellbot.venues.kraken import KrakenVenue
+from krellbot.venues.paper import PaperVenue
+from tests import test_tailnet_session_read_only_scope as tailnet_scope
+from tests.test_fleet_armed_list import (
+    _arm,
+    _bootstrap_session_cookie,
+    _get_fleet,
+    _read_json,
+    _session_headers,
+)
+from tests.test_ns06_api import TEST_PORT, _build_app, asgi_call
+
+VENUE = "kraken"
+PAIR = "SUIUSD"
+ROUTE = "/api/v1/strategies/running-revision"
+ANSWER_KEYS = {"schema_version", "venue", "pair", "mode", "pack_id", "revision_id", "reason"}
+# Fake credentials in the shape the Kraken key check accepts; never sent anywhere.
+FAKE_KEY = "FAKE_KEY_FOR_KRAKEN_TESTS"
+FAKE_SECRET = "kQH5HW/8p1uGOVjbgWA7FunAmGO8lsSUXNsu3eow76sz84Q18fWxnyRzBHCd3pd5nE9qa99HAZtuZuj6F1huXg=="
+
+
+def _pack(*, pack_id: str = "trend-follow", sma_len: int = 20, pair: str = PAIR) -> dict:
+    return {
+        "schema_version": 1,
+        "id": pack_id,
+        "version": "1.0.0",
+        "label": "Trend follow",
+        "author": "krellbot running revision tests",
+        "timeframe": "1h",
+        "indicators": {"sma": {"fn": "sma", "src": "close", "len": sma_len}},
+        "entry": ["close", ">", "sma"],
+        "exit": ["close", "<", "sma"],
+        "risk": {"max_account_pct": 25, "stop": {"type": "pct", "pct": 5}},
+        "markets": [{"venue": VENUE, "pair": pair}],
+    }
+
+
+def _saved_revision(home: Path, pack: dict) -> str:
+    service = StrategyDraftService(home=home)
+    revision_id = service.create(pack)["revision_id"]
+    service.validate(revision_id)
+    return revision_id
+
+
+def _arm_revision(home: Path, revision_id: str) -> None:
+    path, _pack_body = StrategyDraftService(home=home).pack_for_arm(revision_id)
+    _arm(home, path, venue=VENUE, pair=PAIR)
+
+
+def _arm_file(home: Path, pack: dict, name: str = "by-path.json") -> Path:
+    path = home / "packs" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(pack), encoding="utf-8")
+    _arm(home, path, venue=VENUE, pair=PAIR)
+    return path
+
+
+def _session(home: Path):
+    token = f"boot-running-revision-{home.name}"
+    app = _build_app(home, bootstrap_token=token)
+    return app, _bootstrap_session_cookie(app, token)
+
+
+def _get(app, query: dict | None, headers: list[tuple[str, str]]) -> tuple[int, list[tuple[str, str]], bytes]:
+    path = ROUTE if query is None else f"{ROUTE}?{urlencode(query)}"
+    status, out_headers, body, _cookies = asgi_call(
+        app,
+        method="GET",
+        path=path,
+        headers=[("Host", f"127.0.0.1:{TEST_PORT}"), *headers],
+    )
+    return status, out_headers, body
+
+
+def _ask(home: Path, venue: str = VENUE, pair: str = PAIR) -> tuple[int, dict]:
+    app, session = _session(home)
+    status, _headers, body = _get(app, {"venue": venue, "pair": pair}, _session_headers(session))
+    return status, _read_json(body)
+
+
+def _tree(home: Path) -> dict[str, tuple[str, bytes | None]]:
+    """Every path under ``home`` with its kind and bytes (files) — what a write would change."""
+
+    found: dict[str, tuple[str, bytes | None]] = {}
+    for root, dirs, files in os.walk(home):
+        for name in dirs:
+            path = Path(root) / name
+            found[str(path.relative_to(home))] = ("dir", None)
+        for name in files:
+            path = Path(root) / name
+            found[str(path.relative_to(home))] = ("file", path.read_bytes())
+    return found
+
+
+def _ask_writes_nothing(home: Path) -> tuple[int, dict]:
+    app, session = _session(home)
+    before = _tree(home)
+    status, _headers, body = _get(app, {"venue": VENUE, "pair": PAIR}, _session_headers(session))
+    assert _tree(home) == before, "the read changed something under the home"
+    return status, _read_json(body)
+
+
+# ---- the answer -------------------------------------------------------------
+
+
+def test_a_record_armed_from_a_saved_revision_names_it(home: Path) -> None:
+    revision_id = _saved_revision(home, _pack())
+    _arm_revision(home, revision_id)
+
+    status, body = _ask(home)
+
+    assert status == 200, body
+    assert body == {
+        "schema_version": "1",
+        "venue": VENUE,
+        "pair": PAIR,
+        "mode": "paper",
+        "pack_id": "trend-follow",
+        "revision_id": revision_id,
+        "reason": None,
+    }
+
+
+def test_a_record_armed_from_a_file_that_is_not_a_saved_revision_is_null_with_the_reason(home: Path) -> None:
+    _saved_revision(home, _pack(sma_len=20))
+    _arm_file(home, _pack(sma_len=50))
+
+    status, body = _ask_writes_nothing(home)
+
+    assert status == 200, body
+    assert (body["pack_id"], body["revision_id"], body["reason"]) == ("trend-follow", None, NOT_A_SAVED_REVISION)
+    assert NOT_A_SAVED_REVISION == "not a saved revision"
+
+
+def test_the_same_bytes_armed_from_a_copy_are_that_revision(home: Path) -> None:
+    service = StrategyDraftService(home=home)
+    revision_id = _saved_revision(home, _pack())
+    copy = home / "packs" / "copied.json"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(service.canonical_bytes(revision_id))
+    _arm(home, copy, venue=VENUE, pair=PAIR)
+
+    status, body = _ask(home)
+
+    assert (status, body["revision_id"], body["reason"]) == (200, revision_id, None), body
+
+
+def test_an_armed_file_changed_after_arming_is_not_a_saved_revision(home: Path) -> None:
+    revision_id = _saved_revision(home, _pack())
+    path, _pack_body = StrategyDraftService(home=home).pack_for_arm(revision_id)
+    _arm(home, path, venue=VENUE, pair=PAIR)
+    path.write_text(json.dumps(_pack(sma_len=50)), encoding="utf-8")
+
+    status, body = _ask_writes_nothing(home)
+
+    assert (status, body["revision_id"], body["reason"]) == (200, None, NOT_A_SAVED_REVISION), body
+
+
+def test_an_unreadable_draft_store_is_not_a_saved_revision_and_is_left_as_it_is(home: Path) -> None:
+    service = StrategyDraftService(home=home)
+    revision_id = _saved_revision(home, _pack())
+    copy = home / "packs" / "copied.json"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(service.canonical_bytes(revision_id))
+    _arm(home, copy, venue=VENUE, pair=PAIR)
+    # The draft store is a file where its directory should be: nothing can be listed in it.
+    (home / "drafts").rename(home / "drafts-moved")
+    (home / "drafts").write_text("not a directory", encoding="utf-8")
+
+    status, body = _ask_writes_nothing(home)
+
+    assert (status, body["revision_id"], body["reason"]) == (200, None, NOT_A_SAVED_REVISION), body
+    assert (home / "drafts").read_text(encoding="utf-8") == "not a directory"
+
+
+def test_a_live_record_is_named_with_its_mode(home: Path) -> None:
+    service = StrategyDraftService(home=home)
+    revision_id = _saved_revision(home, _pack())
+    path = service.revision_path(revision_id)
+    record = {
+        "pack_path": str(path),
+        "pack_sha256": revision_id,
+        "pack_id": "trend-follow",
+        "pack_version": "1.0.0",
+        "venue": VENUE,
+        "pair": PAIR,
+        "cap": "25",
+        "stop": "5",
+        "mode": "live",
+        "starting_cash": None,
+        "requires_license": False,
+        "armed_at_ts": 1,
+    }
+    (home / "config.json").write_text(json.dumps({"armed": [record], "live_first_armed": True}), encoding="utf-8")
+
+    status, body = _ask_writes_nothing(home)
+
+    assert status == 200, body
+    assert (body["mode"], body["revision_id"], body["reason"]) == ("live", revision_id, None), body
+
+
+@pytest.mark.parametrize("mode", ["paper", "live"])
+def test_the_route_reads_no_key_grant_network_or_venue(
+    home: Path, fresh_keyring, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    revision_id = _saved_revision(home, _pack())
+    if mode == "paper":
+        _arm_revision(home, revision_id)
+    else:
+        record = {
+            "pack_path": str(StrategyDraftService(home=home).revision_path(revision_id)),
+            "pack_sha256": revision_id,
+            "pack_id": "trend-follow",
+            "pack_version": "1.0.0",
+            "venue": VENUE,
+            "pair": PAIR,
+            "cap": "25",
+            "stop": "5",
+            "mode": "live",
+            "starting_cash": None,
+            "requires_license": False,
+            "armed_at_ts": 1,
+        }
+        (home / "config.json").write_text(json.dumps({"armed": [record], "live_first_armed": True}), encoding="utf-8")
+    # What a live run's home holds, so that any read of it would show.
+    secrets.store(VENUE, FAKE_KEY, FAKE_SECRET)
+    write_grant(home, venue=VENUE, pair=PAIR)
+    app, session = _session(home)
+    touched: list[str] = []
+
+    def tripwire(name: str):
+        def tripped(*_args, **_kwargs):
+            touched.append(name)
+            raise AssertionError(f"the running-revision read touched {name}")
+
+        return tripped
+
+    for name in ("get_password", "set_password", "delete_password"):
+        monkeypatch.setattr(fresh_keyring, name, tripwire(f"keyring.{name}"))
+    monkeypatch.setattr(socket.socket, "connect", tripwire("socket.connect"))
+    monkeypatch.setattr(socket, "create_connection", tripwire("socket.create_connection"))
+    monkeypatch.setattr(socket, "getaddrinfo", tripwire("socket.getaddrinfo"))
+    for venue_class in (KrakenVenue, CoinbaseVenue, PaperVenue):
+        monkeypatch.setattr(venue_class, "__init__", tripwire(f"{venue_class.__name__}()"))
+    monkeypatch.setattr(live_gate, "read_authorization", tripwire("live_gate.read_authorization"))
+    monkeypatch.setattr(live_gate, "check_live_send", tripwire("live_gate.check_live_send"))
+    before = _tree(home)
+
+    status, _headers, raw = _get(app, {"venue": VENUE, "pair": PAIR}, _session_headers(session))
+
+    assert touched == []
+    body = _read_json(raw)
+    assert (status, body["mode"], body["revision_id"]) == (200, mode, revision_id), raw
+    assert _tree(home) == before
+    text = raw.decode("utf-8")
+    for needle in (FAKE_KEY, "expires_at", "grant", "authoriz"):
+        assert needle not in text, (needle, text)
+
+
+def test_the_answer_names_only_what_the_workstation_already_shows(home: Path) -> None:
+    revision_id = _saved_revision(home, _pack())
+    _arm_revision(home, revision_id)
+
+    app, session = _session(home)
+    status, headers, raw = _get(app, {"venue": VENUE, "pair": PAIR}, _session_headers(session))
+
+    assert status == 200, raw
+    assert set(_read_json(raw)) == ANSWER_KEYS
+    text = raw.decode("utf-8")
+    for needle in ("pack_path", "pack_sha256", "starting_cash", "owned_qty", "cap", "stop", "drafts"):
+        assert needle not in text, (needle, text)
+    assert [value for (name, value) in headers if name.lower() == "cache-control"] == ["no-store"]
+
+
+def test_another_pair_on_the_same_venue_answers_for_its_own_record_only(home: Path) -> None:
+    revision_id = _saved_revision(home, _pack())
+    _arm_revision(home, revision_id)
+
+    status, body = _ask(home, pair="ETHUSD")
+
+    assert status == 404, body
+    assert body == {"schema_version": "1", "code": "not_armed", "message": "not armed: kraken ETHUSD"}
+
+
+# ---- nothing armed, bad requests, the gate ---------------------------------
+
+
+def test_a_home_with_no_armed_record_answers_not_armed_and_writes_nothing(home: Path) -> None:
+    status, body = _ask_writes_nothing(home)
+
+    assert status == 404, body
+    assert body["code"] == "not_armed", body
+    assert not (home / "config.json").exists()
+    assert not (home / "drafts").exists()
+
+
+@pytest.mark.parametrize("unreadable", ["a directory", "not utf-8"])
+def test_armed_records_that_cannot_be_read_say_so_and_write_nothing(home: Path, unreadable: str) -> None:
+    if unreadable == "a directory":
+        # The config is a directory where its file should be.
+        (home / "config.json").mkdir()
+    else:
+        (home / "config.json").write_bytes(b'{"armed": "\xff\xfe"}')
+
+    status, body = _ask_writes_nothing(home)
+
+    assert status == 500, body
+    assert body == {
+        "schema_version": "1",
+        "code": "armed_records_unreadable",
+        "message": "Krellbot could not read the armed records.",
+    }
+
+
+def test_venue_and_pair_are_required(home: Path) -> None:
+    app, session = _session(home)
+    for query in (None, {"venue": VENUE}, {"pair": PAIR}, {"venue": "", "pair": PAIR}, {"venue": VENUE, "pair": " "}):
+        status, _headers, body = _get(app, query, _session_headers(session))
+        assert status == 400, (query, body)
+        assert _read_json(body)["code"] == "invalid_request", (query, body)
+
+
+@pytest.mark.parametrize(
+    "case, detail",
+    [
+        ("missing", "session required"),
+        ("invented", "session required"),
+        ("revoked", "session required"),
+        ("foreign-origin", "origin not loopback"),
+        ("wrong-origin-port", "origin not loopback"),
+        ("foreign-host", "loopback only"),
+        ("missing-host", "loopback only"),
+        ("wrong-host-port", "loopback only"),
+    ],
+)
+def test_the_route_uses_the_read_gate_and_writes_nothing(home: Path, case: str, detail: str) -> None:
+    revision_id = _saved_revision(home, _pack())
+    _arm_revision(home, revision_id)
+    app, session = _session(home)
+    headers = {"Host": f"127.0.0.1:{TEST_PORT}", "Cookie": f"krellbot_session={session}"}
+    if case == "missing":
+        del headers["Cookie"]
+    elif case == "invented":
+        headers["Cookie"] = "krellbot_session=invented"
+    elif case == "revoked":
+        app.state.krellbot.sessions.pop(session)
+    elif case == "foreign-origin":
+        headers["Origin"] = "http://evil.example"
+    elif case == "wrong-origin-port":
+        headers["Origin"] = "http://127.0.0.1:9999"
+    elif case == "foreign-host":
+        headers["Host"] = "evil.example"
+    elif case == "missing-host":
+        del headers["Host"]
+    elif case == "wrong-host-port":
+        headers["Host"] = "127.0.0.1:9999"
+    before = _tree(home)
+
+    status, _h, raw, _c = asgi_call(
+        app, method="GET", path=f"{ROUTE}?{urlencode({'venue': VENUE, 'pair': PAIR})}", headers=list(headers.items())
+    )
+
+    assert status == 403, raw
+    assert _read_json(raw) == {"detail": detail}
+    assert _tree(home) == before
+
+
+def test_a_same_origin_read_without_an_origin_header_is_answered(home: Path) -> None:
+    revision_id = _saved_revision(home, _pack())
+    _arm_revision(home, revision_id)
+    app, session = _session(home)
+
+    status, _h, raw = _get(app, {"venue": VENUE, "pair": PAIR}, [("Cookie", f"krellbot_session={session}")])
+
+    assert (status, _read_json(raw)["revision_id"]) == (200, revision_id), raw
+
+
+def test_a_tailnet_session_reads_the_route_as_it_reads_the_fleet(home: Path) -> None:
+    """Through Tailscale Serve (real loopback HTTP): a read-only tailnet session reads it, and a
+    request without that session is refused exactly as ``GET /api/v1/paper/fleet`` refuses it."""
+
+    revision_id = _saved_revision(home, _pack())
+    _arm_revision(home, revision_id)
+    path = f"{ROUTE}?{urlencode({'venue': VENUE, 'pair': PAIR})}"
+    with tailnet_scope._serve(home, home, tailnet=True) as server:
+        remote = tailnet_scope._tailnet_session(server)
+        status, _h, raw = remote.get("/api/v1/trust")
+        assert (status, json.loads(raw)["remote_scope"]) == (200, "read_only"), raw
+
+        status, _h, raw = remote.get(path)
+        assert (status, json.loads(raw)["revision_id"]) == (200, revision_id), raw
+        assert remote.get("/api/v1/paper/fleet")[0] == 200
+
+        before = _tree(home)
+        no_session = {
+            "Host": tailnet_scope.TAILNET_HOST,
+            "Tailscale-User-Login": tailnet_scope.USER,
+            "Origin": tailnet_scope.ORIGIN,
+        }
+        refused = tailnet_scope._http(server, "GET", path, no_session)
+        fleet_refused = tailnet_scope._http(server, "GET", "/api/v1/paper/fleet", no_session)
+        assert (refused[0], refused[2]) == (fleet_refused[0], fleet_refused[2])
+        assert (refused[0], json.loads(refused[2])) == (401, {"detail": "session required"}), refused
+        assert _tree(home) == before
+
+
+@pytest.mark.parametrize(
+    "venue, pair",
+    [
+        (VENUE, "SUI/USD"),
+        (VENUE, "suiusd"),
+        (VENUE, "SUI-USD"),
+        ("KRAKEN", PAIR),
+        ("krakén", PAIR),
+        (VENUE, PAIR + "\x00"),
+        (VENUE, "\x1b[31m" + PAIR),
+        (VENUE, PAIR * 1000),
+    ],
+)
+def test_a_venue_or_pair_spelled_another_way_names_no_record(home: Path, venue: str, pair: str) -> None:
+    revision_id = _saved_revision(home, _pack())
+    _arm_revision(home, revision_id)
+
+    status, body = _ask(home, venue=venue, pair=pair)
+
+    assert status == 404, body
+    assert body["code"] == "not_armed", body
+    assert set(body) == {"schema_version", "code", "message"}, body
+    assert revision_id not in json.dumps(body)
+
+
+def test_a_venue_or_pair_sent_twice_is_refused(home: Path) -> None:
+    revision_id = _saved_revision(home, _pack())
+    _arm_revision(home, revision_id)
+    app, session = _session(home)
+
+    for query in (
+        f"venue={VENUE}&pair=ETHUSD&pair={PAIR}",
+        f"venue={VENUE}&pair={PAIR}&pair=ETHUSD",
+        f"venue=binance&venue={VENUE}&pair={PAIR}",
+    ):
+        status, _h, raw, _c = asgi_call(
+            app,
+            method="GET",
+            path=f"{ROUTE}?{query}",
+            headers=[("Host", f"127.0.0.1:{TEST_PORT}"), *_session_headers(session)],
+        )
+        assert status == 400, (query, raw)
+        assert _read_json(raw) == {
+            "schema_version": "1",
+            "code": "invalid_request",
+            "message": "send venue and pair once",
+        }
+
+
+# ---- damaged armed records ----------------------------------------------------
+
+
+def _record(**fields: object) -> dict:
+    record: dict = {
+        "pack_path": "/nowhere/trend-follow.json",
+        "pack_sha256": "0" * 64,
+        "pack_id": "trend-follow",
+        "pack_version": "1.0.0",
+        "venue": VENUE,
+        "pair": PAIR,
+        "cap": "25",
+        "stop": "5",
+        "mode": "paper",
+        "starting_cash": "1000",
+        "requires_license": False,
+        "armed_at_ts": 1,
+    }
+    record.update(fields)
+    return record
+
+
+def _config_text(records: list[dict], **top: object) -> str:
+    return json.dumps({"armed": records, "live_first_armed": False, **top})
+
+
+# Each one makes ``kb_config.load_config`` raise, or leaves a record whose own
+# fields no JSON answer can carry. The route answers the same closed refusal.
+_DAMAGED_CONFIGS = {
+    # decimal.InvalidOperation, an ArithmeticError rather than a ValueError.
+    "a cap that is not a number": _config_text([_record(cap="abc")]),
+    "a stop that is not a number": _config_text([_record(stop="abc")]),
+    # OverflowError: JSON's 1e400 reads as float infinity.
+    "an arm time too large for an integer": _config_text([_record()]).replace(
+        '"armed_at_ts": 1', '"armed_at_ts": 1e400'
+    ),
+    # ValueError: more digits than Python converts.
+    "an integer too long to read": _config_text([_record()]).replace(
+        '"live_first_armed": false', '"note": ' + "1" * 5000
+    ),
+    # RecursionError while decoding.
+    "nesting too deep to read": '{"armed": ' + "[" * 100_000 + "]" * 100_000 + "}",
+    # A lone surrogate reads, but no UTF-8 answer can carry it.
+    "a pack id no answer can carry": _config_text([_record()]).replace('"trend-follow"', '"\\ud800"'),
+    "a mode no answer can carry": _config_text([_record()]).replace('"paper"', '"\\udfff"'),
+}
+
+
+@pytest.mark.parametrize("damage", sorted(_DAMAGED_CONFIGS))
+def test_a_damaged_armed_record_gets_the_closed_refusal_and_nothing_is_written(home: Path, damage: str) -> None:
+    (home / "config.json").write_text(_DAMAGED_CONFIGS[damage], encoding="utf-8")
+
+    status, body = _ask_writes_nothing(home)
+
+    assert status == 500, body
+    assert body == {
+        "schema_version": "1",
+        "code": "armed_records_unreadable",
+        "message": "Krellbot could not read the armed records.",
+    }
+
+
+@pytest.mark.parametrize("path", ["an embedded NUL", "a lone surrogate", "a directory", "empty"])
+def test_an_armed_path_that_names_no_readable_file_is_not_a_saved_revision(home: Path, path: str) -> None:
+    revision_id = _saved_revision(home, _pack())
+    pack_path = {
+        "an embedded NUL": str(home / "packs" / "a\x00b.json"),
+        "a lone surrogate": str(home / "packs") + "/\ud800.json",
+        "a directory": str(home / "drafts"),
+        "empty": "",
+    }[path]
+    text = _config_text([_record(pack_path=pack_path, pack_sha256=revision_id)])
+    (home / "config.json").write_text(text, encoding="utf-8", errors="surrogatepass")
+
+    status, body = _ask_writes_nothing(home)
+
+    assert status == 200, body
+    assert (body["pack_id"], body["revision_id"], body["reason"]) == ("trend-follow", None, NOT_A_SAVED_REVISION)
+
+
+# ---- the fleet row and this route agree ------------------------------------
+
+
+@pytest.mark.parametrize("sha", ["", "../../config", "A" * 64, "0" * 65, "g" * 64, "None", None, 64])
+def test_a_hash_that_is_not_a_sha256_reads_no_file(home: Path, monkeypatch: pytest.MonkeyPatch, sha: object) -> None:
+    service = StrategyDraftService(home=home)
+    read: list[object] = []
+    monkeypatch.setattr(Path, "read_bytes", lambda path: read.append(path) or b"")
+    monkeypatch.setattr(
+        StrategyDraftService, "revision_path", lambda _self, revision_id: read.append(revision_id) or home
+    )
+
+    assert service.running_revision_id(home / "packs" / "any.json", sha) is None
+    assert read == []
+
+
+def test_a_missing_revision_is_a_file_not_found(home: Path) -> None:
+    # ``running_revision_id`` answers None for it through ``except OSError``.
+    assert issubclass(RevisionNotFound, FileNotFoundError)
+    with pytest.raises(FileNotFoundError):
+        StrategyDraftService(home=home).revision_path("0" * 64)
+
+
+def _fleet_revision_ids(home: Path) -> list[str | None]:
+    app, session = _session(home)
+    status, _h, body, _c = _get_fleet(app, headers=_session_headers(session))
+    assert status == 200, body
+    return [row["revision_id"] for row in _read_json(body)["deployments"]]
+
+
+def _arm_copy(home: Path, revision_id: str) -> Path:
+    copy = home / "packs" / "copied.json"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(StrategyDraftService(home=home).canonical_bytes(revision_id))
+    _arm(home, copy, venue=VENUE, pair=PAIR)
+    return copy
+
+
+def _set_armed_hash(home: Path, value: object) -> None:
+    raw = json.loads((home / "config.json").read_text(encoding="utf-8"))
+    raw["armed"][0]["pack_sha256"] = value
+    (home / "config.json").write_text(json.dumps(raw), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "the saved revision",
+        "its stored revision removed",
+        "its stored revision changed",
+        "the armed file removed",
+        "the armed file changed",
+        "a hash in capitals",
+        "a hash that is not text",
+    ],
+)
+def test_the_fleet_row_and_this_route_name_the_same_revision(home: Path, case: str) -> None:
+    service = StrategyDraftService(home=home)
+    revision_id = _saved_revision(home, _pack())
+    copy = _arm_copy(home, revision_id)
+    expected: str | None = None
+    if case == "the saved revision":
+        expected = revision_id
+    elif case == "its stored revision removed":
+        service.revision_path(revision_id).unlink()
+    elif case == "its stored revision changed":
+        service.revision_path(revision_id).write_text(json.dumps(_pack(sma_len=50)), encoding="utf-8")
+    elif case == "the armed file removed":
+        copy.unlink()
+    elif case == "the armed file changed":
+        copy.write_text(json.dumps(_pack(sma_len=50)), encoding="utf-8")
+    elif case == "a hash in capitals":
+        _set_armed_hash(home, revision_id.upper())
+    elif case == "a hash that is not text":
+        _set_armed_hash(home, None)
+
+    status, body = _ask(home)
+
+    assert status == 200, body
+    assert body["revision_id"] == expected, body
+    assert body["reason"] == (None if expected is not None else NOT_A_SAVED_REVISION), body
+    assert _fleet_revision_ids(home) == [expected]
+
+
+def test_paper_armed_keeps_its_closed_row_shape(home: Path) -> None:
+    revision_id = _saved_revision(home, _pack())
+    _arm_revision(home, revision_id)
+    app, session = _session(home)
+
+    status, _h, body, _c = asgi_call(
+        app,
+        method="GET",
+        path="/api/v1/paper/armed",
+        headers=[("Host", f"127.0.0.1:{TEST_PORT}"), *_session_headers(session)],
+    )
+
+    assert status == 200, body
+    rows = _read_json(body)["records"]
+    assert [sorted(row) for row in rows] == [["entries_paused", "mode", "pack_id", "pair", "venue"]], rows
+
+
+def test_the_route_appears_in_openapi(home: Path) -> None:
+    app = _build_app(home)
+    status, _h, body, _c = asgi_call(
+        app, method="GET", path="/openapi.json", headers=[("Host", f"127.0.0.1:{TEST_PORT}")]
+    )
+    assert status == 200, status
+    assert ROUTE in (_read_json(body).get("paths") or {})
