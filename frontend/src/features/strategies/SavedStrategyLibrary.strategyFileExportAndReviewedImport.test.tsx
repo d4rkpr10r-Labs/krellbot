@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MAX_STRATEGY_FILE_BYTES,
@@ -129,10 +129,29 @@ function decoded(bytes: ArrayBuffer): string {
   return new TextDecoder().decode(bytes);
 }
 
-async function openReview(): Promise<HTMLElement> {
+/**
+ * Choose the strategy file and return its review once it is open and settled.
+ *
+ * The dry run answers from a promise, so React renders the review in one task
+ * and runs its effects, which focus the review's heading, in the next one: in
+ * between it only lets the browser draw the screen. A person cannot act in that
+ * gap, since Cancel and Save are not on screen before it, but a test can. So the
+ * answer lands inside `act`, which makes React finish both before the test goes
+ * on. The heading is the element that took focus while the file was being read,
+ * so its focus is checked here, not waited for.
+ */
+async function openReview(bundles: FakeBundles): Promise<HTMLElement> {
+  const reviewsBefore = bundles.dryRun.mock.calls.length;
   chooseStrategyFile();
-  await screen.findByRole("heading", { name: /^Review sma-cross\.strategy-bundle\.json before saving$/ });
-  return screen.getByTestId("library-import-review");
+  await act(async () => {
+    await vi.waitFor(() => expect(bundles.dryRun).toHaveBeenCalledTimes(reviewsBefore + 1));
+    await bundles.dryRun.mock.results[reviewsBefore].value;
+  });
+  const review = screen.getByTestId("library-import-review");
+  expect(document.activeElement).toBe(
+    within(review).getByRole("heading", { name: /^Review sma-cross\.strategy-bundle\.json before saving$/ }),
+  );
+  return review;
 }
 
 describe("Export downloads one saved strategy as one file", () => {
@@ -212,7 +231,7 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
     );
     await renderLibrary(bundles);
 
-    const review = await openReview();
+    const review = await openReview(bundles);
 
     expect(bundles.dryRun).toHaveBeenCalledTimes(1);
     expect(decoded(bundles.dryRun.mock.calls[0][0])).toBe(FILE_TEXT);
@@ -252,14 +271,15 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
       summary({ revision_id: R1, strategy_id: "sma-cross", id: "sma-cross", label: "SMA cross" }),
       summary({ revision_id: R2, strategy_id: "sma-cross", id: "sma-cross", label: "SMA cross" }),
     ]);
-    const review = await openReview();
+    const review = await openReview(bundles);
 
     fireEvent.click(within(review).getByRole("button", { name: "Save 2 new drafts" }));
 
     const status = await screen.findByTestId("library-import-saved");
     expect(status.getAttribute("role")).toBe("status");
     expect(status.textContent).toBe("Saved 2 new drafts of sma-cross on this computer. Nothing was armed or started.");
-    expect(document.activeElement).toBe(status);
+    // Shown from the commit's answer, so the effect that focuses it runs a task later.
+    await waitFor(() => expect(document.activeElement).toBe(status));
     expect(bundles.commit).toHaveBeenCalledTimes(1);
     const [bytes, plan] = bundles.commit.mock.calls[0];
     expect(bytes).toBe(bundles.dryRun.mock.calls[0][0]);
@@ -280,7 +300,7 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
         }),
     );
     await renderLibrary(bundles);
-    const review = await openReview();
+    const review = await openReview(bundles);
 
     fireEvent.click(within(review).getByRole("button", { name: "Save 2 new drafts" }));
     const busy = within(review).getByRole("button", { name: "Saving drafts…" }) as HTMLButtonElement;
@@ -298,7 +318,7 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
   it("Cancel closes the review, saves nothing and returns focus to the file picker", async () => {
     const bundles = fakeBundles();
     const client = await renderLibrary(bundles);
-    const review = await openReview();
+    const review = await openReview(bundles);
 
     fireEvent.click(within(review).getByRole("button", { name: "Cancel" }));
 
@@ -352,7 +372,7 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
       }),
     );
     await renderLibrary(bundles);
-    const review = await openReview();
+    const review = await openReview(bundles);
 
     const reasons = within(review).getAllByTestId("library-import-left-out-reason");
     expect(reasons.map((reason) => reason.textContent)).toEqual([
@@ -405,7 +425,7 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
       }),
     );
     await renderLibrary(bundles);
-    await openReview();
+    await openReview(bundles);
 
     const section = screen.getByTestId("library-import-receipts");
     expect(within(section).getByRole("heading", { name: "Research results in this file" })).toBeDefined();
@@ -437,7 +457,8 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
     expect(alert.textContent).toBe(
       'This file was not imported: This is not a strategy file Krellbot can read: bundle_schema must be "1".',
     );
-    expect(document.activeElement).toBe(alert);
+    // Shown from the dry run's answer, so the effect that focuses it runs a task later.
+    await waitFor(() => expect(document.activeElement).toBe(alert));
     expect(screen.queryByTestId("library-import-review")).toBeNull();
     expect(bundles.commit).not.toHaveBeenCalled();
   });
@@ -468,7 +489,7 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
       }),
     );
     const client = await renderLibrary(bundles);
-    const review = await openReview();
+    const review = await openReview(bundles);
 
     fireEvent.click(within(review).getByRole("button", { name: "Save 3 new drafts" }));
 
@@ -493,7 +514,7 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
       }),
     );
     await renderLibrary(bundles);
-    const review = await openReview();
+    const review = await openReview(bundles);
 
     fireEvent.click(within(review).getByRole("button", { name: "Save 3 new drafts" }));
 
@@ -502,10 +523,53 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
     expect(alert.textContent).toContain(`Not saved: ${R3}`);
     expect(within(alert).getByTestId("library-import-not-usable").textContent).toBe(
       `Not usable here: ${R2}. ` +
-        "Their files in the drafts folder do not read as complete drafts, or the folder could not be read, " +
-        "so the library does not show them. " +
-        "Moving such a file out of the drafts folder in the Krellbot home lets an import save it.",
+        "When the import checked, their files in the drafts folder did not read as complete drafts, " +
+        "or the folder could not be read. " +
+        "If the library still does not show one, moving its file out of the drafts folder in the Krellbot home " +
+        "lets an import save it.",
     );
+  });
+
+  it("stops calling a revision not usable once the refreshed library lists it", async () => {
+    const bundles = fakeBundles(
+      report({ revisions: [revision(), revision({ revision_id: R2, parent_revision_id: R1 }), revision({ revision_id: R3, parent_revision_id: R2 })] }),
+      saved({ ok: false, message: "The import stopped part way.", created: [R1], not_created: [], not_usable: [R2, R3] }),
+    );
+    // Another writer finished saving R2 after the import read the disk, so the list read after the import shows it.
+    const client = await renderLibrary(bundles, [], [
+      summary({ revision_id: R1, strategy_id: "sma-cross", id: "sma-cross", label: "SMA cross" }),
+      summary({ revision_id: R2, strategy_id: "sma-cross", id: "sma-cross", label: "SMA cross" }),
+    ]);
+    const review = await openReview(bundles);
+
+    fireEvent.click(within(review).getByRole("button", { name: "Save 3 new drafts" }));
+
+    const alert = await screen.findByTestId("library-import-incomplete");
+    await waitFor(() => expect(screen.getAllByTestId("library-row")).toHaveLength(2));
+    expect(client.listOwned).toHaveBeenCalledTimes(2);
+    expect(within(alert).getByTestId("library-import-not-usable").textContent).toMatch(
+      new RegExp(`^Not usable here: ${R3}\\. When the import checked`),
+    );
+  });
+
+  it("drops the not usable paragraph when the refreshed library lists every revision it named", async () => {
+    const bundles = fakeBundles(
+      report(),
+      saved({ ok: false, message: "The import stopped part way.", created: [R1], not_created: [], not_usable: [R2] }),
+    );
+    const client = await renderLibrary(bundles, [], [
+      summary({ revision_id: R1, strategy_id: "sma-cross", id: "sma-cross", label: "SMA cross" }),
+      summary({ revision_id: R2, strategy_id: "sma-cross", id: "sma-cross", label: "SMA cross" }),
+    ]);
+    const review = await openReview(bundles);
+
+    fireEvent.click(within(review).getByRole("button", { name: "Save 2 new drafts" }));
+
+    const alert = await screen.findByTestId("library-import-incomplete");
+    await waitFor(() => expect(screen.getAllByTestId("library-row")).toHaveLength(2));
+    expect(client.listOwned).toHaveBeenCalledTimes(2);
+    expect(alert.textContent).toContain(`Saved as new drafts: ${R1}`);
+    expect(within(alert).queryByTestId("library-import-not-usable")).toBeNull();
   });
 
   it("says when a new draft gets the time it is saved instead of the file's date", async () => {
@@ -519,7 +583,7 @@ describe("Importing a strategy file shows a dry run before anything is saved", (
       }),
     );
     await renderLibrary(bundles);
-    const review = await openReview();
+    const review = await openReview(bundles);
 
     const dates = within(review).getAllByTestId("library-import-revision-date");
     expect(dates.map((date) => date.textContent)).toEqual([

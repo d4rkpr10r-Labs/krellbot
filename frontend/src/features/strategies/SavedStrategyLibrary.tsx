@@ -626,11 +626,18 @@ function StrategyFileReview({
   );
 }
 
-/** What a commit saved, or why a file was not imported: announced and focused. */
+/**
+ * What a commit saved, or why a file was not imported: announced and focused.
+ * ``listed`` holds the revision ids the library lists now: another writer can
+ * finish saving a revision after the import found it not usable, and once the
+ * library lists it, it is no longer named as not usable.
+ */
 function StrategyFileOutcome({
   state,
+  listed,
 }: {
   state: Extract<ImportState, { kind: "saved" | "failed" }>;
+  listed: ReadonlySet<string>;
 }): JSX.Element {
   const outcomeRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -656,6 +663,7 @@ function StrategyFileOutcome({
   const { result } = state;
   const strategyId = result.strategy_id || "(unknown strategy)";
   if (!result.ok) {
+    const notUsable = result.not_usable.filter((revisionId) => !listed.has(revisionId));
     return (
       <div
         ref={outcomeRef}
@@ -677,16 +685,16 @@ function StrategyFileOutcome({
             {result.not_created.length > 0 ? result.not_created.join(", ") : "none"}
           </span>
         </p>
-        {result.not_usable.length > 0 ? (
+        {notUsable.length > 0 ? (
           <p data-testid="library-import-not-usable">
             Not usable here:{" "}
             <span className="kbot-strategy-library__identity-item">
-              {result.not_usable.join(", ")}
+              {notUsable.join(", ")}
             </span>
-            . Their files in the drafts folder do not read as complete drafts,
-            or the folder could not be read, so the library does not show them.
-            Moving such a file out of the drafts folder in the Krellbot home
-            lets an import save it.
+            . When the import checked, their files in the drafts folder did not
+            read as complete drafts, or the folder could not be read. If the
+            library still does not show one, moving its file out of the drafts
+            folder in the Krellbot home lets an import save it.
           </p>
         ) : null}
       </div>
@@ -803,6 +811,10 @@ export function SavedStrategyLibrary({
   const listClientRef = useRef(client);
   listClientRef.current = client;
   const [rows, setRows] = useState<ReadonlyArray<OwnedDraftSummary>>([]);
+  const listedRevisionIds = useMemo(
+    () => new Set(rows.map((row) => row.revision_id)),
+    [rows],
+  );
   const [phase, setPhase] = useState<LoadPhase>("loading");
   const [error, setError] = useState<string | null>(null);
   const [reopenError, setReopenError] = useState<string | null>(null);
@@ -1250,7 +1262,7 @@ export function SavedStrategyLibrary({
         />
       ) : null}
       {importState.kind === "saved" || importState.kind === "failed" ? (
-        <StrategyFileOutcome state={importState} />
+        <StrategyFileOutcome state={importState} listed={listedRevisionIds} />
       ) : null}
       {showInventory ? (
         <div className="kbot-strategy-library__toolbar">

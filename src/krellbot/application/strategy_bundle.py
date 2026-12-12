@@ -43,8 +43,9 @@ token is left out, and an export that would carry one is refused, with the home
 export's own check.
 
 Reviews and commits of bundles run one at a time in this process, so two
-commits of one file cannot interleave: the second finds the first's drafts and
-answers ``plan_changed``. Only they take that lock. It does not hold back the
+commits of one file cannot interleave: the second works out its plan once the
+first has finished, and answers ``plan_changed`` if the first changed what that
+plan would do. Only they take that lock. It does not hold back the
 other writers of drafts: the draft routes (on the event loop), Krell's draft
 tool (in a worker thread) and any other process saving into the same home.
 Every answer comes from what is on disk when it is checked.
@@ -174,8 +175,9 @@ _REVISION_REASONS: dict[str, str] = {
     "not_canonical": "Its contents are not in saved-revision form, so they would not keep this revision id.",
     "held_by_another_strategy": "A revision with these contents is filed under another strategy on this computer.",
     "not_usable_here": (
-        "A copy of it on this computer does not read as a complete draft, so Krellbot cannot use it or save it "
-        "again here. Moving that copy's file out of the drafts folder in the Krellbot home lets an import save it."
+        "A copy of it on this computer did not read as a complete draft when Krellbot checked, so Krellbot cannot "
+        "use it or save it again here. If the library still does not show it, moving that copy's file out of the "
+        "drafts folder in the Krellbot home lets an import save it."
     ),
     "holds_a_secret": "It holds what looks like a private key or license token, so it is not saved.",
     "unsupported_format": "Only spot strategies can be imported, and this revision is in another format.",
@@ -833,11 +835,11 @@ def _write_planned_drafts(home: Path, plan: _Plan, now: float) -> dict:
             "ok": False,
             "code": "bundle_import_incomplete",
             "message": (
-                "The import stopped part way. The drafts listed as created are saved here. "
-                "None of the revisions listed as not created is on this computer. "
-                "The ones listed as not usable have a file in the drafts folder that does not read as a complete "
-                "draft, or the folder could not be read: the library does not show them, and moving such a file "
-                "out of the drafts folder in the Krellbot home lets an import save it."
+                "The import stopped part way. The lists say what this home's drafts folder held when Krellbot "
+                "checked, just after the step that failed. Saved as new drafts: saved during this import. "
+                "Not saved: no revision file for them. Not usable here: a file that did not read as a complete "
+                "draft, or a folder that could not be read; if the library still does not show one, moving its "
+                "file out of the drafts folder in the Krellbot home lets an import save it."
             ),
             "strategy_id": plan.strategy_id,
             "created": created,

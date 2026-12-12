@@ -7455,8 +7455,10 @@ def create_app(
         the dry run of these same bytes returned, and the plan must still
         hold (409 ``confirmation_required`` / ``plan_changed`` otherwise).
         A commit that stops part way is 500 ``bundle_import_incomplete``,
-        answered from the disk then: the drafts saved, the revisions with no
-        file here and those whose file is not a complete draft.
+        answered from the disk just after the step that failed: the drafts it
+        saved, those already here, the revisions with no file in the drafts
+        folder, and those whose file is not a complete draft or that could not
+        be checked because the folder could not be read.
         """
 
         from krellbot.application import strategy_bundle as bundle_app

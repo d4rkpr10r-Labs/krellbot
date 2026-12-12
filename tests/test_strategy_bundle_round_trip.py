@@ -763,7 +763,7 @@ import gc, sys, threading, tracemalloc
 
 from krellbot.application import strategy_bundle
 
-wide = [[] for _ in range(int(sys.argv[1]))]
+wide = [[[]] for _ in range(int(sys.argv[1]))]
 assert threading.active_count() == 1, f"the probe needs a process of its own: {threading.enumerate()}"
 gc.collect()
 gc.disable()
@@ -792,8 +792,9 @@ def test_checking_nesting_takes_memory_for_the_depth_not_for_the_width(home: Pat
     assert probe.returncode == 0, probe.stderr
     too_deep, peak = probe.stdout.split()
     assert too_deep == "False"
-    # A walk that keeps anything for every child costs at least 8 bytes a child: 1.6 MB for these.
-    assert int(peak) < 64 * 1024, f"checking 200,000 empty arrays took {peak} bytes"
+    # Each child holds an array, so the walk opens it. A walk that keeps anything for every child, or for every
+    # child that holds something, costs at least 8 bytes a child: 1.6 MB for these.
+    assert int(peak) < 64 * 1024, f"checking 200,000 arrays that each hold an empty array took {peak} bytes"
 
 
 def test_a_file_over_the_size_bound_is_refused_before_it_is_read(home: Path, monkeypatch) -> None:
@@ -1329,7 +1330,7 @@ def test_a_step_that_stops_between_a_drafts_two_files_keeps_its_file_and_a_retry
     assert status == 500, result
     assert result["code"] == "bundle_import_incomplete"
     assert (result["created"], result["not_created"], result["not_usable"]) == ([r1], [r3], [r2])
-    assert "moving such a file out of the drafts folder" in result["message"]
+    assert "if the library still does not show one, moving its file out of the drafts folder" in result["message"]
     folder = home / "drafts" / STRATEGY_ID
     half_saved = folder / f"{r2}.json"
     # Nothing is removed: the half-written revision file stays, byte for byte.
@@ -1344,7 +1345,10 @@ def test_a_step_that_stops_between_a_drafts_two_files_keeps_its_file_and_a_retry
         (r2, "left_out", "not_usable_here"),
         (r3, "left_out", "parent_left_out"),
     ]
-    assert "Moving that copy's file out of the drafts folder" in again["revisions"][1]["message"]
+    assert (
+        "If the library still does not show it, moving that copy's file out of the drafts folder"
+        in again["revisions"][1]["message"]
+    )
     status, retried = _commit(app, auth, body, again["plan_sha256"])
 
     assert status == 200, retried
@@ -1527,6 +1531,66 @@ def test_a_failed_step_never_removes_the_file_of_another_writer_saving_the_same_
     assert store.get(r1)["revision_id"] == r1
 
 
+def test_a_failed_steps_revision_another_writer_had_begun_before_the_step_is_already_here_not_created(
+    home: Path, monkeypatch
+) -> None:
+    revisions = _chain(_fixture_pack(), _fixture_pack(40), _fixture_pack(30))
+    r1, r2, r3 = (revision["revision_id"] for revision in revisions)
+    r2_bytes = revisions[1]["canonical_json"].encode("utf-8")
+    body = _body(_bundle(revisions))
+    plan = strategy_bundle.dry_run(home, body)["plan_sha256"]
+    file_written, details_may_land = threading.Event(), threading.Event()
+    saved: list[dict] = []
+    real_write_meta = StrategyDraftService._write_meta
+    real_create_draft = strategy_bundle._create_draft
+
+    def write_meta(self, strategy_id, revision_id, meta):
+        if threading.current_thread() is editor:
+            file_written.set()
+            assert details_may_land.wait(10)
+        return real_write_meta(self, strategy_id, revision_id, meta)
+
+    # An editor save of r2 after r1, as the draft route makes it, once the import has saved r1.
+    editor = threading.Thread(
+        target=lambda: saved.append(StrategyDraftService(home).edit(r1, json.loads(r2_bytes))), daemon=True
+    )
+
+    def create_draft(home_path, entry, now):
+        if entry.revision_id != r2:
+            outcome = real_create_draft(home_path, entry, now)
+            if entry.revision_id == r1:
+                # The editor writes r2's file and is about to write its details when the import's step for r2 begins.
+                editor.start()
+                assert file_written.wait(10)
+            return outcome
+        try:
+            # The step finds the editor's file, and fails reading the details that are not there yet.
+            return real_create_draft(home_path, entry, now)
+        finally:
+            # The editor's details land before the import reads the disk.
+            details_may_land.set()
+            editor.join(10)
+
+    monkeypatch.setattr(StrategyDraftService, "_write_meta", write_meta)
+    monkeypatch.setattr(strategy_bundle, "_create_draft", create_draft)
+
+    result = strategy_bundle.commit(home, body, plan_sha256=plan)
+
+    assert result["code"] == "bundle_import_incomplete"
+    # r2 had a file when the import's step for it began, so the import does not count it as one it saved.
+    assert (result["created"], result["already_here"], result["not_created"], result["not_usable"]) == (
+        [r1],
+        [r2],
+        [r3],
+        [],
+    )
+    assert not editor.is_alive()
+    assert [(answer["outcome"], answer["revision_id"]) for answer in saved] == [("created", r2)]
+    assert (home / "drafts" / STRATEGY_ID / f"{r2}.json").read_bytes() == r2_bytes
+    store = StrategyDraftService(home)
+    assert sorted(row["revision_id"] for row in store.list_owned_summaries()) == sorted([r1, r2])
+
+
 def test_a_drafts_folder_that_cannot_be_read_after_a_failed_step_is_never_called_not_on_this_computer(
     home: Path, monkeypatch
 ) -> None:
@@ -1553,7 +1617,7 @@ def test_a_drafts_folder_that_cannot_be_read_after_a_failed_step_is_never_called
 
     assert result["code"] == "bundle_import_incomplete"
     assert (result["created"], result["not_created"], result["not_usable"]) == ([r1], [], [r2, r3])
-    assert "the folder could not be read" in result["message"]
+    assert "a folder that could not be read" in result["message"]
 
 
 def test_a_review_waits_for_a_commit_in_progress_and_shows_what_it_saved(home: Path, monkeypatch) -> None:
