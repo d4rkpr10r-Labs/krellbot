@@ -180,7 +180,7 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
   ["mcp_unknown_tool", { why: "Krellbot has no tool by that name for Krell, so nothing ran.", next: "Ask Krell to try another way." }],
   [
     "mcp_invalid_request",
-    { why: "Krell's request was missing something or wasn't in the form this takes.", next: "Ask Krell to fix the request and try again." },
+    { why: "Krellbot couldn't act on Krell's request as it was sent.", next: "Open Details for the reason, then ask Krell to try again." },
   ],
   [
     "agent_secret_param_refused",
@@ -191,7 +191,10 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
   ],
   [
     "user_policy_denied",
-    { why: "Paper arming is turned off, or Krellbot can't read your limits.", next: `Check Allow paper arming in ${AGENT_LIMITS}.` },
+    {
+      why: "Paper arming is turned off, or Krellbot can't read your limits.",
+      next: `In ${AGENT_LIMITS}, turn on Allow paper arming, or choose Reset to default limits if your limits can't be read.`,
+    },
   ],
   [
     "agent_tool_error",
@@ -201,7 +204,13 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
     },
   ],
   ["agent_confirm_required", { why: "This needs your confirm, and Krellbot had no way to ask you here, so it didn't run.", next: ASK_AGAIN }],
-  ["agent_confirm_unknown", { why: "That confirm had expired or was already used, so nothing ran.", next: NEW_CARD }],
+  [
+    "agent_confirm_unknown",
+    {
+      why: "That confirm was already used, was more than 10 minutes old, or was forgotten when Krellbot restarted, so nothing ran.",
+      next: NEW_CARD,
+    },
+  ],
   ["agent_confirm_mismatch", { why: "The call no longer matched the card you confirmed, so nothing ran.", next: NEW_CARD }],
   // Agent limits (limits.py) and the operator policy (user_policy.py).
   [
@@ -229,7 +238,7 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
     "agent_limit_risk_cap",
     {
       why: "The strategy risks more per trade than your agent limits allow, or its risk couldn't be read.",
-      next: `Ask Krell for a strategy that risks less, or raise Largest risk cap in ${AGENT_LIMITS}.`,
+      next: `Ask Krell for a strategy that risks less, or raise Largest risk cap (% of account) in ${AGENT_LIMITS}.`,
     },
   ],
   [
@@ -250,20 +259,20 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
     "agent_change_not_allowed",
     {
       why: "Your settings don't let Krell make this kind of change.",
-      next: `Do it yourself in Run, or allow Krell under Changes agents may make in ${AGENT_LIMITS}.`,
+      next: `Do it yourself in Run, or allow Krell under Changes agents may make to paper strategies in ${AGENT_LIMITS}.`,
     },
   ],
   ["agent_arm_unverified", { why: "Krellbot couldn't check or finish this arm, so it stopped it again.", next: ASK_AGAIN }],
   [
     "agent_arm_cleanup_failed",
     {
-      why: "Krellbot tried to undo this arm and couldn't, so it may still be running on paper.",
+      why: "Krellbot couldn't make sure this arm was undone, so it may still be running on paper.",
       next: "Check Run, and stop the paper run there if it's listed.",
     },
   ],
   [
     "user_policy_invalid",
-    { why: "Krellbot can't read your limits, so agents are locked out until they're fixed.", next: `Reset to the default limits in ${AGENT_LIMITS}.` },
+    { why: "Krellbot can't read your limits, so agents are locked out until they're fixed.", next: `Choose Reset to default limits in ${AGENT_LIMITS}.` },
   ],
   // Read tools (tools_read.py).
   ["agent_live_read_refused", { why: "This market runs live, and Krell reads paper markets only.", next: "Ask Krell about a paper market instead." }],
@@ -292,7 +301,6 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
     },
   ],
   // Public prediction market reads (predictions/public_http.py, application/markets.py).
-  ["invalid_provider", { why: "Krell named a market provider Krellbot doesn't read.", next: "Ask Krell to use Kalshi or Polymarket." }],
   ["invalid_market_request", { why: "Krell asked for a market or a page in a form Krellbot doesn't take.", next: ASK_AGAIN }],
   ["prediction_bad_response", { why: "The provider sent market data Krellbot couldn't use.", next: "Ask Krell to try again later." }],
   ["prediction_not_found", { why: "The provider has no data for that market.", next: "Ask Krell to check the market and try again." }],
@@ -318,7 +326,13 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
   ],
   ["unknown_venue", { why: "Krellbot doesn't know that venue.", next: "Ask Krell to use a venue Krellbot supports." }],
   ["unsupported_timeframe", { why: "Krellbot can't backtest on that timeframe.", next: "Ask Krell to use 1h, 4h or 1d." }],
-  ["gapped_data", { why: "The price data has missing or out-of-order candles.", next: "Ask Krell to load the prices again, or to run it allowing gaps." }],
+  [
+    "gapped_data",
+    {
+      why: "The price data has missing or out-of-order candles.",
+      next: "Ask Krell to load the prices again. If candles are only missing, Krell can also run it allowing gaps.",
+    },
+  ],
   ["empty_dataset", { why: "The price data has no candles for this pair in that window.", next: "Ask Krell to load prices for this pair, or to pick a wider window." }],
   ["no_dataset_and_no_fetch", { why: "The backtest had no price data to run on.", next: "Ask Krell to load prices for this market first." }],
   ["invalid_dataset", { why: "The price data couldn't be read as candles.", next: "Ask Krell to load the prices again." }],
@@ -336,7 +350,6 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
       next: "Ask Krell to change the strategy so it decides on past prices only.",
     },
   ],
-  ["invalid_nodes", { why: "The strategy's steps weren't in a form Krellbot reads.", next: "Ask Krell to draft the strategy again." }],
   ["numeric_out_of_range", { why: "The backtest's numbers grew past what Krellbot can count.", next: "Ask Krell to try a shorter window." }],
   // Loading prices (tools_research.py).
   ["load_candles_unsupported", { why: "Krellbot's public price feeds don't cover it.", next: "Ask Krell for a venue, pair and timeframe it can load." }],
@@ -356,7 +369,13 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
     },
   ],
   // Paper changes (tools_change.py) and paper arms, through the paper service (application/paper.py).
-  ["agent_live_change_refused", { why: "This strategy isn't on paper, and Krell changes paper strategies only.", next: "Ask Krell about a paper strategy instead." }],
+  [
+    "agent_live_change_refused",
+    {
+      why: "This strategy isn't armed on paper, so Krell can't change it.",
+      next: "To stop its new entries yourself, engage the kill switch in Operations. It stops new entries on every run.",
+    },
+  ],
   ["not_armed", { why: "Nothing is armed on that venue and pair.", next: "See what's running in Run, then ask Krell again." }],
   ["invalid_request", { why: "Krellbot's paper service turned this request down.", next: "Open Details for its reason, then ask Krell to try again." }],
   ["config_busy", { why: "Another change to your paper strategies was in progress.", next: "Wait a moment, then ask Krell to try again." }],
@@ -367,14 +386,14 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
     "over_reserved",
     {
       why: "With your other paper runs, this would set aside more cash than the paper account holds.",
-      next: "Ask Krell for a smaller balance, or stop a paper run in Run first.",
+      next: "Stop paper runs you no longer need in Run to free their cash, then ask Krell again.",
     },
   ],
   ["already_armed", { why: "A strategy is already armed on that venue and pair.", next: "Stop that paper run in Run first, or ask Krell for another pair." }],
   [
     "minimum_not_met",
     {
-      why: "At this balance and risk per trade, an order would be smaller than the venue allows.",
+      why: "At this balance and risk per trade, each trade would be smaller than Krellbot's minimum.",
       next: "Ask Krell for a larger paper balance or more risk per trade.",
     },
   ],

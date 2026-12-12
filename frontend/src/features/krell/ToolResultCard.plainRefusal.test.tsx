@@ -28,6 +28,11 @@
  *
  * Codes those files declare that never reach a refused card are listed in
  * `NOT_ON_A_CARD`, each with the reason.
+ *
+ * A code the engine passes as a bare string literal (say
+ * `_refused(tool, "some_code", …)`), and not through a `CODE_*` constant or
+ * the two forms above, is not found here: such a code falls back to the
+ * card's general sentence, and this test cannot fail for it.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -45,8 +50,9 @@ afterEach(() => {
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const AGENT = "src/krellbot/agent";
 
+/** A file of the repository, with Windows line ends read as `\n` so a CRLF checkout scans the same. */
 function repoFile(path: string): string {
-  return readFileSync(resolve(REPO, path), "utf8");
+  return readFileSync(resolve(REPO, path), "utf8").replace(/\r\n/g, "\n");
 }
 
 /** A raw engine id: two words joined by an underscore. */
@@ -61,17 +67,21 @@ const MODULES: Record<string, string> = {
   holdout_locks: "src/krellbot/research/holdout_locks.py",
 };
 
-/** Every module-level `CODE_X = "x"` in a Python file, by name; `CODE_X = module.CODE_Y` resolves through `MODULES`. */
+/**
+ * Every module-level `CODE_X = "x"` in a Python file, by name, with or without a type
+ * (`CODE_X: str = "x"`); `CODE_X = module.CODE_Y` resolves through `MODULES`.
+ */
 function codeConstants(path: string): Map<string, string> {
   const codes = new Map<string, string>();
-  for (const line of repoFile(path).split("\n")) {
-    if (!/^CODE_[A-Z0-9_]+ = /.test(line)) continue;
-    const literal = /^(CODE_[A-Z0-9_]+) = "([a-z0-9_]+)"$/.exec(line);
+  const name = String.raw`^(CODE_[A-Z0-9_]+)(?: *: *[A-Za-z_][\w.\[\]]*)? = `;
+  for (const line of repoFile(path).split(/\r?\n/)) {
+    if (!new RegExp(name).test(line)) continue;
+    const literal = new RegExp(`${name}"([a-z0-9_]+)"$`).exec(line);
     if (literal) {
       codes.set(literal[1], literal[2]);
       continue;
     }
-    const alias = /^(CODE_[A-Z0-9_]+) = ([a-z_]+)\.(CODE_[A-Z0-9_]+)$/.exec(line);
+    const alias = new RegExp(`${name}([a-z_]+)\\.(CODE_[A-Z0-9_]+)$`).exec(line);
     if (!alias) throw new Error(`${path}: cannot read ${line}`);
     codes.set(alias[1], aliased(alias[2], alias[3], path));
   }
@@ -152,6 +162,12 @@ const NOT_ON_A_CARD = new Map<string, string>([
   ["user_policy_changed", "a policy save, not an agent tool"],
   // markets.py: paper decisions only; the read tools never ask for it.
   ["prediction_offline", "prediction paper commands only, not the read tools"],
+  [
+    "invalid_provider",
+    "markets._provider's guard: tools_read.py refuses any other provider first (mcp_invalid_request), and read_market checks PROVIDERS before _provider",
+  ],
+  // research.py: a backtest field agents never send.
+  ["invalid_nodes", "the agent's ResearchRequest never sets nodes (tools_research.py), so research reads an empty list"],
 ]);
 
 /** The codes a refused Krell card can be given. */
@@ -335,6 +351,21 @@ describe("A refused card speaks plainly", () => {
     expect(details.open).toBe(false);
     expect(details.textContent).toContain("brand_new_refusal");
     expect(details.textContent).toContain("Some new engine words.");
+  });
+
+  it("reads a code it does not know as turned down when refused, and as not finished when it did not complete", () => {
+    const general = (effect: string): string => {
+      const { unmount } = render(<ToolResultCard name="paper_arm" result={refused("brand_new_refusal", "", { effect })} />);
+      const shown = shownText(card());
+      unmount();
+      return shown;
+    };
+    expect(general("refused")).toBe(
+      "Refused : Couldn't arm on paper Paper Krellbot turned this call down. Open Details to see what Krellbot sent. ▸ Details",
+    );
+    expect(general("error")).toBe(
+      "Did not complete : Couldn't arm on paper Paper Krellbot couldn't finish this call. Open Details to see what Krellbot sent. ▸ Details",
+    );
   });
 
   it("says something plain for a refusal with no code or words at all", () => {
