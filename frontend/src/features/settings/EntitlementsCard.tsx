@@ -5,7 +5,10 @@
  * Read-only. The rule copy and the license state both come from
  * `GET /api/v1/entitlements`; the backend test checks every rule key against
  * the tick gate, so this card renders the text as served and never invents a
- * license status. No price is shown (M28.34 is undecided).
+ * license status. It swaps only the developer phrases the rules serve today
+ * ("SKU entitlement(s)" and "(packs/catalog/)") out of the visible sentence
+ * (M46.A4); the row's `title` keeps the exact served text. This card names no
+ * price: the one price (M46 decision D2) sits in Paid disclosures, beside it.
  */
 import { useEffect, useState, type JSX } from "react";
 import "./EntitlementsCard.signal.css";
@@ -130,6 +133,33 @@ function formatUtc(seconds: number): string {
 
 function listOrNone(items: string[], lead: string, none: string): string {
   return items.length > 0 ? `${lead}: ${items.join(", ")}.` : none;
+}
+
+/**
+ * The developer phrases the served rules use today, and the words a buyer
+ * reads instead. Only these phrases are swapped. Any other term, a bare "SKU"
+ * included, stays as served: a swap written for one sentence can change what
+ * another one means.
+ */
+const SERVED_PHRASE_SWAPS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\s*\(packs\/catalog\/\)/g, ""],
+  [/\b([Aa])n? SKU entitlement\b/g, "$1 pack entitlement"],
+  [/\bSKU entitlements\b/g, "pack entitlements"],
+  [/\bSKU entitlement\b/g, "pack entitlement"],
+];
+
+/**
+ * A served rule in a buyer's words: the phrases above leave the sentence and
+ * everything else reads as served. The caller keeps the served text in a
+ * `title` whenever this changes it.
+ */
+function plainRuleText(text: string): string {
+  let plain = text;
+  for (const [phrase, words] of SERVED_PHRASE_SWAPS) {
+    plain = plain.replace(phrase, words);
+  }
+  // A swapped phrase that opens a sentence keeps its capital.
+  return plain.replace(/(^|[.!?]\s+)pack entitlement/g, "$1Pack entitlement");
 }
 
 export type EntitlementsCardProps = {
@@ -263,11 +293,11 @@ export function EntitlementsCard({
                 "No paid catalogue packs are installed here.",
               )}
             </p>
-            <p data-testid="entitlements-sku">
+            <p data-testid="entitlements-sku" title="SKU entitlements">
               {listOrNone(
                 state.sku_entitlements,
-                "SKU entitlements recorded here",
-                "No SKU entitlements are recorded here.",
+                "Pack entitlements recorded here",
+                "No pack entitlements are recorded here.",
               )}
             </p>
           </div>
@@ -281,14 +311,18 @@ export function EntitlementsCard({
               >
                 <h4 className="kbot-entitlements__group-title">{group.title}</h4>
                 <ul className="kbot-entitlements__list">
-                  {group.rules.map((rule) => (
-                    <li
-                      key={rule.key}
-                      data-testid={`entitlements-rule-${rule.key}`}
-                    >
-                      {rule.text}
-                    </li>
-                  ))}
+                  {group.rules.map((rule) => {
+                    const plain = plainRuleText(rule.text);
+                    return (
+                      <li
+                        key={rule.key}
+                        data-testid={`entitlements-rule-${rule.key}`}
+                        title={plain === rule.text ? undefined : rule.text}
+                      >
+                        {plain}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             ))}
