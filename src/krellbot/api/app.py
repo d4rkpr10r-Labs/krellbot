@@ -83,6 +83,7 @@ from krellbot.application import live_gate, live_guardrails
 from krellbot.application import operations as operations_view_app
 from krellbot.application import packs as app_packs
 from krellbot.application import user_policy as user_policy_app
+from krellbot.application import venue_capabilities as venue_capabilities_app
 from krellbot.application.live_preflight import build_venue_preflight_transport
 from krellbot.application.live_preflight import evaluate as live_preflight_evaluate
 from krellbot.application.paper import (
@@ -847,6 +848,11 @@ _SIZE_PREVIEW_BAD_SHAPE = "invalid_request"
 _SIZE_PREVIEW_SHAPE_DETAIL = (
     "send venue and pair for an armed run, or venue, revision_id and paper_balance for a strategy not armed yet"
 )
+
+# ---- keys onboarding (M3.1 Kraken + M11.1 Coinbase) ------------------------
+# The venues ``/api/v1/keys/{venue}`` accepts. The venue capability matrix
+# reads this set as each venue's ``keys.web_onboarding``.
+KEYS_VENUES = frozenset({"kraken", "coinbase"})
 
 
 def _read_journal_records(home: Path) -> list[dict]:
@@ -5912,9 +5918,28 @@ def create_app(
 
         return JSONResponse(release_channel.version_payload(), status_code=200)
 
-    # ---- keys onboarding (M3.1 Kraken + M11.1 Coinbase) ----------------
+    @app.get("/api/v1/venues/capabilities")
+    async def venue_capabilities_get(request: Request) -> Response:
+        """Return the venue capability matrix (M32.2).
 
-    KEYS_VENUES = frozenset({"kraken", "coinbase"})
+        Same session gate as ``GET /api/v1/paper/status`` (``_gate_get``):
+        session cookie + loopback Origin + loopback Host, no CSRF. One record
+        per venue, composed by ``application.venue_capabilities`` from the
+        engine's venue registries and this API's key-onboarding venues
+        (``KEYS_VENUES``). Declarations only: no secret, no key material and
+        no stored-key fact. Read-only: never reads the keyring, writes or
+        reaches the network. ``GET /api/v1/capabilities`` is unchanged.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        body = venue_capabilities_app.build_venue_capability_matrix(keys_venues=KEYS_VENUES)
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
+    # ---- keys onboarding (M3.1 Kraken + M11.1 Coinbase) ----------------
 
     def _keys_keyring():
         import keyring as _keyring
