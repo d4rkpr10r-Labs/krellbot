@@ -4,20 +4,23 @@ Every Kraken snapshot reads TradesHistory. The order lookups, including the
 check each order send runs first, read ClosedOrders whenever the order is
 not open (``venues/kraken.py``). ``docs/live-trading.md`` lists the
 permission those reads need, Query Closed Orders & Trades, which
-GetApiKeyInfo spells ``query-closed-trades``. A key without it used to pass the key check, and
-preflight then refused it as "venue unreachable; cannot read balances".
+GetApiKeyInfo spells ``query-closed-trades``. A key without it used to pass
+the key check, alone or with any read-only extra, and preflight then
+refused it as "venue unreachable; cannot read balances".
 
 The key check now refuses that key and names the permission, in the words it
 uses for any other missing permission. Settings, preflight, the live arm and
 the hourly tick each refuse it as they refuse a key without
 ``modify-trades``, at the key check, before any balance, trade or order is
-read or sent. Every refusal the check made before is unchanged.
+read or sent. Every refusal the check made before is unchanged, including
+that of a key that also lacks a trade permission.
 
 Fake transports, a fake keyring and an isolated ``KRELLBOT_HOME`` only.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -44,6 +47,13 @@ EVERY_REQUIRED = (*TRADE, CLOSED_TRADES)
 WITHOUT_MODIFY = tuple(p for p in EVERY_REQUIRED if p != "modify-trades")
 # Kraken's funding permissions: each one makes a key withdraw-capable.
 FUNDING = ("withdraw-funds", "add-funds", "earn-funds", "add-withdraw-address", "update-withdraw-address")
+# The read-only permissions the key check accepts beside the required ones.
+# None of them reads closed orders or trades.
+READ_ONLY_EXTRAS = ("query-ledger", "export-data", "create-ws-token", "query-affiliate-participants")
+# Every non-empty choice of them.
+SOME_READ_ONLY_EXTRAS = [
+    extras for size in range(1, len(READ_ONLY_EXTRAS) + 1) for extras in itertools.combinations(READ_ONLY_EXTRAS, size)
+]
 PAIR = "SUIUSD"
 TEST_PORT = 8080
 ORIGIN = f"http://127.0.0.1:{TEST_PORT}"
@@ -130,6 +140,15 @@ def test_the_key_check_refuses_a_key_without_it_and_names_it(home):
     assert _endpoints(transport) == ["GetApiKeyInfo"]
 
 
+@pytest.mark.parametrize("extras", SOME_READ_ONLY_EXTRAS, ids="+".join)
+def test_read_only_extras_do_not_stand_in_for_it(home, extras):
+    """The four trade permissions with any read-only extras passed before; each such key is refused now."""
+    with pytest.raises(KeyTradeOffError) as refused:
+        _venue(_kraken([*TRADE, *extras]), home).check_key()
+
+    assert str(refused.value) == "kraken key missing required trade permissions: ['query-closed-trades']; refused"
+
+
 @pytest.mark.parametrize("missing", EVERY_REQUIRED)
 def test_each_missing_permission_is_named_the_same_way(home, missing):
     granted = [p for p in EVERY_REQUIRED if p != missing]
@@ -140,11 +159,18 @@ def test_each_missing_permission_is_named_the_same_way(home, missing):
     assert str(refused.value) == f"kraken key missing required trade permissions: ['{missing}']; refused"
 
 
-@pytest.mark.parametrize(
-    "extras",
-    [(), ("query-ledger", "export-data", "create-ws-token", "query-affiliate-participants")],
-    ids=["required-only", "with-read-only-extras"],
-)
+@pytest.mark.parametrize("missing", TRADE)
+def test_a_key_that_also_lacks_a_trade_permission_is_refused_as_before(home, missing):
+    """The trade permissions are checked first, so the refusal names only the missing one, as it did before."""
+    granted = [p for p in TRADE if p != missing]
+
+    with pytest.raises(KeyTradeOffError) as refused:
+        _venue(_kraken(granted), home).check_key()
+
+    assert str(refused.value) == f"kraken key missing required trade permissions: ['{missing}']; refused"
+
+
+@pytest.mark.parametrize("extras", [(), READ_ONLY_EXTRAS], ids=["required-only", "with-read-only-extras"])
 def test_a_key_with_every_required_permission_still_passes(home, extras):
     transport = _kraken([*EVERY_REQUIRED, *extras])
 
