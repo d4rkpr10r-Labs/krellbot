@@ -371,16 +371,20 @@ def uninstall_heartbeat_units(write_root: Path) -> None:
 # ---------------------------------------------------------------------------
 
 # Builds v0.9.5 to v0.9.9 wrote the tick's task file, and v0.9.9 the
-# heartbeat's, in a form the Task Scheduler schema refuses: ``version="1.2"``,
-# a calendar trigger with no schedule, and an ``Actions`` ``Context`` that
-# names no principal. The two functions below are frozen copies of those
-# renderers, kept only to recognise such a file byte for byte; nothing is
-# written with them. The tick is ``render.render_windows`` as v0.9.5 to v0.9.8
-# (render.py blob 868fb77) and v0.9.9 (blob 5ab6aba) shipped it, the same
-# bytes in each; the heartbeat is v0.9.9's ``render.render_heartbeat_windows``.
-# Tests pin their output to those builds' bytes: never edit them. The tick
-# file v0.9.0 to v0.9.4 wrote names no home, and those builds wrote no owner
-# file, so it can't be shown to be this home's and is not recognised.
+# heartbeat's, in a form Windows does not register. On Windows 11,
+# ``schtasks /Create /XML`` refused those files at their first line, which
+# declares ``encoding="UTF-8"`` (``(1,40)::ERROR: unable to switch the
+# encoding``), before the Task Scheduler schema is reached. Whether it would
+# also refuse their ``version="1.2"``, their calendar trigger with no schedule
+# or their ``Actions`` ``Context`` that names no principal is not known. The
+# two functions below are frozen copies of those renderers, kept only to
+# recognise such a file byte for byte; nothing is written with them. The tick
+# is ``render.render_windows`` as v0.9.5 to v0.9.8 (render.py blob 868fb77)
+# and v0.9.9 (blob 5ab6aba) shipped it, the same bytes in each; the heartbeat
+# is v0.9.9's ``render.render_heartbeat_windows``. Tests pin their output to
+# those builds' bytes: never edit them. The tick file v0.9.0 to v0.9.4 wrote
+# names no home, and those builds wrote no owner file, so it can't be shown to
+# be this home's and is not recognised.
 _LEGACY_CMD_METACHARS = ('"', "%", "^", "\n", "\r")
 
 

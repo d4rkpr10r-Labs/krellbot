@@ -144,6 +144,19 @@ def render_windows(executable: str, home: Path) -> bytes:
     path containing ``&``, ``<`` or ``>`` cannot break the XML. A path or
     executable containing ``"``, ``%``, ``^``, newline or carriage return
     is refused with ``ValueError`` because cmd cannot quote it safely.
+
+    The first line is ``<?xml version="1.0"?>``, naming no encoding, and
+    every byte is ASCII. On Windows 11, ``schtasks /Create /XML`` refused a
+    file whose first line was ``<?xml version="1.0" encoding="UTF-8"?>``
+    (``(1,40)::ERROR: unable to switch the encoding``), and Microsoft's own
+    example for ``schtasks /create /XML`` names no encoding:
+    https://learn.microsoft.com/en-us/windows/win32/taskschd/daily-trigger-example--xml-
+    With no encoding named, a reader may take the bytes as UTF-8 or as an
+    ANSI or OEM code page, so a character outside ASCII in ``home`` or
+    ``executable`` is written as an XML character reference (``ü`` as
+    ``&#252;``): the bytes then mean the same text whichever way they are
+    read. A lone surrogate in either, which no encoding can write, raises
+    ``UnicodeEncodeError``, a ``ValueError``.
     """
     home_s = str(home)
     for ch in _CMD_METACHARS:
@@ -158,7 +171,7 @@ def render_windows(executable: str, home: Path) -> bytes:
     arguments = f'/d /c set "KRELLBOT_HOME={home_x}" &amp;&amp; "{exe_x}" tick'
 
     body = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<?xml version="1.0"?>\n'
         '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
         "  <RegistrationInfo>\n"
         "    <Author>krellbot</Author>\n"
@@ -200,7 +213,8 @@ def render_windows(executable: str, home: Path) -> bytes:
         "  </Actions>\n"
         "</Task>\n"
     )
-    return body.encode("utf-8")
+    body.encode("utf-8")  # a lone surrogate raises UnicodeEncodeError, a ValueError
+    return body.encode("ascii", "xmlcharrefreplace")
 
 
 # ---------------------------------------------------------------------------
@@ -293,6 +307,16 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
     slept is skipped, not run on wake. `KRELLBOT_HOME` is set through
     `cmd.exe` exactly as in `render_windows`, with the same XML escaping and
     the same refusal of `"`, `%`, `^`, newline and carriage return.
+
+    As in `render_windows`, the first line is ``<?xml version="1.0"?>`` and
+    every byte is ASCII: ``schtasks /Create /XML`` on Windows 11 refused a
+    first line that declared ``encoding="UTF-8"``, and Microsoft's own
+    example for ``schtasks /create /XML`` names no encoding
+    (https://learn.microsoft.com/en-us/windows/win32/taskschd/daily-trigger-example--xml-).
+    A character outside ASCII in ``home`` or ``executable`` is written as an
+    XML character reference, so the bytes mean the same text whether they
+    are read as ASCII, UTF-8 or an ANSI or OEM code page. A lone surrogate
+    in either raises ``UnicodeEncodeError``, a ``ValueError``.
     """
     home_s = str(home)
     for ch in _CMD_METACHARS:
@@ -307,7 +331,7 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
     arguments = f'/d /c set "KRELLBOT_HOME={home_x}" &amp;&amp; "{exe_x}" service heartbeat'
 
     body = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<?xml version="1.0"?>\n'
         '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
         "  <RegistrationInfo>\n"
         "    <Author>krellbot</Author>\n"
@@ -349,4 +373,5 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
         "  </Actions>\n"
         "</Task>\n"
     )
-    return body.encode("utf-8")
+    body.encode("utf-8")  # a lone surrogate raises UnicodeEncodeError, a ValueError
+    return body.encode("ascii", "xmlcharrefreplace")

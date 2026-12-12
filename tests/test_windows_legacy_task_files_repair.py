@@ -2,9 +2,11 @@ r"""Install and Enable repair the Windows task files an earlier build wrote for 
 
 Builds v0.9.5 to v0.9.9 wrote the hourly check's task file
 (``<write root>\Tasks\krellbot-tick.xml``), and v0.9.9 the missed-check
-alert's (``krellbot-heartbeat.xml``), in a form Microsoft's Task Scheduler
-schema refuses: ``version="1.2"``, a calendar trigger with no schedule, and an
-``Actions`` ``Context`` that names no principal. Upgrading keeps the files.
+alert's (``krellbot-heartbeat.xml``), in a form Windows does not register: on
+Windows 11, ``schtasks /Create /XML`` refused them at their first line, which
+declares ``encoding="UTF-8"``. Whether it would also refuse ``version="1.2"``,
+the calendar trigger with no schedule or the ``Actions`` ``Context`` that
+names no principal is not known. Upgrading keeps the files.
 Install took any tick file as installed and left a present heartbeat file as
 it was, so Enable registered the old bytes again. A home whose tick file is
 present reads installed, and the app then sends Enable alone, so Enable
@@ -227,7 +229,18 @@ def _files(folder: Path) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in sorted(folder.iterdir())}
 
 
-REFUSAL = "ERROR: The task XML is missing a required element or attribute."
+# What ``schtasks /Create /XML`` wrote on a Windows 11 computer (build
+# 26300.9457) for a task file whose first line declares ``encoding="UTF-8"``,
+# as every file in the old form does; and what Enable then records: the label
+# ``_run_checked`` gives it, then that text as ``subprocess.run(text=True)``
+# reads it, its line ends as LF, stripped.
+REFUSAL = b"ERROR: The task XML is malformed.\r\n\r\n(1,40)::ERROR: unable to switch the encoding\r\n"
+REFUSED = "schtasks create: ERROR: The task XML is malformed.\n\n(1,40)::ERROR: unable to switch the encoding"
+
+
+def _read_as_text(raw: bytes) -> str:
+    """``raw`` as ``subprocess.run(text=True)`` hands it over: decoded, each CR LF or lone CR as LF."""
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 class _Schtasks:
@@ -237,8 +250,13 @@ class _Schtasks:
     ``/Change /ENABLE`` turns a registered task on, and ``/Query /XML``
     answers with the definition of a task that is on. The scheduler routes
     turn any exception into ``last_error``, so a test asserts on ``calls``.
-    With ``refuse_old_form``, ``/Create`` refuses a file in the old form, as
-    Task Scheduler does, with an error like its own (``REFUSAL``).
+    Output asked for as text reads as ``subprocess.run(text=True)`` reads it.
+
+    With ``refuse_old_form``, ``/Create`` refuses what Windows 11 was seen to
+    refuse: a file whose first line declares ``encoding="UTF-8"``, as every
+    file in the old form does, with the text Windows gave (``REFUSAL``). It
+    takes any other file, the current form included. Without it, ``/Create``
+    takes any file, so a test sees exactly what Enable offered.
     """
 
     def __init__(self, *, refuse_old_form: bool = False) -> None:
@@ -255,14 +273,14 @@ class _Schtasks:
         def done(returncode: int, out: bytes = b"", err: bytes = b"") -> subprocess.CompletedProcess:
             if text:
                 return subprocess.CompletedProcess(
-                    argv, returncode, stdout=out.decode("utf-8"), stderr=err.decode("utf-8")
+                    argv, returncode, stdout=_read_as_text(out), stderr=_read_as_text(err)
                 )
             return subprocess.CompletedProcess(argv, returncode, stdout=out, stderr=err)
 
         if argv[:3] == ["schtasks", "/Create", "/TN"] and argv[4:5] == ["/XML"] and argv[6:] == ["/F"]:
             body = Path(argv[5]).read_bytes()
-            if self.refuse_old_form and b'<Task version="1.2"' in body:
-                return done(1, err=f"{REFUSAL}\r\n".encode())
+            if self.refuse_old_form and b'encoding="UTF-8"' in body.split(b"\n", 1)[0]:
+                return done(1, err=REFUSAL)
             self.registered[argv[3]] = body
             return done(0, b"SUCCESS: The scheduled task has successfully been created.\r\n")
         if argv[:3] == ["schtasks", "/Change", "/TN"] and argv[4:] == ["/ENABLE"] and argv[3] in self.registered:
@@ -392,7 +410,8 @@ def test_install_rewrites_both_legacy_files_and_the_enable_after_it_registers_th
     owner = _write_owner(home)
     owner_bytes = owner.read_bytes()
     workstation = _Workstation(home, write_root)
-    fake = windows()
+    # A scheduler that refuses the old form, as Windows was seen to.
+    fake = windows(refuse_old_form=True)
 
     installed = workstation.scheduler("install")
     install_calls = list(fake.calls)
@@ -432,7 +451,8 @@ def test_the_apps_retry_reads_then_enables_and_registers_the_corrected_definitio
     owner = _write_owner(home)
     owner_bytes = owner.read_bytes()
     workstation = _Workstation(home, write_root)
-    fake = windows()
+    # A scheduler that refuses the old form, as Windows was seen to.
+    fake = windows(refuse_old_form=True)
 
     assert workstation.read_scheduler() == ANSWER
     assert workstation.scheduler("enable") == {**ANSWER, "enabled": True}
@@ -810,7 +830,7 @@ def test_a_tick_file_enable_cannot_replace_is_offered_as_it_is_and_task_schedule
 
     # Enable goes on as it did before the repair: it offers the old tick,
     # Task Scheduler refuses it, and Enable says what Task Scheduler said.
-    assert workstation.scheduler("enable") == {**ANSWER, "last_error": f"schtasks create: {REFUSAL}"}
+    assert workstation.scheduler("enable") == {**ANSWER, "last_error": REFUSED}
     assert refused == [str(tasks / TICK_FILE)]
     assert _files(tasks) == {HEARTBEAT_FILE: _current_heartbeat(home), TICK_FILE: _legacy_tick(EXE, home)}
     assert fake.calls == [*_enable_calls(tasks)[:1], QUERY]
@@ -822,7 +842,7 @@ def test_a_tick_file_enable_cannot_replace_is_offered_as_it_is_and_task_schedule
     [
         # Enable's own error takes the one last_error slot, as when install
         # answered heartbeat_install_failed and the Enable after it failed.
-        pytest.param(True, f"schtasks create: {REFUSAL}", id="Task Scheduler refuses the old heartbeat file"),
+        pytest.param(True, REFUSED, id="Task Scheduler refuses the old heartbeat file"),
         # A scheduler that took the old file would leave install's code.
         pytest.param(False, "heartbeat_install_failed", id="a scheduler that takes the old heartbeat file"),
     ],
