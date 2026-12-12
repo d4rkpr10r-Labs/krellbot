@@ -10,6 +10,7 @@
  * A confirm card's ticket id travels only in the confirm request body.
  * This module never logs an event or puts one in an error message.
  */
+import { whenSessionReady } from "../../api/sessionReady";
 import { getCsrf } from "../../session";
 
 export type KrellMode = "standard" | "advanced";
@@ -337,6 +338,8 @@ export function createKrellClient(): KrellClient {
   return {
     async conversation() {
       try {
+        // A deep link mounts Krell before the page's session is up: the first read waits for it.
+        await whenSessionReady();
         const response = await fetch(`${BASE}/conversation`, { credentials: "include" });
         if (!response.ok) return refusalOf(response);
         const body: unknown = await response.json();
