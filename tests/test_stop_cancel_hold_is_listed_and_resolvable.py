@@ -1220,6 +1220,25 @@ GATE_REFUSALS = {
 
 @VENUES
 @pytest.mark.parametrize("refusal", sorted(GATE_REFUSALS))
+def test_a_check_revalidates_live_access_after_taking_the_tick_lock(live_env, monkeypatch, venue, refusal):
+    live = _held_unread(live_env, venue)
+    live.book.hide_records = False
+    [path] = _cancel_records(live_env)
+    recorded = path.read_bytes()
+    refuse, code = GATE_REFUSALS[refusal]
+    monkeypatch.setattr(run, "TickLock", _lock_after(lambda: refuse(live_env, monkeypatch)))
+    opened: list = []
+    sent = len(live.book.calls)
+
+    result = _settle(live, opener=_opener(live, opened=opened))
+
+    assert (result.code, result.ok, result.effect, result.mode) == (code, False, "refused", "live")
+    assert (opened, live.book.calls[sent:]) == ([], [])
+    assert path.read_bytes() == recorded
+
+
+@VENUES
+@pytest.mark.parametrize("refusal", sorted(GATE_REFUSALS))
 def test_a_check_the_live_gate_refuses_is_refused_in_the_gates_words_as_a_close_is(
     live_env, monkeypatch, venue, refusal
 ):

@@ -4207,6 +4207,26 @@ class StopCancelSettleResult:
         return text.replace("{Where}", where[:1].upper() + where[1:]).replace("{where}", where)
 
 
+def _stop_cancel_gate(
+    home: Path, venue: str, armed: kb_config.ArmedPack, config: kb_config.Config
+) -> StopCancelSettleResult | None:
+    """Apply the same live checks before and after taking the venue lock."""
+    guard = live_marker.guard(home)
+    if guard.blocked and armed.mode != "paper":
+        # A build that cannot manage the home's live state never rewrites it.
+        # An unreadable marker's words name its file: the fixed words stand in.
+        detail = None if guard.unreadable else _settle_gate_refused(guard.message(venue))
+        return StopCancelSettleResult(code=live_marker.CODE_LIVE_READ_ONLY, mode=armed.mode, detail=detail)
+    refused = _close_gate(home, venue, armed, config)
+    if refused is not None:
+        if refused.code == live_marker.CODE_LIVE_READ_ONLY:
+            # The marker appeared since the guard read it: the fixed words, as above.
+            return StopCancelSettleResult(code=refused.code, mode="live")
+        detail = _settle_gate_refused(refused.gate_message) if refused.gate_message else None
+        return StopCancelSettleResult(code=refused.code, mode="live", detail=detail)
+    return None
+
+
 def settle_stop_cancel_by_operator(
     *,
     venue: object,
@@ -4239,8 +4259,8 @@ def settle_stop_cancel_by_operator(
     words name its file), the live gate (``_close_gate``: the restore fence of
     any live arm on the venue, then the arm's own ``check_live_tick``, which
     on this build refuses with the paper-only release), the record (none is
-    ``nothing_held``), the tick lock. Under the lock the arm and the record
-    are read again; a record that cannot be read is ``record_unreadable`` and
+    ``nothing_held``), the tick lock. Under the lock the arm, live gate and
+    record are checked again. An unreadable record is ``record_unreadable`` and
     the venue is not asked. Then the obligations must be readable,
     ``open_venue`` (default: ``cli.venue_for_tick``) must return
     ``(venue_obj, reader)`` for every arm on the venue, as the tick and Close
@@ -4260,19 +4280,9 @@ def settle_stop_cancel_by_operator(
     armed = kb_config.find_armed(config, venue, pair)
     if armed is None:
         return StopCancelSettleResult(code="not_armed")
-    guard = live_marker.guard(home)
-    if guard.blocked and armed.mode != "paper":
-        # A build that cannot manage the home's live state never rewrites it.
-        # An unreadable marker's words name its file: the fixed words stand in.
-        detail = None if guard.unreadable else _settle_gate_refused(guard.message(venue))
-        return StopCancelSettleResult(code=live_marker.CODE_LIVE_READ_ONLY, mode=armed.mode, detail=detail)
-    refused = _close_gate(home, venue, armed, config)
-    if refused is not None:
-        if refused.code == live_marker.CODE_LIVE_READ_ONLY:
-            # The marker appeared since the guard read it: the fixed words, as above.
-            return StopCancelSettleResult(code=refused.code, mode="live")
-        detail = _settle_gate_refused(refused.gate_message) if refused.gate_message else None
-        return StopCancelSettleResult(code=refused.code, mode="live", detail=detail)
+    refusal = _stop_cancel_gate(home, venue, armed, config)
+    if refusal is not None:
+        return refusal
     if not _stop_cancel_pending(home, _ownership_identity(armed, venue)):
         return StopCancelSettleResult(code="nothing_held", ok=True, effect="unchanged", mode=armed.mode)
     lock = TickLock(home, venue)
@@ -4297,6 +4307,9 @@ def _settle_stop_cancel_locked(
     armed = kb_config.find_armed(config, venue, pair)
     if armed is None:
         return StopCancelSettleResult(code="not_armed")
+    refusal = _stop_cancel_gate(home, venue, armed, config)
+    if refusal is not None:
+        return refusal
     mode = armed.mode
     identity = _ownership_identity(armed, venue)
     path = _stop_cancel_path(home, identity)
