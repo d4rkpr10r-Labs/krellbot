@@ -62,6 +62,7 @@ import {
   type ResearchUncertainty,
   type StoredResult,
 } from "./client";
+import { useVenueMatrixRead, venueNameOrId } from "../../api/venueNames";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { getCsrf } from "../../session";
 import { plainTime } from "../../components/format/timeFormat";
@@ -6763,20 +6764,22 @@ const HISTORY_CORRELATION_ID = "research-history";
 const HISTORY_TERMINAL_STATES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 const HISTORY_TIMEFRAMES: readonly string[] = ["1h", "4h", "1d"];
 
-type HistoryVenue = { venue: string; label: string; host: string; example: string; reach: string };
+type HistoryVenue = { venue: string; host: string; example: string; reach: string };
 
-/** The venues the tick already fetches and research accepts, with the public host each request goes to. */
+/**
+ * The venues the tick already fetches and research accepts, with the public
+ * host each request goes to. Each venue's name comes from the engine's venue
+ * matrix (`api/venueNames`).
+ */
 const HISTORY_VENUES: ReadonlyArray<HistoryVenue> = [
   {
     venue: "kraken",
-    label: "Kraken",
     host: "api.kraken.com",
     example: "XBTUSD",
     reach: "Kraken serves only its latest 720 bars.",
   },
   {
     venue: "coinbase",
-    label: "Coinbase",
     host: "api.coinbase.com",
     example: "BTC-USD",
     reach: "Coinbase is asked for at most 300 bars a request.",
@@ -6885,6 +6888,8 @@ function historyWait(ms: number): Promise<void> {
 }
 
 function HistoryFetchPanel({ onUseDataset }: { onUseDataset: (path: string) => void }): JSX.Element {
+  // Venue names come from the engine's venue matrix; render again when its read changes.
+  const venueMatrix = useVenueMatrixRead();
   const [venue, setVenue] = useState(HISTORY_VENUES[0].venue);
   const [pair, setPair] = useState("");
   const [timeframe, setTimeframe] = useState(HISTORY_TIMEFRAMES[0]);
@@ -7047,7 +7052,7 @@ function HistoryFetchPanel({ onUseDataset }: { onUseDataset: (path: string) => v
             >
               {HISTORY_VENUES.map((option) => (
                 <option key={option.venue} value={option.venue}>
-                  {option.label}
+                  {venueNameOrId(option.venue, venueMatrix)}
                 </option>
               ))}
             </select>
@@ -7108,7 +7113,7 @@ function HistoryFetchPanel({ onUseDataset }: { onUseDataset: (path: string) => v
           </label>
         </div>
         <p className="kbot-research__hint" data-testid="research-history-host">
-          {`Fetch asks ${chosen.host} for public ${chosen.label} candles. ${chosen.reach} `}
+          {`Fetch asks ${chosen.host} for public ${venueNameOrId(chosen.venue, venueMatrix)} candles. ${chosen.reach} `}
           No keys or account details are sent.
         </p>
         <div className="kbot-research__runbar">

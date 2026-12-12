@@ -8,7 +8,8 @@
  * adapter below accepts only the documented shape, and one store holds the
  * workstation's current read, which is `unread` until it is loaded, `read`
  * once the engine answers, and `failed` when the read is refused, fails or
- * is malformed. `marketAvailability` answers from the same store.
+ * is malformed. `marketAvailability` and the venue names on screen
+ * (`api/venueNames`) answer from the same store.
  *
  * Which venues may arm live is the engine's list, and the engine enforces it.
  * `qualifiedLiveVenues()` names the venues the engine's matrix marks
@@ -41,6 +42,12 @@ export type VenueStop = {
 /** One venue's record. Each field is membership in one engine registry. */
 export type VenueCapability = {
   venue: string;
+  /**
+   * How the venue writes its own name (`venue_display_names.VENUE_DISPLAY_NAMES`).
+   * Absent when the engine serves none: null from an engine with no name for
+   * the venue, or no field at all from an engine older than the field.
+   */
+  display_name?: string;
   /** "global endpoint only" for every venue. */
   region: string;
   /** A paper run may use the venue (`secrets.VENUES`). */
@@ -109,6 +116,11 @@ function stringOrNull(value: unknown): value is string | null {
   return value === null || typeof value === "string";
 }
 
+/** A served name: absent, null, or text that is not blank. */
+function nameOrNone(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || (typeof value === "string" && value.trim() !== "");
+}
+
 function countOrNull(value: unknown): value is number | null {
   return value === null || (typeof value === "number" && Number.isInteger(value) && value >= 0);
 }
@@ -134,7 +146,7 @@ function adaptRecord(value: unknown): VenueCapability | null {
   if (!isFields(value)) {
     return null;
   }
-  const { venue, region, paper } = value;
+  const { venue, display_name, region, paper } = value;
   const live = booleans(value.live, ["qualified", "paper_only"] as const);
   const research = booleans(value.research, ["batch", "load_candles"] as const);
   const keys = booleans(value.keys, ["web_onboarding"] as const);
@@ -144,6 +156,7 @@ function adaptRecord(value: unknown): VenueCapability | null {
   if (
     typeof venue !== "string" ||
     venue === "" ||
+    !nameOrNone(display_name) ||
     typeof region !== "string" ||
     typeof paper !== "boolean" ||
     live === null ||
@@ -159,6 +172,7 @@ function adaptRecord(value: unknown): VenueCapability | null {
   }
   return {
     venue,
+    ...(typeof display_name === "string" ? { display_name } : {}),
     region,
     paper,
     live,

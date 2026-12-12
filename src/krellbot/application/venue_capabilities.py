@@ -1,11 +1,11 @@
 """One venue capability matrix, read from the engine's own venue registries (M32.2).
 
 Each venue the engine knows gets one plain record saying what the engine
-already declares about it: whether a paper run may use it, whether it is
-qualified for live, which public candle path, research paths, key
+already declares about it: its name, whether a paper run may use it, whether
+it is qualified for live, which public candle path, research paths, key
 onboarding and preflight it has, and how a protective stop works there.
 ``GET /api/v1/venues/capabilities`` serves it to the workstation, which reads
-its venue lists from it instead of keeping copies.
+its venue lists and venue names from it instead of keeping copies.
 
 This module only reads. Every field is membership in one existing registry,
 looked up when the matrix is built, so the matrix follows a registry that
@@ -20,6 +20,7 @@ One record::
 
     {
       "venue": "mexc",
+      "display_name": "MEXC",           # venue_display_names.VENUE_DISPLAY_NAMES, else null
       "region": "global endpoint only",
       "paper": true,                    # secrets.VENUES
       "live": {
@@ -57,14 +58,16 @@ the engine reaches each venue at one fixed endpoint and offers no choice of
 regional endpoint or account. A venue that is itself regional, such as
 Binance.US, is one such venue with its own endpoint. ``keys`` says only
 whether the workstation offers key onboarding for the venue, never
-whether a key is stored.
+whether a key is stored. ``display_name`` is how the venue writes its own
+name, for the workstation's screens; it is null for a venue the names
+registry does not hold, never a name guessed from the id, and
+tests/test_venue_matrix_names_every_venue.py fails while any row has none.
 
 The key-onboarding venues belong to the API layer, which this layer does not
 import, so the caller passes them in.
 
-Later tasks add fields to the record (fees, display names) and readers of it
-(accounts). Add a field as one more key read from one registry, and document
-it above.
+Later tasks add fields to the record (fees) and readers of it (accounts).
+Add a field as one more key read from one registry, and document it above.
 """
 
 from __future__ import annotations
@@ -73,7 +76,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from krellbot import secrets as kb_secrets
-from krellbot.application import distribution_venues, live_preflight, research_batch
+from krellbot.application import distribution_venues, live_preflight, research_batch, venue_display_names
 from krellbot.data import scheduled_venues
 from krellbot.domain import capabilities as domain_capabilities
 
@@ -111,6 +114,7 @@ def _record(venue: str, keys_venues: frozenset[str], load_candles: tuple[str, ..
     mechanism = domain_capabilities.protective_stop_mechanism(venue)
     return {
         "venue": venue,
+        "display_name": venue_display_names.VENUE_DISPLAY_NAMES.get(venue),
         "region": REGION_GLOBAL_ENDPOINT_ONLY,
         "paper": venue in kb_secrets.VENUES,
         "live": {

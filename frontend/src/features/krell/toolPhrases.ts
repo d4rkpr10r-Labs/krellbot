@@ -16,6 +16,7 @@
  * never read as an outcome and never shows as a snake_case id. Values are
  * never rephrased: the cards show them exactly as the engine sent them.
  */
+import { venueDisplayName } from "../../api/venueNames";
 import type { KrellDecision, KrellToolResult } from "./client";
 
 /** The pair and timeframe a call itself sent; only these are ever read from its arguments. */
@@ -68,17 +69,13 @@ function onMarket(result: KrellToolResult): string {
   return market ? ` on ${market}` : "";
 }
 
-/** How the venues `load_candles` reaches are named on screen; any other name is left out, never echoed. */
-const VENUE_NAMES = new Map<string, string>([
-  ["kraken", "Kraken"],
-  ["coinbase", "Coinbase"],
-  ["binance", "Binance"],
-  ["mexc", "MEXC"],
-  ["okx", "OKX"], ["bybit", "Bybit"], ["gate", "Gate.io"], ["kucoin", "KuCoin"],
-  ["bitget", "Bitget"], ["htx", "HTX"], ["cryptocom", "Crypto.com"], ["lbank", "LBank"],
-  ["binanceus", "Binance.US"], ["bingx", "BingX"], ["coinex", "CoinEx"], ["bitmart", "BitMart"],
-  ["weex", "WEEX"], ["phemex", "Phemex"], ["hollaex", "HollaEx"], ["hyperliquid", "Hyperliquid"],
-]);
+/**
+ * A venue's name as the engine's venue matrix gives it (`api/venueNames`), or
+ * "" when no name is known: a venue id no one names is left out, never echoed.
+ */
+function venueName(venue: unknown): string {
+  return venueDisplayName(str(venue)) ?? "";
+}
 
 const PAIR_SHAPE = /^[A-Za-z0-9]{2,12}([/:_-][A-Za-z0-9]{2,12})?$/;
 const TIMEFRAME_SHAPE = /^[0-9]{1,3}[smhdwM]$/;
@@ -101,7 +98,7 @@ function always(text: string): (params: Params) => string {
 function loadPricesFor(params: Params, none: string): string {
   const pair = plainPair(params.pair);
   if (!pair) return none;
-  const venue = VENUE_NAMES.get(str(params.venue));
+  const venue = venueName(params.venue);
   return `Load prices for ${pair}${venue ? ` from ${venue}` : ""}`;
 }
 
@@ -336,7 +333,7 @@ const PHRASES = new Map<string, Phrase>([
       done: (r) => {
         const bars = typeof r.bars_loaded === "number" && Number.isFinite(r.bars_loaded) ? r.bars_loaded : null;
         const market = [str(r.pair), str(r.timeframe)].filter(Boolean).join(" ");
-        const venue = VENUE_NAMES.get(str(r.venue));
+        const venue = venueName(r.venue);
         const what = [bars === null ? "" : String(bars), market, "candles"].filter(Boolean).join(" ");
         return `Loaded ${what}${venue ? ` from ${venue}` : ""}`;
       },

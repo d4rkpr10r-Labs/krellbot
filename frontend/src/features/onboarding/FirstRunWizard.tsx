@@ -62,6 +62,7 @@ import {
   useState,
   type JSX,
 } from "react";
+import { useVenueMatrixRead, venueNameOrId } from "../../api/venueNames";
 import { releaseCopy } from "../../release/releaseCopy";
 import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import { getCsrf } from "../../session";
@@ -573,16 +574,12 @@ function armRefusal(result: PaperCommandResult | null | undefined): string {
 
 type WizardVenue = keyof typeof WIZARD_MARKETS;
 
-const WIZARD_VENUE_LABELS: Record<WizardVenue, string> = {
-  kraken: "Kraken",
-  coinbase: "Coinbase",
-};
-
 /** Both wizard markets are BTC/USD; each venue has its own symbol for it. */
 const WIZARD_PAIR_LABEL = "BTC/USD";
 
+/** "Kraken · BTC/USD": the venue's name comes from the engine's venue matrix (`api/venueNames`). */
 function marketLabel(venue: WizardVenue): string {
-  return `${WIZARD_VENUE_LABELS[venue]} · ${WIZARD_PAIR_LABEL}`;
+  return `${venueNameOrId(venue)} · ${WIZARD_PAIR_LABEL}`;
 }
 
 /** The starter the choose step recommends for a first run. */
@@ -636,7 +633,7 @@ function winRecapRun(status: PaperStatus, venue: WizardVenue): WinRecapRun | nul
  * check and no trade. Never a figure.
  */
 function winRecapSentence(run: WinRecapRun, health: PaperHealth | null): string {
-  const armed = `${run.title} is armed on paper for ${WIZARD_PAIR_LABEL} on ${WIZARD_VENUE_LABELS[run.venue]}`;
+  const armed = `${run.title} is armed on paper for ${WIZARD_PAIR_LABEL} on ${venueNameOrId(run.venue)}`;
   const checks = nothingChecksRun(health)
     ? "not checking automatically"
     : health?.armed === true &&
@@ -713,6 +710,8 @@ export function FirstRunWizard({
   loadPaperAssumptions,
 }: FirstRunWizardProps): JSX.Element | null {
   const { paperOnly, unverified } = useReleasePolicy();
+  // Venue names come from the engine's venue matrix; render again when its read changes.
+  useVenueMatrixRead();
   const releaseText = releaseCopy(paperOnly, unverified);
   const [state, setState] = useState<FirstRunWizardPersisted>(() =>
     readFirstRunWizardState(storageKey),
@@ -1537,8 +1536,8 @@ export function FirstRunWizard({
                       writeFirstRunWizardState(next, storageKey);
                       setState(next);
                     }}>
-                    <option value="kraken">Kraken · BTC/USD</option>
-                    <option value="coinbase">Coinbase · BTC/USD</option>
+                    <option value="kraken">{marketLabel("kraken")}</option>
+                    <option value="coinbase">{marketLabel("coinbase")}</option>
                   </select>
                 </label>
                 <ul
@@ -1610,7 +1609,7 @@ export function FirstRunWizard({
 
             {activeStep.id === "start_paper" && state.marketVenue ? (
               <p data-testid="first-run-wizard-market-summary">
-                {state.marketVenue === "kraken" ? "Kraken" : "Coinbase"} · BTC/USD · 1 hour · 1,000 USD paper balance.
+                {marketLabel(state.marketVenue)} · 1 hour · 1,000 USD paper balance.
                 {" "}{paperMarketAvailability(state.marketVenue, WIZARD_MARKETS[state.marketVenue], "1h")}
               </p>
             ) : null}
