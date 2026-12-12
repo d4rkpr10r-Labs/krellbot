@@ -162,6 +162,7 @@ def _trade_only_transport(*, balances: dict[str, str] | None = None) -> FakeKrak
                 "query-open-trades",
                 "modify-trades",
                 "close-trades",
+                "query-closed-trades",
             ]
         },
     )
