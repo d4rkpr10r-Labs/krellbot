@@ -157,8 +157,9 @@ class _AppState:
     paper_service: object = field(default=None)  # PaperService singleton per home
     rehearsal_service: object = field(default=None)
     live_transport: object = field(default=None)  # test spy override for live.preflight
-    # Test hook for ``positions.close``: ``armed_list -> (venue_obj, reader)``;
-    # None builds the scheduler's own venue (``cli.venue_for_tick``).
+    # Test hook for ``positions.close`` and ``operations.settle_stop_cancel``:
+    # ``armed_list -> (venue_obj, reader)``; None builds the scheduler's own
+    # venue (``cli.venue_for_tick``).
     close_venue_opener: object = field(default=None)
     prediction_transport: object = None  # injectable public GET transport for prediction markets
     keys_transport: object = field(default=None)  # injectable venue transport for keys routes
@@ -2088,6 +2089,40 @@ def create_app(
                     "filled_qty": None if resolved.filled_qty is None else str(resolved.filled_qty),
                     "evidence": resolved.evidence,
                     "attributed": resolved.attributed,
+                },
+                status_code=200,
+                headers={"Cache-Control": "no-store"},
+            )
+        if command == "operations.settle_stop_cancel":
+            # Settle one run's stop cancel record from the venue's answer
+            # only: the engine runs the tick's own read of the stop's order
+            # record under the venue's tick lock. Never sends, places,
+            # cancels or sells; without an answer the hold stays.
+            from krellbot.run import StopCancelSettleResult, settle_stop_cancel_by_operator
+
+            venue = inner.get("venue")
+            pair = inner.get("pair")
+            if not isinstance(venue, str) or not isinstance(pair, str):
+                settled = StopCancelSettleResult(code="bad_input")
+            else:
+                settled = await asyncio.to_thread(
+                    settle_stop_cancel_by_operator,
+                    venue=venue,
+                    pair=pair,
+                    open_venue=s.close_venue_opener,
+                    home=s.home,
+                )
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "correlation_id": correlation_id,
+                    "code": settled.code,
+                    "ok": settled.ok,
+                    "effect": settled.effect,
+                    "message": settled.message,
+                    "venue": venue if isinstance(venue, str) else None,
+                    "pair": pair if isinstance(pair, str) else None,
+                    "mode": settled.mode,
                 },
                 status_code=200,
                 headers={"Cache-Control": "no-store"},
@@ -4132,6 +4167,36 @@ def create_app(
             )
         return JSONResponse(
             {"schema_version": SCHEMA_VERSION, "orders": rows},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/operations/stop-cancel-holds")
+    async def operations_stop_cancel_holds(request: Request) -> Response:
+        """Return each armed run its stop cancel record holds (read-only, M46.K7).
+
+        Same session gate as ``GET /api/v1/operations/unresolved-orders``
+        (``_gate_get``). Each row carries ``venue``, ``pair``, ``mode`` and the
+        stop ``order_ids`` the record names (none when it cannot be read).
+        ``operations.settle_stop_cancel`` settles one from the venue's
+        answer. The body never carries a path, a key or exception text; armed
+        runs that cannot be read are a 503, never an empty list.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        try:
+            holds = alerts_app.stop_cancel_holds(s.home)
+        except (OSError, ValueError):
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "error": "holds_unavailable"},
+                status_code=503,
+                headers={"Cache-Control": "no-store"},
+            )
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, "holds": [hold.to_dict() for hold in holds]},
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )

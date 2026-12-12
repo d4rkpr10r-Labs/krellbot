@@ -43,16 +43,24 @@ Sources (all read-only):
      ``rate_limited`` alert per venue: a count of every stop, ``last_ts``,
      and a ``first_ts`` from the first stop after the venue's latest ack
      (the first stop when none follows it).
+ 11. Stop cancels not confirmed (M46.K7): an armed run whose stop cancel
+     record (``run.STOP_CANCEL_DIR``) is there ⇒ one critical
+     ``stop_cancel_held`` alert per (venue, pair), dated from the record's
+     last write (:func:`stop_cancel_holds`). The record holds the run's
+     exits, Close, stop repair, stop raises and new buys until the venue's
+     record of the stop is read; one that cannot be read is listed too,
+     naming no order.
 
 Alerts are deduped, severity-sorted (critical first), and ordered by
 ``last_ts`` descending inside each severity band. Acknowledgements
 persist in ``<home>/run/alerts-ack.json`` keyed by alert id; a new
 occurrence with a greater ``last_ts`` un-acknowledges the alert. For the
-ongoing ``scheduler_stale``, ``unresolved_order_aging``, ``feed_stale``
-and ``stop_price_unavailable`` conditions the occurrence is ``first_ts``,
-so an ack holds until the condition clears and recurs. ``tick_failure``
-is dated from its ``last_error`` write. A corrupt ack file is treated as
-empty and overwritten on the next ack.
+ongoing ``scheduler_stale``, ``unresolved_order_aging``, ``feed_stale``,
+``stop_price_unavailable`` and ``stop_cancel_held`` conditions the
+occurrence is ``first_ts``, so an ack holds until the condition clears
+and recurs (a rewritten stop cancel record is a new occurrence).
+``tick_failure`` is dated from its ``last_error`` write. A corrupt ack
+file is treated as empty and overwritten on the next ack.
 """
 
 from __future__ import annotations
@@ -98,6 +106,10 @@ STOP_PRICE_UNAVAILABLE_KEY = "stop_price_unavailable"
 RATE_LIMIT_RECORD_KIND = "rate_limit"
 KIND_RATE_LIMITED = "rate_limited"
 RATE_LIMITED_CODE = "rate_limit_stop"
+# An armed run held by its stop cancel record (``run.STOP_CANCEL_DIR``): the
+# kind, and the code the tick journals for the hold (``run.STOP_CANCEL_UNRECONCILED``).
+KIND_STOP_CANCEL_HELD = "stop_cancel_held"
+STOP_CANCEL_HELD_CODE = "stop_cancel_unreconciled"
 # ``run.RECONCILED_REASON``: a record that accounts a reconciled intent's
 # outcome, not a tick that maintained a stop.
 _RECONCILED_REASON = "reconciled"
@@ -113,10 +125,16 @@ STALE_CANDLE_TIMEFRAMES = 2
 # Conditions that stay true between reads. Their ``last_ts`` is the read time
 # (``now``) or the latest read that still shows them; the occurrence began at
 # ``first_ts`` (the venue's last tick, the order's first stamp, the tick that
-# first read a stale candle, the tick that first found no stop price) and
-# lasts until the condition clears.
+# first read a stale candle, the tick that first found no stop price, the
+# stop cancel record's last write) and lasts until the condition clears.
 _ONGOING_KINDS = frozenset(
-    {KIND_SCHEDULER_STALE, KIND_UNRESOLVED_ORDER_AGING, KIND_FEED_STALE, KIND_STOP_PRICE_UNAVAILABLE}
+    {
+        KIND_SCHEDULER_STALE,
+        KIND_UNRESOLVED_ORDER_AGING,
+        KIND_FEED_STALE,
+        KIND_STOP_PRICE_UNAVAILABLE,
+        KIND_STOP_CANCEL_HELD,
+    }
 )
 
 RESTORE_FENCE_REASON_PREFIX = "home restored"
@@ -956,6 +974,101 @@ def _collect_stop_price_unavailable(home: Path) -> list[Alert]:
     ]
 
 
+@dataclass(frozen=True)
+class StopCancelHold:
+    """One armed run its stop cancel record holds (``run.STOP_CANCEL_DIR``).
+
+    ``order_ids`` are the stop orders the record names; none when it cannot be
+    read. ``written_at`` is the record's last write (unix seconds), or None.
+    """
+
+    venue: str
+    pair: str
+    mode: str
+    order_ids: tuple[str, ...]
+    written_at: int | None
+
+    def to_dict(self) -> dict[str, object]:
+        return {"venue": self.venue, "pair": self.pair, "mode": self.mode, "order_ids": list(self.order_ids)}
+
+
+def stop_cancel_holds(home: Path) -> list[StopCancelHold]:
+    """Each armed run whose stop cancel record is there, sorted by venue, pair and mode.
+
+    The record is the one ``run.tick`` and the close read for the run's
+    identity (``run._stop_cancel_path``): while it is there they hold the
+    run's exits, Close, stop repair, stop raises and new buys, or only its
+    stop raises and new buys while the venue shows the stop still resting.
+    A record no armed run owns holds nothing and is not listed. A record that
+    cannot be read is listed naming no order, as the tick then holds the run.
+    One whose presence cannot be checked is left out, so it costs no other
+    run's row. Reads only: no file is created or changed.
+
+    The armed runs come from ``config.load_config``, whose ``OSError`` or
+    ``ValueError`` propagates: unknown is not empty.
+    """
+
+    from krellbot import config as kb_config
+    from krellbot import run as kb_run
+
+    home = Path(home)
+    cfg = kb_config.load_config(home)
+    out: list[StopCancelHold] = []
+    for armed in cfg.armed:
+        try:
+            # A name that cannot be encoded has no record path, so no tick wrote one.
+            path = kb_run._stop_cancel_path(home, kb_run._ownership_identity(armed, armed.venue))
+            if not path.exists():
+                continue
+        except (OSError, ValueError):
+            continue
+        try:
+            terms = kb_run._stop_cancel_terms(path)
+        except (OSError, ValueError, RecursionError):
+            terms = None
+        try:
+            written_at: int | None = int(path.stat().st_mtime)
+        except (OSError, ValueError, OverflowError):
+            written_at = None
+        order_ids = tuple(terms[0]) if terms is not None else ()
+        out.append(StopCancelHold(armed.venue, armed.pair, armed.mode, order_ids, written_at))
+    return sorted(out, key=lambda hold: (hold.venue, hold.pair, hold.mode))
+
+
+def _collect_stop_cancel_held(home: Path, *, now: int) -> list[Alert]:
+    """Raise a critical alert for each armed run its stop cancel record holds.
+
+    One occurrence per record write: ``first_ts`` is the record's last write
+    (clamped to the read), so polls notify once and an ack holds until an exit
+    or a Close writes the record again. The alert names the venue and pair
+    only, never an order id or a path. A record that cannot be read still
+    raises it; armed runs that cannot be read raise none.
+    """
+
+    try:
+        holds = stop_cancel_holds(home)
+    except (OSError, ValueError, RecursionError):
+        return []
+    out: list[Alert] = []
+    for hold in holds:
+        occurred_at = 0 if hold.written_at is None else min(hold.written_at, int(now))
+        out.append(
+            Alert(
+                id=_alert_id(KIND_STOP_CANCEL_HELD, STOP_CANCEL_HELD_CODE, hold.venue, hold.pair),
+                kind=KIND_STOP_CANCEL_HELD,
+                severity=SEVERITY_CRITICAL,
+                code=STOP_CANCEL_HELD_CODE,
+                venue=hold.venue,
+                pair=hold.pair,
+                count=1,
+                first_ts=occurred_at,
+                last_ts=int(now),
+                acknowledged=False,
+            )
+        )
+    return out
+
+
 def collect(home: Path, *, now: int) -> list[Alert]:
     """Collect alerts from every read-only source and return them in a
     stable order.
@@ -978,6 +1091,7 @@ def collect(home: Path, *, now: int) -> list[Alert]:
         (``stop_price_unavailable``)
       * venue rate-limit stops, journaled as ``rate_limit`` records
         (``rate_limited``)
+      * armed runs held by a stop cancel record (``stop_cancel_held``)
 
     The function never creates any file. An empty home yields ``[]``
     and leaves the filesystem untouched.
@@ -991,6 +1105,7 @@ def collect(home: Path, *, now: int) -> list[Alert]:
     alerts.extend(_collect_journal_refusals(Path(home)))
     alerts.extend(_collect_rate_limited(Path(home), acks))
     alerts.extend(_collect_stop_price_unavailable(Path(home)))
+    alerts.extend(_collect_stop_cancel_held(Path(home), now=now))
     alerts.extend(_collect_tick_failure(Path(home), now=now))
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
     alerts.extend(_collect_unresolved_order_aging(Path(home), now=now))
@@ -1057,6 +1172,7 @@ __all__ = [
     "KIND_RATE_LIMITED",
     "KIND_RESTORE_FENCE",
     "KIND_SCHEDULER_STALE",
+    "KIND_STOP_CANCEL_HELD",
     "KIND_STOP_PRICE_UNAVAILABLE",
     "KIND_TICK_FAILURE",
     "KIND_UNRESOLVED_ORDER_AGING",
@@ -1065,11 +1181,13 @@ __all__ = [
     "SEVERITY_CRITICAL",
     "SEVERITY_WARNING",
     "STALE_CANDLE_TIMEFRAMES",
+    "STOP_CANCEL_HELD_CODE",
     "TIMEFRAME_SECONDS",
     "UNRESOLVED_AGING_SECONDS",
     "Alert",
     "ArmedFeed",
     "FeedFreshness",
+    "StopCancelHold",
     "acknowledge",
     "candle_is_fresh",
     "collect",
@@ -1077,4 +1195,5 @@ __all__ = [
     "current_arm_ticks",
     "feed_freshness",
     "pack_timeframe_seconds",
+    "stop_cancel_holds",
 ]

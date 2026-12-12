@@ -23,7 +23,13 @@ import { AcknowledgedAlertsList } from "./AcknowledgedAlertsList";
 import { summarizeAlertKind } from "./alertKindLabel";
 import { useOperationsRefresh } from "./useOperationsRefresh";
 import { summarizeAlertCode } from "./alertCodeLabel";
-import type { AlertRow, DeploymentRow, OperationsClient, OperationsViewModel } from "./client";
+import type {
+  AlertRow,
+  DeploymentRow,
+  OperationsClient,
+  OperationsViewModel,
+  SettleStopCancelResult,
+} from "./client";
 import { summarizeAlertSeverity } from "./alertSeverityLabel";
 import { LiveAuthorizationPanel } from "./LiveAuthorizationPanel";
 import { LiveSection, liveSectionPosture, type LiveSectionPosture } from "./LiveSection";
@@ -45,6 +51,7 @@ import {
 import { SchedulerPanel } from "./SchedulerPanel";
 import { clearSchedulerFocus, schedulerFocusRequested } from "./schedulerFocus";
 import { UnresolvedOrdersList } from "./UnresolvedOrdersList";
+import { StopCancelHoldsList } from "./StopCancelHoldsList";
 import { JournalBrowsePanel } from "./JournalBrowsePanel";
 import { AgentActivity } from "./AgentActivity";
 import {
@@ -66,6 +73,8 @@ const KILL_HELPER =
   "Engaging stops new entries. Strategy exits and protective stops keep running. Engaging it does not sell or disarm.";
 const NO_ALERTS_TEXT =
   "No alerts. Refresh after a refusal or pause if you expect one.";
+// The alert `application/alerts.py` raises while a stop cancel record holds a run (M46.K7).
+const STOP_CANCEL_HELD_KIND = "stop_cancel_held";
 const NO_DEPLOYMENTS_TEXT =
   "No deployments. Start a paper run from Run.";
 const PROMO_REVISION_ID = "deployment";
@@ -398,6 +407,20 @@ export function OperationsView({
   const { view, viewSession, fetchError, refreshing, lastSuccessAgeMs, refresh } =
     useOperationsRefresh(client, { session: outerRelease.session });
 
+  // Check the stop (M46.K7) can leave a stop that sold before it left the
+  // book held in Unresolved orders: that list reads again, and so does the
+  // view, whose alerts say whether a stop cancel still holds a run.
+  const [unresolvedEpoch, setUnresolvedEpoch] = useState(0);
+  const handleStopCancelChecked = useCallback(
+    (result: SettleStopCancelResult): void => {
+      if (result.effect === "changed") {
+        setUnresolvedEpoch((epoch) => epoch + 1);
+      }
+      void refresh();
+    },
+    [refresh],
+  );
+
   const handlePromote = useCallback(
     async (venue: string, pair: string): Promise<void> => {
       const key = promoteButtonId(venue, pair);
@@ -613,6 +636,15 @@ export function OperationsView({
   const liveSectionHoldsError = view.deployments.some((deployment: DeploymentRow) =>
     Boolean(promoteErrors[promoteButtonId(deployment.venue, deployment.pair)]),
   );
+  // A run a stop cancel record holds keeps Unresolved orders open, where it is
+  // listed and checked; a new hold, or one written again, reads the list again.
+  const stopCancelAlerts = view.alerts.filter(
+    (alert: AlertRow) => alert.kind === STOP_CANCEL_HELD_KIND,
+  );
+  const stopCancelKey = stopCancelAlerts
+    .map((alert: AlertRow) => `${alert.id}:${alert.first_ts}`)
+    .sort()
+    .join(",");
 
   const promoteButton = (deployment: DeploymentRow, describedBy?: string): JSX.Element => {
     const promoKey = promoteButtonId(deployment.venue, deployment.pair);
@@ -1089,10 +1121,16 @@ export function OperationsView({
           badge="Advanced"
           badgeTone="advanced"
           defaultOpen={false}
+          forceOpen={stopCancelAlerts.length > 0}
           storageKey="krellbot.disclosure.ops.unresolved"
           data-testid="ops-unresolved-orders-panel"
         >
-          <UnresolvedOrdersList client={client} />
+          <StopCancelHoldsList
+            client={client}
+            refreshKey={stopCancelKey}
+            onChecked={handleStopCancelChecked}
+          />
+          <UnresolvedOrdersList key={unresolvedEpoch} client={client} />
         </DisclosureSection>
 
         <DisclosureSection

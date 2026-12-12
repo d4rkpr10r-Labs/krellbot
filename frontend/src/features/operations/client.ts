@@ -192,6 +192,28 @@ export type ResolveOrderResult = CommandResult & {
   attributed?: boolean;
 };
 
+/**
+ * A run its stop cancel record holds (M46.F6): Krellbot asked the venue to
+ * cancel the run's stop and has not seen the cancel confirmed.
+ */
+export type StopCancelHoldRow = {
+  venue: string;
+  pair: string;
+  /** The run's mode as armed: "paper", or "live" (any other value is worded as live). */
+  mode: string;
+  /** The stop's exchange order IDs the record names; empty when the record cannot be read. */
+  order_ids: string[];
+};
+
+/**
+ * ``operations.settle_stop_cancel`` answer. The engine asks the venue for the
+ * stop's own order record and settles the hold only from that answer: it
+ * never sends, places, cancels or sells.
+ */
+export type SettleStopCancelResult = CommandResult & {
+  mode?: string | null;
+};
+
 export type OperationsClient = {
   getOperations(): Promise<OperationsViewModel>;
   promote(venue: string, pair: string, revisionId: string): Promise<CommandResult>;
@@ -204,6 +226,8 @@ export type OperationsClient = {
   getDeploymentRecord?(deploymentId: string): Promise<DeploymentRecordRow>;
   listUnresolvedOrders?(): Promise<UnresolvedOrderRow[]>;
   resolveOrder?(request: ResolveOrderRequest): Promise<ResolveOrderResult>;
+  listStopCancelHolds?(): Promise<StopCancelHoldRow[]>;
+  settleStopCancel?(venue: string, pair: string): Promise<SettleStopCancelResult>;
   listJournal?(query?: JournalBrowseQuery): Promise<JournalRecordRow[]>;
   getLiveAuthorization?(): Promise<LiveAuthorizationView>;
   grantLiveAuthorization?(
@@ -564,6 +588,24 @@ function adaptHeldStopExecution(raw: unknown): HeldStopExecution | null {
   return { stop_order_id, order_ids: [...order_ids], qty };
 }
 
+function adaptStopCancelHold(raw: unknown): StopCancelHoldRow | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const { venue, pair, mode, order_ids } = obj;
+  if (typeof venue !== "string" || !venue || typeof pair !== "string" || !pair) {
+    return null;
+  }
+  if (typeof mode !== "string" || !mode) {
+    return null;
+  }
+  const ids = Array.isArray(order_ids)
+    ? order_ids.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
+  return { venue, pair, mode, order_ids: ids };
+}
+
 function adaptSubset(raw: unknown): Readonly<Record<string, string | number | boolean>> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return {};
@@ -692,6 +734,24 @@ export function createHttpClient(): OperationsClient {
     },
     resolveOrder(request: ResolveOrderRequest): Promise<ResolveOrderResult> {
       return postCommand("operations.resolve_order", { ...request }) as Promise<ResolveOrderResult>;
+    },
+    listStopCancelHolds(): Promise<StopCancelHoldRow[]> {
+      return getOperationsReadJson(
+        "/api/v1/operations/stop-cancel-holds",
+        "stop cancel holds",
+      ).then((raw) => {
+        const body = (raw ?? {}) as Record<string, unknown>;
+        const rows = Array.isArray(body.holds) ? body.holds : [];
+        return rows
+          .map(adaptStopCancelHold)
+          .filter((row): row is StopCancelHoldRow => row !== null);
+      });
+    },
+    settleStopCancel(venue: string, pair: string): Promise<SettleStopCancelResult> {
+      return postCommand("operations.settle_stop_cancel", {
+        venue,
+        pair,
+      }) as Promise<SettleStopCancelResult>;
     },
     listJournal(query?: JournalBrowseQuery): Promise<JournalRecordRow[]> {
       return getOperationsReadJson(journalBrowseUrl(query), "journal").then((raw) => {
