@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import hmac
 import ipaddress
 import json
@@ -103,6 +102,7 @@ from krellbot.application.research_portfolio import portfolio_request_refusal
 from krellbot.application.research_sweep import sweep_request_refusal
 from krellbot.application.research_walk_forward import walk_forward_request_refusal
 from krellbot.application.strategy import (
+    NOT_A_SAVED_REVISION,
     DraftNotRunnable,
     RevisionNotFound,
     StrategyDraftService,
@@ -1339,34 +1339,20 @@ def _fleet_detail_href(*, venue: str, pair: str) -> str:
     return "/?" + urlencode({"view": "workstation", "venue": venue, "pair": pair})
 
 
-_HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
-
-
 def _fleet_revision_id(home: Path, record: kb_config.ArmedPack) -> str | None:
     """The saved library revision an armed record runs, by exact content.
 
-    A revision's id is the sha256 of its stored bytes, and the armed
-    record keeps the sha256 of the file it armed. They are equal only when
-    the run armed exactly that revision's bytes, however it was armed. The
-    tick reads ``record.pack_path`` again each time without checking that
-    digest, so the file there must still hash to it too. Any other pack (a
-    different file armed by path, or an armed file that is missing,
-    unreadable or changed since) is ``None``. The id is one the library
-    already lists, so the row discloses nothing new.
+    ``StrategyDraftService.running_revision_id`` decides: the record's
+    hash must name a stored revision whose bytes still hash to it, and the
+    armed file must still hold those bytes. Any other pack (a different
+    file armed by path, or an armed file that is missing, unreadable or
+    changed since, or either file not a regular file of at most
+    ``MAX_REVISION_BYTES``) is ``None``. The id is one the library already
+    lists, so the row discloses nothing new. It reads files: the route
+    builds the fleet view off the event loop.
     """
 
-    sha = record.pack_sha256
-    if not isinstance(sha, str) or _HEX_SHA256.fullmatch(sha) is None:
-        return None
-    try:
-        armed_now = hashlib.sha256(Path(record.pack_path).read_bytes()).hexdigest()
-        if armed_now != sha:
-            return None
-        path = StrategyDraftService(home=home).revision_path(sha)
-        stored = hashlib.sha256(path.read_bytes()).hexdigest()
-    except (RevisionNotFound, OSError):
-        return None
-    return sha if stored == sha else None
+    return StrategyDraftService(home=home).running_revision_id(record.pack_path, record.pack_sha256)
 
 
 def _fleet_row_for_record(record: kb_config.ArmedPack, tick_index: dict, *, home: Path) -> dict:
@@ -5705,6 +5691,8 @@ def create_app(
         rows by ``(venue, pair)`` so multi-pair fleets never collapse to
         ``armed[0]``. ``armed_count`` is the unfiltered armed total.
         Cash, quantity, stop, cap, and pack path never appear on the wire.
+        The view is built in a worker thread, so its file reads never hold
+        the event loop.
         """
 
         s = _state(request.app)
@@ -5712,7 +5700,9 @@ def create_app(
         if denied is not None:
             return denied
 
-        body = _fleet_armed_view(
+        # Off the event loop: the view reads config.json, the whole journal and each armed pack.
+        body = await asyncio.to_thread(
+            _fleet_armed_view,
             s.home,
             venue=request.query_params.get("venue"),
             pair=request.query_params.get("pair"),
@@ -7439,6 +7429,85 @@ def create_app(
         rows = _draft_service(s).list_owned_summaries()
         body = {"schema_version": SCHEMA_VERSION, "drafts": rows}
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v1/strategies/running-revision")
+    async def running_revision(request: Request) -> Response:
+        """The saved revision the armed record on ``venue`` and ``pair`` runs.
+
+        Same session/loopback gate as the other draft reads (``_gate_get``),
+        no CSRF. ``venue`` and ``pair`` are required, each once (400
+        ``invalid_request``); no record armed on exactly that venue and pair
+        is 404 ``not_armed``. The answer is ``{schema_version, venue, pair,
+        mode, pack_id, revision_id, reason}``: ``revision_id`` is the library
+        revision whose exact bytes the record runs
+        (``StrategyDraftService.running_revision_id``), or ``null`` with
+        ``reason`` ``"not a saved revision"``. The strategy comparison diffs a
+        draft against it. ``GET /api/v1/paper/armed`` keeps its closed row
+        shape; this route never names the pack path, its hash, cash, cap or
+        stop. A damaged ``config.json`` is 500 ``armed_records_unreadable``
+        with a fixed message. Read-only for paper and live records alike: it
+        changes no arm, config, journal, draft or order, and creates nothing
+        in the home. Every file it reads (``config.json``, the armed file, the
+        stored revision) is read in a worker thread, so a slow disk never
+        holds the event loop.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(status_code: int, code: str, message: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "message": message},
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        def unreadable() -> Response:
+            return refused(500, "armed_records_unreadable", "Krellbot could not read the armed records.")
+
+        venues = request.query_params.getlist("venue")
+        pairs = request.query_params.getlist("pair")
+        if len(venues) > 1 or len(pairs) > 1:
+            # Never pick one of two names: answer only for the record named.
+            return refused(400, "invalid_request", "send venue and pair once")
+        venue = (venues[0] if venues else "").strip()
+        pair = (pairs[0] if pairs else "").strip()
+        if not venue or not pair:
+            return refused(400, "invalid_request", "send venue and pair")
+        try:
+            config = await asyncio.to_thread(kb_config.load_config, s.home)
+        except (OSError, ValueError, ArithmeticError, RecursionError):
+            # A damaged config.json: unreadable or not UTF-8, a number that is
+            # not one (decimal.InvalidOperation, OverflowError), an integer too
+            # long to convert, or nesting too deep to read.
+            return unreadable()
+        record = kb_config.find_armed(config, venue, pair)
+        if record is None:
+            return refused(404, "not_armed", f"not armed: {venue} {pair}")
+        try:
+            # Reads and hashes the armed file and the stored revision (bounded, regular files only).
+            revision_id = await asyncio.to_thread(
+                _draft_service(s).running_revision_id, record.pack_path, record.pack_sha256
+            )
+        except ValueError:
+            # A pack path no file can have (an embedded NUL, a lone surrogate).
+            revision_id = None
+        body = {
+            "schema_version": SCHEMA_VERSION,
+            "venue": record.venue,
+            "pair": record.pair,
+            "mode": record.mode,
+            "pack_id": record.pack_id,
+            "revision_id": revision_id,
+            "reason": None if revision_id is not None else NOT_A_SAVED_REVISION,
+        }
+        try:
+            return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+        except ValueError:
+            # A stored field no UTF-8 answer can carry (a lone surrogate).
+            return unreadable()
 
     # ---- research result download (lane E) ------------------------------
 
