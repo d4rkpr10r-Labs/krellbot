@@ -10,11 +10,14 @@ be journaled. A live venue never saw a paper order either.
 So a tick settles only the intents whose Outbox record stores the tick's mode,
 the one mode its arms share. The scheduler refuses to tick a venue whose arms
 mix modes; a tick over such arms settles nothing. Any other intent is left as
-it is: no lookup, no write, nothing sent again. It keeps holding new entries of
-its own mode on its venue, and only those, so this mode's runs there trade on.
-It stays listed in Operations until its own mode's evidence or the operator
-settles it. ``reconcile_intents`` settles the same way, by the mode of the
-venue's runs.
+it is: no lookup, no write, nothing sent again. That holds for every kind: an
+entry, an exit, a repaired stop, and the holds a run commits and never sends.
+A stop hold of another mode is left even when the journal already explains it.
+Such an intent keeps holding new entries of its own mode on its venue, and only
+those, so this mode's runs there trade on. It stays listed in Operations until
+a settle of its own mode or the operator retires it. ``reconcile_intents``
+settles the same way, by the mode of the venue's runs. A config it cannot
+decode names no run, so it settles nothing.
 
 Every intent committed since v0.9.6 stores its mode and its venue. Rows from
 v0.9.5 and earlier store neither (they were paper sends): naming no venue, no
@@ -29,7 +32,9 @@ intent either.
 The read-only skip of a build that cannot manage the home's live state is
 pinned in ``test_downgrade_never_strands_a_live_position.py``. It stays: such
 a build leaves a venue's live arms out of its tick, so the paper arms left give
-the tick its mode, and their orders are still settled.
+the tick its mode, and their orders are still settled. Through
+``reconcile_intents`` it settles no live intent on any venue, even one its
+marker does not list.
 
 Every venue is a fake or the paper venue. ``live_capable_release`` patches
 ``PAPER_ONLY_RELEASE`` in-process; it stays True in source.
@@ -48,10 +53,11 @@ from krellbot import journal as kb_journal
 from krellbot import release_policy, run
 from krellbot.application import alerts as kb_alerts
 from krellbot.application import operations as kb_operations
-from krellbot.config import ArmedPack, Config, save_config
+from krellbot.config import ArmedPack, Config, config_path, save_config
 from krellbot.execution import obligations as kb_obligations
 from krellbot.execution.obligations import read_obligations
 from krellbot.pack.model import Candle
+from krellbot.run.reconcile import OwnershipIdentity, stop_fill_explained
 from krellbot.storage import live_marker
 from krellbot.storage.database import OperationalStore
 from krellbot.storage.outbox import Outbox, audit_needs_reconcile
@@ -75,6 +81,7 @@ ENTRY_BAR = 2 * H
 # The bar of an earlier entry whose reply was lost.
 LOST_BAR = H
 RULES = PairRules(ordermin=Decimal("0.01"), costmin=Decimal("0.5"), lot_decimals=8, price_decimals=5)
+LIVE_IDENTITY = OwnershipIdentity(pack_id=LIVE_PACK, venue=VENUE, pair=PAIR, mode="live")
 
 
 def _bars() -> list[Candle]:
@@ -86,8 +93,8 @@ def _bars() -> list[Candle]:
     ]
 
 
-def _coid(pack: str, bar_ts: int, *, pair: str = PAIR) -> str:
-    return run.coid_for(pack_id=pack, pack_version="1.0.0", venue=VENUE, pair=pair, bar_ts=bar_ts, intent="entry")
+def _coid(pack: str, bar_ts: int, *, pair: str = PAIR, intent: str = "entry") -> str:
+    return run.coid_for(pack_id=pack, pack_version="1.0.0", venue=VENUE, pair=pair, bar_ts=bar_ts, intent=intent)
 
 
 # ---- home ---------------------------------------------------------------------------------
@@ -134,23 +141,67 @@ def _authorize_live(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     write_grant(home, venue=VENUE, pair=PAIR)
 
 
-def _body(pack: str, pair: str) -> str:
-    body = {"kind": "entry", "qty": "5", "stop": "6", "pair": pair, "pack_id": pack, "pack_version": "1.0.0"}
-    return json.dumps({**body, "bar_ts": LOST_BAR}, separators=(",", ":"), sort_keys=True)
+def _order(kind: str, pair: str) -> dict:
+    """An order's own fields in its Outbox body, as the tick commits an entry, an exit or a repaired stop."""
+    return {"kind": kind, "qty": "5", "pair": pair, **({} if kind == "exit" else {"stop": "6"})}
 
 
-def _lose(home: Path, *, mode: str, pack: str, pair: str = PAIR) -> str:
-    """An entry committed in ``mode`` on ``VENUE`` whose reply was lost: unresolved, its outcome unknown."""
-    coid = _coid(pack, LOST_BAR, pair=pair)
+def _body(pack: str, pair: str, kind: str = "entry") -> str:
+    body = {**_order(kind, pair), "pack_id": pack, "pack_version": "1.0.0", "bar_ts": LOST_BAR}
+    return json.dumps(body, separators=(",", ":"), sort_keys=True)
+
+
+def _commit_lost(home: Path, coid: str, body: str, *, mode: str) -> str:
+    """Commit ``body`` in ``mode`` on ``VENUE`` and lose the send: unresolved, unsent and unmarked."""
 
     def reply_lost(_coid: str, _body: str) -> None:
         raise OSError("connection reset before the reply")
 
     with pytest.raises(OSError):
-        Outbox(OperationalStore(home / "ops.sqlite")).dispatch(
-            coid, _body(pack, pair), reply_lost, mode=mode, venue=VENUE
-        )
+        Outbox(OperationalStore(home / "ops.sqlite")).dispatch(coid, body, reply_lost, mode=mode, venue=VENUE)
     return coid
+
+
+def _lose(home: Path, *, mode: str, pack: str, pair: str = PAIR, kind: str = "entry") -> str:
+    """An order committed in ``mode`` on ``VENUE`` whose reply was lost: unresolved, its outcome unknown."""
+    return _commit_lost(home, _coid(pack, LOST_BAR, pair=pair, intent=kind), _body(pack, pair, kind), mode=mode)
+
+
+def _acknowledged_live_exit(home: Path) -> str:
+    """A live exit the exchange acknowledged: tracked, it is an obligation until what it executed is read."""
+    coid = _coid(LIVE_PACK, LOST_BAR, intent="exit")
+    state, _ref = run._dispatch_place(
+        home=home,
+        mode="live",
+        venue=VENUE,
+        coid=coid,
+        body=json.dumps(_order("exit", PAIR), separators=(",", ":"), sort_keys=True),
+        venue_obj=_LiveVenue(),
+        identity={"pack_id": LIVE_PACK, "pack_version": "1.0.0", "bar_ts": LOST_BAR},
+        track=True,
+    )
+    assert state == "sent"
+    return coid
+
+
+def _unmarked_live_exit_hold(home: Path) -> str:
+    """A live run's exit hold (a sell no order of the run explains), committed but never marked for reconcile.
+
+    That is the hold's state when its process stops between the Outbox commit
+    and the ``needs_reconcile`` marker (``run._commit_exit_hold``).
+    """
+    fill_id = "F-unlinked-sell"
+    coid = run._unlinked_sell_coid(LIVE_IDENTITY, fill_id)
+    body = {
+        "kind": run.UNLINKED_SELL_KIND,
+        "pair": PAIR,
+        "qty": "5",
+        "fill_id": fill_id,
+        "pack_id": LIVE_PACK,
+        "pack_version": "1.0.0",
+        "bar_ts": LOST_BAR,
+    }
+    return _commit_lost(home, coid, json.dumps(body, separators=(",", ":"), sort_keys=True), mode="live")
 
 
 def _lose_as_stored(home: Path, stored: dict) -> str:
@@ -172,6 +223,16 @@ def _ledger(home: Path) -> list[tuple[int, str, object]]:
 def _rows_naming(home: Path, coid: str) -> list[tuple[int, str, object]]:
     """Every ledger row about ``coid``: its Outbox row, reconcile markers, lookups and resolution."""
     return [row for row in _ledger(home) if isinstance(row[2], dict) and row[2].get("coid") == coid]
+
+
+def _rows_added(home: Path, coid: str, before: list[tuple[int, str, object]]) -> list[str]:
+    """The kinds of the ledger rows about ``coid`` written since ``before``, whose rows stay as they were.
+
+    A send marks the Outbox row sent in place, so it changes ``before``.
+    """
+    rows = _rows_naming(home, coid)
+    assert rows[: len(before)] == before, "a row about the order was rewritten"
+    return [kind for _id, kind, _payload in rows[len(before) :]]
 
 
 def _resolution(home: Path, coid: str) -> tuple[str, str] | None:
@@ -360,6 +421,121 @@ def test_a_live_tick_never_settles_a_paper_order_on_its_venue(home, monkeypatch)
     assert _listed(home) == [lost_paper]
 
 
+def test_a_paper_tick_never_settles_a_live_exit_the_exchange_acknowledged(home):
+    # A live run's exit was acknowledged, so what it executed is still to be read;
+    # the run was then disarmed.
+    live_exit = _acknowledged_live_exit(home)
+    assert not live_marker.guard(home).blocked, "this build manages the live state: no read-only skip"
+    _arm(home, _armed(home, mode="paper", pack=PAPER_PACK))
+    before = _rows_naming(home, live_exit)
+    paper = _PaperVenue(home)
+
+    assert _tick(home, paper) == 0
+
+    assert paper.about(live_exit) == []
+    assert _rows_naming(home, live_exit) == before
+    assert _accounted(home, live_exit) == []
+    assert live_exit not in paper.orders()
+    assert _unresolved(home) == {live_exit: "live"}
+    assert _listed(home) == [live_exit]
+    assert [a.code for a in kb_alerts.collect(home, now=NOW) if a.kind == "needs_reconcile"] == [live_exit]
+
+
+def test_a_paper_tick_never_settles_a_live_repaired_stop(home):
+    # A live run's repaired stop lost its reply and was audited; the run was then disarmed.
+    # The paper venue has no ``stop_outcome``, so its ``order_outcome`` would answer for it.
+    lost_stop = _lose(home, mode="live", pack=LIVE_PACK, kind="stop")
+    audit_needs_reconcile(OperationalStore(home / "ops.sqlite"), coid=lost_stop)
+    _arm(home, _armed(home, mode="paper", pack=PAPER_PACK))
+    before = _rows_naming(home, lost_stop)
+    paper = _PaperVenue(home)
+
+    assert _tick(home, paper) == 0
+
+    assert paper.about(lost_stop) == []
+    assert _rows_naming(home, lost_stop) == before
+    assert _accounted(home, lost_stop) == []
+    assert lost_stop not in paper.orders()
+    assert _unresolved(home) == {lost_stop: "live"}
+    assert _listed(home) == [lost_stop]
+
+
+def test_a_live_exit_hold_is_marked_for_the_operator_only_by_a_settle_of_its_own_mode(home):
+    # A live run's exit hold, never marked for reconcile; the run was then disarmed.
+    hold = _unmarked_live_exit_hold(home)
+    _arm(home, _armed(home, mode="paper", pack=PAPER_PACK))
+    before = _rows_naming(home, hold)
+    paper = _PaperVenue(home)
+
+    assert _tick(home, paper) == 0
+
+    # A paper tick leaves it as it is: no marker is written for it.
+    assert paper.about(hold) == []
+    assert _rows_naming(home, hold) == before
+    assert _unresolved(home) == {hold: "live"}
+
+    # A settle of its own mode marks it for the operator, once. No venue order
+    # carries a hold's coid, so nothing is looked up, and only the operator settles it.
+    _arm(home, _armed(home, mode="live", pack=LIVE_PACK))
+    live = _LiveVenue()
+    for _ in range(2):
+        assert run.reconcile_intents(venue=VENUE, venue_obj=live, home=home, clock=lambda: NOW) == "done"
+
+    assert live.about(hold) == []
+    assert _rows_added(home, hold, before) == ["needs_reconcile"]
+    assert _unresolved(home) == {hold: "live"}
+    assert [a.code for a in kb_alerts.collect(home, now=NOW) if a.kind == "needs_reconcile"] == [hold]
+
+
+def test_a_live_stop_hold_the_journal_explains_waits_for_a_settle_of_its_own_mode(home):
+    """The mode filter comes first: a paper tick leaves another mode's stop hold, even one the journal explains."""
+    stop_coid = _coid(LIVE_PACK, LOST_BAR, intent="stop")
+    # A live run's stop executed by its order record only, so a stop hold was committed and marked.
+    [hold] = run._commit_unlisted_stop_holds(
+        home,
+        _armed(home, mode="live", pack=LIVE_PACK),
+        LIVE_IDENTITY,
+        (run._UnlistedStop(coid=stop_coid, order_ids=("O-stop",), qty=Decimal(5), explained=Decimal(0)),),
+        bar_ts=LOST_BAR,
+    )
+    # A later live tick debited the stop's fill by id; the run was then disarmed.
+    kb_journal.append(
+        {
+            "ts": NOW - 60,
+            "kind": "tick",
+            "venue": VENUE,
+            "pack": LIVE_PACK,
+            "bar_ts": LOST_BAR,
+            "detail": {"pair": PAIR, "mode": "live", "stop_fills": [{"id": "F-stop", "coid": stop_coid, "qty": "5"}]},
+        }
+    )
+    assert stop_fill_explained(home, LIVE_IDENTITY) == {stop_coid: Decimal(5)}, "the journal explains all it holds"
+    _arm(home, _armed(home, mode="paper", pack=PAPER_PACK))
+    before = _rows_naming(home, hold)
+    paper = _PaperVenue(home)
+
+    assert _tick(home, paper) == 0
+
+    # It stays unresolved, listed and alerted until a settle of its own mode or the operator.
+    assert _rows_naming(home, hold) == before
+    assert _resolution(home, hold) is None
+    assert _unresolved(home) == {hold: "live"}
+    assert _listed(home) == [hold]
+    assert [a.code for a in kb_alerts.collect(home, now=NOW) if a.kind == "needs_reconcile"] == [hold]
+
+    # A settle of its own mode retires it from the journal, with no lookup.
+    _arm(home, _armed(home, mode="live", pack=LIVE_PACK))
+    live = _LiveVenue()
+
+    assert run.reconcile_intents(venue=VENUE, venue_obj=live, home=home, clock=lambda: NOW) == "done"
+
+    assert live.about(hold) == []
+    assert _rows_added(home, hold, before) == [kb_obligations.RESOLVED_KIND]
+    assert _resolution(home, hold) == ("filled", "stop_fill_listed")
+    assert _unresolved(home) == {}
+    assert [a for a in kb_alerts.collect(home, now=NOW) if a.kind == "needs_reconcile"] == []
+
+
 # ---- an order whose mode cannot be read ---------------------------------------------------
 
 NO_READABLE_MODE = {
@@ -400,7 +576,7 @@ def test_an_order_without_a_readable_mode_is_settled_by_no_tick_and_holds_both_m
     )
     assert resolved.code == "order_resolved"
     assert not read_obligations(home).blocks_entries(venue=VENUE, mode=mode)
-    assert venue_obj.about(unknown) == []
+    assert _rows_added(home, unknown, before) == [kb_obligations.OPERATOR_ASSERTION_KIND, kb_obligations.RESOLVED_KIND]
 
 
 # A damaged row whose stored mode is text, but neither "paper" nor "live" as the Outbox writes them.
@@ -430,7 +606,7 @@ def test_an_order_whose_stored_mode_is_neither_paper_nor_live_is_settled_by_no_t
     )
     assert resolved.code == "order_resolved"
     assert _unresolved(home) == {}
-    assert venue_obj.about(unknown) == []
+    assert _rows_added(home, unknown, before) == [kb_obligations.OPERATOR_ASSERTION_KIND, kb_obligations.RESOLVED_KIND]
 
 
 # ---- a tick or a reconcile with no one mode ------------------------------------------------
@@ -526,3 +702,40 @@ def test_reconcile_now_on_a_venue_with_no_run_settles_no_order(home):
     assert venue_obj.about(lost_paper) == []
     assert venue_obj.about(lost_live) == []
     assert {coid: _rows_naming(home, coid) for coid in before} == before
+
+
+def test_reconcile_now_in_a_build_read_only_for_live_state_settles_no_live_order_on_any_venue(home, monkeypatch):
+    """Not even on a venue its marker does not list, whose runs are live and give the settle its mode."""
+    lost_live = _lose(home, mode="live", pack=LIVE_PACK)
+    _arm(home, _armed(home, mode="live", pack=LIVE_PACK))
+    live_marker.raise_marker(home, OTHER_VENUE, {live_marker.REASON_OUTBOX_INTENT})
+    # This build ships paper-only, so it cannot manage the live state the marker records.
+    monkeypatch.setattr(release_policy, "PAPER_ONLY_RELEASE", True)
+    guard = live_marker.guard(home)
+    assert guard.blocked and not guard.covers(VENUE), "the marker does not list this venue: no read-only refusal"
+    before = _rows_naming(home, lost_live)
+    live = _LiveVenue()
+
+    assert run.reconcile_intents(venue=VENUE, venue_obj=live, home=home, clock=lambda: NOW) == "done"
+
+    assert live.about(lost_live) == []
+    assert _rows_naming(home, lost_live) == before
+    assert _unresolved(home) == {lost_live: "live"}
+
+
+# A config.json that names no run, because it cannot be decoded.
+UNDECODABLE_CONFIG = {"not_json": b'{"armed": [', "not_utf8": b'{"armed": [\xff]}'}
+
+
+@pytest.mark.parametrize("raw", sorted(UNDECODABLE_CONFIG))
+def test_reconcile_now_with_a_config_it_cannot_decode_settles_no_order(home, raw):
+    lost_paper = _lose(home, mode="paper", pack=PAPER_PACK)
+    config_path(home).write_bytes(UNDECODABLE_CONFIG[raw])
+    before = _rows_naming(home, lost_paper)
+    paper = _PaperVenue(home)
+
+    assert run.reconcile_intents(venue=VENUE, venue_obj=paper, home=home, clock=lambda: NOW) == "done"
+
+    assert paper.about(lost_paper) == []
+    assert _rows_naming(home, lost_paper) == before
+    assert _unresolved(home) == {lost_paper: "paper"}

@@ -773,8 +773,8 @@ def tick(
         snap = venue_obj.snapshot()
         # Settle durable intents from venue evidence before any new decision,
         # independent of signals, bars or which packs are armed now, but only
-        # those of the mode the armed packs share: the venue's evidence is
-        # that mode's.
+        # those of the mode the armed packs share: the caller is to pass that
+        # mode's venue (``_settling_mode``).
         stops_seen = _resolve_obligations(
             home,
             venue=venue,
@@ -1732,8 +1732,10 @@ def reconcile_intents(*, venue: str, venue_obj: Any, home: Path | None = None, c
     when a tick holds the lock, otherwise ``"done"``. It never sends orders.
 
     As the tick does, it settles only the intents of the one mode the venue's
-    arms share (``_settling_mode``): ``venue_obj`` is that mode's venue. With
-    no arm on the venue, or arms of both modes, it settles nothing.
+    arms share (``_settling_mode``), from ``venue_obj``'s evidence. That
+    ``venue_obj`` is that mode's venue is the caller's to guarantee: nothing
+    here checks it. With no arm on the venue (a config that cannot be decoded
+    names none), or arms of both modes, it settles nothing.
 
     Returns ``"read_only"``, before the lock and any venue call, when the
     venue holds live state this build cannot manage (``storage.live_marker``).
@@ -1749,7 +1751,13 @@ def reconcile_intents(*, venue: str, venue_obj: Any, home: Path | None = None, c
         return "busy"
     try:
         now = clock() if clock is not None else _now_seconds()
-        armed = [a for a in kb_config.load_config(home).armed if a.venue == venue]
+        try:
+            config = kb_config.load_config(home)
+        except UnicodeDecodeError:
+            # Bytes that are not text name no arm, as a config that is not JSON
+            # does (``load_config``): no mode, so nothing is settled.
+            config = kb_config.Config()
+        armed = [a for a in config.armed if a.venue == venue]
         _resolve_obligations(
             home,
             venue=venue,
@@ -2873,6 +2881,10 @@ def _settling_mode(armed: list[kb_config.ArmedPack]) -> str | None:
     so its authoritative ``absent`` proves nothing about one, and a live venue
     never saw a paper order. Arms of both modes (``cli`` refuses to tick them),
     or no arm at all, share no mode: ``None``, and nothing is settled.
+
+    This is the mode of ``armed``, not of the venue object the settle reads.
+    That the caller's ``venue_obj`` is this mode's venue is the caller's to
+    guarantee; nothing here can check it.
     """
     modes = {a.mode for a in armed}
     return next(iter(modes)) if len(modes) == 1 else None
@@ -2891,12 +2903,14 @@ def _resolve_obligations(
 ) -> dict[str, OrderOutcome]:
     """Record evidence for each unresolved intent of ``mode`` on ``venue`` and retire what it settles.
 
-    Only intents whose Outbox record stores ``mode`` are considered:
-    ``venue_obj``'s evidence is that mode's (``_settling_mode``). Every other
-    intent is left as it is, with no lookup and no write: another mode's, one
-    whose record has no readable mode (it may be either mode's), and every
-    intent when ``mode`` is ``None``. Another mode's intent waits for its own
-    mode's tick; one with no readable mode waits for the operator.
+    Only intents whose Outbox record stores ``mode`` are considered, since
+    ``venue_obj``'s evidence can be only one mode's. That ``venue_obj`` is
+    ``mode``'s venue is the caller's to guarantee (``_settling_mode``); nothing
+    here checks it. Every other intent is left as it is, with no lookup and no
+    write: another mode's, one whose record has no readable mode (it may be
+    either mode's), and every intent when ``mode`` is ``None``. Another mode's
+    intent waits for its own mode's tick; one with no readable mode waits for
+    the operator.
 
     ``paper_intents_only`` (a build that cannot manage the home's live state) leaves
     every intent that is not a paper intent as it is: no lookup, no write.
@@ -2944,7 +2958,10 @@ def _resolve_obligations(
             # The stop's record is final and no lookup adds to it: the hold
             # settles once the journal has debited fills naming the stop, by
             # id, for all it holds (``_unlisted_stop_listed``). Otherwise it
-            # stays audited, once, for the operator.
+            # stays audited, once, for the operator. Only a settle of the
+            # hold's own mode gets here (the mode filter above): another
+            # mode's hold is left for a tick of its own mode or the operator,
+            # even when the journal already explains it.
             listed = _unlisted_stop_listed(home, intent)
             if listed is not None and listed[2] >= listed[1]:
                 kb_obligations.record_resolution(
