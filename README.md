@@ -12,6 +12,10 @@ Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 
 ## Install
 
+To try the code in this repository, [build and start the workstation](docs/cli.md#build-from-source),
+then follow [your first run](docs/getting-started.md#your-first-run). The site
+installers below download the published build, which may differ from this checkout.
+
 The [installation guide](https://krellbot.dev/docs/install) lists the supported processors for each operating system. Minimal Linux images need CA certificates,
 curl and unzip first.
 
