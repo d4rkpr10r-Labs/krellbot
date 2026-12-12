@@ -1,0 +1,91 @@
+name: Live trading problem
+description: A live run did something you did not expect, or a live order's outcome is unclear.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public: anyone can read it.
+
+        **Never paste an exchange API key, a secret, a session token, a licence key or an exchange account id.** Order ids are safe to share. Keys never are.
+
+        **First, check whether your build allows live trading.** Open **Settings → Paper & safety**. If it says the release is paper-only, your build refuses every live order, whatever keys or settings you have, and a live control refusing is expected. If something else is wrong, use the **Bug report** form.
+
+        **A security problem** (a key that could leak, a way past the live gate) does not belong in a public issue. Report it privately from this repository's [Security](../security) tab, with **Report a vulnerability**.
+
+        [docs/live-trading.md](../blob/main/docs/live-trading.md) explains how live runs, stops and unresolved orders work.
+
+  - type: input
+    id: version
+    attributes:
+      label: Krellbot version
+      description: Open **Settings → About** and copy the **Version** line. Add the **Channel** and **Source commit** lines if they are shown.
+      placeholder: "Version, Channel and Source commit"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: venue
+    attributes:
+      label: Exchange
+      options:
+        - Kraken
+        - Coinbase
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: market
+    attributes:
+      label: Market
+      description: The pair the run trades, as the workstation shows it.
+      placeholder: "BTC/USD"
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What the run did
+      description: What you expected the run to do, what it did instead, and roughly when (with your time zone). Copy any alert or message word for word.
+    validations:
+      required: true
+
+  - type: textarea
+    id: journal-rows
+    attributes:
+      label: Journal rows
+      description: |
+        Open **More → Operations** and expand **Journal** (under Advanced). Set **Mode** to **Live** and **Show** to a range that covers the problem, then copy the rows around that time as text. Times there are in UTC.
+
+        Do not attach a home backup: it holds your whole Krellbot home.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: order-ids
+    attributes:
+      label: Order ids
+      description: |
+        The order id your exchange shows for each order involved, from the exchange's own order history. If **More → Operations → Unresolved orders** lists an order, add its client order ID too.
+
+        Order ids are safe to share. Do not include your account id, account name or email.
+    validations:
+      required: true
+
+  - type: textarea
+    id: exchange-side
+    attributes:
+      label: What the exchange shows
+      description: For each order, what your exchange's order history says happened (filled, partly filled, cancelled, open) and the quantity. Leave out balances you do not want to share.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: no-secrets
+    attributes:
+      label: Before you submit
+      options:
+        - label: I have read everything I am sharing here, and it holds no key, secret, session token, licence key or exchange account id.
+          required: true

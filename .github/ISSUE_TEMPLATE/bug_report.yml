@@ -1,0 +1,91 @@
+name: Bug report
+description: Something in Krellbot does not work as it should.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. This issue is public: anyone can read it.
+
+        **Never paste an exchange API key, a secret, a session token, an AI key, a licence key or an exchange account id**, here, in a log or in a screenshot.
+
+        **A security problem** (a key that could leak, a way past the live gate, a way into the workstation from another site or computer) does not belong in a public issue. Report it privately from this repository's [Security](../security) tab, with **Report a vulnerability**, as [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md#before-you-start) says.
+
+        A problem with a live run? Use the **Live trading problem** form instead.
+
+  - type: input
+    id: version
+    attributes:
+      label: Krellbot version
+      description: Open **Settings → About** and copy the **Version** line. Add the **Channel** and **Source commit** lines if they are shown.
+      placeholder: "v0.9.7, Prerelease"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Windows
+        - Linux
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: os-version
+    attributes:
+      label: Operating system version
+      placeholder: "macOS 15.2 on Apple silicon"
+    validations:
+      required: false
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you did, one step per line, starting from the screen you were on.
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+      description: Copy any message the workstation showed, word for word. A screenshot helps too, once you have checked it shows no key or account id.
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostic-report
+    attributes:
+      label: Diagnostic report
+      description: |
+        Open **Settings → This computer**, find **Diagnostic report** and press **Prepare report**. Read the preview, then press **Download report** and attach `krellbot-diagnostic-report.json` here, or paste its contents.
+
+        The report holds your build, your operating system, the scheduler's status and your recent paper checks (time, exchange, pair and outcome). It holds no keys, no balances and no file paths. It also holds, word for word, whatever you typed under **What happened?**, so read that part before you share it.
+
+        If the workstation will not open at all, run `krellbot doctor` in a terminal and paste what it prints.
+      placeholder: Attach the file or paste the report here.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: no-secrets
+    attributes:
+      label: Before you submit
+      options:
+        - label: I have read everything I am sharing here, and it holds no key, secret, session token, licence key or exchange account id.
+          required: true
