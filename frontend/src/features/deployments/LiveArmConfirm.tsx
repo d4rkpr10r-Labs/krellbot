@@ -39,6 +39,7 @@ import {
   UNVERIFIED_RELEASE_MESSAGE,
 } from "../../release/releaseCopy";
 import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
+import { whenSessionReady } from "../../api/sessionReady";
 import { getCsrf } from "../../session";
 import "./LiveArmConfirm.signal.css";
 
@@ -81,6 +82,8 @@ export type LiveArmConfirmProps = {
 };
 
 async function defaultLoadAuth(): Promise<LiveArmConfirmAuthView> {
+  // A deep link mounts Deploy before the page's session is up: the read waits for it.
+  await whenSessionReady();
   const response = await fetch("/api/v1/operations/live-authorization", {
     method: "GET",
     credentials: "include",
