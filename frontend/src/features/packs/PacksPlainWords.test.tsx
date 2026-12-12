@@ -9,6 +9,9 @@
  *   second amount in any currency form;
  * - no "fake processor in CI", "ed25519", "SKU" or "packs/catalog" in the
  *   text, an `aria-label`, a `placeholder` or an `alt`;
+ * - the catalogue says paid packs come with the subscription and, beside
+ *   the paid rows, that a row's Checkout is a separate checkout for that one
+ *   pack, not the subscription;
  * - the refund copy says it covers packs bought with Checkout, not the
  *   subscription, and names no refund window.
  *
@@ -381,6 +384,40 @@ describe("Packs in plain words", () => {
     ).toBe(
       `${LANES.krellbot}Strategy packs Krellbot maintains and signs. Free ones cost nothing; paid ones come with the subscription.`,
     );
+  });
+
+  it("tells the subscription, at the one price, apart from a paid row's Checkout for that one pack", async () => {
+    const view = await renderPacks();
+    const catalogue = screen.getByRole("region", { name: LANES.krellbot });
+
+    expect(within(catalogue).getByTestId("pack-catalogue-subscription").textContent).toBe(
+      "Free packs cost nothing. Paid packs come with the Krellbot packs subscription: $39 a month.",
+    );
+    const note = within(catalogue).getByTestId("pack-catalogue-checkout-note");
+    expect(note.textContent).toBe(
+      "Checkout on a paid row is not the subscription. It is a checkout for that one pack on its own, and it shows on every paid row, subscribers included.",
+    );
+
+    // The paid row below the note shows the Checkout button the note explains.
+    const paidRow = within(catalogue).getByTestId("pack-catalogue-row-paid-triple-stack");
+    const checkout = within(paidRow).getByRole("button", { name: "Checkout" });
+    expect(checkout.getAttribute("data-testid")).toBe("pack-catalogue-checkout-paid-triple-stack");
+    expect(note.compareDocumentPosition(paidRow) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+
+    // Both sentences are on screen, and the subscription's is the only price.
+    const shown = visibleText(view);
+    expect(shown).toContain(note.textContent ?? "");
+    expect(shown).toContain(SUBSCRIPTION_PRICE);
+    expect(amountsIn(shown)).toEqual(["$39"]);
+  });
+
+  it("explains a row's Checkout only when the catalogue lists a paid row", async () => {
+    await renderPacks({ listCatalogue: vi.fn(async () => catalogue([FREE_PACK])) });
+    expect(screen.queryByTestId("pack-catalogue-checkout-note")).toBeNull();
+    cleanup();
+
+    await renderPacks({ listCatalogue: vi.fn(async () => catalogue([])) });
+    expect(screen.queryByTestId("pack-catalogue-checkout-note")).toBeNull();
   });
 
   it("says community packs are free, not reviewed or signed by Krellbot, and to read one before installing it", async () => {
@@ -1109,6 +1146,17 @@ describe("Settings → Trust & billing in plain words", () => {
     section = renderTrust({ sessionPending: true });
     expect(within(section).getByTestId("entitlements-loading")).toBeTruthy();
     expectPlainWords(section);
+  });
+
+  it("says the activation key comes with the subscription and refreshes the license and the library", async () => {
+    const section = renderTrust();
+    await within(section).findByTestId("entitlements-rules");
+    const helper = within(section)
+      .getByTestId("pack-library-redeem")
+      .querySelector(".kbot-pack-library__redeem-helper")?.textContent;
+    expect(helper).toBe(
+      "Redeem the activation key from your Krellbot packs subscription to refresh the license and the pack library on this machine. The key is never stored or echoed.",
+    );
   });
 
   it("says a refund covers a pack bought with Checkout, not the subscription, and names no refund window", async () => {

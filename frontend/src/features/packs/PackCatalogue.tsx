@@ -200,6 +200,7 @@ export function PackCatalogue({
 
   const packs = document?.packs ?? [];
   const hasLaunchFamily = packs.some((pack) => isLaunchPackFamilySku(pack.id));
+  const hasPaidRow = packs.some((pack) => pack.tier === "paid");
 
   return (
     <section
@@ -237,6 +238,19 @@ export function PackCatalogue({
         Free packs cost nothing. Paid packs come with the Krellbot packs
         subscription: {SUBSCRIPTION_PRICE}.
       </p>
+      {hasPaidRow ? (
+        // A row's Checkout starts a checkout for that one SKU and never
+        // writes the license (application/checkout.py, start_checkout), and
+        // rows look the same with or without a license.
+        <p
+          className="kbot-pack-catalogue__helper"
+          data-testid="pack-catalogue-checkout-note"
+        >
+          Checkout on a paid row is not the subscription. It is a checkout
+          for that one pack on its own, and it shows on every paid row,
+          subscribers included.
+        </p>
+      ) : null}
       {hasLaunchFamily ? (
         <p
           className="kbot-pack-catalogue__helper"
