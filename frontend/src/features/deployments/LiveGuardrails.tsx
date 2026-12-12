@@ -29,6 +29,7 @@ import {
   QUALIFIED_LIVE_VENUES,
   type QualifiedLiveVenue,
 } from "../../markets/qualifiedLiveVenues";
+import { whenSessionReady } from "../../api/sessionReady";
 import { getCsrf } from "../../session";
 import { RELEASE_RAIL_LABELS } from "../../release/releaseCopy";
 import { guardrailCodeSentence } from "./preflightCodeLabel";
@@ -100,6 +101,8 @@ export type LiveGuardrailsProps = {
 };
 
 async function defaultGet(venue: string, revisionId: string): Promise<LiveGuardrailsView> {
+  // A deep link mounts Deploy before the page's session is up: the read waits for it.
+  await whenSessionReady();
   const params = new URLSearchParams({ venue });
   if (revisionId.trim() !== "") {
     params.set("revision_id", revisionId.trim());
