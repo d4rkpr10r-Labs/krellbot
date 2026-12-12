@@ -1,0 +1,957 @@
+"""A live snapshot never reads a partial reply as empty.
+
+``snapshot()`` is the account read every live tick and close starts from:
+balances, open orders and recent fills, three lists each venue answers
+separately. A reply that does not carry its list, carries it as another type,
+lists a row the adapter cannot read, or gives an amount that is not a finite
+number, is a snapshot krellbot cannot read. ``snapshot()`` raises, and nothing
+is decided from it: no such reply reads as an empty list, or as the list
+without that row, so a resting stop never reads as missing, nor base the
+account holds as none.
+
+* Kraken: Get Account Balance's ``result``, Get Open Orders' ``open`` and Get
+  Trades History's ``trades``, each an object.
+* Coinbase: List Accounts' ``accounts``, List Orders' ``orders`` and List
+  Fills' ``fills``, each a list. The snapshot reads List Orders for
+  ``order_status=OPEN`` page by page while ``has_next`` is true, and refuses
+  a page that does not say whether the list goes on, one that goes on without
+  a ``cursor`` or with a ``cursor`` an earlier page gave, and a list that
+  still goes on after five pages.
+
+A tick stops on the refusal before anything is sent, journaled or saved, and
+releases its lock; a close answers ``venue_unavailable`` before it reads,
+cancels or sells anything else. An empty list still reads as empty, and a
+healthy reply reads exactly as before, with one request per list (per page,
+for List Orders). The read of the arm's own stops refuses a repeated
+``cursor`` at the page that repeats it, as the snapshot does.
+
+The adapters run over fake transports that answer as the venues document:
+nothing reaches the network, the keys are fakes, the keyring is the fake one
+and ``KRELLBOT_HOME`` is a temporary directory. The release gate is patched
+in-process (``live_capable_release``); ``PAPER_ONLY_RELEASE`` stays True.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+import urllib.parse
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from fakes.fake_coinbase import FakeCoinbaseTransport, order_record
+from fakes.fake_coinbase import RecordedCall as CoinbaseCall
+from fakes.fake_kraken import FakeKrakenTransport, order_info
+from fakes.fake_kraken import RecordedCall as KrakenCall
+from fakes.live_grant import write_grant
+
+from krellbot import journal as kb_journal
+from krellbot import run
+from krellbot.config import ArmedPack, Config, save_config
+from krellbot.pack.model import Candle
+from krellbot.run.lock import TickLock
+from krellbot.run.reconcile import OwnershipIdentity, project_ownership
+from krellbot.storage.database import OperationalStore
+from krellbot.venues.base import Balance, Fill, OpenOrder, Truth
+from krellbot.venues.coinbase import BASE_URL as COINBASE_URL
+from krellbot.venues.coinbase import CoinbaseVenue
+from krellbot.venues.kraken import KrakenVenue
+
+PACK = "partial-snapshot"
+VERSION = "1.0.0"
+H = 3_600_000
+ENTRY_BAR = 2 * H
+NOW = 1_700_000_000
+QTY = Decimal(5)  # what the arm bought at ENTRY_BAR; its stop rests for all of it
+HOLD = ("10", "10", "12", "13")  # the pack enters on bar 2; bar 3 neither enters nor exits
+
+FIXTURES = Path(__file__).parent / "fixtures" / "venues"
+
+KRAKEN_KEY = "FAKE_KEY_FOR_KRAKEN_TESTS"
+KRAKEN_SECRET = "kQH5HW/8p1uGOVjbgWA7FunAmGO8lsSUXNsu3eow76sz84Q18fWxnyRzBHCd3pd5nE9qa99HAZtuZuj6F1huXg=="
+COINBASE_KEY = "organizations/fake-org/apiKeys/fake-coinbase-key-001"
+COINBASE_SECRET = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXA=="
+
+
+def _documented(venue: str, name: str) -> object:
+    """A documented response body from the venue fixtures; the first line is its provenance."""
+    lines = (FIXTURES / venue / f"{name}.json").read_text(encoding="utf-8").splitlines()
+    assert lines[0].startswith("#")
+    return json.loads("\n".join(lines[1:]))
+
+
+def _coid(venue: str, pair: str, intent: str, bar_ts: int) -> str:
+    return run.coid_for(pack_id=PACK, pack_version=VERSION, venue=venue, pair=pair, bar_ts=bar_ts, intent=intent)
+
+
+def _bars(closes: tuple[str, ...]) -> list[Candle]:
+    return [
+        Candle(
+            ts_ms=i * H, open=Decimal(c), high=Decimal(c) + 1, low=Decimal(c) - 1, close=Decimal(c), volume=Decimal(100)
+        )
+        for i, c in enumerate(closes)
+    ]
+
+
+# ---- Kraken, as documented ---------------------------------------------------------------
+
+K_PAIR, K_BASE = "SUIUSD", "SUI"
+K_ENTRY = _coid("kraken", K_PAIR, "entry", ENTRY_BAR)
+K_ENTRY_TXID = "OENTRY-AAAAA-BBBBBB"  # the arm's entry
+K_ARM_STOP = "OSTOPA-AAAAA-BBBBBB"  # the entry's conditional close: the arm's stop
+K_HAND = "OHAND1-AAAAA-BBBBBB"  # a stop the person placed by hand
+K_TRADE = "TENTRY-AAAAA-BBBBBB"  # the entry's trade
+K_ENDPOINTS = {"balances": "Balance", "open_orders": "OpenOrders", "recent_fills": "TradesHistory"}
+K_READS = ["Balance", "OpenOrders", "TradesHistory"]  # what the snapshot posts first, in this order
+
+
+def _kraken_stop(vol: str, stopprice: str, *, refid: str | None) -> dict:
+    """One resting stop-loss sell as Get Open Orders documents it, nothing executed yet."""
+    return order_info(
+        vol=vol,
+        vol_exec="0.00000000",
+        status="open",
+        pair=K_PAIR,
+        side="sell",
+        ordertype="stop-loss",
+        stopprice=stopprice,
+        refid=refid,
+    )
+
+
+def _kraken_trade(**fields: object) -> dict:
+    """The entry's Get Trades History row, with ``fields`` changed."""
+    return {
+        "ordertxid": K_ENTRY_TXID,
+        "postxid": "TKH2SE-M7IF5-CFI7LT",
+        "pair": K_PAIR,
+        "time": 1_699_999_000.25,
+        "type": "buy",
+        "ordertype": "market",
+        "price": "12.0000",
+        "cost": "60.00000",
+        "fee": "0.12000",
+        "vol": "5.00000000",
+        "margin": "0.00000",
+        "misc": "",
+        **fields,
+    }
+
+
+def _kraken_open(arm_stop: object) -> dict:
+    """Get Open Orders listing ``arm_stop`` for the arm's stop, beside the person's stop."""
+    hand = _kraken_stop("40.00000000", "5.0000", refid=None)
+    return {"error": [], "result": {"open": {K_ARM_STOP: arm_stop, K_HAND: hand}}}
+
+
+def _kraken_trades(row: object | None = None) -> dict:
+    """Get Trades History listing ``row`` for the entry's trade, or no trade without one."""
+    trades = {} if row is None else {K_TRADE: row}
+    return {"error": [], "result": {"trades": trades, "count": len(trades)}}
+
+
+def _kraken_replies(*, trades: bool) -> dict[str, object]:
+    """The healthy account, by endpoint: the arm owns QTY of the base beside 100 that are the person's."""
+    return {
+        "Balance": {"error": [], "result": {"ZUSD": "1000.0000", K_BASE: "105.00000000"}},
+        "OpenOrders": _kraken_open(_kraken_stop("5.00000000", "6.0000", refid=K_ENTRY_TXID)),
+        "TradesHistory": _kraken_trades(_kraken_trade()) if trades else _kraken_trades(),
+    }
+
+
+class _KrakenClock:
+    """Epoch-microsecond clock that only moves on ``sleep``: Kraken's call spacing never waits."""
+
+    def __init__(self) -> None:
+        self.us = 1_700_000_000_000_000
+
+    def now(self) -> int:
+        return self.us
+
+    def sleep(self, seconds: float) -> None:
+        self.us += round(seconds * 1_000_000)
+
+
+class _KrakenAccount(FakeKrakenTransport):
+    """A Kraken account as documented: the arm's entry and its stop, beside a stop the person placed.
+
+    Get Account Balance, Get Open Orders and Get Trades History answer
+    ``replies``: the healthy account, unless a test swaps one for the shape
+    under test. Query Orders Info shows the entry by the txid its trade
+    names. Every other call answers as ``FakeKrakenTransport`` does. All are
+    recorded.
+    """
+
+    venue, pair, entry = "kraken", K_PAIR, K_ENTRY
+
+    def __init__(self, *, trades: bool = True) -> None:
+        super().__init__(
+            asset_pairs={K_PAIR: {"ordermin": "0.01", "costmin": "0.5", "lot_decimals": 5, "pair_decimals": 4}},
+            ticker_last="13",
+        )
+        self.replies = _kraken_replies(trades=trades)
+        self.orders = {
+            K_ENTRY_TXID: order_info(
+                vol="5.00000000", vol_exec="5.00000000", status="closed", pair=K_PAIR, side="buy", cl_ord_id=K_ENTRY
+            )
+        }
+
+    def post(self, url: str, form: dict[str, str], headers: dict[str, str]) -> object:
+        endpoint = url.rsplit("/", 1)[-1]
+        if endpoint not in {*self.replies, "QueryOrders"}:
+            return super().post(url, form, headers)
+        self.calls.append(KrakenCall(url=url, form=dict(form), headers=dict(headers)))
+        if endpoint == "QueryOrders":
+            asked = str(form.get("txid", "")).split(",")
+            return {
+                "error": [],
+                "result": {txid: copy.deepcopy(self.orders[txid]) for txid in asked if txid in self.orders},
+            }
+        return copy.deepcopy(self.replies[endpoint])
+
+    def adapter(self, home: Path) -> KrakenVenue:
+        clock = _KrakenClock()
+        return KrakenVenue(KRAKEN_KEY, KRAKEN_SECRET, self, now_ms=clock.now, home=home, sleep=clock.sleep)
+
+    def swap(self, listed: str, reply: object) -> None:
+        self.replies[K_ENDPOINTS[listed]] = reply
+
+    def requests(self) -> list[str]:
+        """Each private call made, by endpoint."""
+        return [call.url.rsplit("/", 1)[-1] for call in self.calls]
+
+    def snapshot_reads(self, reads: int) -> list[str]:
+        return K_READS[:reads]
+
+
+# ---- Coinbase, as documented -------------------------------------------------------------
+
+C_PAIR, C_BASE = "BTC-USD", "BTC"
+C_ENTRY = _coid("coinbase", C_PAIR, "entry", ENTRY_BAR)
+C_ACCOUNTS = "/api/v3/brokerage/accounts"
+C_LIST_ORDERS = "/api/v3/brokerage/orders/historical/batch"
+C_OPEN = f"{C_LIST_ORDERS}?order_status=OPEN"
+C_FILLS_PATH = "/api/v3/brokerage/orders/historical/fills"
+C_FILLS = f"{C_FILLS_PATH}?limit=50"
+C_REPLIES = {"balances": "accounts", "open_orders": "orders", "recent_fills": "fills"}
+C_READS = [f"GET {C_ACCOUNTS}", f"GET {C_OPEN}", f"GET {C_FILLS}"]  # the snapshot's reads, in this order
+C_LOOKUP = f"GET {C_LIST_ORDERS}?order_ids={urllib.parse.quote(f'order-{C_ENTRY}', safe='')}"
+
+
+def _coinbase_account(currency: str, available: str, hold: str) -> dict:
+    """One List Accounts ``accounts[]`` row as documented."""
+    return {
+        "uuid": f"account-{currency.lower()}",
+        "name": f"{currency} Wallet",
+        "currency": currency,
+        "available_balance": {"value": available, "currency": currency},
+        "hold": {"value": hold, "currency": currency},
+        "active": True,
+        "ready": True,
+    }
+
+
+def _accounts(*rows: object) -> dict:
+    return {"accounts": list(rows), "has_next": False, "cursor": "", "size": len(rows)}
+
+
+def _coinbase_stop(client_order_id: str, base_size: str, stop_price: str) -> dict:
+    """One resting stop as List Orders documents it: OPEN, nothing executed yet."""
+    return order_record(
+        client_order_id=client_order_id,
+        status="OPEN",
+        filled_size="0",
+        base_size=base_size,
+        product_id=C_PAIR,
+        side="SELL",
+        stop_price=stop_price,
+    )
+
+
+def _arm_stop(base_size: str = "5") -> dict:
+    """The entry's protective stop: ``<entry coid>_stop``."""
+    return _coinbase_stop(f"{C_ENTRY}_stop", base_size, "6.00")
+
+
+def _hand_stop() -> dict:
+    return _coinbase_stop("my-own-stop", "40", "5.00")
+
+
+def _person_stops(count: int) -> list[dict]:
+    return [_coinbase_stop(f"person-stop-{n}", "1", "5.00") for n in range(count)]
+
+
+def _orders_page(rows: list, *, cursor: str = "") -> dict:
+    """One List Orders page: ``has_next`` is true exactly when it gives a ``cursor``."""
+    return {"orders": rows, "sequence": "0", "has_next": bool(cursor), "cursor": cursor}
+
+
+def _coinbase_fill(**fields: object) -> dict:
+    """The entry's List Fills row, which names its order by ``order_id`` only, with ``fields`` changed."""
+    return {
+        "entry_id": "fill-entry",
+        "trade_id": "trade-entry",
+        "order_id": f"order-{C_ENTRY}",
+        "trade_time": "2026-11-26T10:00:00Z",
+        "trade_type": "FILL",
+        "price": "12.00",
+        "size": "5",
+        "commission": "0.06",
+        "product_id": C_PAIR,
+        "sequence_timestamp": "2026-11-26T10:00:00.000001Z",
+        "liquidity_indicator": "TAKER",
+        "size_in_quote": False,
+        "user_id": "docs-user",
+        "side": "BUY",
+        **fields,
+    }
+
+
+def _coinbase_replies(*, fills: bool) -> dict[str, object]:
+    """The healthy account, by list: the arm's QTY is held for its stop beside 100 that are the person's."""
+    return {
+        "accounts": _accounts(_coinbase_account("USD", "1000.00", "0"), _coinbase_account(C_BASE, "100", "5")),
+        "orders": _orders_page([_arm_stop(), _hand_stop()]),
+        "fills": {"fills": [_coinbase_fill()] if fills else [], "cursor": ""},
+    }
+
+
+class _CoinbaseAccount(FakeCoinbaseTransport):
+    """A Coinbase account as documented: the arm's entry and its stop, beside a stop the person placed.
+
+    List Accounts, List Fills and the snapshot's List Orders read
+    (``order_status=OPEN``) answer ``replies``: the healthy account, unless a
+    test swaps one for the shape under test. With ``open_pages`` that List
+    Orders read answers those pages in turn, one per request; an exception
+    among them is raised as a failed request raises. The read of the
+    product's resting orders (``own_stops``) lists what the snapshot's read
+    does, or, with ``stop_pages``, answers those pages the same way. Reading
+    past the last page served fails the test. List Orders through
+    ``order_ids`` shows the entry's record. Every other call answers as
+    ``FakeCoinbaseTransport`` does. All are recorded.
+    """
+
+    venue, pair, entry = "coinbase", C_PAIR, C_ENTRY
+
+    def __init__(self, *, fills: bool = True) -> None:
+        super().__init__()
+        self.replies = _coinbase_replies(fills=fills)
+        self.open_pages: list[object] | None = None
+        self.stop_pages: list[object] | None = None
+        self.records = {
+            f"order-{C_ENTRY}": order_record(
+                client_order_id=C_ENTRY, status="FILLED", filled_size="5", base_size="5", product_id=C_PAIR
+            )
+        }
+        self._served = {"open": 0, "stops": 0}
+
+    def get(self, url: str, headers: dict[str, str]) -> object:
+        split = urllib.parse.urlsplit(url)
+        query = urllib.parse.parse_qs(split.query)
+        if split.path == C_ACCOUNTS:
+            kind = "accounts"
+        elif split.path == C_FILLS_PATH:
+            kind = "fills"
+        elif split.path == C_LIST_ORDERS:
+            kind = "records" if "order_ids" in query else "stops" if "product_ids" in query else "orders"
+        else:
+            return super().get(url, headers)
+        self.calls.append(CoinbaseCall(method="GET", url=url, headers=dict(headers)))
+        reply = self._reply(kind, query)
+        if isinstance(reply, BaseException):
+            raise reply
+        return copy.deepcopy(reply)
+
+    def _reply(self, kind: str, query: dict[str, list[str]]) -> object:
+        if kind == "records":
+            return _orders_page([self.records[oid] for oid in query["order_ids"] if oid in self.records])
+        if kind == "stops":
+            return self.replies["orders"] if self.stop_pages is None else self._page("stops", self.stop_pages)
+        if kind == "orders" and self.open_pages is not None:
+            return self._page("open", self.open_pages)
+        return self.replies[kind]
+
+    def _page(self, kind: str, pages: list[object]) -> object:
+        served = self._served[kind]
+        self._served[kind] = served + 1
+        if served >= len(pages):
+            raise AssertionError(f"List Orders was read past the {len(pages)} pages this account lists")
+        return pages[served]
+
+    def adapter(self, home: Path | None = None) -> CoinbaseVenue:
+        del home  # Coinbase keeps nothing under the home
+        return CoinbaseVenue(
+            COINBASE_KEY, COINBASE_SECRET, self, product_id=C_PAIR, now_fn=lambda: NOW, nonce_fn=lambda: "aa" * 16
+        )
+
+    def swap(self, listed: str, reply: object) -> None:
+        self.replies[C_REPLIES[listed]] = reply
+
+    def requests(self) -> list[str]:
+        """Each call made, as ``<method> <path and query>``."""
+        return [f"{call.method} {call.url.removeprefix(COINBASE_URL)}" for call in self.calls]
+
+    def open_reads(self) -> list[str]:
+        return [request for request in self.requests() if request.startswith(f"GET {C_OPEN}")]
+
+    def snapshot_reads(self, reads: int) -> list[str]:
+        return C_READS[:reads]
+
+
+ACCOUNTS = {"kraken": _KrakenAccount, "coinbase": _CoinbaseAccount}
+
+
+# ---- what a healthy account reads as -----------------------------------------------------
+
+
+def _healthy(venue: str) -> Truth:
+    """The healthy account as the snapshot has always read it."""
+    if venue == "kraken":
+        return Truth(
+            balances=[
+                Balance(asset="ZUSD", free=Decimal("1000.0000")),
+                Balance(asset=K_BASE, free=Decimal("105.00000000")),
+            ],
+            open_orders=[
+                OpenOrder(
+                    id=K_ARM_STOP,
+                    coid="",
+                    pair=K_PAIR,
+                    side="sell",
+                    qty=Decimal("5.00000000"),
+                    stop_price=Decimal("6.0000"),
+                    filled_qty=Decimal("0.00000000"),
+                ),
+                OpenOrder(
+                    id=K_HAND,
+                    coid="",
+                    pair=K_PAIR,
+                    side="sell",
+                    qty=Decimal("40.00000000"),
+                    stop_price=Decimal("5.0000"),
+                    filled_qty=Decimal("0.00000000"),
+                ),
+            ],
+            recent_fills=[
+                Fill(
+                    id=K_TRADE,
+                    coid=K_ENTRY_TXID,
+                    pair=K_PAIR,
+                    side="buy",
+                    qty=Decimal("5.00000000"),
+                    price=Decimal("12.0000"),
+                    ts_ms=1_699_999_000_250,
+                    order_coid=K_ENTRY,
+                )
+            ],
+        )
+    return Truth(
+        balances=[
+            Balance(asset="USD", free=Decimal("1000.00"), locked=Decimal(0)),
+            Balance(asset=C_BASE, free=Decimal(100), locked=Decimal(5)),
+        ],
+        open_orders=[
+            OpenOrder(
+                id=f"order-{C_ENTRY}_stop",
+                coid=f"{C_ENTRY}_stop",
+                pair=C_PAIR,
+                side="sell",
+                qty=Decimal(5),
+                stop_price=Decimal("6.00"),
+                filled_qty=Decimal(0),
+            ),
+            OpenOrder(
+                id="order-my-own-stop",
+                coid="my-own-stop",
+                pair=C_PAIR,
+                side="sell",
+                qty=Decimal(40),
+                stop_price=Decimal("5.00"),
+                filled_qty=Decimal(0),
+            ),
+        ],
+        recent_fills=[
+            Fill(
+                id="fill-entry",
+                coid="",
+                pair=C_PAIR,
+                side="buy",
+                qty=Decimal(5),
+                price=Decimal("12.00"),
+                ts_ms=0,
+                order_coid=C_ENTRY,
+            )
+        ],
+    )
+
+
+def _as_read(venue: str, truth: Truth) -> str:
+    """``truth`` to the last digit of every Decimal, to compare two reads.
+
+    A Coinbase fill's ``ts_ms`` is left out: List Fills gives ``trade_time``
+    in RFC 3339, which the adapter does not turn into a time, and that is
+    not what this file pins.
+    """
+    if venue == "coinbase":
+        truth = replace(truth, recent_fills=[replace(fill, ts_ms=0) for fill in truth.recent_fills])
+    return repr(truth)
+
+
+# ---- replies the snapshot cannot read ----------------------------------------------------
+
+K_BALANCE_LIST = "kraken did not return a readable balance list"
+K_BALANCE_ROW = "kraken listed a balance it cannot read"
+K_ORDER_LIST = "kraken did not return a readable open-order list"
+K_ORDER_ROW = "kraken listed an open order it cannot read"
+K_TRADE_LIST = "kraken did not return a readable trade list"
+K_TRADE_ROW = "kraken listed a trade it cannot read"
+C_ACCOUNT_LIST = "coinbase did not return a readable account list"
+C_ACCOUNT_ROW = "coinbase listed an account it cannot read"
+C_ORDER_LIST = "coinbase did not return a readable order list"
+C_ORDER_ROW = "coinbase listed an open order it cannot read"
+C_NO_HAS_NEXT = "coinbase did not say whether the order list goes on"
+C_NO_CURSOR = "coinbase said the order list goes on but gave no cursor"
+C_FILL_LIST = "coinbase did not return a readable fill list"
+C_FILL_ROW = "coinbase listed a fill it cannot read"
+
+
+def _shape(venue: str, listed: str, name: str, reply: object, refusal: str, *, reads: int = 3) -> object:
+    """``reply`` in place of ``listed``'s, refused with ``refusal`` after ``reads`` of the snapshot's reads."""
+    return pytest.param(venue, listed, reply, refusal, reads, id=f"{venue}-{listed}-{name}")
+
+
+def _kraken_shapes() -> list:
+    stop = _kraken_stop("5.00000000", "6.0000", refid=K_ENTRY_TXID)
+    nothing = _documented("kraken", "no_response")
+    return [
+        _shape("kraken", "balances", "missing_list", {"error": []}, K_BALANCE_LIST),
+        _shape("kraken", "balances", "wrong_type", {"error": [], "result": [["ZUSD", "1000.0000"]]}, K_BALANCE_LIST),
+        _shape("kraken", "balances", "error_not_a_list", {"error": "EService:Unavailable"}, K_BALANCE_LIST),
+        _shape("kraken", "balances", "no_body", nothing, K_BALANCE_LIST),
+        _shape(
+            "kraken",
+            "balances",
+            "unreadable_row",
+            {"error": [], "result": {"ZUSD": "1", K_BASE: "lots"}},
+            K_BALANCE_ROW,
+        ),
+        _shape(
+            "kraken", "balances", "non_finite", {"error": [], "result": {"ZUSD": "1", K_BASE: "NaN"}}, K_BALANCE_ROW
+        ),
+        _shape("kraken", "open_orders", "missing_list", {"error": [], "result": {}}, K_ORDER_LIST),
+        _shape("kraken", "open_orders", "wrong_type", {"error": [], "result": {"open": [K_ARM_STOP]}}, K_ORDER_LIST),
+        _shape("kraken", "open_orders", "no_body", nothing, K_ORDER_LIST),
+        _shape("kraken", "open_orders", "row_not_an_object", _kraken_open("open"), K_ORDER_ROW),
+        _shape("kraken", "open_orders", "unreadable_row", _kraken_open({**stop, "vol": None}), K_ORDER_ROW),
+        _shape("kraken", "open_orders", "non_finite", _kraken_open({**stop, "vol": "Infinity"}), K_ORDER_ROW),
+        _shape("kraken", "recent_fills", "missing_list", {"error": [], "result": {"count": 1}}, K_TRADE_LIST),
+        _shape("kraken", "recent_fills", "wrong_type", {"error": [], "result": {"trades": [K_TRADE]}}, K_TRADE_LIST),
+        _shape("kraken", "recent_fills", "no_body", nothing, K_TRADE_LIST),
+        _shape("kraken", "recent_fills", "row_not_an_object", _kraken_trades("buy"), K_TRADE_ROW),
+        _shape("kraken", "recent_fills", "unreadable_row", _kraken_trades(_kraken_trade(vol="five")), K_TRADE_ROW),
+        _shape("kraken", "recent_fills", "non_finite", _kraken_trades(_kraken_trade(price="NaN")), K_TRADE_ROW),
+    ]
+
+
+def _coinbase_shapes() -> list:
+    usd = _coinbase_account("USD", "1000.00", "0")
+    error, nothing = _documented("coinbase", "rate_limit"), _documented("coinbase", "no_response")
+    stops = [_arm_stop(), _hand_stop()]
+    # A List Orders page the snapshot refuses is refused before List Fills is read.
+    page = {"reads": 2}
+    return [
+        _shape("coinbase", "balances", "missing_list", {"has_next": False, "cursor": "", "size": 0}, C_ACCOUNT_LIST),
+        _shape("coinbase", "balances", "wrong_type", {"accounts": {"USD": usd}, "size": 1}, C_ACCOUNT_LIST),
+        _shape("coinbase", "balances", "error_body", error, C_ACCOUNT_LIST),
+        _shape("coinbase", "balances", "no_body", nothing, C_ACCOUNT_LIST),
+        _shape("coinbase", "balances", "row_not_an_object", _accounts(usd, C_BASE), C_ACCOUNT_ROW),
+        _shape(
+            "coinbase",
+            "balances",
+            "unreadable_row",
+            _accounts(usd, _coinbase_account(C_BASE, "lots", "5")),
+            C_ACCOUNT_ROW,
+        ),
+        _shape(
+            "coinbase", "balances", "non_finite", _accounts(usd, _coinbase_account(C_BASE, "NaN", "5")), C_ACCOUNT_ROW
+        ),
+        _shape("coinbase", "open_orders", "missing_list", {"has_next": False, "cursor": ""}, C_ORDER_LIST, **page),
+        _shape(
+            "coinbase",
+            "open_orders",
+            "wrong_type",
+            {"orders": {"o": stops[0]}, "has_next": False},
+            C_ORDER_LIST,
+            **page,
+        ),
+        _shape("coinbase", "open_orders", "error_body", error, C_ORDER_LIST, **page),
+        _shape("coinbase", "open_orders", "no_body", nothing, C_ORDER_LIST, **page),
+        _shape(
+            "coinbase", "open_orders", "row_not_an_object", _orders_page(["order-1", stops[1]]), C_ORDER_LIST, **page
+        ),
+        _shape("coinbase", "open_orders", "no_has_next", {"orders": stops, "cursor": ""}, C_NO_HAS_NEXT, **page),
+        _shape(
+            "coinbase",
+            "open_orders",
+            "has_next_without_cursor",
+            {"orders": stops, "has_next": True},
+            C_NO_CURSOR,
+            **page,
+        ),
+        _shape("coinbase", "open_orders", "unreadable_row", _orders_page([_arm_stop("lots"), stops[1]]), C_ORDER_ROW),
+        _shape("coinbase", "open_orders", "non_finite", _orders_page([_arm_stop("Infinity"), stops[1]]), C_ORDER_ROW),
+        _shape("coinbase", "recent_fills", "missing_list", {"cursor": ""}, C_FILL_LIST),
+        _shape("coinbase", "recent_fills", "wrong_type", {"fills": {"fill-entry": _coinbase_fill()}}, C_FILL_LIST),
+        _shape("coinbase", "recent_fills", "error_body", error, C_FILL_LIST),
+        _shape("coinbase", "recent_fills", "no_body", nothing, C_FILL_LIST),
+        _shape("coinbase", "recent_fills", "row_not_an_object", {"fills": ["fill-entry"], "cursor": ""}, C_FILL_ROW),
+        _shape("coinbase", "recent_fills", "unreadable_row", {"fills": [_coinbase_fill(size="lots")]}, C_FILL_ROW),
+        _shape("coinbase", "recent_fills", "non_finite", {"fills": [_coinbase_fill(price="NaN")]}, C_FILL_ROW),
+    ]
+
+
+SHAPES = pytest.mark.parametrize(
+    ("venue", "listed", "reply", "refusal", "reads"), _kraken_shapes() + _coinbase_shapes()
+)
+
+
+# ---- a live arm in an isolated home ------------------------------------------------------
+
+
+@pytest.fixture
+def live_home(home, monkeypatch, fresh_keyring, live_capable_release):
+    """An isolated ``KRELLBOT_HOME`` where a live tick may run: the fake keyring, live enabled, the release gate patched."""
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+    return home
+
+
+def _arm_live(home: Path, account: _KrakenAccount | _CoinbaseAccount) -> None:
+    """A live arm on the account's venue and pair, under the operator's grant, that bought QTY at ENTRY_BAR."""
+    venue, pair = account.venue, account.pair
+    write_grant(home, venue=venue, pair=pair)
+    pack = {
+        "schema_version": 1,
+        "id": PACK,
+        "version": VERSION,
+        "label": "Partial snapshot",
+        "author": "krellbot tests",
+        "timeframe": "1h",
+        "indicators": {"sma2": {"fn": "sma", "src": "close", "len": 2}},
+        "entry": ["close", "crosses_above", "sma2"],
+        "exit": ["close", "crosses_below", "sma2"],
+        "risk": {"max_account_pct": 100, "stop": {"type": "pct", "pct": 50}},
+        "markets": [{"venue": venue, "pair": pair}],
+    }
+    pack_path = home / "packs" / f"{PACK}.json"
+    pack_path.parent.mkdir(parents=True, exist_ok=True)
+    pack_path.write_text(json.dumps(pack), encoding="utf-8")
+    armed = ArmedPack(
+        pack_path=str(pack_path),
+        pack_sha256="0" * 64,
+        pack_id=PACK,
+        pack_version=VERSION,
+        venue=venue,
+        pair=pair,
+        cap=Decimal(100),
+        stop=Decimal(5),
+        mode="live",
+        starting_cash=Decimal(1000),
+        requires_license=False,
+        armed_at_ts=1,
+    )
+    save_config(home, Config(armed=[armed]))
+    detail = {"pair": pair, "mode": "live", "reason": "entry", "entry_qty": str(QTY), "exit_qty": "0", "stop_qty": "0"}
+    kb_journal.append(
+        {
+            "ts": 2,
+            "kind": "tick",
+            "venue": venue,
+            "pack": PACK,
+            "bar_ts": ENTRY_BAR,
+            "detail": {**detail, "entry_coid": account.entry},
+        }
+    )
+
+
+def _records(home: Path) -> list[dict]:
+    return kb_journal.read_records_lenient(home)
+
+
+def _files(home: Path) -> dict[str, str]:
+    """Each file under ``home`` with its SHA-256, but those any run rewrites whatever it reads.
+
+    The tick lock and Kraken's nonce counter change with every run and every
+    private call. The operational store opens before the snapshot; its
+    ledger is checked on its own.
+    """
+    skipped = {"run/kraken.lock", "run/coinbase.lock", "run/kraken.nonce"}
+    files: dict[str, str] = {}
+    for path in sorted(home.rglob("*")):
+        relative = path.relative_to(home).as_posix()
+        if path.is_file() and relative not in skipped and not relative.startswith("ops.sqlite"):
+            files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return files
+
+
+def _ledger(home: Path) -> list:
+    return OperationalStore(home / "ops.sqlite").read_ledger()
+
+
+def _lock_is_free(home: Path, venue: str) -> bool:
+    lock = TickLock(home, venue)
+    try:
+        return lock.acquire()
+    finally:
+        lock.release()
+
+
+def _owned(home: Path, account: _KrakenAccount | _CoinbaseAccount) -> Decimal:
+    identity = OwnershipIdentity(pack_id=PACK, venue=account.venue, pair=account.pair, mode="live")
+    return project_ownership(home, identity).attributable_qty
+
+
+def _close(home: Path, account: _KrakenAccount | _CoinbaseAccount, adapter: object) -> run.ClosePositionResult:
+    return run.close_position(
+        venue=account.venue,
+        pair=account.pair,
+        confirmation=account.pair,
+        open_venue=lambda _armed: (adapter, lambda _venue, _pair: _bars(HOLD)),
+        home=home,
+        clock=lambda: NOW,
+    )
+
+
+# ---- the snapshot refuses what it cannot read --------------------------------------------
+
+
+@SHAPES
+def test_a_snapshot_refuses_a_reply_without_its_list_or_with_a_row_it_cannot_read(
+    home, venue, listed, reply, refusal, reads
+):
+    account = ACCOUNTS[venue]()
+    account.swap(listed, reply)
+
+    with pytest.raises(RuntimeError, match=re.escape(refusal)):
+        account.adapter(home).snapshot()
+
+
+@SHAPES
+def test_a_tick_on_such_a_reply_holds_and_sends_journals_and_saves_nothing(
+    live_home, venue, listed, reply, refusal, reads
+):
+    """The tick stops at its snapshot: only the snapshot's reads are made, and the lock is released."""
+    account = ACCOUNTS[venue]()
+    _arm_live(live_home, account)
+    adapter = account.adapter(live_home)
+    account.swap(listed, reply)
+    files, records = _files(live_home), _records(live_home)
+
+    with pytest.raises(RuntimeError, match=re.escape(refusal)):
+        run.tick(
+            venue=venue,
+            venue_obj=adapter,
+            reader=lambda _venue, _pair: _bars(HOLD),
+            home=live_home,
+            clock=lambda: NOW + 60,
+        )
+
+    assert account.requests() == account.snapshot_reads(reads), "the snapshot's reads, and nothing sent"
+    assert _records(live_home) == records, "nothing journaled"
+    assert _files(live_home) == files, "nothing saved"
+    assert _ledger(live_home) == [], "no intent recorded"
+    assert _lock_is_free(live_home, venue), "the tick lock is released"
+
+
+@SHAPES
+def test_a_close_on_such_a_reply_answers_venue_unavailable_before_any_cancel(
+    live_home, venue, listed, reply, refusal, reads
+):
+    """The close's first snapshot refuses, so no stop is read for a cancel, none is cancelled and nothing is sold."""
+    del refusal  # every refusal answers the same code
+    account = ACCOUNTS[venue]()
+    _arm_live(live_home, account)
+    adapter = account.adapter(live_home)
+    account.swap(listed, reply)
+    files, records = _files(live_home), _records(live_home)
+
+    result = _close(live_home, account, adapter)
+
+    assert (result.code, result.ok, result.effect) == ("venue_unavailable", False, "refused")
+    assert account.requests() == account.snapshot_reads(reads), "the snapshot's reads, and nothing sent"
+    assert (_records(live_home), _files(live_home), _ledger(live_home)) == (records, files, [])
+    assert _owned(live_home, account) == QTY
+    assert _lock_is_free(live_home, venue)
+
+
+# ---- what the snapshot can read reads as before ------------------------------------------
+
+EMPTY = {
+    ("kraken", "balances"): {"error": [], "result": {}},
+    ("kraken", "open_orders"): {"error": [], "result": {"open": {}}},
+    ("kraken", "recent_fills"): {"error": [], "result": {"trades": {}, "count": 0}},
+    ("coinbase", "balances"): _accounts(),
+    ("coinbase", "open_orders"): _orders_page([]),
+    ("coinbase", "recent_fills"): {"fills": [], "cursor": ""},
+}
+
+
+@pytest.mark.parametrize(("venue", "listed"), sorted(EMPTY), ids=[f"{v}-{listed}" for v, listed in sorted(EMPTY)])
+def test_an_empty_list_still_reads_as_empty(home, venue, listed):
+    account = ACCOUNTS[venue]()
+    account.swap(listed, EMPTY[venue, listed])
+
+    truth = account.adapter(home).snapshot()
+
+    assert _as_read(venue, truth) == _as_read(venue, replace(_healthy(venue), **{listed: []}))
+
+
+@pytest.mark.parametrize("venue", sorted(ACCOUNTS))
+def test_a_healthy_reply_reads_exactly_as_before(home, venue):
+    truth = ACCOUNTS[venue]().adapter(home).snapshot()
+
+    assert _as_read(venue, truth) == _as_read(venue, _healthy(venue))
+
+
+@pytest.mark.parametrize("trades", [True, False], ids=["a_trade_to_link", "no_trade"])
+def test_a_healthy_kraken_snapshot_reads_each_list_once(home, trades):
+    """Query Orders Info is read only for an order a listed trade names."""
+    account = _KrakenAccount(trades=trades)
+
+    account.adapter(home).snapshot()
+
+    assert account.requests() == K_READS + (["QueryOrders"] if trades else [])
+
+
+@pytest.mark.parametrize("fills", [True, False], ids=["a_fill_to_link", "no_fill"])
+def test_a_healthy_coinbase_snapshot_reads_each_list_once(fills):
+    """One List Orders page holds every open order here; ``order_ids`` is read only for a listed fill's order."""
+    account = _CoinbaseAccount(fills=fills)
+
+    account.adapter().snapshot()
+
+    assert account.requests() == C_READS + ([C_LOOKUP] if fills else [])
+
+
+# ---- Coinbase reads every page of open orders, and no more than five ---------------------
+
+
+@pytest.mark.parametrize("pages", [2, 3, 5])
+def test_coinbase_reads_open_orders_page_by_page_until_has_next_is_false(pages):
+    rows = _person_stops(pages)
+    account = _CoinbaseAccount()
+    account.open_pages = [
+        _orders_page([row], cursor=f"page-{n + 2}" if n + 1 < pages else "") for n, row in enumerate(rows)
+    ]
+
+    truth = account.adapter().snapshot()
+
+    assert [order.coid for order in truth.open_orders] == [row["client_order_id"] for row in rows]
+    assert account.open_reads() == [f"GET {C_OPEN}"] + [f"GET {C_OPEN}&cursor=page-{n}" for n in range(2, pages + 1)]
+
+
+def test_coinbase_reads_150_open_orders_listed_100_a_page_in_two_requests():
+    rows = _person_stops(150)
+    account = _CoinbaseAccount()
+    account.open_pages = [_orders_page(rows[:100], cursor="page-2"), _orders_page(rows[100:])]
+
+    truth = account.adapter().snapshot()
+
+    assert len(truth.open_orders) == 150
+    assert account.requests() == [*C_READS[:2], f"GET {C_OPEN}&cursor=page-2", C_READS[2], C_LOOKUP]
+
+
+@pytest.mark.parametrize("after", ["the_list_goes_on", "the_list_then_ends"])
+def test_coinbase_refuses_an_open_order_page_that_gives_a_cursor_again(after):
+    """Reading on would list the same orders again, or read to the five-page bound for nothing."""
+    account = _CoinbaseAccount()
+    again = _orders_page(_person_stops(1), cursor="c-1")
+    rest = [again] * 4 if after == "the_list_goes_on" else [_orders_page(_person_stops(1))]
+    account.open_pages = [_orders_page([_arm_stop()], cursor="c-1"), again, *rest]
+
+    with pytest.raises(RuntimeError, match="coinbase gave an order-list cursor it gave before"):
+        account.adapter().snapshot()
+
+    assert account.open_reads() == [f"GET {C_OPEN}", f"GET {C_OPEN}&cursor=c-1"]
+
+
+def test_coinbase_refuses_an_open_order_list_longer_than_five_pages():
+    """The sixth page is never read, although the list would end on the seventh."""
+    account = _CoinbaseAccount()
+    account.open_pages = [_orders_page(_person_stops(1), cursor=f"c-{n}") for n in range(1, 7)] + [_orders_page([])]
+
+    with pytest.raises(RuntimeError, match="coinbase lists more orders than krellbot reads"):
+        account.adapter().snapshot()
+
+    assert account.open_reads() == [f"GET {C_OPEN}"] + [f"GET {C_OPEN}&cursor=c-{n}" for n in range(1, 5)]
+
+
+LATER_PAGE_FAILURES = [
+    pytest.param(OSError("connection reset by peer"), OSError, id="unreachable"),
+    pytest.param(_documented("coinbase", "no_response"), RuntimeError, id="no_body"),
+    pytest.param({"has_next": False, "cursor": ""}, RuntimeError, id="no_list"),
+]
+
+
+@pytest.mark.parametrize(("second_page", "raised"), LATER_PAGE_FAILURES)
+def test_coinbase_refuses_an_open_order_list_whose_later_page_fails(second_page, raised):
+    account = _CoinbaseAccount()
+    account.open_pages = [_orders_page([_arm_stop(), _hand_stop()], cursor="page-2"), second_page]
+
+    with pytest.raises(raised):
+        account.adapter().snapshot()
+
+    assert account.open_reads() == [f"GET {C_OPEN}", f"GET {C_OPEN}&cursor=page-2"]
+
+
+@pytest.mark.parametrize(("second_page", "raised"), LATER_PAGE_FAILURES)
+def test_a_close_answers_venue_unavailable_when_a_later_open_order_page_fails(live_home, second_page, raised):
+    del raised  # the close answers the same code whatever the page raised
+    account = _CoinbaseAccount()
+    _arm_live(live_home, account)
+    account.open_pages = [_orders_page([_arm_stop(), _hand_stop()], cursor="page-2"), second_page]
+    files, records = _files(live_home), _records(live_home)
+
+    result = _close(live_home, account, account.adapter())
+
+    assert (result.code, result.ok, result.effect) == ("venue_unavailable", False, "refused")
+    assert account.requests() == [*C_READS[:2], f"GET {C_OPEN}&cursor=page-2"], "nothing cancelled or sold"
+    assert (_records(live_home), _files(live_home), _ledger(live_home)) == (records, files, [])
+    assert _owned(live_home, account) == QTY
+
+
+# ---- the arm's own stops: the same refusal of a repeated cursor --------------------------
+
+OWN_STOP_READS = {
+    "own_stops": lambda venue: venue.own_stops(C_PAIR, {C_ENTRY}),
+    "cancel_stops": lambda venue: venue.cancel_stops(C_PAIR, own={C_ENTRY}),
+    "raise_linked_stop": lambda venue: venue.raise_linked_stop(C_PAIR, Decimal(9), order_coids={C_ENTRY}),
+}
+
+
+@pytest.mark.parametrize("after", ["the_list_goes_on", "the_list_then_ends"])
+@pytest.mark.parametrize("read", sorted(OWN_STOP_READS))
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_repeated_cursor_refuses_the_arms_stop_read_before_anything_is_sent(read, after):
+    """``own_stops``, ``cancel_stops`` and ``raise_linked_stop`` read the product's resting orders page by page.
+
+    A page that gives a cursor an earlier page gave is refused at that page,
+    before anything is sent: reading on would list the arm's stop twice, so
+    that a cancel or an edit went out for it twice, or read to the five-page
+    bound for nothing.
+    """
+    account = _CoinbaseAccount()
+    again = _orders_page([], cursor="c-1")
+    rest = [again] * 4 if after == "the_list_goes_on" else [_orders_page([_arm_stop()])]
+    account.stop_pages = [_orders_page([_arm_stop()], cursor="c-1"), again, *rest]
+
+    with pytest.raises(RuntimeError, match="coinbase gave an order-list cursor it gave before"):
+        OWN_STOP_READS[read](account.adapter())
+
+    reads = account.requests()
+    assert [request.split("?")[0] for request in reads] == [f"GET {C_LIST_ORDERS}"] * 2, "two reads, nothing sent"
+    assert "product_ids=" in reads[0]
+    assert reads[1] == f"{reads[0]}&cursor=c-1"

@@ -1289,25 +1289,48 @@ def _reject_size(qty: Decimal, rules: PairRules, price: Decimal | None) -> None:
         raise ValueError("notional below costmin")
 
 
+def _finite_decimal(raw: Any) -> Decimal | None:
+    """``raw`` as a finite Decimal, or None when it cannot be read as one."""
+    value = _optional_decimal(raw)
+    return value if value is not None and value.is_finite() else None
+
+
 def _parse_balances(payload: Any) -> list[Balance]:
+    """Each Balance asset as a ``Balance``, or ``RuntimeError`` when the reply is not a readable balance list.
+
+    The Balance ``result`` object is the list: a reply without one is an
+    unreadable snapshot, never an account that holds nothing, and so is an
+    amount that is not a finite number, since leaving it out would read the
+    asset as zero. An empty ``result`` is an account with no balances.
+    """
+    result = payload.get("result") if isinstance(payload, dict) else None
+    if not isinstance(result, dict):
+        raise RuntimeError("kraken did not return a readable balance list")  # noqa: TRY004 - a refusal the run maps
     out: list[Balance] = []
-    for asset, raw in _result(payload).items():
-        free = _optional_decimal(raw)
+    for asset, raw in result.items():
+        free = _finite_decimal(raw)
         if free is None:
-            continue
+            raise RuntimeError("kraken listed a balance it cannot read")
         out.append(Balance(asset=str(asset), free=free))
     return out
 
 
 def _parse_open_orders(payload: Any) -> list[OpenOrder]:
+    """Each OpenOrders row as an ``OpenOrder``, or ``RuntimeError`` when the reply is not a readable list.
+
+    A reply without an ``open`` object is an unreadable snapshot, never an
+    empty book, and so is a row that is not an object or has no finite
+    ``vol``: leaving it out could hide the arm's own stop.
+    """
     book = _result(payload).get("open")
     if not isinstance(book, dict):
-        return []
+        raise RuntimeError("kraken did not return a readable open-order list")  # noqa: TRY004 - a refusal the run maps
     out: list[OpenOrder] = []
     for order_id, raw in book.items():
         order = _open_order(str(order_id), raw)
-        if order is not None:
-            out.append(order)
+        if order is None or not order.qty.is_finite():
+            raise RuntimeError("kraken listed an open order it cannot read")
+        out.append(order)
     return out
 
 
@@ -1423,18 +1446,25 @@ def _outcome_of(found: tuple[str, str, dict] | None) -> OrderOutcome:
 
 
 def _parse_recent_trades(payload: Any) -> list[Fill]:
+    """Each TradesHistory trade as a ``Fill``, or ``RuntimeError`` when the reply is not a readable trade list.
+
+    A reply without a ``trades`` object is an unreadable snapshot, never a
+    window without trades, and so is a trade that is not an object or lacks
+    a finite ``vol``, ``price`` or ``time``: leaving it out could hide a fill
+    of the arm's stop.
+    """
     trades = _result(payload).get("trades")
     if not isinstance(trades, dict):
-        return []
+        raise RuntimeError("kraken did not return a readable trade list")  # noqa: TRY004 - a refusal the run maps
     out: list[Fill] = []
     for trade_id, raw in trades.items():
         if not isinstance(raw, dict):
-            continue
-        qty = _optional_decimal(raw.get("vol"))
-        price = _optional_decimal(raw.get("price"))
-        stamp = _optional_decimal(raw.get("time"))
+            raise RuntimeError("kraken listed a trade it cannot read")  # noqa: TRY004 - a refusal the run maps
+        qty = _finite_decimal(raw.get("vol"))
+        price = _finite_decimal(raw.get("price"))
+        stamp = _finite_decimal(raw.get("time"))
         if qty is None or price is None or stamp is None:
-            continue
+            raise RuntimeError("kraken listed a trade it cannot read")
         out.append(
             Fill(
                 id=str(trade_id),

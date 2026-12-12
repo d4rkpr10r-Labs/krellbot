@@ -398,7 +398,7 @@ class CoinbaseVenue:
 
     def snapshot(self) -> Truth:
         accounts = self._get("/api/v3/brokerage/accounts")
-        orders = self._get("/api/v3/brokerage/orders/historical/batch?order_status=OPEN")
+        orders = self._complete_order_rows("order_status=OPEN")
         fills = self._get("/api/v3/brokerage/orders/historical/fills?limit=50")
         return Truth(
             balances=_parse_coinbase_balances(accounts),
@@ -690,14 +690,14 @@ class CoinbaseVenue:
 
         An incomplete read is never an empty list. The rows come from
         ``_complete_order_rows``, which raises ``RuntimeError`` when a page
-        is malformed or the list goes on past the bound, and a resting row
-        whose size cannot be read raises too: any of them could hide the
-        arm's stop. So does a resting row of ``own`` that cannot be told
-        from the arm's stop or cancelled: one without a ``product_id``, one
-        whose ``order_configuration`` is missing or names a stop
-        (``_stop_configured``) without a readable ``stop_price``, and a
-        stop without an ``order_id`` for Cancel Orders. ``cancel_stops``
-        reads through here before and after it cancels, and
+        is malformed, gives a ``cursor`` an earlier page gave, or the list
+        goes on past the bound, and a resting row whose size cannot be read
+        raises too: any of them could hide the arm's stop. So does a resting
+        row of ``own`` that cannot be told from the arm's stop or cancelled:
+        one without a ``product_id``, one whose ``order_configuration`` is
+        missing or names a stop (``_stop_configured``) without a readable
+        ``stop_price``, and a stop without an ``order_id`` for Cancel Orders.
+        ``cancel_stops`` reads through here before and after it cancels, and
         ``raise_linked_stop`` before it edits, so a caller never sells or
         moves a stop on such a read.
         """
@@ -777,8 +777,8 @@ class CoinbaseVenue:
 
         The arm's stops are not told apart from the rest of the hold: a
         transfer, a buy on a product quoted in ``base``, an order the snapshot
-        does not list (it keeps the OPEN rows of one page) or one whose row it
-        cannot read, and the sells listed when the hold is not shared out.
+        does not list (it keeps only the OPEN rows), and the sells listed when
+        the hold is not shared out.
         Where Coinbase holds a resting stop's base and each row shows what its
         order has left, the rest of the hold is at least what the arm's stops
         have left, so they count all of it. Where Coinbase leaves a stop's
@@ -1041,11 +1041,13 @@ class CoinbaseVenue:
         Unlike ``_order_history_rows``, which stops quietly, this raises when a
         page is not an object, its ``orders`` is not a list of objects, its
         ``has_next`` is not a boolean, ``has_next`` is true without a
-        ``cursor``, or ``has_next`` is still true after ``ORDER_HISTORY_PAGES``
-        pages. A short read is never taken for the whole list.
+        ``cursor`` or with a ``cursor`` an earlier page gave, or ``has_next``
+        is still true after ``ORDER_HISTORY_PAGES`` pages. A short read is
+        never taken for the whole list.
         """
         rows: list[dict] = []
         cursor = ""
+        seen: set[str] = set()
         for _page in range(ORDER_HISTORY_PAGES):
             path = f"/api/v3/brokerage/orders/historical/batch?{query}"
             if cursor:
@@ -1063,6 +1065,9 @@ class CoinbaseVenue:
             cursor = str(payload.get("cursor") or "")
             if not cursor:
                 raise RuntimeError("coinbase said the order list goes on but gave no cursor")
+            if cursor in seen:
+                raise RuntimeError("coinbase gave an order-list cursor it gave before")
+            seen.add(cursor)
         raise RuntimeError("coinbase lists more orders than krellbot reads")
 
     def _link_fills(self, fills: list[tuple[Fill, str]]) -> list[Fill]:
@@ -1141,17 +1146,22 @@ def _reject_size(qty: Decimal, rules: PairRules, price: Decimal | None) -> None:
         raise ValueError("notional below costmin")
 
 
-def _parse_coinbase_orders(payload: Any) -> list[OpenOrder]:
-    orders = payload.get("orders") if isinstance(payload, dict) else None
-    if not isinstance(orders, list):
-        return []
+def _parse_coinbase_orders(rows: list[dict]) -> list[OpenOrder]:
+    """Each ``OPEN`` row of a complete List Orders read as an ``OpenOrder``.
+
+    ``_complete_order_rows`` has already refused a reply without its
+    ``orders`` list. A row with another status is not an open order and is
+    left out. An ``OPEN`` row without a finite size raises ``RuntimeError``:
+    leaving it out could hide the arm's own stop.
+    """
     out: list[OpenOrder] = []
-    for raw in orders:
-        if not isinstance(raw, dict) or str(raw.get("status", "")).upper() != "OPEN":
+    for raw in rows:
+        if str(raw.get("status", "")).upper() != "OPEN":
             continue
         order = _open_from_coinbase(raw)
-        if order is not None:
-            out.append(order)
+        if order is None or not order.qty.is_finite():
+            raise RuntimeError("coinbase listed an open order it cannot read")
+        out.append(order)
     return out
 
 
@@ -1348,21 +1358,24 @@ def _extract_order_id(resp: Any) -> str:
 def _parse_coinbase_balances(payload: Any) -> list[Balance]:
     """Each List Accounts account as a ``Balance``: ``available_balance`` is free and ``hold`` is locked.
 
-    An account without a readable ``available_balance`` is left out. A
-    ``hold`` that is missing, cannot be read, is not finite or is negative is
-    0: nothing counts as held unless Coinbase says it is.
+    A reply without an ``accounts`` list is an unreadable snapshot and raises
+    ``RuntimeError``, never an account that holds nothing; so does an
+    account that is not an object or has no finite ``available_balance``,
+    since leaving it out would read its currency as zero. A ``hold`` that is
+    missing, cannot be read, is not finite or is negative is 0: nothing
+    counts as held unless Coinbase says it is.
     """
     accounts = payload.get("accounts") if isinstance(payload, dict) else None
     if not isinstance(accounts, list):
-        return []
+        raise RuntimeError("coinbase did not return a readable account list")  # noqa: TRY004 - a refusal the run maps
     out: list[Balance] = []
     for raw in accounts:
         if not isinstance(raw, dict):
-            continue
+            raise RuntimeError("coinbase listed an account it cannot read")  # noqa: TRY004 - a refusal the run maps
         balance = raw.get("available_balance")
         free = _optional_decimal(balance.get("value") if isinstance(balance, dict) else None)
-        if free is None:
-            continue
+        if free is None or not free.is_finite():
+            raise RuntimeError("coinbase listed an account it cannot read")
         hold = raw.get("hold")
         locked = _optional_decimal(hold.get("value") if isinstance(hold, dict) else None)
         if locked is None or not locked.is_finite() or locked < 0:
@@ -1372,18 +1385,24 @@ def _parse_coinbase_balances(payload: Any) -> list[Balance]:
 
 
 def _parse_coinbase_fills(payload: Any) -> list[tuple[Fill, str]]:
-    """Each List Fills row as a ``Fill`` and the ``order_id`` of the order it executed."""
+    """Each List Fills row as a ``Fill`` and the ``order_id`` of the order it executed.
+
+    A reply without a ``fills`` list is an unreadable snapshot and raises
+    ``RuntimeError``, never a window without fills; so does a row that is not
+    an object or lacks a finite ``size`` or ``price``, since leaving it out
+    could hide a fill of the arm's stop.
+    """
     fills = payload.get("fills") if isinstance(payload, dict) else None
     if not isinstance(fills, list):
-        return []
+        raise RuntimeError("coinbase did not return a readable fill list")  # noqa: TRY004 - a refusal the run maps
     out: list[tuple[Fill, str]] = []
     for raw in fills:
         if not isinstance(raw, dict):
-            continue
+            raise RuntimeError("coinbase listed a fill it cannot read")  # noqa: TRY004 - a refusal the run maps
         qty = _optional_decimal(raw.get("size"))
         price = _optional_decimal(raw.get("price"))
-        if qty is None or price is None:
-            continue
+        if qty is None or price is None or not qty.is_finite() or not price.is_finite():
+            raise RuntimeError("coinbase listed a fill it cannot read")
         fill = Fill(
             id=str(raw.get("entry_id", "")),
             coid=str(raw.get("client_order_id", "")),
