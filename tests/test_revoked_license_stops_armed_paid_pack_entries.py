@@ -1348,6 +1348,35 @@ def test_gate_neither_waits_on_nor_drains_a_fifo_handed_to_it_as_an_installed_fi
     assert stat.S_ISFIFO(os.lstat(fifo).st_mode)
 
 
+@pytest.mark.parametrize("grow_before_open", [False, True], ids=["already_oversized", "grew_after_stat"])
+def test_gate_skips_an_oversized_install_before_open_and_rechecks_the_handle(home, monkeypatch, grow_before_open):
+    installed = _install_paid(home)
+    limit = kb_entitlements.INSTALLED_PACK_MAX_BYTES
+    if not grow_before_open:
+        installed.write_bytes(b" " * (limit + 1))
+    opened = []
+    read = []
+    real_read = os.read
+
+    def observe_open(path, flags, *args, **kwargs):
+        if path == installed:
+            opened.append(path)
+            if grow_before_open:
+                installed.write_bytes(b" " * (limit + 1))
+        return _REAL_OS_OPEN(path, flags, *args, **kwargs)
+
+    def observe_read(fd, size):
+        if os.path.samestat(os.fstat(fd), os.stat(installed)):
+            read.append(size)
+        return real_read(fd, size)
+
+    monkeypatch.setattr(os, "open", observe_open)
+    monkeypatch.setattr(os, "read", observe_read)
+    assert kb_entitlements._read_installed_file(installed) is None
+    assert opened == ([installed] if grow_before_open else [])
+    assert read == []
+
+
 def test_gate_reads_an_installed_file_of_at_most_its_limit_and_never_past_it(home, monkeypatch):
     """A file of up to ``INSTALLED_PACK_MAX_BYTES`` is compared; a larger one is never read.
 
@@ -1386,17 +1415,19 @@ def test_gate_reads_an_installed_file_of_at_most_its_limit_and_never_past_it(hom
         assert held(raw + b" " * (size - len(raw))) is False
         assert read == []
 
-    # The file grows after the gate checks its size.
+    # Grow the file after both the path and the open handle have been checked.
     real_fstat = os.fstat
 
     def fstat_before_it_grew(fd: int) -> os.stat_result:
         info = real_fstat(fd)
-        if stat.S_ISREG(info.st_mode) and os.path.samestat(info, os.stat(installed)):
-            return os.stat_result((*info[:6], len(raw), *info[7:10]))
+        if info.st_size == len(raw) and os.path.samestat(info, os.stat(installed)):
+            with installed.open("ab") as stream:
+                stream.write(b" " * (16 * limit))
         return info
 
     monkeypatch.setattr(os, "fstat", fstat_before_it_grew)
-    assert held(raw + b" " * (16 * limit)) is False
+    assert held(raw) is False
+    assert installed.stat().st_size == len(raw) + 16 * limit
     assert sum(read) == limit + 1
 
 

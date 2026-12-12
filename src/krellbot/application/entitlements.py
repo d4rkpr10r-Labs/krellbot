@@ -271,13 +271,15 @@ def _content_digest(pack: object) -> str | None:
 def _read_installed_file(path: Path) -> bytes | None:
     """The bytes of an installed file, read once; None when it is not a regular file of at most ``INSTALLED_PACK_MAX_BYTES``.
 
-    The path is opened once, without waiting, and judged by the open handle:
-    a FIFO, a directory, a device or anything else that is not a regular file
-    is never read, nor is a file over the limit, and at most one byte past
-    the limit is read from a file that grew after the check. None too when it
-    cannot be opened or read. Never raises and never waits on a FIFO.
+    Skip an oversized or non-regular file without opening it. A path can
+    change after that check, so open without waiting, recheck the handle
+    and read at most one byte past the limit in case the file grows again.
+    None too when the path cannot be checked, opened or read.
     """
     try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > INSTALLED_PACK_MAX_BYTES:
+            return None
         fd = os.open(path, _INSTALLED_OPEN_FLAGS)
     except (OSError, ValueError):
         return None
