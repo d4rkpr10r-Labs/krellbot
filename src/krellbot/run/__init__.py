@@ -3,7 +3,8 @@
 `tick` is the only function that talks to a venue. It:
     1. Acquires `$KRELLBOT_HOME/run/<venue>.lock`. If held, exit 0 silently
        with `another tick running` on stdout.
-    2. Loads the license cache + armed packs config.
+    2. Loads the armed packs config, then the license cache and the ids of
+       the packs installed from the paid catalogue.
     3. Snapshots the venue.
     4. For each armed pack on the venue: ensure a resting stop if owned > 0
        (the venue's ``place_stop``), priced by the pack's own stop rule
@@ -24,6 +25,8 @@
        entry signal the sizing gates refuse (cash or the pair's minimums)
        adds ``entry_skipped`` and the figures compared to that record.
     8. If entries are blocked by the license gate, print the lapsed message.
+       The gate judges every run of a pack installed from the paid
+       catalogue, however it was armed (``entitlements.EntryGate.blocks_arm``).
 
 `close_position` runs the tick's exit on request (``positions.close``, the
 pair typed back): under the same lock and without waiting for a bar, it
@@ -764,6 +767,8 @@ def tick(
                 )
             return 1
 
+        # The license cache and the installed paid pack ids, read once before
+        # any venue call (``application.entitlements``).
         license_gate = kb_entitlements.entry_gate(home, now=now)
 
         snap = venue_obj.snapshot()
@@ -796,7 +801,9 @@ def tick(
 
         for arm_order_index, armed in enumerate(armed_for_venue):
             pack = armed_pack_dict(home, armed)
-            blocked = license_gate.blocks_entries(armed.requires_license)
+            # Holds new entries only, for any run of a pack installed from the
+            # paid catalogue however it was armed. Stops and exits never ask.
+            blocked = license_gate.blocks_arm(armed)
             if blocked and not warned:
                 print("License lapsed or unreachable: entries off, exits on", flush=True)
                 warned = True

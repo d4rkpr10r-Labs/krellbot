@@ -12,7 +12,9 @@ Two records on this computer hold commercial entitlement state:
 
 These readers go through this module, each for the record it needs:
 
-* the tick's entry gate (``run.tick``): the license cache only;
+* the tick's entry gate (``run.tick``): the license cache, and the ids of the
+  packs installed from the paid catalogue (``license_gated_packs``, the list
+  Settings shows). It never reads the SKU record;
 * paid install (``pack_library.install_from_catalogue``): the SKU record only;
 * the Packs view's entitlement lists (checkout and refund outcomes, through
   ``checkout.read_entitlements``): the SKU record only;
@@ -47,20 +49,50 @@ broken one reach the tick through the license cache:
   never raises and decides nothing;
 * nothing is force-closed.
 
-A refund does not reach the tick. It removes the SKU entitlement and leaves
-the license cache as it was, so a refunded pack that is already armed keeps
-opening new positions until the license lapses.
+Which runs the gate judges. A pack installed from the paid catalogue is the
+file ``packs/catalog/<id>.json`` that ``license_activation.install_catalog``
+writes. The gate judges every run of it, paper or live, however it was armed:
+the installed file by name or path, a saved draft of it (the workstation's
+Run and live arm address drafts), an agent's snapshot of either, a copy of
+the file anywhere but ``packs/community/``, and an arm record an older build
+wrote without ``requires_license``. An arm is judged when
+
+1. its record says ``requires_license``; or
+2. its armed file lives under ``packs/catalog/``; or
+3. where its armed file lives says nothing of its origin (a draft, a
+   snapshot, a copy), and its pack id is the id of an installed paid pack.
+
+A file under ``packs/community/`` is never judged by its id, and nor is any
+pack whose id no installed paid pack has. A pack the person wrote under an
+installed paid pack's id is judged as that pack: the tick cannot tell it from
+an edited copy, so it fails closed, for new entries only. A ``packs/catalog/``
+folder that cannot be listed gives no ids for that tick: runs that 1 or 2
+judge stay judged, and no other pack is held for a fault that is not the
+license's. The ids are read once, with the cache, before the tick's first
+venue call.
+
+A refund reaches the tick through the license. The store revokes the license
+on a full refund, and the next verified refresh writes ``revoked`` here,
+which holds every run of the refunded pack. The in-app refund
+(``checkout.request_refund``) removes the SKU entitlement only and leaves
+the license cache as it was, so under a license that still covers it a
+refunded pack keeps opening new positions until the license lapses.
 """
 
 from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from krellbot import catalog as kb_catalog
 from krellbot import license as kb_license
+
+if TYPE_CHECKING:
+    from krellbot.config import ArmedPack
 
 _SKU_ENTITLEMENTS_FILENAME = "sku-entitlements.json"
 
@@ -81,31 +113,82 @@ def sku_entitlements_path(home: Path) -> Path:
 
 
 class EntryGate:
-    """The tick's entry gate: the license cache as read once for one tick."""
+    """The tick's entry gate: the license cache and the installed paid packs, read once for one tick."""
 
-    __slots__ = ("_cache", "_now")
+    __slots__ = ("_cache", "_home", "_now", "_paid_pack_ids")
 
-    def __init__(self, cache: dict | None, now: float) -> None:
+    def __init__(self, cache: dict | None, now: float, *, home: Path, paid_pack_ids: Iterable[str]) -> None:
         self._cache = cache
         self._now = now
+        self._home = Path(home)
+        self._paid_pack_ids = frozenset(paid_pack_ids)
 
     def blocks_entries(self, requires_license: bool) -> bool:
-        """True when the license holds this arm's new entries.
+        """True when the license holds the new entries of a run that needs it.
 
-        Only an arm whose record requires a license (a pack installed from
-        the paid catalogue) is judged, so a free pack never evaluates the
-        cache or the clock. Exits and stops are not gated here.
+        A run that does not need a license never evaluates the cache or the
+        clock. Exits and stops are not gated here.
         """
         return requires_license and not kb_license.entries_allowed(self._cache, now=int(self._now))
 
+    def blocks_arm(self, armed: ArmedPack) -> bool:
+        """True when the license holds this arm's new entries.
+
+        The arm needs a license when it runs a pack installed from the paid
+        catalogue, however it was armed (``runs_paid_catalogue_pack``).
+        """
+        return self.blocks_entries(self.runs_paid_catalogue_pack(armed))
+
+    def runs_paid_catalogue_pack(self, armed: ArmedPack) -> bool:
+        """True when ``armed`` runs a pack installed from the paid catalogue.
+
+        Its record says so, its armed file lives under ``packs/catalog/``, or
+        its armed file's location says nothing of its origin and its pack id
+        is an installed paid pack's id. Never raises.
+        """
+        if armed.requires_license:
+            return True
+        paid = _paid_by_location(armed.pack_path, self._home)
+        if paid is not None:
+            return paid
+        return armed.pack_id in self._paid_pack_ids
+
+
+def _paid_by_location(pack_path: str, home: Path) -> bool | None:
+    """What the armed file's location says of its origin, for the path the tick reads.
+
+    True under ``packs/catalog/`` (``catalog.requires_license_for``), False
+    under ``packs/community/``, and None when it says neither or the path
+    cannot be resolved.
+    """
+    try:
+        path = Path(pack_path)
+        if kb_catalog.requires_license_for(path, home):
+            return True
+        if kb_catalog.is_community(path, home):
+            return False
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return None
+
+
+def _installed_paid_pack_ids(home: Path) -> frozenset[str]:
+    """The ids ``license_gated_packs`` lists, or none when its folders cannot be listed."""
+    try:
+        return frozenset(license_gated_packs(home))
+    except (OSError, ValueError, RuntimeError):
+        return frozenset()
+
 
 def entry_gate(home: Path, *, now: float) -> EntryGate:
-    """Read the license cache once for a tick's entry decisions.
+    """Read, once for a tick's entry decisions, the license cache and the installed paid packs.
 
-    It never raises: a cache that cannot be read as one holds paid entries,
-    as no cache does.
+    It never raises for either: a cache that cannot be read as one holds paid
+    entries, as no cache does, and folders that cannot be listed give no
+    installed ids for this tick.
     """
-    return EntryGate(kb_license.read_cache(home), now)
+    home = Path(home)
+    return EntryGate(kb_license.read_cache(home), now, home=home, paid_pack_ids=_installed_paid_pack_ids(home))
 
 
 def read_sku_entitlements(home: Path) -> list[str]:
