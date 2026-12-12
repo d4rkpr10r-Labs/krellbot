@@ -1,9 +1,10 @@
 /**
- * When the pack store can't be reached, the engine serves the list it saved
- * the last time it reached the store, with `stale: true` and `verified_at`
- * (M46.A5). The client carries both, and trusts them only for display:
- * `stale` is true only for the boolean true, and `verified_at` is kept only
- * when it is a string that reads as a date. Fixture bodies only.
+ * When the store's latest list can't be used (it can't be reached, or what it
+ * sent is refused), the engine serves the list it saved the last time it
+ * verified one, with `stale: true` and `verified_at` (M46.A5). The client
+ * carries both, and trusts them only for display: `stale` is true only for
+ * the boolean true, and `verified_at` is kept only when it is a string that
+ * reads as a date. Fixture bodies only.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHttpClient } from "./client";

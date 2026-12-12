@@ -5856,15 +5856,21 @@ def create_app(
         and ``packs`` rows each carrying ``id``, ``tier`` (``free`` or
         ``paid``), and optional label/description/version/permissions.
 
-        When the store gives no signed envelope (it is unreachable, times
-        out, answers an error status, a body that is not JSON, or JSON that
-        is not ``{payload, sig}``), the body is the kept envelope's
-        catalogue, once its signature verifies again with the keys trusted
-        now, plus ``"stale": true`` and ``verified_at`` (UTC, when this
-        computer verified it). Without such a copy the answer is 502
-        ``catalogue unreachable``. A signed envelope that fails verification
-        is refused with 502 ``catalogue signature rejected``, even when a
-        copy is kept, and rewrites nothing.
+        Any other answer (the store is unreachable, times out, answers an
+        error status, a body that is not JSON, JSON that is not
+        ``{payload, sig}``, an envelope that fails verification, or a
+        verified one the cache cannot hold) gets one rule. The body is the
+        kept envelope's catalogue, plus ``"stale": true`` and ``verified_at``
+        (UTC, when this computer verified it), when that envelope verifies
+        again with the keys and release mode in force now and lists exactly
+        what the catalogue cache lists, which is what Install acts on.
+        Otherwise the answer is 502: ``catalogue signature rejected`` when
+        the store's envelope failed verification, ``catalogue unreachable``
+        for the rest. Neither file is rewritten on that path, and a refused
+        answer is never shown.
+
+        The opt-in funnel ``view`` goes out after the response, so telemetry
+        never holds it up; a 502 sends none.
         """
 
         from krellbot.application import pack_library as pack_library_app
@@ -5897,9 +5903,14 @@ def create_app(
         if browsed.stale:
             body["stale"] = True
             body["verified_at"] = browsed.verified_at
-        # Opt-in funnel: catalogue view (no SKU; never strategy source).
-        _emit_funnel(s, "view")
-        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+        # Opt-in funnel: catalogue view (no SKU; never strategy source), sent
+        # after the response so telemetry never holds it up (M46.B7).
+        return JSONResponse(
+            body,
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+            background=_funnel_after_response(s, [("view", "")]),
+        )
 
     @app.get("/api/v1/capabilities")
     async def capabilities(request: Request) -> Response:

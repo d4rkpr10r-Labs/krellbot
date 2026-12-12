@@ -8,11 +8,14 @@ import type { CatalogueDocument, CheckoutResult, PackInstallResult, PacksClient 
 import { PackLibraryHttpError } from "./client";
 
 /**
- * When the pack store can't be reached, the engine serves the list Krellbot
- * saved the last time it reached the store (M46.A5). Packs says so in one
- * plain note above that list: the store can't be reached right now, this is
- * the list Krellbot saved and when, in the person's own time, and installed
- * packs keep working. A list from the store itself carries no note.
+ * When the latest list of Krellbot packs can't be used (the store can't be
+ * reached, or what it sent is refused), the engine serves the list Krellbot
+ * saved the last time it verified one, marked stale (M46.A5). Packs says so
+ * in one plain note above that list: the latest list is unavailable right
+ * now, this is the list Krellbot saved and when, in the person's own time,
+ * and installed packs keep working. The note names no cause, so it is true
+ * for every one, and no other name for the service. A time later than now
+ * is not shown as a date. A list from the store itself carries no note.
  * Contract: KRELL-SIGNAL-20261010. Fixture data only.
  */
 
@@ -20,12 +23,14 @@ const NOW = Date.UTC(2027, 0, 20, 12, 0, 0);
 const SAVED_AT = "2027-01-15T08:00:00Z"; // 3:00 AM in New York, 5:00 PM in Tokyo
 
 const SAVED_ON =
-  "Krellbot can't reach the pack store right now, so this is the list it saved on Jan 15, 3:00 AM. " +
-  "Your installed packs keep working.";
+  "The latest list of Krellbot packs is unavailable right now, so this is the list Krellbot saved on " +
+  "Jan 15, 3:00 AM. Your installed packs keep working.";
 const SAVED_EARLIER =
-  "Krellbot can't reach the pack store right now, so this is the list it saved earlier. " +
+  "The latest list of Krellbot packs is unavailable right now, so this is the list Krellbot saved earlier. " +
   "Your installed packs keep working.";
 const JARGON = /stale|cache|verified|envelope|\b502\b|HTTP/i;
+// A cause, or another name for the service: the note must be true whatever happened.
+const CAUSE_OR_OTHER_NAME = /store|reach|refus|reject|signature|offline|network|connect|server|down\b|outage/i;
 
 const FROM_THE_STORE: CatalogueDocument = {
   schema_version: "1",
@@ -114,7 +119,7 @@ function savedListNote(): HTMLElement | null {
 }
 
 describe("Packs says when the list it shows is the one Krellbot saved", () => {
-  it("says the store can't be reached, when the list was saved in the person's own time, and that installed packs keep working", async () => {
+  it("says the latest list is unavailable, when this one was saved in the person's own time, and that installed packs keep working", async () => {
     const before = document.activeElement;
     render(<PackCatalogue client={makeClient(vi.fn(async () => SAVED_LIST))} />);
 
@@ -122,9 +127,13 @@ describe("Packs says when the list it shows is the one Krellbot saved", () => {
     const list = screen.getByTestId("pack-catalogue-list");
 
     expect(note.textContent).toBe(SAVED_ON);
+    expect(note.textContent).not.toMatch(CAUSE_OR_OTHER_NAME);
     expect(note.querySelector("time")?.getAttribute("datetime")).toBe("2027-01-15T08:00:00.000Z");
-    // Announced the way the panel's other non-error messages are, without taking focus.
+    // Announced the way the panel's other non-error messages are, without taking
+    // focus, and styled as one of them, not as the panel's error.
     expect(note.getAttribute("role")).toBe("status");
+    expect(note.className).toBe("kbot-pack-catalogue__status");
+    expect(note.closest(".kbot-pack-catalogue__error")).toBeNull();
     expect(note.hasAttribute("tabindex")).toBe(false);
     expect(document.activeElement).toBe(before);
     // One note, above the list.
@@ -154,7 +163,9 @@ describe("Packs says when the list it shows is the one Krellbot saved", () => {
     { label: "no time", verified_at: null },
     { label: "a time that is not a date", verified_at: "yesterday" },
     { label: "an empty time", verified_at: "" },
-  ])("leaves the time out when the engine sent $label", async ({ verified_at }) => {
+    { label: "a time later than now", verified_at: "2027-01-20T12:00:01Z" },
+    { label: "a time years ahead", verified_at: "2100-01-01T00:00:00Z" },
+  ])("says earlier, with no date, when the engine sent $label", async ({ verified_at }) => {
     const saved = { ...SAVED_LIST, verified_at } as CatalogueDocument;
     render(<PackCatalogue client={makeClient(vi.fn(async () => saved))} />);
 
@@ -176,7 +187,7 @@ describe("Packs says when the list it shows is the one Krellbot saved", () => {
     await screen.findByTestId("pack-catalogue-list");
 
     expect(savedListNote()).toBeNull();
-    expect(screen.getByTestId("pack-catalogue-panel").textContent).not.toMatch(/saved|can't reach the pack store/);
+    expect(screen.getByTestId("pack-catalogue-panel").textContent).not.toMatch(/saved|unavailable/);
   });
 
   it("takes the note away when Refresh brings the list from the store", async () => {
@@ -240,19 +251,37 @@ describe("the saved list's time reads in the person's own zone", () => {
   it("names the day and time where the person is", () => {
     expect(savedListSentence(SAVED_AT, { timeZone: "America/New_York", now: NOW })).toBe(SAVED_ON);
     expect(savedListSentence(SAVED_AT, { timeZone: "Asia/Tokyo", now: NOW })).toBe(
-      "Krellbot can't reach the pack store right now, so this is the list it saved on Jan 15, 5:00 PM. " +
-        "Your installed packs keep working.",
+      "The latest list of Krellbot packs is unavailable right now, so this is the list Krellbot saved on " +
+        "Jan 15, 5:00 PM. Your installed packs keep working.",
     );
   });
 
   it("adds the year when the list was saved in another year", () => {
     expect(savedListSentence(SAVED_AT, { timeZone: "America/New_York", now: Date.UTC(2028, 5, 1) })).toBe(
-      "Krellbot can't reach the pack store right now, so this is the list it saved on Jan 15, 2027, 3:00 AM. " +
-        "Your installed packs keep working.",
+      "The latest list of Krellbot packs is unavailable right now, so this is the list Krellbot saved on " +
+        "Jan 15, 2027, 3:00 AM. Your installed packs keep working.",
     );
   });
 
-  it.each([null, undefined, "", "yesterday"])("says earlier when the time is %j", (verifiedAt) => {
+  it("names a time up to now, and says earlier for one even a second later", () => {
+    expect(savedListSentence("2027-01-20T12:00:00Z", { timeZone: "America/New_York", now: NOW })).toBe(
+      "The latest list of Krellbot packs is unavailable right now, so this is the list Krellbot saved on " +
+        "Jan 20, 7:00 AM. Your installed packs keep working.",
+    );
+    expect(savedListSentence("2027-01-20T12:00:01Z", { timeZone: "America/New_York", now: NOW })).toBe(
+      SAVED_EARLIER,
+    );
+  });
+
+  it("reads now from the same moment as the year", () => {
+    // The clock says Jan 20, 2027; the moment given is Jul 1, 2027, so June 1 is in the past.
+    expect(savedListSentence("2027-06-01T00:00:00Z", { timeZone: "America/New_York", now: Date.UTC(2027, 6, 1) })).toBe(
+      "The latest list of Krellbot packs is unavailable right now, so this is the list Krellbot saved on " +
+        "May 31, 8:00 PM. Your installed packs keep working.",
+    );
+  });
+
+  it.each([null, undefined, "", "yesterday", "2100-01-01T00:00:00Z"])("says earlier when the time is %j", (verifiedAt) => {
     expect(savedListSentence(verifiedAt, { timeZone: "America/New_York", now: NOW })).toBe(SAVED_EARLIER);
   });
 });

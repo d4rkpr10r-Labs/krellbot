@@ -14,9 +14,10 @@ metadata (free + paid entries) from the local cache. ``refresh_catalogue``
 fetches and verifies a fresh signed envelope through the license
 activation transport before rewriting that cache, and keeps the envelope
 itself beside it (``catalogue_envelope_path``). ``browse_catalogue`` is
-what the Packs browser reads: the store's verified answer, or, when the
-store gives no signed envelope, the kept envelope once its signature
-verifies again with the keys the engine trusts now, marked stale.
+what the Packs browser reads: the store's verified answer, or, for any
+other answer, the kept envelope's catalogue marked stale, only when it
+verifies again with the keys the engine trusts now and lists exactly what
+the cache lists.
 
 ``install_from_catalogue(home, pack_id)`` one-click installs a free
 catalogue entry by writing a ``download_pending`` marker (with version
@@ -49,6 +50,7 @@ always take an injectable transport in tests.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -60,6 +62,8 @@ from typing import Any
 from krellbot import license as kb_license
 from krellbot import paths as kb_paths
 from krellbot.application import packs as app_packs
+
+_LOG = logging.getLogger(__name__)
 
 _EMPTY_CATALOGUE: dict[str, Any] = {
     "catalogue_version": "0",
@@ -595,13 +599,14 @@ def catalogue_envelope_path(home: Path) -> Path:
 class CatalogueUnavailable(Exception):
     """``browse_catalogue`` has nothing verified to show.
 
-    The ``code`` attribute is one of:
+    The store gave no verified catalogue and no kept envelope can stand in
+    for it. The ``code`` attribute is one of:
 
-      * ``"unreachable"`` — the store gave no signed envelope (it could not
-        be reached, or its answer is not one) and no kept envelope verifies
-        now.
-      * ``"rejected"`` — the store answered a signed envelope that failed
-        verification. A kept envelope is never served in its place.
+      * ``"rejected"`` — the store answered a signed envelope (a string
+        ``payload`` and a string ``sig``) and verification refused it.
+      * ``"unreachable"`` — anything else: the store could not be reached,
+        its answer is not an envelope, or it verified but the cache could not
+        hold it.
     """
 
     def __init__(self, code: str) -> None:
@@ -613,10 +618,11 @@ class CatalogueUnavailable(Exception):
 class BrowsedCatalogue:
     """A verified catalogue document, and whether it is the store's answer.
 
-    ``stale`` is True when the store gave no signed envelope and ``document``
-    comes from the kept envelope. ``verified_at`` is then when this computer
-    verified that envelope from the store, in UTC (``YYYY-MM-DDTHH:MM:SSZ``).
-    The store's own answer has ``stale`` False and no ``verified_at``.
+    ``stale`` is True when the store gave no verified catalogue and
+    ``document`` comes from the kept envelope. ``verified_at`` is then when
+    this computer verified that envelope from the store, in UTC
+    (``YYYY-MM-DDTHH:MM:SSZ``). The store's own answer has ``stale`` False
+    and no ``verified_at``.
     """
 
     document: dict[str, Any]
@@ -696,9 +702,11 @@ def _fetch_and_keep(
     ``fetch_catalogue`` still does all it did: the request, the envelope
     check, the signature check and the rewrite of the closed cache. The
     envelope is written only after it returns, so only once it verified.
-    Keeping it is for a later outage only: when it cannot be written, the
-    verified answer is returned all the same and the older kept envelope, if
-    any, stays as it was, with its own ``verified_at``.
+    Keeping it is for a later failure only: when it cannot be written, the
+    verified answer is returned all the same, and the older kept envelope, if
+    any, stays as it was. It then lists something other than the cache, so
+    ``browse_catalogue`` does not serve it. The failure is logged once, as
+    the error's class alone: its text can name the path.
     """
     from krellbot.application import license_activation
 
@@ -708,21 +716,33 @@ def _fetch_and_keep(
     if seen.envelope is not None:
         try:
             _keep_envelope(home, seen.envelope, int(time.time()) if now is None else int(now))
-        except OSError:
-            pass  # the answer verified and the cache holds it; only the fallback is older
+        except OSError as exc:
+            _LOG.warning("catalogue envelope not kept: %s", type(exc).__name__)
     return document
 
 
 def _kept_catalogue(home: Path) -> BrowsedCatalogue | None:
-    """Return the kept envelope's catalogue, marked stale, only if it verifies now.
+    """Return the kept envelope's catalogue, marked stale, if it can stand in for the store's.
 
-    The kept ``payload`` and ``sig`` go through ``license.verify_catalogue``,
-    the check the store's answer passed, with the keys and release mode in
-    force now. A missing or unreadable file, one that is not UTF-8 JSON, a
-    field missing or of the wrong type, an unknown ``schema_version``, or a
-    ``verified_at`` that is not a whole number of seconds since 1970 within
-    the dates Python can hold means there is no verified copy: None. Reads
-    only; never writes or deletes.
+    Both must hold, or there is no copy to serve (None):
+
+      * The kept ``payload`` and ``sig`` verify again through
+        ``license.verify_catalogue``, the check the store's answer passed,
+        with the keys and release mode in force now.
+      * The catalogue they verify to equals ``license.read_catalogue_cache``,
+        which is what Install, the evidence view and the agent ``catalogue``
+        tool act on. Both sides come out of the same normaliser
+        (``license._normalize_catalogue``) and are compared as values: key
+        order, spacing, escapes, unknown fields and a null or malformed value
+        in place of an absent optional field make no difference; every field
+        the normaliser keeps does, and so does the order of the packs (Install
+        takes the first entry with an id) and of their permissions. A cache
+        that is missing, unreadable or not a catalogue never equals.
+
+    A kept file that is missing, unreadable or not UTF-8 JSON, a field missing
+    or of the wrong type, an unknown ``schema_version``, or a ``verified_at``
+    that is not a whole number of seconds since 1970 within the dates Python
+    can hold also means None. Reads only; never writes or deletes.
     """
     try:
         kept = json.loads(catalogue_envelope_path(home).read_text(encoding="utf-8"))
@@ -735,6 +755,10 @@ def _kept_catalogue(home: Path) -> BrowsedCatalogue | None:
             return None
         when = datetime.fromtimestamp(verified_at, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         document = kb_license.verify_catalogue(payload.encode("utf-8"), sig)
+        # ``read_catalogue_cache`` can raise on a damaged cache (bytes that are
+        # not UTF-8, packs that are not a list); the handler below covers it.
+        if document != kb_license.read_catalogue_cache(home):
+            return None
     except Exception:  # noqa: BLE001 - whatever is wrong, the copy is not served.
         return None
     return BrowsedCatalogue(document=document, stale=True, verified_at=when)
@@ -771,37 +795,38 @@ def browse_catalogue(
     """Return the catalogue the Packs browser shows: the store's, or the kept copy.
 
     Asks the store as :func:`refresh_catalogue` does, so a verified answer
-    rewrites the cache and the kept envelope and is returned fresh. Then:
+    rewrites the cache and the kept envelope and is returned fresh; when only
+    the envelope cannot be kept, it is returned fresh all the same.
 
-      * The store gave no signed envelope: the transport raised (with
-        ``UrllibJsonTransport``: unreachable, a timeout, an error status, or
-        a body that is not a JSON object), or it answered something that is
-        not an object with a string ``payload`` and a string ``sig``. The
-        kept envelope's catalogue is returned, marked stale, if it verifies
-        now; otherwise ``CatalogueUnavailable("unreachable")``.
-      * The store answered a signed envelope that failed verification:
-        ``CatalogueUnavailable("rejected")``. The kept copy is not returned
-        in its place, because the store did answer and its answer was
-        refused.
-      * The answer verified but the cache could not be rewritten
-        (``OSError``): as when the store gave no envelope. When only the
-        envelope cannot be kept, the verified answer is returned fresh all
-        the same.
+    Every other outcome follows one rule, whatever the store did: the
+    transport raised (with ``UrllibJsonTransport``: unreachable, a timeout,
+    an error status, or a body that is not a JSON object), it answered
+    something that is not an object with a string ``payload`` and a string
+    ``sig``, it answered such an envelope and verification refused it, or the
+    answer verified but the cache could not be rewritten (``OSError``). The
+    kept envelope's catalogue is then returned, marked stale, when it
+    verifies again now and lists exactly what the cache lists
+    (``_kept_catalogue``). Otherwise ``CatalogueUnavailable("rejected")`` if
+    the store's envelope was refused, and ``CatalogueUnavailable("unreachable")``
+    for anything else.
 
-    Returning the kept copy never rewrites or deletes it, or the cache.
+    Nothing is written on that path, neither the cache nor the kept envelope,
+    and a refused answer is never returned. An error raised before the store
+    is asked is not the store's and propagates.
     """
     home = Path(home)
     seen = _StoreAnswer()
     try:
         document = _fetch_and_keep(home, transport, url, now, seen)
     except Exception as exc:
-        if seen.envelope is not None and not isinstance(exc, OSError):
-            raise CatalogueUnavailable("rejected") from None
         if not (seen.failed or seen.answered):
             raise  # the store was never asked: not a store failure
+        # After an envelope, verification raises ValueError or TypeError; an
+        # OSError comes from the cache write, once the envelope has verified.
+        refused = seen.envelope is not None and not isinstance(exc, OSError)
         kept = _kept_catalogue(home)
         if kept is None:
-            raise CatalogueUnavailable("unreachable") from None
+            raise CatalogueUnavailable("rejected" if refused else "unreachable") from None
         return kept
     return BrowsedCatalogue(document=document, stale=False)
 

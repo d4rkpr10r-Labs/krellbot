@@ -63,21 +63,31 @@ function checkoutFailureMessage(err: unknown): string {
 }
 
 /*
- * When the engine can't reach the pack store it serves the list it saved the
- * last time it did (`stale`). Packs says so above that list, in plain words,
- * with the time in the person's own zone. A list from the store has no note.
+ * When the latest list can't be used (the store can't be reached, or what it
+ * sent is refused), the engine serves the list Krellbot saved the last time
+ * it verified one (`stale`). Packs says so above that list, in plain words,
+ * with the time in the person's own zone. The note names no cause, so it is
+ * true whatever happened. A list from the store has no note.
  */
 const SAVED_LIST_LEAD =
-  "Krellbot can't reach the pack store right now, so this is the list it saved";
+  "The latest list of Krellbot packs is unavailable right now, so this is the list Krellbot saved";
 const INSTALLED_PACKS_KEEP_WORKING = "Your installed packs keep working.";
 
-/** When the saved list was last checked, if the engine sent a time that reads as a date. */
+/**
+ * When the saved list was verified, if the engine sent a time that reads as a
+ * date and is not later than now. A later one (a clock that was set ahead) is
+ * not shown as a date: the note says "earlier" instead.
+ */
 function savedListTime(
   verifiedAt: string | null | undefined,
   options: TimeOptions = {},
 ): PlainTime | null {
   if (typeof verifiedAt !== "string") return null;
-  const time = plainTime(Date.parse(verifiedAt), options);
+  const ms = Date.parse(verifiedAt);
+  const now =
+    typeof options.now === "number" && Number.isFinite(options.now) ? options.now : Date.now();
+  if (!(ms <= now)) return null; // not a date, or later than now
+  const time = plainTime(ms, options);
   return time.iso === null ? null : time;
 }
 
