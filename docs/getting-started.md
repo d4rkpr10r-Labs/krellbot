@@ -50,15 +50,16 @@ It leaves your armed strategy untouched.
 
 ### Check your armed strategy
 
-If you see “Nothing checks this run automatically yet”, follow **Turn on the
-hourly check** or open **More → Operations → Scheduler**. Choose **Install**,
-then **Enable** if needed. This schedules checks on your computer. Keep it
-awake and online so Krellbot can read public prices.
+**Source demo.** Leave the hourly check off. To use public prices,
+[check the demo once](cli.md#check-the-demo-once) in its separate data folder.
 
-To check once without scheduling, run `krellbot tick` in a terminal
-([source checkout command](cli.md#build-from-source)). In **Run → Advanced**
-look for **Last successful check** under **Paper status**. A check can
-succeed without making a trade.
+**Installed release.** For automatic checks, follow **Turn on the hourly
+check** or open **More → Operations → Scheduler**. Choose **Install**, then
+**Enable** if needed. Keep the computer awake and online so Krellbot can
+read public prices.
+
+In **Run → Advanced**, look for **Last successful check** under **Paper
+status**. A check can succeed without making a trade.
 
 ## Run: Guided or Advanced
 

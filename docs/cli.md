@@ -190,19 +190,49 @@ cd krellbot
 uv sync --frozen --group dev --python 3.13
 npm --prefix frontend ci --include=dev
 npm --prefix frontend run build
-KRELLBOT_ENABLE_LIVE=0 uv run --no-sync krellbot workstation --port 8765
 ```
 
-Keep the terminal open and visit [the local workstation](http://127.0.0.1:8765/).
-Follow [your first run](getting-started.md#your-first-run) to start a paper
-strategy or try the offline rehearsal. Press **Ctrl+C** in the terminal to
-stop the web server. To reopen it, repeat the last command in the same checkout.
+### Start an isolated paper demo
 
-For a single check without the scheduler, run `uv run --no-sync krellbot tick`
-in a second terminal from the repository root, using the same `KRELLBOT_HOME`.
-This checks all armed runs and needs network access for public prices.
+Create a new data folder outside the checkout. Keep this terminal open so
+the next commands use the same folder. The printed path is where the demo
+saves its strategies and journal.
 
-Research accepts a local candle CSV. New research jobs retain their status and completed results under
+```sh
+paper_demo=$(mktemp -d "$HOME/.krellbot-paper-demo.XXXXXXXX") && echo "$paper_demo"
+```
+
+Start the workstation from the repository root. The command stops if the
+demo folder variable is empty.
+
+```sh
+KRELLBOT_HOME="${paper_demo:?Create the demo folder first}" KRELLBOT_ENABLE_LIVE=0 \
+  uv run --no-sync krellbot workstation --port 8765
+```
+
+Open [the local workstation](http://127.0.0.1:8765/) in a private browser
+window for a fresh wizard. Follow [your first run](getting-started.md#your-first-run).
+Leave the hourly check off for this demo. Installing a scheduler can replace
+an existing schedule on this computer. The [offline rehearsal](getting-started.md#see-a-simulated-trade-offline)
+works without public prices or a scheduler.
+
+### Check the demo once
+
+To check the armed strategy against public prices, press **Ctrl+C** to stop
+the web server. In the **same terminal**, run this command from the repository
+root. It checks all armed runs in the demo folder and needs internet access.
+
+```sh
+KRELLBOT_HOME="${paper_demo:?Create the demo folder first}" KRELLBOT_ENABLE_LIVE=0 \
+  uv run --no-sync krellbot tick
+```
+
+Repeat the workstation command above without creating another folder.
+Refresh the same browser tab and open **Run → Advanced → Paper status**
+to see the last successful check.
+
+Research accepts a local candle CSV. New research jobs retain their status
+and completed results under
 `$KRELLBOT_HOME/research-jobs/`. After a restart, unfinished jobs appear as
 `interrupted`; they never resume automatically. Submit a new run to retry.
 
