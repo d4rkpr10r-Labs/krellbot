@@ -153,6 +153,8 @@ const NOT_ON_A_CARD = new Map<string, string>([
   ["tick_running", "raise stop only"],
   ["stop_not_applied", "raise stop only"],
   ["stored_mode_not_paper", "tools_change.py reports it as agent_live_change_refused"],
+  ["stored_mode_not_live", "only live.disarm checks for a live arm. Krell disarms paper runs through PaperService"],
+  ["armed_again", "only the workstation's stop_live_run returns this conflict. Krell never calls it"],
   ["loss_limit_rollback_failed", "core.py settles it as agent_arm_unverified or agent_arm_cleanup_failed"],
   ["agent_arm_undone", "a journal receipt's code, never a result"],
   // user_policy.py: the policy store's own answers to the workstation.
