@@ -41,9 +41,12 @@ market data, and nothing here describes performance.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import shutil
+import stat
+import threading
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
@@ -57,7 +60,7 @@ from krellbot import config as kb_config
 from krellbot import journal as kb_journal
 from krellbot import license as kb_license
 from krellbot.agent.actors import Actor
-from krellbot.agent.core import AgentToolCore
+from krellbot.agent.core import MAX_PACK_BYTES, AgentToolCore
 from krellbot.application import entitlements as kb_entitlements
 from krellbot.application import license_activation, live_gate
 from krellbot.application import strategy as kb_strategy
@@ -65,6 +68,7 @@ from krellbot.application.paper import project_forward_paper_ledger
 from krellbot.pack.model import Candle
 from krellbot.venues.base import UNKNOWN_OUTCOME, Balance, KeyPerms, OpenOrder, OrderOutcome, OrderRef, PairRules, Truth
 from krellbot.venues.paper import PaperVenue
+from tests.test_broken_license_cache_keeps_exits_and_free_packs import _deny_reads
 from tests.test_community_pack_paper_arm import _auth, _bootstrap, _get, _paper_arm, _post_draft, _validate
 from tests.test_ns06_api import _build_app, _post_json
 from tests.test_web_live_arm import KRAKEN_TEST_KEY, KRAKEN_TEST_SECRET_B64, _trade_only_transport
@@ -83,6 +87,9 @@ ARMED_AT = 1_700_000_000
 RULES = PairRules(ordermin=Decimal("0.0001"), costmin=Decimal("0.5"), lot_decimals=5, price_decimals=4)
 LICENSE_HOLD_LINE = "License lapsed or unreachable: entries off, exits on"
 AGENT = Actor.mcp("Cursor")
+
+# ``os.open`` as the file system gives it, before any test refuses a path.
+_REAL_OS_OPEN = os.open
 
 # The license cache on this computer: a verified object, no file, or bytes
 # the tick cannot read as one.
@@ -952,50 +959,116 @@ def test_an_armed_file_whose_place_cannot_be_resolved_is_judged_by_its_content(e
     assert Decimal(_detail(home, "own-sma", reentry_bar)["entry_qty"]) > 0
 
 
+DIRECTORY = "directory"
+FIFO = "fifo"
+UNREADABLE = "unreadable"
+# Not a file: Settings does not list it, and the gate never reads it.
+NOT_A_FILE = (DIRECTORY, FIFO)
+
 # An installed paid file the gate cannot read as a pack.
-BROKEN_INSTALLS: dict[str, bytes] = {
+BROKEN_INSTALLS: dict[str, bytes | str] = {
     "not_utf8": b"\xff\xfe\x00not utf-8",
     "not_json": b'{"id": "paid-sma",',
     "nested_too_deep": b"[" * 100_000 + b"]" * 100_000,
     "not_an_object": b"[]",
     "empty_object": b"{}",
     "editor_state_only": b'{"editor":{"nodes":[]}}',
+    # The paid pack, padded with whitespace past the most the gate reads.
+    "larger_than_the_gate_reads": _canonical(_pack()) + b" " * kb_entitlements.INSTALLED_PACK_MAX_BYTES,
+    # A path the gate does not read: not a regular file, or one it may not open.
+    "directory": DIRECTORY,
+    "fifo": FIFO,
+    "unreadable": UNREADABLE,
 }
+BROKEN = sorted(BROKEN_INSTALLS)
 
 
-def _break_install(installed: Path, how: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Leave the installed paid file as ``how`` says."""
-    if how == "unreadable":
-        # The file is there but cannot be opened (EACCES, which root never meets).
-        real_read_text = Path.read_text
+def _promptly(fifo: Path, call: Callable[[], object], *, seconds: float = 10.0) -> object:
+    """Return ``call()``, or fail if it has not returned in ``seconds`` rather than hang.
 
-        def read_text(self, *args, **kwargs):
-            if self == installed:
-                raise PermissionError(13, "Permission denied", str(installed))
-            return real_read_text(self, *args, **kwargs)
+    ``fifo`` is the FIFO a blocked reader would be waiting on: it is opened
+    for writing once, which releases a reader waiting for a writer, before
+    the test fails. A reader blocked reading a FIFO whose writer the test
+    holds is released when the test closes that writer.
+    """
+    outcome: list[tuple[str, object]] = []
 
-        monkeypatch.setattr(Path, "read_text", read_text)
+    def target() -> None:
+        try:
+            outcome.append(("returned", call()))
+        except BaseException as exc:  # noqa: BLE001 — re-raised in the test's own thread.
+            outcome.append(("raised", exc))
+
+    worker = threading.Thread(target=target, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        with contextlib.suppress(OSError):
+            os.close(_REAL_OS_OPEN(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(5)
+        pytest.fail(f"the gate did not return in {seconds} s with a FIFO named as an installed paid file")
+    [(how, value)] = outcome
+    if how == "raised":
+        raise value  # type: ignore[misc]
+    return value
+
+
+def _feed(fifo: Path, content: bytes) -> tuple[int, int]:
+    """Open both ends of ``fifo`` and leave ``content`` waiting in it; return ``(reader_end, writer_end)``.
+
+    With a writer open, a reader that opens the FIFO without ``O_NONBLOCK``
+    does not wait for one; what it would read is ``content``.
+    """
+    reader_end = _REAL_OS_OPEN(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    writer_end = _REAL_OS_OPEN(fifo, os.O_WRONLY | os.O_NONBLOCK)
+    assert os.write(writer_end, content) == len(content)
+    return reader_end, writer_end
+
+
+def _break_install(home: Path, how: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """Leave the installed paid file (``_catalogue_file``) as ``how`` says."""
+    installed = _catalogue_file(home)
+    raw = BROKEN_INSTALLS[how]
+    if raw == DIRECTORY:
+        installed.unlink()
+        installed.mkdir()
+    elif raw == FIFO:
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("this platform has no FIFOs")
+        content = installed.read_bytes()
+        installed.unlink()
+        os.mkfifo(installed)
+        # The paid pack waits in it with a writer open, so a reader that waits
+        # for a writer does not hang the run. The test closes both ends.
+        for end in _feed(installed, content):
+            request.addfinalizer(lambda end=end: os.close(end))
+        # Fail here, not hang in a tick, if the gate's read of it waits.
+        assert _promptly(installed, lambda: kb_entitlements._installed_digest(installed)) is None
+    elif raw == UNREADABLE:
+        # The file is there, but nobody may open it (EACCES, which root never meets).
+        refused = _deny_reads(installed, monkeypatch)
+        assert kb_entitlements._installed_digest(installed) is None
+        assert refused
     else:
-        installed.write_bytes(BROKEN_INSTALLS[how])
-
-
-BROKEN = sorted([*BROKEN_INSTALLS, "unreadable"])
+        assert isinstance(raw, bytes)
+        installed.write_bytes(raw)
 
 
 @pytest.mark.parametrize("how", BROKEN)
 def test_an_installed_file_that_cannot_be_read_as_a_pack_holds_no_draft_and_never_stops_the_tick(
-    how, home, fresh_keyring, monkeypatch
+    how, home, fresh_keyring, monkeypatch, request
 ):
     """Nothing to compare: a draft with what the file held buys, and drafts of other installed packs stay held."""
-    broken = _install_paid(home)
+    _install_paid(home)
     _install_paid(home, "paid-two", pair=OTHER_PAIR)
     _apply(home, "covering")
     _draft_by_revision(home)
     _paper_arm_api(home, revision_id=_saved_draft(home, _pack("paid-two", pair=OTHER_PAIR)))
-    _break_install(broken, how, monkeypatch)
+    _break_install(home, how, monkeypatch, request)
     _apply(home, "revoked")
-    # Settings still lists it.
-    assert kb_entitlements.license_gated_packs(home) == [PAID, "paid-two"]
+    # Settings still lists a file it cannot read as a pack, but not a path that is no file.
+    listed = ["paid-two"] if how in NOT_A_FILE else [PAID, "paid-two"]
+    assert kb_entitlements.license_gated_packs(home) == listed
     feed = _Feed(CROSS)
 
     detail = _paper_tick(home, _paper_venue(home, feed), feed, ENTRY)
@@ -1008,9 +1081,11 @@ def test_an_installed_file_that_cannot_be_read_as_a_pack_holds_no_draft_and_neve
 
 
 @pytest.mark.parametrize("how", BROKEN)
-def test_an_armed_file_the_tick_cannot_read_is_never_held_by_its_content(how, home, fresh_keyring, monkeypatch):
+def test_an_armed_file_the_tick_cannot_read_is_never_held_by_its_content(
+    how, home, fresh_keyring, monkeypatch, request
+):
     """An armed file the tick cannot read loads as ``{}``, which matches nothing, not even a broken install."""
-    installed = _install_paid(home)
+    _install_paid(home)
     _apply(home, "covering")
     _draft_by_revision(home)
     [armed] = kb_config.load_config(home).armed
@@ -1019,7 +1094,7 @@ def test_an_armed_file_the_tick_cannot_read_is_never_held_by_its_content(how, ho
     assert Decimal(_paper_tick(home, venue, feed, ENTRY)["entry_qty"]) > 0
     held = venue.owned_qty(PAIR)
     Path(armed.pack_path).write_bytes(b"not json")
-    _break_install(installed, how, monkeypatch)
+    _break_install(home, how, monkeypatch, request)
     _apply(home, "revoked")
     venue.cancel_stops(PAIR)
 
@@ -1211,10 +1286,10 @@ def test_gate_judges_an_arm_by_its_record_its_file_and_its_content(home):
 
 
 @pytest.mark.parametrize("how", BROKEN)
-def test_gate_takes_no_content_from_an_installed_file_it_cannot_read_as_a_pack(how, home, monkeypatch):
+def test_gate_takes_no_content_from_an_installed_file_it_cannot_read_as_a_pack(how, home, monkeypatch, request):
     installed = _install_paid(home)
     _install_paid(home, "paid-two", pair=OTHER_PAIR)
-    _break_install(installed, how, monkeypatch)
+    _break_install(home, how, monkeypatch, request)
     _apply(home, "revoked")
     draft = home / "drafts" / PAID / ("0" * 64 + ".json")
 
@@ -1231,6 +1306,98 @@ def test_gate_takes_no_content_from_an_installed_file_it_cannot_read_as_a_pack(h
     # The other installed paid pack still holds its drafts.
     other = home / "drafts" / "paid-two" / ("1" * 64 + ".json")
     assert gate.blocks_arm(_record(home, other, pack_id="paid-two"), _pack("paid-two", pair=OTHER_PAIR)) is True
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFOs")
+def test_gate_neither_waits_on_nor_drains_a_fifo_handed_to_it_as_an_installed_file(home, monkeypatch):
+    """The gate judges what it opened, not only what the listing saw.
+
+    The listing leaves out a path that is not a file (``Path.is_file``), but
+    a file can become a FIFO between the listing and the read. The gate then
+    neither waits for a writer, which would stop a tick that holds the venue
+    lock, nor takes what is waiting in it.
+    """
+    other = _install_paid(home, "paid-two", pair=OTHER_PAIR)
+    fifo = _catalogue_file(home)
+    os.mkfifo(fifo)
+    monkeypatch.setattr(kb_entitlements, "_license_gated_files", lambda _home: [fifo, other])
+    _apply(home, "revoked")
+    draft = home / "drafts" / PAID / ("0" * 64 + ".json")
+    other_draft = home / "drafts" / "paid-two" / ("1" * 64 + ".json")
+
+    def judged() -> tuple[bool, bool]:
+        gate = kb_entitlements.entry_gate(home, now=LIVE_NOW)
+        return (
+            gate.blocks_arm(_record(home, draft), _pack()),
+            gate.blocks_arm(_record(home, other_draft, pack_id="paid-two"), _pack("paid-two", pair=OTHER_PAIR)),
+        )
+
+    # No writer: a read that waited for one would never return.
+    assert _promptly(fifo, judged) == (False, True)
+
+    # The paid pack waiting in it, a writer open: a read that took it would hold
+    # the draft, or leave the FIFO empty.
+    content = _canonical(_pack())
+    reader_end, writer_end = _feed(fifo, content)
+    try:
+        assert _promptly(fifo, judged) == (False, True)
+        assert os.read(reader_end, 4096) == content
+    finally:
+        os.close(writer_end)
+        os.close(reader_end)
+    assert stat.S_ISFIFO(os.lstat(fifo).st_mode)
+
+
+def test_gate_reads_an_installed_file_of_at_most_its_limit_and_never_past_it(home, monkeypatch):
+    """A file of up to ``INSTALLED_PACK_MAX_BYTES`` is compared; a larger one is never read.
+
+    A file that grows after the gate checks its size is read one byte past
+    the limit, no further, and gives no digest.
+    """
+    limit = kb_entitlements.INSTALLED_PACK_MAX_BYTES
+    # The bound the agent tools put on a pack file, far above any pack this build ships.
+    assert limit == MAX_PACK_BYTES == 1024 * 1024
+    installed = _install_paid(home)
+    raw = installed.read_bytes()
+    _apply(home, "revoked")
+    draft = home / "drafts" / PAID / ("0" * 64 + ".json")
+    read: list[int] = []
+    real_read = os.read
+
+    def counting_read(fd: int, size: int) -> bytes:
+        data = real_read(fd, size)
+        with contextlib.suppress(OSError):
+            if os.path.samestat(os.fstat(fd), os.stat(installed)):
+                read.append(len(data))
+        return data
+
+    monkeypatch.setattr(os, "read", counting_read)
+
+    def held(content: bytes) -> bool:
+        installed.write_bytes(content)
+        read.clear()
+        return kb_entitlements.entry_gate(home, now=LIVE_NOW).blocks_arm(_record(home, draft), _pack())
+
+    # The pack padded with whitespace to the limit is read whole and compared.
+    assert held(raw + b" " * (limit - len(raw))) is True
+    assert sum(read) == limit
+    # One byte more, or far more, and it is never read.
+    for size in (limit + 1, 16 * limit):
+        assert held(raw + b" " * (size - len(raw))) is False
+        assert read == []
+
+    # The file grows after the gate checks its size.
+    real_fstat = os.fstat
+
+    def fstat_before_it_grew(fd: int) -> os.stat_result:
+        info = real_fstat(fd)
+        if stat.S_ISREG(info.st_mode) and os.path.samestat(info, os.stat(installed)):
+            return os.stat_result((*info[:6], len(raw), *info[7:10]))
+        return info
+
+    monkeypatch.setattr(os, "fstat", fstat_before_it_grew)
+    assert held(raw + b" " * (16 * limit)) is False
+    assert sum(read) == limit + 1
 
 
 def _symlink_or_skip(link: Path, target: Path) -> None:

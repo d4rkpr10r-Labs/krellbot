@@ -90,6 +90,15 @@ holds nothing, or nothing but ``editor``, nor for a file that cannot be read,
 decoded as UTF-8, parsed as a JSON object or serialised. An armed pack that
 is not a JSON object or cannot be serialised is not judged by rule 3.
 
+The gate reads each installed paid file once a tick. It judges an arm by the
+pack the tick loaded for it and never opens the armed file itself, so an
+installed file that is also an arm's file is read twice a tick: once here
+and once by the tick (``run.armed_pack_dict``). It opens each installed file
+without waiting and reads it only when the open handle is a regular file of
+at most ``INSTALLED_PACK_MAX_BYTES`` (1 MiB), and then no more than one byte
+past that. A FIFO, a directory or a device named ``*.json`` is never read,
+and neither it nor a larger file gives a digest.
+
 An error while listing any of the three folders (``OSError``, ``ValueError``
 or ``RuntimeError``, such as the ``PermissionError`` ``Path.is_dir`` raises
 when ``packs/`` cannot be searched) drops every installed digest for that
@@ -115,9 +124,11 @@ and the claim cache, so on its own it stops no new entry.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import stat
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -140,6 +151,21 @@ LICENSE_STATUSES: frozenset[str] = frozenset({"active", "past_due", "lapsed", "d
 # reports no date rather than one the workstation cannot print.
 _FIRST_SHOWN_DATE = -62_135_596_800
 _LAST_SHOWN_DATE = 253_402_300_799
+
+# The largest installed paid pack file the gate reads, in bytes: the bound the
+# agent tools put on a pack file (``agent.core.MAX_PACK_BYTES``). The packs
+# this build ships are under 1 KB (the paid launch pack is 583 bytes, the
+# largest 763), and the pack schema bounds no size: its condition lists and
+# indicators can grow without limit. A larger file gives no digest and is
+# never read past this.
+INSTALLED_PACK_MAX_BYTES = 1024 * 1024
+
+# Open an installed file as ``license`` opens its cache: without waiting on a
+# FIFO or taking a terminal, and reading its bytes as they are on Windows.
+# Flags a platform lacks are left out.
+_INSTALLED_OPEN_FLAGS = (
+    os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_BINARY", 0)
+)
 
 
 def sku_entitlements_path(home: Path) -> Path:
@@ -242,17 +268,61 @@ def _content_digest(pack: object) -> str | None:
     return hashlib.sha256(canonical).hexdigest()
 
 
-def _installed_digest(path: Path) -> str | None:
-    """The digest of an installed paid file's content, read as the tick reads an armed file.
+def _read_installed_file(path: Path) -> bytes | None:
+    """The bytes of an installed file, read once; None when it is not a regular file of at most ``INSTALLED_PACK_MAX_BYTES``.
 
-    None for a file that cannot be read, is not UTF-8, does not parse as a
-    JSON object, holds nothing but ``editor``, or cannot be serialised. So no
-    installed file gives the digest of ``{}``, which is what an armed file
-    the tick cannot read loads as. Never raises.
+    The path is opened once, without waiting, and judged by the open handle:
+    a FIFO, a directory, a device or anything else that is not a regular file
+    is never read, nor is a file over the limit, and at most one byte past
+    the limit is read from a file that grew after the check. None too when it
+    cannot be opened or read. Never raises and never waits on a FIFO.
     """
     try:
-        pack = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+        fd = os.open(path, _INSTALLED_OPEN_FLAGS)
+    except (OSError, ValueError):
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > INSTALLED_PACK_MAX_BYTES:
+            return None
+        chunks: list[bytes] = []
+        size = 0
+        # One byte past the limit shows a file that grew after the check.
+        while size <= INSTALLED_PACK_MAX_BYTES:
+            chunk = os.read(fd, INSTALLED_PACK_MAX_BYTES + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+    except OSError:
+        return None
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    if size > INSTALLED_PACK_MAX_BYTES:
+        return None
+    return b"".join(chunks)
+
+
+def _installed_digest(path: Path) -> str | None:
+    """The digest of an installed paid file's content, parsed as the tick parses an armed file.
+
+    The file is read once by ``_read_installed_file`` and parsed as UTF-8
+    JSON. None for a path that is not a regular file of at most
+    ``INSTALLED_PACK_MAX_BYTES`` or cannot be read, and for content that is
+    not UTF-8, does not parse as a JSON object, holds nothing but ``editor``,
+    or cannot be serialised. So no installed file gives the digest of ``{}``,
+    which is what an armed file the tick cannot read loads as. Never raises.
+    """
+    raw = _read_installed_file(path)
+    if raw is None:
+        return None
+    try:
+        pack = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        # ``UnicodeDecodeError`` and ``JSONDecodeError`` are ``ValueError``s,
+        # as is an integer longer than Python's digit limit; nesting deeper
+        # than the parser's stack is a ``RecursionError``.
         return None
     if not isinstance(pack, dict) or set(pack) <= {"editor"}:
         return None
@@ -275,10 +345,11 @@ def _installed_paid_digests(home: Path) -> frozenset[str]:
 def entry_gate(home: Path, *, now: float) -> EntryGate:
     """Read, once for a tick's entry decisions, the license cache and the installed paid packs' content.
 
-    It never raises for either: a cache that cannot be read as one holds paid
-    entries, as no cache does; an installed paid file that cannot be read
-    gives no digest, and an error while listing the folders gives none for
-    this tick.
+    It never raises for either, and never waits on a FIFO: a cache that cannot
+    be read as one holds paid entries, as no cache does; an installed paid
+    file that is not a regular file of at most ``INSTALLED_PACK_MAX_BYTES``
+    or cannot be read gives no digest, and an error while listing the folders
+    gives none for this tick.
     """
     home = Path(home)
     return EntryGate(kb_license.read_cache(home), now, home=home, paid_digests=_installed_paid_digests(home))
