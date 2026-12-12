@@ -12,7 +12,11 @@ changed when the refusal fires.
 ``list_catalogue(home)`` returns the last verified signed catalogue
 metadata (free + paid entries) from the local cache. ``refresh_catalogue``
 fetches and verifies a fresh signed envelope through the license
-activation transport before rewriting that cache.
+activation transport before rewriting that cache, and keeps the envelope
+itself beside it (``catalogue_envelope_path``). ``browse_catalogue`` is
+what the Packs browser reads: the store's verified answer, or, when the
+store gives no signed envelope, the kept envelope once its signature
+verifies again with the keys the engine trusts now, marked stale.
 
 ``install_from_catalogue(home, pack_id)`` one-click installs a free
 catalogue entry by writing a ``download_pending`` marker (with version
@@ -38,8 +42,8 @@ Lifecycle sidecar writers (production install/arm paths):
 
 ``list_installed`` / ``update_pack`` / ``install_from_catalogue`` /
 marker writers read local metadata only; no network call is made.
-``refresh_catalogue`` is the network path and always takes an
-injectable transport in tests.
+``refresh_catalogue`` and ``browse_catalogue`` are the network path and
+always take an injectable transport in tests.
 """
 
 from __future__ import annotations
@@ -48,6 +52,8 @@ import json
 import os
 import re
 import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +65,10 @@ _EMPTY_CATALOGUE: dict[str, Any] = {
     "catalogue_version": "0",
     "packs": [],
 }
+
+# The store's signed catalogue envelope, kept beside the closed cache.
+_CATALOGUE_ENVELOPE_FILENAME = "catalogue-envelope.json"
+_CATALOGUE_ENVELOPE_SCHEMA = "1"
 
 # Closed pack id shape for path construction — no separators or traversal.
 _SAFE_PACK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
@@ -570,25 +580,239 @@ def install_from_catalogue(home: Path, pack_id: str) -> dict[str, Any]:
     return _row_dict(row)
 
 
+def catalogue_envelope_path(home: Path) -> Path:
+    """Return where the last verified signed catalogue envelope is kept.
+
+    ``<home>/catalog/catalogue-envelope.json``, beside the closed cache
+    (``license.catalogue_cache_path``). It holds the store's ``payload`` and
+    ``sig`` exactly as they verified, and ``verified_at``: the second, by this
+    computer's clock, that they verified. ``verified_at`` is bookkeeping, not
+    signed.
+    """
+    return kb_license.catalogue_cache_path(home).with_name(_CATALOGUE_ENVELOPE_FILENAME)
+
+
+class CatalogueUnavailable(Exception):
+    """``browse_catalogue`` has nothing verified to show.
+
+    The ``code`` attribute is one of:
+
+      * ``"unreachable"`` — the store gave no signed envelope (it could not
+        be reached, or its answer is not one) and no kept envelope verifies
+        now.
+      * ``"rejected"`` — the store answered a signed envelope that failed
+        verification. A kept envelope is never served in its place.
+    """
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class BrowsedCatalogue:
+    """A verified catalogue document, and whether it is the store's answer.
+
+    ``stale`` is True when the store gave no signed envelope and ``document``
+    comes from the kept envelope. ``verified_at`` is then when this computer
+    verified that envelope from the store, in UTC (``YYYY-MM-DDTHH:MM:SSZ``).
+    The store's own answer has ``stale`` False and no ``verified_at``.
+    """
+
+    document: dict[str, Any]
+    stale: bool
+    verified_at: str | None = None
+
+
+class _StoreAnswer:
+    """What the store's transport did during one catalogue fetch."""
+
+    def __init__(self) -> None:
+        self.failed = False  # the transport raised
+        self.answered = False  # the transport returned
+        # The answer, when it is an object with a string payload and a string
+        # sig: the shape ``fetch_catalogue`` checks before it verifies.
+        self.envelope: tuple[str, str] | None = None
+
+    def record(self, response: object) -> None:
+        self.answered = True
+        if isinstance(response, dict):
+            payload, sig = response.get("payload"), response.get("sig")
+            if isinstance(payload, str) and isinstance(sig, str):
+                self.envelope = (payload, sig)
+
+
+class _RecordingTransport:
+    """Calls the store transport unchanged and records the outcome."""
+
+    def __init__(self, inner: Any, seen: _StoreAnswer) -> None:
+        self._inner = inner
+        self._seen = seen
+
+    def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        try:
+            response = getattr(self._inner, method)(*args, **kwargs)
+        except Exception:
+            self._seen.failed = True
+            raise
+        self._seen.record(response)
+        return response
+
+
+class _RecordingGet(_RecordingTransport):
+    def get(self, *args: Any, **kwargs: Any) -> Any:
+        return self._call("get", *args, **kwargs)
+
+
+class _RecordingPost(_RecordingTransport):
+    # No ``get``: ``fetch_catalogue`` uses ``post`` exactly when the transport
+    # has no ``get``, so the wrapper keeps that choice.
+    def post(self, *args: Any, **kwargs: Any) -> Any:
+        return self._call("post", *args, **kwargs)
+
+
+def _keep_envelope(home: Path, envelope: tuple[str, str], verified_at: int) -> None:
+    payload, sig = envelope
+    body = {
+        "schema_version": _CATALOGUE_ENVELOPE_SCHEMA,
+        "payload": payload,
+        "sig": sig,
+        "verified_at": verified_at,
+    }
+    path = catalogue_envelope_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    kb_paths.atomic_write(path, (json.dumps(body, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def _fetch_and_keep(
+    home: Path,
+    transport: Any,
+    url: str | None,
+    now: int | None,
+    seen: _StoreAnswer,
+) -> dict[str, Any]:
+    """Run ``fetch_catalogue`` through a recording transport, then keep the envelope.
+
+    ``fetch_catalogue`` still does all it did: the request, the envelope
+    check, the signature check and the rewrite of the closed cache. The
+    envelope is written only after it returns, so only once it verified.
+    Keeping it is for a later outage only: when it cannot be written, the
+    verified answer is returned all the same and the older kept envelope, if
+    any, stays as it was, with its own ``verified_at``.
+    """
+    from krellbot.application import license_activation
+
+    client = transport or license_activation.UrllibJsonTransport()
+    recorder = _RecordingGet(client, seen) if hasattr(client, "get") else _RecordingPost(client, seen)
+    document = license_activation.fetch_catalogue(home, transport=recorder, url=url)
+    if seen.envelope is not None:
+        try:
+            _keep_envelope(home, seen.envelope, int(time.time()) if now is None else int(now))
+        except OSError:
+            pass  # the answer verified and the cache holds it; only the fallback is older
+    return document
+
+
+def _kept_catalogue(home: Path) -> BrowsedCatalogue | None:
+    """Return the kept envelope's catalogue, marked stale, only if it verifies now.
+
+    The kept ``payload`` and ``sig`` go through ``license.verify_catalogue``,
+    the check the store's answer passed, with the keys and release mode in
+    force now. A missing or unreadable file, one that is not UTF-8 JSON, a
+    field missing or of the wrong type, an unknown ``schema_version``, or a
+    ``verified_at`` that is not a whole number of seconds since 1970 within
+    the dates Python can hold means there is no verified copy: None. Reads
+    only; never writes or deletes.
+    """
+    try:
+        kept = json.loads(catalogue_envelope_path(home).read_text(encoding="utf-8"))
+        if not isinstance(kept, dict) or kept.get("schema_version") != _CATALOGUE_ENVELOPE_SCHEMA:
+            return None
+        payload, sig, verified_at = kept.get("payload"), kept.get("sig"), kept.get("verified_at")
+        if not isinstance(payload, str) or not isinstance(sig, str):
+            return None
+        if type(verified_at) is not int or verified_at < 0:
+            return None
+        when = datetime.fromtimestamp(verified_at, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        document = kb_license.verify_catalogue(payload.encode("utf-8"), sig)
+    except Exception:  # noqa: BLE001 - whatever is wrong, the copy is not served.
+        return None
+    return BrowsedCatalogue(document=document, stale=True, verified_at=when)
+
+
 def refresh_catalogue(
     home: Path,
     *,
     transport: Any = None,
     url: str | None = None,
+    now: int | None = None,
 ) -> dict[str, Any]:
     """Fetch, verify, cache, and return signed catalogue metadata.
 
-    Delegates to :func:`krellbot.application.license_activation.fetch_catalogue`.
-    Tampered envelopes raise ``ValueError`` without rewriting the cache.
+    Delegates to :func:`krellbot.application.license_activation.fetch_catalogue`
+    through a transport wrapper that only records what the store answered.
+    A tampered envelope raises ``ValueError``, an answer that is not an
+    envelope ``TypeError``, and a transport failure whatever the transport
+    raised; none of them rewrites the cache or the kept envelope. A verified
+    envelope is also kept at :func:`catalogue_envelope_path`, with ``now``
+    (default: the clock) as ``verified_at``; if it cannot be written there,
+    the verified document is still returned and the older kept envelope stays.
     """
-    from krellbot.application.license_activation import fetch_catalogue
+    return _fetch_and_keep(Path(home), transport, url, now, _StoreAnswer())
 
-    return fetch_catalogue(Path(home), transport=transport, url=url)
+
+def browse_catalogue(
+    home: Path,
+    *,
+    transport: Any = None,
+    url: str | None = None,
+    now: int | None = None,
+) -> BrowsedCatalogue:
+    """Return the catalogue the Packs browser shows: the store's, or the kept copy.
+
+    Asks the store as :func:`refresh_catalogue` does, so a verified answer
+    rewrites the cache and the kept envelope and is returned fresh. Then:
+
+      * The store gave no signed envelope: the transport raised (with
+        ``UrllibJsonTransport``: unreachable, a timeout, an error status, or
+        a body that is not a JSON object), or it answered something that is
+        not an object with a string ``payload`` and a string ``sig``. The
+        kept envelope's catalogue is returned, marked stale, if it verifies
+        now; otherwise ``CatalogueUnavailable("unreachable")``.
+      * The store answered a signed envelope that failed verification:
+        ``CatalogueUnavailable("rejected")``. The kept copy is not returned
+        in its place, because the store did answer and its answer was
+        refused.
+      * The answer verified but the cache could not be rewritten
+        (``OSError``): as when the store gave no envelope. When only the
+        envelope cannot be kept, the verified answer is returned fresh all
+        the same.
+
+    Returning the kept copy never rewrites or deletes it, or the cache.
+    """
+    home = Path(home)
+    seen = _StoreAnswer()
+    try:
+        document = _fetch_and_keep(home, transport, url, now, seen)
+    except Exception as exc:
+        if seen.envelope is not None and not isinstance(exc, OSError):
+            raise CatalogueUnavailable("rejected") from None
+        if not (seen.failed or seen.answered):
+            raise  # the store was never asked: not a store failure
+        kept = _kept_catalogue(home)
+        if kept is None:
+            raise CatalogueUnavailable("unreachable") from None
+        return kept
+    return BrowsedCatalogue(document=document, stale=False)
 
 
 __all__ = [
+    "BrowsedCatalogue",
+    "CatalogueUnavailable",
     "InstallRefused",
     "UpdateRefused",
+    "browse_catalogue",
+    "catalogue_envelope_path",
     "demote_deployed_to_configured",
     "install_from_catalogue",
     "is_library_pack_path",
