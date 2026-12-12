@@ -230,21 +230,32 @@ def kill_path(home: Path) -> Path:
 def restore_hold_path(home: Path, venue: str) -> Path:
     """Path to ``venue``'s restore hold: named for the venue, or for its digest when the name is unusual.
 
-    The file name is always one path segment under ``<home>/run``: a venue
-    name with a separator, a dot or any other unusual character is named by
-    its digest. ``ValueError`` if the name were ever more than one segment.
+    The file name is always one path segment directly in ``<home>/run``: a
+    venue name with a separator, a dot or any other unusual character is
+    named by the digest of its UTF-8 bytes (a lone surrogate, which UTF-8
+    cannot spell, by the bytes ``surrogatepass`` gives it). The folder is
+    ``<home>/run`` with its links resolved, so the path names the same file
+    as ``<home>/run/<name>``. ``ValueError`` if the name were ever not one
+    segment in that folder.
     """
     if _RESTORE_HOLD_VENUE_RE.fullmatch(venue) is not None:
         name = venue
     else:
-        name = "~" + hashlib.sha256(venue.encode("utf-8")).hexdigest()[:24]
+        # For every name UTF-8 can spell, ``surrogatepass`` gives its UTF-8 bytes, so its digest is unchanged.
+        name = "~" + hashlib.sha256(venue.encode("utf-8", "surrogatepass")).hexdigest()[:24]
     file_name = f"{_RESTORE_HOLD_PREFIX}{name}{_RESTORE_HOLD_SUFFIX}"
-    # CodeQL-recognized sanitizer, as in ``application.packs._safe_pack_id_name``:
-    # basename strips directory components, and a name it changes is refused.
+    # CodeQL-recognized sanitizers, as in ``application.packs._open_under_dir``:
+    # basename strips directory components, and a name it changes is refused;
+    # then the normalized path must lie inside the resolved run folder.
     safe = os.path.basename(file_name)
     if not safe or safe in {".", ".."} or safe != file_name:
         raise ValueError("restore hold file name is not one path segment")
-    return Path(home) / "run" / safe
+    base_path = os.path.realpath(os.path.join(os.fspath(home), "run"))
+    fullpath = os.path.normpath(os.path.join(base_path, safe))
+    # ``join(base_path, "")`` ends in exactly one separator, even when the folder is a root.
+    if not fullpath.startswith(os.path.join(base_path, "")):
+        raise ValueError("restore hold file is not in the run folder")
+    return Path(fullpath)
 
 
 def restore_fence_path(home: Path) -> Path:
@@ -541,17 +552,24 @@ def engage_restore_fence(home: Path, *, now: int) -> KillState:
     archive carried is removed (a grant from the saved home never counts),
     and the record is removed. ``OSError`` propagates with the kill switch
     engaged. While the record stands, :func:`release_kill` finishes the
-    fence before it releases anything. When the record itself cannot be
-    written, the holds and the grant are still tried before the error is
-    raised.
+    fence before it releases anything.
+
+    When the record itself cannot be written, nothing will finish the fence,
+    so all of it is tried before that error is raised: the grant is removed
+    first, then each venue's hold is written whether or not the others can
+    be (:func:`_hold_every_live_venue`). A venue whose hold cannot be
+    written keeps only the hold the archive carried for it, if any.
     """
     clean_now = _validate_engage_now(now)
     state = engage_kill(home, reason=RESTORE_FENCE_REASON, now=clean_now)
     try:
         _write_restore_fence(home, now=clean_now)
     except OSError:
-        _record_restore_holds(home, now=clean_now)
-        _drop_saved_grant(home)
+        try:
+            _drop_saved_grant(home)
+        except OSError:
+            pass  # the holds are still tried; the record's error is the one raised
+        _hold_every_live_venue(home, now=clean_now)
         raise
     _record_restore_holds(home, now=clean_now)
     _drop_saved_grant(home)
@@ -563,8 +581,9 @@ def release_kill(home: Path) -> KillState:
     """Remove the kill switch file if present and return the released state.
 
     A restore fence that stopped part-way is finished first
-    (:func:`_finish_restore_fence`). When it cannot be, ``OSError``
-    propagates and the kill switch stays engaged.
+    (:func:`_finish_restore_fence`). When it cannot be, its error
+    (``OSError`` or ``ValueError``, or whatever keeps the config from being
+    read) propagates and the kill switch stays engaged.
     """
     _finish_restore_fence(home)
     path = kill_path(home)
@@ -608,6 +627,24 @@ def _drop_saved_grant(home: Path) -> None:
         pass
 
 
+def _config_arms(home: Path) -> list | None:
+    """Every armed record in ``home``'s config; ``None`` when the config does not read as one, entry by entry.
+
+    A file that is not a JSON object, whose ``armed`` is not a list, or with
+    an entry this build cannot read could hide a live arm. A missing file
+    holds none. What keeps ``config.load_config`` from reading the file at
+    all propagates: ``OSError``, ``ValueError`` for bytes that are not
+    UTF-8, ``ArithmeticError`` for a number that is not one.
+    """
+    # A leaf module (it imports only ``paths``); needed only for a restore.
+    from krellbot.config import load_config
+
+    config = load_config(home)
+    if config.loaded is None or config.unread or type(config.loaded.raw.get("armed", [])) is not list:
+        return None
+    return config.armed
+
+
 def _finish_restore_fence(home: Path) -> None:
     """Finish a restore fence that stopped part-way. Nothing to do without its record.
 
@@ -615,11 +652,12 @@ def _finish_restore_fence(home: Path) -> None:
     strict one (``journal`` ``None``: every record counts as restored) for
     each venue with a live arm whose entries are still paused. A venue the
     person confirmed meanwhile has none, so it is not held again. Then the
-    record is removed. ``OSError`` propagates, and the record stays.
+    record is removed. A config that does not read entry by entry
+    (:func:`_config_arms`) cannot show which arms are paused, so then
+    nothing is done and ``ValueError`` is raised. Every error propagates
+    (``OSError``, ``ValueError``, and whatever else keeps the config from
+    being read) and leaves the record standing.
     """
-    # A leaf module (it imports only ``paths``); needed only after a restore.
-    from krellbot.config import load_config
-
     path = restore_fence_path(home)
     try:
         raw: bytes | None = path.read_bytes()
@@ -628,12 +666,11 @@ def _finish_restore_fence(home: Path) -> None:
     except OSError:
         raw = None  # it stands, but cannot be read: finished all the same
     engaged_at = None if raw is None else _restore_fence_engaged_at(raw)
+    arms = _config_arms(home)
+    if arms is None:
+        raise ValueError("the config cannot show which live runs the restore paused")
     venues = sorted(
-        {
-            a.venue
-            for a in load_config(home).armed
-            if a.mode == "live" and a.entries_paused and isinstance(a.venue, str) and a.venue
-        }
+        {a.venue for a in arms if a.mode == "live" and a.entries_paused and isinstance(a.venue, str) and a.venue}
     )
     _drop_saved_grant(home)
     clear_restore_holds(home)
@@ -687,6 +724,33 @@ def _record_restore_holds(home: Path, *, now: int) -> None:
     journal = _journal_extent(home)
     for venue in venues:
         write_restore_hold(home, RestoreHold(venue=venue, engaged_at=now, journal=journal))
+
+
+def _hold_every_live_venue(home: Path, *, now: int) -> None:
+    """Write the restore hold of each venue with a live arm, each whether or not the others can be. Never raises.
+
+    For a fence whose record could not be written (:func:`engage_restore_fence`):
+    nothing will finish it, so no hold is removed. Each hold is written over
+    the one the archive carried for its venue, and one that cannot be
+    written leaves that one in place. The venues are those of the live arms
+    the config shows, as for :func:`_record_restore_holds`, even beside an
+    entry this build cannot read; a config that cannot be read at all leaves
+    every hold as the archive carried it.
+    """
+    # A leaf module (it imports only ``paths``); needed only for a restore.
+    from krellbot.config import load_config
+
+    try:
+        arms = load_config(home).armed
+    except (OSError, ValueError, ArithmeticError, RecursionError):  # whatever keeps the config from being read
+        return
+    venues = sorted({a.venue for a in arms if a.mode == "live" and isinstance(a.venue, str) and a.venue})
+    journal = _journal_extent(home) if venues else ()
+    for venue in venues:
+        try:
+            write_restore_hold(home, RestoreHold(venue=venue, engaged_at=now, journal=journal))
+        except OSError:
+            continue
 
 
 def _unreadable_hold(venue: str) -> RestoreHold:

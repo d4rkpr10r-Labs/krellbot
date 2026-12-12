@@ -8,8 +8,8 @@ restore hold (``live_gate.restore_hold``) that keeps each restored journal
 file as the restore left it, and drops a live grant the archive carried. A
 kill switch engaged any other way records no hold. The restored records
 (:func:`restored_records`) are the journal as the restore left it, plus the
-settlements written since: an intent whose outcome the restored outbox did
-not know is settled from the venue's own record.
+settlements written since: an intent the restored outbox left unresolved is
+settled from the venue's own record.
 
 While a venue's hold stands:
 
@@ -21,9 +21,10 @@ While a venue's hold stands:
   holds. A stop resting at the venue stays, and nothing cancels, moves or
   sells an order the person placed. The tick journals why (``restore_hold``,
   and an ``intent_refused`` code that Operations raises as an alert);
-* an intent whose outcome the restored outbox did not know is reconciled by
-  the tick from the venue's own record (``run._resolve_obligations``), never
-  sent again, and holds its arm until it is settled. A buy that record says
+* an intent the restored outbox left unresolved is reconciled by the live
+  tick from the venue's own record (``run._resolve_obligations``; no live
+  tick runs while the restore's kill switch is engaged), never sent again,
+  and holds its arm until it is settled. A buy that record says
   filled is settled only once a stop rests on its pair, and the hold places
   no stop: until the person protects or sells what it bought at the venue,
   nothing from Krellbot does, and the tick says so (``CODE_UNPROTECTED``).
@@ -280,38 +281,51 @@ def _remaining(order: Any) -> Decimal:
     return left if left > 0 else Decimal(0)
 
 
+# The tick asks the venue and settles only while live ticks run on it, never while the restore's kill switch
+# is engaged (``live_gate.check_live_tick``). The person can read these texts before the release, so they say when.
 _UNKNOWN_OUTCOME_MESSAGE = (
-    "An order in the restored records has an unknown outcome. Krellbot asks the exchange for that "
-    "order's own record and never sends it again; the comparison runs again once the exchange answers."
+    "An order in the restored records has an unknown outcome. Krellbot never sends it again. When the kill switch "
+    "is released and live ticks run on this exchange, each tick asks the exchange for that order's own record, and "
+    "the comparison runs again once the exchange answers."
 )
 
 
-def _bought_message(buys: int, bought: str) -> str:
-    """What the venue's own records say the restored buys of :func:`filled_buy` filled."""
+def _names_run(obligation: kb_obligations.Obligation) -> bool:
+    """True when the intent records every field :func:`_may_be_theirs` matches, so it is the arm's own."""
+    return None not in (obligation.venue, obligation.mode, obligation.pair, obligation.pack_id)
+
+
+def _bought_message(buys: int, bought: str, *, named: bool) -> str:
+    """What the venue's own records say the restored buys of :func:`filled_buy` filled.
+
+    ``named``: every buy records which run sent it (:func:`_names_run`);
+    otherwise they may be this run's.
+    """
     if buys == 1:
-        return f"The exchange has answered: this run's buy, whose outcome the backup did not know, filled {bought}."
-    return (
-        f"The exchange has answered: this run's {buys} buys, whose outcomes the backup did not know, "
-        f"filled {bought} in all."
-    )
+        which = "this run's buy" if named else "a buy that may be this run's"
+        return f"The exchange has answered: {which}, not yet settled in the restored records, filled {bought}."
+    which = f"this run's {buys} buys" if named else f"{buys} buys that may be this run's"
+    return f"The exchange has answered: {which}, not yet settled in the restored records, filled {bought} in all."
 
 
-def _settling_message(buys: int, bought: str) -> str:
+def _settling_message(buys: int, bought: str, *, named: bool) -> str:
     """The buys filled and a stop rests on the pair: the tick settles them, then compares."""
     if buys == 1:
         rest = (
-            "A stop rests on this market now, so Krellbot settles the buy from the exchange's record and never "
-            "sends it again; the comparison runs again once it is settled."
+            "A stop rests on this market now, so when the kill switch is released and live ticks run on this "
+            "exchange, the next tick settles the buy from the exchange's record. Krellbot never sends it again, and "
+            "the comparison runs again once it is settled."
         )
     else:
         rest = (
-            "A stop rests on this market now, so Krellbot settles the buys from the exchange's records and never "
-            "sends them again; the comparison runs again once they are settled."
+            "A stop rests on this market now, so when the kill switch is released and live ticks run on this "
+            "exchange, the next tick settles the buys from the exchange's records. Krellbot never sends them again, "
+            "and the comparison runs again once they are settled."
         )
-    return f"{_bought_message(buys, bought)} {rest}"
+    return f"{_bought_message(buys, bought, named=named)} {rest}"
 
 
-def _unprotected_message(buys: int, bought: str, account: str, others: int) -> str:
+def _unprotected_message(buys: int, bought: str, account: str, others: int, *, named: bool) -> str:
     """Restored buys filled, and no stop rests on the pair: nothing from Krellbot protects what they bought."""
     if others == 0:
         now = f"Now the account holds {account}, and no stop from this run or any other order rests on this market."
@@ -324,7 +338,7 @@ def _unprotected_message(buys: int, bought: str, account: str, others: int) -> s
     the_buys = "the buy" if buys == 1 else "the buys"
     return " ".join(
         (
-            _bought_message(buys, bought),
+            _bought_message(buys, bought, named=named),
             now,
             (
                 f"Krellbot does not place a stop or sell for this run, and never sends {the_buys} again: the "
@@ -368,14 +382,15 @@ def judge(baseline: Decimal | None, evidence: Evidence) -> Judgement:
         if len(buys) < len(evidence.unsettled):
             return no(_UNKNOWN_OUTCOME_MESSAGE)
         bought = _amount(sum((o.observed_qty or Decimal(0) for o in buys), Decimal(0)))
+        named = all(_names_run(o) for o in buys)
         if evidence.venue_base is None:
             return no("The exchange account could not be read.")
         if evidence.stop_on_pair:
-            return no(_settling_message(len(buys), bought))
+            return no(_settling_message(len(buys), bought, named=named))
         return Judgement(
             False,
             expected,
-            _unprotected_message(len(buys), bought, _amount(evidence.venue_base), evidence.orders_on_pair),
+            _unprotected_message(len(buys), bought, _amount(evidence.venue_base), evidence.orders_on_pair, named=named),
             CODE_UNPROTECTED,
         )
     if not evidence.records_settled:
@@ -930,6 +945,18 @@ def read_view(home: Path, *, transport: Any = None) -> dict:
     return {"venues": blocks}
 
 
+def _utf8(text: str) -> bool:
+    """True when UTF-8 can spell ``text``, as an answer that names it must.
+
+    A JSON body can carry a lone surrogate; UTF-8 cannot.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 @dataclass(frozen=True)
 class ConfirmResult:
     code: str
@@ -962,7 +989,7 @@ def confirm(
     the venue, and the hold is removed. The kill switch is left as it is. A
     refusal changes nothing.
     """
-    if type(venue) is not str or not venue or type(token) is not str or not token:
+    if type(venue) is not str or not venue or not _utf8(venue) or type(token) is not str or not token:
         return ConfirmResult(CODE_BAD_INPUT, False, "The confirmation is not well formed. Nothing changed.")
     home = Path(home)
     blocked = _blocked(home, venue)
@@ -1026,7 +1053,7 @@ def confirm(
 
 def confirm_with_account(home: Path, *, venue: object, token: object, transport: Any = None) -> ConfirmResult:
     """Open the venue account and the candle reader the tick uses, then :func:`confirm` against them."""
-    if type(venue) is not str or not venue or type(token) is not str or not token:
+    if type(venue) is not str or not venue or not _utf8(venue) or type(token) is not str or not token:
         return ConfirmResult(CODE_BAD_INPUT, False, "The confirmation is not well formed. Nothing changed.")
     home = Path(home)
     blocked = _blocked(home, venue)

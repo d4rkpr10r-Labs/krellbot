@@ -118,7 +118,7 @@ describe("RestoredHomePanel", () => {
     const restored = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-restored");
     expect(restored.textContent).toContain("Restored records");
     expect(restored.textContent).toContain("5 SUI held for this run.");
-    expect(restored.textContent).toContain("Stops covering 5 SUI.");
+    expect(restored.textContent).toContain("This run needs a stop covering 5 SUI.");
     expect(restored.textContent).toContain("No order with an unknown outcome.");
 
     const venue = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-venue");
@@ -158,7 +158,8 @@ describe("RestoredHomePanel", () => {
     );
     const restored = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-restored");
     expect(restored.textContent).toContain(
-      "2 orders with an unknown outcome. Krellbot asks Kraken about them and never sends them again.",
+      "2 orders with an unknown outcome. Krellbot never sends them again. When the kill switch is released and " +
+        "live ticks run, each tick asks Kraken about them.",
     );
     const venue = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-venue");
     expect(venue.textContent).toContain("This run's stops were not read.");
@@ -170,8 +171,9 @@ describe("RestoredHomePanel", () => {
 
   it("says a restored buy the exchange has not answered for waits for its answer", async () => {
     const unanswered =
-      "An order in the restored records has an unknown outcome. Krellbot asks the exchange for that order's own " +
-      "record and never sends it again; the comparison runs again once the exchange answers.";
+      "An order in the restored records has an unknown outcome. Krellbot never sends it again. When the kill " +
+      "switch is released and live ticks run on this exchange, each tick asks the exchange for that order's own " +
+      "record, and the comparison runs again once the exchange answers.";
     const waiting = held({
       message: HELD_MESSAGE,
       arms: [
@@ -191,7 +193,8 @@ describe("RestoredHomePanel", () => {
     expect(within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-message").textContent).toBe(unanswered);
     const restored = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-restored");
     expect(restored.textContent).toContain(
-      "1 order with an unknown outcome. Krellbot asks Kraken about it and never sends it again.",
+      "1 order with an unknown outcome. Krellbot never sends it again. When the kill switch is released and live " +
+        "ticks run, each tick asks Kraken about it.",
     );
     expect(within(block).queryByRole("button", { name: /Confirm/ })).toBeNull();
     expect(fake.confirmRestoredHome).not.toHaveBeenCalled();
@@ -199,8 +202,8 @@ describe("RestoredHomePanel", () => {
 
   it("says a restored buy that filled has nothing from Krellbot protecting it, and offers no confirmation", async () => {
     const unprotected =
-      "The exchange has answered: this run's buy, whose outcome the backup did not know, filled 5. Now the account " +
-      "holds 5, no stop from this run rests on this market, and Krellbot leaves the other order there alone. " +
+      "The exchange has answered: this run's buy, not yet settled in the restored records, filled 5. Now the " +
+      "account holds 5, no stop from this run rests on this market, and Krellbot leaves the other order there alone. " +
       "Krellbot does not place a stop or sell for this run, and never sends the buy again: the restored records " +
       "cannot show these 5 are still this run's, because another copy of this home may have traded after the " +
       "backup. So nothing from Krellbot protects these 5. You can place a stop or sell at the exchange yourself, " +
@@ -229,7 +232,10 @@ describe("RestoredHomePanel", () => {
     // The exchange has answered: no order of this run is left with an unknown outcome.
     const restored = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-restored");
     expect(restored.textContent).toContain("No order with an unknown outcome.");
-    expect(restored.textContent).not.toContain("Krellbot asks Kraken");
+    expect(restored.textContent).not.toContain("asks Kraken");
+    // The cover the records need, beside "nothing protects these 5": never a line that reads as protection.
+    expect(restored.textContent).toContain("This run needs a stop covering 5 SUI.");
+    expect(restored.textContent).not.toContain("Stops covering");
     const venue = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-venue");
     expect(venue.textContent).toContain("5 SUI in the account.");
     expect(venue.textContent).toContain("No stop from this run.");

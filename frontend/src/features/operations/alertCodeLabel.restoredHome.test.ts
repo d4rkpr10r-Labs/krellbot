@@ -6,8 +6,8 @@ const RESTORED_HOME_CODES = [
   ["restore_unmatched", "Restored home: the exchange does not match the restored records"],
   [
     "restore_unprotected",
-    "Restored home: the exchange says a restored run's buy filled, no stop from that run rests on this market, " +
-      "and nothing from Krellbot protects what it bought. See Restored home in Operations.",
+    "Restored home: the exchange says a buy in the restored records filled, no stop rests on this market, " +
+      "and nothing from Krellbot protects what was bought. See Restored home in Operations.",
   ],
   ["restore_unconfirmed", "Restored home: waiting for you to confirm the account and records"],
   ["restore_unreadable", "Restored home: the restore record cannot be read"],

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -736,6 +737,152 @@ def test_a_restore_that_cannot_record_its_progress_still_holds_and_drops_the_sav
     assert (refused.ok, refused.code) == (False, live_gate.CODE_RESTORE_UNCONFIRMED)
 
 
+def _add_a_run_this_build_cannot_read(directory: Path) -> None:
+    config = directory / "config.json"
+    data = json.loads(config.read_text(encoding="utf-8"))
+    data["armed"].append(5)
+    config.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("beside_unread", [False, True], ids=["every run reads", "beside a run this build cannot read"])
+def test_a_restore_that_cannot_record_its_progress_drops_the_grant_first_and_tries_every_hold(
+    beside_unread, tmp_path_factory, monkeypatch
+):
+    # The archive carries the saved grant, as an older build's could.
+    monkeypatch.setattr(home_backup, "EXCLUDE", ())
+
+    def setup(directory: Path) -> None:
+        write_grant(directory, venue=KRAKEN, pair=KRAKEN_PAIR)
+        if beside_unread:
+            _add_a_run_this_build_cannot_read(directory)
+
+    source = _saved_home(
+        tmp_path_factory,
+        monkeypatch,
+        arms=[lambda d: _arm(d, venue=COINBASE), lambda d: _arm(d, venue=KRAKEN)],
+        records=[_entry_record(venue=KRAKEN)],
+        setup=setup,
+    )
+    archive, restored = _archive(source, tmp_path_factory)
+
+    # Neither the fence's record nor Coinbase's hold, the first one tried, can be written.
+    with monkeypatch.context() as failing:
+        _refuse_writes(failing, live_gate.RESTORE_FENCE_FILE, live_gate.restore_hold_path(restored, COINBASE).name)
+        with pytest.raises(OSError, match=live_gate.RESTORE_FENCE_FILE):
+            home_backup.restore(archive, restored)
+    monkeypatch.setenv("KRELLBOT_HOME", str(restored))
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+
+    assert load_config(restored).unread == ([5] if beside_unread else [])
+    assert live_gate.kill_state(restored).reason == live_gate.RESTORE_FENCE_REASON
+    assert not live_gate.restore_fence_path(restored).exists(), "nothing records the fence, so nothing finishes it"
+    assert not live_gate.auth_path(restored).exists(), "a grant from the saved home never counts"
+    hold = _hold(restored, KRAKEN)
+    assert hold is not None and hold.journal is not None, "the hold after the one that failed is written all the same"
+    assert _hold(restored, COINBASE) is None
+
+    live_gate.release_kill(restored)
+    refused = live_gate.check_live_send(restored, venue=COINBASE, pair=COINBASE_PAIR)
+    assert (refused.ok, refused.code) == (False, live_gate.CODE_LIVE_NOT_AUTHORIZED)
+    _live(restored, monkeypatch, venue=KRAKEN)
+    refused = live_gate.check_live_send(restored, venue=KRAKEN, pair=KRAKEN_PAIR)
+    assert (refused.ok, refused.code) == (False, live_gate.CODE_RESTORE_UNCONFIRMED)
+    # After the save, the run's stop sold its position: the account holds 5 of the person's own coins.
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED)
+    for bars in (HOLD, EXIT):
+        assert _tick(restored, KRAKEN, venue, bars) == 0
+    assert venue.sent() == [], "the stale restored record never sells or re-places a stop"
+
+
+@pytest.mark.parametrize(
+    ("damaged", "error"),
+    [
+        pytest.param(b"{not json", ValueError, id="not JSON"),
+        pytest.param(b"[]", ValueError, id="not an object"),
+        pytest.param(b'{"armed": 5}', ValueError, id="its runs are not a list"),
+        pytest.param(b'{"armed": [5]}', ValueError, id="a run that cannot be read"),
+        pytest.param(b"\xff\xfe{}", ValueError, id="not UTF-8"),
+        pytest.param(None, OSError, id="not a file"),
+    ],
+)
+def test_an_unfinished_restore_is_finished_only_from_a_config_that_reads(damaged, error, tmp_path_factory, monkeypatch):
+    source = _saved_home(
+        tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)], records=[_entry_record(venue=KRAKEN)]
+    )
+    archive, restored = _archive(source, tmp_path_factory)
+    with monkeypatch.context() as failing:
+        _refuse_writes(failing, live_gate.restore_hold_path(restored, KRAKEN).name)
+        with pytest.raises(OSError):
+            home_backup.restore(archive, restored)
+    monkeypatch.setenv("KRELLBOT_HOME", str(restored))
+    config = restored / "config.json"
+    saved = config.read_bytes()
+    config.unlink()
+    if damaged is None:
+        config.mkdir()
+    else:
+        config.write_bytes(damaged)
+
+    # The config cannot show which live runs the restore paused, so the fence is not finished from it.
+    with pytest.raises(error):
+        live_gate.release_kill(restored)
+
+    assert live_gate.kill_state(restored).reason == live_gate.RESTORE_FENCE_REASON
+    assert live_gate.restore_fence_path(restored).exists()
+    if damaged is None:
+        config.rmdir()
+    config.write_bytes(saved)
+    assert live_gate.release_kill(restored).engaged is False
+    hold = _hold(restored, KRAKEN)
+    assert hold is not None and hold.journal is None, "every record counts as restored"
+    _live(restored, monkeypatch, venue=KRAKEN)
+    # After the save, the run's stop sold its position: the account holds 5 of the person's own coins.
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED)
+    for bars in (HOLD, EXIT):
+        assert _tick(restored, KRAKEN, venue, bars) == 0
+    assert venue.sent() == [], "the stale restored record never sells or re-places a stop"
+
+
+@pytest.mark.parametrize("damaged", [b"{not json", None], ids=["config not JSON", "config not a file"])
+def test_a_home_never_restored_releases_its_kill_switch_whatever_its_config_holds(damaged, home):
+    config = home / "config.json"
+    if damaged is None:
+        config.mkdir()
+    else:
+        config.write_bytes(damaged)
+    live_gate.engage_kill(home, reason="operator stop", now=NOW)
+
+    assert live_gate.release_kill(home).engaged is False
+
+    assert live_gate.kill_state(home).engaged is False
+
+
+def test_a_restore_record_that_cannot_be_read_keeps_the_kill_switch_engaged(tmp_path_factory, monkeypatch):
+    source = _saved_home(
+        tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)], records=[_entry_record(venue=KRAKEN)]
+    )
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    # Where the fence's record would stand, something that cannot be read or removed as a file.
+    live_gate.restore_fence_path(restored).mkdir()
+    _live(restored, monkeypatch, venue=KRAKEN)
+
+    with pytest.raises(OSError):
+        live_gate.release_kill(restored)
+
+    assert live_gate.kill_state(restored).reason == live_gate.RESTORE_FENCE_REASON
+    refused = live_gate.check_live_send(restored, venue=KRAKEN, pair=KRAKEN_PAIR)
+    assert (refused.ok, refused.code) == (False, live_gate.CODE_KILL_SWITCH)
+    # Each step before the record's removal only makes the home stricter.
+    assert not live_gate.auth_path(restored).exists()
+    hold = _hold(restored, KRAKEN)
+    assert hold is not None and hold.journal is None
+    live_gate.restore_fence_path(restored).rmdir()
+    assert live_gate.release_kill(restored).engaged is False
+    _live(restored, monkeypatch, venue=KRAKEN)
+    refused = live_gate.check_live_send(restored, venue=KRAKEN, pair=KRAKEN_PAIR)
+    assert (refused.ok, refused.code) == (False, live_gate.CODE_RESTORE_UNCONFIRMED)
+
+
 def test_a_journal_the_restore_cannot_list_counts_every_record_as_restored(tmp_path_factory, monkeypatch):
     source = _saved_home(
         tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)], records=[_entry_record(venue=KRAKEN)]
@@ -768,7 +915,19 @@ def test_a_journal_the_restore_cannot_list_counts_every_record_as_restored(tmp_p
 
 
 PLAIN_VENUE_NAMES = ["kraken", "coinbase", "kraken-pro_2"]
-UNUSUAL_VENUE_NAMES = ["Kraken Pro", "../evil", "a/b", "a\\b", "/abs", ".", "..", "-x", "kraken.json", "x" * 65]
+UNUSUAL_VENUE_NAMES = [
+    "Kraken Pro",
+    "kräken",
+    "../evil",
+    "a/b",
+    "a\\b",
+    "/abs",
+    ".",
+    "..",
+    "-x",
+    "kraken.json",
+    "x" * 65,
+]
 
 
 @pytest.mark.parametrize("venue", PLAIN_VENUE_NAMES + UNUSUAL_VENUE_NAMES)
@@ -780,7 +939,7 @@ def test_a_restore_hold_is_one_file_in_the_run_folder_whatever_the_venue_is_call
     else:
         digest = hashlib.sha256(venue.encode("utf-8")).hexdigest()[:24]
         assert path.name == f"restore-hold-~{digest}.json"
-    assert path.parent == home / "run"
+    assert path.parent == Path(os.path.realpath(home / "run"))
     before = {p.relative_to(home).as_posix() for p in home.rglob("*")}
     live_gate.write_restore_hold(home, live_gate.RestoreHold(venue=venue, engaged_at=SAVED_AT, journal=()))
     written = {p.relative_to(home).as_posix() for p in home.rglob("*")} - before - {"run"}
@@ -788,6 +947,65 @@ def test_a_restore_hold_is_one_file_in_the_run_folder_whatever_the_venue_is_call
     hold = live_gate.restore_hold(home, venue)
     assert hold is not None and (hold.venue, hold.unreadable) == (venue, False)
     assert [h.venue for h in live_gate.restore_holds(home)] == [venue]
+
+
+def test_a_venue_name_utf8_cannot_spell_still_has_its_own_restore_hold(home):
+    venue = "\ud800"  # a lone surrogate: JSON can carry it, UTF-8 cannot
+    # Its digest is of the surrogate's own UTF-8 form, as every other name's is of its UTF-8 bytes.
+    digest = hashlib.sha256(b"\xed\xa0\x80").hexdigest()[:24]
+
+    assert live_gate.restore_hold_path(home, venue).name == f"restore-hold-~{digest}.json"
+    assert live_gate.restore_hold(home, venue) is None
+    hold = live_gate.RestoreHold(venue=venue, engaged_at=SAVED_AT, journal=())
+    live_gate.write_restore_hold(home, hold)
+    assert live_gate.restore_hold(home, venue) == hold
+    assert live_gate.restore_holds(home) == [hold]
+    live_gate.clear_restore_hold(home, venue)
+    assert live_gate.restore_hold(home, venue) is None
+
+
+def test_a_home_reached_through_a_link_keeps_its_restore_holds_where_they_were(tmp_path):
+    target = tmp_path / "target"
+    (target / "run").mkdir(parents=True)
+    linked_home = tmp_path / "linked-home"  # the home itself is a link
+    linked_run = tmp_path / "linked-run"  # only its run folder is a link
+    linked_run.mkdir()
+    try:
+        linked_home.symlink_to(target, target_is_directory=True)
+        (linked_run / "run").symlink_to(target / "run", target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unsupported on this file system: {exc}")
+
+    for home in (linked_home, linked_run):
+        for venue in (KRAKEN, "Kraken Pro"):
+            # Where the home's own path names the hold, as an earlier build read and wrote it.
+            where = home / "run" / live_gate.restore_hold_path(home, venue).name
+            first = live_gate.RestoreHold(venue=venue, engaged_at=SAVED_AT, journal=None)
+            live_gate.write_restore_hold(target, first)
+            assert where.is_file()
+            assert live_gate.restore_hold(home, venue) == first
+            assert live_gate.restore_holds(home) == [first]
+
+            second = replace(first, journal=())
+            live_gate.write_restore_hold(home, second)
+            assert os.path.samefile(live_gate.restore_hold_path(home, venue), where)
+            assert live_gate.restore_hold(target, venue) == second
+
+            live_gate.clear_restore_hold(home, venue)
+            assert not where.exists()
+            assert live_gate.restore_hold(target, venue) is None
+
+
+def test_a_run_folder_that_resolves_to_a_file_system_root_still_names_its_restore_holds(home, monkeypatch):
+    root = os.path.abspath(os.sep)  # "/", or the drive's root on Windows
+    # Only the paths are worked out, and only inside this block: nothing is read or written at the root.
+    with monkeypatch.context() as resolved:
+        resolved.setattr(os.path, "realpath", lambda path, *args, **kwargs: root)
+        paths = [live_gate.restore_hold_path(home, venue) for venue in (KRAKEN, "Kraken Pro")]
+
+    for path in paths:
+        assert path.parent == Path(root)
+        assert path.name.startswith("restore-hold-")
 
 
 # ---- entries wait for the person ----------------------------------------------------------
@@ -1122,11 +1340,12 @@ def test_unknown_outcomes_in_the_restored_outbox_are_reconciled_never_resent(tmp
 
 LOST_BUY = _coid("entry", H, venue=KRAKEN, pair=KRAKEN_PAIR)
 UNANSWERED_MESSAGE = (
-    "An order in the restored records has an unknown outcome. Krellbot asks the exchange for that "
-    "order's own record and never sends it again; the comparison runs again once the exchange answers."
+    "An order in the restored records has an unknown outcome. Krellbot never sends it again. When the kill switch "
+    "is released and live ticks run on this exchange, each tick asks the exchange for that order's own record, and "
+    "the comparison runs again once the exchange answers."
 )
 UNPROTECTED_MESSAGE = (
-    "The exchange has answered: this run's buy, whose outcome the backup did not know, filled 5. "
+    "The exchange has answered: this run's buy, not yet settled in the restored records, filled 5. "
     "Now the account holds 5, no stop from this run rests on this market, and Krellbot leaves the other order "
     "there alone. "
     "Krellbot does not place a stop or sell for this run, and never sends the buy again: the restored records "
@@ -1139,9 +1358,10 @@ UNPROTECTED_MESSAGE = (
     "does not clear by itself."
 )
 SETTLING_MESSAGE = (
-    "The exchange has answered: this run's buy, whose outcome the backup did not know, filled 5. "
-    "A stop rests on this market now, so Krellbot settles the buy from the exchange's record and never sends it "
-    "again; the comparison runs again once it is settled."
+    "The exchange has answered: this run's buy, not yet settled in the restored records, filled 5. "
+    "A stop rests on this market now, so when the kill switch is released and live ticks run on this exchange, the "
+    "next tick settles the buy from the exchange's record. Krellbot never sends it again, and the comparison runs "
+    "again once it is settled."
 )
 
 
@@ -1309,7 +1529,7 @@ def test_restored_buys_that_filled_are_told_together():
     assert restored_home.unknown_count(buys) == 0
     assert (unprotected.agrees, unprotected.code) == (False, restored_home.CODE_UNPROTECTED)
     assert unprotected.message == (
-        "The exchange has answered: this run's 2 buys, whose outcomes the backup did not know, filled 5 in all. "
+        "The exchange has answered: this run's 2 buys, not yet settled in the restored records, filled 5 in all. "
         "Now the account holds 7, and no stop from this run or any other order rests on this market. "
         "Krellbot does not place a stop or sell for this run, and never sends the buys again: the restored records "
         "cannot show these 5 are still this run's, because another copy of this home may have traded after the "
@@ -1322,9 +1542,45 @@ def test_restored_buys_that_filled_are_told_together():
     )
     assert (settling.agrees, settling.code) == (False, None)
     assert settling.message == (
-        "The exchange has answered: this run's 2 buys, whose outcomes the backup did not know, filled 5 in all. "
-        "A stop rests on this market now, so Krellbot settles the buys from the exchange's records and never sends "
-        "them again; the comparison runs again once they are settled."
+        "The exchange has answered: this run's 2 buys, not yet settled in the restored records, filled 5 in all. "
+        "A stop rests on this market now, so when the kill switch is released and live ticks run on this exchange, "
+        "the next tick settles the buys from the exchange's records. Krellbot never sends them again, and the "
+        "comparison runs again once they are settled."
+    )
+
+
+def test_an_unknown_outcome_beside_a_filled_buy_is_told_as_unknown():
+    restored_home = _restored_home()
+    later = _coid("entry", 2 * H, venue=KRAKEN, pair=KRAKEN_PAIR)
+    unsettled = (
+        _unsettled(observed_status="filled", observed_qty=Decimal(3)),
+        _unsettled(coid=later, bar_ts=2 * H),
+    )
+
+    for stop_on_pair in (False, True):
+        verdict = restored_home.judge(Decimal(0), _evidence(unsettled, stop_on_pair=stop_on_pair))
+        assert (verdict.agrees, verdict.message, verdict.code) == (False, UNANSWERED_MESSAGE, None)
+    assert restored_home.unknown_count(unsettled) == 1
+
+
+@pytest.mark.parametrize("unrecorded", ["venue", "mode", "pair", "pack_id"])
+def test_a_filled_buy_whose_record_does_not_name_its_run_is_told_as_one_that_may_be_this_runs(unrecorded):
+    restored_home = _restored_home()
+    buy = _unsettled(**{unrecorded: None}, observed_status="filled", observed_qty=OWNED)
+    later = _coid("entry", 2 * H, venue=KRAKEN, pair=KRAKEN_PAIR)
+    named = _unsettled(coid=later, bar_ts=2 * H, observed_status="filled", observed_qty=Decimal(2))
+
+    unprotected = restored_home.judge(Decimal(0), _evidence((buy,)))
+    settling = restored_home.judge(Decimal(0), _evidence((buy,), stop_on_pair=True, orders_on_pair=1))
+    together = restored_home.judge(Decimal(0), _evidence((named, buy), venue_base=Decimal(7)))
+
+    one = "The exchange has answered: a buy that may be this run's, not yet settled in the restored records, filled 5. "
+    assert unprotected.code == restored_home.CODE_UNPROTECTED
+    assert unprotected.message.startswith(one)
+    assert settling.message.startswith(one)
+    assert together.message.startswith(
+        "The exchange has answered: 2 buys that may be this run's, not yet settled in the restored records, "
+        "filled 7 in all. "
     )
 
 
@@ -2122,3 +2378,32 @@ def test_the_workstation_shows_the_account_beside_the_records_and_confirms_throu
     status, body, _cookies = _asgi(app, method="GET", path=read, headers=session)
     assert status == 200
     assert json.loads(body)["venues"] == []
+
+
+def test_a_confirmation_naming_a_venue_utf8_cannot_spell_is_refused_as_malformed(home):
+    from krellbot.api.app import create_app
+
+    restored_home = _restored_home()
+    save_config(home, Config(armed=[_arm(home, venue=KRAKEN)]))
+    saved = (home / "config.json").read_bytes()
+    app = create_app(home=home, port=TEST_PORT, bootstrap_token="boot-restored")
+    # JSON can carry a lone surrogate; UTF-8, and so the answer, cannot.
+    body = b'{"venue": "\\ud800", "token": "x"}'
+
+    status, raw, _cookies = _asgi(
+        app,
+        method="POST",
+        path="/api/v1/operations/restored-home/confirm",
+        body=body,
+        headers=[("Content-Type", "application/json"), *_session(app)],
+    )
+
+    assert status == 200, raw
+    answer = json.loads(raw)
+    assert (answer["code"], answer["ok"], answer["effect"]) == (restored_home.CODE_BAD_INPUT, False, "refused")
+    assert answer["message"] == "The confirmation is not well formed. Nothing changed."
+    confirmed = restored_home.confirm(
+        home, venue="\ud800", token="x", venue_obj=_Exchange(pair=KRAKEN_PAIR), reader=None
+    )
+    assert confirmed.code == restored_home.CODE_BAD_INPUT
+    assert (home / "config.json").read_bytes() == saved

@@ -53,20 +53,24 @@ function restoredLines(arm: RestoredHomeArm, venueLabel: string): string[] {
     position === null
       ? `What this run holds ${CANNOT_READ}.`
       : `${withBase(position, arm.base)} held for this run.`,
+    // What the records need, never a claim that a stop rests: the exchange's side says what does.
     stopQty === null
       ? `The stop cover this run needs ${CANNOT_READ}.`
       : Number(stopQty) === 0
         ? "No stop needed."
-        : `Stops covering ${withBase(stopQty, arm.base)}.`,
+        : `This run needs a stop covering ${withBase(stopQty, arm.base)}.`,
   ];
   if (unknown === null) {
     lines.push(`Orders with an unknown outcome ${CANNOT_READ}.`);
   } else if (unknown === 0) {
     lines.push("No order with an unknown outcome.");
   } else {
+    // Only a live tick asks the exchange, and none runs while the kill switch is engaged: say when, as the
+    // run's own message does, because this is read before the release too.
+    const them = plural(unknown, "it", "them");
     lines.push(
-      `${unknown} ${plural(unknown, "order", "orders")} with an unknown outcome. Krellbot asks ${venueLabel} ` +
-        `about ${plural(unknown, "it", "them")} and never sends ${plural(unknown, "it", "them")} again.`,
+      `${unknown} ${plural(unknown, "order", "orders")} with an unknown outcome. Krellbot never sends ${them} ` +
+        `again. When the kill switch is released and live ticks run, each tick asks ${venueLabel} about ${them}.`,
     );
   }
   return lines;
