@@ -308,6 +308,16 @@ SKIPPED_JOB_FILES_FILENAME = "research-jobs-skipped.json"
 # stays far below the most of it ``skipped_job_files`` reads.
 MAX_SKIPPED_JOB_FILES_KEPT = 100
 _SKIPPED_JOB_FILES_MAX_BYTES = 1024 * 1024
+
+# A single backtest stores a decision trace inline. Allow 5,000 bars
+# (history_fetch.MAX_HISTORY_BARS) at 24 KiB per bar plus over 10 MiB
+# for the receipt and metadata. Batch, sweep and walk-forward results
+# live in sidecars. Imported histories have no hard trace-size limit:
+# this is a per-file startup budget, not a limit on what a run may save.
+# Larger records stay on disk and are named in Operations.
+MAX_STORED_JOB_BYTES = 128 * 1024 * 1024
+_JOB_FILE_PATTERN = "*.json"
+
 # Job ids are ``secrets.token_urlsafe`` text; a side-car path, and the job file
 # a start saves a restored job to, is only ever built from such an id, so a
 # restored record cannot point outside its dir.
@@ -416,12 +426,12 @@ def _read_stored_job(path: Path) -> tuple[JobV1, dict] | None:
     by them). So is a job whose ``id`` is not one the workstation writes
     (``_new_job_id``, every release's ``token_urlsafe`` text): the start
     saves a stored running job as ``research-jobs/<id>.json``, and any other
-    id could steer that write out of ``research-jobs/``. A job file has no
-    size limit: a long run's result is large.
+    id could steer that write out of ``research-jobs/``. Records larger than
+    ``MAX_STORED_JOB_BYTES`` are skipped before parsing.
     """
 
     try:
-        raw = read_regular_file(path, None)
+        raw = read_regular_file(path, MAX_STORED_JOB_BYTES)
         payload = json.loads(raw.decode("utf-8")) if raw is not None else None
     except (ValueError, RecursionError, MemoryError):
         return None
@@ -482,9 +492,10 @@ def _skipped_job_file_name(relative: object) -> str | None:
     if not isinstance(relative, str):
         return None
     folder, separator, name = relative.partition("/")
-    if folder != "research-jobs" or not separator or not name.endswith(".json") or "\x00" in name:
+    if folder != "research-jobs" or not separator or "\x00" in name:
         return None
-    if name in {".", ".."} or os.path.basename(name) != name:
+    # Use the same platform-specific case rules as the startup glob.
+    if os.path.basename(name) != name or not Path(name).match(_JOB_FILE_PATTERN):
         return None
     return name
 
@@ -1620,7 +1631,7 @@ class JobManager:
     def _restore_jobs(self) -> None:
         records = []
         skipped: list[Path] = []
-        for path in (self._home / "research-jobs").glob("*.json"):
+        for path in (self._home / "research-jobs").glob(_JOB_FILE_PATTERN):
             stored = _read_stored_job(path)
             if stored is None:
                 # One file that is not a job record never stops the start: it is

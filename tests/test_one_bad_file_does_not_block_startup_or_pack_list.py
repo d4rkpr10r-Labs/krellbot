@@ -60,7 +60,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -1345,8 +1345,7 @@ def test_a_fifo_socket_device_or_huge_file_is_skipped_and_named_without_being_op
         home / "packs" / "gamma.configured.json",
         home / "packs" / "zz-special.download_pending.json",
     ]
-    if shape != "huge":  # A job file has no size limit: a long run's result is large.
-        special.append(home / "research-jobs" / "zz-special.json")
+    special.append(home / "research-jobs" / "zz-special.json")
     for path in special:
         _make_special(path, shape, monkeypatch)
     before = {path: _fingerprint(path) for path in special}
@@ -1377,9 +1376,45 @@ def test_a_fifo_socket_device_or_huge_file_is_skipped_and_named_without_being_op
     assert {path: _fingerprint(path) for path in special} == before
 
 
+def test_restore_skips_only_the_job_over_budget_and_operations_names_it(home: Path, monkeypatch) -> None:
+    # Use valid JSON on both sides of the boundary. Include a multi-chunk read.
+    budget = 256 * 1024
+    assert api_jobs.MAX_STORED_JOB_BYTES == 128 * 1024 * 1024
+    monkeypatch.setattr(api_jobs, "MAX_STORED_JOB_BYTES", budget)
+    directory = home / "research-jobs"
+    directory.mkdir(exist_ok=True)
+    for name, size in [("a-over", budget + 1), ("b-limit", budget)]:
+        record = {"job": _job(name, "succeeded", "2026-11-01T00:00:00Z"), "result": None}
+        (directory / f"{name}.json").write_bytes(json.dumps(record).encode().ljust(size))
+    before = {path: _fingerprint(path) for path in directory.iterdir()}
+    app, _, session = _started(home)
+    assert [row["id"] for row in _get(app, "/api/v1/jobs", session)[1]["jobs"]] == ["b-limit"]
+    assert _named(_alerts(app, session), JOB_FILE_SKIPPED) == ["research-jobs/a-over.json"]
+    assert {path: _fingerprint(path) for path in directory.iterdir()} == before
+
+
+def test_warning_accepts_mixed_case_job_names_selected_by_windows(monkeypatch) -> None:
+    # Exercise Windows path matching on POSIX too.
+    monkeypatch.setattr(api_jobs, "Path", PureWindowsPath)
+    assert api_jobs._skipped_job_file_name("research-jobs/X.JSON") == "X.JSON"
+    assert api_jobs._skipped_job_file_name("research-jobs/X.JsOn") == "X.JsOn"
+    assert api_jobs._skipped_job_file_name("research-jobs/nested/X.JSON") is None
+    assert api_jobs._skipped_job_file_name("research-jobs/X.JSON.bak") is None
+
+
+def test_operations_names_an_uppercase_job_exactly_when_startup_selects_it(home: Path) -> None:
+    _write_good_jobs(home)
+    path = home / "research-jobs" / "X.JSON"
+    path.write_bytes(b"{")
+    before = _fingerprint(path)
+    app, _, session = _started(home)
+    expected = ["research-jobs/X.JSON"] if path in path.parent.glob("*.json") else []
+    assert _named(_alerts(app, session), JOB_FILE_SKIPPED) == expected
+    assert _fingerprint(path) == before
+
+
 def test_a_job_file_too_large_to_hold_in_memory_is_skipped_and_named(home: Path, monkeypatch) -> None:
-    # A job file has no size limit, so only memory stops its read; the child's
-    # address-space limit (Linux) makes this 64 GiB file too large to hold.
+    # The child also has an address-space limit in case the size check regresses.
     _write_good_jobs(home)
     huge = home / "research-jobs" / "zz-huge.json"
     _make_special(huge, "huge", monkeypatch)

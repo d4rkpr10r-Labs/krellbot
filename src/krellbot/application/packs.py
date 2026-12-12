@@ -58,8 +58,7 @@ _PACK_SIDECAR_SUFFIXES = (
 MAX_PACK_FILE_BYTES = 1024 * 1024
 
 
-# What a read with no size limit asks for once it has read the file's size
-# (the file grew while it was read).
+# Chunk size for bounded reads and for a file growing beyond its stated size.
 _READ_CHUNK_BYTES = 64 * 1024
 
 
@@ -95,7 +94,8 @@ def read_regular_file(path: str | os.PathLike[str], max_bytes: int | None) -> by
             if max_bytes is None:
                 wanted = max(info.st_size + 1 - total, _READ_CHUNK_BYTES)
             else:
-                wanted = max_bytes + 1 - total
+                # A large job budget must not allocate that budget for every tiny file.
+                wanted = min(_READ_CHUNK_BYTES, max_bytes + 1 - total)
             chunk = os.read(fd, wanted)
             if not chunk:
                 break
