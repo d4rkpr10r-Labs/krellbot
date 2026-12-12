@@ -8,9 +8,11 @@ comparison diffs a draft against that revision.
 
 - Same session gate as the other read routes (``_gate_get``), with the
   app's loopback Host check: no session, an invented or revoked one, a
-  foreign Origin or a foreign Host is refused before anything is read.
-  Through Tailscale Serve a read-only tailnet session reads it, and a
-  request without that session is refused as ``/api/v1/paper/fleet`` is.
+  foreign Origin or a foreign Host is refused before anything is read, as
+  ``GET /api/v1/paper/fleet`` refuses it before it reads ``config.json`` or
+  an armed file. Through Tailscale Serve a read-only tailnet session reads
+  it, and a request without that session is refused as
+  ``/api/v1/paper/fleet`` is.
 - It answers only for the record named: exactly that venue and pair, each
   sent once. Another spelling names no record.
 - Read-only: nothing under the home changes, whatever the home holds: no
@@ -27,13 +29,17 @@ comparison diffs a draft against that revision.
   apart from the files below that are not a regular file within the bound.
 - ``GET /api/v1/paper/armed`` keeps its closed row shape.
 - The armed file and the stored revision are read only when each is a
-  regular file of at most ``MAX_REVISION_BYTES``, checked before it is opened
-  and again once it is open: a named pipe, a device or a directory is never
-  opened, read or waited on, even when it replaces the file after its check;
-  a larger file, or one that grows past the bound, is never read whole; every
-  descriptor is closed. Each of these, and a file that fails to close, is
-  "not a saved revision". Both routes read ``config.json`` and those files
-  in a worker thread, so a slow read never holds the event loop.
+  regular file of at most ``MAX_REVISION_BYTES`` (1 MiB, the bound the agent
+  reads an armed pack with), checked before it is opened and again once it
+  is open: a named pipe, a device or a directory is never opened, read or
+  waited on, even when it replaces the file after its check; a larger file,
+  or one that grows past the bound, is never read whole; every descriptor is
+  closed. Each of these, and a file that fails to close, is "not a saved
+  revision". The armed path is read as ``Path(pack_path)``, as the tick and
+  the agent read it, so a trailing ``/`` or ``/.`` names the same file. A
+  hash that is not a lowercase sha256 reads no file. Both routes read
+  ``config.json`` and those files in a worker thread, so a slow read never
+  holds the event loop.
 """
 
 from __future__ import annotations
@@ -55,6 +61,7 @@ from fakes.live_grant import write_grant
 
 from krellbot import config as kb_config
 from krellbot import secrets
+from krellbot.agent.core import MAX_PACK_BYTES
 from krellbot.application import live_gate
 from krellbot.application import strategy as strategy_app
 from krellbot.application.strategy import NOT_A_SAVED_REVISION, RevisionNotFound, StrategyDraftService
@@ -450,6 +457,58 @@ def test_the_route_uses_the_read_gate_and_writes_nothing(home: Path, case: str, 
     assert _tree(home) == before
 
 
+@pytest.mark.parametrize(
+    "refusal, detail",
+    [
+        ("no session", "session required"),
+        ("a foreign origin", "origin not loopback"),
+        ("a foreign host", "loopback only"),
+    ],
+)
+@pytest.mark.parametrize("route", ["running-revision", "paper/fleet"])
+def test_a_refused_read_reads_no_armed_record_or_file(
+    home: Path, monkeypatch: pytest.MonkeyPatch, route: str, refusal: str, detail: str
+) -> None:
+    revision_id = _saved_revision(home, _pack())
+    _arm_revision(home, revision_id)
+    app, session = _session(home)
+    path = (
+        f"{ROUTE}?{urlencode({'venue': VENUE, 'pair': PAIR})}" if route == "running-revision" else "/api/v1/paper/fleet"
+    )
+    headers = {"Host": f"127.0.0.1:{TEST_PORT}", "Cookie": f"krellbot_session={session}"}
+    if refusal == "no session":
+        del headers["Cookie"]
+    elif refusal == "a foreign origin":
+        headers["Origin"] = "http://evil.example"
+    else:
+        headers["Host"] = "evil.example"
+    reads: list[str] = []
+    real_load_config = kb_config.load_config
+    real_compare = StrategyDraftService.running_revision_id
+
+    def load_config(*args: object, **kwargs: object) -> object:
+        reads.append("config.json")
+        return real_load_config(*args, **kwargs)
+
+    def compare(self: StrategyDraftService, *args: object, **kwargs: object) -> str | None:
+        reads.append("the armed file")
+        return real_compare(self, *args, **kwargs)
+
+    monkeypatch.setattr(kb_config, "load_config", load_config)
+    monkeypatch.setattr(StrategyDraftService, "running_revision_id", compare)
+
+    status, _h, raw, _c = asgi_call(app, method="GET", path=path, headers=list(headers.items()))
+
+    assert (status, _read_json(raw)) == (403, {"detail": detail}), raw
+    assert reads == [], "the gate ran after the armed records were read"
+    # The same read with the session reaches both, so the tripwires are live.
+    status, _h, raw, _c = asgi_call(
+        app, method="GET", path=path, headers=[("Host", f"127.0.0.1:{TEST_PORT}"), *_session_headers(session)]
+    )
+    assert status == 200, raw
+    assert {"config.json", "the armed file"} <= set(reads), reads
+
+
 def test_a_same_origin_read_without_an_origin_header_is_answered(home: Path) -> None:
     revision_id = _saved_revision(home, _pack())
     _arm_revision(home, revision_id)
@@ -618,12 +677,33 @@ def test_an_armed_path_that_names_no_readable_file_is_not_a_saved_revision(home:
     assert (body["pack_id"], body["revision_id"], body["reason"]) == ("trend-follow", None, NOT_A_SAVED_REVISION)
 
 
+@pytest.mark.parametrize("ending", ["/", "/."], ids=["a trailing slash", "a trailing slash and dot"])
+def test_an_armed_path_with_a_trailing_separator_names_what_the_path_without_it_names(home: Path, ending: str) -> None:
+    # A hand-edited config.json. The tick and the agent read the armed file as Path(pack_path), which drops the ending.
+    revision_id = _saved_revision(home, _pack())
+    copy = home / "packs" / "copied.json"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(StrategyDraftService(home=home).canonical_bytes(revision_id))
+    answers = []
+    for pack_path in (str(copy), str(copy) + ending):
+        _arm_path(home, pack_path, revision_id)
+        answers.append((_ask(home), _fleet_revision_ids(home)))
+
+    assert answers[1] == answers[0]
+    (status, body), fleet = answers[0]
+    assert (status, body["revision_id"], body["reason"], fleet) == (200, revision_id, None, [revision_id]), answers
+
+
 # ---- the fleet row and this route agree ------------------------------------
 
 
 @pytest.mark.parametrize("sha", ["", "../../config", "A" * 64, "0" * 65, "g" * 64, "None", None, 64])
 def test_a_hash_that_is_not_a_sha256_reads_no_file(home: Path, monkeypatch: pytest.MonkeyPatch, sha: object) -> None:
     service = StrategyDraftService(home=home)
+    # A regular file at the armed path, so a read the hash's shape did not stop reaches the tripwires below.
+    armed = home / "packs" / "any.json"
+    armed.parent.mkdir(parents=True, exist_ok=True)
+    armed.write_text(json.dumps(_pack()), encoding="utf-8")
     read: list[object] = []
     monkeypatch.setattr(Path, "read_bytes", lambda path: read.append(path) or b"")
     real_open = os.open
@@ -632,7 +712,7 @@ def test_a_hash_that_is_not_a_sha256_reads_no_file(home: Path, monkeypatch: pyte
         StrategyDraftService, "revision_path", lambda _self, revision_id: read.append(revision_id) or home
     )
 
-    assert service.running_revision_id(home / "packs" / "any.json", sha) is None
+    assert service.running_revision_id(armed, sha) is None
     assert read == []
 
 
@@ -820,6 +900,36 @@ def _os_opens(monkeypatch: pytest.MonkeyPatch) -> list[list]:
     return opens
 
 
+def _bytes_read_by_path(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """The bytes ``os.read`` returns from now on, by the path its descriptor was opened with."""
+
+    real_open = os.open
+    real_read = os.read
+    real_close = os.close
+    opened: dict[int, str] = {}
+    totals: dict[str, int] = {}
+
+    def open_(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        fd = real_open(path, flags, *args, **kwargs)
+        opened[fd] = os.fspath(path)
+        return fd
+
+    def read(fd: int, size: int) -> bytes:
+        data = real_read(fd, size)
+        name = opened.get(fd, "")
+        totals[name] = totals.get(name, 0) + len(data)
+        return data
+
+    def close(fd: int) -> None:
+        opened.pop(fd, None)
+        real_close(fd)
+
+    monkeypatch.setattr(os, "open", open_)
+    monkeypatch.setattr(os, "read", read)
+    monkeypatch.setattr(os, "close", close)
+    return totals
+
+
 def _hashed_sizes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """The length of every input ``hashlib.sha256`` is given from now on."""
 
@@ -834,7 +944,7 @@ def _hashed_sizes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return sizes
 
 
-def _arm_path(home: Path, pack_path: Path, revision_id: str) -> None:
+def _arm_path(home: Path, pack_path: Path | str, revision_id: str) -> None:
     (home / "config.json").write_text(
         _config_text([_record(pack_path=str(pack_path), pack_sha256=revision_id)]), encoding="utf-8"
     )
@@ -947,6 +1057,32 @@ def test_a_stored_revision_larger_than_the_bound_is_not_a_saved_revision_and_is_
     assert service.running_revision_id(copy, revision_id) is None
     assert hashed, "the armed copy was not compared"
     assert max(hashed) <= strategy_app.MAX_REVISION_BYTES, hashed
+
+
+def test_an_armed_file_larger_than_the_bound_is_not_a_saved_revision_and_is_never_read_whole(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = StrategyDraftService(home=home)
+    revision_id = _saved_revision(home, _pack())
+    copy = _arm_copy(home, revision_id)
+    assert service.running_revision_id(copy, revision_id) == revision_id
+    with copy.open("r+b") as handle:
+        # The revision's own bytes, then zeros (sparse where the file system allows it).
+        handle.truncate(8 * strategy_app.MAX_REVISION_BYTES)
+
+    status, body = _ask_writes_nothing(home)
+
+    assert (status, body["revision_id"], body["reason"]) == (200, None, NOT_A_SAVED_REVISION), body
+    read_from = _bytes_read_by_path(monkeypatch)
+    hashed = _hashed_sizes(monkeypatch)
+    assert service.running_revision_id(copy, revision_id) is None
+    assert read_from.get(os.fspath(copy), 0) <= strategy_app.MAX_REVISION_BYTES + 1, read_from
+    assert all(size <= strategy_app.MAX_REVISION_BYTES for size in hashed), hashed
+
+
+def test_the_size_bound_is_the_one_the_agent_reads_an_armed_pack_with() -> None:
+    # One MiB on both sides, so the workstation and the agent read the same armed packs.
+    assert strategy_app.MAX_REVISION_BYTES == 1024 * 1024 == MAX_PACK_BYTES
 
 
 @pytest.mark.parametrize("swapped_for", ["a named pipe", "a directory"])

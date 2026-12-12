@@ -589,15 +589,17 @@ class StrategyDraftService:
         :data:`NOT_A_SAVED_REVISION`. So is either file when it is not a
         regular file of at most :data:`MAX_REVISION_BYTES`: a named pipe, a
         device or a directory is never read or waited on, and a larger file is
-        never read whole or hashed. A hash that is not a lowercase sha256 is
-        never looked up. A path no file can have raises ``ValueError``. Reads
-        only; nothing is created or rewritten. The reads block on the disk, so
-        an ``async`` caller runs this off its event loop.
+        never read whole or hashed. ``pack_path`` is read as ``Path(pack_path)``,
+        as the tick and the agent read it, so a trailing ``/`` or ``/.`` names
+        the same file. A hash that is not a lowercase sha256 is never looked
+        up, and neither file is read. A path no file can have raises
+        ``ValueError``. Reads only; nothing is created or rewritten. The reads
+        block on the disk, so an ``async`` caller runs this off its event loop.
         """
 
         if not isinstance(pack_sha256, str) or _HEX_SHA256.fullmatch(pack_sha256) is None:
             return None
-        armed_now = _read_regular_file(pack_path, MAX_REVISION_BYTES)
+        armed_now = _read_regular_file(Path(pack_path), MAX_REVISION_BYTES)
         if armed_now is None or hashlib.sha256(armed_now).hexdigest() != pack_sha256:
             return None
         try:
