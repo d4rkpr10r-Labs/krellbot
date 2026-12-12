@@ -141,12 +141,12 @@ export function CommunityIndex({
     <section
       className="kbot-community-index"
       role="region"
-      aria-label="Community pack index"
+      aria-label={COMMUNITY_BADGE}
       data-testid="community-index-panel"
       data-pack-source="community"
     >
       <header className="kbot-community-index__head">
-        <h2 className="kbot-community-index__title">Community index</h2>
+        <h2 className="kbot-community-index__title">Browse community packs</h2>
         <button
           type="button"
           className="kbot-community-index__refresh"
@@ -162,10 +162,15 @@ export function CommunityIndex({
       <p
         className="kbot-community-index__source"
         data-testid="community-index-source-badge"
+        title={meta.exact}
       >
         {COMMUNITY_BADGE}
       </p>
-      <p className="kbot-community-index__helper" data-testid="community-index-honesty">
+      <p
+        className="kbot-community-index__helper"
+        data-testid="community-index-honesty"
+        title={meta.exact}
+      >
         {meta.honesty} Review the rules and validate the pack before starting a paper run.
       </p>
       {document !== null ? (
@@ -212,6 +217,7 @@ export function CommunityIndex({
                     <span
                       className="kbot-community-index__source"
                       data-testid={`community-index-source-${pack.id}`}
+                      title={meta.exact}
                     >
                       {COMMUNITY_BADGE}
                     </span>
