@@ -51,8 +51,10 @@ Command contracts:
     and its own settings, and the switch sends no order. It refuses, changing
     no config byte and leaving no receipt, for a live run, when the run no
     longer uses the revision it was compared with, when the arm's own checks
-    refuse the revision, when its markets or timeframe differ, and while an
-    order on the venue has no known outcome.
+    refuse the revision, when its markets or timeframe differ, while an
+    order on the venue has no known outcome, and while the run holds a
+    position its journal does not show, which only the order ids of the
+    version it runs find (the tick would lose it under another version).
   * Receipts: each stop, pause, resume, stop raise and loss-limit change that
     names a known venue leaves one `paper_command` record in the journal:
     who gave it (the person, ``krell`` or ``mcp:<client>``), the command,
@@ -77,16 +79,19 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from pathlib import Path
+from types import SimpleNamespace
 
 from krellbot import catalog as kb_catalog
 from krellbot import config as kb_config
 from krellbot import sanitize
 from krellbot import secrets as kb_secrets
+from krellbot.application.strategy import MAX_REVISION_BYTES, _read_regular_file
 from krellbot.data import TF_MS
 from krellbot.data.instruments import (
     METADATA_UNAVAILABLE,
@@ -140,7 +145,9 @@ CODE_STOP_NOT_APPLIED = "stop_not_applied"
 # uses the revision it was compared with; the revision is another strategy's,
 # or the one the run uses; its markets or timeframe differ (a stop and a start
 # changes those); an order on the venue has no known outcome, or the Outbox
-# cannot be read; the revision the run uses cannot be read.
+# cannot be read; the revision the run uses cannot be read; the run holds a
+# position its journal does not show, which only the order ids of the version
+# it runs now find; the paper wallet cannot be read to check that.
 CODE_REVISION_APPLIED = "revision_applied"
 CODE_RUNNING_REVISION_CHANGED = "running_revision_changed"
 CODE_DIFFERENT_STRATEGY = "different_strategy"
@@ -150,6 +157,8 @@ CODE_TIMEFRAME_CHANGED = "timeframe_changed"
 CODE_UNRESOLVED_ORDER = "unresolved_order"
 CODE_OBLIGATIONS_UNAVAILABLE = "obligations_unavailable"
 CODE_RUNNING_PACK_UNREADABLE = "running_pack_unreadable"
+CODE_POSITION_NOT_JOURNALED = "position_not_journaled"
+CODE_PAPER_WALLET_UNREADABLE = "paper_wallet_unreadable"
 _TICK_RUNNING = "A check is running for this market right now. Try again in a moment."
 _NO_RESTING_STOP = "No resting stop to raise: this run holds nothing."
 _NOT_CHECKED_FIRST = (
@@ -3894,12 +3903,142 @@ def _classify_invalid_input(pack_path: Path, venue: str) -> tuple[str, str]:
 
 
 def _running_pack(armed: kb_config.ArmedPack) -> dict | None:
-    """The pack a run reads now, from the file its record armed; ``None`` when it cannot be read as a JSON object."""
+    """The pack a run reads now, from the file its record armed; ``None`` when it cannot be read as a JSON object.
+
+    The apply reads it while it holds the paper command lock and the venue's
+    tick lock, so only as a regular file of at most ``MAX_REVISION_BYTES``
+    (the bound the running-revision comparison reads the same file with): a
+    named pipe, a device or a directory is never opened to wait on, and a
+    larger file is never read whole. Such a file is ``None``, as an unreadable one is.
+    """
     try:
-        data = json.loads(Path(armed.pack_path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        raw = _read_regular_file(armed.pack_path, MAX_REVISION_BYTES)
+    except ValueError:  # a path no file can have
+        return None
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
+
+
+# The paper wallet a tick loads whole (``venues.paper.PaperVenue``), read by
+# the apply only as a regular file of at most this many bytes, because the
+# apply holds both locks while it reads. Far above any wallet a run fills:
+# at a quarter of a kilobyte per fill, about a quarter of a million fills.
+_MAX_PAPER_WALLET_BYTES = 64 * 1024 * 1024
+
+
+def _committed_bars(home: Path, *, pack_id: str, pair: str) -> list[SimpleNamespace] | None:
+    """The bars every Outbox intent of ``pack_id`` on ``pair`` was decided on, as candles name them (``ts_ms``).
+
+    ``None`` when the Outbox cannot be read. The engine commits every order
+    it places to the Outbox before the send, with the bar it decided it on
+    (``run._intent_identity``), so an entry or a repaired stop of the
+    strategy rests under a client order id of one of these bars: the tick's
+    own candles name no other bar such an order could have.
+    """
+    path = Path(home) / "ops.sqlite"
+    if not path.exists():
+        return []
+    from krellbot.storage.database import OperationalStore, StoreError
+
+    try:
+        rows = OperationalStore(path).read_ledger()
+    except (StoreError, sqlite3.Error, OSError):
+        return None
+    bars: set[int] = set()
+    for _row_id, kind, payload in rows:
+        if kind != "outbox":
+            continue
+        try:
+            record = json.loads(payload)
+            body = json.loads(record["body"])
+        except (ValueError, TypeError, KeyError, RecursionError):
+            continue
+        if not isinstance(body, dict) or body.get("pack_id") != pack_id or body.get("pair") != pair:
+            continue
+        bar_ts = body.get("bar_ts")
+        if isinstance(bar_ts, int) and not isinstance(bar_ts, bool):
+            bars.add(bar_ts)
+    return [SimpleNamespace(ts_ms=ts) for ts in sorted(bars)]
+
+
+def _apply_would_lose_a_position(
+    home: Path, armed: kb_config.ArmedPack, record: kb_config.ArmedPack, *, venue: str
+) -> tuple[str, str] | None:
+    """A refusal when the tick would own less of the paper wallet under ``record`` than under ``armed``; else ``None``.
+
+    The tick owns ``min(venue_base, max(journal, recognized))`` (``run.tick``).
+    ``recognized`` is ``run._recognized_open_qty``: a stop resting under one of
+    the run's own client order ids, which hash its version. It is how a tick
+    still holds a position whose tick record was lost after its entry was
+    sent, and no later tick journals that position: only an exit, a stop fill
+    or Close position ends it. A record of another version finds none of the
+    old ids, so after such an apply the tick would own nothing, buy again and
+    leave the first position to no run. That is refused with
+    ``position_not_journaled`` until the run holds nothing it does not
+    journal. A revision of the same version finds the same ids and applies.
+
+    Both quantities are the tick's own computation, on what a tick reads: the
+    venue's paper wallet as it is on disk (stops it would fill at its next
+    snapshot still rest), the journal, its stop fills, and the bars of every
+    Outbox intent of the strategy on the pair. ``obligations_unavailable``
+    when the Outbox cannot be read; ``paper_wallet_unreadable`` when the
+    wallet is not a regular file of at most ``_MAX_PAPER_WALLET_BYTES``, or
+    holds what the tick cannot read. A wallet that is missing, or not JSON,
+    is an empty one, as the venue loads it.
+    """
+    from krellbot import run as kb_run
+    from krellbot.run.reconcile import project_ownership
+    from krellbot.venues import paper as kb_paper_venue
+
+    bars = _committed_bars(home, pack_id=armed.pack_id, pair=armed.pair)
+    if bars is None:
+        return CODE_OBLIGATIONS_UNAVAILABLE, "unresolved orders cannot be read right now"
+    if not bars:
+        return None  # nothing was ever placed for the strategy on the pair: no order id to find
+    unreadable = (CODE_PAPER_WALLET_UNREADABLE, "the paper wallet cannot be read to check what the run holds")
+    path = kb_paper_venue._state_path(home, venue)
+    if not path.exists():
+        return None
+    raw = _read_regular_file(path, _MAX_PAPER_WALLET_BYTES)
+    if raw is None:
+        return unreadable
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return unreadable
+    try:
+        state = json.loads(text)
+    except json.JSONDecodeError:
+        state = {}
+    except RecursionError:
+        return unreadable
+    try:
+        truth = kb_paper_venue._to_truth(state if isinstance(state, dict) else {})
+    except (AttributeError, TypeError, ValueError, ArithmeticError, KeyError):
+        return unreadable
+
+    orders = kb_run._snapshot_orders(truth)
+    base, _quote = kb_run._base_quote(armed.pair)
+    venue_base = kb_run._snapshot_balances(truth).get(base, Decimal(0))
+    identity = kb_run._ownership_identity(armed, venue)
+    _ids, stop_fill_qty = kb_run._stop_fills_for(home, identity, list(truth.recent_fills))
+    journal_qty = max(project_ownership(home, identity).attributable_qty - stop_fill_qty, Decimal(0))
+    owned_now = min(venue_base, max(journal_qty, kb_run._recognized_open_qty(armed, venue, bars, orders)))
+    owned_after = min(venue_base, max(journal_qty, kb_run._recognized_open_qty(record, venue, bars, orders)))
+    if owned_after < owned_now:
+        return (
+            CODE_POSITION_NOT_JOURNALED,
+            (
+                "the run holds a position its journal does not show, which only the revision it uses now finds; "
+                "apply once it holds nothing"
+            ),
+        )
+    return None
 
 
 def _over_reserved_replacing(home: Path, armed: kb_config.ArmedPack, *, cap: Decimal) -> bool:
@@ -4295,11 +4434,15 @@ class PaperService:
         state: the quantity it owns, its paper balance, a pause on new buys,
         an operator close's hold and its daily loss limit. A version waiting
         on the old record is dropped, as a stop drops it. The position, the
-        owned quantity and the resting stop belong to the strategy, venue,
-        pair and mode (``run.reconcile.OwnershipIdentity``), never to a
-        version, so they stay the run's. The switch sends, places and cancels
-        no order and changes no wallet: the next tick does what a re-armed
-        run does, and never lowers a resting stop.
+        owned quantity and the resting stop the journal records belong to the
+        strategy, venue, pair and mode (``run.reconcile.OwnershipIdentity``),
+        never to a version, so they stay the run's. A position the journal
+        does not record (its tick record was lost after the entry was sent)
+        is found by the tick only through its stop's client order id, which
+        hashes the version: an apply that would lose it is refused
+        (``_apply_would_lose_a_position``). The switch sends, places and
+        cancels no order and changes no wallet: the next tick does what a
+        re-armed run does, and never lowers a resting stop.
 
         Refuses, changing no config byte and leaving no receipt: with
         ``unknown_venue`` before any lock; ``config_busy`` and
@@ -4317,7 +4460,10 @@ class PaperService:
         a start), ``obligations_unavailable`` and ``unresolved_order`` (an
         order on the venue whose outcome is not known holds entries until
         the person resolves it in Operations: the apply never resolves,
-        retires or resends it), and the arm's cash checks
+        retires or resends it), ``position_not_journaled`` (until the run
+        holds nothing its journal does not show: after it sells, its stop
+        fills or Close position; no tick journals such a position) and
+        ``paper_wallet_unreadable``, and the arm's cash checks
         (``invalid_balance``; ``over_reserved``, counting the replaced run's
         reservation once; ``minimum_not_met``). A save another writer's arm
         conflicts with is ``config_busy``. An applied revision leaves one
@@ -4419,6 +4565,10 @@ class PaperService:
             return refuse(CODE_OBLIGATIONS_UNAVAILABLE, "unresolved orders cannot be read right now")
         if obligations.blocks_entries(venue=venue, mode="paper"):
             return refuse(CODE_UNRESOLVED_ORDER, "an order on this venue has no known outcome; resolve it first")
+        # A position only the running version's order ids find stays with that version.
+        lost = _apply_would_lose_a_position(self._home, armed, record, venue=venue)
+        if lost is not None:
+            return refuse(*lost)
 
         cash = armed.starting_cash
         if cash is None or not cash.is_finite() or cash <= 0:

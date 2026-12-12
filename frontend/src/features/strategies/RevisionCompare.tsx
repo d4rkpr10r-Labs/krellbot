@@ -16,7 +16,9 @@ import "./RevisionCompare.signal.css";
  * effect on that run. On a paper run, once that diff is shown and this
  * revision is validated to run, it offers to apply this revision to the run
  * in one confirmed step (M31.6): a stop and a start of the same venue and pair
- * that keeps the run's position, what it owns and its resting stop. The apply
+ * after which anything the run holds, and any stop resting for it, is still
+ * its own. While the run holds a position its journal doesn't show, which only
+ * the order ids of the revision it uses find, the apply is refused. The apply
  * names the running revision whose diff was shown, and replaces only that one.
  * A change of markets or timeframe is not applied: the person is told to stop
  * the run and start it again. A live run gets no action.
@@ -759,8 +761,19 @@ function applyRefusalText(code: string, run: RunningRevision): string {
       );
     case "unresolved_order":
       return (
-        `An order on ${venue} is still unresolved, so nothing was changed. Resolve it in Operations, under ` +
-        "Unresolved orders, then apply this revision again."
+        `An order whose outcome isn't known yet holds new buys on ${venue}, so nothing was changed. Resolve it in ` +
+        "Operations, under Unresolved orders, then apply this revision again."
+      );
+    case "position_not_journaled":
+      return (
+        `The run on ${where} holds a position its journal doesn't show, and only the revision it uses now can ` +
+        "find it, so nothing was changed. Apply this revision once the run holds nothing: after it sells, after " +
+        "its stop fills, or after Close position on that run."
+      );
+    case "paper_wallet_unreadable":
+      return (
+        `Krellbot couldn't read the paper wallet on ${venue} to check what the run holds, so nothing was ` +
+        "changed. Try again once that wallet can be read."
       );
     case "obligations_unavailable":
       return (
@@ -788,9 +801,9 @@ function applyRefusalText(code: string, run: RunningRevision): string {
         "stop the run and start it again with this revision."
       );
     case "tick_running":
-      return `A check is running for ${where} right now, so nothing was changed. Try again in a moment.`;
+      return `A check is running on ${venue} right now, so nothing was changed. Try again in a moment.`;
     case "config_busy":
-      return `Another change to the run on ${where} was being saved, so nothing was changed. Try again in a moment.`;
+      return "Another change to your runs was being saved, so nothing was changed. Try again in a moment.";
     case "kill_switch_engaged":
       return "The kill switch is on, so nothing was changed. Release the kill switch first.";
     case "user_policy_denied":
@@ -1209,8 +1222,8 @@ function RunningCompare({
           ) : null}
           {applyState?.phase === "applied" ? (
             <p className="kbot-revision-compare__note" role="status" data-testid="revision-compare-apply-applied">
-              Applied. The paper run on {runMarket(picked)} now uses this revision. It kept its open position,
-              what it owns and its resting stop.
+              Applied. The paper run on {runMarket(picked)} now uses this revision. Anything it holds is still the
+              run&apos;s own.
             </p>
           ) : null}
           {applyState?.phase === "refused" ? (
@@ -1293,9 +1306,9 @@ function ApplyConfirm({
         each change above takes effect from.
       </p>
       <p className="kbot-revision-compare__note" id={keepsId} data-testid="revision-compare-apply-keeps">
-        The run keeps its open position, what it owns and its resting stop. The switch buys, sells and cancels
-        nothing, and never lowers a resting stop. Its paper balance, its daily loss limit and any hold on new buys
-        stay as they are.
+        Anything the run holds stays its own, and so does any stop resting for it. The switch buys, sells and
+        cancels nothing, and never lowers a resting stop. Its paper balance, its daily loss limit and any hold on
+        new buys stay as they are.
       </p>
       <div className="kbot-revision-compare__picks">
         <button

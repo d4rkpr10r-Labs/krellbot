@@ -5202,6 +5202,9 @@ def create_app(
             return failed(400, "invalid_request", "revision_id must be a saved revision's id")
         if _SIZE_PREVIEW_REVISION.fullmatch(running_revision_id) is None:
             return failed(400, "invalid_request", "running_revision_id must be a saved revision's id")
+        # Not a no-op: the same 64 hex digits, rebuilt from their number, so the draft store joins its
+        # file names from a string built here rather than from request text (CI's path check needs it).
+        revision_id = f"{int(revision_id, 16):064x}"
         draft = _draft_service(s)
         try:
             pack_path, _pack = draft.pack_for_arm(revision_id)

@@ -10,10 +10,14 @@ reader ever finds the run not armed, or armed twice. Pinned here against the
 real arm path, the real tick, an in-memory venue and the real paper wallet,
 under an isolated home:
 
-- The run keeps its position, the quantity it owns and its resting stop: they
-  belong to the strategy, venue, pair and mode (the ownership identity), never
-  to a version. The switch itself sends, places and cancels nothing, and a
-  resting stop is never lowered; the next tick does what a re-armed run does.
+- The run keeps the position, the quantity it owns and the resting stop its
+  journal records: they belong to the strategy, venue, pair and mode (the
+  ownership identity), never to a version. A position the journal does not
+  show (its tick record was lost after the entry was sent) only the running
+  version's order ids find, and no tick journals it, so the apply is refused
+  until the run holds nothing, and nothing is bought twice. The switch itself
+  sends, places and cancels nothing, and a resting stop is never lowered; the
+  next tick does what a re-armed run does.
 - The run keeps its own settings: its paper balance, a pause on new buys, an
   operator close's hold and its daily loss limit.
 - Each refusal changes nothing (config, journal, paper wallet and Outbox stay
@@ -24,7 +28,10 @@ under an isolated home:
   its human arm. The apply replaces only the running revision the person
   compared with: a run switched to another revision since then is refused.
 - A tick never sees half an apply: it skips while the apply holds the venue,
-  and the apply refuses while a tick runs.
+  and the apply refuses while a tick runs, or while another paper command
+  holds the paper command lock. Under those locks it reads the running
+  revision and the paper wallet only as regular files of bounded size, so a
+  named pipe never keeps another paper command waiting.
 - The route is gated like the other paper commands: session, CSRF, origin,
   host, and the read-only tailnet scope.
 
@@ -35,10 +42,14 @@ network, and no number here is market performance.
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import hashlib
 import json
-from collections.abc import Iterator
+import os
+import threading
+import time
+from collections.abc import Callable, Iterator
 from decimal import Decimal
 from pathlib import Path
 
@@ -54,17 +65,19 @@ from krellbot.application.paper import (
     paper_run_stop_times,
     project_forward_paper_ledger,
 )
-from krellbot.application.strategy import StrategyDraftService
+from krellbot.application.strategy import MAX_REVISION_BYTES, StrategyDraftService
 from krellbot.config import load_config
+from krellbot.execution import obligations as kb_obligations
 from krellbot.run.lock import TickLock
 from krellbot.run.reconcile import OwnershipIdentity, project_ownership
-from krellbot.storage.database import OperationalStore
+from krellbot.storage.database import OperationalStore, StoreBusy
 from krellbot.venues.paper import PaperVenue, default_rules
 from tests.test_ns06_api import TEST_PORT, _bootstrap_and_get_csrf, _build_app, asgi_call
 from tests.test_tailnet_session_read_only_scope import _code, _mutating_routes, _serve, _tailnet_session
 from tests.test_when_a_revision_change_reaches_a_run import (
     CROSS_AGAIN,
     ENTRY,
+    EXIT,
     HOLD,
     KRAKEN_KEY,
     KRAKEN_SECRET,
@@ -672,6 +685,408 @@ def test_a_live_run_keeps_its_human_arm(home: Path, live_capable_release, monkey
     assert _record(home).mode == "live"
 
 
+# ---- a position only the running revision's resting stop shows ----------------------
+
+
+def _lose_the_entry_record(home: Path) -> None:
+    """Bar 2 buys into the paper wallet and rests its stop, then its tick record is lost (the disk is full)."""
+    real = kb_journal.append
+
+    def sink(record: dict) -> Path:
+        if record.get("kind") == "tick":
+            raise OSError(28, "No space left on device")
+        return real(record)
+
+    with pytest.raises(OSError):
+        run.tick(
+            venue=VENUE,
+            venue_obj=_paper_venue(home, ENTRY),
+            reader=lambda _v, _p: _bars(ENTRY),
+            home=home,
+            journal_sink=sink,
+        )
+
+
+def _wallet(home: Path) -> dict:
+    return json.loads((home / "run" / f"paper-{VENUE}.json").read_text(encoding="utf-8"))
+
+
+def _buys(home: Path) -> list[dict]:
+    return [f for f in _wallet(home)["recent_fills"] if f["side"] == "buy"]
+
+
+@pytest.mark.parametrize("applies", [False, True], ids=["the run keeps its revision", "the person applies one"])
+def test_a_position_whose_tick_record_was_lost_is_bought_once(home: Path, applies: bool) -> None:
+    running = _save(home, _pack(cap=40))
+    newer = _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _lose_the_entry_record(home)
+    [bought] = _buys(home)
+    # The journal shows nothing; only the stop resting under the running revision's order id shows the position.
+    assert project_ownership(home, IDENTITY).attributable_qty == 0
+    result = None
+    if applies:
+        before = _on_disk(home)
+        result = _apply(home, newer)
+        unchanged = _on_disk(home) == before
+
+    for closes in (ENTRY, HOLD):
+        _paper_tick(home, closes)
+
+    assert _buys(home) == [bought], "one entry, bought once"
+    if result is not None:
+        assert (result.ok, result.effect, result.code) == (False, "refused", "position_not_journaled")
+        assert unchanged
+        assert _record(home).pack_sha256 == running
+
+
+def _sells(home: Path) -> list[Decimal]:
+    return [Decimal(f["qty"]) for f in _wallet(home)["recent_fills"] if f["side"] == "sell"]
+
+
+def _closed_by_the_person(home: Path) -> None:
+    closed = run.close_position(
+        venue=VENUE,
+        pair=PAIR,
+        confirmation=PAIR,
+        open_venue=lambda _armed: (_paper_venue(home, HOLD), lambda _v, _p: _bars(HOLD)),
+        home=home,
+    )
+    assert (closed.ok, closed.code) == (True, "position_closed")
+
+
+# Each way a run that holds a position only its resting stop shows ends up holding nothing.
+FLAT = {
+    "the exit rule sells it": lambda home: _paper_tick(home, EXIT),
+    "its stop fills": lambda home: _paper_tick(home, (*HOLD, "5")),
+    "the person closes the position": _closed_by_the_person,
+}
+
+
+@pytest.mark.parametrize("how", list(FLAT))
+def test_after_that_refusal_no_tick_journals_the_position_and_the_apply_waits_until_the_run_holds_nothing(
+    home: Path, how: str
+) -> None:
+    running = _save(home, _pack(cap=40))
+    newer = _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _lose_the_entry_record(home)
+    [bought] = _buys(home)
+
+    # Each tick of the running revision finds the position by its stop again, and none journals it.
+    for closes in (ENTRY, HOLD):
+        assert _apply(home, newer).code == "position_not_journaled"
+        _paper_tick(home, closes)
+        assert project_ownership(home, IDENTITY).attributable_qty == 0
+    assert _apply(home, newer).code == "position_not_journaled"
+
+    FLAT[how](home)
+
+    assert _sells(home) == [Decimal(bought["qty"])], "what was bought is sold, once"
+    result = _apply(home, newer)
+    assert (result.ok, result.code) == (True, "revision_applied")
+    assert _buys(home) == [bought]
+
+
+def test_a_revision_of_the_same_version_finds_the_same_stop_and_applies(home: Path) -> None:
+    # The client order ids hash the version, not the cap: the new record finds the stop the old one rested.
+    running = _save(home, _pack(cap=40))
+    same_version = _save(home, _pack(cap=30, stop_pct=40), parent=running)
+    _arm(home, running)
+    _lose_the_entry_record(home)
+    [bought] = _buys(home)
+
+    result = _apply(home, same_version)
+
+    assert (result.ok, result.code) == (True, "revision_applied")
+    assert (_record(home).pack_version, _record(home).cap) == ("1.0.0", Decimal(30))
+    for closes in (ENTRY, HOLD):
+        _paper_tick(home, closes)
+    assert _buys(home) == [bought]
+
+
+def _finished(future: concurrent.futures.Future, *, pipe: Path, seconds: float) -> object:
+    """``future``'s answer. Past ``seconds``, ``pipe`` is opened for writing and closed until it is done.
+
+    A thread that opened the named pipe to read waits for a writer for ever;
+    the writer's close gives it the end of the file, so the thread ends and
+    the test fails on its timing instead of hanging.
+    """
+    concurrent.futures.wait([future], timeout=seconds)
+    while not future.done():
+        with contextlib.suppress(OSError):
+            os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
+        concurrent.futures.wait([future], timeout=0.1)
+    return future.result()
+
+
+def _a_named_pipe(path: Path) -> None:
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("named pipes are a POSIX file type")
+    path.unlink(missing_ok=True)
+    os.mkfifo(path)
+
+
+def _wallet_edit(change: Callable[[dict], None]) -> Callable[[Path], None]:
+    def edit(path: Path) -> None:
+        state = json.loads(path.read_text(encoding="utf-8"))
+        change(state)
+        path.write_text(json.dumps(state), encoding="utf-8")
+
+    return edit
+
+
+# How the paper wallet is left, and what the apply answers.
+WALLETS: dict[str, tuple[Callable[[Path], None], str]] = {
+    "a directory": (lambda path: (path.unlink(), path.mkdir()), "paper_wallet_unreadable"),
+    "a named pipe": (_a_named_pipe, "paper_wallet_unreadable"),
+    "an order quantity that is not a number": (
+        _wallet_edit(lambda state: state["open_orders"][0].update(qty="a lot")),
+        "paper_wallet_unreadable",
+    ),
+    "orders that are not a list": (
+        _wallet_edit(lambda state: state.update(open_orders=None)),
+        "paper_wallet_unreadable",
+    ),
+    "bytes that are not UTF-8": (lambda path: path.write_bytes(b"\xff" + path.read_bytes()), "paper_wallet_unreadable"),
+    # The venue loads a wallet that is not JSON as an empty one: no order id to find, so nothing is lost.
+    "text that is not JSON": (lambda path: path.write_text("{", encoding="utf-8"), "revision_applied"),
+}
+
+
+@pytest.mark.parametrize("case", list(WALLETS))
+def test_a_paper_wallet_the_check_cannot_read_refuses_the_apply_and_changes_nothing(home: Path, case: str) -> None:
+    running = _save(home, _pack(cap=40))
+    newer = _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _paper_tick(home, ENTRY)
+    leave, code = WALLETS[case]
+    wallet = home / "run" / f"paper-{VENUE}.json"
+    leave(wallet)
+    before = _on_disk(home)
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
+        result = _finished(pool.submit(_apply, home, newer), pipe=wallet, seconds=10)
+    finally:
+        pool.shutdown(wait=True)
+
+    assert result.code == code
+    if code != "revision_applied":
+        assert (result.ok, result.effect) == (False, "refused")
+        assert _on_disk(home) == before
+        assert _record(home).pack_sha256 == running
+
+
+def test_an_outbox_that_cannot_be_read_for_the_position_check_refuses_the_apply(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    running = _save(home, _pack(cap=40))
+    newer = _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _paper_tick(home, ENTRY)
+    before = _on_disk(home)
+    # The Outbox is read for unresolved orders, then cannot be read again.
+    read_obligations = kb_obligations.read_obligations
+    read_ledger = OperationalStore.read_ledger
+    obligations_read: list[bool] = []
+
+    def obligations_then_busy(at: Path) -> kb_obligations.ObligationsView:
+        view = read_obligations(at)
+        obligations_read.append(True)
+        return view
+
+    def ledger(store: OperationalStore) -> list[tuple[int, str, str]]:
+        if obligations_read:
+            raise StoreBusy("store busy: database is locked")
+        return read_ledger(store)
+
+    monkeypatch.setattr(kb_obligations, "read_obligations", obligations_then_busy)
+    monkeypatch.setattr(OperationalStore, "read_ledger", ledger)
+
+    result = _apply(home, newer)
+
+    monkeypatch.undo()
+    assert obligations_read == [True]
+    assert (result.ok, result.effect, result.code) == (False, "refused", "obligations_unavailable")
+    assert _on_disk(home) == before
+
+
+# ---- the locks it holds, and what it reads under them --------------------------------
+
+
+def test_a_named_pipe_in_place_of_the_running_revision_is_refused_without_holding_other_paper_commands(
+    home: Path,
+) -> None:
+    running = _save(home, _pack(cap=50))
+    other = _save(home, _pack(cap=50, pair=OTHER_PAIR), parent=running)
+    revision = _save(home, _pack(cap=50, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _arm(home, other)
+    pipe = home / "packs" / "running.json"
+    pipe.parent.mkdir(parents=True, exist_ok=True)
+    _a_named_pipe(pipe)
+    _edit_record(home, pack_path=str(pipe))
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    started = time.monotonic()
+    try:
+        applying = pool.submit(_apply, home, revision)
+        # Another paper command, on another run, while the apply runs.
+        paused = PaperService(home=home).pause_entries(venue=VENUE, pair=OTHER_PAIR)
+        result = _finished(applying, pipe=pipe, seconds=10)
+        waited = time.monotonic() - started
+    finally:
+        pool.shutdown(wait=True)
+
+    assert (result.ok, result.effect, result.code) == (False, "refused", "running_pack_unreadable")
+    assert waited < 5, "neither waited on the pipe, nor on the other for the paper command lock"
+    assert (paused.ok, paused.code) == (True, "entries_paused")
+    assert (_record(home).pack_path, _record(home).pack_sha256) == (str(pipe), running)
+
+
+def test_a_running_revision_file_over_the_revision_size_bound_is_refused_as_unreadable(home: Path) -> None:
+    running, venue = _armed_and_holding(home)
+    revision = _save(home, _pack(stop_pct=40, version="1.1.0"), parent=running)
+    # The running revision padded past the bound with spaces, which JSON allows: read whole, it would parse.
+    text = _path(home, running).read_bytes()
+    large = home / "packs" / "running.json"
+    large.parent.mkdir(parents=True, exist_ok=True)
+    large.write_bytes(text + b" " * (MAX_REVISION_BYTES + 1 - len(text)))
+    _edit_record(home, pack_path=str(large))
+    before = _on_disk(home)
+    calls = list(venue.calls)
+
+    result = _apply(home, revision)
+
+    assert (result.ok, result.effect, result.code) == (False, "refused", "running_pack_unreadable")
+    assert _on_disk(home) == before
+    assert venue.calls == calls
+    assert _record(home).pack_sha256 == running
+
+
+@contextlib.contextmanager
+def _another_paper_command_holding_its_lock(home: Path) -> Iterator[None]:
+    """Another paper command, on another thread, holds the real paper command lock until the block ends."""
+    holding = threading.Event()
+    done = threading.Event()
+
+    def hold() -> None:
+        with kb_config._paper_command_transaction(home) as acquired:
+            if acquired:
+                holding.set()
+                done.wait(timeout=60)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    try:
+        assert holding.wait(timeout=10), "the other command never took the lock"
+        yield
+    finally:
+        done.set()
+        thread.join(timeout=60)
+
+
+def test_another_paper_command_holding_its_lock_refuses_the_apply_and_changes_nothing(home: Path) -> None:
+    running, venue = _armed_and_holding(home)
+    revision = _save(home, _pack(stop_pct=40, version="1.1.0"), parent=running)
+    before = _on_disk(home)
+    calls = list(venue.calls)
+
+    with _another_paper_command_holding_its_lock(home):
+        result = _apply(home, revision)
+
+    assert (result.ok, result.effect, result.code) == (False, "refused", "config_busy")
+    assert _on_disk(home) == before
+    assert venue.calls == calls
+    # Once the other command lets go, the same apply goes through.
+    assert _apply(home, revision).ok
+
+
+def test_a_save_another_writer_conflicts_with_is_config_busy_and_changes_nothing(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    running, _venue = _armed_and_holding(home)
+    revision = _save(home, _pack(stop_pct=40, version="1.1.0"), parent=running)
+    before = _on_disk(home)
+
+    def armed_meanwhile(_home: Path, _config: kb_config.Config) -> None:
+        raise kb_config.ConfigConflict(VENUE, PAIR, "armed again by another writer")
+
+    monkeypatch.setattr(kb_config, "save_config", armed_meanwhile)
+    result = _apply(home, revision)
+    monkeypatch.undo()
+
+    assert (result.ok, result.effect, result.code) == (False, "refused", "config_busy")
+    assert _on_disk(home) == before
+    assert _receipts(home) == []
+
+
+# ---- what the new record takes from the revision, and what from the run --------------
+
+
+def test_the_applied_revisions_cap_sizes_the_next_entry_and_the_run_keeps_its_own_balance(
+    home: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    running = _save(home, _pack(cap=40))
+    smaller = _save(home, _pack(cap=20, version="1.1.0"), parent=running)
+    _arm(home, running, balance=Decimal(2500))
+
+    assert _apply(home, smaller).ok
+    assert (_record(home).cap, _record(home).starting_cash) == (Decimal(20), Decimal(2500))
+    _paper_tick(home, ENTRY)
+
+    # What a run armed with that revision from the start buys on the same bar from the same wallet.
+    fresh = tmp_path_factory.mktemp("armed-from-the-start")
+    _arm(fresh, _save(fresh, _pack(cap=20, version="1.1.0")))
+    _paper_tick(fresh, ENTRY)
+    [bought] = _buys(home)
+    [expected] = _buys(fresh)
+    assert (bought["qty"], bought["price"]) == (expected["qty"], expected["price"])
+    # 20% of the wallet's 1000, never the 40% the replaced revision set.
+    assert Decimal(bought["qty"]) * Decimal(bought["price"]) <= Decimal(200)
+
+
+def test_the_licence_flag_is_decided_by_the_applied_revision_as_an_arm_decides_it(home: Path) -> None:
+    running = _save(home, _pack(cap=40))
+    _arm(home, running)
+    # A pack installed from the paid catalog needs a licence; one you wrote does not.
+    paid = _write_pack_file(home, "catalog/rearm-timing.json", _pack(cap=40, stop_pct=40, version="1.1.0"))
+    assert _record(home).requires_license is False
+
+    assert _apply_path(home, paid).ok
+    assert _record(home).requires_license is True
+    assert _apply(home, running).ok
+    assert _record(home).requires_license is False
+
+
+def test_the_applied_record_keeps_its_place_among_the_runs(home: Path) -> None:
+    # Config order is the order the tick sizes runs in and the P&L reads their starting cash in.
+    running = _save(home, _pack(cap=50))
+    other = _save(home, _pack(cap=50, pair=OTHER_PAIR), parent=running)
+    revision = _save(home, _pack(cap=50, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _arm(home, other)
+    assert [r.pair for r in load_config(home).armed] == [PAIR, OTHER_PAIR]
+
+    assert _apply(home, revision).ok
+
+    assert [(r.pair, r.pack_sha256) for r in load_config(home).armed] == [(PAIR, revision), (OTHER_PAIR, other)]
+
+
+@pytest.mark.parametrize("balance", ["0", "-5", "NaN", "Infinity"])
+def test_a_run_whose_paper_balance_is_not_a_positive_number_is_refused(home: Path, balance: str) -> None:
+    running, _venue = _armed_and_holding(home)
+    revision = _save(home, _pack(stop_pct=40, version="1.1.0"), parent=running)
+    _edit_record(home, starting_cash=Decimal(balance))
+    before = _on_disk(home)
+
+    result = _apply(home, revision)
+
+    assert (result.ok, result.effect, result.code) == (False, "refused", "invalid_balance")
+    assert _on_disk(home) == before
+
+
 # ---- the route --------------------------------------------------------------------
 
 
@@ -801,6 +1216,78 @@ def test_the_route_refuses_a_bad_request_before_anything_is_read_or_written(
     assert (got, json.loads(raw)["code"]) == (status, code)
     assert json.loads(raw)["ok"] is False and headers["cache-control"] == "no-store"
     assert _on_disk(home) == before
+
+
+def _saved_with_a_leading_zero(home: Path, parent: str) -> str:
+    """A saved revision of the running strategy whose id starts with a 0 digit; only its label differs."""
+    for n in range(256):
+        revision = _save(home, _pack(stop_pct=40, version="1.1.0", label=f"Leading zero {n}"), parent=parent)
+        if revision.startswith("0"):
+            return revision
+    raise AssertionError("no label gave a revision id that starts with 0")
+
+
+def test_the_route_applies_a_revision_whose_id_starts_with_a_zero(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    running, venue = _armed_and_holding(home)
+    revision = _saved_with_a_leading_zero(home, running)
+    app = _build_app(home)
+    session, csrf = _session(app)
+    calls = list(venue.calls)
+    asked: list[tuple[str, str]] = []
+    for name in ("pack_for_arm", "mark_deployed"):
+        real = getattr(StrategyDraftService, name)
+
+        def recording(self, revision_id, *args, _name=name, _real=real, **kwargs):
+            asked.append((_name, revision_id))
+            return _real(self, revision_id, *args, **kwargs)
+
+        monkeypatch.setattr(StrategyDraftService, name, recording)
+
+    status, _headers, raw = _post(app, ROUTE, session=session, csrf=csrf, body=_ask(revision, running))
+
+    body = json.loads(raw)
+    assert (status, body["ok"], body["code"]) == (200, True, "revision_applied")
+    # The store was asked for the whole id, its leading zero included.
+    assert asked == [("pack_for_arm", revision), ("mark_deployed", revision)]
+    assert _record(home).pack_sha256 == revision
+    assert _record(home).pack_path == str(_path(home, revision))
+    assert StrategyDraftService(home=home).get(revision)["state"] == "deployed"
+    assert venue.calls == calls
+
+
+@pytest.mark.parametrize(
+    "spelled",
+    [
+        "in upper case",
+        "with a 0x prefix",
+        "with a plus sign",
+        "with spaces around it",
+        "with an underscore inside",
+        "with full-width digits",
+    ],
+)
+def test_the_route_takes_a_revision_id_only_as_64_lowercase_hex_digits(home: Path, spelled: str) -> None:
+    # Each spelling reads as the saved revision's number to int(text, 16), yet none is its id.
+    running, _venue = _armed_and_holding(home)
+    revision = _save(home, _pack(stop_pct=40, version="1.1.0"), parent=running)
+    revision_id = {
+        "in upper case": revision.upper(),
+        "with a 0x prefix": "0x" + revision,
+        "with a plus sign": "+" + revision,
+        "with spaces around it": f" {revision} ",
+        "with an underscore inside": revision[:32] + "_" + revision[32:],
+        "with full-width digits": revision.translate({ord(str(d)): chr(0xFF10 + d) for d in range(10)}),
+    }[spelled]
+    assert revision_id != revision and int(revision_id, 16) == int(revision, 16)
+    app = _build_app(home)
+    session, csrf = _session(app)
+    before = _on_disk(home)
+
+    status, _headers, raw = _post(app, ROUTE, session=session, csrf=csrf, body=_ask(revision_id, running))
+
+    assert (status, json.loads(raw)["code"]) == (400, "invalid_request")
+    assert _on_disk(home) == before
+    assert StrategyDraftService(home=home).get(revision)["state"] == "validated"
 
 
 @pytest.mark.parametrize(

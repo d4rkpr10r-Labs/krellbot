@@ -60,12 +60,11 @@ const EFFECT =
   "Applying stops the paper run on Kraken · SUI/USD and starts it again with this revision, in one step: the " +
   "re-arm each change above takes effect from.";
 const KEEPS =
-  "The run keeps its open position, what it owns and its resting stop. The switch buys, sells and cancels " +
-  "nothing, and never lowers a resting stop. Its paper balance, its daily loss limit and any hold on new buys " +
-  "stay as they are.";
+  "Anything the run holds stays its own, and so does any stop resting for it. The switch buys, sells and " +
+  "cancels nothing, and never lowers a resting stop. Its paper balance, its daily loss limit and any hold on new " +
+  "buys stay as they are.";
 const APPLIED =
-  "Applied. The paper run on Kraken · SUI/USD now uses this revision. It kept its open position, what it owns " +
-  "and its resting stop.";
+  "Applied. The paper run on Kraken · SUI/USD now uses this revision. Anything it holds is still the run's own.";
 const RESTART =
   "This revision changes the market or timeframe, so it can't be applied to the paper run on Kraken · SUI/USD. " +
   "To use it there, stop the run and start it again with this revision.";
@@ -328,8 +327,19 @@ describe("RevisionCompare — apply this revision to the paper run, in one confi
     ],
     [
       "unresolved_order",
-      "An order on Kraken is still unresolved, so nothing was changed. Resolve it in Operations, under Unresolved " +
-        "orders, then apply this revision again.",
+      "An order whose outcome isn't known yet holds new buys on Kraken, so nothing was changed. Resolve it in " +
+        "Operations, under Unresolved orders, then apply this revision again.",
+    ],
+    [
+      "position_not_journaled",
+      "The run on Kraken · SUI/USD holds a position its journal doesn't show, and only the revision it uses now " +
+        "can find it, so nothing was changed. Apply this revision once the run holds nothing: after it sells, " +
+        "after its stop fills, or after Close position on that run.",
+    ],
+    [
+      "paper_wallet_unreadable",
+      "Krellbot couldn't read the paper wallet on Kraken to check what the run holds, so nothing was changed. Try " +
+        "again once that wallet can be read.",
     ],
     [
       "obligations_unavailable",
@@ -356,11 +366,8 @@ describe("RevisionCompare — apply this revision to the paper run, in one confi
       "The run on Kraken · SUI/USD has no paper balance on record, so nothing was changed. To use this revision " +
         "there, stop the run and start it again with this revision.",
     ],
-    ["tick_running", "A check is running for Kraken · SUI/USD right now, so nothing was changed. Try again in a moment."],
-    [
-      "config_busy",
-      "Another change to the run on Kraken · SUI/USD was being saved, so nothing was changed. Try again in a moment.",
-    ],
+    ["tick_running", "A check is running on Kraken right now, so nothing was changed. Try again in a moment."],
+    ["config_busy", "Another change to your runs was being saved, so nothing was changed. Try again in a moment."],
     ["kill_switch_engaged", "The kill switch is on, so nothing was changed. Release the kill switch first."],
     [
       "user_policy_denied",
