@@ -42,7 +42,7 @@ export const PAID_DISCLOSURES_FEE_SHARE_REFERRAL = REFERRAL_PACKS_DISCLOSURE;
 export const PAID_DISCLOSURES_TITLE = "Paid disclosures";
 
 export const PAID_DISCLOSURES_LEDE =
-  "What Krellbot packs cost, and what stays true when you pay: fee share / referral when shown, packs are not advice, a refund window, and opt-in telemetry.";
+  "What Krellbot packs cost, and what stays true when you pay: fee share / referral when shown, packs are not advice, where to ask for a refund, and opt-in telemetry.";
 
 /** Phrases the M21.5 accept command must find in docs/ + frontend/src. */
 export const PAID_DISCLOSURES_ACCEPT_PHRASES = [

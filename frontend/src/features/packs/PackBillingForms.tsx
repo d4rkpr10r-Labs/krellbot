@@ -121,7 +121,7 @@ export function PackBillingForms({
         } else if (result.status === "refused") {
           setRefundError(
             result.message === "sku not entitled"
-              ? "This computer has no purchase recorded for that pack."
+              ? "This computer has no pack entitlement for that pack."
               : "Refund refused.",
           );
         } else {

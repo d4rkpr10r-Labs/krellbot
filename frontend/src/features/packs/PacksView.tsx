@@ -63,17 +63,19 @@ export function PacksView({ client, onOpenSettings }: PacksViewProps): JSX.Eleme
             <summary className="kbot-packs-view__how-summary">How packs work</summary>
             <p className="kbot-packs-view__how-copy" data-testid="packs-lanes">
               Three pack lanes stay distinct. Krellbot packs come from the
-              ed25519-signed catalogue and install under packs/catalog/.
-              Community packs come from the unpaid community index. Community
-              entries are never paid SKUs. Free starters are the read-only
-              starter examples on Strategies.
+              ed25519-signed catalogue. Community packs come from the unpaid
+              community index. Community entries are never paid SKUs. Free
+              starters are the read-only starter examples on Strategies.
             </p>
             <ul
               className="kbot-packs-view__sources"
               data-testid="packs-source-legend"
               aria-label="Pack source lanes"
             >
-              <li data-testid="packs-source-legend-signed_catalogue">
+              <li
+                data-testid="packs-source-legend-signed_catalogue"
+                title={PACK_SOURCES.signed_catalogue.exact}
+              >
                 <span className="kbot-packs-view__source-badge kbot-packs-view__source-badge--signed">
                   {PACK_SOURCES.signed_catalogue.badge}
                 </span>
@@ -81,7 +83,10 @@ export function PacksView({ client, onOpenSettings }: PacksViewProps): JSX.Eleme
                   {PACK_SOURCES.signed_catalogue.honesty}
                 </span>
               </li>
-              <li data-testid="packs-source-legend-community">
+              <li
+                data-testid="packs-source-legend-community"
+                title={PACK_SOURCES.community.exact}
+              >
                 <span className="kbot-packs-view__source-badge kbot-packs-view__source-badge--community">
                   {PACK_SOURCES.community.badge}
                 </span>
@@ -89,7 +94,10 @@ export function PacksView({ client, onOpenSettings }: PacksViewProps): JSX.Eleme
                   {PACK_SOURCES.community.honesty}
                 </span>
               </li>
-              <li data-testid="packs-source-legend-starter">
+              <li
+                data-testid="packs-source-legend-starter"
+                title={PACK_SOURCES.starter.exact}
+              >
                 <span className="kbot-packs-view__source-badge kbot-packs-view__source-badge--starter">
                   {PACK_SOURCES.starter.badge}
                 </span>

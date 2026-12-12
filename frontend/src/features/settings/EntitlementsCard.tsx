@@ -5,10 +5,10 @@
  * Read-only. The rule copy and the license state both come from
  * `GET /api/v1/entitlements`; the backend test checks every rule key against
  * the tick gate, so this card renders the text as served and never invents a
- * license status. It moves only the developer terms "SKU" and
- * "packs/catalog/" out of the visible sentence (M46.A4); the row's `title`
- * keeps the exact served text. This card names no price: the one price (M46
- * decision D2) sits in Paid disclosures, beside it.
+ * license status. It swaps only the developer phrases the rules serve today
+ * ("SKU entitlement(s)" and "(packs/catalog/)") out of the visible sentence
+ * (M46.A4); the row's `title` keeps the exact served text. This card names no
+ * price: the one price (M46 decision D2) sits in Paid disclosures, beside it.
  */
 import { useEffect, useState, type JSX } from "react";
 import "./EntitlementsCard.signal.css";
@@ -135,34 +135,31 @@ function listOrNone(items: string[], lead: string, none: string): string {
   return items.length > 0 ? `${lead}: ${items.join(", ")}.` : none;
 }
 
-/** Developer terms in the served rules, and the words a buyer reads instead. */
-const DEVELOPER_TERMS: ReadonlyArray<readonly [RegExp, string]> = [
+/**
+ * The developer phrases the served rules use today, and the words a buyer
+ * reads instead. Only these phrases are swapped. Any other term, a bare "SKU"
+ * included, stays as served: a swap written for one sentence can change what
+ * another one means.
+ */
+const SERVED_PHRASE_SWAPS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\s*\(packs\/catalog\/\)/g, ""],
-  [/\bSKU entitlements\b/g, "per-pack purchases"],
-  [/\bSKU entitlement\b/g, "per-pack purchase"],
-  [/\bSKUs\b/g, "packs"],
-  [/\bSKU\b/g, "pack"],
+  [/\b([Aa])n? SKU entitlement\b/g, "$1 pack entitlement"],
+  [/\bSKU entitlements\b/g, "pack entitlements"],
+  [/\bSKU entitlement\b/g, "pack entitlement"],
 ];
 
-function startsSentence(text: string, offset: number): boolean {
-  return offset === 0 || /[.!?]\s+$/.test(text.slice(0, offset));
-}
-
 /**
- * A served rule in a buyer's words: the developer terms leave the sentence
- * and everything else reads as served. The caller keeps the served text in a
+ * A served rule in a buyer's words: the phrases above leave the sentence and
+ * everything else reads as served. The caller keeps the served text in a
  * `title` whenever this changes it.
  */
 function plainRuleText(text: string): string {
   let plain = text;
-  for (const [term, words] of DEVELOPER_TERMS) {
-    plain = plain.replace(term, (_match: string, offset: number, whole: string) =>
-      words !== "" && startsSentence(whole, offset)
-        ? words.charAt(0).toUpperCase() + words.slice(1)
-        : words,
-    );
+  for (const [phrase, words] of SERVED_PHRASE_SWAPS) {
+    plain = plain.replace(phrase, words);
   }
-  return plain;
+  // A swapped phrase that opens a sentence keeps its capital.
+  return plain.replace(/(^|[.!?]\s+)pack entitlement/g, "$1Pack entitlement");
 }
 
 export type EntitlementsCardProps = {
@@ -299,8 +296,8 @@ export function EntitlementsCard({
             <p data-testid="entitlements-sku" title="SKU entitlements">
               {listOrNone(
                 state.sku_entitlements,
-                "Per-pack purchases recorded here",
-                "No per-pack purchases are recorded here.",
+                "Pack entitlements recorded here",
+                "No pack entitlements are recorded here.",
               )}
             </p>
           </div>

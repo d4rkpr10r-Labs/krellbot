@@ -254,7 +254,7 @@ describe("Settings → Trust & billing — what entitlements gate", () => {
       "Paid catalogue packs installed here: paid-sma.",
     );
     expect(within(card).getByTestId("entitlements-sku").textContent).toBe(
-      "Per-pack purchases recorded here: paid-sma.",
+      "Pack entitlements recorded here: paid-sma.",
     );
 
     // No price and no plan names anywhere in the card (M28.34 is undecided).
@@ -285,7 +285,7 @@ describe("Settings → Trust & billing — what entitlements gate", () => {
       "No paid catalogue packs are installed here.",
     );
     expect(within(card).getByTestId("entitlements-sku").textContent).toBe(
-      "No per-pack purchases are recorded here.",
+      "No pack entitlements are recorded here.",
     );
   });
 

@@ -234,7 +234,7 @@ export function PackCatalogue({
         className="kbot-pack-catalogue__helper"
         data-testid="pack-catalogue-subscription"
       >
-        Free packs install now. Paid packs come with the Krellbot packs
+        Free packs cost nothing. Paid packs come with the Krellbot packs
         subscription: {SUBSCRIPTION_PRICE}.
       </p>
       {hasLaunchFamily ? (

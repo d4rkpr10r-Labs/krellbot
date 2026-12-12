@@ -25,7 +25,7 @@ export const PACK_SOURCES: Record<PackSourceId, PackSourceMeta> = {
     id: "signed_catalogue",
     badge: "Krellbot packs",
     honesty:
-      "Strategy packs Krellbot maintains and signs. Free ones install now; paid ones come with the subscription.",
+      "Strategy packs Krellbot maintains and signs. Free ones cost nothing; paid ones come with the subscription.",
     exact:
       "Free and paid Strategy Packs verified with an ed25519 catalogue signature. Paid rows need activation.",
   },
@@ -33,7 +33,7 @@ export const PACK_SOURCES: Record<PackSourceId, PackSourceMeta> = {
     id: "community",
     badge: "Community packs (not reviewed)",
     honesty:
-      "Free packs other people share through the community index. Krellbot has not reviewed or signed them.",
+      "Free packs other people share through the community index. Krellbot has not reviewed or signed them. Read a pack before you install it.",
     exact:
       "Unpaid community index from krellbot-community-packs. Not ed25519-signed. Not a paid SKU. Read before install.",
   },
