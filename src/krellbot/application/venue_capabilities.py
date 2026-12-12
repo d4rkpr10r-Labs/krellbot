@@ -53,9 +53,11 @@ One record::
 The rows are every venue any of these registries names. The paper simulator
 (``domain.capabilities.PAPER``) is not a venue and has no row; a paper run on
 any venue uses its emulated stop. ``region`` is the same for every venue:
-each venue is reached through its one global endpoint, with no regional
-endpoint or account. ``keys`` says only whether the workstation offers key
-onboarding for the venue, never whether a key is stored.
+the engine reaches each venue at one fixed endpoint and offers no choice of
+regional endpoint or account. A venue that is itself regional, such as
+Binance.US, is one such venue with its own endpoint. ``keys`` says only
+whether the workstation offers key onboarding for the venue, never
+whether a key is stored.
 
 The key-onboarding venues belong to the API layer, which this layer does not
 import, so the caller passes them in.
