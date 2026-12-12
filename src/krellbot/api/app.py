@@ -7367,6 +7367,112 @@ def create_app(
         body = {"schema_version": SCHEMA_VERSION, "drafts": rows}
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
+    # ---- strategy bundles (M31.4) ----------------------------------------
+    #
+    # Export is a read behind ``_gate_get``. The dry run and the commit sit
+    # behind ``_gate_state_change`` and read a bounded raw body: the bundle
+    # file's own bytes, untrusted. Only the commit writes, and only new
+    # drafts through the draft store (``application.strategy_bundle``).
+
+    def _bundle_refusal(refused) -> Response:
+        return JSONResponse(refused.to_dict(), status_code=refused.status, headers={"Cache-Control": "no-store"})
+
+    def _bundle_failed(code: str, message: str) -> Response:
+        # Never the exception text (CodeQL: information exposure).
+        body = {"schema_version": SCHEMA_VERSION, "ok": False, "code": code, "message": message}
+        return JSONResponse(body, status_code=500, headers={"Cache-Control": "no-store"})
+
+    async def _bounded_bundle_body(request: Request, limit: int) -> bytes | None:
+        """The request body, or ``None`` once it is longer than ``limit`` bytes."""
+
+        declared = request.headers.get("content-length", "")
+        if declared.isascii() and declared.isdigit() and int(declared) > limit:
+            return None
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > limit:
+                return None
+            body.extend(chunk)
+        return bytes(body)
+
+    @app.get("/api/v1/strategies/bundles/{strategy_id}")
+    async def export_strategy_bundle(request: Request, strategy_id: str) -> Response:
+        """Download one owned strategy as a bundle file (schema ``"1"``); read-only."""
+
+        from krellbot.application import strategy_bundle as bundle_app
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        safe_id = bundle_app.safe_strategy_id(strategy_id)
+        if safe_id is None:
+            return _bundle_refusal(bundle_app.BundleRefused("invalid_strategy_id"))
+        try:
+            body = await asyncio.to_thread(bundle_app.export_bundle, s.home, safe_id, jobs=s.jobs)
+        except bundle_app.BundleRefused as refused:
+            return _bundle_refusal(refused)
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
+            return _bundle_failed("bundle_unavailable", "Krellbot could not build this strategy file.")
+        return Response(
+            content=body,
+            media_type="application/json",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'attachment; filename="{bundle_app.export_filename(safe_id)}"',
+            },
+        )
+
+    @app.post("/api/v1/strategies/bundles/dry-run")
+    async def dry_run_strategy_bundle(request: Request) -> Response:
+        """Report what importing the posted bundle would do; writes nothing."""
+
+        from krellbot.application import strategy_bundle as bundle_app
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+        body = await _bounded_bundle_body(request, bundle_app.MAX_BUNDLE_BYTES)
+        if body is None:
+            return _bundle_refusal(bundle_app.BundleRefused("bundle_too_large"))
+        try:
+            report = await asyncio.to_thread(bundle_app.dry_run, s.home, body)
+        except bundle_app.BundleRefused as refused:
+            return _bundle_refusal(refused)
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
+            return _bundle_failed("bundle_unavailable", "Krellbot could not read this strategy file.")
+        return JSONResponse(report, status_code=200, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/strategies/bundles/commit")
+    async def commit_strategy_bundle(request: Request) -> Response:
+        """Create the reviewed plan's new drafts from the posted bundle, and nothing else.
+
+        The ``X-Krellbot-Import-Plan`` header must carry the ``plan_sha256``
+        the dry run of these same bytes returned, and the plan must still
+        hold (409 ``confirmation_required`` / ``plan_changed`` otherwise).
+        A commit that stops part way is 500 ``bundle_import_incomplete``
+        with the drafts it created and the ones it did not.
+        """
+
+        from krellbot.application import strategy_bundle as bundle_app
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+        body = await _bounded_bundle_body(request, bundle_app.MAX_BUNDLE_BYTES)
+        if body is None:
+            return _bundle_refusal(bundle_app.BundleRefused("bundle_too_large"))
+        plan = request.headers.get(bundle_app.PLAN_HEADER, "")
+        try:
+            result = await asyncio.to_thread(bundle_app.commit, s.home, body, plan_sha256=plan)
+        except bundle_app.BundleRefused as refused:
+            return _bundle_refusal(refused)
+        except Exception:  # noqa: BLE001 — the commit reports its own writes; this is before any.
+            return _bundle_failed("bundle_unavailable", "Krellbot could not import this strategy file.")
+        return JSONResponse(result, status_code=200 if result["ok"] else 500, headers={"Cache-Control": "no-store"})
+
     # ---- research result download (lane E) ------------------------------
 
     @app.get("/api/v1/jobs/{job_id}/result/download")

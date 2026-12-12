@@ -1,0 +1,859 @@
+"""Strategy bundles: one saved strategy as one file, and back as new drafts (M31.4).
+
+:func:`export_bundle` writes bundle schema ``"1"``::
+
+    {"bundle_schema": "1",
+     "strategy_id": "<owned strategy id>",
+     "revisions": [{"revision_id", "parent_revision_id", "created_at", "canonical_json"}, ...],
+     "receipts": [{"receipt": <stored legacy receipt>, "run": <M29.1 run record> or null}, ...]}
+
+``revisions`` holds each readable revision of the strategy, parents first,
+exactly as the draft store keeps it: ``canonical_json`` is the stored
+canonical text, byte for byte. ``receipts`` holds the stored research
+results whose receipt ``pack_sha256`` names one of those revisions. M29.1 is
+on main, so a result carries the run record that names it (the record's
+``receipt_canonical_sha256`` is that receipt's digest); a result stored
+before run records existed carries ``null``. Receipt windows stay date-only,
+as the receipt keeps them. A bundle names no local path, and the same
+strategy exports the same bytes.
+
+Import takes two steps over the same untrusted bytes. :func:`dry_run` writes
+nothing: it reports which revisions would be created, which are already on
+this machine and which are left out and why (lint errors included), matches
+each receipt to a revision or leaves it out, lists unknown fields, and names
+the whole plan with ``plan_sha256``. :func:`commit` works the plan out again
+from the bytes, refuses unless it is still the plan that was reviewed, and
+then creates new drafts through :class:`StrategyDraftService` and nothing
+else. It never validates or arms a draft, and never writes config, the
+journal, the outbox or a research result. Receipts are shown in the dry run
+for reference and are never stored: an imported receipt is a stored research
+result from the exporting machine, a simulated backtest, never market
+performance and never checked here.
+
+A bundle is untrusted input. Its size, the number and size of its revisions
+and receipts, and its nesting depth are bounded. Its JSON is strict: UTF-8,
+no NaN or Infinity, no repeated keys. Every id is checked against its pattern
+before anything uses it, and no path or file name is taken from a bundle:
+the draft store files a revision under its pack id, which must be the
+bundle's checked strategy id, and names it by the hash of its bytes, which
+must be the revision id the bundle gives. Nothing in a bundle is executed or
+evaluated, and every revision must pass ``pack.lint.check`` before it can
+become a draft. A revision that holds what looks like a private key or license
+token is left out, and an export that would carry one is refused, with the home
+export's own check. A commit that fails part way stops at once and says
+exactly which drafts it created and which it did not.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import math
+import os
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from krellbot.api.jobs import JOB_KIND_RESEARCH_BACKTEST, JOB_STATE_SUCCEEDED, receipt_canonical_sha256
+from krellbot.application.strategy import StrategyDraftService
+from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
+from krellbot.pack import lint as pack_lint
+from krellbot.pack.formats import pack_format
+from krellbot.storage.home_backup import _detect_secret
+from krellbot.strategy_ir.v1 import strip_editor
+
+BUNDLE_SCHEMA = "1"
+REPORT_SCHEMA_VERSION = "1"
+PLAN_HEADER = "X-Krellbot-Import-Plan"
+
+MAX_BUNDLE_BYTES = 16 * 1024 * 1024
+MAX_REVISIONS = 500
+MAX_REVISION_BYTES = 64 * 1024
+MAX_RECEIPTS = 2000
+MAX_RECEIPT_BYTES = 64 * 1024
+MAX_JSON_DEPTH = 32
+MAX_CREATED_AT_CHARS = 64
+MAX_LISTED_UNKNOWN_FIELDS = 50
+MAX_LISTED_ERRORS = 20
+
+ACTION_CREATE = "create"
+ACTION_EXISTS = "exists"
+ACTION_LEFT_OUT = "left_out"
+RECEIPT_MATCHED = "matched"
+RECEIPT_LEFT_OUT = "left_out"
+RUN_NAMES_THIS_RESULT = "names_this_result"
+RUN_DOES_NOT_MATCH = "does_not_match"
+RUN_NONE = "none"
+
+_STRATEGY_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+_HEX_DIGEST = re.compile(r"[0-9a-f]{64}")
+_UTC_SECOND = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_DATE_ONLY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_EARLIEST_CREATED_AT = datetime(2000, 1, 1, tzinfo=timezone.utc)
+
+_BUNDLE_KEYS = ("bundle_schema", "strategy_id", "revisions", "receipts")
+_REVISION_KEYS = ("revision_id", "parent_revision_id", "created_at", "canonical_json")
+_RECEIPT_ENTRY_KEYS = ("receipt", "run")
+
+# code: (HTTP status, fixed plain words). No message carries text from a bundle or an exception.
+_REFUSALS: dict[str, tuple[int, str]] = {
+    "invalid_strategy_id": (
+        400,
+        "A strategy id is 1 to 32 lowercase letters, digits or hyphens, and starts with a letter or digit.",
+    ),
+    "strategy_not_found": (404, "No saved strategy has this id."),
+    "not_a_spot_strategy": (409, "Only spot strategies can be exported, and this one has no spot revision."),
+    "strategy_too_large": (
+        409,
+        "This strategy has more revisions or research results than one strategy file can hold.",
+    ),
+    "lineage_loops": (
+        409,
+        "This strategy's saved revisions name each other as parents in a loop, so it cannot be exported.",
+    ),
+    "secret_detected": (
+        400,
+        "This strategy holds what looks like a private key or license token, so it is not exported.",
+    ),
+    "bundle_too_large": (413, "The file is larger than a strategy file can be."),
+    "not_json": (400, "The file is not strict JSON: UTF-8 text with no NaN, no Infinity and no repeated keys."),
+    "unsupported_bundle_schema": (400, 'This is not a strategy file Krellbot can read: bundle_schema must be "1".'),
+    "invalid_bundle": (400, "The file does not have the layout of a strategy file."),
+    "too_many_revisions": (413, f"A strategy file holds at most {MAX_REVISIONS} revisions."),
+    "revision_too_large": (413, "A revision in the file is larger than a saved revision can be."),
+    "too_many_receipts": (413, f"A strategy file holds at most {MAX_RECEIPTS} research results."),
+    "receipt_too_large": (413, "A research result in the file is larger than a stored result can be."),
+    "invalid_revision_id": (400, "A revision id or parent id in the file is not a 64-character lowercase hex digest."),
+    "duplicate_revision_id": (400, "The file lists the same revision more than once."),
+    "parent_cycle": (400, "The file's parent links loop back on themselves."),
+    "confirmation_required": (409, "Review the file first, then confirm the plan the review shows."),
+    "plan_changed": (409, "What this file would add has changed since it was reviewed. Review it again."),
+}
+
+_REVISION_REASONS: dict[str, str] = {
+    "not_text": "Its contents hold text that is not valid Unicode.",
+    "revision_id_mismatch": "Its contents do not match its revision id.",
+    "not_json": "Its contents are not strict JSON.",
+    "too_deep": "Its contents are nested too deeply.",
+    "not_a_pack": "Its contents are not a strategy.",
+    "strategy_id_mismatch": "Its strategy id is not the one the file names.",
+    "not_canonical": "Its contents are not in saved-revision form, so they would not keep this revision id.",
+    "held_by_another_strategy": "A revision with these contents is filed under another strategy on this computer.",
+    "holds_a_secret": "It holds what looks like a private key or license token, so it is not saved.",
+    "unsupported_format": "Only spot strategies can be imported, and this revision is in another format.",
+    "lint_failed": "It does not pass the strategy checks.",
+    "parent_not_in_bundle": "Its parent revision is not in the file.",
+    "parent_left_out": "Its parent revision is left out.",
+}
+
+_RECEIPT_REASONS: dict[str, str] = {
+    "not_a_receipt": "This entry is not a stored research result.",
+    "no_matching_revision": "Its pack hash matches no revision in the file.",
+    "revision_left_out": "Every revision it names is left out.",
+}
+
+_LINT_UNAVAILABLE = {"field": "<root>", "message": "The strategy checks could not run on these contents."}
+
+
+class BundleRefused(Exception):
+    """A bundle, or an export, refused as a whole: nothing was read into drafts or written."""
+
+    def __init__(self, code: str) -> None:
+        status, message = _REFUSALS[code]
+        super().__init__(code)
+        self.code = code
+        self.status = status
+        self.message = message
+
+    def to_dict(self) -> dict:
+        return {"schema_version": REPORT_SCHEMA_VERSION, "ok": False, "code": self.code, "message": self.message}
+
+
+def safe_strategy_id(value: object) -> str | None:
+    """``value`` as one safe strategy id, or ``None`` for anything else."""
+
+    if type(value) is not str:
+        return None
+    # CodeQL-recognized sanitizer: basename strips directory components.
+    name = os.path.basename(value)
+    if name != value or _STRATEGY_ID.fullmatch(name) is None:
+        return None
+    return name
+
+
+def export_filename(strategy_id: str) -> str:
+    """The file name an export of ``strategy_id`` downloads as."""
+
+    safe = safe_strategy_id(strategy_id)
+    if safe is None:
+        raise BundleRefused("invalid_strategy_id")
+    return f"{safe}.strategy-bundle.json"
+
+
+# ---------------------------------------------------------------------------
+# Strict reading
+# ---------------------------------------------------------------------------
+
+
+class _NotStrictJson(ValueError):
+    """JSON that only a lenient reader takes: NaN, Infinity, an overflowing number or a repeated key."""
+
+
+def _reject_constant(_name: str) -> Any:
+    raise _NotStrictJson("constant")
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise _NotStrictJson("number")
+    return value
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict:
+    out: dict = {}
+    for key, value in pairs:
+        if key in out:
+            raise _NotStrictJson("repeated key")
+        out[key] = value
+    return out
+
+
+def _strict_loads(text: str) -> Any:
+    """Parse strict JSON; raises ``ValueError`` or ``RecursionError``. Nothing is evaluated."""
+
+    return json.loads(
+        text,
+        parse_constant=_reject_constant,
+        parse_float=_finite_float,
+        object_pairs_hook=_unique_keys,
+    )
+
+
+def _too_deep(value: Any, limit: int) -> bool:
+    """Whether ``value`` nests objects or arrays more than ``limit`` levels deep (walked without recursion)."""
+
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, dict):
+            children = item.values()
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        if depth > limit:
+            return True
+        stack.extend((child, depth + 1) for child in children)
+    return False
+
+
+def _compact_bytes(value: Any) -> bytes:
+    """Compact JSON bytes of parsed data, for size bounds; lone surrogates pass through."""
+
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "surrogatepass")
+
+
+def _store_canonical(pack: dict) -> bytes:
+    """The bytes the draft store keeps for ``pack``: ``editor`` stripped, sorted keys, no whitespace."""
+
+    cleaned = {key: value for key, value in pack.items() if key != "editor"}
+    return json.dumps(cleaned, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _is_unicode(value: Any) -> bool:
+    """Whether every key and string in ``value`` is valid Unicode (no lone surrogates)."""
+
+    try:
+        json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _display(value: object, limit: int = 120) -> str:
+    """``value`` as short, printable text to show; anything but a string shows as empty."""
+
+    if not isinstance(value, str):
+        return ""
+    return "".join(ch if ch.isprintable() else "�" for ch in value[:limit])
+
+
+def _is_digest(value: object) -> bool:
+    return isinstance(value, str) and _HEX_DIGEST.fullmatch(value) is not None
+
+
+# ---------------------------------------------------------------------------
+# The plan: what an import of these bytes would do on this machine
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Revision:
+    index: int
+    revision_id: str
+    parent_revision_id: str | None
+    created_at: str
+    text: str
+    action: str = ACTION_LEFT_OUT
+    reason: str | None = None
+    errors: list[dict] = field(default_factory=list)
+    pack: dict | None = None
+    identity: str | None = None
+
+    def leave_out(self, reason: str, errors: list[dict] | None = None) -> _Revision:
+        self.action = ACTION_LEFT_OUT
+        self.reason = reason
+        self.errors = list(errors or [])
+        return self
+
+
+@dataclass
+class _Plan:
+    strategy_id: str
+    bundle_sha256: str
+    revisions: list[_Revision]
+    order: list[_Revision]
+    receipts: list[dict]
+    unknown_fields: list[str]
+    revisions_on_this_machine: int
+    plan_sha256: str = ""
+
+
+def _read_bundle(body: bytes) -> tuple[dict, list[_Revision], list, list[str]]:
+    """Check the whole file; raises :class:`BundleRefused` for anything that refuses it whole."""
+
+    if not isinstance(body, (bytes, bytearray)):
+        raise BundleRefused("invalid_bundle")
+    if len(body) > MAX_BUNDLE_BYTES:
+        raise BundleRefused("bundle_too_large")
+    try:
+        data = _strict_loads(bytes(body).decode("utf-8"))
+    except RecursionError:
+        raise BundleRefused("invalid_bundle") from None
+    except ValueError:
+        raise BundleRefused("not_json") from None
+    if not isinstance(data, dict):
+        raise BundleRefused("invalid_bundle")
+    if data.get("bundle_schema") != BUNDLE_SCHEMA:
+        raise BundleRefused("unsupported_bundle_schema")
+    if safe_strategy_id(data.get("strategy_id")) is None:
+        raise BundleRefused("invalid_strategy_id")
+    revisions = data.get("revisions")
+    receipts = data.get("receipts")
+    if not isinstance(revisions, list) or not revisions or not isinstance(receipts, list):
+        raise BundleRefused("invalid_bundle")
+    if len(revisions) > MAX_REVISIONS:
+        raise BundleRefused("too_many_revisions")
+    if len(receipts) > MAX_RECEIPTS:
+        raise BundleRefused("too_many_receipts")
+    if _too_deep(data, MAX_JSON_DEPTH):
+        raise BundleRefused("invalid_bundle")
+
+    unknown = [_display(key, 64) for key in sorted(set(data) - set(_BUNDLE_KEYS))]
+    entries: list[_Revision] = []
+    seen: set[str] = set()
+    for index, raw in enumerate(revisions):
+        if not isinstance(raw, dict) or any(key not in raw for key in _REVISION_KEYS):
+            raise BundleRefused("invalid_bundle")
+        revision_id = raw["revision_id"]
+        parent = raw["parent_revision_id"]
+        if not _is_digest(revision_id) or (parent is not None and not _is_digest(parent)):
+            raise BundleRefused("invalid_revision_id")
+        created_at = raw["created_at"]
+        text = raw["canonical_json"]
+        if not isinstance(created_at, str) or len(created_at) > MAX_CREATED_AT_CHARS or not isinstance(text, str):
+            raise BundleRefused("invalid_bundle")
+        if len(text.encode("utf-8", "surrogatepass")) > MAX_REVISION_BYTES:
+            raise BundleRefused("revision_too_large")
+        if revision_id in seen:
+            raise BundleRefused("duplicate_revision_id")
+        seen.add(revision_id)
+        unknown.extend(f"revisions[{index}].{_display(key, 64)}" for key in sorted(set(raw) - set(_REVISION_KEYS)))
+        entries.append(_Revision(index, revision_id, parent, created_at, text))
+    for index, raw in enumerate(receipts):
+        if len(_compact_bytes(raw)) > MAX_RECEIPT_BYTES:
+            raise BundleRefused("receipt_too_large")
+        if isinstance(raw, dict):
+            unknown.extend(
+                f"receipts[{index}].{_display(key, 64)}" for key in sorted(set(raw) - set(_RECEIPT_ENTRY_KEYS))
+            )
+    _refuse_parent_cycles(entries)
+    return data, entries, receipts, unknown
+
+
+def _refuse_parent_cycles(entries: list[_Revision]) -> None:
+    parent_of = {entry.revision_id: entry.parent_revision_id for entry in entries}
+    done: set[str] = set()
+    for start in parent_of:
+        path: list[str] = []
+        on_path: set[str] = set()
+        node: str | None = start
+        while node is not None and node in parent_of and node not in done:
+            if node in on_path:
+                raise BundleRefused("parent_cycle")
+            on_path.add(node)
+            path.append(node)
+            node = parent_of[node]
+        done.update(path)
+
+
+def _parents_first(entries: list[_Revision]) -> list[_Revision]:
+    """``entries`` with each parent in the file before its children; otherwise in file order.
+
+    Callers refuse parent links that loop first; a loop still ends the walk here, never hangs it.
+    """
+
+    by_id = {entry.revision_id: entry for entry in entries}
+    placed: set[str] = set()
+    order: list[_Revision] = []
+    for entry in entries:
+        chain: list[_Revision] = []
+        in_chain: set[str] = set()
+        node: _Revision | None = entry
+        while node is not None and node.revision_id not in placed and node.revision_id not in in_chain:
+            chain.append(node)
+            in_chain.add(node.revision_id)
+            parent = node.parent_revision_id
+            node = by_id.get(parent) if parent is not None else None
+        for item in reversed(chain):
+            placed.add(item.revision_id)
+            order.append(item)
+    return order
+
+
+def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> None:
+    """Decide what an import does with one revision, without writing anything."""
+
+    try:
+        raw = entry.text.encode("utf-8")
+    except UnicodeEncodeError:
+        entry.leave_out("not_text")
+        return
+    if hashlib.sha256(raw).hexdigest() != entry.revision_id:
+        entry.leave_out("revision_id_mismatch")
+        return
+    try:
+        pack = _strict_loads(entry.text)
+    except RecursionError:
+        entry.leave_out("too_deep")
+        return
+    except ValueError:
+        entry.leave_out("not_json")
+        return
+    if not isinstance(pack, dict):
+        entry.leave_out("not_a_pack")
+        return
+    if _too_deep(pack, MAX_JSON_DEPTH):
+        entry.leave_out("too_deep")
+        return
+    if not _is_unicode(pack):
+        entry.leave_out("not_text")
+        return
+    entry.identity = receipt_pack_sha256(strip_editor(pack))
+    if _detect_secret(raw):
+        # The home export refuses a home whose files hold one: never write it into a draft,
+        # and never echo its text back in the report.
+        entry.leave_out("holds_a_secret")
+        return
+    entry.pack = pack
+    if pack.get("id") != strategy_id:
+        entry.leave_out("strategy_id_mismatch")
+        return
+    if _store_canonical(pack) != raw:
+        entry.leave_out("not_canonical")
+        return
+    if store.exists(entry.revision_id):
+        if store.strategy_id_of(entry.revision_id) != strategy_id:
+            entry.leave_out("held_by_another_strategy")
+            return
+        entry.action = ACTION_EXISTS
+        return
+    if pack_format(pack) != "spot":
+        entry.leave_out("unsupported_format")
+        return
+    try:
+        errors = pack_lint.check(pack)
+    except Exception:  # noqa: BLE001 — a check that cannot run leaves the revision out, never in.
+        errors = [dict(_LINT_UNAVAILABLE)]
+    if errors:
+        entry.leave_out("lint_failed", errors)
+        return
+    entry.action = ACTION_CREATE
+
+
+def _assess_receipt(index: int, raw: Any, identities: dict[str, list[_Revision]]) -> dict:
+    row: dict[str, Any] = {
+        "index": index,
+        "status": RECEIPT_LEFT_OUT,
+        "reason": None,
+        "message": None,
+        "revision_ids": [],
+        "pack_sha256": None,
+        "venue": "",
+        "pair": "",
+        "tf": "",
+        "from": "",
+        "to": "",
+        "engine_version": "",
+        "run_record": RUN_NONE,
+        "run_id": None,
+    }
+    receipt = raw.get("receipt") if isinstance(raw, dict) else None
+    run = raw.get("run") if isinstance(raw, dict) else None
+    if not isinstance(receipt, dict) or not (run is None or isinstance(run, dict)):
+        return _receipt_left_out(row, "not_a_receipt")
+    pack_hash = receipt.get("pack_sha256")
+    if not _is_digest(pack_hash):
+        return _receipt_left_out(row, "not_a_receipt")
+    row["pack_sha256"] = pack_hash
+    for key in ("venue", "pair", "tf", "engine_version"):
+        row[key] = _display(receipt.get(key), 40)
+    for key in ("from", "to"):
+        value = receipt.get(key)
+        # J7.3 is not delivered here: a window is shown only as the receipt's own date-only text.
+        row[key] = value if isinstance(value, str) and _DATE_ONLY.fullmatch(value) else ""
+    if isinstance(run, dict):
+        if run.get("receipt_canonical_sha256") == receipt_canonical_sha256(receipt):
+            row["run_record"] = RUN_NAMES_THIS_RESULT
+            run_id = run.get("run_id")
+            row["run_id"] = run_id if _is_digest(run_id) else None
+        else:
+            row["run_record"] = RUN_DOES_NOT_MATCH
+    named = identities.get(pack_hash, [])
+    if not named:
+        return _receipt_left_out(row, "no_matching_revision")
+    kept = [entry.revision_id for entry in named if entry.action != ACTION_LEFT_OUT]
+    if not kept:
+        row["revision_ids"] = [entry.revision_id for entry in named]
+        return _receipt_left_out(row, "revision_left_out")
+    row["status"] = RECEIPT_MATCHED
+    row["revision_ids"] = kept
+    return row
+
+
+def _receipt_left_out(row: dict, reason: str) -> dict:
+    row["status"] = RECEIPT_LEFT_OUT
+    row["reason"] = reason
+    row["message"] = _RECEIPT_REASONS[reason]
+    return row
+
+
+def _plan(home: Path, body: bytes) -> _Plan:
+    data, entries, receipts, unknown = _read_bundle(body)
+    strategy_id = data["strategy_id"]
+    store = StrategyDraftService(home)
+    for entry in entries:
+        _assess(entry, strategy_id, store)
+    by_id = {entry.revision_id: entry for entry in entries}
+    order = _parents_first(entries)
+    for entry in order:
+        if entry.action != ACTION_CREATE or entry.parent_revision_id is None:
+            continue
+        parent = by_id.get(entry.parent_revision_id)
+        if parent is None:
+            entry.leave_out("parent_not_in_bundle")
+        elif parent.action == ACTION_LEFT_OUT:
+            entry.leave_out("parent_left_out")
+    identities: dict[str, list[_Revision]] = {}
+    for entry in entries:
+        if entry.identity is not None:
+            identities.setdefault(entry.identity, []).append(entry)
+    rows = [_assess_receipt(index, raw, identities) for index, raw in enumerate(receipts)]
+    on_machine = sum(1 for row in store.list_owned_summaries() if row.get("strategy_id") == strategy_id)
+    plan = _Plan(
+        strategy_id=strategy_id,
+        bundle_sha256=hashlib.sha256(bytes(body)).hexdigest(),
+        revisions=entries,
+        order=order,
+        receipts=rows,
+        unknown_fields=unknown,
+        revisions_on_this_machine=on_machine,
+    )
+    steps = [[entry.revision_id, entry.parent_revision_id, entry.action] for entry in entries]
+    digest_input = {"bundle_sha256": plan.bundle_sha256, "revisions": steps}
+    plan.plan_sha256 = hashlib.sha256(
+        json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return plan
+
+
+def _revision_row(entry: _Revision) -> dict:
+    pack = entry.pack or {}
+    markets = pack.get("markets")
+    first = markets[0] if isinstance(markets, list) and markets and isinstance(markets[0], dict) else {}
+    errors = [
+        {"field": _display(error.get("field"), 120), "message": _display(error.get("message"), 300)}
+        for error in entry.errors[:MAX_LISTED_ERRORS]
+        if isinstance(error, dict)
+    ]
+    return {
+        "index": entry.index,
+        "revision_id": entry.revision_id,
+        "parent_revision_id": entry.parent_revision_id,
+        "created_at": _display(entry.created_at, MAX_CREATED_AT_CHARS),
+        "label": _display(pack.get("label"), 120),
+        "pair": _display(first.get("pair"), 40),
+        "timeframe": _display(pack.get("timeframe"), 16),
+        "action": entry.action,
+        "reason": entry.reason,
+        "message": _REVISION_REASONS.get(entry.reason) if entry.reason else None,
+        "errors": errors,
+        "errors_total": len(entry.errors),
+    }
+
+
+def dry_run(home: Path, body: bytes) -> dict:
+    """Report what importing ``body`` would do on this machine; writes nothing."""
+
+    plan = _plan(Path(home), body)
+    counts = {
+        "create": sum(1 for entry in plan.revisions if entry.action == ACTION_CREATE),
+        "exists": sum(1 for entry in plan.revisions if entry.action == ACTION_EXISTS),
+        "left_out": sum(1 for entry in plan.revisions if entry.action == ACTION_LEFT_OUT),
+        "receipts_matched": sum(1 for row in plan.receipts if row["status"] == RECEIPT_MATCHED),
+        "receipts_left_out": sum(1 for row in plan.receipts if row["status"] == RECEIPT_LEFT_OUT),
+    }
+    return {
+        "schema_version": REPORT_SCHEMA_VERSION,
+        "ok": True,
+        "code": "bundle_dry_run",
+        "bundle_schema": BUNDLE_SCHEMA,
+        "bundle_sha256": plan.bundle_sha256,
+        "plan_sha256": plan.plan_sha256,
+        "strategy_id": plan.strategy_id,
+        "revisions_on_this_machine": plan.revisions_on_this_machine,
+        "revisions": [_revision_row(entry) for entry in plan.revisions],
+        "receipts": plan.receipts,
+        "unknown_fields": plan.unknown_fields[:MAX_LISTED_UNKNOWN_FIELDS],
+        "unknown_fields_total": len(plan.unknown_fields),
+        "counts": counts,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Commit: new drafts only
+# ---------------------------------------------------------------------------
+
+
+def _created_at_seconds(created_at: str, now: float) -> float:
+    """The bundle's ``created_at`` when it is a plain UTC second from 2000 up to now; otherwise ``now``."""
+
+    if _UTC_SECOND.fullmatch(created_at) is None:
+        return now
+    try:
+        when = datetime.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return now
+    seconds = when.timestamp()
+    if when < _EARLIEST_CREATED_AT or seconds > now:
+        return now
+    return seconds
+
+
+def _create_draft(home: Path, entry: _Revision, now: float) -> str:
+    """Create one planned revision through the draft store; returns the store's outcome."""
+
+    seconds = _created_at_seconds(entry.created_at, now)
+    store = StrategyDraftService(home, clock=lambda: seconds)
+    assert entry.pack is not None
+    if entry.parent_revision_id is None:
+        summary = store.create(entry.pack)
+    else:
+        summary = store.edit(entry.parent_revision_id, entry.pack)
+    if summary.get("revision_id") != entry.revision_id:
+        raise RuntimeError("the draft store filed this revision under another id")
+    return str(summary.get("outcome"))
+
+
+def commit(home: Path, body: bytes, *, plan_sha256: object, clock: Callable[[], float] = time.time) -> dict:
+    """Create the reviewed plan's new drafts, and nothing else.
+
+    ``plan_sha256`` must be the digest the dry run of these same bytes
+    returned, and the plan worked out now must still be that plan:
+    otherwise :class:`BundleRefused` (``confirmation_required`` or
+    ``plan_changed``) and nothing is written. Drafts are created parents
+    first through :class:`StrategyDraftService`, each in state ``draft``.
+    If one cannot be written the commit stops there and returns
+    ``ok: false`` with ``created`` (already written) and ``not_created``.
+    """
+
+    if not _is_digest(plan_sha256):
+        raise BundleRefused("confirmation_required")
+    plan = _plan(Path(home), body)
+    if not hmac.compare_digest(plan.plan_sha256, str(plan_sha256)):
+        raise BundleRefused("plan_changed")
+
+    created: list[str] = []
+    already_here = [entry.revision_id for entry in plan.revisions if entry.action == ACTION_EXISTS]
+    left_out = [entry.revision_id for entry in plan.revisions if entry.action == ACTION_LEFT_OUT]
+    steps = [entry for entry in plan.order if entry.action == ACTION_CREATE]
+    now = float(clock())
+    for position, entry in enumerate(steps):
+        try:
+            outcome = _create_draft(Path(home), entry, now)
+        except Exception:  # noqa: BLE001 — stop at once and say exactly what was written.
+            outcome = None
+        if outcome == "created":
+            created.append(entry.revision_id)
+        elif outcome == "existing":
+            # Written by someone else since the plan was worked out: here, not created by this import.
+            already_here.append(entry.revision_id)
+        else:
+            return {
+                "schema_version": REPORT_SCHEMA_VERSION,
+                "ok": False,
+                "code": "bundle_import_incomplete",
+                "message": (
+                    "The import stopped part way. The drafts listed as created were saved; "
+                    "the ones listed as not created were not."
+                ),
+                "strategy_id": plan.strategy_id,
+                "created": created,
+                "already_here": already_here,
+                "not_created": [step.revision_id for step in steps[position:]],
+                "left_out": left_out,
+            }
+    return {
+        "schema_version": REPORT_SCHEMA_VERSION,
+        "ok": True,
+        "code": "bundle_imported",
+        "strategy_id": plan.strategy_id,
+        "created": created,
+        "already_here": already_here,
+        "left_out": left_out,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Export
+# ---------------------------------------------------------------------------
+
+
+def _stored_receipts(jobs: Any, identities: set[str]) -> list[dict]:
+    """The stored research results whose receipt names one of ``identities``, each with the run record naming it."""
+
+    if jobs is None or not identities:
+        return []
+    found: list[tuple[dict, dict | None]] = []
+    for row in jobs.run_evidence():
+        receipt = row.get("receipt") if isinstance(row, dict) else None
+        if isinstance(receipt, dict) and receipt.get("pack_sha256") in identities:
+            run = row.get("run")
+            found.append((receipt, run if isinstance(run, dict) else None))
+    # Results stored before M29.1 have no run record, so run_evidence does not list them.
+    for job in jobs.list_jobs():
+        if getattr(job, "kind", None) != JOB_KIND_RESEARCH_BACKTEST or getattr(job, "state", None) != (
+            JOB_STATE_SUCCEEDED
+        ):
+            continue
+        if jobs.run_for(job.id) is not None:
+            continue
+        result = jobs.result_for(job.id)
+        receipt = result.get("legacy_receipt") if isinstance(result, dict) else None
+        if isinstance(receipt, dict) and receipt.get("pack_sha256") in identities:
+            found.append((receipt, None))
+
+    entries: dict[tuple[str, str], dict] = {}
+    for receipt, run in found:
+        try:
+            digest = receipt_canonical_sha256(receipt)
+            if run is not None and run.get("receipt_canonical_sha256") != digest:
+                run = None  # a run record that does not name this result does not travel with it
+            run_digest = receipt_canonical_sha256(run) if run is not None else ""
+            entry = {"receipt": receipt, "run": run}
+            json.dumps(entry, allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if _too_deep(entry, MAX_JSON_DEPTH - 2):
+            continue
+        entries.setdefault((digest, run_digest), entry)
+    # A result also listed with the run record that names it travels once, with that record.
+    with_run = {digest for digest, run_digest in entries if run_digest}
+    return [entries[key] for key in sorted(entries) if key[1] or key[0] not in with_run]
+
+
+def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
+    """The bundle bytes of one owned strategy; raises :class:`BundleRefused`."""
+
+    safe_id = safe_strategy_id(strategy_id)
+    if safe_id is None:
+        raise BundleRefused("invalid_strategy_id")
+    store = StrategyDraftService(Path(home))
+    rows = [row for row in store.list_owned_summaries() if row.get("strategy_id") == safe_id]
+    if not rows:
+        raise BundleRefused("strategy_not_found")
+    if not any(row.get("pack_format") == "spot" for row in rows):
+        raise BundleRefused("not_a_spot_strategy")
+
+    revisions: list[dict] = []
+    identities: set[str] = set()
+    exported: set[str] = set()
+    for row in rows:
+        revision_id = row.get("revision_id")
+        parent = row.get("parent_revision_id")
+        if not _is_digest(revision_id) or (parent is not None and not _is_digest(parent)):
+            continue
+        if revision_id in exported:
+            continue
+        exported.add(revision_id)
+        try:
+            text = store.canonical_bytes(revision_id).decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        created_at = row.get("created_at")
+        if not isinstance(created_at, str) or len(created_at) > MAX_CREATED_AT_CHARS:
+            created_at = ""
+        revisions.append(
+            {
+                "revision_id": revision_id,
+                "parent_revision_id": parent,
+                "created_at": created_at,
+                "canonical_json": text,
+            }
+        )
+        try:
+            pack = json.loads(text)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(pack, dict):
+            identities.add(receipt_pack_sha256(strip_editor(pack)))
+
+    revisions.sort(key=lambda item: (item["created_at"], item["revision_id"]))
+    by_id = {item["revision_id"]: item for item in revisions}
+    lineage = [
+        _Revision(index, item["revision_id"], item["parent_revision_id"], item["created_at"], "")
+        for index, item in enumerate(revisions)
+    ]
+    try:
+        _refuse_parent_cycles(lineage)
+    except BundleRefused:
+        # Only a hand-edited store loops; a file of it would be refused at import.
+        raise BundleRefused("lineage_loops") from None
+    ordered = [by_id[entry.revision_id] for entry in _parents_first(lineage)]
+    receipts = _stored_receipts(jobs, identities)
+    if (
+        len(ordered) > MAX_REVISIONS
+        or len(receipts) > MAX_RECEIPTS
+        or any(len(item["canonical_json"].encode("utf-8")) > MAX_REVISION_BYTES for item in ordered)
+        or any(len(_compact_bytes(entry)) > MAX_RECEIPT_BYTES for entry in receipts)
+    ):
+        raise BundleRefused("strategy_too_large")
+    bundle = {
+        "bundle_schema": BUNDLE_SCHEMA,
+        "strategy_id": safe_id,
+        "revisions": ordered,
+        "receipts": receipts,
+    }
+    body = (json.dumps(bundle, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+    if len(body) > MAX_BUNDLE_BYTES:
+        raise BundleRefused("strategy_too_large")
+    # As the home export does: a file that would carry a private key or license token is never written.
+    if _detect_secret(body):
+        raise BundleRefused("secret_detected")
+    return body
