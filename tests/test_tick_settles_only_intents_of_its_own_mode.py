@@ -739,3 +739,57 @@ def test_reconcile_now_with_a_config_it_cannot_decode_settles_no_order(home, raw
     assert paper.about(lost_paper) == []
     assert _rows_naming(home, lost_paper) == before
     assert _unresolved(home) == {lost_paper: "paper"}
+
+
+@pytest.mark.parametrize("adapter", ["paper", "kraken", "coinbase", "unknown"])
+def test_scheduler_checks_the_adapter_against_the_arms_read_under_lock(home, monkeypatch, adapter):
+    from krellbot import cli
+    from krellbot.venues.coinbase import CoinbaseVenue
+    from krellbot.venues.kraken import KrakenVenue
+
+    class OfflineKraken(_LiveVenue, KrakenVenue):
+        pass
+
+    class OfflineCoinbase(_LiveVenue, CoinbaseVenue):
+        pass
+
+    paper = _armed(home, mode="paper", pack=PAPER_PACK)
+    live = _armed(home, mode="live", pack=LIVE_PACK)
+    _authorize_live(home, monkeypatch)
+    first, second = (paper, live) if adapter == "paper" else (live, paper)
+    _arm(home, first)
+    lost = _lose(home, mode=second.mode, pack=second.pack_id)
+    before = _rows_naming(home, lost)
+    obj = {
+        "paper": lambda: _PaperVenue(home),
+        "kraken": OfflineKraken,
+        "coinbase": OfflineCoinbase,
+        "unknown": _LiveVenue,
+    }[adapter]()
+    monkeypatch.setattr(obj, "snapshot", lambda: pytest.fail("read evidence before checking mode"))
+    monkeypatch.setattr(run, "_now_seconds", lambda: NOW)
+
+    def build(*, armed_list, **kwargs):
+        assert [a.mode for a in armed_list] == [first.mode]
+        _arm(home, second)
+        return obj, lambda *_: pytest.fail("read candles for the wrong mode")
+
+    monkeypatch.setattr(cli, "venue_for_tick", build)
+    assert cli._tick_one_venue(home, VENUE, offline=None, fetch=None, transport=None) == 1
+    assert obj.calls == []
+    assert _unresolved(home) == {lost: second.mode}
+    assert _rows_naming(home, lost) == before
+
+
+@pytest.mark.parametrize("mode", ["live", "unknown", None])
+def test_direct_calls_refuse_disagreeing_or_invalid_adapter_modes(home, mode):
+    _arm(home, _armed(home, mode="paper", pack=PAPER_PACK))
+    lost = _lose(home, mode="paper", pack=PAPER_PACK)
+    before = _rows_naming(home, lost)
+    obj = _LiveVenue()
+    obj.mode = mode
+    assert run.reconcile_intents(venue=VENUE, venue_obj=obj, home=home, clock=lambda: NOW) == "done"
+    assert _tick(home, obj) == 1
+    assert obj.calls == []
+    assert _rows_naming(home, lost) == before
+    assert _unresolved(home) == {lost: "paper"}

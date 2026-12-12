@@ -823,13 +823,19 @@ def tick(
                 )
             return 1
 
+        # The scheduler chose its adapter from an earlier config read. Check
+        # against this lock's arms before using any evidence or sending.
+        mode = _settling_mode(armed_for_venue)
+        if mode is None or not _adapter_matches(venue_obj, mode, scheduled=tick_lock is not None):
+            print("tick refused: unknown or conflicting venue mode", flush=True)
+            return 0 if mode is None and tick_lock is None else 1
+
         license_gate = kb_entitlements.entry_gate(home, now=now)
 
         snap = venue_obj.snapshot()
         # Settle durable intents from venue evidence before any new decision,
         # independent of signals, bars or which packs are armed now, but only
-        # those of the mode the armed packs share: the caller is to pass that
-        # mode's venue (``_settling_mode``).
+        # those of the mode the armed packs and adapter share.
         stops_seen = _resolve_obligations(
             home,
             venue=venue,
@@ -837,7 +843,7 @@ def tick(
             snap=snap,
             journal=journal,
             now=now,
-            mode=_settling_mode(armed_for_venue),
+            mode=mode,
             paper_intents_only=guard.blocked,
         )
         snap = venue_obj.snapshot()
@@ -1787,10 +1793,8 @@ def reconcile_intents(*, venue: str, venue_obj: Any, home: Path | None = None, c
     when a tick holds the lock, otherwise ``"done"``. It never sends orders.
 
     As the tick does, it settles only the intents of the one mode the venue's
-    arms share (``_settling_mode``), from ``venue_obj``'s evidence. That
-    ``venue_obj`` is that mode's venue is the caller's to guarantee: nothing
-    here checks it. With no arm on the venue (a config that cannot be decoded
-    names none), or arms of both modes, it settles nothing.
+    arms share (``_settling_mode``). With no arm, mixed arms or a
+    conflicting adapter (``_adapter_matches``), it settles nothing.
 
     Returns ``"read_only"``, before the lock and any venue call, when the
     venue holds live state this build cannot manage (``storage.live_marker``).
@@ -1813,6 +1817,9 @@ def reconcile_intents(*, venue: str, venue_obj: Any, home: Path | None = None, c
             # does (``load_config``): no mode, so nothing is settled.
             config = kb_config.Config()
         armed = [a for a in config.armed if a.venue == venue]
+        mode = _settling_mode(armed)
+        if mode is None or not _adapter_matches(venue_obj, mode, scheduled=False):
+            return "done"
         _resolve_obligations(
             home,
             venue=venue,
@@ -1820,7 +1827,7 @@ def reconcile_intents(*, venue: str, venue_obj: Any, home: Path | None = None, c
             snap=venue_obj.snapshot(),
             journal=kb_journal.append,
             now=now,
-            mode=_settling_mode(armed),
+            mode=mode,
             paper_intents_only=guard.blocked,
         )
         return "done"
@@ -2936,13 +2943,31 @@ def _settling_mode(armed: list[kb_config.ArmedPack]) -> str | None:
     so its authoritative ``absent`` proves nothing about one, and a live venue
     never saw a paper order. Arms of both modes (``cli`` refuses to tick them),
     or no arm at all, share no mode: ``None``, and nothing is settled.
-
-    This is the mode of ``armed``, not of the venue object the settle reads.
-    That the caller's ``venue_obj`` is this mode's venue is the caller's to
-    guarantee; nothing here can check it.
     """
     modes = {a.mode for a in armed}
-    return next(iter(modes)) if len(modes) == 1 else None
+    if modes == {"live"}:
+        return "live"
+    if modes == {"paper"}:
+        return "paper"
+    return None
+
+
+def _adapter_matches(venue_obj: Any, mode: str, *, scheduled: bool) -> bool:
+    """All scheduler paths build one of the three known adapters.
+
+    Standalone callers can inject a duck-typed venue. If it has no mode
+    attribute the caller still owns that contract. The scheduler must never
+    rely on such an assumption across its two config reads.
+    """
+    from krellbot.venues.coinbase import CoinbaseVenue
+    from krellbot.venues.kraken import KrakenVenue
+    from krellbot.venues.paper import PaperVenue
+
+    if isinstance(venue_obj, PaperVenue):
+        return mode == "paper"
+    if isinstance(venue_obj, (KrakenVenue, CoinbaseVenue)):
+        return mode == "live"
+    return not scheduled and getattr(venue_obj, "mode", mode) == mode
 
 
 def _resolve_obligations(
@@ -2959,9 +2984,9 @@ def _resolve_obligations(
     """Record evidence for each unresolved intent of ``mode`` on ``venue`` and retire what it settles.
 
     Only intents whose Outbox record stores ``mode`` are considered, since
-    ``venue_obj``'s evidence can be only one mode's. That ``venue_obj`` is
-    ``mode``'s venue is the caller's to guarantee (``_settling_mode``); nothing
-    here checks it. Every other intent is left as it is, with no lookup and no
+    ``venue_obj``'s evidence can be only one mode's. Both callers check the
+    adapter before taking a snapshot (``_adapter_matches``).
+    Every other intent is left as it is, with no lookup and no
     write: another mode's, one whose record has no readable mode (it may be
     either mode's), and every intent when ``mode`` is ``None``. Another mode's
     intent waits for its own mode's tick; one with no readable mode waits for
