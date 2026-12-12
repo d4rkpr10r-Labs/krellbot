@@ -27,12 +27,19 @@ both; ``installed`` and ``enabled`` still describe the tick.
 
 from __future__ import annotations
 
+import codecs
 import json
+import os
+import stat
 import subprocess
 import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
+from xml.sax.saxutils import escape
 
 from krellbot import doctor
 from krellbot import journal as kb_journal
@@ -360,6 +367,264 @@ def uninstall_heartbeat_units(write_root: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Windows task files an earlier build wrote in the old form
+# ---------------------------------------------------------------------------
+
+# Builds v0.9.5 to v0.9.9 wrote the tick's task file, and v0.9.9 the
+# heartbeat's, in a form Windows does not register. On Windows 11,
+# ``schtasks /Create /XML`` refused those files at their first line, which
+# declares ``encoding="UTF-8"`` (``(1,40)::ERROR: unable to switch the
+# encoding``). That it stopped there, before the Task Scheduler schema is
+# reached, is inferred from the error's position (line 1, column 40), not
+# shown. Whether it would also refuse their ``version="1.2"``, their calendar
+# trigger with no schedule or their ``Actions`` ``Context`` that names no
+# principal is not known. The
+# two functions below are frozen copies of those renderers, kept only to
+# recognise such a file byte for byte; nothing is written with them. The tick
+# is ``render.render_windows`` as v0.9.5 to v0.9.8 (render.py blob 868fb77)
+# and v0.9.9 (blob 5ab6aba) shipped it, the same bytes in each; the heartbeat
+# is v0.9.9's ``render.render_heartbeat_windows``. Tests pin their output to
+# those builds' bytes: never edit them. The tick file v0.9.0 to v0.9.4 wrote
+# names no home, and those builds wrote no owner file, so it can't be shown to
+# be this home's and is not recognised.
+_LEGACY_CMD_METACHARS = ('"', "%", "^", "\n", "\r")
+
+
+def _legacy_windows_tick_xml(executable: str, home: Path) -> bytes:
+    """``render.render_windows`` as v0.9.5 to v0.9.9 shipped it. Frozen: recognition only."""
+    home_s = str(home)
+    for ch in _LEGACY_CMD_METACHARS:
+        if ch in home_s:
+            raise ValueError(f"home contains cmd/XML metacharacter {ch!r}: {home_s!r}")
+    for ch in _LEGACY_CMD_METACHARS:
+        if ch in executable:
+            raise ValueError(f"executable contains cmd/XML metacharacter {ch!r}: {executable!r}")
+
+    home_x = escape(home_s)
+    exe_x = escape(executable)
+    arguments = f'/d /c set "KRELLBOT_HOME={home_x}" &amp;&amp; "{exe_x}" tick'
+
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<Task version="1.2" '
+        'xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        "  <RegistrationInfo>\n"
+        "    <Author>krellbot</Author>\n"
+        "    <URI>\\krellbot\\tick</URI>\n"
+        "  </RegistrationInfo>\n"
+        "  <Triggers>\n"
+        "    <CalendarTrigger>\n"
+        "      <StartBoundary>2026-01-01T00:01:00</StartBoundary>\n"
+        "      <Repetition>\n"
+        "        <Interval>PT1H</Interval>\n"
+        "      </Repetition>\n"
+        "    </CalendarTrigger>\n"
+        "  </Triggers>\n"
+        "  <Settings>\n"
+        "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n"
+        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n"
+        "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n"
+        "    <AllowHardTerminate>true</AllowHardTerminate>\n"
+        "    <StartWhenAvailable>true</StartWhenAvailable>\n"
+        "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n"
+        "    <AllowStartOnDemand>true</AllowStartOnDemand>\n"
+        "    <Enabled>true</Enabled>\n"
+        "    <Hidden>false</Hidden>\n"
+        "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\n"
+        "    <WakeToRun>false</WakeToRun>\n"
+        "    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>\n"
+        "    <Priority>7</Priority>\n"
+        "  </Settings>\n"
+        '  <Actions Context="Author">\n'
+        "    <Exec>\n"
+        "      <Command>%SystemRoot%\\System32\\cmd.exe</Command>\n"
+        f"      <Arguments>{arguments}</Arguments>\n"
+        f"      <WorkingDirectory>{home_x}</WorkingDirectory>\n"
+        "    </Exec>\n"
+        "  </Actions>\n"
+        "</Task>\n"
+    )
+    return body.encode("utf-8")
+
+
+def _legacy_windows_heartbeat_xml(executable: str, home: Path) -> bytes:
+    """``render.render_heartbeat_windows`` as v0.9.9 shipped it. Frozen: recognition only."""
+    home_s = str(home)
+    for ch in _LEGACY_CMD_METACHARS:
+        if ch in home_s:
+            raise ValueError(f"home contains cmd/XML metacharacter {ch!r}: {home_s!r}")
+    for ch in _LEGACY_CMD_METACHARS:
+        if ch in executable:
+            raise ValueError(f"executable contains cmd/XML metacharacter {ch!r}: {executable!r}")
+
+    home_x = escape(home_s)
+    exe_x = escape(executable)
+    arguments = f'/d /c set "KRELLBOT_HOME={home_x}" &amp;&amp; "{exe_x}" service heartbeat'
+
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<Task version="1.2" '
+        'xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        "  <RegistrationInfo>\n"
+        "    <Author>krellbot</Author>\n"
+        "    <URI>\\krellbot\\heartbeat</URI>\n"
+        "  </RegistrationInfo>\n"
+        "  <Triggers>\n"
+        "    <CalendarTrigger>\n"
+        "      <StartBoundary>2026-01-01T00:00:00</StartBoundary>\n"
+        "      <Repetition>\n"
+        "        <Interval>PT15M</Interval>\n"
+        "      </Repetition>\n"
+        "    </CalendarTrigger>\n"
+        "  </Triggers>\n"
+        "  <Settings>\n"
+        "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n"
+        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n"
+        "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n"
+        "    <AllowHardTerminate>true</AllowHardTerminate>\n"
+        "    <StartWhenAvailable>false</StartWhenAvailable>\n"
+        "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n"
+        "    <AllowStartOnDemand>true</AllowStartOnDemand>\n"
+        "    <Enabled>true</Enabled>\n"
+        "    <Hidden>false</Hidden>\n"
+        "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\n"
+        "    <WakeToRun>false</WakeToRun>\n"
+        "    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>\n"
+        "    <Priority>7</Priority>\n"
+        "  </Settings>\n"
+        '  <Actions Context="Author">\n'
+        "    <Exec>\n"
+        "      <Command>%SystemRoot%\\System32\\cmd.exe</Command>\n"
+        f"      <Arguments>{arguments}</Arguments>\n"
+        f"      <WorkingDirectory>{home_x}</WorkingDirectory>\n"
+        "    </Exec>\n"
+        "  </Actions>\n"
+        "</Task>\n"
+    )
+    return body.encode("utf-8")
+
+
+def _owner_claims_tasks(home: Path, executable: str) -> bool:
+    """True when this home's owner file names this home, the hourly check and ``executable``.
+
+    ``service.install`` writes the owner file with the tick unit, and
+    ``_heartbeat_executable`` takes the heartbeat's executable from it. One
+    that is missing, can't be read or decoded, or names anything else claims
+    nothing.
+    """
+    try:
+        owner = resolve_owner(home)
+    except (OSError, ValueError):  # bytes that aren't UTF-8 raise UnicodeDecodeError
+        return False
+    if not owner:
+        return False
+    return (
+        owner.get("krellbot_home") == str(home)
+        and owner.get("executable") == executable
+        and owner.get("interval") == "hourly"
+    )
+
+
+def _holds_exactly(path: Path, expected: bytes) -> bool:
+    """True when ``path`` is a regular file, not a link, holding exactly ``expected``."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return False
+        with open(path, "rb") as handle:
+            return handle.read(len(expected) + 1) == expected
+    except OSError:
+        return False
+
+
+def _replace_file(path: Path, data: bytes) -> None:
+    """Write ``data`` to a new file beside ``path``, then put that file in its place.
+
+    ``mkstemp`` creates a file no one else has, so nothing else beside
+    ``path`` is overwritten, and ``os.replace`` swaps the whole file in. On
+    any failure ``path`` keeps its old bytes and the new file is removed.
+    """
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view) :]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_name, path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
+def _repair_task_file(
+    path: Path,
+    legacy: Callable[[str, Path], bytes],
+    current: Callable[[str, Path], bytes],
+    executable: str,
+    home: Path,
+) -> bool:
+    """Rewrite ``path`` with ``current`` when it holds exactly what ``legacy`` wrote.
+
+    Returns False only when such a file could not be replaced; it then keeps
+    its old bytes. Any other file is left as it is.
+    """
+    try:
+        expected = legacy(executable, home)
+    except ValueError:  # those builds wrote no file for such a path
+        return True
+    if not _holds_exactly(path, expected):
+        return True
+    try:
+        _replace_file(path, current(executable, home))
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _repair_legacy_windows_tasks(home: Path, *, write_root: Path, executable: str | None = None) -> str | None:
+    """Rewrite this home's task files that an earlier build wrote in the old form.
+
+    Windows only; elsewhere this reads and writes nothing. Upgrading keeps
+    the files v0.9.5 to v0.9.9 wrote (see ``_legacy_windows_tick_xml``),
+    and Enable registers what is on disk. A file is rewritten with the
+    current renderer when all of these hold:
+
+    * its bytes are exactly what those builds wrote for this home and the
+      executable a fresh install would use now (``executable``, else
+      ``sys.executable``, as ``service.install`` picks it);
+    * this home's owner file names this home, the hourly check and that
+      executable, so the tick, the heartbeat and the owner file still name
+      one executable afterwards (``_heartbeat_executable`` reads it there).
+
+    A file another home, a person or another build wrote stays byte for byte
+    as it is. The tick and the heartbeat files are judged on their own, and
+    each is written to a new file beside it that then replaces it. Nothing
+    is registered or enabled here: install runs this and registers nothing,
+    and Enable runs it first and then registers what is on disk.
+
+    Returns ``HEARTBEAT_INSTALL_FAILED`` when the heartbeat file could not
+    be replaced, as when a missing one can't be written. A tick file that
+    could not be replaced keeps its old bytes and returns None: Enable
+    offers it to Windows and reports what Windows says, as before this
+    repair.
+    """
+    if sys.platform != "win32":
+        return None
+    home = Path(home)
+    exe = executable or sys.executable
+    if not exe or not _owner_claims_tasks(home, exe):
+        return None
+    tasks = Path(write_root) / "Tasks"
+    _repair_task_file(tasks / WINDOWS_TASK_FILENAME, _legacy_windows_tick_xml, render.render_windows, exe, home)
+    heartbeat = tasks / HEARTBEAT_WINDOWS_TASK_FILENAME
+    if not _repair_task_file(heartbeat, _legacy_windows_heartbeat_xml, render.render_heartbeat_windows, exe, home):
+        return HEARTBEAT_INSTALL_FAILED
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Scheduler install / enable / status (API seam)
 # ---------------------------------------------------------------------------
 
@@ -614,20 +879,114 @@ class WindowsTaskSupervisor:
             _schtasks_register(HEARTBEAT_WINDOWS_TASK_NAME, heartbeat)
 
     def is_enabled(self, *, write_root: Path) -> bool:
+        """True only when ``\\krellbot\\tick`` is registered and enabled.
+
+        ``schtasks /Query /TN <task> /XML`` prints the registered definition,
+        which, unlike ``/V /FO LIST``, does not depend on the display
+        language; ``_windows_task_enabled`` reads it. A non-zero exit (the
+        task is not registered), a timeout, an OS error, or output that can't
+        establish the state reads as not enabled.
+        """
         _ = write_root
         try:
             completed = subprocess.run(
-                ["schtasks", "/Query", "/TN", WINDOWS_TASK_NAME],
+                ["schtasks", "/Query", "/TN", WINDOWS_TASK_NAME, "/XML"],
                 check=False,
                 capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
                 timeout=30,
             )
         except (OSError, subprocess.TimeoutExpired):
             return False
-        return completed.returncode == 0
+        if completed.returncode != 0:
+            return False
+        return _windows_task_enabled(completed.stdout)
+
+
+_WINDOWS_TASK_NS = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
+# The triggers that fire on the clock. ``next_check_at`` names a clock time.
+_WINDOWS_CLOCK_TRIGGERS = frozenset({f"{_WINDOWS_TASK_NS}CalendarTrigger", f"{_WINDOWS_TASK_NS}TimeTrigger"})
+
+
+def _schtasks_xml_text(raw: bytes) -> str:
+    """Decode ``schtasks /XML`` output from what its bytes are, not what it declares.
+
+    The XML declaration can claim UTF-16 while the pipe carries the console's
+    code page. A byte-order mark, or the NUL bytes UTF-16 gives ASCII markup,
+    means UTF-16. Anything else is read as UTF-8, with bytes that aren't
+    UTF-8 (a code page's non-ASCII letters, say in a user name) replaced. The
+    markup and the ``Enabled`` values are ASCII either way.
+    """
+    if raw.startswith(codecs.BOM_UTF8):
+        return raw[len(codecs.BOM_UTF8) :].decode("utf-8", errors="replace")
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", errors="replace")
+    if raw[1:2] == b"\x00":
+        return raw.decode("utf-16-le", errors="replace")
+    if raw[:1] == b"\x00":
+        return raw.decode("utf-16-be", errors="replace")
+    return raw.decode("utf-8", errors="replace")
+
+
+def _enabled_flag(element: ET.Element) -> bool | None:
+    """``element``'s ``Enabled`` child as an ``xs:boolean``.
+
+    True when absent (the schema's default, for a task's settings and for a
+    trigger alike); None when it is not exactly one boolean.
+    """
+    flags = element.findall(f"{_WINDOWS_TASK_NS}Enabled")
+    if not flags:
+        return True
+    if len(flags) > 1:
+        return None
+    value = (flags[0].text or "").strip(" \t\r\n")
+    if value in ("true", "1"):
+        return True
+    if value in ("false", "0"):
+        return False
+    return None
+
+
+def _windows_task_enabled(raw: bytes) -> bool:
+    """Whether ``schtasks /Query /TN <task> /XML`` output shows the task enabled.
+
+    The task is enabled when its ``Settings/Enabled`` is true and at least
+    one of its clock triggers (calendar or time) is enabled. A task whose
+    every clock trigger is disabled is still "Ready" to Windows, but it never
+    runs on the hour, so it counts as not enabled.
+
+    The output must be one ``Task`` in the task namespace, at the root or as
+    the only child of a ``Tasks`` root (``/XML`` without ``/TN`` wraps every
+    task in one). The declaration is dropped before parsing, since it may
+    name an encoding the bytes are not in, and a document type declaration
+    is refused. Anything else reads as not enabled.
+    """
+    text = _schtasks_xml_text(raw).lstrip("\ufeff \t\r\n")
+    if text.startswith("<?xml"):
+        end = text.find("?>")
+        if end < 0:
+            return False
+        text = text[end + 2 :]
+    if "<!DOCTYPE" in text:
+        return False
+    try:
+        task = ET.fromstring(text)
+    except (ET.ParseError, ValueError):
+        return False
+    if task.tag.rpartition("}")[2] == "Tasks":
+        if len(task) != 1:
+            return False
+        task = task[0]
+    if task.tag != f"{_WINDOWS_TASK_NS}Task":
+        return False
+    settings = task.findall(f"{_WINDOWS_TASK_NS}Settings")
+    triggers = task.findall(f"{_WINDOWS_TASK_NS}Triggers")
+    if len(settings) > 1 or len(triggers) > 1:
+        return False
+    if settings and _enabled_flag(settings[0]) is not True:
+        return False
+    clock = [trigger for trigger in (triggers[0] if triggers else ()) if trigger.tag in _WINDOWS_CLOCK_TRIGGERS]
+    flags = [_enabled_flag(trigger) for trigger in clock]
+    return None not in flags and True in flags
 
 
 def _schtasks_register(task_name: str, xml_path: Path) -> None:
@@ -737,9 +1096,11 @@ def install_scheduler(
     The tick unit comes from ``service.install``; the heartbeat units from
     ``install_heartbeat_units``, once the tick unit is in place. A home
     whose tick unit is already installed is treated as success without
-    rewriting it, and gains any missing heartbeat unit. Failures set
-    ``last_error`` and leave units alone. Uses a silent install (stdout
-    discarded) so the API log stays clean.
+    rewriting it, and gains any missing heartbeat unit. On Windows, a task
+    file an earlier build wrote for this home in the old form is rewritten
+    first (``_repair_legacy_windows_tasks``); nothing is registered or
+    enabled. Failures set ``last_error`` and leave units alone. Uses a
+    silent install (stdout discarded) so the API log stays clean.
     """
     import io
     from contextlib import redirect_stderr, redirect_stdout
@@ -748,7 +1109,7 @@ def install_scheduler(
 
     root = Path(write_root)
     if units_installed(root):
-        set_last_error(home, _install_heartbeat(home, write_root=root, executable=executable))
+        set_last_error(home, _finish_install(home, write_root=root, executable=executable))
         return scheduler_status(home, write_root=root, supervisor=supervisor)
 
     stdout_buf = io.StringIO()
@@ -762,7 +1123,7 @@ def install_scheduler(
         )
 
     if rc == 0:
-        set_last_error(home, _install_heartbeat(home, write_root=root, executable=executable))
+        set_last_error(home, _finish_install(home, write_root=root, executable=executable))
     elif rc == 2:
         set_last_error(home, "owner_conflict")
     else:
@@ -770,6 +1131,16 @@ def install_scheduler(
         set_last_error(home, detail)
 
     return scheduler_status(home, write_root=root, supervisor=supervisor)
+
+
+def _finish_install(home: Path, *, write_root: Path, executable: str | None) -> str | None:
+    """Repair this home's legacy Windows task files, then add any missing heartbeat unit.
+
+    Returns a ``last_error`` code, or None. Both steps run whatever the other
+    one answers.
+    """
+    repair_error = _repair_legacy_windows_tasks(home, write_root=write_root, executable=executable)
+    return _install_heartbeat(home, write_root=write_root, executable=executable) or repair_error
 
 
 def _install_heartbeat(home: Path, *, write_root: Path, executable: str | None) -> str | None:
@@ -786,22 +1157,32 @@ def enable_scheduler(
     *,
     write_root: Path,
     supervisor: PlatformSupervisor,
+    executable: str | None = None,
 ) -> dict[str, object]:
     """Enable the installed units via ``supervisor`` and return status.
 
     The platform supervisors enable the tick and, when installed, the
-    heartbeat in one ``enable`` call.
+    heartbeat in one ``enable`` call. On Windows, a task file an earlier
+    build wrote for this home in the old form is rewritten first
+    (``_repair_legacy_windows_tasks``, with ``executable`` as install takes
+    it): a home whose tick file is present reads installed, and the app
+    then sends Enable without install. A file the repair can't replace is
+    enabled as it is, as before. When the heartbeat file could not be
+    replaced and enabling succeeds, ``last_error`` is
+    ``HEARTBEAT_INSTALL_FAILED``, as after install; a failed enable
+    records its own error.
     """
     root = Path(write_root)
     if not units_installed(root):
         set_last_error(home, "not_installed")
         return scheduler_status(home, write_root=root, supervisor=supervisor)
 
+    repair_error = _repair_legacy_windows_tasks(home, write_root=root, executable=executable)
     try:
         supervisor.enable(write_root=root)
     except Exception as exc:  # noqa: BLE001 — surface as last_error
         set_last_error(home, str(exc) or "enable failed")
         return scheduler_status(home, write_root=root, supervisor=supervisor)
 
-    set_last_error(home, None)
+    set_last_error(home, repair_error)
     return scheduler_status(home, write_root=root, supervisor=supervisor)

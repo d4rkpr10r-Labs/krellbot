@@ -19,7 +19,8 @@ export function sanitizedJourneyEnv(home: string, inherited: NodeJS.ProcessEnv =
   return {...env, KRELLBOT_HOME: home, HOME: home, USERPROFILE: home,
     PYTHONUNBUFFERED: "1", KRELLBOT_ENABLE_LIVE: "0",
     PYTHON_KEYRING_BACKEND: "tests.fakes.fake_keyring.FakeKeyring", PYTHONPATH: REPO_ROOT,
-    KRELLBOT_JOURNEY_NET_GUARD_LOG: join(home, "support", "net-guard.log")};
+    KRELLBOT_JOURNEY_NET_GUARD_LOG: join(home, "support", "net-guard.log"),
+    KRELLBOT_JOURNEY_SCHEDULER_GUARD_LOG: join(home, "support", "scheduler-guard.log")};
 }
 
 export function venvPython(): string {
@@ -32,19 +33,23 @@ export type SharedCommandLog = {
   commands: SpawnedCommand[];
   refusedCommands: string[][];
   netGuardRefusals(): Array<Record<string, unknown>>;
+  /** Host scheduler programs (systemctl, launchctl, schtasks) a guarded process tried to run. */
+  schedulerRefusals(): Array<Record<string, unknown>>;
   assertNoLiveOrderFlags(): void;
   assertNoNetGuardRefusals(): void;
+  assertNoSchedulerPrograms(): void;
   assertAll(): void;
 };
+function readGuardLog(logPath: string): Array<Record<string, unknown>> {
+  if (!existsSync(logPath)) return [];
+  return readFileSync(logPath, "utf8").split("\n").filter((s) => s.trim()).map((s) => JSON.parse(s) as Record<string, unknown>);
+}
 export function createSharedCommandLog(home: string): SharedCommandLog {
   const commands: SpawnedCommand[] = [];
   const refusedCommands: string[][] = [];
-  const logPath = join(home, "support", "net-guard.log");
-  const netGuardRefusals = () => {
-    if (!existsSync(logPath)) return [];
-    return readFileSync(logPath, "utf8").split("\n").filter((s) => s.trim()).map((s) => JSON.parse(s) as Record<string, unknown>);
-  };
-  return {commands, refusedCommands, netGuardRefusals,
+  const netGuardRefusals = () => readGuardLog(join(home, "support", "net-guard.log"));
+  const schedulerRefusals = () => readGuardLog(join(home, "support", "scheduler-guard.log"));
+  return {commands, refusedCommands, netGuardRefusals, schedulerRefusals,
     assertNoLiveOrderFlags() {
       if (refusedCommands.length || commands.some((c) => liveOrderFlagInArgs(c.argv))) throw new Error("command log: live-order attempt refused");
     },
@@ -52,7 +57,11 @@ export function createSharedCommandLog(home: string): SharedCommandLog {
       const refused = netGuardRefusals();
       if (refused.length) throw new Error(`network guard: off-loopback attempt refused: ${JSON.stringify(refused)}`);
     },
-    assertAll() { this.assertNoLiveOrderFlags(); this.assertNoNetGuardRefusals(); },
+    assertNoSchedulerPrograms() {
+      const refused = schedulerRefusals();
+      if (refused.length) throw new Error(`scheduler guard: a guarded process tried to run a host scheduler: ${JSON.stringify(refused)}`);
+    },
+    assertAll() { this.assertNoLiveOrderFlags(); this.assertNoNetGuardRefusals(); this.assertNoSchedulerPrograms(); },
   };
 }
 export type GuardedSpawnOptions = {home: string; commandLog: SharedCommandLog; env?: Record<string, string>; cwd?: string};

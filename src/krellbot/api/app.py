@@ -4457,7 +4457,10 @@ def create_app(
 
         Same state-change gate as ``POST /api/v1/commands``
         (``_gate_state_change``): session cookie + CSRF + loopback Origin.
-        Already-installed units are reported as success without rewrite.
+        Already-installed units are reported as success without rewrite,
+        except, on Windows, task files an earlier build wrote for this home
+        in the old form, which are rewritten and not registered
+        (``supervise.install_scheduler``). Enable rewrites them too.
         """
 
         from krellbot.service import supervise as kb_supervise
@@ -4480,7 +4483,11 @@ def create_app(
         """Enable the installed scheduler unit via the platform supervisor.
 
         Same state-change gate as ``POST /api/v1/commands``. Platform
-        calls go through ``s.scheduler_supervisor`` (fake in tests).
+        calls go through ``s.scheduler_supervisor`` (fake in tests). On
+        Windows, task files an earlier build wrote for this home in the old
+        form are rewritten first, for the executable install would write
+        (``supervise.enable_scheduler``), so the app's retry, which sends
+        Enable alone once the tick file is present, registers them corrected.
         """
 
         from krellbot.service import supervise as kb_supervise
@@ -4494,6 +4501,7 @@ def create_app(
             s.home,
             write_root=_scheduler_write_root(s),
             supervisor=_scheduler_supervisor(s),
+            executable=_scheduler_executable(s),
         )
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
@@ -4575,7 +4583,21 @@ def create_app(
 
     @app.get("/api/v1/paper/health")
     async def paper_health(request: Request) -> Response:
-        """Report current-arm paper evidence and scheduler state."""
+        """Report current-arm paper evidence and scheduler state.
+
+        ``next_check_at`` (unix seconds) is when the hourly check next runs,
+        from the installed scheduler's cadence: a container scheduler's own
+        next tick, else minute 1 of the next local hour, when the OS units
+        fire. It is None unless a scheduler is installed and enabled, and it
+        names no time the scheduler might not keep: None within an hour of a
+        clock change, None for a container scheduler whose loop has not
+        written its heartbeat file for two heartbeat periods (it may have
+        stopped, though status counts it enabled for two hours), and None
+        for OS units this home's owner file does not claim (``krellbot
+        service status``'s ``home_matches_owner``), or cannot claim because
+        it can't be read or decoded. Those files are read off the event loop.
+        """
+        from krellbot.service import container as kb_container
         from krellbot.service import supervise as kb_supervise
 
         s = _state(request.app)
@@ -4588,12 +4610,47 @@ def create_app(
                 {"schema_version": SCHEMA_VERSION, "armed": False}, headers={"Cache-Control": "no-store"}
             )
 
-        scheduler = await asyncio.to_thread(
-            kb_supervise.effective_scheduler_status,
-            s.home,
-            write_root=_scheduler_write_root(s),
-            supervisor=_scheduler_supervisor(s),
-            now=_app_now(s),
+        def owner_file_claims_this_home() -> bool:
+            # An owner file that can't be read or decoded claims nothing, like
+            # one that records another Krellbot folder. ``resolve_owner``
+            # passes on a stat error other than a missing file and a file
+            # that isn't UTF-8.
+            try:
+                owner = kb_supervise.resolve_owner(s.home)
+            except (OSError, UnicodeDecodeError):
+                return False
+            return (owner or {}).get("krellbot_home") == str(s.home)
+
+        def read_scheduler(write_root: Path, supervisor: object, now: int) -> tuple[dict[str, object], int | None]:
+            """The scheduler's status and ``next_check_at``. Reads files: run it off the event loop."""
+            found = kb_supervise.effective_scheduler_status(
+                s.home, write_root=write_root, supervisor=supervisor, now=now
+            )
+            if not (found["installed"] and found["enabled"]):
+                return found, None
+            if found.get("kind") == kb_container.KIND:
+                # The loop writes its heartbeat file at least once every
+                # heartbeat period, so one silent for two may have stopped.
+                heard = kb_container.read_status(s.home, now=now)
+                if heard is None or heard.age_s >= 2 * kb_container.HEARTBEAT_PERIOD_SECONDS:
+                    return found, None
+                return found, (found.get("container") or {}).get("next_tick")
+            if not owner_file_claims_this_home():
+                return found, None
+            # The OS units' calendar (minute 1 of every hour) is local time.
+            # Near a clock change the platforms disagree about which minute 1
+            # they keep, so a time is named only when the UTC offset holds
+            # from an hour before it to an hour after it.
+            offset = time.localtime(now).tm_gmtoff or 0
+            candidate = kb_container.next_tick_at(now + offset) - offset
+            if all(
+                (time.localtime(at).tm_gmtoff or 0) == offset for at in (candidate - 3600, candidate, candidate + 3600)
+            ):
+                return found, candidate
+            return found, None
+
+        scheduler, next_check_at = await asyncio.to_thread(
+            read_scheduler, _scheduler_write_root(s), _scheduler_supervisor(s), _app_now(s)
         )
         records = alerts_app.current_arm_ticks(_read_journal_records(s.home), armed)
         latest = records[-1] if records else None
@@ -4654,6 +4711,7 @@ def create_app(
             state = "filled" if has_fill else "checked"
         else:
             state = "waiting"
+
         return JSONResponse(
             {
                 "schema_version": SCHEMA_VERSION,
@@ -4669,6 +4727,7 @@ def create_app(
                 "scheduler_installed": scheduler["installed"],
                 "scheduler_enabled": scheduler["enabled"],
                 "scheduler_error": bool(scheduler["last_error"]),
+                "next_check_at": next_check_at,
             },
             headers={"Cache-Control": "no-store"},
         )

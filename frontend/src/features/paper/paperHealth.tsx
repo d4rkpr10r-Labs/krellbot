@@ -1,4 +1,5 @@
 import { useEffect, useState, type JSX } from "react";
+import { plainTimeFromSeconds, type TimeOptions } from "../../components/format/timeFormat";
 import { SCHEDULER_SETUP_HREF } from "../operations/schedulerFocus";
 import type { PaperClient, PaperStatusSelect } from "./client";
 
@@ -67,6 +68,11 @@ export type PaperHealth = {
   scheduler_installed?: boolean;
   scheduler_enabled?: boolean;
   scheduler_error?: boolean;
+  /**
+   * When the hourly check next runs, in unix seconds, from the installed
+   * scheduler's cadence; null unless a scheduler is installed and enabled.
+   */
+  next_check_at?: number | null;
 };
 
 function isFeedFailureCode(value: unknown): value is FeedFailureCode {
@@ -80,6 +86,19 @@ export function feedFailureCode(health: PaperHealth | null): FeedFailureCode | n
 }
 
 /**
+ * "Next market check around 2:01 PM.": when the engine says the hourly check
+ * next runs, as the person's own local time. Null when it names no time, and
+ * whenever nothing checks the run, so the two are never said together.
+ */
+export function nextCheckText(health: PaperHealth | null, options: TimeOptions = {}): string | null {
+  if (health?.armed !== true || nothingChecksRun(health)) return null;
+  const next = health.next_check_at;
+  if (typeof next !== "number" || !Number.isFinite(next) || next <= 0) return null;
+  const { clock } = plainTimeFromSeconds(next, options);
+  return clock ? `Next market check around ${clock}.` : null;
+}
+
+/**
  * Said of an armed paper run with no market check yet that nothing will
  * check on its own (`nothingChecksRun`), in place of "Waiting for the first
  * market check.": no check is coming until the person turns one on.
@@ -90,9 +109,13 @@ export function paperHealthSentence(health: PaperHealth | null): string {
   if (!health) return "Checking paper run status…";
   if (!health.armed) return "No paper run is active.";
   switch (health.state) {
-    case "waiting": return nothingChecksRun(health)
-      ? ARMED_NOT_CHECKING
-      : "Waiting for the first market check.";
+    // Before its first check, a run that nothing checks says so; one the
+    // hourly check will check says when that check will be (M41.12).
+    case "waiting": {
+      if (nothingChecksRun(health)) return ARMED_NOT_CHECKING;
+      const next = nextCheckText(health);
+      return next ? `Waiting for the first market check. ${next}` : "Waiting for the first market check.";
+    }
     case "paused": return "New buys are paused.";
     case "blocked": return "The paper run needs attention before it can place new simulated buys.";
     case "checked": return "Market checked. See the run history for decisions.";

@@ -44,6 +44,27 @@
  * automatically" and the step shows the Scheduler note; with it on and no
  * check yet, "waiting for the first market check"; otherwise nothing more.
  *
+ * The hourly check (M41.12, owner decision 3): the Start step shows a box,
+ * ticked by default, "Check the market every hour while this computer is on
+ * (adds a background task to this computer)". It names no way to turn the
+ * check off, as Settings and the API have none yet. Once the run has
+ * started (or Check status finds it started), a ticked box turns on the
+ * existing scheduler through `/api/v1/scheduler*`: it reads it, installs it
+ * when not installed and enables it when not enabled, then shows the run. A
+ * run that did not start gets none. Unticked, Start only starts the run. A
+ * turn-on that fails is said plainly on the status step, which also keeps
+ * saying nothing checks the run while paper health says so; with the check
+ * on, the status sentence says when the first market check will be. An
+ * install that installs but reports an error (`heartbeat_install_failed`:
+ * the missed-check alerts weren't set up) is kept before the enable clears
+ * the engine's record of it, and said on the status step with its code,
+ * beside the next check time; so is that code whenever a read finds the
+ * check installed with it. An install or enable whose reply is lost is
+ * followed by a second read, and the check counts as on only when that
+ * read says it is installed and enabled. After a lost install reply the
+ * wizard doesn't turn the check on, so a task the read finds added is said
+ * to be added but not turned on.
+ *
  * Meet Krell (M38.19): the welcome step's secondary choice opens the
  * connect wizard (M39.11) in the wizard frame. Only Finish, which leaves the
  * new connection active and usable (`onConnected`), marks the wizard
@@ -79,6 +100,10 @@ import {
   type PaperHealth,
 } from "../paper/paperHealth";
 import { ConnectWizard } from "../ai-connect/ConnectWizard";
+import {
+  createHttpClient as createOperationsHttpClient,
+  type SchedulerStatus,
+} from "../operations/client";
 import type { StrategyClient } from "../strategies/client";
 import {
   CONSUMER_STARTER_CARD_ORDER,
@@ -98,7 +123,7 @@ import {
   type FirstRunWizardStepId,
 } from "./firstRunWizardPersistence";
 import { markFirstWinCelebrateShown } from "./firstWinCelebratePersistence";
-import { FirstRunSchedulerNote } from "./FirstRunSchedulerNote";
+import { FirstRunSchedulerNote, HEARTBEAT_INSTALL_FAILED, type HourlyCheckFailure } from "./FirstRunSchedulerNote";
 import { WIZARD_STEP_VISUALS } from "./wizardAssets";
 import { keepTabInside } from "./wizardFocusTrap";
 import { WizardScrollBody } from "./WizardScrollBody";
@@ -148,6 +173,164 @@ export const DEFAULT_FIRST_RUN_WIZARD_STEPS: ReadonlyArray<FirstRunWizardStep> =
 /** Same initial paper-arm defaults as the Run panel. Paper mode only. */
 const WIZARD_MARKETS = { kraken: "XXBTZUSD", coinbase: "BTC-USD" } as const;
 const WIZARD_PAPER_BALANCE = "1000";
+
+/**
+ * The Start step's hourly check (owner decision 3). It says plainly that it
+ * adds a background task and names no way to turn it off: Settings and the
+ * API have none yet (the owner's choice in M41.12).
+ */
+export const HOURLY_CHECK_LABEL =
+  "Check the market every hour while this computer is on (adds a background task to this computer)";
+
+/** The scheduler routes the hourly check uses (`/api/v1/scheduler*`). */
+export type HourlyCheckClient = {
+  getScheduler(): Promise<SchedulerStatus>;
+  installScheduler(): Promise<SchedulerStatus>;
+  enableScheduler(): Promise<SchedulerStatus>;
+};
+
+/**
+ * What turning the hourly check on came to: on (installed and enabled), or
+ * failed, with why. Either keeps `installError`: the engine's `last_error`
+ * from an install that did install, such as `heartbeat_install_failed`
+ * (the tick's units are in, the missed-check alerts' aren't). It is kept
+ * from the install's answer, or from any read that shows the check
+ * installed with `heartbeat_install_failed`, because a successful enable
+ * clears the engine's record of it.
+ */
+type HourlyCheckOutcome =
+  | { kind: "on"; installError: string | null }
+  | { kind: "failed"; failure: HourlyCheckFailure; installError: string | null };
+
+/** The Operations client's scheduler routes, for the App's wizard. */
+function defaultHourlyCheckClient(): HourlyCheckClient | null {
+  const operations = createOperationsHttpClient();
+  const { getScheduler, installScheduler, enableScheduler } = operations;
+  if (!getScheduler || !installScheduler || !enableScheduler) {
+    return null;
+  }
+  return {
+    getScheduler: () => getScheduler.call(operations),
+    installScheduler: () => installScheduler.call(operations),
+    enableScheduler: () => enableScheduler.call(operations),
+  };
+}
+
+/**
+ * Where turning the hourly check on stopped, in plain words. The engine's
+ * code or the error's own text follows them on the status step.
+ */
+const HOURLY_CHECK_UNREAD = "Krellbot couldn't tell whether it was already on";
+const HOURLY_CHECK_NOT_INSTALLED = "the background task wasn't installed";
+const HOURLY_CHECK_NOT_ENABLED = "the background task wasn't turned on";
+const HOURLY_CHECK_INSTALL_REQUEST_FAILED = "the request to add its background task failed";
+/** An install request that failed, though a second read found its task added. */
+const HOURLY_CHECK_ADDED_NOT_ON = "its background task was added but not turned on";
+const HOURLY_CHECK_ENABLE_REQUEST_FAILED = "the request to turn its background task on failed";
+/** Why a container scheduler that went quiet isn't on; the fix is outside the app. */
+const CONTAINER_STOPPED = "the scheduler container has stopped checking; restart it";
+const NO_SCHEDULER_ROUTES = "this build can't turn it on";
+
+function hourlyCheckFailed(
+  said: string,
+  detail: string | null,
+  installError: string | null,
+): HourlyCheckOutcome {
+  return { kind: "failed", failure: { said, detail }, installError };
+}
+
+/**
+ * `heartbeat_install_failed` when `status` says the hourly check is
+ * installed with it, else null. Only an install writes that code, and an
+ * enable or another install replaces it, so a read or answer that shows it
+ * says the missed-check alerts still aren't set up.
+ */
+function heartbeatInstallFailure(status: SchedulerStatus): string | null {
+  return status.installed && status.last_error === HEARTBEAT_INSTALL_FAILED ? HEARTBEAT_INSTALL_FAILED : null;
+}
+
+/**
+ * Turn on the existing scheduler: read it, install it when it isn't
+ * installed, enable it when it isn't enabled. A scheduler already on (an OS
+ * one, or a container's) is left alone. A container scheduler is never
+ * installed or enabled from here, as Operations' Scheduler panel offers
+ * neither for it: one that stopped is a failure that says to restart it.
+ * Only installed and enabled is on; anything else is a failure with the
+ * engine's reason when it gives one.
+ *
+ * An install that installs but reports an error is kept and the enable
+ * still goes ahead. Any read that shows the check installed with
+ * `heartbeat_install_failed` keeps that code too, the first read included,
+ * even when it says the check is already on; no other code a read shows is
+ * kept. An install or enable request that throws may still have done its
+ * work (its reply was lost), so the scheduler is read again: on is on, and
+ * anything else, or a read that fails too, is the request's own failure.
+ * After an install request that threw, the check isn't turned on from
+ * here: a task the second read finds added is said to be added but not
+ * turned on.
+ */
+async function turnOnHourlyCheck(client: HourlyCheckClient): Promise<HourlyCheckOutcome> {
+  let status: SchedulerStatus;
+  try {
+    status = await client.getScheduler();
+  } catch (reason) {
+    return hourlyCheckFailed(HOURLY_CHECK_UNREAD, errorText(reason), null);
+  }
+  // A read keeps the heartbeat's failure that an earlier install left,
+  // even when it says the check is already on. Only that code: any other
+  // error a read shows may be an earlier enable's.
+  let installError = heartbeatInstallFailure(status);
+  if (status.installed && status.enabled) {
+    return { kind: "on", installError };
+  }
+  if (status.kind === "container") {
+    return hourlyCheckFailed(CONTAINER_STOPPED, null, null);
+  }
+  /**
+   * After a request that threw: read again. On is on. Otherwise the
+   * request's own failure stands, said as `said`, or as `saidIfAdded` when
+   * the read finds the task added.
+   */
+  const readAgain = async (reason: unknown, said: string, saidIfAdded: string): Promise<HourlyCheckOutcome> => {
+    let added = false;
+    try {
+      const again = await client.getScheduler();
+      installError = heartbeatInstallFailure(again) ?? installError;
+      if (again.installed && again.enabled) {
+        return { kind: "on", installError };
+      }
+      added = again.installed;
+    } catch {
+      // The second read failed too: the request's own failure stands.
+    }
+    return hourlyCheckFailed(added ? saidIfAdded : said, errorText(reason), installError);
+  };
+  if (!status.installed) {
+    try {
+      status = await client.installScheduler();
+    } catch (reason) {
+      // A task the second read finds added isn't turned on from here.
+      return readAgain(reason, HOURLY_CHECK_INSTALL_REQUEST_FAILED, HOURLY_CHECK_ADDED_NOT_ON);
+    }
+    if (!status.installed) {
+      return hourlyCheckFailed(HOURLY_CHECK_NOT_INSTALLED, status.last_error, null);
+    }
+    // Unlike a read's, the install's own answer is kept whatever its error:
+    // it is this install's, `heartbeat_install_failed` included.
+    installError = status.last_error?.trim() ? status.last_error : null;
+  }
+  if (!status.enabled) {
+    try {
+      status = await client.enableScheduler();
+    } catch (reason) {
+      return readAgain(reason, HOURLY_CHECK_ENABLE_REQUEST_FAILED, HOURLY_CHECK_ENABLE_REQUEST_FAILED);
+    }
+    if (!status.installed || !status.enabled) {
+      return hourlyCheckFailed(HOURLY_CHECK_NOT_ENABLED, status.last_error, installError);
+    }
+  }
+  return { kind: "on", installError };
+}
 
 /** The status chip in the paper-only build; the release copy has both forms. */
 export const WIZARD_LIVE_TRADING_UNAVAILABLE = releaseCopy(true).wizardLiveChip;
@@ -431,6 +614,11 @@ export type FirstRunWizardProps = {
   /** Existing paper client. Omit to advance Start paper run without arming. */
   paperClient?: PaperClient;
   /**
+   * The scheduler routes Start uses to turn on the hourly check. Defaults to
+   * `/api/v1/scheduler*` when a paper client is passed.
+   */
+  schedulerClient?: HourlyCheckClient;
+  /**
    * Loopback session started by App. Real starter and paper calls wait
    * for it so a fast Try click is not refused with 403.
    */
@@ -708,6 +896,7 @@ export function FirstRunWizard({
   strategyClient,
   loadStarters,
   paperClient,
+  schedulerClient,
   sessionReady,
   retrySession,
   loadPaperAssumptions,
@@ -728,6 +917,11 @@ export function FirstRunWizard({
   const [checkBusy, setCheckBusy] = useState(false);
   const [checkResult, setCheckResult] = useState<string | null>(null);
   const [alreadyRunning, setAlreadyRunning] = useState<string | null>(null);
+  // The Start step's hourly check: ticked by default, and what turning it
+  // on came to, for the status step to say when it failed or an install
+  // reported an error.
+  const [hourlyCheck, setHourlyCheck] = useState(true);
+  const [hourlyCheckOutcome, setHourlyCheckOutcome] = useState<HourlyCheckOutcome | null>(null);
   const [statusPhase, setStatusPhase] = useState<WizardStatusPhase>({
     kind: "loading",
   });
@@ -1095,6 +1289,25 @@ export function FirstRunWizard({
     );
   }
 
+  /**
+   * The run is going: with the box ticked, turn on the hourly check first,
+   * keeping what it came to for the status step, then show the run.
+   */
+  async function finishStart(revisionId: string, recovered: boolean): Promise<void> {
+    setHourlyCheckOutcome(null);
+    if (hourlyCheck && paperClient) {
+      const client = schedulerClient ?? defaultHourlyCheckClient();
+      const outcome: HourlyCheckOutcome = client
+        ? await turnOnHourlyCheck(client)
+        : hourlyCheckFailed(NO_SCHEDULER_ROUTES, null, null);
+      if (dismissedNow()) {
+        return;
+      }
+      setHourlyCheckOutcome(outcome);
+    }
+    advancePastStart(revisionId, recovered);
+  }
+
   async function checkStatus(): Promise<void> {
     if (!paperClient || inFlight.current) {
       return;
@@ -1123,7 +1336,7 @@ export function FirstRunWizard({
         return;
       }
       if (found && state.revisionId) {
-        advancePastStart(state.revisionId, true);
+        await finishStart(state.revisionId, true);
         return;
       }
       // Confirmed absent: a new Start is a safe retry, not a duplicate.
@@ -1203,7 +1416,7 @@ export function FirstRunWizard({
           return;
         }
         if (found) {
-          advancePastStart(revisionId, true);
+          await finishStart(revisionId, true);
           return;
         }
         setArmUnknown(false);
@@ -1242,14 +1455,14 @@ export function FirstRunWizard({
             return;
           }
           if (found) {
-            advancePastStart(revisionId, true);
+            await finishStart(revisionId, true);
             return;
           }
         }
         setArmError(armRefusal(result));
         return;
       }
-      advancePastStart(revisionId, false);
+      await finishStart(revisionId, false);
     } finally {
       inFlight.current = false;
       setArmBusy(false);
@@ -1446,7 +1659,16 @@ export function FirstRunWizard({
               </p>
             ) : null}
 
-            {statusWired ? <FirstRunSchedulerNote health={health} storageKey={storageKey} /> : null}
+            {statusWired ? (
+              <FirstRunSchedulerNote
+                health={health}
+                storageKey={storageKey}
+                hourlyCheckError={
+                  hourlyCheckOutcome?.kind === "failed" ? hourlyCheckOutcome.failure : null
+                }
+                hourlyCheckInstallError={hourlyCheckOutcome?.installError ?? null}
+              />
+            ) : null}
 
             {statusWired ? (
               <section
@@ -1613,6 +1835,22 @@ export function FirstRunWizard({
                 {state.marketVenue === "kraken" ? "Kraken" : "Coinbase"} · BTC/USD · 1 hour · 1,000 USD paper balance.
                 {" "}{paperMarketAvailability(state.marketVenue, WIZARD_MARKETS[state.marketVenue], "1h")}
               </p>
+            ) : null}
+
+            {activeStep.id === "start_paper" && paperClient ? (
+              <label
+                className="kbot-first-run-wizard__hourly-check"
+                data-testid="first-run-wizard-hourly-check"
+              >
+                <input
+                  type="checkbox"
+                  data-testid="first-run-wizard-hourly-check-box"
+                  checked={hourlyCheck}
+                  disabled={armBusy || checkBusy}
+                  onChange={(event) => setHourlyCheck(event.target.checked)}
+                />
+                <span>{HOURLY_CHECK_LABEL}</span>
+              </label>
             ) : null}
           </WizardScrollBody>
 

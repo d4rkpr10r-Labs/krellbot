@@ -85,7 +85,9 @@ def test_windows_xml_starts_when_available(home):
     assert "<Command>%SystemRoot%\\System32\\cmd.exe</Command>" in body
     assert (f'<Arguments>/d /c set "KRELLBOT_HOME={home}" &amp;&amp; "{executable}" tick</Arguments>') in body
     assert "<Interval>PT1H</Interval>" in body
-    assert "ScheduleByDay" not in body
+    assert "<DaysInterval>1</DaysInterval>" in body
+    assert "<Duration>P1D</Duration>" in body
+    assert "<StartBoundary>2026-01-01T00:01:00</StartBoundary>" in body
 
 
 def test_dry_run_prints_unit_and_writes_nothing(home, capsys, monkeypatch):

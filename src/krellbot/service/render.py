@@ -16,9 +16,10 @@ The bodies match the contract in `.omo/briefs/phase6-implement.md`:
   service `ExecStart` is the executable plus `tick`. No `User=` line — this
   is a user unit.
 - Windows task XML with `<StartWhenAvailable>true</StartWhenAvailable>` and a
-  calendar trigger at minute 1 of every hour. The Task XML schema (1.2) has
-  no per-task environment-variable element, so the ``Exec`` block runs
-  ``cmd.exe`` to set ``KRELLBOT_HOME`` for exactly the child tick:
+  daily calendar trigger that starts at 00:01 local time and repeats every
+  hour for the whole day, so it fires at minute 1 of every hour. The Task
+  XML schema has no per-task environment-variable element, so the ``Exec``
+  block runs ``cmd.exe`` to set ``KRELLBOT_HOME`` for exactly the child tick:
 
       <Command>%SystemRoot%\\System32\\cmd.exe</Command>
       <Arguments>/d /c set "KRELLBOT_HOME=&lt;home&gt;" &amp;&amp; "&lt;executable&gt;" tick</Arguments>
@@ -118,9 +119,19 @@ def render_windows(executable: str, home: Path) -> bytes:
 
     `<StartWhenAvailable>true</StartWhenAvailable>` lets the task catch up
     after the laptop wakes from sleep. The trigger fires at minute 1 of every
-    hour.
+    hour: a daily calendar trigger (``ScheduleByDay``, every day) that starts
+    at 00:01 local time and repeats every hour (``PT1H``) for a whole day
+    (``P1D``). The Task Scheduler schema requires a calendar trigger to name
+    its schedule, after ``StartBoundary`` and ``Repetition``:
+    https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-schema
 
-    The Task Scheduler XML schema (1.2) has no per-task environment-variable
+    The task declares no ``Principals``, so who it runs as is left to
+    ``schtasks /Create``, whose documented default (no ``/RU``) is the
+    current user. ``Actions`` names no ``Context``: the schema lets it name
+    only a declared ``Principal``. The root carries no ``version``: the
+    schema fixes that optional attribute at ``1.3``.
+
+    The Task Scheduler XML schema has no per-task environment-variable
     element, so the task would otherwise inherit the user's environment and
     the tick would fall back to ``~/.krellbot`` while the operator installed
     against a different ``KRELLBOT_HOME``. The ``Exec`` block therefore runs
@@ -133,6 +144,20 @@ def render_windows(executable: str, home: Path) -> bytes:
     path containing ``&``, ``<`` or ``>`` cannot break the XML. A path or
     executable containing ``"``, ``%``, ``^``, newline or carriage return
     is refused with ``ValueError`` because cmd cannot quote it safely.
+
+    The first line is ``<?xml version="1.0"?>``, naming no encoding, and
+    every byte is ASCII. On Windows 11, ``schtasks /Create /XML`` refused a
+    file whose first line was ``<?xml version="1.0" encoding="UTF-8"?>``
+    (``(1,40)::ERROR: unable to switch the encoding``), and Microsoft's own
+    example for ``schtasks /create /XML`` names no encoding:
+    https://learn.microsoft.com/en-us/windows/win32/taskschd/daily-trigger-example--xml-
+    With no encoding named, a reader may take the bytes as UTF-8 or as an
+    ANSI or OEM code page, so a character outside ASCII in ``home`` or
+    ``executable`` is written as an XML character reference (``ü`` as
+    ``&#252;``): the bytes then read as the same text in any encoding that
+    agrees with ASCII (the tests show ASCII, UTF-8, cp1252 and cp437). A lone
+    surrogate in either is not a character, so UTF-8 cannot write it and XML
+    cannot refer to it: it raises ``UnicodeEncodeError``, a ``ValueError``.
     """
     home_s = str(home)
     for ch in _CMD_METACHARS:
@@ -147,9 +172,8 @@ def render_windows(executable: str, home: Path) -> bytes:
     arguments = f'/d /c set "KRELLBOT_HOME={home_x}" &amp;&amp; "{exe_x}" tick'
 
     body = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<Task version="1.2" '
-        'xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        '<?xml version="1.0"?>\n'
+        '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
         "  <RegistrationInfo>\n"
         "    <Author>krellbot</Author>\n"
         "    <URI>\\krellbot\\tick</URI>\n"
@@ -159,7 +183,11 @@ def render_windows(executable: str, home: Path) -> bytes:
         "      <StartBoundary>2026-01-01T00:01:00</StartBoundary>\n"
         "      <Repetition>\n"
         "        <Interval>PT1H</Interval>\n"
+        "        <Duration>P1D</Duration>\n"
         "      </Repetition>\n"
+        "      <ScheduleByDay>\n"
+        "        <DaysInterval>1</DaysInterval>\n"
+        "      </ScheduleByDay>\n"
         "    </CalendarTrigger>\n"
         "  </Triggers>\n"
         "  <Settings>\n"
@@ -177,7 +205,7 @@ def render_windows(executable: str, home: Path) -> bytes:
         "    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>\n"
         "    <Priority>7</Priority>\n"
         "  </Settings>\n"
-        '  <Actions Context="Author">\n'
+        "  <Actions>\n"
         "    <Exec>\n"
         "      <Command>%SystemRoot%\\System32\\cmd.exe</Command>\n"
         f"      <Arguments>{arguments}</Arguments>\n"
@@ -186,7 +214,8 @@ def render_windows(executable: str, home: Path) -> bytes:
         "  </Actions>\n"
         "</Task>\n"
     )
-    return body.encode("utf-8")
+    body.encode("utf-8")  # a lone surrogate raises UnicodeEncodeError, a ValueError
+    return body.encode("ascii", "xmlcharrefreplace")
 
 
 # ---------------------------------------------------------------------------
@@ -271,11 +300,26 @@ def render_heartbeat_systemd(executable: str, home: Path) -> dict[str, bytes]:
 def render_heartbeat_windows(executable: str, home: Path) -> bytes:
     """Render the Windows task XML for the heartbeat check.
 
-    The calendar trigger repeats every 15 minutes (`PT15M`).
+    The daily calendar trigger starts at 00:00 local time and repeats every
+    15 minutes (`PT15M`) for a whole day (`P1D`), so it fires at :00, :15,
+    :30 and :45. Its shape, the absent ``Principals``, ``Context`` and
+    ``version``, and the reasons for them are those of `render_windows`.
     `<StartWhenAvailable>` is false, so a check missed while the computer
     slept is skipped, not run on wake. `KRELLBOT_HOME` is set through
     `cmd.exe` exactly as in `render_windows`, with the same XML escaping and
     the same refusal of `"`, `%`, `^`, newline and carriage return.
+
+    As in `render_windows`, the first line is ``<?xml version="1.0"?>`` and
+    every byte is ASCII: ``schtasks /Create /XML`` on Windows 11 refused a
+    first line that declared ``encoding="UTF-8"``, and Microsoft's own
+    example for ``schtasks /create /XML`` names no encoding
+    (https://learn.microsoft.com/en-us/windows/win32/taskschd/daily-trigger-example--xml-).
+    A character outside ASCII in ``home`` or ``executable`` is written as an
+    XML character reference, so the bytes read as the same text in any
+    encoding that agrees with ASCII (the tests show ASCII, UTF-8, cp1252 and
+    cp437). A lone surrogate in either is not a character, so UTF-8 cannot
+    write it and XML cannot refer to it: it raises ``UnicodeEncodeError``, a
+    ``ValueError``.
     """
     home_s = str(home)
     for ch in _CMD_METACHARS:
@@ -290,9 +334,8 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
     arguments = f'/d /c set "KRELLBOT_HOME={home_x}" &amp;&amp; "{exe_x}" service heartbeat'
 
     body = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<Task version="1.2" '
-        'xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        '<?xml version="1.0"?>\n'
+        '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
         "  <RegistrationInfo>\n"
         "    <Author>krellbot</Author>\n"
         "    <URI>\\krellbot\\heartbeat</URI>\n"
@@ -302,7 +345,11 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
         "      <StartBoundary>2026-01-01T00:00:00</StartBoundary>\n"
         "      <Repetition>\n"
         "        <Interval>PT15M</Interval>\n"
+        "        <Duration>P1D</Duration>\n"
         "      </Repetition>\n"
+        "      <ScheduleByDay>\n"
+        "        <DaysInterval>1</DaysInterval>\n"
+        "      </ScheduleByDay>\n"
         "    </CalendarTrigger>\n"
         "  </Triggers>\n"
         "  <Settings>\n"
@@ -320,7 +367,7 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
         "    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>\n"
         "    <Priority>7</Priority>\n"
         "  </Settings>\n"
-        '  <Actions Context="Author">\n'
+        "  <Actions>\n"
         "    <Exec>\n"
         "      <Command>%SystemRoot%\\System32\\cmd.exe</Command>\n"
         f"      <Arguments>{arguments}</Arguments>\n"
@@ -329,4 +376,5 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
         "  </Actions>\n"
         "</Task>\n"
     )
-    return body.encode("utf-8")
+    body.encode("utf-8")  # a lone surrogate raises UnicodeEncodeError, a ValueError
+    return body.encode("ascii", "xmlcharrefreplace")
