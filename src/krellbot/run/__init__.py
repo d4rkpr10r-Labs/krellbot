@@ -64,6 +64,7 @@ import errno
 import hashlib
 import json
 import os
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -4041,38 +4042,50 @@ def _reconcile_stop_cancel(
 # ---- operator settle of a stop cancel record ----------------------------------
 
 # ``{Where}`` and ``{where}`` name the venue the run trades on: the exchange, or
-# the paper venue for a paper run.
+# the paper venue for a paper run. A sale a check holds is what the stop's own
+# record shows beyond what the journal has recorded, whether or not the venue
+# lists its fill yet: the next tick records a listed fill and the tick after
+# that settles the hold by it (``_unlisted_stop_listed``), while a sale an
+# operator confirms before the fill is recorded is held again by that tick.
 _STOP_CANCEL_SETTLE_MESSAGES = {
     "stop_cancel_settled": (
         "{Where} showed what the stop did, so this stop cancel no longer holds the run. Nothing was sent to {where}."
     ),
     "stop_sale_held": (
-        "{Where} showed that the stop sold before it left the book, and no fill lists that sale yet. The sale is "
-        "held in Unresolved orders until a fill lists it or you confirm it there, and this stop cancel no longer "
-        "holds the run. Nothing was sent to {where}."
+        "{Where} showed that the stop sold before it left the book. The part of that sale Krellbot has not recorded "
+        "yet is now held in Unresolved orders, and that hold, not this stop cancel, holds the run. If {where} lists "
+        "the sale's fill, the next tick records it and the tick after that settles the hold by itself, so let a "
+        "tick run before you confirm the sale there. Nothing was sent to {where}."
     ),
     "stop_still_resting": (
-        "{Where} still shows the stop resting, so its cancel is not confirmed and the hold stays: new buys and stop "
-        "raises wait until the stop leaves the book, and the run's next exit or Close cancels it again. Nothing was "
-        "sent to {where}."
+        "{Where} still shows a stop of this run resting, so its cancel is not confirmed and the hold stays: the "
+        "run's new buys and stop raises wait until that stop leaves the book and {where} shows what it did. An exit "
+        "or Close of the run asks {where} to cancel it again. Nothing was sent to {where}."
     ),
     "stop_still_resting_sale_held": (
-        "{Where} showed that a stop of this run sold before it left the book, and no fill lists that sale yet: it is "
-        "held in Unresolved orders. Another stop still shows resting, so the hold stays: new buys and stop raises "
-        "wait until it leaves the book, and the run's next exit or Close cancels it again. Nothing was sent to "
+        "{Where} showed that a stop of this run sold before it left the book. The part of that sale Krellbot has "
+        "not recorded yet is now held in Unresolved orders. If {where} lists the sale's fill, the next tick records "
+        "it and the tick after that settles the hold by itself, so let a tick run before you confirm the sale "
+        "there. Another stop of this run still shows resting, so this stop cancel still holds the run's new buys "
+        "and stop raises until that stop leaves the book and {where} shows what it did. Nothing was sent to "
         "{where}."
     ),
     "stop_record_unavailable": (
         "{Where} did not show what the stop did, so the hold stays: the run's exits, Close, stop repair, stop raises "
-        "and new buys wait. Try again later. Nothing was sent to {where}."
+        "and new buys wait. Each tick asks again, and you can check the stop again later. Nothing was sent to "
+        "{where}."
     ),
     "record_unreadable": (
         "Krellbot cannot read its own record of this stop cancel, so it cannot tell which stop to look up at "
-        "{where}, and the hold stays. Nothing was sent to {where}."
+        "{where}: the hold stays, and checking the stop cannot end it. Nothing was sent to {where}."
     ),
     "venue_unavailable": (
         "Krellbot could not open this run's connection to {where}, so it did not ask about the stop, and the hold "
         "stays. Nothing was sent to {where}."
+    ),
+    "account_unavailable": (
+        "Krellbot could not read this run's account and open orders at {where}, so it did not look up what the "
+        "stop did, and the hold stays. Nothing was sent to {where}."
     ),
     "candles_unavailable": (
         "No closed candle could be read for this run's pair, so Krellbot did not ask {where} about the stop, and "
@@ -4083,17 +4096,67 @@ _STOP_CANCEL_SETTLE_MESSAGES = {
         "stays. Nothing was sent to {where}."
     ),
     "settle_unwritable": (
-        "Krellbot could not record what {where} showed, so the hold stays. Check that the Krellbot home folder can "
-        "be written, then try again. Nothing was sent to {where}."
+        "Krellbot could not record what {where} showed, so the hold stays as it was. Check that the Krellbot home "
+        "folder can be written, then check the stop again. Nothing was sent to {where}."
     ),
-    "tick_running": "A tick for this venue is running. Try again in a moment.",
+    "settle_incomplete": (
+        "Krellbot could not finish recording what {where} showed, so part of it may already be recorded: any sale "
+        "it held is in Unresolved orders, and this run stays listed here for as long as its stop cancel still holds "
+        "it. Let a tick run before you confirm a held sale. Check that the Krellbot home folder can be written, "
+        "then check the stop again if the run is still listed. Nothing was sent to {where}."
+    ),
+    "check_failed": (
+        "Krellbot could not finish checking the stop, so part of what the venue showed may already be recorded: "
+        "any sale it held is in Unresolved orders, and the run stays listed here for as long as its stop cancel "
+        "still holds it. Let a tick run before you confirm a held sale, and check the stop again if the run is "
+        "still listed. Nothing was sent to the venue."
+    ),
+    "tick_running": (
+        "Krellbot is busy with this venue right now, so it did not ask {where} about the stop and changed nothing. "
+        "Try again in a moment. Nothing was sent to {where}."
+    ),
+    "restore_fence": (
+        "This home was restored, and live runs on this venue are halted until the kill switch is released, so "
+        "Krellbot did not ask {where} about the stop, and the hold stays. Nothing was sent to {where}."
+    ),
     "nothing_held": "No stop cancel holds this run. Nothing changed.",
     "not_armed": "No strategy is armed on this venue and pair.",
     "bad_input": "The stop check request is not well formed.",
     live_marker.CODE_LIVE_READ_ONLY: (
-        "This build cannot manage this home's live state, so it does not settle its live stop cancels. Nothing changed."
+        "This build cannot manage this home's live state, so it did not ask {where} about the stop, and the hold "
+        "stays. Nothing was sent to {where}."
     ),
 }
+
+# What only a paper run is told. The paper venue keeps no record of what a
+# cancelled stop did (``PaperVenue`` has no ``stop_records``), so once a stop
+# the record names has left the book, neither a tick nor a check settles it.
+_PAPER_STOP_CANCEL_SETTLE_MESSAGES = {
+    "stop_still_resting": (
+        "The paper venue still shows a stop of this run resting, so its cancel is not confirmed and the hold stays: "
+        "the run's new buys and stop raises wait. The paper venue keeps no record of what a cancelled stop did, so "
+        "once that stop leaves the book, neither a tick nor a check can settle this stop cancel. Nothing was sent "
+        "to the paper venue."
+    ),
+    "stop_record_unavailable": (
+        "The paper venue keeps no record of what a cancelled stop did, so neither a tick nor a check can settle this "
+        "stop cancel, and the hold stays: the run's exits, Close, stop repair, stop raises and new buys wait. "
+        "Nothing was sent to the paper venue."
+    ),
+}
+
+# Said after the live gate's or the marker guard's own words when either refuses a check.
+_SETTLE_GATE_REFUSED = (
+    "Krellbot did not ask the exchange about the stop, and the hold stays. Nothing was sent to the exchange."
+)
+
+
+def _settle_gate_refused(words: str) -> str:
+    """The gate's or the guard's own ``words``, as a sentence, then what the refused check did not do."""
+    words = words.strip()
+    if words and not words.endswith((".", "!", "?")):
+        words += "."
+    return f"{words} {_SETTLE_GATE_REFUSED}".lstrip()
 
 
 @dataclass(frozen=True)
@@ -4102,10 +4165,17 @@ class StopCancelSettleResult:
 
     ``ok`` is true once no record holds the run (``stop_cancel_settled``,
     ``stop_sale_held``, ``nothing_held``). ``effect`` is ``changed`` when the
-    record was removed or narrowed or a stop hold was committed,
-    ``unchanged`` when the venue's answer left everything as it was, and
-    ``refused`` when the venue was not asked or what it showed could not be
-    recorded. ``mode`` is the run's (``paper`` or ``live``) once it is known.
+    record was removed or narrowed or a stop hold was committed (with
+    ``settle_incomplete``, when some of that was written before a store
+    failure stopped the rest), ``unchanged`` when the venue's answer left
+    everything as it was, ``refused`` when the venue was not asked, or what it
+    showed could not be recorded and nothing of it was, and ``unknown`` when
+    the check stopped on a failure it could not name (``check_failed``, which
+    the command route answers). ``mode`` is the run's (``paper`` or ``live``)
+    once it is known; a paper run is told what only it can be
+    (``_PAPER_STOP_CANCEL_SETTLE_MESSAGES``). ``detail`` carries the words of
+    a live gate refusal, or of the marker guard of live state this build
+    cannot manage.
     """
 
     code: str
@@ -4119,7 +4189,8 @@ class StopCancelSettleResult:
         if self.detail:
             return self.detail
         where = "the paper venue" if self.mode == "paper" else "the exchange"
-        text = _STOP_CANCEL_SETTLE_MESSAGES.get(self.code, self.code)
+        paper = _PAPER_STOP_CANCEL_SETTLE_MESSAGES.get(self.code) if self.mode == "paper" else None
+        text = paper or _STOP_CANCEL_SETTLE_MESSAGES.get(self.code, self.code)
         return text.replace("{Where}", where[:1].upper() + where[1:]).replace("{where}", where)
 
 
@@ -4134,41 +4205,60 @@ def settle_stop_cancel_by_operator(
 
     This is the tick's own read of the record (``_reconcile_stop_cancel``),
     run on request under the venue's ``TickLock`` (``tick_running`` while a
-    tick holds it): the venue is asked for the order record of each stop the
-    record names that its snapshot no longer shows resting, and what that
-    record shows the stop sold beyond every listed fill is held for the
-    operator (``UNLISTED_STOP_KIND``). The record is removed once each stop is
-    read and held, and narrowed to the stops still resting otherwise. No
-    order is placed, cancelled or re-sent, and nothing is sold or journaled:
-    what the run owns moves only by what the venue's record shows for the
-    arm's own stops. A venue that does not answer, or answers in a way that
-    does not say what a stop did, leaves the record and its hold as they are.
+    tick, a Close, a resolve or another check holds it): the venue is asked
+    for the order record of each stop the record names that its snapshot no
+    longer shows resting, and what that record shows the stop executed beyond
+    what the journal has debited is held for the operator
+    (``UNLISTED_STOP_KIND``), whether or not the venue lists its fill yet:
+    the next tick debits a listed fill and the tick after that settles the
+    hold by it. The record is removed once each stop is read and held, and
+    narrowed to the stops still resting otherwise. No order is placed,
+    cancelled or re-sent, and nothing is sold or journaled: never-sent stop
+    holds are committed, and a paper venue's own snapshot applies its
+    triggered paper stops, as on a tick. A venue that does not answer, or
+    answers in a way that does not say what a stop did, leaves the record
+    and its hold as they are.
 
-    The order of checks: well-formed input, the arm, the record (none is
-    ``nothing_held``), live state this build cannot manage
-    (``live_marker.CODE_LIVE_READ_ONLY`` for a live arm), the tick lock. Under
-    the lock the arm and the record are read again; a record that cannot be
-    read is ``record_unreadable`` and the venue is not asked. Then the
-    obligations must be readable, ``open_venue([armed])`` (default:
-    ``cli.venue_for_tick``, which applies the tick's live gate) must return
-    ``(venue_obj, reader)``, a candle must be readable and the snapshot must
-    answer: otherwise the venue is not asked about the stop.
+    The order of checks, as for ``close_position``: well-formed input, the
+    arm, live state this build cannot manage (``live_marker.CODE_LIVE_READ_ONLY``
+    for a live arm, in fixed words when the marker cannot be read, as its own
+    words name its file), the live gate (``_close_gate``: the restore fence of
+    any live arm on the venue, then the arm's own ``check_live_tick``, which
+    on this build refuses with the paper-only release), the record (none is
+    ``nothing_held``), the tick lock. Under the lock the arm and the record
+    are read again; a record that cannot be read is ``record_unreadable`` and
+    the venue is not asked. Then the obligations must be readable,
+    ``open_venue`` (default: ``cli.venue_for_tick``) must return
+    ``(venue_obj, reader)`` for every arm on the venue, as the tick and Close
+    open it, a candle must be readable and the snapshot must answer
+    (``account_unavailable`` otherwise): until then the venue is not asked
+    about the stop. A store failure while recording what it showed is
+    ``settle_unwritable`` when the record and the stop holds are as they
+    were, and ``settle_incomplete`` when they are not.
     """
     if not isinstance(venue, str) or not venue or not isinstance(pair, str) or not pair:
         return StopCancelSettleResult(code="bad_input")
 
     home = Path(home) if home is not None else kb_paths.home()
-    armed = kb_config.find_armed(kb_config.load_config(home), venue, pair)
+    config = kb_config.load_config(home)
+    armed = kb_config.find_armed(config, venue, pair)
     if armed is None:
         return StopCancelSettleResult(code="not_armed")
-    if not _stop_cancel_pending(home, _ownership_identity(armed, venue)):
-        return StopCancelSettleResult(code="nothing_held", ok=True, effect="unchanged", mode=armed.mode)
     guard = live_marker.guard(home)
     if guard.blocked and armed.mode != "paper":
         # A build that cannot manage the home's live state never rewrites it.
         # An unreadable marker's words name its file: the fixed words stand in.
-        detail = None if guard.unreadable else guard.message(venue)
+        detail = None if guard.unreadable else _settle_gate_refused(guard.message(venue))
         return StopCancelSettleResult(code=live_marker.CODE_LIVE_READ_ONLY, mode=armed.mode, detail=detail)
+    refused = _close_gate(home, venue, armed, config)
+    if refused is not None:
+        if refused.code == live_marker.CODE_LIVE_READ_ONLY:
+            # The marker appeared since the guard read it: the fixed words, as above.
+            return StopCancelSettleResult(code=refused.code, mode="live")
+        detail = _settle_gate_refused(refused.gate_message) if refused.gate_message else None
+        return StopCancelSettleResult(code=refused.code, mode="live", detail=detail)
+    if not _stop_cancel_pending(home, _ownership_identity(armed, venue)):
+        return StopCancelSettleResult(code="nothing_held", ok=True, effect="unchanged", mode=armed.mode)
     lock = TickLock(home, venue)
     if not lock.acquire():
         return StopCancelSettleResult(code="tick_running", mode=armed.mode)
@@ -4187,7 +4277,8 @@ def _settle_stop_cancel_locked(
 ) -> StopCancelSettleResult:
     """Everything after the tick lock; see ``settle_stop_cancel_by_operator``."""
     # Read again under the lock: a tick may have settled the record, or the run been disarmed.
-    armed = kb_config.find_armed(kb_config.load_config(home), venue, pair)
+    config = kb_config.load_config(home)
+    armed = kb_config.find_armed(config, venue, pair)
     if armed is None:
         return StopCancelSettleResult(code="not_armed")
     mode = armed.mode
@@ -4207,25 +4298,32 @@ def _settle_stop_cancel_locked(
     if not view.available:
         return StopCancelSettleResult(code="obligations_unavailable", mode=mode)
 
+    # Every arm on the venue, as the tick and Close open it: a paper venue's
+    # snapshot reads candles for each pair with a resting stop. A live venue
+    # reads the same key, account and stop records whichever arms it is given.
+    armed_for_venue = [a for a in config.armed if a.venue == venue]
     opener = open_venue if open_venue is not None else _default_close_venue(home)
     try:
-        opened = opener([armed])
-    except (InstrumentMetadataError, OSError, RuntimeError, ValueError, TypeError, KeyError):
-        opened = None
+        opened = opener(armed_for_venue)
+    except (InstrumentMetadataError, OSError, RuntimeError, ValueError, TypeError, KeyError, ArithmeticError):
+        opened = None  # a paper wallet whose amounts cannot be read is an ``InvalidOperation``
     if not isinstance(opened, tuple) or len(opened) != 2:
         return StopCancelSettleResult(code="venue_unavailable", mode=mode)
     venue_obj, reader = opened
     try:
         candles = list(reader(venue, pair) or [])
-    except (InstrumentMetadataError, OSError, RuntimeError, ValueError, TypeError, KeyError):
+    except (InstrumentMetadataError, OSError, RuntimeError, ValueError, TypeError, KeyError, ArithmeticError):
         candles = []  # a feed failure (``cli.CandleFetchError`` is a RuntimeError): no candle read
     if not candles:
         return StopCancelSettleResult(code="candles_unavailable", mode=mode)
     try:
         snap = venue_obj.snapshot()
-    except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
-        return StopCancelSettleResult(code="venue_unavailable", mode=mode)
+    except (InstrumentMetadataError, OSError, RuntimeError, ValueError, ArithmeticError):
+        return StopCancelSettleResult(code="account_unavailable", mode=mode)
 
+    own = _own_order_coids(home, armed, venue, identity, candles, view)
+    ownership = project_ownership(home, identity)
+    before = _stop_cancel_state(home, identity, path)
     try:
         left, held = _reconcile_stop_cancel(
             home,
@@ -4233,13 +4331,16 @@ def _settle_stop_cancel_locked(
             identity,
             venue_obj,
             snap_orders=_snapshot_orders(snap),
-            own=_own_order_coids(home, armed, venue, identity, candles, view),
-            ownership=project_ownership(home, identity),
+            own=own,
+            ownership=ownership,
             bar_ts=int(candles[-1].ts_ms),
         )
-    except StoreError as exc:
-        print(f"stop cancel not settled: {exc.code}", flush=True)
-        return StopCancelSettleResult(code="settle_unwritable", mode=mode)
+    except (StoreError, sqlite3.Error) as exc:
+        # A store can let a raw ``sqlite3`` error out; only the failure's code or kind is printed.
+        print(f"stop cancel not settled: {getattr(exc, 'code', type(exc).__name__)}", flush=True)
+        if before is not None and _stop_cancel_state(home, identity, path) == before:
+            return StopCancelSettleResult(code="settle_unwritable", mode=mode)
+        return StopCancelSettleResult(code="settle_incomplete", effect="changed", mode=mode)
     if left == _CANCEL_UNREAD:
         return StopCancelSettleResult(code="stop_record_unavailable", effect="unchanged", mode=mode)
     if left == _CANCEL_RESTING:
@@ -4253,6 +4354,24 @@ def _settle_stop_cancel_locked(
     if held:
         return StopCancelSettleResult(code="stop_sale_held", ok=True, effect="changed", mode=mode)
     return StopCancelSettleResult(code="stop_cancel_settled", ok=True, effect="changed", mode=mode)
+
+
+def _stop_cancel_state(
+    home: Path, identity: OwnershipIdentity, path: Path
+) -> tuple[bytes | None, frozenset[str]] | None:
+    """The stop cancel record as stored (None once it is gone) and ``identity``'s open stop holds.
+
+    None when the obligations cannot be read, so a settle that failed cannot
+    tell that nothing of what the venue showed was recorded.
+    """
+    try:
+        record: bytes | None = path.read_bytes()
+    except OSError:
+        record = None
+    view = kb_obligations.read_obligations(home)
+    if not view.available:
+        return None
+    return record, frozenset(_unlisted_stop_holds(view, identity))
 
 
 def _unlisted_stop_holds(view: kb_obligations.ObligationsView, identity: OwnershipIdentity) -> list[str]:

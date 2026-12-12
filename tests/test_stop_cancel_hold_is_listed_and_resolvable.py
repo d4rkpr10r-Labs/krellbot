@@ -15,7 +15,8 @@ order, and costs no other alert.
 from the venue's answer only: under the venue's tick lock it runs the tick's
 own read of the record (``run._reconcile_stop_cancel``). It never sends,
 places, cancels or sells. A venue that does not answer, or an answer that does
-not say what the stop did, leaves the hold.
+not say what the stop did, leaves the hold. It passes the live gate a live
+Close passes, and opens the venue for every run on it, as the tick does.
 
 Live paths run on fake Kraken and Coinbase transports with the release gate
 patched in-process (``live_capable_release``) unless a test says otherwise;
@@ -29,41 +30,49 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import urllib.parse
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import pytest
 
-from krellbot import release_policy, run
+from krellbot import cli, release_policy, run
 from krellbot.application import alerts, live_gate
 from krellbot.config import ArmedPack, Config, save_config
 from krellbot.release_policy import PaperOnlyReleaseError
 from krellbot.run.lock import TickLock
 from krellbot.run.reconcile import OwnershipIdentity
 from krellbot.storage import live_marker
+from krellbot.storage.database import StoreError
 from krellbot.venues.paper import PaperVenue
+from tests.test_close_position_sells_only_owned_qty import _rules
 from tests.test_live_exit_cancels_only_own_stop_and_confirms_it import (
     AFTER,
     C_PAIR,
+    ENTRY,
     ENTRY_BAR,
     EXIT,
     K_PAIR,
+    K_REPAIRED,
     LATER,
     NOW,
     PACK,
+    STOP,
     VENUES,
     VERSION,
+    H,
     _bar_ts,
     _bars,
     _cancel_records,
     _coid,
+    _coinbase_stop,
     _held_for,
+    _kraken_stop,
     _Live,
     _live,
     _record_at,
     _recorded_ids,
-    _records,
     _sell_part_of_the_stop,
     _settled_by_its_listed_fill,
     _stop_holds,
@@ -184,20 +193,42 @@ def _tree(home: Path) -> dict[str, bytes | None]:
 
 
 class _Failing:
-    """The run's venue, with one read raising."""
+    """The run's venue, with one read raising ``error``."""
 
-    def __init__(self, inner, failing: str) -> None:
+    def __init__(self, inner, failing: str, error: Exception) -> None:
         self._inner = inner
         self._failing = failing
+        self._error = error
 
     def __getattr__(self, name: str):
         if name == self._failing:
 
             def fail(*_args, **_kwargs):
-                raise RuntimeError(CANARY)
+                raise self._error
 
             return fail
         return getattr(self._inner, name)
+
+
+def _another_arm_stop(live: _Live) -> str:
+    """A second stop of the arm rests on the pair, as one the tick repaired: its order id."""
+    if live.venue == "kraken":
+        live.book.open_rows[K_REPAIRED] = _kraken_stop(Decimal(1), cl_ord_id=_coid("kraken", K_PAIR, "stop", 3 * H))
+        return K_REPAIRED
+    row = _coinbase_stop(_coid("coinbase", C_PAIR, "stop", 3 * H), Decimal("0.1"))
+    live.book.order_rows.append(row)
+    return row["order_id"]
+
+
+def _lock_after(change):
+    """The venue's tick lock, taken just after ``change``: what a tick, Close or disarm did while the check waited."""
+
+    class _Lock(TickLock):
+        def acquire(self) -> bool:
+            change()
+            return super().acquire()
+
+    return _Lock
 
 
 def _marker(home: Path, venue: str) -> None:
@@ -210,6 +241,71 @@ def _marker(home: Path, venue: str) -> None:
         "venues": {venue: ["arm", "stop"]},
     }
     (home / live_marker.MARKER_FILENAME).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+
+
+MARKERS = {
+    "readable": lambda home: _marker(home, "kraken"),
+    "unreadable": lambda home: (home / live_marker.MARKER_FILENAME).write_text("{ " + CANARY),
+}
+
+
+class _PaperBook:
+    """A paper venue that shows no stop resting: it has no record of a stop to read (``PaperVenue`` keeps none)."""
+
+    def snapshot(self):
+        return {"balances": {}, "open_orders": []}
+
+
+def _paper_book_opener(opened: list | None = None):
+    def open_venue(armed_list):
+        if opened is not None:
+            opened.append([a.pair for a in armed_list])
+        return _PaperBook(), lambda _venue, _pair: _bars(AFTER)
+
+    return open_venue
+
+
+class _NoNetwork:
+    """A transport that reaches nothing: the paper venue's public instrument read fails, as offline."""
+
+    def __getattr__(self, _name: str):
+        def refuse(*_args, **_kwargs):
+            raise OSError("no network in tests")
+
+        return refuse
+
+
+def _tick_opener(home: Path, opened: list):
+    """``cli.venue_for_tick``, as the tick calls it, on fixture candles and no network."""
+
+    def fetch(_venue, _pair, _tf, _transport, **_options):
+        return _bars(AFTER)
+
+    def open_venue(armed_list):
+        opened.append([a.pair for a in armed_list])
+        return cli.venue_for_tick(home, armed_list, transport=_NoNetwork(), fetch=fetch)
+
+    return open_venue
+
+
+def _paper_runs_on_one_venue(home: Path) -> Path:
+    """Two paper runs on kraken, each with its stop resting; a record holds the SUI run on its stop."""
+    eth = _armed(home, venue="kraken", pair="ETHUSD", mode="paper")
+    sui = _armed(home, venue="kraken", pair=K_PAIR, mode="paper")
+    save_config(home, Config(armed=[eth, sui]))
+    book = PaperVenue(
+        "kraken",
+        rules_provider=_rules,
+        candle_reader=lambda _venue, _pair: _bars(ENTRY),
+        home=home,
+        starting_cash=Decimal(1000),
+        clock=lambda: NOW,
+        timeframe_for_pair=lambda _pair: "1h",
+    )
+    for pair in ("ETHUSD", K_PAIR):
+        book.place_entry_with_stop(_coid("kraken", pair, "entry", ENTRY_BAR), Decimal(5), Decimal(STOP), pair=pair)
+    [stop] = [order for order in book.snapshot().open_orders if order.pair == K_PAIR]
+    return _plant(home, _identity_of(sui), [stop.id])
 
 
 # ---- the loopback API ------------------------------------------------------------------------
@@ -385,6 +481,23 @@ def test_an_ack_holds_while_the_record_stays_and_a_rewritten_record_raises_the_a
     assert (again.first_ts, again.acknowledged) == (NOW + 700, False)
 
 
+def test_a_record_dated_after_the_read_is_one_occurrence_until_the_clock_passes_its_date(home):
+    kraken = _armed(home, venue="kraken", pair=K_PAIR, mode="live")
+    save_config(home, Config(armed=[kraken]))
+    path = _plant(home, _identity_of(kraken), ["OSTOPA-AAAAA-BBBBBB"])
+    os.utime(path, (NOW + 3600, NOW + 3600))  # written, then the clock moved back
+
+    [first] = _held_alerts(home, now=NOW)
+    assert (first.first_ts, first.acknowledged) == (0, False), "an unknown date, not the read"
+    alerts.acknowledge(home, first.id, now=NOW + 5)
+    for now in (NOW + 10, NOW + 20):
+        [alert] = _held_alerts(home, now=now)
+        assert (alert.first_ts, alert.acknowledged) == (0, True), "every poll is the same occurrence"
+
+    [dated] = _held_alerts(home, now=NOW + 3700)
+    assert (dated.first_ts, dated.acknowledged) == (NOW + 3600, False), "dated by its write once the clock passes it"
+
+
 # ---- checking the stop settles the hold from the venue's answer only -------------------------
 
 
@@ -474,6 +587,38 @@ def test_a_stop_that_filled_in_full_is_held_until_its_listed_fill_settles_it(liv
 
 
 @VENUES
+def test_the_answer_for_a_sale_the_venue_lists_says_to_let_a_tick_record_it_before_confirming(live_env, venue):
+    """The venue lists the stop's fill: the answer never says no fill lists it, and following it holds nothing twice.
+
+    The hold is what the journal has not debited yet. A confirm before the tick that debits the
+    listed fill would be held again by that tick; a confirm after it is not.
+    """
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    _plant(live_env, _identity(live), live.arm_cancel_ids())
+    live.book._fill_the_arms_stop()
+    listed = [fill.qty for fill in live.make_venue().snapshot().recent_fills if fill.side == "sell"]
+    assert listed == [live.qty], "the venue lists the stop's fill"
+
+    result = _settle(live)
+
+    assert (result.code, result.ok) == ("stop_sale_held", True)
+    hold = _held_for(live_env, live.qty)
+    assert "no fill lists" not in result.message
+    assert "If the exchange lists the sale's fill, the next tick records it" in result.message
+    assert "let a tick run before you confirm the sale there" in result.message
+
+    assert live.tick(AFTER) == 0  # a tick runs first, as the answer says: it debits the listed fill
+    resolved = run.resolve_order_by_operator(
+        coid=hold, outcome=run.OPERATOR_EXECUTED, executed_qty=str(live.qty), confirmation=hold, home=live_env
+    )
+    assert resolved.code == "order_resolved"
+    assert live.tick(LATER) == 0
+    assert _stop_holds(live_env) == [], "a confirm after that tick is not held again"
+    assert (live.owned(), live.sells(), live.stops_placed()) == (0, [], [])
+
+
+@VENUES
 def test_a_stop_the_venue_still_shows_resting_keeps_the_hold_and_is_not_cancelled_again(live_env, venue):
     live = _live(live_env, venue)
     sold = _sell_part_of_the_stop(live)
@@ -499,6 +644,43 @@ def test_a_stop_the_venue_still_shows_resting_keeps_the_hold_and_is_not_cancelle
     _held_for(live_env, sold)
     assert _cancel_records(live_env) == []
     assert (live.cancelled(), _sends(live, sent)) == (cancels, [])
+
+
+@VENUES
+def test_a_sale_held_while_another_stop_still_rests_keeps_the_hold_on_the_resting_stop(live_env, venue):
+    live = _live(live_env, venue)
+    sold = _sell_part_of_the_stop(live)
+    resting = _another_arm_stop(live)
+    _plant(live_env, _identity(live), [*live.arm_cancel_ids(), resting])
+    _cancel_at_the_venue(live)  # the arm's stop leaves the book, cancelled after it sold `sold`
+    sent = len(live.book.calls)
+
+    result = _settle(live)
+
+    assert (result.code, result.ok, result.effect) == ("stop_still_resting_sale_held", False, "changed")
+    assert "Unresolved orders" in result.message and "still shows resting" in result.message
+    assert "let a tick run before you confirm" in result.message
+    _held_for(live_env, sold)
+    assert _recorded_ids(live_env) == [resting], "the record names only the stop still resting"
+    assert [hold.order_ids for hold in alerts.stop_cancel_holds(live_env)] == [(resting,)]
+    assert _sends(live, sent) == []
+
+
+@VENUES
+def test_a_stop_that_left_the_book_having_sold_nothing_is_read_off_the_record_while_another_rests(live_env, venue):
+    live = _live(live_env, venue)
+    live.only_the_arms_stop_rests()
+    resting = _another_arm_stop(live)
+    _plant(live_env, _identity(live), [*live.arm_cancel_ids(), resting])
+    _cancel_at_the_venue(live)
+    sent = len(live.book.calls)
+
+    result = _settle(live)
+
+    assert (result.code, result.ok, result.effect) == ("stop_still_resting", False, "changed")
+    assert "hold stays" in result.message
+    assert _recorded_ids(live_env) == [resting]
+    assert (_stop_holds(live_env), _sends(live, sent)) == ([], [])
 
 
 @VENUES
@@ -543,8 +725,12 @@ def _opener_failing_candles(live: _Live):
     return lambda _armed_list: (live.make_venue(), read)
 
 
-def _opener_failing(read: str):
-    return lambda live: lambda _armed_list: (_Failing(live.make_venue(), read), lambda _v, _p: _bars(AFTER))
+def _opener_failing(read: str, error: Exception | None = None):
+    def make(live: _Live):
+        failing = _Failing(live.make_venue(), read, error or RuntimeError(CANARY))
+        return lambda _armed_list: (failing, lambda _v, _p: _bars(AFTER))
+
+    return make
 
 
 NO_ANSWER = {
@@ -552,7 +738,8 @@ NO_ANSWER = {
     "the_venue_is_refused": (_opener_refusing, "venue_unavailable"),
     "no_candle": (_opener_without_candles, "candles_unavailable"),
     "the_candle_read_fails": (_opener_failing_candles, "candles_unavailable"),
-    "the_snapshot_fails": (_opener_failing("snapshot"), "venue_unavailable"),
+    "the_snapshot_fails": (_opener_failing("snapshot"), "account_unavailable"),
+    "the_snapshot_cannot_read_an_amount": (_opener_failing("snapshot", InvalidOperation()), "account_unavailable"),
     "the_record_read_fails": (_opener_failing("stop_records"), "stop_record_unavailable"),
 }
 
@@ -577,6 +764,122 @@ def test_without_an_answer_from_the_venue_the_hold_stays(live_env, venue, case):
 
 
 @VENUES
+def test_while_unresolved_orders_cannot_be_read_the_hold_stays_and_the_venue_is_not_asked(live_env, venue):
+    """Which orders are the run's own is read from them: unread, a stop could be taken for one that is not."""
+    live = _held_unread(live_env, venue)
+    live.book.hide_records = False
+    [path] = _cancel_records(live_env)
+    recorded = path.read_bytes()
+    for suffix in ("-wal", "-shm"):
+        Path(f"{live_env / 'ops.sqlite'}{suffix}").unlink(missing_ok=True)
+    (live_env / "ops.sqlite").write_bytes(b"not a database " + CANARY.encode())
+    opened: list = []
+
+    result = _settle(live, opener=_opener(live, opened=opened))
+
+    assert (result.code, result.ok, result.effect) == ("obligations_unavailable", False, "refused")
+    assert "hold stays" in result.message
+    assert CANARY not in result.message
+    assert opened == [], "the venue is not opened"
+    assert path.read_bytes() == recorded
+
+
+@VENUES
+def test_a_record_settled_while_the_check_waited_for_the_lock_is_not_checked_again(live_env, monkeypatch, venue):
+    live = _held_unread(live_env, venue)
+    live.book.hide_records = False
+    [path] = _cancel_records(live_env)
+    opened: list = []
+    monkeypatch.setattr(run, "TickLock", _lock_after(path.unlink))  # a tick settled it meanwhile
+
+    result = _settle(live, opener=_opener(live, opened=opened))
+
+    assert (result.code, result.ok, result.effect) == ("nothing_held", True, "unchanged")
+    assert opened == [], "the venue is not opened"
+
+
+@VENUES
+def test_a_run_disarmed_while_the_check_waited_for_the_lock_is_not_checked(live_env, monkeypatch, venue):
+    live = _held_unread(live_env, venue)
+    live.book.hide_records = False
+    [path] = _cancel_records(live_env)
+    recorded = path.read_bytes()
+    opened: list = []
+    monkeypatch.setattr(run, "TickLock", _lock_after(lambda: save_config(live_env, Config(armed=[]))))
+
+    result = _settle(live, opener=_opener(live, opened=opened))
+
+    assert (result.code, result.ok, result.effect) == ("not_armed", False, "refused")
+    assert opened == [], "the venue is not opened"
+    assert path.read_bytes() == recorded
+
+
+def _sold_then_held_unread(live: _Live) -> tuple[Decimal, Path, bytes]:
+    """The stop sold part before the exit cancelled it, unlisted; its record then showed again."""
+    sold = _sell_part_of_the_stop(live)
+    live.hide_the_stops_record_after_the_cancel()
+    assert live.tick(EXIT) == 0
+    live.book.hide_records = False
+    [path] = _cancel_records(live.home)
+    return sold, path, path.read_bytes()
+
+
+@VENUES
+@pytest.mark.parametrize("error", [StoreError, sqlite3.OperationalError])
+def test_a_sale_that_cannot_be_recorded_leaves_the_record_and_its_hold_as_they_were(
+    live_env, monkeypatch, venue, error
+):
+    live = _live(live_env, venue)
+    sold, path, recorded = _sold_then_held_unread(live)
+    sent = len(live.book.calls)
+
+    def unwritable(*_args, **_kwargs):
+        raise error(CANARY)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(run, "_commit_unlisted_stop_holds", unwritable)
+        result = _settle(live)
+
+    assert (result.code, result.ok, result.effect) == ("settle_unwritable", False, "refused")
+    assert "hold stays" in result.message
+    assert CANARY not in result.message
+    assert path.read_bytes() == recorded, "the record stays, so the units the stop sold are never sold again"
+    assert (_stop_holds(live_env), _sends(live, sent)) == ([], [])
+
+    again = _settle(live)  # the store can be written again
+
+    assert (again.code, again.ok) == ("stop_sale_held", True)
+    _held_for(live_env, sold)
+    assert _cancel_records(live_env) == []
+
+
+@VENUES
+def test_a_record_that_cannot_be_removed_after_its_sale_is_held_says_part_is_recorded(live_env, monkeypatch, venue):
+    live = _live(live_env, venue)
+    sold, path, recorded = _sold_then_held_unread(live)
+    sent = len(live.book.calls)
+
+    def unremovable(_path):
+        raise run.StopCancelUnwritable
+
+    with monkeypatch.context() as patched:
+        patched.setattr(run, "_settle_stop_cancel", unremovable)
+        result = _settle(live)
+
+    assert (result.code, result.ok, result.effect) == ("settle_incomplete", False, "changed")
+    assert "Unresolved orders" in result.message and "may already be recorded" in result.message
+    hold = _held_for(live_env, sold)
+    assert path.read_bytes() == recorded
+    assert _sends(live, sent) == []
+
+    again = _settle(live)
+
+    assert (again.code, again.ok) == ("stop_sale_held", True)
+    assert _held_for(live_env, sold) == hold, "checking again holds the sale once"
+    assert _cancel_records(live_env) == []
+
+
+@VENUES
 def test_checking_the_stop_waits_while_a_tick_runs(live_env, venue):
     live = _held_unread(live_env, venue)
     live.book.hide_records = False
@@ -593,7 +896,7 @@ def test_checking_the_stop_waits_while_a_tick_runs(live_env, venue):
     assert len(_cancel_records(live_env)) == 1
 
     assert _settle(live, opener=_opener(live, opened=opened)).code == "stop_cancel_settled"
-    assert opened == [[(venue, live.pair, "live")]], "the venue is opened for this run only"
+    assert opened == [[(venue, live.pair, "live")]], "the venue is opened for the runs on it, as the tick opens it"
 
 
 def test_checking_a_run_no_record_holds_changes_nothing(live_env):
@@ -649,36 +952,89 @@ def test_a_paper_run_is_answered_in_the_paper_venues_words(home):
     path = _plant(home, _identity_of(paper), ["paper-stop-1"])
     assert not hasattr(PaperVenue, "stop_records"), "the paper venue keeps no stop record to read"
 
-    class _PaperBook:
-        def snapshot(self):
-            return {"balances": {}, "open_orders": []}
-
-    result = run.settle_stop_cancel_by_operator(
-        venue="kraken", pair=K_PAIR, open_venue=lambda _armed: (_PaperBook(), lambda _v, _p: _bars(AFTER)), home=home
-    )
+    result = run.settle_stop_cancel_by_operator(venue="kraken", pair=K_PAIR, open_venue=_paper_book_opener(), home=home)
 
     assert (result.code, result.ok, result.mode) == ("stop_record_unavailable", False, "paper")
     assert "paper venue" in result.message
-    assert "exchange" not in result.message
+    assert "neither a tick nor a check can settle" in result.message, "a paper record never settles"
+    for word in ("exchange", "Try again", "again later"):
+        assert word not in result.message
     assert path.exists()
 
 
+def test_a_paper_check_opens_the_venue_for_every_run_on_it_as_the_tick_does(home):
+    """The paper venue's snapshot reads candles for every pair with a resting stop, as on a tick."""
+    path = _paper_runs_on_one_venue(home)
+    recorded = path.read_bytes()
+    opened: list = []
+
+    result = run.settle_stop_cancel_by_operator(
+        venue="kraken", pair=K_PAIR, open_venue=_tick_opener(home, opened), home=home
+    )
+
+    assert opened == [["ETHUSD", K_PAIR]]
+    assert (result.code, result.ok, result.effect, result.mode) == ("stop_still_resting", False, "unchanged", "paper")
+    assert "neither a tick nor a check can settle" in result.message
+    assert "exchange" not in result.message
+    assert path.read_bytes() == recorded
+
+
+def test_a_paper_wallet_krellbot_cannot_read_leaves_the_hold_in_plain_words(home):
+    path = _paper_runs_on_one_venue(home)
+    recorded = path.read_bytes()
+    wallet = home / "run" / "paper-kraken.json"
+    state = json.loads(wallet.read_text())
+    state["balances"]["USD"] = CANARY
+    wallet.write_text(json.dumps(state))
+    opened: list = []
+
+    result = run.settle_stop_cancel_by_operator(
+        venue="kraken", pair=K_PAIR, open_venue=_tick_opener(home, opened), home=home
+    )
+
+    assert (result.code, result.ok, result.effect, result.mode) == ("venue_unavailable", False, "refused", "paper")
+    assert "hold stays" in result.message
+    assert CANARY not in result.message
+    assert path.read_bytes() == recorded
+
+
 @VENUES
-def test_on_this_paper_only_build_live_sends_stay_refused_and_checking_the_stop_needs_none(home, monkeypatch, venue):
+def test_on_the_shipped_paper_only_build_checking_a_live_stop_is_refused_as_a_live_close_is(home, monkeypatch, venue):
     monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
     assert release_policy.PAPER_ONLY_RELEASE is True
     live = _live(home, venue)
+    # A record a live-capable build left before its cancel; the stop then left the book.
+    path = _plant(home, _identity(live), live.arm_cancel_ids())
+    recorded = path.read_bytes()
+    _cancel_at_the_venue(live)
+    opened: list = []
 
-    assert live.tick(EXIT) == 1
-    refused = [r["detail"] for r in _records(home) if r["detail"].get("reason") == "live_refused"]
-    assert [d["code"] for d in refused] == [release_policy.CODE_PAPER_ONLY_RELEASE]
+    result = _settle(live, opener=_opener(live, opened=opened))
+
+    assert (result.code, result.ok, result.effect, result.mode) == (
+        release_policy.CODE_PAPER_ONLY_RELEASE,
+        False,
+        "refused",
+        "live",
+    )
+    assert result.message.startswith(release_policy.paper_only_message())
+    assert "hold stays" in result.message
+    assert live.close().code == result.code, "refused as a live Close is"
+    assert (opened, live.book.calls) == ([], []), "the venue is not opened"
+    assert path.read_bytes() == recorded
+
+
+@VENUES
+def test_checking_the_stop_needs_no_live_send(live_env, monkeypatch, venue):
+    def refuse() -> None:
+        raise PaperOnlyReleaseError(release_policy.paper_only_message())
+
+    live = _live(live_env, venue)
+    _plant(live_env, _identity(live), live.arm_cancel_ids())
+    _cancel_at_the_venue(live)
+    monkeypatch.setattr(release_policy, "ensure_live_orders_allowed", refuse)  # every live send now raises
     with pytest.raises(PaperOnlyReleaseError):
         live.make_venue().cancel_stops(live.pair, own={_coid(venue, live.pair, "entry", ENTRY_BAR)})
-    assert (_sends(live), live.arm_stop_resting()) == ([], True)
-
-    # A record a live-capable build left before its cancel; the stop then left the book.
-    _plant(home, _identity(live), live.arm_cancel_ids())
-    _cancel_at_the_venue(live)
     sent = len(live.book.calls)
 
     result = _settle(live)
@@ -686,22 +1042,103 @@ def test_on_this_paper_only_build_live_sends_stay_refused_and_checking_the_stop_
     assert (result.code, result.ok) == ("stop_cancel_settled", True)
     assert _stop_record_reads(live, sent)
     assert _sends(live) == [], "settling needed no live send"
-    assert _cancel_records(home) == []
+    assert _cancel_records(live_env) == []
 
 
-def test_a_build_that_cannot_manage_the_homes_live_state_leaves_its_live_records(home):
+@VENUES
+def test_the_restore_fence_refuses_a_check_as_it_refuses_a_close(live_env, venue):
+    live = _held_unread(live_env, venue)
+    live.book.hide_records = False
+    [path] = _cancel_records(live_env)
+    recorded = path.read_bytes()
+    live_gate.engage_kill(live_env, reason=f"{live_gate.RESTORE_FENCE_REASON_PREFIX} from a backup", now=NOW)
+    opened: list = []
+    sent = len(live.book.calls)
+
+    result = _settle(live, opener=_opener(live, opened=opened))
+
+    assert (result.code, result.ok, result.effect, result.mode) == ("restore_fence", False, "refused", "live")
+    assert "hold stays" in result.message
+    assert live.close().code == result.code, "refused as a live Close is"
+    assert (opened, live.book.calls[sent:]) == ([], []), "the venue is not opened"
+    assert path.read_bytes() == recorded
+
+
+GATE_REFUSALS = {
+    "live_not_turned_on": (lambda home, mp: mp.delenv("KRELLBOT_ENABLE_LIVE"), live_gate.CODE_LIVE_DISABLED),
+    "no_live_grant": (lambda home, mp: live_gate.auth_path(home).unlink(), live_gate.CODE_LIVE_NOT_AUTHORIZED),
+}
+
+
+@VENUES
+@pytest.mark.parametrize("refusal", sorted(GATE_REFUSALS))
+def test_a_check_the_live_gate_refuses_is_refused_in_the_gates_words_as_a_close_is(
+    live_env, monkeypatch, venue, refusal
+):
+    live = _held_unread(live_env, venue)
+    live.book.hide_records = False
+    [path] = _cancel_records(live_env)
+    recorded = path.read_bytes()
+    refuse, code = GATE_REFUSALS[refusal]
+    refuse(live_env, monkeypatch)
+    opened: list = []
+    sent = len(live.book.calls)
+
+    result = _settle(live, opener=_opener(live, opened=opened))
+
+    assert (result.code, result.ok, result.effect, result.mode) == (code, False, "refused", "live")
+    assert live.close().code == result.code, "refused as a live Close is"
+    assert result.message.endswith("and the hold stays. Nothing was sent to the exchange.")
+    assert ". Krellbot did not ask the exchange about the stop" in result.message, "the gate's words end first"
+    assert (opened, live.book.calls[sent:]) == ([], []), "the venue is not opened"
+    assert path.read_bytes() == recorded
+
+
+@VENUES
+def test_the_kill_switch_alone_does_not_stop_a_check(live_env, venue):
+    live = _held_unread(live_env, venue)
+    live.book.hide_records = False
+    live_gate.engage_kill(live_env, reason="operator stop", now=NOW)
+
+    result = _settle(live)
+
+    assert (result.code, result.ok) == ("stop_cancel_settled", True)
+    assert _cancel_records(live_env) == []
+
+
+@pytest.mark.parametrize("marker", sorted(MARKERS))
+def test_a_build_that_cannot_manage_the_homes_live_state_leaves_its_live_records(home, marker):
     live = _live(home, "kraken")
     path = _plant(home, _identity(live), live.arm_cancel_ids())
     recorded = path.read_bytes()
-    _marker(home, "kraken")
+    MARKERS[marker](home)
     opened: list = []
 
     result = _settle(live, opener=_opener(live, opened=opened))
 
     assert (result.code, result.ok, result.effect) == (live_marker.CODE_LIVE_READ_ONLY, False, "refused")
+    assert "hold stays" in result.message
     assert (opened, live.book.calls) == ([], [])
     assert path.read_bytes() == recorded
-    assert ".json" not in result.message
+    for word in (live_marker.MARKER_FILENAME, ".json", CANARY):
+        assert word not in result.message, "the answer names no file and repeats nothing the file holds"
+
+
+@pytest.mark.parametrize("marker", sorted(MARKERS))
+def test_live_state_this_build_cannot_manage_does_not_hold_a_paper_check(home, marker):
+    paper = _armed(home, venue="kraken", pair=K_PAIR, mode="paper")
+    save_config(home, Config(armed=[paper]))
+    path = _plant(home, _identity_of(paper), ["paper-stop-1"])
+    MARKERS[marker](home)
+    opened: list = []
+
+    result = run.settle_stop_cancel_by_operator(
+        venue="kraken", pair=K_PAIR, open_venue=_paper_book_opener(opened), home=home
+    )
+
+    assert (result.code, result.mode) == ("stop_record_unavailable", "paper"), "paper runs carry on"
+    assert opened == [[K_PAIR]], "the paper venue was asked"
+    assert path.exists()
 
 
 # ---- the command keeps the loopback API's gates -----------------------------------------------
@@ -736,6 +1173,28 @@ def test_the_settle_command_refuses_a_request_that_is_not_well_formed(live_env):
 
     assert (status, body["code"], body["ok"], body["effect"]) == (200, "bad_input", False, "refused")
     assert path.exists() and live.book.calls == []
+
+
+def test_a_check_that_fails_unexpectedly_answers_in_fixed_words_naming_nothing(live_env, monkeypatch):
+    live = _live(live_env, "kraken")
+    path = _plant(live_env, _identity(live), live.arm_cancel_ids())
+    recorded = path.read_bytes()
+
+    def fail(**_kwargs):
+        raise RuntimeError(f"{CANARY} {live_env}")
+
+    monkeypatch.setattr(run, "settle_stop_cancel_by_operator", fail)
+    app, session = _client(live_env, _opener(live))
+
+    status, body = _post(app, session, {"venue": "kraken", "pair": live.pair})
+
+    assert status == 200
+    assert (body["code"], body["ok"], body["effect"]) == ("check_failed", False, "unknown")
+    assert "Unresolved orders" in body["message"] and "Nothing was sent" in body["message"]
+    raw = json.dumps(body)
+    for word in (CANARY, str(live_env), "RuntimeError", "Traceback"):
+        assert word not in raw
+    assert path.read_bytes() == recorded
 
 
 @pytest.mark.parametrize("gate", ["no-session", "no-csrf", "wrong-csrf", "foreign-origin", "foreign-host"])
@@ -785,6 +1244,19 @@ def test_the_holds_read_keeps_the_session_origin_and_host_gate(home, gate):
     assert status == 403
     assert b"OSTOPA" not in raw
     assert _get(app, session)[0] == 200
+
+
+@pytest.mark.parametrize("error", [OSError, ValueError])
+def test_a_holds_read_that_fails_is_unavailable_and_names_nothing(home, monkeypatch, error):
+    def fail(_home):
+        raise error(f"{CANARY} {_home}")
+
+    monkeypatch.setattr(alerts, "stop_cancel_holds", fail)
+
+    status, raw = _holds_read(home)
+
+    assert (status, json.loads(raw)) == (503, {"schema_version": "1", "error": "holds_unavailable"})
+    assert CANARY.encode() not in raw and str(home).encode() not in raw
 
 
 def test_a_read_only_tailnet_session_sees_the_holds_and_cannot_settle_them(live_env):

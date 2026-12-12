@@ -68,12 +68,14 @@ const HELD_QTY_ZERO =
 const HELD_QTY_INVALID = "Enter a plain number, such as 0.25.";
 const HELD_CONFIRM_LABEL = "Type the hold ID to confirm:";
 const HELD_SUBMIT_LABEL = "Resolve held fill";
-// What a cancelled stop's own exchange order record showed it sold, that no
-// listed fill explains yet (M46.F6). The record is the evidence: the operator
-// confirms that quantity, never "did not execute" or less.
+// What a cancelled stop's own exchange order record showed it sold beyond
+// what the journal had recorded from its fills (M46.F6), whether or not the
+// exchange lists those fills yet: a tick records a listed fill and the tick
+// after that settles the hold (M46.K7). The record is the evidence: the
+// operator confirms that quantity, never "did not execute" or less.
 const STOP_HOLD_TAG = "Held stop execution";
 const STOP_HOLD_HELP =
-  "Krellbot cancelled this strategy's stop to exit or close. The stop's own order record at the exchange showed it had already sold the quantity below, but no exchange fill lists that sale yet, so Krellbot still counts it as the strategy's. Until the fill is listed or you confirm it here, new buys on this exchange wait, and so do this strategy's exits, Close, stop repair and stop raises. Nothing is sent to the exchange.";
+  "Krellbot cancelled this strategy's stop to exit or close, or started to. The stop's own order record at the exchange showed it had already sold the quantity below, beyond what Krellbot had recorded from exchange fills, so Krellbot holds it here. If the exchange lists that sale's fill, a tick records it and the tick after that settles this hold by itself, so let a tick run before you confirm the sale here. Until this hold is settled, new buys on this exchange wait, and so do this strategy's exits, Close, stop repair and stop raises. Nothing is sent to the exchange.";
 const STOP_HOLD_STOP_ID = "Stop order ID";
 const STOP_HOLD_ORDER_IDS = "Exchange order IDs";
 const STOP_HOLD_QTY = "Sold, by its order record";

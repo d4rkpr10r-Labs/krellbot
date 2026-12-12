@@ -1,15 +1,21 @@
 /**
  * Runs a stop cancel record holds (M46.K7), listed under Unresolved orders.
- * Krellbot asked the venue to cancel the run's stop and has not seen the
- * cancel confirmed, so the run's new buys and stop raises wait, and so do its
- * exits, Close and stop repair while the venue does not show what the stop
- * did. Each run reads as one plain sentence of fixed words and its market;
- * the stop's order IDs sit in a closed Details, never in the sentence.
+ * Krellbot started to cancel the run's stop (an exit or Close records the
+ * stop before it asks the venue to cancel it) and has not seen the cancel
+ * confirmed, so the run's new buys and stop raises wait, and once the
+ * stop has left the book so do its exits, Close and stop repair, until the
+ * venue shows what the stop did. The paper venue keeps no record of that, so
+ * nothing ends a paper hold once its stop has left the book. Each run reads as
+ * one plain sentence of fixed words and its market; the stop's order IDs sit
+ * in a closed Details, never in the sentence.
  *
  * Check the stop is the M28.22 shape for this hold: the engine asks the venue
  * for the stop's own order record, under the venue's tick lock, and settles
  * the hold only from that answer. It never sends, places, cancels or sells,
- * and the answer says when the hold stays. Contract: KRELL-SIGNAL-20261010.
+ * and the answer says when the hold stays. A record the engine cannot read is
+ * listed naming no stop, in its own sentence and without Check the stop: it
+ * names no stop to ask about, so no check can end that hold.
+ * Contract: KRELL-SIGNAL-20261010.
  */
 import { useCallback, useEffect, useId, useRef, useState, type JSX } from "react";
 import "../../components/format/NameDetails.signal.css";
@@ -51,13 +57,23 @@ function holdTestId(row: StopCancelHoldRow): string {
   return `ops-stop-cancel-hold-${row.venue}-${row.pair}`;
 }
 
+/** A record the engine cannot read is listed naming no stop order (`order_ids` empty). */
+function recordReadable(row: StopCancelHoldRow): boolean {
+  return row.order_ids.length > 0;
+}
+
 /** The hold in one plain sentence: fixed words and the run's market, worded for its mode. */
 function holdSentence(row: StopCancelHoldRow): string {
   const market = formatMarket({ venue: row.venue, pair: row.pair });
-  if (row.mode === "paper") {
-    return `Krellbot asked the paper venue to cancel the stop of the paper run on ${market} and has not seen the cancel confirmed, so the run's new buys and stop raises are held, and its exits, Close and stop repair are held too while the paper venue does not show what the stop did.`;
+  const paper = row.mode === "paper";
+  if (!recordReadable(row)) {
+    const where = paper ? "the paper venue" : "the exchange";
+    return `Krellbot cannot read its own record of a stop cancel for the ${paper ? "paper" : "live"} run on ${market}, so it cannot tell which stop to look up at ${where}: the run's exits, Close, stop repair, stop raises and new buys are held, and checking the stop cannot end this hold.`;
   }
-  return `Krellbot asked the exchange to cancel the stop of the live run on ${market} and has not seen the cancel confirmed, so the run's new buys and stop raises are held, and its exits, Close and stop repair are held too while the exchange does not show what the stop did.`;
+  if (paper) {
+    return `Krellbot started to cancel the stop of the paper run on ${market} and has not seen the cancel confirmed, so the run's new buys and stop raises are held. Once the stop has left the book, its exits, Close and stop repair are held too, and checking the stop cannot end that hold: the paper venue keeps no record of what a cancelled stop did.`;
+  }
+  return `Krellbot started to cancel the stop of the live run on ${market} and has not seen the cancel confirmed, so the run's new buys and stop raises are held. Once the stop has left the book, its exits, Close and stop repair are held too, until the exchange shows what the stop did.`;
 }
 
 type Feedback = { ok: boolean; text: string };
@@ -218,7 +234,7 @@ export function StopCancelHoldsList({
                   <span className="kbot-ops__mode-chip" data-testid={`${testId}-mode`}>
                     {row.mode === "paper" ? MODE_PAPER : MODE_LIVE}
                   </span>
-                  {canCheck ? (
+                  {canCheck && recordReadable(row) ? (
                     <button
                       type="button"
                       className="kbot-ops__unresolved-resolve-submit"

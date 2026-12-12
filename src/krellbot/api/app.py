@@ -2097,7 +2097,9 @@ def create_app(
             # Settle one run's stop cancel record from the venue's answer
             # only: the engine runs the tick's own read of the stop's order
             # record under the venue's tick lock. Never sends, places,
-            # cancels or sells; without an answer the hold stays.
+            # cancels or sells; without an answer the hold stays. A failure
+            # the engine does not name answers ``check_failed`` in fixed
+            # words, never its text, and the screen reads its lists again.
             from krellbot.run import StopCancelSettleResult, settle_stop_cancel_by_operator
 
             venue = inner.get("venue")
@@ -2105,13 +2107,19 @@ def create_app(
             if not isinstance(venue, str) or not isinstance(pair, str):
                 settled = StopCancelSettleResult(code="bad_input")
             else:
-                settled = await asyncio.to_thread(
-                    settle_stop_cancel_by_operator,
-                    venue=venue,
-                    pair=pair,
-                    open_venue=s.close_venue_opener,
-                    home=s.home,
-                )
+                try:
+                    settled = await asyncio.to_thread(
+                        settle_stop_cancel_by_operator,
+                        venue=venue,
+                        pair=pair,
+                        open_venue=s.close_venue_opener,
+                        home=s.home,
+                    )
+                except Exception as exc:  # noqa: BLE001 — any failure answers in fixed words, never its text.
+                    import logging
+
+                    logging.getLogger("krellbot.api").warning("stop check failed: %s", type(exc).__name__)
+                    settled = StopCancelSettleResult(code="check_failed", effect="unknown")
             return JSONResponse(
                 {
                     "schema_version": SCHEMA_VERSION,

@@ -11,6 +11,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperationsView } from "./OperationsView";
 import { StopCancelHoldsList } from "./StopCancelHoldsList";
+import { UnresolvedOrdersList } from "./UnresolvedOrdersList";
 import {
   createHttpClient,
   type AlertRow,
@@ -18,6 +19,7 @@ import {
   type OperationsViewModel,
   type SettleStopCancelResult,
   type StopCancelHoldRow,
+  type UnresolvedOrderRow,
 } from "./client";
 
 afterEach(() => {
@@ -30,14 +32,18 @@ afterEach(() => {
 const ORDER_IDS = ["OSTOP1-CANARY-111111", "OSTOP2-CANARY-222222"];
 
 const LIVE_SENTENCE =
-  "Krellbot asked the exchange to cancel the stop of the live run on Kraken · SUI/USD and has not seen the cancel confirmed, so the run's new buys and stop raises are held, and its exits, Close and stop repair are held too while the exchange does not show what the stop did.";
+  "Krellbot started to cancel the stop of the live run on Kraken · SUI/USD and has not seen the cancel confirmed, so the run's new buys and stop raises are held. Once the stop has left the book, its exits, Close and stop repair are held too, until the exchange shows what the stop did.";
 const PAPER_SENTENCE =
-  "Krellbot asked the paper venue to cancel the stop of the paper run on Coinbase · BTC/USD and has not seen the cancel confirmed, so the run's new buys and stop raises are held, and its exits, Close and stop repair are held too while the paper venue does not show what the stop did.";
+  "Krellbot started to cancel the stop of the paper run on Coinbase · BTC/USD and has not seen the cancel confirmed, so the run's new buys and stop raises are held. Once the stop has left the book, its exits, Close and stop repair are held too, and checking the stop cannot end that hold: the paper venue keeps no record of what a cancelled stop did.";
+const UNREADABLE_LIVE_SENTENCE =
+  "Krellbot cannot read its own record of a stop cancel for the live run on Kraken · SUI/USD, so it cannot tell which stop to look up at the exchange: the run's exits, Close, stop repair, stop raises and new buys are held, and checking the stop cannot end this hold.";
+const UNREADABLE_PAPER_SENTENCE =
+  "Krellbot cannot read its own record of a stop cancel for the paper run on Coinbase · BTC/USD, so it cannot tell which stop to look up at the paper venue: the run's exits, Close, stop repair, stop raises and new buys are held, and checking the stop cannot end this hold.";
 
 const SETTLED_MESSAGE =
   "The exchange showed what the stop did, so this stop cancel no longer holds the run. Nothing was sent to the exchange.";
 const UNAVAILABLE_MESSAGE =
-  "The exchange did not show what the stop did, so the hold stays: the run's exits, Close, stop repair, stop raises and new buys wait. Try again later. Nothing was sent to the exchange.";
+  "The exchange did not show what the stop did, so the hold stays: the run's exits, Close, stop repair, stop raises and new buys wait. Each tick asks again, and you can check the stop again later. Nothing was sent to the exchange.";
 
 function liveHold(over: Partial<StopCancelHoldRow> = {}): StopCancelHoldRow {
   return { venue: "kraken", pair: "SUIUSD", mode: "live", order_ids: [...ORDER_IDS], ...over };
@@ -224,22 +230,31 @@ describe("Operations lists each run a stop cancel record holds", () => {
     expect(sentence.textContent).not.toMatch(/exchange|live/);
   });
 
-  it("lists a hold whose record cannot be read, with no stop IDs to show", async () => {
-    render(
-      <StopCancelHoldsList
-        client={makeClient({
-          listStopCancelHolds: vi.fn().mockResolvedValue([liveHold({ order_ids: [] })]),
-          settleStopCancel: vi.fn(),
-        })}
-      />,
-    );
-    const row = await screen.findByTestId("ops-stop-cancel-hold-kraken-SUIUSD");
-    expect(within(row).getByTestId("ops-stop-cancel-hold-kraken-SUIUSD-sentence").textContent).toBe(
-      LIVE_SENTENCE,
-    );
-    expect(within(row).queryByTestId("ops-stop-cancel-hold-kraken-SUIUSD-order-ids")).toBeNull();
-    expect(within(row).getByRole("button", { name: "Check the stop" })).toBeTruthy();
-  });
+  it.each([
+    ["live", liveHold({ order_ids: [] }), "ops-stop-cancel-hold-kraken-SUIUSD", UNREADABLE_LIVE_SENTENCE],
+    [
+      "paper",
+      paperHold({ order_ids: [] }),
+      "ops-stop-cancel-hold-coinbase-BTC-USD",
+      UNREADABLE_PAPER_SENTENCE,
+    ],
+  ])(
+    "lists a %s hold whose record cannot be read in its own sentence, with no stop to check",
+    async (_mode, hold, testId, sentence) => {
+      const settleStopCancel = vi.fn();
+      const client = makeClient({
+        listStopCancelHolds: vi.fn().mockResolvedValue([hold]),
+        settleStopCancel,
+      });
+      render(<StopCancelHoldsList client={client} />);
+      const row = await screen.findByTestId(testId);
+      expect(within(row).getByTestId(`${testId}-sentence`).textContent).toBe(sentence);
+      expect(within(row).queryByTestId(`${testId}-order-ids`)).toBeNull();
+      expect(within(row).queryByRole("button", { name: "Check the stop" })).toBeNull();
+      expect(settleStopCancel).not.toHaveBeenCalled();
+      expectNothingElseSent(client);
+    },
+  );
 
   it("lists every held run, each with its own action", async () => {
     render(
@@ -488,5 +503,57 @@ describe("Operations opens Unresolved orders while a stop cancel holds a run", (
       ),
     );
     expectNothingElseSent(client);
+  });
+
+  it.each([
+    ["stopped part way", answer({ code: "check_failed", ok: false, effect: "unknown", message: "x" })],
+    [
+      "could not finish recording what it read",
+      answer({ code: "settle_incomplete", ok: false, effect: "changed", message: "x" }),
+    ],
+  ])(
+    "reads Unresolved orders again after a check that %s, as it may have held a sale",
+    async (_case, result) => {
+      const listUnresolvedOrders = vi.fn().mockResolvedValue([]);
+      const client = makeClient({
+        getOperations: vi.fn().mockResolvedValue(view([HELD_ALERT])),
+        listStopCancelHolds: vi.fn().mockResolvedValue([liveHold()]),
+        settleStopCancel: vi.fn().mockResolvedValue(result),
+        listUnresolvedOrders,
+      });
+      render(<OperationsView client={client} />);
+      const row = await screen.findByTestId("ops-stop-cancel-hold-kraken-SUIUSD");
+      await waitFor(() => expect(listUnresolvedOrders).toHaveBeenCalledTimes(1));
+      fireEvent.click(within(row).getByRole("button", { name: "Check the stop" }));
+      const feedback = await screen.findByTestId("ops-stop-cancel-feedback");
+      expect(feedback.getAttribute("role")).toBe("alert");
+      await waitFor(() => expect(listUnresolvedOrders).toHaveBeenCalledTimes(2));
+      expect(screen.getByTestId("ops-stop-cancel-hold-kraken-SUIUSD")).toBeTruthy();
+      expectNothingElseSent(client);
+    },
+  );
+});
+
+// A sale a check holds is what the stop's record showed beyond what the journal recorded,
+// whether or not the exchange lists its fill yet: Unresolved orders says what the answer says.
+const STOP_HOLD_HELP_TEXT =
+  "Krellbot cancelled this strategy's stop to exit or close, or started to. The stop's own order record at the exchange showed it had already sold the quantity below, beyond what Krellbot had recorded from exchange fills, so Krellbot holds it here. If the exchange lists that sale's fill, a tick records it and the tick after that settles this hold by itself, so let a tick run before you confirm the sale here. Until this hold is settled, new buys on this exchange wait, and so do this strategy's exits, Close, stop repair and stop raises. Nothing is sent to the exchange.";
+
+describe("Unresolved orders words a held stop sale as the check's answer does", () => {
+  it("never says no fill lists the sale, and says to let a tick record a listed fill before confirming", async () => {
+    const hold = "9d2e7c1a0b3f5e8d42";
+    const row: UnresolvedOrderRow = {
+      client_order_id: hold,
+      age_seconds: 120,
+      last_lookup_result: "none",
+      held_stop: { stop_order_id: "kb-entry-CANARY", order_ids: [...ORDER_IDS], qty: "0.4" },
+    };
+    const client = makeClient({ listUnresolvedOrders: vi.fn().mockResolvedValue([row]) });
+    render(<UnresolvedOrdersList client={client} />);
+    fireEvent.click(await screen.findByTestId(`ops-unresolved-resolve-${hold}`));
+    const form = await screen.findByTestId("ops-unresolved-resolve-form");
+    expect(within(form).getByText(STOP_HOLD_HELP_TEXT)).toBeTruthy();
+    expect(form.textContent).not.toContain("no exchange fill lists");
+    expect(client.resolveOrder).not.toHaveBeenCalled();
   });
 });

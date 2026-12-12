@@ -408,12 +408,15 @@ export function OperationsView({
     useOperationsRefresh(client, { session: outerRelease.session });
 
   // Check the stop (M46.K7) can leave a stop that sold before it left the
-  // book held in Unresolved orders: that list reads again, and so does the
-  // view, whose alerts say whether a stop cancel still holds a run.
+  // book held in Unresolved orders: that list reads again whenever the answer
+  // may have written something ("changed", or "unknown" when the check
+  // stopped on a failure it could not name), and not when it says nothing
+  // was written ("refused" or "unchanged"). The view reads again too, as its
+  // alerts say whether a stop cancel still holds a run.
   const [unresolvedEpoch, setUnresolvedEpoch] = useState(0);
   const handleStopCancelChecked = useCallback(
     (result: SettleStopCancelResult): void => {
-      if (result.effect === "changed") {
+      if (result.effect !== "refused" && result.effect !== "unchanged") {
         setUnresolvedEpoch((epoch) => epoch + 1);
       }
       void refresh();

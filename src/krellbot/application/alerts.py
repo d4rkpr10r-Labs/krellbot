@@ -46,9 +46,11 @@ Sources (all read-only):
  11. Stop cancels not confirmed (M46.K7): an armed run whose stop cancel
      record (``run.STOP_CANCEL_DIR``) is there ⇒ one critical
      ``stop_cancel_held`` alert per (venue, pair), dated from the record's
-     last write (:func:`stop_cancel_holds`). The record holds the run's
-     exits, Close, stop repair, stop raises and new buys until the venue's
-     record of the stop is read; one that cannot be read is listed too,
+     last write, or 0 while that write is dated after the read
+     (:func:`stop_cancel_holds`). The record holds the run's new buys and
+     stop raises, and once a stop it names has left the book its exits,
+     Close and stop repair too, until the venue's record of that stop is
+     read; one that cannot be read holds all of them, and is listed too,
      naming no order.
 
 Alerts are deduped, severity-sorted (critical first), and ordered by
@@ -1038,11 +1040,14 @@ def stop_cancel_holds(home: Path) -> list[StopCancelHold]:
 def _collect_stop_cancel_held(home: Path, *, now: int) -> list[Alert]:
     """Raise a critical alert for each armed run its stop cancel record holds.
 
-    One occurrence per record write: ``first_ts`` is the record's last write
-    (clamped to the read), so polls notify once and an ack holds until an exit
-    or a Close writes the record again. The alert names the venue and pair
-    only, never an order id or a path. A record that cannot be read still
-    raises it; armed runs that cannot be read raise none.
+    One occurrence per record write: ``first_ts`` is the record's last write,
+    so polls notify once and an ack holds until the record is written again
+    (an exit or a Close records a new cancel, or a tick or a check of the stop
+    narrows it to the stops still resting). A write dated after the read (the
+    clock moved back) is dated 0, an unknown time, until the clock passes it,
+    so every poll until then is one occurrence too. The alert names the venue
+    and pair only, never an order id or a path. A record that cannot be read
+    still raises it; armed runs that cannot be read raise none.
     """
 
     try:
@@ -1051,7 +1056,8 @@ def _collect_stop_cancel_held(home: Path, *, now: int) -> list[Alert]:
         return []
     out: list[Alert] = []
     for hold in holds:
-        occurred_at = 0 if hold.written_at is None else min(hold.written_at, int(now))
+        written_at = hold.written_at
+        occurred_at = written_at if written_at is not None and written_at <= int(now) else 0
         out.append(
             Alert(
                 id=_alert_id(KIND_STOP_CANCEL_HELD, STOP_CANCEL_HELD_CODE, hold.venue, hold.pair),

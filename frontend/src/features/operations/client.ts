@@ -208,7 +208,10 @@ export type StopCancelHoldRow = {
 /**
  * ``operations.settle_stop_cancel`` answer. The engine asks the venue for the
  * stop's own order record and settles the hold only from that answer: it
- * never sends, places, cancels or sells.
+ * never sends, places, cancels or sells. ``effect`` is ``changed`` when it
+ * recorded something (a held sale, a narrowed or removed record),
+ * ``unchanged`` or ``refused`` when the hold stays as it was, and ``unknown``
+ * when the check stopped part way on a failure the engine did not name.
  */
 export type SettleStopCancelResult = CommandResult & {
   mode?: string | null;
