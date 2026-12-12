@@ -381,43 +381,54 @@ def test_tick_reads_the_license_once_at_tick_start(rewrite_during, home, monkeyp
     assert kb_entitlements.entry_gate(home, now=feed.now()).blocks_entries(True) is True
 
 
-@pytest.mark.parametrize("broken", ["not_utf8", "directory"])
-def test_unreadable_license_cache_error_surfaces_from_the_tick(broken, home):
-    """An unreadable cache is not read as "no license": its error leaves the tick before any venue call.
+def _holds_entries_and_keeps_exits(home: Path, venue: PaperVenue, feed: _Feed, held: Decimal) -> None:
+    """With the cache broken, the paid pack's stop and exit run and it opens nothing new."""
+    # The resting stop is gone at the venue. The tick still re-places it for
+    # the whole held quantity.
+    venue.cancel_stops(PAIR)
+    detail = _tick(home, venue, feed, HOLD)
+    assert detail["entries_blocked"] is True
+    assert detail["ensure_stop_failed"] is False
+    assert [o.qty for o in venue.snapshot().open_orders if o.stop_price is not None] == [held]
+    assert _sells(venue) == []
 
-    Today's behaviour on main and here. PARKING records that it also stops
-    that tick's exits; if the owner changes it, this test changes with it.
-    """
-    _arm(home)
+    # The exit rule still sells everything the strategy owns.
+    detail = _tick(home, venue, feed, EXIT)
+    assert detail["reason"] == "exit"
+    assert detail["entries_blocked"] is True
+    assert Decimal(detail["exit_qty"]) == held
+    assert venue.owned_qty(PAIR) == 0
+
+    # The next entry signal opens nothing.
+    detail = _tick(home, venue, feed, REENTRY)
+    assert detail["reason"] == "entry"
+    assert detail["entries_blocked"] is True
+    assert Decimal(detail["entry_qty"]) == 0
+    assert venue.owned_qty(PAIR) == 0
+
+
+@pytest.mark.parametrize("broken", ["not_utf8", "directory"])
+def test_unreadable_license_cache_holds_entries_and_keeps_exits(broken, home):
+    """A cache the tick cannot read is read as no license: entries hold, stop repair and exits run."""
+    venue, feed = _enter_then(home, ACTIVE, CROSS)
+    held = venue.owned_qty(PAIR)
     path = kb_license.cache_path(home)
+    path.unlink()
     if broken == "directory":
-        path.mkdir(parents=True)
+        path.mkdir()
     else:
         _write_raw_cache(home, b"\xff\xfe\x00not utf-8")
-    feed = _Feed(CROSS)
-    venue = _hook_venue(home, feed)
 
-    with pytest.raises((OSError, UnicodeDecodeError)):
-        run.tick(venue=VENUE, venue_obj=venue, reader=feed.read, clock=feed.now, home=home)
-
-    assert venue.snapshots == 0
-    assert _tick_records(home) == []
+    _holds_entries_and_keeps_exits(home, venue, feed, held)
 
 
-def test_infinite_grace_date_error_surfaces_from_the_tick(home):
-    """``grace_until: Infinity`` raises out of the gate instead of reading as lapsed.
-
-    Today's behaviour on main and here; see PARKING.
-    """
-    _arm(home)
+def test_infinite_grace_date_holds_entries_and_keeps_exits(home):
+    """``grace_until: Infinity`` is read as no license, not as an endless grace or an error."""
+    venue, feed = _enter_then(home, ACTIVE, CROSS)
+    held = venue.owned_qty(PAIR)
     _write_raw_cache(home, b'{"status": "active", "period_end": 1, "grace_until": Infinity}')
-    feed = _Feed(CROSS)
-    venue = _venue(home, feed)
 
-    with pytest.raises(OverflowError):
-        run.tick(venue=VENUE, venue_obj=venue, reader=feed.read, clock=feed.now, home=home)
-
-    assert venue.owned_qty(PAIR) == 0
+    _holds_entries_and_keeps_exits(home, venue, feed, held)
 
 
 @pytest.mark.parametrize("lapse", sorted(LAPSES))
