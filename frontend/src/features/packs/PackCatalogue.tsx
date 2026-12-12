@@ -18,7 +18,8 @@ import {
   LAUNCH_PACK_FAMILY_HONESTY,
   LAUNCH_PACK_FAMILY_SKU,
 } from "./launchPackFamily";
-import { SIGNED_CATALOGUE_BADGE } from "./packSources";
+import { PACK_SOURCES, SIGNED_CATALOGUE_BADGE } from "./packSources";
+import { SUBSCRIPTION_PRICE } from "./paidDisclosures";
 import "./PackCatalogue.signal.css";
 
 export type PackCatalogueProps = {
@@ -173,7 +174,7 @@ export function PackCatalogue({
               ? "Checkout refused. Trading and export stay available."
               : result.status === "refused"
                 ? result.message === "sku not paid"
-                  ? "Checkout is only for paid catalogue SKUs."
+                  ? "Checkout is only for paid Krellbot packs."
                   : "Checkout refused."
                 : "Checkout unreachable. Trading and export stay available.";
           setRowFeedback((prev) => ({
@@ -199,17 +200,18 @@ export function PackCatalogue({
 
   const packs = document?.packs ?? [];
   const hasLaunchFamily = packs.some((pack) => isLaunchPackFamilySku(pack.id));
+  const hasPaidRow = packs.some((pack) => pack.tier === "paid");
 
   return (
     <section
       className="kbot-pack-catalogue"
       role="region"
-      aria-label="Signed Strategy Pack catalogue"
+      aria-label={SIGNED_CATALOGUE_BADGE}
       data-testid="pack-catalogue-panel"
       data-pack-source="signed_catalogue"
     >
       <header className="kbot-pack-catalogue__head">
-        <h2 className="kbot-pack-catalogue__title">Browse signed catalogue</h2>
+        <h2 className="kbot-pack-catalogue__title">Browse Krellbot packs</h2>
         <button
           type="button"
           className="kbot-pack-catalogue__refresh"
@@ -225,9 +227,33 @@ export function PackCatalogue({
       <p
         className="kbot-pack-catalogue__source"
         data-testid="pack-catalogue-source-badge"
+        title={PACK_SOURCES.signed_catalogue.exact}
       >
         {SIGNED_CATALOGUE_BADGE}
       </p>
+      <p
+        className="kbot-pack-catalogue__helper"
+        data-testid="pack-catalogue-subscription"
+      >
+        Free packs cost nothing. Paid packs come with the Krellbot packs
+        subscription: {SUBSCRIPTION_PRICE}.
+      </p>
+      {hasPaidRow ? (
+        // A row's Checkout starts a checkout for that one SKU and never
+        // writes the license (application/checkout.py, start_checkout), and
+        // rows look the same with or without a license. A paid catalogue
+        // pack opens new positions only while the license allows, however it
+        // was bought (catalog.requires_license_for, entitlements.EntryGate).
+        <p
+          className="kbot-pack-catalogue__helper"
+          data-testid="pack-catalogue-checkout-note"
+        >
+          Checkout on a paid row is not the subscription. It is a separate
+          checkout for that one pack, and it shows on every paid row,
+          subscribers included. A pack bought this way still needs the
+          subscription to open new positions.
+        </p>
+      ) : null}
       {hasLaunchFamily ? (
         <p
           className="kbot-pack-catalogue__helper"
