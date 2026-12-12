@@ -176,7 +176,7 @@ const PLAIN_REFUSALS = new Map<string, PlainRefusal>([
   ["krell_highlight_invalid", { why: "Krell named something on screen that Krellbot can't point at.", next: "Ask Krell to tell you where it is instead." }],
   // The tool core (core.py) and confirm tickets (confirm.py).
   ["mcp_key_read_refused", { why: "Krell can never read or export exchange keys.", next: "Manage your keys yourself in Settings → Exchange keys." }],
-  ["mcp_live_arm_refused", { why: "Krell works on paper only, so anything live is refused.", next: "Ask Krell to do it on paper instead." }],
+  ["mcp_live_arm_refused", { why: "Krell can never arm or use anything live, so this was refused.", next: "Ask Krell to do it on paper instead." }],
   ["mcp_unknown_tool", { why: "Krellbot has no tool by that name for Krell, so nothing ran.", next: "Ask Krell to try another way." }],
   [
     "mcp_invalid_request",

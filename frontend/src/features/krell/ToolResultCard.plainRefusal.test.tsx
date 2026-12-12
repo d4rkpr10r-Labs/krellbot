@@ -248,6 +248,27 @@ describe("A refused card speaks plainly", () => {
     }
   });
 
+  it("makes no claim about the release, only about what Krell may do", () => {
+    // Release-wide words belong to `frontend/src/release/` alone; these are the claims
+    // `tests/test_release_copy_follows_the_live_flag.py` (RELEASE_CLAIMS) keeps out of every screen.
+    const releaseClaims = [
+      /(?<![\w-])paper[- ]only(?![\w-])/i,
+      /\bthis release\b/i,
+      /\blive trading unavailable\b/i,
+      /\blive trading (?:is |stays )?(?:disabled|off)\b/i,
+    ];
+    const texts = cardCodes().flatMap((code) => {
+      const plain = plainRefusal(code);
+      return plain ? [plain.why, plain.next] : [];
+    });
+    for (const effect of ["refused", "error"]) {
+      const { unmount } = render(<ToolResultCard name="paper_arm" result={refused("some_new_code", "", { effect })} />);
+      texts.push(shownText(card()));
+      unmount();
+    }
+    for (const text of texts) for (const claim of releaseClaims) expect(text).not.toMatch(claim);
+  });
+
   it("knows no code the engine does not send", () => {
     const codes = new Set(cardCodes());
     for (const code of plainRefusalCodes()) expect(codes.has(code), `${code} is not a refusal the engine sends`).toBe(true);
