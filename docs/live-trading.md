@@ -228,10 +228,9 @@ export as the record of your live trades.
   order when it triggers. A Coinbase stop is a stop-limit with its limit
   0.5% below the trigger, so if the price gaps through, it may not fill at
   all.
-- **Keep your own orders off the pairs a live run trades.** When a live run
-  exits, it cancels every stop resting on that pair, including ones you
-  placed yourself. On Coinbase, raising the run's stop moves every stop on
-  the pair.
+- **Keep your own orders off the pairs a live run trades.** A stop you
+  placed yourself on such a pair can keep the run from putting its own
+  stop back if that one goes missing.
 - **An expired grant leaves a position unmanaged.** Only the stop already
   resting at the exchange protects it until you grant again.
 - **There is no daily-loss limit on a live run.**

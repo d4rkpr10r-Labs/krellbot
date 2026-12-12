@@ -64,6 +64,9 @@ _RESTING_ORDER_STATUSES = ("PENDING", "OPEN", "QUEUED", "CANCEL_QUEUED", "EDIT_Q
 # Cancel Orders, for one or more order ids:
 # https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/orders/cancel-order
 CANCEL_ORDERS_PATH = "/api/v3/brokerage/orders/batch_cancel"
+# Edit Order, for one order id:
+# https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/orders/edit-order
+EDIT_ORDER_PATH = "/api/v3/brokerage/orders/edit"
 
 
 class CoinbaseDocumentedOutcome:
@@ -694,8 +697,9 @@ class CoinbaseVenue:
         whose ``order_configuration`` is missing or names a stop
         (``_stop_configured``) without a readable ``stop_price``, and a
         stop without an ``order_id`` for Cancel Orders. ``cancel_stops``
-        reads through here before and after it cancels, so a caller never
-        sells on such a read.
+        reads through here before and after it cancels, and
+        ``raise_linked_stop`` before it edits, so a caller never sells or
+        moves a stop on such a read.
         """
         wanted = {coid for coid in own if coid}
         if not wanted:
@@ -704,11 +708,16 @@ class CoinbaseVenue:
 
     def _own_stops(self, pair: str, wanted: set[str]) -> tuple[list[tuple[OpenOrder, str]], set[str]]:
         """The arm's stops on ``pair`` with the coid their fills name, and every resting order id; see ``own_stops``."""
+        rows, resting = self._own_stop_rows(pair, wanted)
+        return [(order, coid) for _raw, order, coid in rows], resting
+
+    def _own_stop_rows(self, pair: str, wanted: set[str]) -> tuple[list[tuple[dict, OpenOrder, str]], set[str]]:
+        """As ``_own_stops``, with each of the arm's stops' List Orders row first."""
         query = "&".join(
             [f"product_ids={urllib.parse.quote(pair, safe='')}"]
             + [f"order_status={status}" for status in _RESTING_ORDER_STATUSES]
         )
-        mine: list[tuple[OpenOrder, str]] = []
+        mine: list[tuple[dict, OpenOrder, str]] = []
         resting: set[str] = set()
         for raw in self._complete_order_rows(query):
             if str(raw.get("status") or "").upper() in _FINAL_ORDER_STATUSES:
@@ -730,20 +739,174 @@ class CoinbaseVenue:
                 raise RuntimeError("coinbase listed a stop of the strategy without a readable trigger price")
             if not order.id:
                 raise RuntimeError("coinbase listed a stop of the strategy without an order id to cancel")
-            mine.append((order, coid))
+            mine.append((raw, order, coid))
         return mine, resting
 
+    def held_by_own_stops(self, truth: Truth, pair: str, *, base: str, own: Collection[str]) -> Decimal:
+        """How much of ``truth``'s ``base`` hold the arm's own stops resting on ``pair`` have left to sell.
+
+        List Accounts answers each account's ``available_balance`` and ``hold``
+        (https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/accounts/list-accounts),
+        which ``snapshot`` keeps as ``Balance.free`` and ``Balance.locked``. Base
+        that a resting sell holds is not available. So while the arm's stop
+        holds the whole position, the free balance shows none of it, and the
+        caller adds what this returns.
+
+        The orders counted are ``truth``'s open orders that are sell stops on
+        ``pair`` whose ``client_order_id`` belongs to ``own``: an arm coid, or
+        an arm coid plus ``STOP_COID_SUFFIX``, as ``own_stops`` tells them.
+        Each counts for what it has left to sell: its size less what it
+        executed. A stop whose size or executed size cannot be read counts for
+        nothing.
+
+        The ``base`` account's ``hold`` goes first to every other sell
+        ``truth`` lists on a ``BASE-QUOTE`` product of ``base`` (``BTC-USD``,
+        ``BTC-EUR``), the person's or another arm's. Each takes what it has
+        left to sell, read as for the arm's stops, so one whose size or
+        executed size cannot be read takes nothing. The arm's stops count for
+        no more than what is left of the hold, so what such a sell has left to
+        sell is not counted as the arm's.
+
+        If those sells have more left to sell than the whole hold, Coinbase is
+        not holding all of it for them: a row still shows base its order has
+        sold, or Coinbase holds nothing for one of them. The hold is then not
+        shared out, and the arm's stops count for no more than all of it, as
+        when no other sell is listed. Taking what those rows say off the hold
+        could count nothing for a stop that holds the whole position, and an
+        entry that is always true would buy again.
+
+        The arm's stops are not told apart from the rest of the hold: a
+        transfer, a buy on a product quoted in ``base``, an order the snapshot
+        does not list (it keeps the OPEN rows of one page) or one whose row it
+        cannot read, and the sells listed when the hold is not shared out.
+        Where Coinbase holds a resting stop's base and each row shows what its
+        order has left, the rest of the hold is at least what the arm's stops
+        have left, so they count all of it. Where Coinbase leaves a stop's
+        base available, the rest of the hold counts as the arm's too, up to
+        what its stops have left to sell, so the arm's base counts twice, as
+        available and as held. Where the arm's stop row still shows base the
+        stop has sold, the rest of the hold counts for base the arm no longer
+        has, up to what that row has left to sell. The caller still bounds
+        what is owned by the journal. Where another sell's row still shows
+        base it has sold, and the sells listed still fit in the hold, as much
+        of that base as the rest of the hold does not cover comes off what the
+        arm's stops count, down to nothing.
+
+        Nothing is counted with no ``own``, or with no ``base`` account or more
+        than one, since their holds cannot be told apart. Nothing is read or
+        sent.
+        """
+        wanted = {coid for coid in own if coid}
+        accounts = [balance for balance in truth.balances if balance.asset == base]
+        if not wanted or len(accounts) != 1:
+            return Decimal(0)
+
+        def is_own_stop(order: OpenOrder) -> bool:
+            return (
+                order.pair == pair
+                and order.side == "sell"
+                and order.stop_price is not None
+                and _owning_coid(order.coid, wanted) is not None
+            )
+
+        left = sum((_left_to_sell(order) for order in truth.open_orders if is_own_stop(order)), Decimal(0))
+        taken = sum(
+            (
+                _left_to_sell(order)
+                for order in truth.open_orders
+                if not is_own_stop(order) and order.side == "sell" and _product_base(order.pair) == base
+            ),
+            Decimal(0),
+        )
+        hold = max(accounts[0].locked, Decimal(0))
+        if taken and taken <= hold:
+            hold -= taken
+        return min(left, hold)
+
     def raise_stop(self, pair: str, new_stop: Decimal) -> None:
+        """Edit nothing: without the arm's orders, no stop on ``pair`` is proven the arm's.
+
+        The run raises through ``raise_linked_stop`` and names the arm's
+        orders (``run._raise_arm_stop``). A caller that cannot name them would
+        move a stop the person placed by hand, so this only applies the
+        release gate and the price check, and leaves every stop where it is:
+        nothing is read or sent.
+        """
+        self.raise_linked_stop(pair, new_stop, order_coids=())
+
+    def raise_linked_stop(self, pair: str, new_stop: Decimal, *, order_coids: Collection[str]) -> None:
+        """Move each of the arm's resting sell stops on ``pair`` up to ``new_stop``, through Edit Order.
+
+        ``order_coids`` are the arm's orders as the run names them
+        (``run._raise_arm_stop``): its entries and its repaired stops, from
+        its journal and from the intents it committed. The arm's stops are
+        the ones ``own_stops`` finds for them in one complete read of List
+        Orders for the product and every status that is not final: those
+        whose ``client_order_id`` is one of them (a repaired stop) or one of
+        them plus ``STOP_COID_SUFFIX`` (an entry's protective stop). Nothing
+        is ever sent for any other order: a stop the person placed by hand,
+        one another arm left on the pair, or one without a
+        ``client_order_id``, wherever List Orders lists it and whatever its
+        trigger.
+
+        Each stop of the arm's that is a sell whose status is ``OPEN``, and
+        whose own trigger is below ``new_stop`` rounded down to as many
+        decimal places as the product's ``quote_increment`` has, gets one Edit
+        Order to that price, as Kraken's ``raise_linked_stop`` amends each
+        linked stop. Each is compared with that price by its own trigger
+        alone, so none is ever lowered, and no other stop's trigger decides
+        where one moves. Any other stop of the arm's stays as it is: a buy,
+        one whose status is ``PENDING``, ``QUEUED``, ``CANCEL_QUEUED``,
+        ``EDIT_QUEUED`` or one this adapter does not know, and one already at
+        or above the new price. No stop is placed here. The edits go out
+        lowest trigger first, then in order of order id, whatever order List
+        Orders lists them in.
+
+        Edit Order (``EDIT_ORDER_PATH``) is sent the stop's ``order_id`` and
+        the new ``stop_price``, the fields this adapter has always sent it,
+        and nothing else. It keeps the order and its ids (``_link_fills``),
+        so a fill of a raised stop still names the entry it protects. The
+        first reply whose ``success`` is not true raises ``RuntimeError`` at
+        once: that stop is taken to be where it was, no edit is sent for the
+        stops after it, which stay where they were until the next raise asks
+        again, and nothing is placed or cancelled.
+
+        With no ``order_coids`` nothing is read or sent. A ``new_stop`` that
+        is not a finite number raises ``ValueError`` before anything is read.
+        A read ``own_stops`` cannot complete raises ``RuntimeError`` before
+        anything is sent, as does any stop of the arm's whose trigger is not
+        a finite number. The product's rules are read only when a stop of the
+        arm's is below ``new_stop``.
+        """
         release_policy.ensure_live_orders_allowed()
-        snapshot = self.snapshot()
-        rules = self.rules(pair)
-        price = _quantize_price(new_stop, rules.price_decimals)
-        for order in snapshot.open_orders:
-            if order.pair == pair and order.stop_price is not None:
-                self._post(
-                    "/api/v3/brokerage/orders/edit",
-                    {"order_id": order.id, "stop_price": format(price, "f")},
-                )
+        if not new_stop.is_finite():
+            raise ValueError("coinbase cannot raise a stop to a price that is not a finite number")
+        wanted = {coid for coid in order_coids if coid}
+        if not wanted:
+            return
+        # ``_own_stop_rows`` has already refused a stop of the arm's without a trigger.
+        stops, _resting = self._own_stop_rows(pair, wanted)
+        if any(not order.stop_price.is_finite() for _raw, order, _coid in stops):
+            raise RuntimeError("coinbase listed a stop of the strategy without a readable trigger price")
+        below = sorted(
+            (
+                order
+                for raw, order, _coid in stops
+                if order.side == "sell"
+                and str(raw.get("status") or "").upper() == "OPEN"
+                and order.stop_price < new_stop
+            ),
+            key=lambda order: (order.stop_price, order.id),
+        )
+        if not below:
+            return
+        price = _quantize_price(new_stop, self.rules(pair).price_decimals)
+        for order in below:
+            if price <= order.stop_price:
+                continue  # a stop is only ever raised
+            reply = self._post(EDIT_ORDER_PATH, {"order_id": order.id, "stop_price": format(price, "f")})
+            if not _order_ok(reply):
+                raise RuntimeError("coinbase did not edit the strategy's stop")
 
     def order_by_coid(self, coid: str) -> OpenOrder | None:
         ref = self._recent.get(coid)
@@ -1067,6 +1230,19 @@ def _owning_coid(client: str, wanted: set[str]) -> str | None:
     return None
 
 
+def _left_to_sell(order: OpenOrder) -> Decimal:
+    """What a resting order has left to sell: its size less what it executed, or 0 when either cannot be read."""
+    if order.filled_qty is None or not order.filled_qty.is_finite() or not order.qty.is_finite():
+        return Decimal(0)
+    return max(order.qty - order.filled_qty, Decimal(0))
+
+
+def _product_base(product_id: str) -> str | None:
+    """The base currency of a ``BASE-QUOTE`` product id (``BTC`` for ``BTC-USD``), or None for any other id."""
+    base, _, quote = product_id.partition("-")
+    return base if base and quote and "-" not in quote else None
+
+
 def _stop_configured(raw: dict) -> bool:
     """True unless the row's ``order_configuration`` is readable and names no stop.
 
@@ -1174,6 +1350,12 @@ def _extract_order_id(resp: Any) -> str:
 
 
 def _parse_coinbase_balances(payload: Any) -> list[Balance]:
+    """Each List Accounts account as a ``Balance``: ``available_balance`` is free and ``hold`` is locked.
+
+    An account without a readable ``available_balance`` is left out. A
+    ``hold`` that is missing, cannot be read, is not finite or is negative is
+    0: nothing counts as held unless Coinbase says it is.
+    """
     accounts = payload.get("accounts") if isinstance(payload, dict) else None
     if not isinstance(accounts, list):
         return []
@@ -1185,7 +1367,11 @@ def _parse_coinbase_balances(payload: Any) -> list[Balance]:
         free = _optional_decimal(balance.get("value") if isinstance(balance, dict) else None)
         if free is None:
             continue
-        out.append(Balance(asset=str(raw.get("currency", "")), free=free))
+        hold = raw.get("hold")
+        locked = _optional_decimal(hold.get("value") if isinstance(hold, dict) else None)
+        if locked is None or not locked.is_finite() or locked < 0:
+            locked = Decimal(0)
+        out.append(Balance(asset=str(raw.get("currency", "")), free=free, locked=locked))
     return out
 
 
