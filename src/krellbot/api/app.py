@@ -2393,6 +2393,27 @@ def create_app(
                 },
                 status_code=403,
             )
+        if command == "live.disarm":
+            # Run's Stop on a live arm: the engine removes the stored live
+            # record as ``run.disarm_pack`` does, under the venue's tick lock,
+            # and sends nothing to the venue. The stored record's mode decides;
+            # the payload's ``mode`` is never read. Not gated by the release
+            # policy or the kill switch: stopping trades nothing, and a build
+            # that cannot manage the home's live state refuses in the engine.
+            from krellbot.application.paper import stop_live_run
+
+            venue = inner.get("venue")
+            pair = inner.get("pair")
+            if not isinstance(venue, str) or not venue or not isinstance(pair, str) or not pair:
+                return JSONResponse({"detail": "invalid body"}, status_code=400)
+            stopped = await asyncio.to_thread(
+                stop_live_run,
+                s.home,
+                venue=venue,
+                pair=pair,
+                correlation_id=correlation_id if isinstance(correlation_id, str) else "",
+            )
+            return JSONResponse(stopped.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})
         if command.startswith("live."):
             return JSONResponse({"detail": "live orders are disabled"}, status_code=403)
         if inner.get("mode") == "live":
