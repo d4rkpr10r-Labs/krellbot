@@ -65,12 +65,13 @@ function restoredLines(arm: RestoredHomeArm, venueLabel: string): string[] {
   } else if (unknown === 0) {
     lines.push("No order with an unknown outcome.");
   } else {
-    // Only a live tick asks the exchange, and none runs while the kill switch is engaged: say when, as the
-    // run's own message does, because this is read before the release too.
+    // Only a live tick asks the exchange, and none runs while the kill switch is engaged or until a live grant is
+    // typed after the restore: say when, as the run's own message does, because this is read before then too.
     const them = plural(unknown, "it", "them");
     lines.push(
       `${unknown} ${plural(unknown, "order", "orders")} with an unknown outcome. Krellbot never sends ${them} ` +
-        `again. When the kill switch is released and live ticks run, each tick asks ${venueLabel} about ${them}.`,
+        "again. When the kill switch is released and a live grant for this market has been typed since the " +
+        `restore, each live tick asks ${venueLabel} about ${them}.`,
     );
   }
   return lines;

@@ -158,8 +158,8 @@ describe("RestoredHomePanel", () => {
     );
     const restored = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-restored");
     expect(restored.textContent).toContain(
-      "2 orders with an unknown outcome. Krellbot never sends them again. When the kill switch is released and " +
-        "live ticks run, each tick asks Kraken about them.",
+      "2 orders with an unknown outcome. Krellbot never sends them again. When the kill switch is released and a " +
+        "live grant for this market has been typed since the restore, each live tick asks Kraken about them.",
     );
     const venue = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-venue");
     expect(venue.textContent).toContain("This run's stops were not read.");
@@ -172,8 +172,8 @@ describe("RestoredHomePanel", () => {
   it("says a restored buy the exchange has not answered for waits for its answer", async () => {
     const unanswered =
       "An order in the restored records has an unknown outcome. Krellbot never sends it again. When the kill " +
-      "switch is released and live ticks run on this exchange, each tick asks the exchange for that order's own " +
-      "record, and the comparison runs again once the exchange answers.";
+      "switch is released and a live grant for this market has been typed since the restore, each live tick asks " +
+      "the exchange for that order's own record, and the comparison runs again once the exchange answers.";
     const waiting = held({
       message: HELD_MESSAGE,
       arms: [
@@ -193,8 +193,8 @@ describe("RestoredHomePanel", () => {
     expect(within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-message").textContent).toBe(unanswered);
     const restored = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-restored");
     expect(restored.textContent).toContain(
-      "1 order with an unknown outcome. Krellbot never sends it again. When the kill switch is released and live " +
-        "ticks run, each tick asks Kraken about it.",
+      "1 order with an unknown outcome. Krellbot never sends it again. When the kill switch is released and a live " +
+        "grant for this market has been typed since the restore, each live tick asks Kraken about it.",
     );
     expect(within(block).queryByRole("button", { name: /Confirm/ })).toBeNull();
     expect(fake.confirmRestoredHome).not.toHaveBeenCalled();

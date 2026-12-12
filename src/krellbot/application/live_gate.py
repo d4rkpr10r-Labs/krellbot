@@ -227,6 +227,16 @@ def kill_path(home: Path) -> Path:
     return Path(home) / "run" / KILL_FILE
 
 
+def _restore_hold_file_name(venue: str) -> str:
+    """The name of ``venue``'s restore hold file, worked out from the name alone: nothing is read or resolved."""
+    if _RESTORE_HOLD_VENUE_RE.fullmatch(venue) is not None:
+        name = venue
+    else:
+        # For every name UTF-8 can spell, ``surrogatepass`` gives its UTF-8 bytes, so its digest is unchanged.
+        name = "~" + hashlib.sha256(venue.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    return f"{_RESTORE_HOLD_PREFIX}{name}{_RESTORE_HOLD_SUFFIX}"
+
+
 def restore_hold_path(home: Path, venue: str) -> Path:
     """Path to ``venue``'s restore hold: named for the venue, or for its digest when the name is unusual.
 
@@ -236,14 +246,9 @@ def restore_hold_path(home: Path, venue: str) -> Path:
     cannot spell, by the bytes ``surrogatepass`` gives it). The folder is
     ``<home>/run`` with its links resolved, so the path names the same file
     as ``<home>/run/<name>``. ``ValueError`` if the name were ever not one
-    segment in that folder.
+    segment in that folder; ``OSError`` when the folder cannot be resolved.
     """
-    if _RESTORE_HOLD_VENUE_RE.fullmatch(venue) is not None:
-        name = venue
-    else:
-        # For every name UTF-8 can spell, ``surrogatepass`` gives its UTF-8 bytes, so its digest is unchanged.
-        name = "~" + hashlib.sha256(venue.encode("utf-8", "surrogatepass")).hexdigest()[:24]
-    file_name = f"{_RESTORE_HOLD_PREFIX}{name}{_RESTORE_HOLD_SUFFIX}"
+    file_name = _restore_hold_file_name(venue)
     # CodeQL-recognized sanitizers, as in ``application.packs._open_under_dir``:
     # basename strips directory components, and a name it changes is refused;
     # then the normalized path must lie inside the resolved run folder.
@@ -862,7 +867,9 @@ def restore_holds(home: Path) -> list[RestoreHold]:
             except OSError:
                 parsed = None
             venue = parsed.venue if parsed is not None else None
-            if venue is None or restore_hold_path(home, venue).name != name:
+            # By name alone: only ``restore_hold`` resolves the folder, and it reads an error there as it
+            # reads one opening the file.
+            if venue is None or _restore_hold_file_name(venue) != name:
                 continue
         hold = restore_hold(home, venue)
         if hold is not None:

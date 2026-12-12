@@ -794,6 +794,127 @@ def test_a_restore_that_cannot_record_its_progress_drops_the_grant_first_and_tri
     assert venue.sent() == [], "the stale restored record never sells or re-places a stop"
 
 
+def test_a_restore_that_can_neither_record_its_progress_nor_drop_the_saved_grant_still_tries_every_hold(
+    tmp_path_factory, monkeypatch
+):
+    # The archive carries the saved grant, as an older build's could.
+    monkeypatch.setattr(home_backup, "EXCLUDE", ())
+    source = _saved_home(
+        tmp_path_factory,
+        monkeypatch,
+        arms=[lambda d: _arm(d, venue=KRAKEN)],
+        records=[_entry_record(venue=KRAKEN)],
+        setup=lambda d: write_grant(d, venue=KRAKEN, pair=KRAKEN_PAIR),
+    )
+    archive, restored = _archive(source, tmp_path_factory)
+    unlink = Path.unlink
+
+    def grant_stays(path: Path, *args, **kwargs) -> None:
+        if path.name == live_gate.AUTH_FILE:
+            raise PermissionError(f"{path.name} could not be removed")
+        unlink(path, *args, **kwargs)
+
+    # Neither can the fence's record be written nor the saved grant removed.
+    with monkeypatch.context() as failing:
+        _refuse_writes(failing, live_gate.RESTORE_FENCE_FILE)
+        failing.setattr(Path, "unlink", grant_stays)
+        with pytest.raises(OSError, match=live_gate.RESTORE_FENCE_FILE):
+            home_backup.restore(archive, restored)
+    monkeypatch.setenv("KRELLBOT_HOME", str(restored))
+
+    assert live_gate.kill_state(restored).reason == live_gate.RESTORE_FENCE_REASON
+    assert live_gate.auth_path(restored).exists(), "the saved grant could not be removed"
+    hold = _hold(restored, KRAKEN)
+    assert hold is not None and hold.journal is not None, "the holds are tried all the same"
+    live_gate.release_kill(restored)
+    _live(restored, monkeypatch, venue=KRAKEN)
+    refused = live_gate.check_live_send(restored, venue=KRAKEN, pair=KRAKEN_PAIR)
+    assert (refused.ok, refused.code) == (False, live_gate.CODE_RESTORE_UNCONFIRMED)
+    # After the save, the run's stop sold its position: the account holds 5 of the person's own coins.
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED)
+    for bars in (HOLD, EXIT):
+        assert _tick(restored, KRAKEN, venue, bars) == 0
+    assert venue.sent() == [], "the stale restored record never sells or re-places a stop"
+
+
+def test_a_restore_that_cannot_record_its_progress_keeps_the_archives_hold_where_its_own_cannot_be_written(
+    tmp_path_factory, monkeypatch
+):
+    # The archive is itself a restored home, saved before the person confirmed it.
+    carried = live_gate.RestoreHold(venue=KRAKEN, engaged_at=1, journal=None)
+    source = _saved_home(
+        tmp_path_factory,
+        monkeypatch,
+        arms=[lambda d: _arm(d, venue=KRAKEN)],
+        records=[_entry_record(venue=KRAKEN)],
+        setup=lambda d: live_gate.write_restore_hold(d, carried),
+    )
+    archive, restored = _archive(source, tmp_path_factory)
+
+    # Neither the fence's record nor Kraken's new hold can be written.
+    with monkeypatch.context() as failing:
+        _refuse_writes(failing, live_gate.RESTORE_FENCE_FILE, live_gate.restore_hold_path(restored, KRAKEN).name)
+        with pytest.raises(OSError, match=live_gate.RESTORE_FENCE_FILE):
+            home_backup.restore(archive, restored)
+    monkeypatch.setenv("KRELLBOT_HOME", str(restored))
+
+    assert _hold(restored, KRAKEN) == carried, "nothing will finish this fence, so no hold is removed"
+    live_gate.release_kill(restored)
+    _live(restored, monkeypatch, venue=KRAKEN)
+    refused = live_gate.check_live_send(restored, venue=KRAKEN, pair=KRAKEN_PAIR)
+    assert (refused.ok, refused.code) == (False, live_gate.CODE_RESTORE_UNCONFIRMED)
+    # After the save, the run's stop sold its position: the account holds 5 of the person's own coins.
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED)
+    for bars in (HOLD, EXIT):
+        assert _tick(restored, KRAKEN, venue, bars) == 0
+    assert venue.sent() == [], "the archive's hold keeps the stale restored record from selling"
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        pytest.param(None, id="not a file"),
+        pytest.param(b"\xff\xfe{}", id="not UTF-8"),
+        pytest.param(b'{"armed": [{"cap": "lots"}]}', id="a number that is not one"),
+        pytest.param(b'{"armed": ' + b"[" * 200_000 + b"]" * 200_000 + b"}", id="nested too deep to read"),
+    ],
+)
+def test_a_restore_that_cannot_record_its_progress_or_then_read_its_config_raises_the_records_error(
+    damaged, tmp_path_factory, monkeypatch
+):
+    carried = live_gate.RestoreHold(venue=KRAKEN, engaged_at=1, journal=None)
+    source = _saved_home(
+        tmp_path_factory,
+        monkeypatch,
+        arms=[lambda d: _arm(d, venue=KRAKEN), lambda d: _arm(d, venue=COINBASE)],
+        records=[_entry_record(venue=KRAKEN)],
+        setup=lambda d: live_gate.write_restore_hold(d, carried),
+    )
+    archive, restored = _archive(source, tmp_path_factory)
+    write = live_gate.atomic_write
+
+    def failing_disk(path: Path, data: bytes, *args, **kwargs) -> None:
+        # The fence's record cannot be written, and by then the config cannot be read either.
+        if Path(path).name == live_gate.RESTORE_FENCE_FILE:
+            config = restored / "config.json"
+            config.unlink()
+            if damaged is None:
+                config.mkdir()
+            else:
+                config.write_bytes(damaged)
+            raise PermissionError(f"{live_gate.RESTORE_FENCE_FILE} could not be written")
+        write(path, data, *args, **kwargs)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(live_gate, "atomic_write", failing_disk)
+        with pytest.raises(OSError, match=live_gate.RESTORE_FENCE_FILE):
+            home_backup.restore(archive, restored)
+
+    assert live_gate.kill_state(restored).reason == live_gate.RESTORE_FENCE_REASON
+    assert not live_gate.restore_fence_path(restored).exists()
+    assert live_gate.restore_holds(restored) == [carried], "every hold stays as the archive carried it"
+
+
 @pytest.mark.parametrize(
     ("damaged", "error"),
     [
@@ -1006,6 +1127,31 @@ def test_a_run_folder_that_resolves_to_a_file_system_root_still_names_its_restor
     for path in paths:
         assert path.parent == Path(root)
         assert path.name.startswith("restore-hold-")
+
+
+def test_a_run_folder_that_cannot_be_resolved_reads_each_restore_hold_as_held(home, monkeypatch):
+    venues = (KRAKEN, "Kraken Pro")  # one hold named for its venue, one for the venue's digest
+    for venue in venues:
+        live_gate.write_restore_hold(home, live_gate.RestoreHold(venue=venue, engaged_at=SAVED_AT, journal=()))
+
+    def unresolvable(path, *args, **kwargs):
+        raise OSError("the run folder could not be resolved")
+
+    # As on a network home the file system cannot resolve right now; only the holds are touched inside this block.
+    with monkeypatch.context() as failing:
+        failing.setattr(os.path, "realpath", unresolvable)
+        listed = live_gate.restore_holds(home)
+        one_by_one = [live_gate.restore_hold(home, venue) for venue in venues]
+        with pytest.raises(OSError):  # a hold is written only into the folder as resolved
+            live_gate.write_restore_hold(home, live_gate.RestoreHold(venue=KRAKEN, engaged_at=NOW, journal=()))
+        live_gate.clear_restore_holds(home)
+
+    def unreadable(venue: str):
+        return live_gate.RestoreHold(venue=venue, engaged_at=None, journal=None, unreadable=True)
+
+    assert listed == [unreadable(venue) for venue in sorted(venues)], "held, never left out"
+    assert one_by_one == [unreadable(venue) for venue in venues]
+    assert not list((home / "run").glob("restore-hold-*")), "every hold is removed, readable or not"
 
 
 # ---- entries wait for the person ----------------------------------------------------------
@@ -1341,8 +1487,8 @@ def test_unknown_outcomes_in_the_restored_outbox_are_reconciled_never_resent(tmp
 LOST_BUY = _coid("entry", H, venue=KRAKEN, pair=KRAKEN_PAIR)
 UNANSWERED_MESSAGE = (
     "An order in the restored records has an unknown outcome. Krellbot never sends it again. When the kill switch "
-    "is released and live ticks run on this exchange, each tick asks the exchange for that order's own record, and "
-    "the comparison runs again once the exchange answers."
+    "is released and a live grant for this market has been typed since the restore, each live tick asks the "
+    "exchange for that order's own record, and the comparison runs again once the exchange answers."
 )
 UNPROTECTED_MESSAGE = (
     "The exchange has answered: this run's buy, not yet settled in the restored records, filled 5. "
@@ -1359,9 +1505,9 @@ UNPROTECTED_MESSAGE = (
 )
 SETTLING_MESSAGE = (
     "The exchange has answered: this run's buy, not yet settled in the restored records, filled 5. "
-    "A stop rests on this market now, so when the kill switch is released and live ticks run on this exchange, the "
-    "next tick settles the buy from the exchange's record. Krellbot never sends it again, and the comparison runs "
-    "again once it is settled."
+    "A stop rests on this market now, so when the kill switch is released and a live grant for this market has "
+    "been typed since the restore, the next live tick settles the buy from the exchange's record. Krellbot never "
+    "sends it again, and the comparison runs again once it is settled."
 )
 
 
@@ -1543,9 +1689,9 @@ def test_restored_buys_that_filled_are_told_together():
     assert (settling.agrees, settling.code) == (False, None)
     assert settling.message == (
         "The exchange has answered: this run's 2 buys, not yet settled in the restored records, filled 5 in all. "
-        "A stop rests on this market now, so when the kill switch is released and live ticks run on this exchange, "
-        "the next tick settles the buys from the exchange's records. Krellbot never sends them again, and the "
-        "comparison runs again once they are settled."
+        "A stop rests on this market now, so when the kill switch is released and a live grant for this market has "
+        "been typed since the restore, the next live tick settles the buys from the exchange's records. Krellbot "
+        "never sends them again, and the comparison runs again once they are settled."
     )
 
 
