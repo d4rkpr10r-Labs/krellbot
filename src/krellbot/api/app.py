@@ -79,6 +79,7 @@ from krellbot.api.security import (
     reconnect_redeem_path,
 )
 from krellbot.api.tailnet import REMOTE_SCOPES, TailnetAccess, read_remote_scope, write_remote_scope
+from krellbot.application import accounts as accounts_app
 from krellbot.application import alerts as alerts_app
 from krellbot.application import live_gate, live_guardrails
 from krellbot.application import operations as operations_view_app
@@ -6142,6 +6143,59 @@ def create_app(
             status_code=403,
             headers={"Cache-Control": "no-store"},
         )
+
+    # ---- accounts overview (M32.8) -----------------------------------------
+
+    @app.get("/api/v1/accounts")
+    async def accounts_get(request: Request) -> Response:
+        """Return one account per venue: key stored, paper cash, armed runs, last market check (M32.8).
+
+        Same session gate as ``GET /api/v1/paper/status`` (``_gate_get``):
+        session cookie + loopback Origin + loopback Host, no CSRF. One row per
+        venue in the venue capability matrix, composed by
+        ``application.accounts``. Whether a key is stored is read through the
+        keys status path without its balance read: yes or no, never the key,
+        no venue built, nothing signed, no network. Paper cash is exact
+        decimal text; no live balance is read. Off the event loop: it opens
+        the keychain and reads the config, the paper wallets and the journal.
+        A damaged ``config.json`` answers 409 and any other failure 500, each
+        with a fixed message, never its text. Read-only.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        try:
+            body = await asyncio.to_thread(
+                accounts_app.build_accounts_overview,
+                s.home,
+                keys_venues=KEYS_VENUES,
+                get_keyring=_keys_keyring,
+                now=_app_now(s),
+            )
+        except accounts_app.AccountsConfigUnreadable:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": accounts_app.CODE_ACCOUNTS_CONFIG_UNREADABLE,
+                    "message": accounts_app.ACCOUNTS_CONFIG_UNREADABLE_MESSAGE,
+                },
+                status_code=409,
+                headers={"Cache-Control": "no-store"},
+            )
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": accounts_app.CODE_ACCOUNTS_UNAVAILABLE,
+                    "message": accounts_app.ACCOUNTS_UNAVAILABLE_MESSAGE,
+                },
+                status_code=500,
+                headers={"Cache-Control": "no-store"},
+            )
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
     # ---- AI connections (M38.12) ---------------------------------------
     #
