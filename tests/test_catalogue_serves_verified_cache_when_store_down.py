@@ -657,6 +657,18 @@ def test_a_verified_answer_the_cache_cannot_hold_serves_the_kept_copy(home, trus
     assert _snapshot(_kept_files(home)) == files
 
 
+def test_a_verified_answer_with_no_copy_and_a_full_disk_is_unreachable(home, trusted, monkeypatch) -> None:
+    store = _FakeStore(trusted.envelope(CATALOGUE_V1))
+    app, headers = _app_with(home, store)
+    cache = kb_license.catalogue_cache_path(home)
+    _fail_writes_to(monkeypatch, cache.name)
+
+    assert _get(app, headers) == (502, {"detail": "catalogue unreachable"})
+    assert store.calls == 1
+    assert not cache.exists()
+    assert not _envelope_file(home).exists()
+
+
 def test_a_verified_answer_is_served_fresh_when_only_its_envelope_cannot_be_kept(
     home, trusted, monkeypatch, caplog
 ) -> None:

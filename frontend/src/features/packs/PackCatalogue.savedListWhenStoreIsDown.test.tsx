@@ -163,6 +163,7 @@ describe("Packs says when the list it shows is the one Krellbot saved", () => {
     { label: "no time", verified_at: null },
     { label: "a time that is not a date", verified_at: "yesterday" },
     { label: "an empty time", verified_at: "" },
+    { label: "the Unix epoch", verified_at: "1970-01-01T00:00:00Z" },
     { label: "a time later than now", verified_at: "2027-01-20T12:00:01Z" },
     { label: "a time years ahead", verified_at: "2100-01-01T00:00:00Z" },
   ])("says earlier, with no date, when the engine sent $label", async ({ verified_at }) => {
