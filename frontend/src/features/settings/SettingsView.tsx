@@ -7,6 +7,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import type { VersionClient } from "../../api/version";
+import { useVenueMatrixRead, venueNameOrId, type VenueMatrixRead } from "../../api/venueNames";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import type { ReconnectIssue } from "../../session";
 import { AboutPanel } from "../../shell/AboutPanel";
@@ -64,11 +65,6 @@ type TelemetryReading = "checking" | "on" | "off" | "unavailable";
 
 /** Venues with an Exchange keys form; always listed on the local-control card. */
 const KEY_FORM_VENUES: ReadonlyArray<string> = ["kraken", "coinbase"];
-
-const VENUE_LABELS: Readonly<Record<string, string>> = {
-  kraken: "Kraken",
-  coinbase: "Coinbase",
-};
 
 const CREDENTIAL_SOURCE_COPY: Readonly<Record<CredentialSource, string>> = {
   keychain: "OS keychain",
@@ -923,16 +919,13 @@ function isLoopbackAddress(address: string): boolean {
   );
 }
 
-function venueLabel(venue: string): string {
-  return VENUE_LABELS[venue] ?? venue;
-}
-
 function overrideWarnings(
   sources: Readonly<Record<string, CredentialSource>>,
+  read: VenueMatrixRead,
 ): string[] {
   const lines: string[] = [];
   for (const venue of Object.keys(sources).sort()) {
-    const label = venueLabel(venue);
+    const label = venueNameOrId(venue, read);
     const ven = venue.toUpperCase();
     if (sources[venue] === "env_override") {
       lines.push(
@@ -967,6 +960,8 @@ function LocalControlCard({
   remoteScopeBusy?: boolean;
   remoteScopeError?: string | null;
 }): JSX.Element {
+  // Venue names come from the engine's venue matrix; render again when its read changes.
+  const venueMatrix = useVenueMatrixRead();
   const view = trust.status === "ready" ? trust.view : null;
   const missing = trust.status === "loading" ? "checking…" : "unavailable";
   const snap = view?.trust ?? null;
@@ -981,7 +976,7 @@ function LocalControlCard({
       )
       .sort(),
   ];
-  const warnings = sources ? overrideWarnings(sources) : [];
+  const warnings = sources ? overrideWarnings(sources, venueMatrix) : [];
 
   let homeMode = missing;
   if (snap) {
@@ -1129,7 +1124,7 @@ function LocalControlCard({
             className="kbot-settings__card-copy"
             data-testid={`settings-local-control-source-${venue}`}
           >
-            <strong>{venueLabel(venue)} keys:</strong>{" "}
+            <strong>{venueNameOrId(venue, venueMatrix)} keys:</strong>{" "}
             {kind ? CREDENTIAL_SOURCE_COPY[kind] : missing}
           </p>
         );

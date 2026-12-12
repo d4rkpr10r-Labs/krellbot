@@ -1,4 +1,6 @@
 import { useMemo, type ChangeEvent, type JSX } from "react";
+import { useVenueMatrixRead, venueNameOrId, type VenueMatrixRead } from "../../api/venueNames";
+import { QUALIFIED_LIVE_VENUES } from "../../markets/qualifiedLiveVenues";
 import { paperPairOptions } from "../paper/marketAvailability";
 import "./OwnedStrategyForm.signal.css";
 import {
@@ -73,32 +75,15 @@ const RECIPE_LABELS: Record<RecipeName, string> = {
   ma_cross: "Two-average crossover (fast vs slow)",
 };
 
-const VENUE_LABELS: Record<Venue, string> = {
-  kraken: "Kraken",
-  coinbase: "Coinbase",
-  binance: "Binance (paper)",
-  gate: "Gate (paper)",
-  pionex: "Pionex (paper)",
-  okx: "OKX (paper)",
-  bybit: "Bybit (paper)",
-  kucoin: "KuCoin (paper)",
-  ourbit: "Ourbit (paper)",
-  toobit: "Toobit (paper)",
-  xt: "XT (paper)",
-  mexc: "MEXC (paper)",
-  deepcoin: "Deepcoin (paper)",
-  lbank: "LBank (paper)",
-  bitget: "Bitget (paper)",
-  htx: "HTX (paper)",
-  btcc: "BTCC (paper)",
-  cryptocom: "Crypto.com (paper)",
-  binanceus: "Binance.US (paper)",
-  phemex: "Phemex (paper)",
-  bingx: "BingX (paper)",
-  coinex: "CoinEx (paper)",
-  bitmart: "BitMart (paper)",
-  weex: "WEEX (paper)",
-};
+/**
+ * A venue's option: its name from the engine's venue matrix
+ * (`api/venueNames`), marked "(paper)" unless it is one of this build's
+ * live venues (`QUALIFIED_LIVE_VENUES`).
+ */
+function venueLabel(venue: Venue, read: VenueMatrixRead): string {
+  const name = venueNameOrId(venue, read);
+  return (QUALIFIED_LIVE_VENUES as readonly string[]).includes(venue) ? name : `${name} (paper)`;
+}
 
 const STOP_KIND_LABELS: Record<StopKind, string> = {
   pct: "Percentage stop",
@@ -203,6 +188,8 @@ export function OwnedStrategyForm({
   onStateChange,
   onApply,
 }: OwnedStrategyFormProps): JSX.Element {
+  // Venue names come from the engine's venue matrix; render again when its read changes.
+  const venueMatrix = useVenueMatrixRead();
   const problemList = useMemo(() => problemsFor(state), [state]);
 
   const update = (patch: Partial<OwnedStrategyFormState>): void => {
@@ -347,7 +334,7 @@ export function OwnedStrategyForm({
             >
               {VENUES.map((venue) => (
                 <option key={venue} value={venue}>
-                  {VENUE_LABELS[venue]}
+                  {venueLabel(venue, venueMatrix)}
                 </option>
               ))}
             </select>
@@ -376,7 +363,7 @@ export function OwnedStrategyForm({
             >
               {VENUES.map((venue) => (
                 <option key={venue} value={venue}>
-                  {VENUE_LABELS[venue]}
+                  {venueLabel(venue, venueMatrix)}
                 </option>
               ))}
             </select>

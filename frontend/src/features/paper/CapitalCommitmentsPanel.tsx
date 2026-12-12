@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type JSX, type RefObject } from "react";
 import "./CapitalCommitmentsPanel.signal.css";
+import { useVenueMatrixRead, venueNameOrId } from "../../api/venueNames";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { exactTitle, formatMoney, formatWholeOrCents } from "../../components/format/decimalFormat";
 import {
@@ -46,33 +47,6 @@ const LOADING_TEXT = "Loading paper cash…";
 const ERROR_TEXT = "Could not load paper cash. Check the workstation is running.";
 const CONFIG_UNREADABLE_TEXT = "The run config can't be read, so nothing can be counted.";
 
-const VENUE_NAMES: Readonly<Record<string, string>> = {
-  kraken: "Kraken",
-  coinbase: "Coinbase",
-  binance: "Binance",
-  gate: "Gate",
-  pionex: "Pionex",
-  okx: "OKX",
-  bybit: "Bybit",
-  kucoin: "KuCoin",
-  ourbit: "Ourbit",
-  toobit: "Toobit",
-  xt: "XT",
-  mexc: "MEXC",
-  deepcoin: "Deepcoin",
-  lbank: "LBank",
-  bitget: "Bitget",
-  htx: "HTX",
-  btcc: "BTCC",
-  cryptocom: "Crypto.com",
-  binanceus: "Binance.US",
-  phemex: "Phemex",
-  bingx: "BingX",
-  coinex: "CoinEx",
-  bitmart: "BitMart",
-  weex: "WEEX",
-};
-
 /** Whether a run counts against its wallet's free cash, and why not, in plain words. */
 const NEXT_BUY: Readonly<Record<string, string>> = {
   can_buy: "Counted: it holds nothing, and its new buys aren't paused or closed.",
@@ -94,10 +68,6 @@ const SKIPPED_BECAUSE: Readonly<Record<string, string>> = {
   cap_not_usable: "its percent isn't above 0 and at most 100",
   starting_cash_not_usable: "its starting cash isn't a positive amount",
 };
-
-function venueName(venue: string): string {
-  return Object.hasOwn(VENUE_NAMES, venue) ? VENUE_NAMES[venue] : venue;
-}
 
 function Money({ value, code, testId }: { value: string; code: string; testId?: string }): JSX.Element {
   const shown = formatMoney(value, code) ?? value;
@@ -272,13 +242,15 @@ function RunLine({ arm }: { arm: PaperCapitalArm }): JSX.Element {
 }
 
 function Wallet({ wallet, arms }: { wallet: PaperCapitalWallet; arms: PaperCapitalArm[] }): JSX.Element {
+  // The venue's name comes from the engine's venue matrix; render again when its read changes.
+  const venueName = venueNameOrId(wallet.venue, useVenueMatrixRead());
   const runs = wallet.positions
     .map((position) => arms.find((arm) => arm.position === position))
     .filter((arm): arm is PaperCapitalArm => arm !== undefined);
   return (
     <div className="kbot-paper-capital__wallet" data-testid="paper-capital-wallet">
       <h4 className="kbot-paper-capital__wallet-title">
-        {venueName(wallet.venue)} paper wallet, {wallet.quote}
+        {venueName} paper wallet, {wallet.quote}
       </h4>
       <dl className="kbot-paper-capital__figures">
         <div className="kbot-paper-capital__figure">
@@ -293,7 +265,7 @@ function Wallet({ wallet, arms }: { wallet: PaperCapitalWallet; arms: PaperCapit
         </div>
       </dl>
       <ShortfallLine wallet={wallet} />
-      <ol className="kbot-paper-capital__order" aria-label={`${venueName(wallet.venue)} runs, in the order they size`}>
+      <ol className="kbot-paper-capital__order" aria-label={`${venueName} runs, in the order they size`}>
         {runs.map((arm) => (
           <RunLine key={arm.position} arm={arm} />
         ))}

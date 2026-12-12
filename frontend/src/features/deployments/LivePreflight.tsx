@@ -9,6 +9,7 @@ import {
   type JSX,
   type ReactNode,
 } from "react";
+import { useVenueMatrixRead, venueNameOrId } from "../../api/venueNames";
 import {
   QUALIFIED_LIVE_VENUES,
   type QualifiedLiveVenue,
@@ -45,7 +46,6 @@ function isPreflightVenue(value: string): value is PreflightVenue {
 
 type VenueLiveStatus = {
   id: string;
-  name: string;
   /** Display pair; the pair a pack names for this venue stays in a title. */
   market: string;
   packPair: string;
@@ -57,32 +57,33 @@ type VenueLiveStatus = {
  * QUALIFIED_LIVE_VENUES may say "qualified"; every other venue is paper
  * only, and its row says so (M14.7, M23.4). A test pins these rows to the
  * pack format's venue list (`VENUES`), so a new venue can't be left out.
+ * Each venue's name comes from the engine's venue matrix (`api/venueNames`).
  */
 const VENUE_ROWS: ReadonlyArray<Omit<VenueLiveStatus, "qualified">> = [
-  { id: "kraken", name: "Kraken", market: "BTC/USD", packPair: "XXBTZUSD" },
-  { id: "coinbase", name: "Coinbase", market: "BTC/USD", packPair: "BTC-USD" },
-  { id: "binance", name: "Binance", market: "BTC/USDT", packPair: "BTCUSDT" },
-  { id: "gate", name: "Gate", market: "BTC/USDT", packPair: "BTC-USDT" },
-  { id: "pionex", name: "Pionex", market: "BTC/USDT", packPair: "BTC-USDT" },
-  { id: "okx", name: "OKX", market: "BTC/USDT", packPair: "BTC-USDT" },
-  { id: "bybit", name: "Bybit", market: "BTC/USDT", packPair: "BTCUSDT" },
-  { id: "kucoin", name: "KuCoin", market: "BTC/USDT", packPair: "BTC-USDT" },
-  { id: "ourbit", name: "Ourbit", market: "BTC/USDT", packPair: "BTCUSDT" },
-  { id: "toobit", name: "Toobit", market: "BTC/USDT", packPair: "BTCUSDT" },
-  { id: "xt", name: "XT", market: "BTC/USDT", packPair: "BTCUSDT" },
-  { id: "mexc", name: "MEXC", market: "BTC/USDT", packPair: "BTCUSDT" },
-  { id: "deepcoin", name: "Deepcoin", market: "BTC/USDT", packPair: "BTC-USDT" },
-  { id: "lbank", name: "LBank", market: "BTC/USDT", packPair: "BTC-USDT" },
-  { id: "bitget", name: "Bitget", market: "BTC/USDT", packPair: "BTCUSDT" },
-  { id: "htx", name: "HTX", market: "BTC/USDT", packPair: "BTCUSDT" },
-  { id: "btcc", name: "BTCC", market: "BTC/USDT", packPair: "BTCUSDT" },
-  { id: "cryptocom", name: "Crypto.com", market: "BTC/USDT", packPair: "BTC-USDT" },
-  { id: "binanceus", name: "Binance.US", market: "BTC/USD", packPair: "BTCUSD" },
-  { id: "phemex", name: "Phemex", market: "BTC/USDT", packPair: "BTCUSDT" },
-  { id: "bingx", name: "BingX", market: "BTC/USDT", packPair: "BTC-USDT" },
-  { id: "coinex", name: "CoinEx", market: "BTC/USDT", packPair: "BTCUSDT" },
-  { id: "bitmart", name: "BitMart", market: "BTC/USDT", packPair: "BTC-USDT" },
-  { id: "weex", name: "WEEX", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "kraken", market: "BTC/USD", packPair: "XXBTZUSD" },
+  { id: "coinbase", market: "BTC/USD", packPair: "BTC-USD" },
+  { id: "binance", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "gate", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "pionex", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "okx", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "bybit", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "kucoin", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "ourbit", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "toobit", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "xt", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "mexc", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "deepcoin", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "lbank", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "bitget", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "htx", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "btcc", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "cryptocom", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "binanceus", market: "BTC/USD", packPair: "BTCUSD" },
+  { id: "phemex", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "bingx", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "coinex", market: "BTC/USDT", packPair: "BTCUSDT" },
+  { id: "bitmart", market: "BTC/USDT", packPair: "BTC-USDT" },
+  { id: "weex", market: "BTC/USDT", packPair: "BTCUSDT" },
 ];
 
 const VENUE_LIVE_STATUS: ReadonlyArray<VenueLiveStatus> = VENUE_ROWS.map((row) => ({
@@ -325,6 +326,8 @@ export function LivePreflight({ formInPanel = true }: LivePreflightProps): JSX.E
 
 function LivePreflightPanel({ formInPanel }: { formInPanel: boolean }): JSX.Element {
   const releaseText = useReleaseCopy();
+  // Venue names come from the engine's venue matrix; render again when its read changes.
+  const venueMatrix = useVenueMatrixRead();
   const request = useSharedLivePreflightRequest();
   const { result, errorMessage } = request;
 
@@ -372,7 +375,7 @@ function LivePreflightPanel({ formInPanel }: { formInPanel: boolean }): JSX.Elem
         <tbody>
           {VENUE_LIVE_STATUS.map((row) => (
             <tr key={row.id} data-testid={`live-preflight-venue-${row.id}`}>
-              <th scope="row">{row.name}</th>
+              <th scope="row">{venueNameOrId(row.id, venueMatrix)}</th>
               <td>
                 {row.qualified ? (
                   <>

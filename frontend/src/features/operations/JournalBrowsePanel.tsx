@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./JournalBrowsePanel.signal.css";
+import { useVenueMatrixRead } from "../../api/venueNames";
 import type { JournalBrowseQuery, JournalRecordRow, OperationsClient } from "./client";
 import { HELD_BY_KILL_SWITCH, HELD_BY_PAUSE, inLine, refusalHistory } from "../paper/refusalWords";
 import { paperCommandLine, paperCommandTitle } from "./paperCommandLine";
@@ -203,6 +204,8 @@ function rowKey(row: JournalRecordRow, index: number): string {
 }
 
 export function JournalBrowsePanel({ client }: JournalBrowsePanelProps): JSX.Element {
+  // A paper command's line names its venue; render again when the venue matrix's read changes.
+  useVenueMatrixRead();
   const [filter, setFilter] = useState<FilterMode>("tail-5");
   const [modeFilter, setModeFilter] = useState<ExecutionModeFilter>("all");
   const [rows, setRows] = useState<JournalRecordRow[] | null>(null);

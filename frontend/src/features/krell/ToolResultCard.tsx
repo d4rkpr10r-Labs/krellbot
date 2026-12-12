@@ -23,6 +23,7 @@
  * the Armed card stay visible on their own.
  */
 import { useId, useState, type JSX, type ReactNode } from "react";
+import { useVenueMatrixRead } from "../../api/venueNames";
 import type { KrellToolResult } from "./client";
 import { UNCLEAR_OUTCOME } from "./ConfirmCard";
 import type { KrellItem } from "./KrellConversationProvider";
@@ -434,6 +435,8 @@ function RefusalDetails({ code, message }: { code: string; message: string }): J
 
 /** One call as a card of its own. */
 export function ToolResultCard({ name, result, ended = false, asked }: ToolResultCardProps): JSX.Element {
+  // A line may name a venue; render again when the venue matrix's read changes.
+  useVenueMatrixRead();
   const kind = kindOf({ key: "", name, result, ended });
   const labels = labelsOf([result]);
   if (result === null) {
@@ -499,6 +502,8 @@ export function ToolResultCard({ name, result, ended = false, asked }: ToolResul
 
 /** "3 steps" over its pills; the one line per step is shown on request. */
 function StepGroup({ steps }: { steps: ToolStep[] }): JSX.Element {
+  // A step's line may name a venue; render again when the venue matrix's read changes.
+  useVenueMatrixRead();
   const [open, setOpen] = useState(false);
   const listId = useId();
   const results = steps.map((step) => step.result);
