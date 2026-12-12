@@ -608,15 +608,16 @@ describe("Operations opens Unresolved orders while a stop cancel holds a run", (
   );
 });
 
-// A sale a check holds is what the stop's record showed beyond what the journal recorded,
-// whether or not the exchange lists its fill yet: Unresolved orders says what the answer says.
-// Only a tick that reads a new bar records a listed fill, so the person waits for the
-// strategy's next bar and two ticks, which they can see, before confirming.
+// Exchange fills may arrive after the hold appears. Time alone cannot settle it.
 const STOP_HOLD_HELP_TEXT =
-  "Krellbot cancelled this strategy's stop to exit or close, or started to. The stop's own order record at the exchange showed it had already sold the quantity below, beyond what Krellbot had recorded from exchange fills, so Krellbot holds it here. If the exchange lists that sale's fill, the next tick that reads a new bar for this strategy records it, and this hold leaves the list by itself on the tick after that. A tick that reads no new bar for this strategy does not record it, so for a strategy on daily bars this can take more than a day. Confirm the sale here only if it is still listed after this strategy's next bar has closed and two ticks have run since. Until this hold is settled, new buys on this exchange wait, and so do this strategy's exits, Close, stop repair and stop raises. Nothing is sent to the exchange.";
+  "Krellbot cancelled this strategy's stop or started to cancel it. The exchange reported a sale. " +
+  "A hold that remains after waiting does not prove a sale needs confirmation. A check can fail or a fill can arrive late. " +
+  "Before confirming, compare the quantity sold in the exchange order history with the quantity already recorded in the journal for this stop. " +
+  "If you cannot reconcile them, leave the hold alone. Counting the same sale twice would reduce the recorded position twice. " +
+  "Until this hold is settled, new buys on this exchange wait, and so do this strategy's exits, Close, stop repair and stop raises. Nothing is sent to the exchange.";
 
 describe("Unresolved orders words a held stop sale as the check's answer does", () => {
-  it("never says no fill lists the sale, and says to confirm only after the strategy's next bar and two ticks", async () => {
+  it("asks for both quantities and warns against relying on elapsed time", async () => {
     const hold = "9d2e7c1a0b3f5e8d42";
     const row: UnresolvedOrderRow = {
       client_order_id: hold,
@@ -630,6 +631,8 @@ describe("Unresolved orders words a held stop sale as the check's answer does", 
     const form = await screen.findByTestId("ops-unresolved-resolve-form");
     expect(within(form).getByText(STOP_HOLD_HELP_TEXT)).toBeTruthy();
     expect(form.textContent).not.toContain("no exchange fill lists");
+    expect(form.textContent).not.toContain("two ticks");
+    expect(form.textContent).toContain("deducts only the part it has not already recorded");
     expect(client.resolveOrder).not.toHaveBeenCalled();
   });
 });

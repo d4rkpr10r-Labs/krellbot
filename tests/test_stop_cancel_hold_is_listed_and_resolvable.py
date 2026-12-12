@@ -89,22 +89,16 @@ HOLDS_PATH = "/api/v1/operations/stop-cancel-holds"
 CANARY = "CANARY-stop-cancel-secret"
 HELD = "stop_cancel_held"
 
-# What an answer that held a sale says about a listed fill: only a tick that reads a new bar for
-# the run records it (``run.tick`` skips a run whose latest bar it has journaled), so the person
-# waits for the run's next bar and two ticks, which they can see, before confirming.
-SALE_RECORDED_ON_A_NEW_BAR = (
-    "If the exchange lists the sale's fill, the run records it on its next tick that reads a new bar, and the hold "
-    "leaves Unresolved orders by itself on the tick after that. A tick that reads no new bar for the run does not "
-    "record it, so for a run on daily bars this can take more than a day."
-)
-CONFIRM_ONLY_AFTER_A_NEW_BAR = (
-    "Confirm the sale there only if it is still listed after the run's next bar has closed and two ticks have run "
-    "since."
-)
-CONFIRM_A_HELD_SALE_ONLY_AFTER_A_NEW_BAR = (
-    "Confirm a held sale there only if it is still listed after the run's next bar has closed and two ticks have run "
-    "since"
-)
+
+def _assert_sale_guidance(message: str) -> None:
+    assert "A hold that remains after waiting does not prove a sale needs confirmation." in message
+    assert "A check can fail or a fill can arrive late." in message
+    assert "compare the quantity sold in the exchange order history" in message
+    assert "quantity already recorded in the journal for this stop" in message
+    assert "If you cannot reconcile them, leave the hold alone." in message
+    assert "Counting the same sale twice" in message
+    assert "two ticks" not in message and "next bar" not in message
+
 
 # Every private call the Kraken adapter makes that only reads; anything else it posts changes orders.
 KRAKEN_READS = {"Balance", "OpenOrders", "ClosedOrders", "TradesHistory", "QueryOrders", "GetApiKeyInfo"}
@@ -607,13 +601,7 @@ def test_a_stop_that_filled_in_full_is_held_until_its_listed_fill_settles_it(liv
 
 
 @VENUES
-def test_the_answer_for_a_sale_the_venue_lists_says_which_tick_records_it_and_when_to_confirm(live_env, venue):
-    """The venue lists the stop's fill: the answer never says no fill lists it, and following it holds nothing twice.
-
-    The hold is what the journal has not debited yet. Only the run's next tick that reads a new bar
-    debits the listed fill, and the tick after that settles the hold by it, so once the run's next
-    bar has closed and two ticks have run, as the answer says to wait, nothing is left to confirm.
-    """
+def test_a_listed_sale_can_settle_without_operator_confirmation(live_env, venue):
     live = _live(live_env, venue)
     live.only_the_arms_stop_rests()
     _plant(live_env, _identity(live), live.arm_cancel_ids())
@@ -627,8 +615,7 @@ def test_the_answer_for_a_sale_the_venue_lists_says_which_tick_records_it_and_wh
     hold = _held_for(live_env, live.qty)
     assert "no fill lists" not in result.message
     assert "let a tick run" not in result.message
-    assert SALE_RECORDED_ON_A_NEW_BAR in result.message
-    assert CONFIRM_ONLY_AFTER_A_NEW_BAR in result.message
+    _assert_sale_guidance(result.message)
 
     assert live.tick(AFTER) == 0  # the run's next bar has closed: its first tick debits the listed fill
     assert live.owned() == 0
@@ -667,12 +654,32 @@ def test_a_tick_that_reads_no_new_bar_leaves_a_held_sale_listed_and_its_fill_unr
 
 
 @VENUES
-def test_a_sale_still_listed_once_the_runs_next_bar_and_two_ticks_have_passed_is_confirmed_once(live_env, venue):
-    """The venue lists only part of what the stop's record showed it sold.
+def test_a_fill_can_arrive_after_two_ticks_and_settle_without_confirmation(live_env, venue):
+    live = _live(live_env, venue)
+    sold = _sell_part_of_the_stop(live)
+    _plant(live_env, _identity(live), live.arm_cancel_ids())
+    _cancel_at_the_venue(live)
+    result = _settle(live)
+    assert result.code == "stop_sale_held"
+    _assert_sale_guidance(result.message)
+    hold = _held_for(live_env, sold)
 
-    The run's tick on its next bar records that part and the hold stays listed after the tick after
-    it. Confirming the sale then, as the answer says, takes off only the rest, and holds nothing again.
-    """
+    assert live.tick(AFTER) == 0
+    assert live.tick(AFTER) == 0
+    assert [o.coid for o in _stop_holds(live_env)] == [hold]
+    assert live.owned() == live.qty
+
+    live.list_the_stops_earlier_fill(sold)
+    assert live.tick(LATER) == 0
+    assert live.owned() == live.qty - sold
+    assert live.tick(LATER) == 0
+    assert _stop_holds(live_env) == []
+    assert kb_obligations.read_resolution(live_env, hold)["evidence"] == "stop_fill_listed"
+    assert live.owned() == live.qty - sold
+
+
+@VENUES
+def test_confirming_a_partly_recorded_sale_only_debits_the_remainder(live_env, venue):
     live = _live(live_env, venue)
     sold = _sell_part_of_the_stop(live)
     live.list_the_stops_earlier_fill(sold / 2)
@@ -738,8 +745,7 @@ def test_a_sale_held_while_another_stop_still_rests_keeps_the_hold_on_the_restin
 
     assert (result.code, result.ok, result.effect) == ("stop_still_resting_sale_held", False, "changed")
     assert "Unresolved orders" in result.message and "still shows resting" in result.message
-    assert SALE_RECORDED_ON_A_NEW_BAR in result.message
-    assert CONFIRM_ONLY_AFTER_A_NEW_BAR in result.message
+    _assert_sale_guidance(result.message)
     _held_for(live_env, sold)
     assert _recorded_ids(live_env) == [resting], "the record names only the stop still resting"
     assert [hold.order_ids for hold in alerts.stop_cancel_holds(live_env)] == [(resting,)]
@@ -956,7 +962,7 @@ def test_a_record_that_cannot_be_removed_after_its_sale_is_held_says_part_is_rec
 
     assert (result.code, result.ok, result.effect) == ("settle_incomplete", False, "changed")
     assert "Unresolved orders" in result.message and "may already be recorded" in result.message
-    assert CONFIRM_A_HELD_SALE_ONLY_AFTER_A_NEW_BAR in result.message
+    _assert_sale_guidance(result.message)
     hold = _held_for(live_env, sold)
     assert path.read_bytes() == recorded
     assert _sends(live, sent) == []
@@ -1386,7 +1392,7 @@ def test_a_check_that_fails_unexpectedly_answers_in_fixed_words_and_logs_only_th
     assert status == 200
     assert (body["code"], body["ok"], body["effect"]) == ("check_failed", False, "unknown")
     assert "Unresolved orders" in body["message"] and "Nothing was sent" in body["message"]
-    assert CONFIRM_A_HELD_SALE_ONLY_AFTER_A_NEW_BAR in body["message"]
+    _assert_sale_guidance(body["message"])
     raw = json.dumps(body)
     for word in (CANARY, str(live_env), error.__name__, "Traceback"):
         assert word not in raw

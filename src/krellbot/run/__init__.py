@@ -4044,25 +4044,22 @@ def _reconcile_stop_cancel(
 # ``{Where}`` and ``{where}`` name the venue the run trades on: the exchange, or
 # the paper venue for a paper run. A sale a check holds is what the stop's own
 # record shows beyond what the journal has recorded, whether or not the venue
-# lists its fill yet. Only a tick that reads a new bar for the run records a
-# listed fill (``tick`` skips a run whose latest bar it has journaled before
-# it reads the stop's fills or the record), and the tick after that settles
-# the hold by it (``_unlisted_stop_listed``). A fill no tick had recorded when
-# an operator confirmed the sale is held for the operator later, not debited
-# (``_hold_asserted_stop_fills``), so the words say to confirm only once the
-# run's next bar has closed and two ticks have run since, which the person can
-# see, as no single tick is sure to read a new bar for a 4h or daily run.
+# lists its fill yet. A later fill can itself be held for confirmation.
+# Elapsed time gives no evidence that a sale is still unaccounted for.
+_HELD_SALE_GUIDANCE = (
+    "A hold that remains after waiting does not prove a sale needs confirmation. "
+    "A check can fail or a fill can arrive late. Before confirming, compare the quantity sold in the exchange "
+    "order history with the quantity already recorded in the journal for this stop. "
+    "If you cannot reconcile them, leave the hold alone. Counting the same sale twice would reduce the "
+    "recorded position twice."
+)
 _STOP_CANCEL_SETTLE_MESSAGES = {
     "stop_cancel_settled": (
         "{Where} showed what the stop did, so this stop cancel no longer holds the run. Nothing was sent to {where}."
     ),
     "stop_sale_held": (
-        "{Where} showed that the stop sold before it left the book. The part of that sale Krellbot has not recorded "
-        "yet is now held in Unresolved orders, and that hold, not this stop cancel, holds the run. If {where} lists "
-        "the sale's fill, the run records it on its next tick that reads a new bar, and the hold leaves Unresolved "
-        "orders by itself on the tick after that. A tick that reads no new bar for the run does not record it, so "
-        "for a run on daily bars this can take more than a day. Confirm the sale there only if it is still listed "
-        "after the run's next bar has closed and two ticks have run since. Nothing was sent to {where}."
+        "{Where} reported a sale before the stop left the book. The run is now held in Unresolved orders. "
+        f"{_HELD_SALE_GUIDANCE} Nothing was sent to {{where}}."
     ),
     "stop_still_resting": (
         "{Where} still shows a stop of this run resting, so its cancel is not confirmed and the hold stays: the "
@@ -4070,14 +4067,9 @@ _STOP_CANCEL_SETTLE_MESSAGES = {
         "or Close of the run asks {where} to cancel it again. Nothing was sent to {where}."
     ),
     "stop_still_resting_sale_held": (
-        "{Where} showed that a stop of this run sold before it left the book. The part of that sale Krellbot has "
-        "not recorded yet is now held in Unresolved orders. If {where} lists the sale's fill, the run records it on "
-        "its next tick that reads a new bar, and the hold leaves Unresolved orders by itself on the tick after that. "
-        "A tick that reads no new bar for the run does not record it, so for a run on daily bars this can take more "
-        "than a day. Confirm the sale there only if it is still listed after the run's next bar has closed and two "
-        "ticks have run since. Another stop of this run still shows resting, so this stop cancel still holds the "
-        "run's new buys and stop raises until that stop leaves the book and {where} shows what it did. Nothing was "
-        "sent to {where}."
+        "{Where} reported a stop sale now held in Unresolved orders. Another stop still shows resting, "
+        "so new buys and stop raises still wait. "
+        f"{_HELD_SALE_GUIDANCE} Nothing was sent to {{where}}."
     ),
     "stop_record_unavailable": (
         "{Where} did not show what the stop did, so the hold stays: the run's exits, Close, stop repair, stop raises "
@@ -4109,18 +4101,15 @@ _STOP_CANCEL_SETTLE_MESSAGES = {
         "folder can be written, then check the stop again. Nothing was sent to {where}."
     ),
     "settle_incomplete": (
-        "Krellbot could not finish recording what {where} showed, so part of it may already be recorded: any sale "
-        "it held is in Unresolved orders, and this run stays listed here for as long as its stop cancel still holds "
-        "it. Confirm a held sale there only if it is still listed after the run's next bar has closed and two ticks "
-        "have run since. Check that the Krellbot home folder can be written, then check the stop again if the run "
-        "is still listed. Nothing was sent to {where}."
+        "Krellbot could not finish saving the result. Part of the sale may already be recorded. "
+        "Check Unresolved orders for any held sale. "
+        f"{_HELD_SALE_GUIDANCE} Check that the Krellbot home folder can be written, then check the stop again "
+        "if the run is still listed. Nothing was sent to {where}."
     ),
     "check_failed": (
-        "Krellbot could not finish checking the stop, so part of what the venue showed may already be recorded: "
-        "any sale it held is in Unresolved orders, and the run stays listed here for as long as its stop cancel "
-        "still holds it. Confirm a held sale there only if it is still listed after the run's next bar has closed "
-        "and two ticks have run since, and check the stop again if the run is still listed. Nothing was sent to the "
-        "venue."
+        "Krellbot could not finish checking the stop. Part of the sale may already be recorded. "
+        "Check Unresolved orders for any held sale. "
+        f"{_HELD_SALE_GUIDANCE} Check the stop again if the run is still listed. Nothing was sent to the venue."
     ),
     "tick_running": (
         "Krellbot is busy with this venue right now, so it did not ask {where} about the stop and changed nothing. "

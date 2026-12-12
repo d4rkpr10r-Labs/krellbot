@@ -68,17 +68,14 @@ const HELD_QTY_ZERO =
 const HELD_QTY_INVALID = "Enter a plain number, such as 0.25.";
 const HELD_CONFIRM_LABEL = "Type the hold ID to confirm:";
 const HELD_SUBMIT_LABEL = "Resolve held fill";
-// What a cancelled stop's own exchange order record showed it sold beyond
-// what the journal had recorded from its fills (M46.F6), whether or not the
-// exchange lists those fills yet. Only a tick that reads a new bar for the
-// strategy records a listed fill, and the tick after that settles the hold
-// (M46.K7); a fill no tick had recorded when the sale was confirmed is held
-// again for the operator, so the words say to wait for the strategy's next
-// bar and two ticks, which the person can see. The record is the evidence:
-// the operator confirms that quantity, never "did not execute" or less.
+// Exchange fills may arrive after the hold appears. Time alone cannot settle it.
 const STOP_HOLD_TAG = "Held stop execution";
 const STOP_HOLD_HELP =
-  "Krellbot cancelled this strategy's stop to exit or close, or started to. The stop's own order record at the exchange showed it had already sold the quantity below, beyond what Krellbot had recorded from exchange fills, so Krellbot holds it here. If the exchange lists that sale's fill, the next tick that reads a new bar for this strategy records it, and this hold leaves the list by itself on the tick after that. A tick that reads no new bar for this strategy does not record it, so for a strategy on daily bars this can take more than a day. Confirm the sale here only if it is still listed after this strategy's next bar has closed and two ticks have run since. Until this hold is settled, new buys on this exchange wait, and so do this strategy's exits, Close, stop repair and stop raises. Nothing is sent to the exchange.";
+  "Krellbot cancelled this strategy's stop or started to cancel it. The exchange reported a sale. " +
+  "A hold that remains after waiting does not prove a sale needs confirmation. A check can fail or a fill can arrive late. " +
+  "Before confirming, compare the quantity sold in the exchange order history with the quantity already recorded in the journal for this stop. " +
+  "If you cannot reconcile them, leave the hold alone. Counting the same sale twice would reduce the recorded position twice. " +
+  "Until this hold is settled, new buys on this exchange wait, and so do this strategy's exits, Close, stop repair and stop raises. Nothing is sent to the exchange.";
 const STOP_HOLD_STOP_ID = "Stop order ID";
 const STOP_HOLD_ORDER_IDS = "Exchange order IDs";
 const STOP_HOLD_QTY = "Sold, by its order record";
@@ -86,9 +83,9 @@ const STOP_HOLD_PROTECTION = "Protection";
 const STOP_HOLD_PROTECTION_VALUE =
   "Cancelled. Krellbot places no replacement stop while this is held.";
 const STOP_HOLD_CONFIRM_HELP_PREFIX =
-  "Check the stop order in your exchange history. Confirming takes";
+  "Confirm only if you can verify the held quantity of";
 const STOP_HOLD_CONFIRM_HELP_SUFFIX =
-  "off this strategy's position once. Only the quantity its record showed can be confirmed.";
+  ". Krellbot deducts only the part it has not already recorded.";
 const STOP_HOLD_SUBMIT_PREFIX = "Confirm stop sold";
 
 type Assertion = "executed" | "not_executed";
@@ -455,7 +452,7 @@ export function UnresolvedOrdersList({ client }: UnresolvedOrdersListProps): JSX
           </div>
         </dl>
         <p className="kbot-ops__unresolved-resolve-hint">
-          {STOP_HOLD_CONFIRM_HELP_PREFIX} <code>{stop.qty}</code> {STOP_HOLD_CONFIRM_HELP_SUFFIX}
+          {STOP_HOLD_CONFIRM_HELP_PREFIX} <code>{stop.qty}</code>{STOP_HOLD_CONFIRM_HELP_SUFFIX}
         </p>
         <fieldset className="kbot-ops__unresolved-resolve-outcome" disabled={pending}>
           <div className="kbot-ops__unresolved-resolve-field">
