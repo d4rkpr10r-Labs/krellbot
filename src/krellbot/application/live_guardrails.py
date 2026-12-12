@@ -6,7 +6,9 @@ Deploy/Operations shows these rails before ``live.arm``:
 * max account pct (> 0)
 * kill switch
 * grant expiry
-* paper-only rail when ``PAPER_ONLY_RELEASE`` is set
+* the release rail: it blocks while ``PAPER_ONLY_RELEASE`` is set, and is off
+  once the release allows live; its message is always the release's own
+  words (``release_policy.paper_only_message``)
 
 Beside the rails, ``protective_stop`` says how the venue's adapter protects
 a position (``domain.capabilities.protective_stop_mechanism``). It is
@@ -244,6 +246,10 @@ def snapshot(
 
     rails: list[GuardrailRail] = []
 
+    # The release rail speaks in the release's own words under either flag:
+    # the paper-only copy while it blocks, and the live risk disclosure with
+    # the risk page once the release allows live. Deploy reads the rail by
+    # its id, which stays ``paper_only_rail``.
     paper_only = release_policy.paper_only_release_active()
     rails.append(
         GuardrailRail(
@@ -251,9 +257,7 @@ def snapshot(
             active=paper_only,
             blocking=paper_only,
             code=CODE_PAPER_ONLY if paper_only else None,
-            message=(
-                release_policy.paper_only_message() if paper_only else "paper-only rail is not set for this release"
-            ),
+            message=release_policy.paper_only_message(),
             detail={"release_policy": "paper_only" if paper_only else "live_allowed"},
         )
     )

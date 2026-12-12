@@ -4,9 +4,19 @@ export type JobsKindLabel = {
   isUnknown: boolean;
 };
 
-const KNOWN_JOBS_KINDS: Record<string, string> = {
+/**
+ * One label per job kind the engine registers (`JOB_KIND_*` in
+ * `src/krellbot/api/jobs.py`), named as the Research view names the same
+ * work. `jobsKindLabel.everyKind.test.ts` fails when the engine gains a kind
+ * that has no label here.
+ */
+export const KNOWN_JOBS_KINDS: Readonly<Record<string, string>> = {
   "research.backtest": "Research backtest",
   "research.batch": "Research batch",
+  "research.sweep": "Research sweep",
+  "research.walk_forward": "Research walk-forward",
+  "research.portfolio": "Research shared-capital backtest",
+  "data.fetch_history": "Fetch public candles",
   "export.reproducibility": "Export reproducibility",
 };
 
