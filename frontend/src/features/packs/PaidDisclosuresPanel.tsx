@@ -77,7 +77,7 @@ export function PaidDisclosuresPanel({
         </a>
         <span aria-hidden="true"> · </span>
         <a href={PAID_DISCLOSURES_REFUNDS_URL} target="_blank" rel="noreferrer">
-          Refund window
+          Refunds
         </a>
         <span aria-hidden="true"> · </span>
         <a

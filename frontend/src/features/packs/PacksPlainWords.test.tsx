@@ -2,15 +2,45 @@
  * Packs and Settings → Trust & billing in plain words, for a buyer (M46.A4).
  * Contract: KRELL-SIGNAL-20261010.
  *
- * What a buyer sees without opening a disclosure, in every state these two
- * screens reach with fake clients (loaded, empty, failed, and the feedback of
- * each action):
+ * What a buyer sees without opening a disclosure:
  * - the three lanes read "Krellbot packs", "Community packs (not reviewed)"
  *   and "Free starters";
  * - one price, the subscription's (M46 decision D2, "$39 a month"), and no
  *   second amount in any currency form;
- * - no "fake processor in CI", "ed25519", "SKU" or "packs/catalog/" in the
- *   text, an `aria-label`, a `placeholder` or an `alt`.
+ * - no "fake processor in CI", "ed25519", "SKU" or "packs/catalog" in the
+ *   text, an `aria-label`, a `placeholder` or an `alt`;
+ * - the refund copy says it covers packs bought with Checkout, not the
+ *   subscription, and names no refund window.
+ *
+ * States rendered here, with fake clients, under those checks:
+ * - Packs, loading: the catalogue, the community index and the pack library
+ *   still reading, with their refresh buttons busy.
+ * - Packs, catalogue: loaded (free, paid and the launch family), empty, and
+ *   failed with and without an HTTP response; each checkout outcome (paid,
+ *   failed, unreachable, refused, HTTP error, no response) and its busy
+ *   label; each free-pack install outcome (pending download, installed,
+ *   activation refusal, a refusal with no message, HTTP error, no response)
+ *   and its busy label.
+ * - Packs, community index: loaded, empty, failed with and without an HTTP
+ *   response; each install outcome (the five typed refusals, an unknown code
+ *   with no message, success, HTTP error, no response) and its busy label.
+ * - Packs, pack library: empty; rows in every bucket (deployed, configured,
+ *   installed, download_pending, purchased) with each row's collapsed
+ *   evidence toggle; a search that matches nothing; a failed copy; a
+ *   refresh in flight; a failed read with and without an HTTP response.
+ * - Trust & billing: all ten served rules; the facts for each license
+ *   status (missing, active, past due, lapsed, dead, revoked, other); the
+ *   card reading, failed, and with the session still starting; each refund
+ *   outcome (recorded, failed, unreachable, two refusals, HTTP error, no
+ *   response), an empty refund request and a refund in flight; an empty
+ *   activation key, a redeem with and without an HTTP response, and a redeem
+ *   in flight.
+ *
+ * Not rendered here: text the server writes and the screen shows as served
+ * (an install or community refusal's own message, a redeem result's message,
+ * the license card's read-error detail); a row's opened evidence panel; a
+ * successful copy ("Copied"); the referral panel beyond a loaded status with
+ * no receipts; and every other Settings section.
  *
  * The exact terms are not deleted: each one a screen used before stays
  * reachable in a Details element or a `title`. `SERVED_RULES` holds all ten
@@ -43,7 +73,9 @@ import {
   type CheckoutResult,
   type CommunityIndexDocument,
   type CommunityInstallResult,
+  type PackEvidenceRecord,
   type PackInstallResult,
+  type PackRow,
   type PacksClient,
   type RefundResult,
 } from "./client";
@@ -70,7 +102,7 @@ const EXACT_TERMS: ReadonlyArray<{ name: string; visible: RegExp; exact: RegExp 
   { name: "fake processor in CI", visible: /fake processor/i, exact: /fake processor in CI/ },
   { name: "ed25519", visible: /ed25519/i, exact: /ed25519/ },
   { name: "SKU", visible: /\bSKUs?\b/i, exact: /\bSKUs?\b/ },
-  { name: "packs/catalog/", visible: /packs\/catalog\//i, exact: /packs\/catalog\// },
+  { name: "packs/catalog/", visible: /packs\/catalog\b/i, exact: /packs\/catalog\b/ },
 ];
 
 function exactTerms(...names: string[]): typeof EXACT_TERMS {
@@ -132,18 +164,24 @@ function reachableInDetailsOrTitle(root: HTMLElement, term: RegExp): boolean {
   return inDetails || inTitle;
 }
 
+/** Currency codes a price can carry before or after its number. */
+const CURRENCY_CODES = "USD|EUR|GBP|CAD|AUD|NZD|JPY|CHF|SEK|NOK|DKK|INR|CNY";
+
 /**
  * Every amount of money in `text`, in any form a price takes: a currency
- * sign before or after a prefix ("$39", "US$29", "€29"), a currency code or
- * word on either side ("29 USD", "USD 29", "29 dollars"), or a number per
- * period ("29 a month", "29/mo").
+ * sign on either side, with or without a prefix ("$39", "US$29", "29$",
+ * "29 €"); a currency code or word on either side ("29 USD", "CHF 29",
+ * "29 dollars"); or a number per period or once ("29 a month", "29/mo",
+ * "99 monthly", "29 one-time").
  */
 const MONEY = new RegExp(
   [
     String.raw`(?:\b(?:US|CA|AU|NZ))?[$€£¥]\s*\d[\d.,]*`,
-    String.raw`\b(?:USD|EUR|GBP|CAD|AUD|JPY)\s*\d[\d.,]*`,
-    String.raw`\b\d[\d.,]*\s*(?:USD|EUR|GBP|CAD|AUD|JPY|dollars?|euros?|pounds?|bucks)\b`,
-    String.raw`\b\d[\d.,]*\s*(?:a|per|\/)\s*(?:month|mo|year|yr)\b`,
+    String.raw`\b(?:${CURRENCY_CODES})\s*\d[\d.,]*`,
+    String.raw`\b\d[\d.,]*\s*(?:${CURRENCY_CODES}|dollars?|euros?|pounds?|francs?|bucks)\b`,
+    String.raw`\b\d[\d.,]*\s*[$€£¥]`,
+    String.raw`\b\d[\d.,]*\s*(?:a|per|\/)\s*(?:month|mo|year|yr|week|wk)\b`,
+    String.raw`\b\d[\d.,]*\s*(?:one-time|once|monthly|yearly|annually|weekly)\b`,
   ].join("|"),
   "gi",
 );
@@ -220,6 +258,18 @@ const COMMUNITY = communityIndex([
   },
 ]);
 
+/** One installed record in each bucket the pack library shows. */
+const LIBRARY_ROWS: PackRow[] = (
+  ["deployed", "configured", "installed", "download_pending", "purchased"] as const
+).map((bucket, index) => ({
+  bucket,
+  pack_id: `library-${bucket.replace("_", "-")}`,
+  version: index === 2 ? null : `1.${index}.0`,
+  permissions: index % 2 === 0 ? ["catalog"] : [],
+  rollback_ref:
+    index === 0 ? { pack_id: "library-deployed", prior_revision_id: "rev-0001" } : null,
+}));
+
 const TELEMETRY = {
   schema_version: "1",
   enabled: false,
@@ -242,13 +292,24 @@ function checkoutResult(status: CheckoutResult["status"], message: string): Chec
 type PacksFakes = Partial<
   Pick<
     PacksClient,
-    "listCatalogue" | "listCommunityIndex" | "install" | "startCheckout" | "installCommunity"
+    | "listInstalled"
+    | "listCatalogue"
+    | "listCommunityIndex"
+    | "install"
+    | "startCheckout"
+    | "installCommunity"
+    | "getPackEvidence"
   >
 >;
 
+/** A request that is still in flight when the test reads the screen. */
+function pending<T>(): Promise<T> {
+  return new Promise<T>(() => {});
+}
+
 function packsClient(fakes: PacksFakes = {}): PacksClient {
   return {
-    listInstalled: vi.fn(async () => []),
+    listInstalled: fakes.listInstalled ?? vi.fn(async () => []),
     listCatalogue: fakes.listCatalogue ?? vi.fn(async () => CATALOGUE),
     install:
       fakes.install ?? vi.fn(async () => ({ ok: false, code: "unused", message: "unused" })),
@@ -262,15 +323,17 @@ function packsClient(fakes: PacksFakes = {}): PacksClient {
     openCommunityPack: vi.fn(),
     getTelemetryConsent: vi.fn(async () => TELEMETRY),
     setTelemetryConsent: vi.fn(async () => TELEMETRY),
+    ...(fakes.getPackEvidence ? { getPackEvidence: fakes.getPackEvidence } : {}),
   } as unknown as PacksClient;
 }
 
-/** Render Packs and wait until the catalogue and the community index settle. */
+/** Render Packs and wait until the catalogue, community index and library settle. */
 async function renderPacks(fakes: PacksFakes = {}): Promise<HTMLElement> {
   render(<PacksView client={packsClient(fakes)} />);
   await waitFor(() => {
     expect(screen.queryByTestId("pack-catalogue-loading")).toBeNull();
     expect(screen.queryByTestId("community-index-loading")).toBeNull();
+    expect(screen.queryByTestId("pack-library-loading")).toBeNull();
   });
   return screen.getByTestId("packs-view");
 }
@@ -374,6 +437,13 @@ describe("Packs in plain words", () => {
       "29 a month",
       "29/mo",
     ]);
+    expect(amountsIn("29$ · 29 € · CHF 29 · 29 one-time · 99 monthly")).toEqual([
+      "29$",
+      "29 €",
+      "CHF 29",
+      "29 one-time",
+      "99 monthly",
+    ]);
   });
 
   it("keeps the catalogue's failed, empty and launch-family states in plain words", async () => {
@@ -463,6 +533,7 @@ describe("Packs in plain words", () => {
       "refused install",
       async () => ({ ok: false, code: "activation_required", message: "activation required" }),
     ],
+    ["install refused with no message", async () => ({ ok: false, code: "pack_not_found" })],
     [
       "failed install",
       async () => {
@@ -516,6 +587,7 @@ describe("Packs in plain words", () => {
       `${code} refusal`,
       async () => ({ ok: false, code, message: code }),
     ]),
+    ["refusal with an unknown code and no message", async () => ({ ok: false, code: "rate_limited" })],
     [
       "finished install",
       async () => ({
@@ -554,6 +626,108 @@ describe("Packs in plain words", () => {
       expectPlainWords(view);
     },
   );
+
+  it("keeps the screen in plain words while the catalogue, index and library are still reading", () => {
+    render(
+      <PacksView
+        client={packsClient({
+          listCatalogue: vi.fn(() => pending<CatalogueDocument>()),
+          listCommunityIndex: vi.fn(() => pending<CommunityIndexDocument>()),
+          listInstalled: vi.fn(() => pending<PackRow[]>()),
+        })}
+      />,
+    );
+    expect(screen.getByTestId("pack-catalogue-loading")).toBeTruthy();
+    expect(screen.getByTestId("community-index-loading")).toBeTruthy();
+    expect(screen.getByTestId("pack-library-loading")).toBeTruthy();
+    expect(screen.getByTestId("pack-catalogue-refresh").textContent).toBe("Refreshing…");
+    expect(screen.getByTestId("community-index-refresh").textContent).toBe("Refreshing…");
+    expectPlainWords(screen.getByTestId("packs-view"));
+  });
+
+  it("keeps checkout and install busy labels in plain words", async () => {
+    const view = await renderPacks({
+      startCheckout: vi.fn(() => pending<CheckoutResult>()),
+      install: vi.fn(() => pending<PackInstallResult>()),
+      installCommunity: vi.fn(() => pending<CommunityInstallResult>()),
+    });
+
+    fireEvent.click(screen.getByTestId("pack-catalogue-checkout-paid-triple-stack"));
+    expect(screen.getByTestId("pack-catalogue-checkout-paid-triple-stack").textContent).toBe(
+      "Checking out…",
+    );
+    expectPlainWords(view);
+
+    fireEvent.click(screen.getByTestId("pack-catalogue-install-free-dual-ma"));
+    expect(screen.getByTestId("pack-catalogue-install-free-dual-ma").textContent).toBe(
+      "Installing…",
+    );
+    expectPlainWords(view);
+
+    fireEvent.click(screen.getByTestId("community-index-install-trend-follow"));
+    expect(screen.getByTestId("community-index-install-trend-follow").textContent).toBe(
+      "Installing…",
+    );
+    expectPlainWords(view);
+  });
+
+  it("keeps the pack library's rows in every bucket, its search, copy and refresh in plain words", async () => {
+    let reads = 0;
+    const view = await renderPacks({
+      // The first read lists the library; a refresh stays in flight.
+      listInstalled: vi.fn(() =>
+        reads++ === 0 ? Promise.resolve(LIBRARY_ROWS) : pending<PackRow[]>(),
+      ),
+      getPackEvidence: vi.fn(() => pending<PackEvidenceRecord>()),
+    });
+
+    for (const row of LIBRARY_ROWS) {
+      expect(screen.getByTestId(`pack-library-row-${row.pack_id}`), row.bucket).toBeTruthy();
+      expect(
+        screen.getByTestId(`pack-evidence-disclosure-${row.pack_id}`),
+        row.bucket,
+      ).toBeTruthy();
+    }
+    expectPlainWords(view);
+
+    fireEvent.change(screen.getByTestId("pack-library-search"), {
+      target: { value: "no-such-pack" },
+    });
+    expect(screen.getByTestId("pack-library-no-matches")).toBeTruthy();
+    expectPlainWords(view);
+    fireEvent.click(screen.getByTestId("pack-library-clear-filters"));
+
+    // No clipboard in this test environment, so the copy fails.
+    fireEvent.click(screen.getByTestId(`pack-library-copy-${LIBRARY_ROWS[0].pack_id}`));
+    expect(
+      await within(screen.getByTestId(`pack-library-row-${LIBRARY_ROWS[0].pack_id}`)).findByRole(
+        "alert",
+      ),
+    ).toBeTruthy();
+    expectPlainWords(view);
+
+    fireEvent.click(screen.getByTestId("pack-library-refresh"));
+    expect(screen.getByTestId("pack-library-refresh").textContent).toBe("Refreshing…");
+    expect(screen.getByTestId("pack-library-refresh-status").textContent).not.toBe("");
+    expectPlainWords(view);
+  });
+
+  it("keeps a failed library read in plain words", async () => {
+    for (const failure of [
+      new PackLibraryHttpError(500, "library offline"),
+      new TypeError("Failed to fetch"),
+    ]) {
+      const view = await renderPacks({
+        listInstalled: vi.fn(async () => {
+          throw failure;
+        }),
+      });
+      expect(screen.getByTestId("pack-library-failed")).toBeTruthy();
+      expect(screen.getByTestId("pack-library-error")).toBeTruthy();
+      expectPlainWords(view);
+      cleanup();
+    }
+  });
 });
 
 // ---- Settings → Trust & billing ---------------------------------------------
@@ -934,6 +1108,64 @@ describe("Settings → Trust & billing in plain words", () => {
 
     section = renderTrust({ sessionPending: true });
     expect(within(section).getByTestId("entitlements-loading")).toBeTruthy();
+    expectPlainWords(section);
+  });
+
+  it("says a refund covers a pack bought with Checkout, not the subscription, and names no refund window", async () => {
+    const section = renderTrust();
+    await within(section).findByTestId("entitlements-rules");
+
+    expect(within(section).getByTestId("paid-disclosures-lede").textContent).toBe(
+      "What Krellbot packs cost, and what stays true when you pay: fee share / referral when shown, packs are not advice, refunds for packs bought with Checkout, and opt-in telemetry.",
+    );
+    const line = within(section).getByTestId("paid-disclosures-refund").textContent;
+    expect(line).toBe(
+      "Refunds: request a refund for a pack bought with Checkout in Settings → Trust & billing. On success the local entitlement is revoked. A pack refund does not refund or cancel the subscription. See docs/refunds.md.",
+    );
+    const helper = within(section)
+      .getByTestId("pack-library-refund")
+      .querySelector(".kbot-pack-library__refund-helper")?.textContent;
+    expect(helper).toBe(
+      "Request a refund for a pack bought with Checkout, by its pack ID. This does not refund or cancel the subscription. On success the local entitlement is revoked and journaled. Billing failure cannot block exits or export. See docs/refunds.md.",
+    );
+    for (const copy of [line, helper]) {
+      expect(copy).toMatch(/a pack bought with Checkout/);
+      expect(copy).toMatch(/does not refund or cancel the subscription/);
+    }
+
+    const shown = visibleText(section);
+    expect(shown).not.toMatch(/refund window/i);
+    expect(shown).not.toMatch(/where to ask for a refund/i);
+    expect(within(section).getByTestId("paid-disclosures-links").textContent).toContain("Refunds");
+  });
+
+  it("keeps the license card reading and the refund and redeem forms busy in plain words", async () => {
+    const section = renderTrust({
+      entitlements: { getEntitlements: vi.fn(() => pending<EntitlementDisclosure>()) },
+      requestRefund: vi.fn(() => pending<RefundResult>()),
+      redeemActivation: vi.fn(() => pending<ActivationRedeemResult>()),
+    });
+    expect(within(section).getByTestId("entitlements-loading").textContent).toMatch(/Reading/);
+    expectPlainWords(section);
+
+    const refund = within(section).getByTestId("pack-library-refund");
+    fireEvent.change(within(refund).getByTestId("pack-library-refund-input"), {
+      target: { value: "paid-sma" },
+    });
+    fireEvent.click(within(refund).getByTestId("pack-library-refund-submit"));
+    expect(
+      (await within(refund).findByText("Requesting…")).getAttribute("data-testid"),
+    ).toBe("pack-library-refund-submit");
+    expectPlainWords(section);
+
+    const redeem = within(section).getByTestId("pack-library-redeem");
+    fireEvent.change(within(redeem).getByTestId("pack-library-redeem-input"), {
+      target: { value: "KRELL-TEST-KEY" },
+    });
+    fireEvent.click(within(redeem).getByTestId("pack-library-redeem-submit"));
+    expect(
+      (await within(redeem).findByText("Redeeming…")).getAttribute("data-testid"),
+    ).toBe("pack-library-redeem-submit");
     expectPlainWords(section);
   });
 });

@@ -219,9 +219,10 @@ export function PackBillingForms({
           <div className="kbot-pack-library__refund-copy">
             <h3 className="kbot-pack-library__refund-title">Request pack refund</h3>
             <p className="kbot-pack-library__refund-helper">
-              Request a refund for a paid Krellbot pack by its pack ID. On
-              success the local entitlement is revoked and journaled. Billing
-              failure cannot block exits or export. See docs/refunds.md.
+              Request a refund for a pack bought with Checkout, by its pack
+              ID. This does not refund or cancel the subscription. On success
+              the local entitlement is revoked and journaled. Billing failure
+              cannot block exits or export. See docs/refunds.md.
             </p>
           </div>
           <label className="kbot-pack-library__refund-label" htmlFor={refundSkuId}>
