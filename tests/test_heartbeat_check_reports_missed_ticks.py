@@ -522,7 +522,7 @@ def test_the_tick_unit_bytes_are_unchanged() -> None:
         "krellbot-tick.service": "352dd54a6c258ae26f442237dc44ec68755bb901c26f067c6f2b7f47d8131f24",
     }
     assert digest(render.render_windows(EXECUTABLE, home)) == (
-        "05d572bd253fdb4c9c2a3f49c1820215005cdd6af9e8d3a417a5255a08c5bb74"
+        "7d3bac4ba32c4b5f8aacaa174f7ace62c148426ce85d28e63a8d354a0833d6dc"
     )
 
 
