@@ -369,29 +369,51 @@ function packBytes(markets: unknown): string {
   return JSON.stringify({ ...packBase, markets });
 }
 
-describe("explainPack carries the order policy of the pack's markets", () => {
-  it("gives paper runs, then each market venue once in pack order, then the slippage", () => {
+describe("explainPack carries the order policy of the pack's runs", () => {
+  it("gives the paper runs, what a live run sends on each qualified live venue once in pack order, and the slippage", () => {
     const result = explainPack(
       packBytes([
         { venue: "binance", pair: "BTCUSDT" },
+        { venue: "coinbase", pair: "BTC-USD" },
+        { venue: "bybit", pair: "BTCUSDT" },
         { venue: "kraken", pair: "SUIUSD" },
-        { venue: "binance", pair: "ETHUSDT" },
+        { venue: "coinbase", pair: "ETH-USD" },
         { venue: "bitget", pair: "BTCUSDT" },
+        { venue: "kraken", pair: "XBTUSD" },
       ]),
       "rev-1",
     );
     expect(result.orderPolicy).toEqual({
-      venues: [
-        { venue: "paper", text: PAPER },
-        { venue: "binance", text: BINANCE },
-        { venue: "kraken", text: KRAKEN },
-        { venue: "bitget", text: BITGET },
+      paper: PAPER,
+      liveRuns: [
+        { venue: "coinbase", text: LIVE_COINBASE },
+        { venue: "kraken", text: LIVE_KRAKEN },
       ],
       slippage: SLIPPAGE,
     });
+    const reversed = explainPack(
+      packBytes([
+        { venue: "kraken", pair: "SUIUSD" },
+        { venue: "coinbase", pair: "BTC-USD" },
+      ]),
+      "rev-1",
+    );
+    expect(reversed.orderPolicy?.liveRuns.map((line) => line.venue)).toEqual(["kraken", "coinbase"]);
   });
 
-  it("states nothing about a market it cannot read", () => {
+  it("gives Binance, Bybit and Bitget no line, and still says how paper runs fill", () => {
+    const result = explainPack(
+      packBytes([
+        { venue: "binance", pair: "BTCUSDT" },
+        { venue: "bybit", pair: "BTCUSDT" },
+        { venue: "bitget", pair: "BTCUSDT" },
+      ]),
+      "rev-1",
+    );
+    expect(result.orderPolicy).toEqual({ paper: PAPER, liveRuns: [], slippage: SLIPPAGE });
+  });
+
+  it("states nothing about a market it cannot read, and still says how paper runs fill", () => {
     const result = explainPack(
       packBytes([
         { venue: "nonesuch", pair: "BTCUSDT" },
@@ -400,16 +422,24 @@ describe("explainPack carries the order policy of the pack's markets", () => {
       ]),
       "rev-1",
     );
-    expect(result.orderPolicy?.venues).toEqual([{ venue: "paper", text: PAPER }]);
-    expect(explainPack("{not json", null).orderPolicy?.venues).toEqual([{ venue: "paper", text: PAPER }]);
+    expect(result.orderPolicy).toEqual({ paper: PAPER, liveRuns: [], slippage: SLIPPAGE });
+    expect(explainPack("{not json", null).orderPolicy).toEqual({ paper: PAPER, liveRuns: [], slippage: SLIPPAGE });
   });
 
-  it("has a line for every venue a pack may name", () => {
+  it("names no venue a live run cannot reach, whichever venues the pack names", () => {
     const venues = schemaVenues();
+    const qualified: readonly string[] = QUALIFIED_LIVE_VENUES;
     const result = explainPack(packBytes(venues.map((venue) => ({ venue, pair: "BTCUSDT" }))), "rev-1");
-    expect(result.orderPolicy?.venues.map((line) => line.venue)).toEqual(["paper", ...venues]);
-    for (const line of result.orderPolicy?.venues ?? []) {
-      expect(line.text).toBe(venueOrderPolicyText(line.venue));
+    const policy = result.orderPolicy;
+    expect(policy?.paper).toBe(PAPER);
+    expect(policy?.liveRuns.map((line) => line.venue)).toEqual(venues.filter((venue) => qualified.includes(venue)));
+    expect(policy?.liveRuns.map((line) => line.venue).sort()).toEqual([...qualified].sort());
+    for (const line of policy?.liveRuns ?? []) {
+      expect(line.text).toBe(liveRunOrderPolicyText(line.venue));
+    }
+    const said = [policy?.paper, ...(policy?.liveRuns ?? []).map((line) => line.text), policy?.slippage].join(" ");
+    for (const venue of venues.filter((venue) => !qualified.includes(venue))) {
+      expect(said, venue).not.toContain(formatVenueName(venue));
     }
   });
 

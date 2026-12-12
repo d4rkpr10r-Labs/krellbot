@@ -94,8 +94,9 @@ export type ExplainResult = {
    */
   firing?: OperatorFiringNote[];
   /**
-   * How paper runs and each market venue the pack names send an entry, an
-   * exit and a stop, and the slippage simulated fills assume (see
+   * How every paper run of the pack fills its orders, what a live run sends
+   * on each qualified live venue among the pack's markets (no other venue
+   * gets a line), and the slippage simulated fills assume (see
    * `orderPolicyExplanation`). Optional so hand-built results stay valid.
    */
   orderPolicy?: OrderPolicyExplanation;
@@ -929,12 +930,14 @@ function orderPolicyText(venue: string, row: VenueOrderPolicy, framing: Framing)
 }
 
 /**
- * One venue's order policy in plain words: what its adapter sends for an
- * entry and an exit, how the stop works and whether it was proven, and what
- * happens to a position with no resting stop. `paper` is the paper wallet.
- * Null for a venue the table does not name: nothing is claimed about it.
- * Every line is in the present tense, so a screen beside a person's own runs
- * uses `paperRunOrderPolicyText` and `liveRunOrderPolicyText` instead.
+ * One venue's order policy in plain words, as its adapter carries it out:
+ * what it sends for an entry and an exit, how the stop works and whether it
+ * was proven, and what happens to a position with no resting stop. `paper`
+ * is the paper wallet. Null for a venue the table does not name: nothing is
+ * claimed about it. The tests read every row's copy through it; neither
+ * `explainPack()` nor any screen uses it, because it also describes
+ * adapters that no run reaches (they use `paperRunOrderPolicyText` and
+ * `liveRunOrderPolicyText`).
  */
 export function venueOrderPolicyText(venue: string): string | null {
   const row = orderPolicyRow(venue);
@@ -979,32 +982,42 @@ export function simulatedSlippageText(): string {
   );
 }
 
-/** One venue's order policy as shown in the explanation; `paper` is the paper wallet. */
-export type OrderPolicyLine = { venue: string; text: string };
+/** What a live run on one qualified live venue the pack names sends (`liveRunOrderPolicyText`). */
+export type LiveRunOrderPolicyLine = { venue: string; text: string };
 
 export type OrderPolicyExplanation = {
-  /** Paper runs first, then each venue of the pack's supported markets once, in pack order. */
-  venues: OrderPolicyLine[];
+  /** How every paper run of the pack fills its orders, whatever its venue (`paperRunOrderPolicyText`). */
+  paper: string;
+  /**
+   * What a live run sends, for each qualified live venue among the pack's
+   * supported markets, once each, in pack order. Empty when the pack names
+   * none.
+   */
+  liveRuns: LiveRunOrderPolicyLine[];
   /** What simulated fills assume. */
   slippage: string;
 };
 
 /**
- * The order policy of a pack's markets, as each venue's adapter carries it
- * out (`venueOrderPolicyText`), with paper runs first. Markets the
- * explanation reports as unsupported get no line: nothing is claimed about
- * them. A live tick reaches only the qualified live venues' adapters, so the
- * other venues' lines describe adapters that no run reaches.
+ * The order policy beside a pack's explanation: how every paper run fills
+ * its orders, what a live run sends on each qualified live venue among the
+ * pack's supported markets (once each, in pack order), and the slippage
+ * simulated fills assume. No other venue gets a line: a live tick builds no
+ * other venue's adapter (`cli.venue_for_tick`), so every run there is a
+ * paper run. Markets the explanation reports as unsupported get none either.
  */
 export function orderPolicyExplanation(markets: MarketExplanation[]): OrderPolicyExplanation {
-  const venues: OrderPolicyLine[] = [];
-  for (const venue of [PAPER_VENUE, ...markets.filter((market) => market.supported).map((market) => market.venue)]) {
-    const text = venueOrderPolicyText(venue);
-    if (text !== null && !venues.some((line) => line.venue === venue)) {
-      venues.push({ venue, text });
+  const liveRuns: LiveRunOrderPolicyLine[] = [];
+  for (const market of markets) {
+    if (!market.supported || liveRuns.some((line) => line.venue === market.venue)) {
+      continue;
+    }
+    const text = liveRunOrderPolicyText(market.venue);
+    if (text !== null) {
+      liveRuns.push({ venue: market.venue, text });
     }
   }
-  return { venues, slippage: simulatedSlippageText() };
+  return { paper: paperRunOrderPolicyText(), liveRuns, slippage: simulatedSlippageText() };
 }
 
 function readMetadataString(pack: Record<string, Json>, key: string): string | null {

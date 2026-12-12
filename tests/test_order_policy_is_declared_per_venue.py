@@ -8,10 +8,14 @@ the slippage that simulated fills assume.
 
 Here each adapter places an entry with a stop and then an exit through the
 fake transport its own tests use. The order type is read from the venue's own
-type field, and a market order must carry no key that names a price (one
-that contains ``price`` or ends in ``px``, in any case) at any depth of the
-request the adapter builds. Kraken's ``close[price]``, the trigger of the
-stop-loss attached to its entry, is the one exception.
+type field, and a market order must carry no key that names a price, at any
+depth of the request the adapter builds or in its query string. Whatever its
+letter case, a key names a price when it contains ``price`` or ends in
+``px``, or when one of its words (``tpTriggerPx`` is tp, trigger, px)
+contains ``trigger``, ``stop``, ``trailing`` or ``takeprofit``, is ``px``, or
+comes first and is ``tp``, ``sl`` or ``tpsl``; the words take and profit in a
+row count too. Kraken's ``close[price]``, the trigger of the stop-loss
+attached to its entry, is the one exception.
 Adapters that refuse orders, and venues with no adapter, must send nothing.
 What happens to a position with no resting stop follows the run tick's own
 test, ``callable(getattr(venue, "place_stop", None))``: with ``place_stop``
@@ -33,10 +37,13 @@ import base64
 import csv
 import importlib.util
 import json
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from itertools import pairwise
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ed25519
@@ -91,8 +98,8 @@ class PlacedOrder:
     """One order request read from the venue's own fields.
 
     ``kind`` is ``market`` only when the venue's type field says market and
-    no key of the request names a price, at any depth; otherwise it names
-    what was sent.
+    no key of the request, at any depth, or of its query string names a
+    price; otherwise it names what was sent.
     """
 
     side: str
@@ -105,18 +112,37 @@ class PlacedOrder:
 # market order may carry.
 _KRAKEN_ATTACHED_STOP_TRIGGER = "close[price]"
 
+# What a word of a key may contain to name a price: a trigger or stop price,
+# a stop-loss, a trailing offset or a take-profit.
+_PRICE_IN_A_WORD = ("trigger", "stop", "trailing", "takeprofit")
+# A first word that names a take-profit or stop-loss (OKX's ``tpTriggerPx``, Bybit's ``tpslMode``).
+_TAKE_PROFIT_STOP_LOSS_WORDS = frozenset({"tp", "sl", "tpsl"})
+
+
+def _words(key: str) -> list[str]:
+    """A key's words, lower case: ``tpTriggerPx`` is tp, trigger, px, and ``close[price]`` is close, price."""
+    return [word.lower() for word in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", key)]
+
+
+def _names_a_price(key: str) -> bool:
+    """Whether ``key`` names a price, as the module docstring says."""
+    words = _words(key)
+    return (
+        "price" in key.lower()
+        or key.lower().endswith("px")
+        or any(name in word for word in words for name in _PRICE_IN_A_WORD)
+        or ("take", "profit") in pairwise(words)
+        or "px" in words
+        or (bool(words) and words[0] in _TAKE_PROFIT_STOP_LOSS_WORDS)
+    )
+
 
 def _price_keys(request: object) -> list[str]:
-    """Every key, at any depth of ``request``, that names a price.
-
-    A key names a price when it contains ``price`` or ends in ``px``, in any
-    case: a limit, a stop or a trigger price, whatever the venue calls it.
-    """
+    """Every key, at any depth of ``request``, that names a price (see the module docstring)."""
     found: list[str] = []
     if isinstance(request, Mapping):
         for key, value in request.items():
-            name = str(key).lower()
-            if "price" in name or name.endswith("px"):
+            if _names_a_price(str(key)):
                 found.append(str(key))
             found.extend(_price_keys(value))
     elif isinstance(request, list | tuple):
@@ -137,109 +163,106 @@ def _placed(
     request: Mapping[str, object],
     sent: str,
     *,
+    url: str,
     exempt: frozenset[str] = frozenset(),
 ) -> PlacedOrder:
-    """Read one order from ``request``, the whole request the adapter built."""
+    """Read one order from ``request``, the whole request the adapter built, and from the query string of ``url``."""
     if not says_market:
         return PlacedOrder(_side(side), sent)
-    priced = sorted(key for key in _price_keys(request) if key not in exempt)
+    query = dict(parse_qsl(urlsplit(url).query, keep_blank_values=True))
+    priced = sorted([key for key in _price_keys(request) if key not in exempt] + _price_keys(query))
     return PlacedOrder(_side(side), ORDER_MARKET if not priced else f"market priced by {', '.join(priced)}")
 
 
 def _path(url: str) -> str:
+    """The URL without its query string."""
     return url.split("?", 1)[0]
 
 
-# ---- one reader per venue: an order request into PlacedOrder -------------
+# ---- one reader per venue: an order's URL and body into PlacedOrder --------
 
 
-def _kraken_order(path: str, form: dict[str, str]) -> PlacedOrder:
-    del path
+def _kraken_order(url: str, form: dict[str, str]) -> PlacedOrder:
     attached_stop = form.get("close[ordertype]") == "stop-loss"
     exempt = frozenset({_KRAKEN_ATTACHED_STOP_TRIGGER}) if attached_stop else frozenset()
-    return _placed(form["type"], form["ordertype"] == "market", form, form["ordertype"], exempt=exempt)
+    return _placed(form["type"], form["ordertype"] == "market", form, form["ordertype"], url=url, exempt=exempt)
 
 
-def _coinbase_order(path: str, body: dict) -> PlacedOrder:
-    del path
+def _coinbase_order(url: str, body: dict) -> PlacedOrder:
     ((name, _config),) = body["order_configuration"].items()
-    return _placed(body["side"], name == "market_market_ioc", body, name)
+    return _placed(body["side"], name == "market_market_ioc", body, name, url=url)
 
 
-def _binance_order(path: str, body: dict) -> PlacedOrder:
-    del path
-    return _placed(body["side"], body["type"] == "MARKET", body, body["type"])
+def _binance_order(url: str, body: dict) -> PlacedOrder:
+    return _placed(body["side"], body["type"] == "MARKET", body, body["type"], url=url)
 
 
-def _bybit_order(path: str, body: dict) -> PlacedOrder:
-    del path
+def _bybit_order(url: str, body: dict) -> PlacedOrder:
     says_market = body["orderType"] == "Market" and body["orderFilter"] == "Order"
-    return _placed(body["side"], says_market, body, f"{body['orderType']} {body['orderFilter']}")
+    return _placed(body["side"], says_market, body, f"{body['orderType']} {body['orderFilter']}", url=url)
 
 
-def _gate_order(path: str, body: dict) -> PlacedOrder:
-    if path.endswith("/spot/orders"):
-        return _placed(body["side"], body["type"] == "market", body, body["type"])
-    assert path.endswith("/spot/price_orders"), path
-    return _placed(body["put"]["side"], False, body, "price-triggered order")
+def _gate_order(url: str, body: dict) -> PlacedOrder:
+    if _path(url).endswith("/spot/orders"):
+        return _placed(body["side"], body["type"] == "market", body, body["type"], url=url)
+    assert _path(url).endswith("/spot/price_orders"), url
+    return _placed(body["put"]["side"], False, body, "price-triggered order", url=url)
 
 
-def _okx_order(path: str, body: dict) -> PlacedOrder:
-    if path.endswith("/api/v5/trade/order"):
-        return _placed(body["side"], body["ordType"] == "market", body, body["ordType"])
-    assert path.endswith("/api/v5/trade/order-algo"), path
-    return _placed(body["side"], False, body, body["ordType"])
+def _okx_order(url: str, body: dict) -> PlacedOrder:
+    if _path(url).endswith("/api/v5/trade/order"):
+        return _placed(body["side"], body["ordType"] == "market", body, body["ordType"], url=url)
+    assert _path(url).endswith("/api/v5/trade/order-algo"), url
+    return _placed(body["side"], False, body, body["ordType"], url=url)
 
 
-def _kucoin_order(path: str, body: dict) -> PlacedOrder:
-    if path.endswith("/api/v1/hf/orders"):
-        return _placed(body["side"], body["type"] == "market", body, body["type"])
-    assert path.endswith("/api/v1/stop-order"), path
-    return _placed(body["side"], False, body, "stop order")
+def _kucoin_order(url: str, body: dict) -> PlacedOrder:
+    if _path(url).endswith("/api/v1/hf/orders"):
+        return _placed(body["side"], body["type"] == "market", body, body["type"], url=url)
+    assert _path(url).endswith("/api/v1/stop-order"), url
+    return _placed(body["side"], False, body, "stop order", url=url)
 
 
-def _htx_order(path: str, body: dict) -> PlacedOrder:
-    if path.endswith("/v1/order/orders/place"):
+def _htx_order(url: str, body: dict) -> PlacedOrder:
+    if _path(url).endswith("/v1/order/orders/place"):
         side, _, word = body["type"].partition("-")
-        return _placed(side, word == "market", body, body["type"])
-    assert path.endswith("/v2/algo-orders"), path
-    return _placed(body["orderSide"], False, body, "algo order")
+        return _placed(side, word == "market", body, body["type"], url=url)
+    assert _path(url).endswith("/v2/algo-orders"), url
+    return _placed(body["orderSide"], False, body, "algo order", url=url)
 
 
-def _cryptocom_order(path: str, body: dict) -> PlacedOrder:
+def _cryptocom_order(url: str, body: dict) -> PlacedOrder:
     params = body["params"]
-    if path.endswith("/private/create-order"):
-        return _placed(params["side"], params["type"] == "MARKET", body, params["type"])
-    assert path.endswith("/private/advanced/create-order"), path
-    return _placed(params["side"], False, params, params["type"])
+    if _path(url).endswith("/private/create-order"):
+        return _placed(params["side"], params["type"] == "MARKET", body, params["type"], url=url)
+    assert _path(url).endswith("/private/advanced/create-order"), url
+    return _placed(params["side"], False, params, params["type"], url=url)
 
 
-def _plain_order(path: str, body: dict) -> PlacedOrder:
+def _plain_order(url: str, body: dict) -> PlacedOrder:
     """Pionex, Ourbit and Toobit: one order endpoint, MARKET or LIMIT."""
-    del path
-    return _placed(body["side"], body["type"] == "MARKET", body, body["type"])
+    return _placed(body["side"], body["type"] == "MARKET", body, body["type"], url=url)
 
 
 # ---- one probe per venue: an entry with a stop, then an exit ---------------
 
+# Each order request as ``(url, body)``, the URL with its query string.
 Requests = Callable[[object], list[tuple[str, dict]]]
 
 
 def _posts_to(*suffixes: str) -> Requests:
     def requests(transport: object) -> list[tuple[str, dict]]:
-        return [
-            (_path(c.url), c.body) for c in transport.calls if c.method == "POST" and _path(c.url).endswith(suffixes)
-        ]
+        return [(c.url, c.body) for c in transport.calls if c.method == "POST" and _path(c.url).endswith(suffixes)]
 
     return requests
 
 
 def _recorded_posts(transport: object) -> list[tuple[str, dict]]:
-    return [(_path(url), body) for url, body in transport.posts]
+    return [(url, body) for url, body in transport.posts]
 
 
 def _kraken_requests(transport: object) -> list[tuple[str, dict]]:
-    return [(_path(call.url), call.form) for call in transport.calls if call.url.endswith("/AddOrder")]
+    return [(call.url, call.form) for call in transport.calls if _path(call.url).endswith("/AddOrder")]
 
 
 def _missing_stop(adapter: type) -> str:
@@ -807,11 +830,30 @@ def test_stop_capability_table_is_unchanged_beside_the_order_policy() -> None:
         ({"TRIGGER_PX": "1"}, "market priced by TRIGGER_PX"),
         ({"attach": {"slOrdPx": "1"}}, "market priced by slOrdPx"),
         ({"attachAlgoOrds": [{"stopPrice": "1"}]}, "market priced by stopPrice"),
+        ({"takeProfit": "1"}, "market priced by takeProfit"),
+        ({"take_profit": "1"}, "market priced by take_profit"),
+        ({"stopLoss": "1"}, "market priced by stopLoss"),
+        ({"stop": "loss"}, "market priced by stop"),
+        ({"trigger": "index"}, "market priced by trigger"),
+        ({"triggerDirection": 2}, "market priced by triggerDirection"),
+        ({"trailingDelta": "100"}, "market priced by trailingDelta"),
+        ({"tpslMode": "Partial"}, "market priced by tpslMode"),
+        ({"tpTriggerBy": "LastPrice"}, "market priced by tpTriggerBy"),
+        ({"SL_TRIGGER_BY": "MarkPrice"}, "market priced by SL_TRIGGER_BY"),
+        ({"pxUsd": "1"}, "market priced by pxUsd"),
+        ({"stpMode": "cancel_maker", "selfTradePreventionMode": "NONE", "timeInForce": "IOC"}, ORDER_MARKET),
     ],
 )
 def test_a_market_order_is_priced_by_any_key_that_names_a_price_at_any_depth(fields: dict, kind: str) -> None:
     body = {"side": "BUY", "type": "MARKET", **fields}
     assert _plain_order("/api/v3/order", body).kind == kind
+
+
+def test_a_market_order_is_priced_by_its_query_string_as_well_as_its_body() -> None:
+    body = {"side": "BUY", "type": "MARKET", "quantity": "1"}
+    assert _plain_order("/api/v3/order?timestamp=1&signature=ab", body).kind == ORDER_MARKET
+    assert _plain_order("/api/v3/order?timestamp=1&price=10", body).kind == "market priced by price"
+    assert _plain_order("/v1/order/orders/place?stop-price=9&Timestamp=1", body).kind == "market priced by stop-price"
 
 
 def test_a_kraken_market_order_may_carry_only_the_trigger_of_its_attached_stop() -> None:
