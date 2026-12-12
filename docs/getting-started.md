@@ -31,13 +31,34 @@ On a fresh install the first-run wizard opens. It has five short steps:
 
 1. **Welcome.** Press **Let's go**. If you want Krell now, choose **Meet Krell
    (connect your AI)** instead. You can also do that later.
-2. **Pick one free strategy to try.** Press **Use** on a starter.
-3. **Start it with pretend money.** Press **Start paper run**.
-4. **Check the status.** It says the run is on this computer, paper only.
-   Press **Looks good**.
+2. **Pick one free strategy to try.** Keep **Kraken · BTC/USD** selected
+   and press **Try Dual moving average**.
+3. **Start it with pretend money.** Review the 1,000 USD simulated balance
+   and press **Start paper run**.
+4. **Check the status.** An armed run means the setup was saved. Press
+   **Looks good**.
 5. **You're set.** Press **Open Krellbot** to reach your workspace.
 
 You need no exchange account, key or license for any of this.
+
+### See a simulated trade offline
+
+Open **Run → Advanced**, expand **Synthetic paper rehearsal** and press
+**Start rehearsal**. Watch **Simulated fills** for the sample strategy's
+trades. The rehearsal uses synthetic prices and keeps its own balance.
+It leaves your armed strategy untouched.
+
+### Check your armed strategy
+
+If you see “Nothing checks this run automatically yet”, follow **Turn on the
+hourly check** or open **More → Operations → Scheduler**. Choose **Install**,
+then **Enable** if needed. This schedules checks on your computer. Keep it
+awake and online so Krellbot can read public prices.
+
+To check once without scheduling, run `krellbot tick` in a terminal
+([source checkout command](cli.md#build-from-source)). In **Run → Advanced**
+look for **Last successful check** under **Paper status**. A check can
+succeed without making a trade.
 
 ## Run: Guided or Advanced
 

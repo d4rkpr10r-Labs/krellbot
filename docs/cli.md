@@ -185,7 +185,7 @@ Build the frontend before starting the service. Run these commands in the
 same shell (or reload your uv/nvm PATH in a new shell):
 
 ```sh
-git clone https://github.com/d4rk-pri0r/krellbot
+git clone https://github.com/d4rkpr10r-Labs/krellbot.git
 cd krellbot
 uv sync --frozen --group dev --python 3.13
 npm --prefix frontend ci --include=dev
@@ -193,9 +193,16 @@ npm --prefix frontend run build
 KRELLBOT_ENABLE_LIVE=0 uv run --no-sync krellbot workstation --port 8765
 ```
 
-Open `http://127.0.0.1:8765/`. Start in Strategies, pick a free starter example,
-Save, then Validate. Research accepts a local candle CSV; paper mode needs no
-exchange keys. New research jobs retain their status and completed results under
+Keep the terminal open and visit [the local workstation](http://127.0.0.1:8765/).
+Follow [your first run](getting-started.md#your-first-run) to start a paper
+strategy or try the offline rehearsal. Press **Ctrl+C** in the terminal to
+stop the web server. To reopen it, repeat the last command in the same checkout.
+
+For a single check without the scheduler, run `uv run --no-sync krellbot tick`
+in a second terminal from the repository root, using the same `KRELLBOT_HOME`.
+This checks all armed runs and needs network access for public prices.
+
+Research accepts a local candle CSV. New research jobs retain their status and completed results under
 `$KRELLBOT_HOME/research-jobs/`. After a restart, unfinished jobs appear as
 `interrupted`; they never resume automatically. Submit a new run to retry.
 
