@@ -395,7 +395,7 @@ describe("Packs in plain words", () => {
     );
     const note = within(catalogue).getByTestId("pack-catalogue-checkout-note");
     expect(note.textContent).toBe(
-      "Checkout on a paid row is not the subscription. It is a checkout for that one pack on its own, and it shows on every paid row, subscribers included.",
+      "Checkout on a paid row is not the subscription. It is a separate checkout for that one pack, and it shows on every paid row, subscribers included. A pack bought this way still needs the subscription to open new positions.",
     );
 
     // The paid row below the note shows the Checkout button the note explains.
