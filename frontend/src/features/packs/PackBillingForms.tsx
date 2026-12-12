@@ -158,8 +158,9 @@ export function PackBillingForms({
         <div className="kbot-pack-library__redeem-copy">
           <h3 className="kbot-pack-library__redeem-title">Redeem activation key</h3>
           <p className="kbot-pack-library__redeem-helper">
-            Redeem a signed activation key to refresh entitlements and the pack
-            library on this machine. The key is never stored or echoed.
+            Redeem the activation key from your Krellbot packs subscription to
+            refresh the license and the pack library on this machine. The key
+            is never stored or echoed.
           </p>
         </div>
         <label className="kbot-pack-library__redeem-label" htmlFor={redeemKeyId}>
