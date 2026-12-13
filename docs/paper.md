@@ -8,6 +8,31 @@ This guide covers spot crypto packs. For Kalshi or Polymarket, choose
 **Prediction markets** and follow the [event contract guide](prediction-markets.md).
 Each forecast uses its own simulated allocation.
 
+When a new start would replace a running revision, keyboard focus moves
+to the comparison heading as the question opens. Review the changes
+before confirming or cancel to leave the current run alone.
+
+## Check a paper market
+
+The Run picker uses the same coverage list as the local paper service.
+Coverage applies to the exact exchange, instrument and candle interval.
+A listed public source means Krellbot can request those candles. Automatic
+checks also need a working scheduler. A file-only market uses a local CSV.
+An unlisted combination has no verified coverage.
+
+The authenticated local read `GET /api/v1/paper/capabilities` separates
+that list from the scheduler state and the most recent recorded checks.
+A check records an attempt. It does not guarantee a price or a fill. An
+absent check means the check time is unknown. The paper fee is the taker
+estimate on each side, without a fee-token discount. Slippage is separate.
+The history fetch flag refers to the Research download form.
+
+Kalshi and Polymarket identify each binary contract by provider and market
+ID. The workstation reads public book snapshots and estimates taker fees
+from the applicable schedule. Missing fee evidence blocks new entries.
+The standard hourly scheduler checks up to two eligible event runs per
+invocation. Predictions in offline mode get no scheduled quote checks.
+
 ## Arm a pack in paper mode
 
 ```
@@ -100,11 +125,16 @@ This is what the engine does today.
   placing the stop fails, the tick market-exits the owned qty.
 - **Pause new buys** sets `entries_paused`. It stops new entries only.
   Exits, stop repair and `raise_stop` keep running.
-- **Stop paper run** (`paper.disarm`) removes the armed record only. The
-  paper position and its resting stop stay in the state file, unmanaged.
-  Ticks evaluate armed records only, so nothing raises or re-places that stop
-  or acts on an exit signal for it. To sell the position first, use Close
-  position.
+- **Stop paper run** ends new buys. The default keeps managed exits.
+  The run leaves the active list. With a position, its pinned strategy
+  continues to check exits, repair its stop and raise it on paper ticks
+  until flat. Keep the scheduler running or supply fresh candles manually.
+  A stopped computer cannot check exits. For an immediate sale, choose
+  **Close position**, confirm the pair and stop the run after the sale.
+  If the sale is refused, the existing run stays in place.
+  Starting another revision of the same strategy transfers management to
+  that revision. A different strategy cannot take a held position.
+  Historical records from earlier builds alone cannot confirm protection.
 - **Close position** (`positions.close`, the pair typed back) runs the
   tick's exit now, under the venue's tick lock, without waiting for a bar.
   It cancels the pair's stop, sells exactly the quantity the strategy owns
@@ -229,6 +259,10 @@ above the current stop — the engine never lowers a stop.
 - Does not lower a stop.
 - Does not sell more base than this pack's journal says it filled.
 
+### Reading the current pause state
+
+On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
+
 ## Paper exposure by capital pool
 
 Open **Run → Advanced → Paper exposure by capital pool** to compare available
@@ -263,6 +297,10 @@ changed before the local paper purchase, even when the freeze was released
 during that tick. Protective stops, exits, manual close, reconciliation,
 prediction settlement and isolated research continue.
 
-### Reading the current pause state
+When switching markets, the position chart starts the new read as soon as it displays the market’s loading state. Old responses cannot replace the new chart. A delayed read leaves the market visible with a loading message.
 
-On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
+### Stops and a pending installment
+
+A pause or stop accepted before the next paper purchase commits holds that purchase. Look for a skipped installment marked paused. Its budget remains unspent. The existing protective sale can still run. This applies to both locally armed and signed alert strategies.
+
+Hyperliquid and HollaEx paper positions support the same choice between keeping managed exits and closing with a typed pair. Close uses the public candle source of the selected venue and the strategy's managed quantity. Residual base dust remains in the local wallet.

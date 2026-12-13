@@ -57,7 +57,7 @@ import {
 import { formatWholeOrCents, groupThousands, isUnderText } from "../../components/format/decimalFormat";
 import { NameDetails } from "../../components/format/NameDetails";
 import { formatStrategyName } from "../../components/format/strategyName";
-import { paperMarketAvailability } from "../paper/marketAvailability";
+import { paperMarketAvailability, paperPairOptions } from "../paper/marketAvailability";
 import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
 import { isValidLossLimitPct } from "../paper/StatusPanel";
 import type { PackLibraryClient, PackRow } from "../packs/client";
@@ -764,10 +764,13 @@ export function GuidedRun({
     timeframe !== ""
       ? `${timeframe}, ${timeframeWords(timeframe)}`
       : "not named by this strategy";
-  // A market the run has scheduled prices or an offline replay for says so;
-  // any other market offers Load price data, or a way to another market.
-  const marketHasPriceSource =
-    availability.startsWith("Scheduled public prices") || availability.includes("offline candle replay");
+  // Qualifying an extra market for future ticks must not remove its
+  // independent history load or the way back to a pending job.
+  const scheduled = availability.startsWith("Scheduled public prices");
+  const additionalHistory = choices.market !== null && scheduled
+    && !paperPairOptions(choices.market.venue).includes(choices.market.pair)
+    && canLoadPriceData(choices.market, timeframe);
+  const marketHasPriceSource = (scheduled && !additionalHistory) || availability.includes("offline candle replay");
   const priceDataHere =
     choices.market !== null && priceData !== null && priceData.key === priceDataKey(choices.market, timeframe)
       ? priceData
@@ -1027,6 +1030,7 @@ export function GuidedRun({
                 }
                 aria-live="polite"
               >
+                {additionalHistory && <p>{availability} Loading historical bars is optional.</p>}
                 <p data-testid="run-guided-price-data-line">
                   {priceDataHere === null
                     ? `Krellbot hasn't checked this market's prices yet. Load price data asks ${

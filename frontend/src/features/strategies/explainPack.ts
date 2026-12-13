@@ -1,3 +1,4 @@
+import { publicVenue, publicPair } from "../paper/marketAvailability";
 /**
  * Pure, deterministic explanation of a saved strategy revision's stored pack
  * bytes. This describes what the stored JSON says — nothing more. It never
@@ -379,7 +380,7 @@ function describeTimeframe(value: Json): { text: string; supported: boolean } {
   return { supported: true, text: `${value} (one bar per ${perBar})` };
 }
 
-function describeMarkets(value: Json): MarketExplanation[] {
+function describeMarkets(value: Json, registry: unknown): MarketExplanation[] {
   if (!Array.isArray(value) || value.length === 0) {
     return [
       {
@@ -401,7 +402,8 @@ function describeMarkets(value: Json): MarketExplanation[] {
     }
     const venue = entry.venue;
     const pair = entry.pair;
-    const venueOk = typeof venue === "string" && (KNOWN_VENUES as readonly string[]).includes(venue);
+    const venueOk = typeof venue === "string" && ((KNOWN_VENUES as readonly string[]).includes(venue) ||
+      (registry === 2 && publicVenue(venue) && publicPair(venue) === pair));
     const pairOk = typeof pair === "string" && /^[A-Z0-9]{2,16}(-[A-Z0-9]{2,16})?$/.test(pair);
     if (!venueOk || !pairOk) {
       return {
@@ -710,7 +712,7 @@ export function explainPack(bytes: string, revisionId: string | null): ExplainRe
   const timeframe = describeTimeframe(pack.timeframe);
   const entry = describeCondition(pack.entry, 1);
   const exit = describeCondition(pack.exit, 1);
-  const markets = describeMarkets(pack.markets);
+  const markets = describeMarkets(pack.markets, pack.venue_registry_version);
   const allocation = isRecord(pack.risk)
     ? describeAllocation(pack.risk.max_account_pct)
     : { supported: false, text: `an unsupported risk block (${safelyStringify(pack.risk)})` };
