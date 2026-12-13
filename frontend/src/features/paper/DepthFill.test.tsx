@@ -68,3 +68,42 @@ it("never presents a mismatched snapshot as a fill", async () => {
   expect((await screen.findByRole("alert")).textContent).toMatch(/unavailable/);
   expect(screen.queryByText(/Filled 2/)).toBeNull();
 });
+
+it("keeps FIFO consumption off until selected and reports the competing and repeated fills separately", async () => {
+  const queue = {
+    model: "fifo_takers_v1",
+    ahead: "1",
+    ahead_filled: "1",
+    order_quantity: "2",
+    repeats: 2,
+    orders: [
+      { filled: "1", remaining: "1" },
+      { filled: "0", remaining: "2" },
+    ],
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ schema_version: "1", items: [{ ...market, recent }] }))
+    .mockResolvedValueOnce(Response.json({ ...receipt, requested: "4", filled: "1", remaining: "3", queue }));
+  vi.stubGlobal("fetch", fetch);
+  render(<SpotBooks />);
+  fireEvent.click(screen.getByText("Spot order books"));
+  fireEvent.click(await screen.findByText("Record watched pairs"));
+  fireEvent.click(await screen.findByText("Simulate against recorded depth"));
+  const toggle = await screen.findByRole("checkbox", { name: "Share depth in arrival order" });
+  expect((toggle as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(toggle);
+  fireEvent.change(screen.getByLabelText("Book sequence"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Base quantity"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Competing quantity ahead"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Simulate fill" }));
+  expect((await screen.findByText(/Consumed ahead/)).textContent).toContain("1");
+  expect(screen.getByText(/Order 2/).textContent).toContain("2 unfilled");
+  expect(JSON.parse(fetch.mock.calls[1][1].body).queue).toEqual({
+    model: "fifo_takers_v1",
+    ahead: "1",
+    repeats: 2,
+  });
+  fireEvent.click(toggle);
+  expect(screen.queryByText(/Consumed ahead/)).toBeNull();
+});

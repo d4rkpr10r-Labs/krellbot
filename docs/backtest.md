@@ -139,6 +139,19 @@ The check assumes enough starting cash or inventory. It cannot establish
 actual executions and never changes the paper wallet. The model charges
 the paper venue's taker rate without additional candle slippage.
 
+### Share depth in arrival order
+
+In **Simulate against recorded depth**, turn on **Share depth in arrival
+order**. Set the quantity of a hypothetical same-side market order ahead
+of yours and choose one to sixteen identical orders. A zero ahead quantity
+lets your first order use the whole visible book. Each later order sees
+only the leftover size.
+
+The totals include your orders alone. **Consumed ahead** shows the
+competing fill. With two units displayed, two requests for 1.5 can fill
+1.5 and 0.5. Actual queue position stays unknown. This option starts off
+and every simulation starts from the selected snapshot.
+
 ### Workstation model receipts
 
 New research results show **Next open v1**, the timeframe, pricing rule
