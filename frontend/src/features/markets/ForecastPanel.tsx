@@ -166,8 +166,10 @@ export function ForecastPanel() {
           <summary>Local declarations ({data.rows.length})</summary>
           <ul className="market-list">{data.rows.map(({provider, market_id, horizon, outcome, ...rest}) =>
             <li key={JSON.stringify([provider, market_id, horizon])} className="market-watch-row">
-              <div>{provider} · {market_id} · {horizon} · {outcome}</div>
-              <ModelEvidence row={rest} />
+              <div>
+                <div>{provider} · {market_id} · {horizon} · {outcome}</div>
+                <ModelEvidence row={rest} />
+              </div>
               {split.state === "unlocked" && outcome === "pending" &&
                 <button type="button" onClick={() => read("/observe", {provider, market_id})}>
                   Check outcome for {market_id}</button>}
