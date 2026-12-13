@@ -7,7 +7,7 @@ import re
 import time
 from decimal import Context, Decimal, localcontext
 
-from krellbot.application import basket, global_loss, live_gate
+from krellbot.application import basket, global_loss, live_gate, margin_replay
 from krellbot.application.research_portfolio import market_identity
 from krellbot.application.strategy import StrategyDraftService
 from krellbot.backtest.receipt import pack_sha256 as digest
@@ -46,7 +46,7 @@ def _close_ms(tape):
 
 
 def _append(tape, obs):
-    if not isinstance(obs, dict) or set(obs) != set(tape) - {"cash", "fee_bps"}:
+    if not isinstance(obs, dict) or set(obs) != set(tape) - {"cash", "fee_bps", "instrument"}:
         raise ValueError("one new observation required")
     for key in ("venue", "timeframe", "pair"):
         if tape.get(key) != obs.get(key):
@@ -58,6 +58,11 @@ def _append(tape, obs):
             _extend(bars, obs["series"][pair])
     else:
         _extend(tape["frames"], obs["frames"])
+        if "marks" in tape:
+            _extend(tape["marks"], obs["marks"])
+            if not isinstance(obs["rates"], list) or len(obs["rates"]) > 1:
+                raise ValueError("one rate only when due")
+            tape["rates"].extend(obs["rates"])
 
 
 def _extend(rows, new):
@@ -69,7 +74,8 @@ def _extend(rows, new):
 def _run(row):
     tape = row["tape"]
     with localcontext(Context(prec=60)):
-        run = basket._simulate if "basket" in row["pack"]["execution"] else _replay
+        plan = row["pack"]["execution"]
+        run = margin_replay._simulate if "margin" in plan else basket._simulate if "basket" in plan else _replay
         result = run(row["pack"], tape, blocked=set(row["blocked"]), close_at=row["close_at"])
     result["mode"] = "forward_paper"
     return result
@@ -113,6 +119,25 @@ def _account(row):
     if "weights" in result:
         return _basket_account(tape, result)
     base, quote = market_identity(tape["venue"], tape["pair"])
+    if "funding" in result:
+        qty = abs(Decimal(result["signed_quantity"]))
+        positions = (
+            [
+                {
+                    "market": tape["pair"],
+                    "side": result["side"] + " " + base,
+                    "quantity": format(qty, "f"),
+                    "price": tape["marks"][-1]["close"],
+                }
+            ]
+            if qty
+            else []
+        )
+        # Margin is collateral, never the short sale proceeds. Position value
+        # is net equity less spendable cash. Funding already changed collateral.
+        cost = Decimal(result["margin"])
+        cash = Decimal(result["cash"])
+        return quote, positions, cost, cash + cost - Decimal(tape["cash"]), Decimal(result["equity"]) - cash
     qty = sum(Decimal(level["held"]) for level in result["levels"])
     realized = sum(Decimal(level["realized"]) for level in result["levels"])
     cost = Decimal(tape["cash"]) + realized - Decimal(result["cash"])
@@ -131,7 +156,10 @@ def _pool(row):
             position.setdefault("cost_basis", format(cost, "f"))
         cash = row["result"]["cash"]
         return {
-            "pool_id": "forward:" + ("basket" if "series" in tape else "grid") + ":" + revision,
+            "pool_id": "forward:"
+            + ("margin" if "marks" in tape else "basket" if "series" in tape else "grid")
+            + ":"
+            + revision,
             "venue": tape["venue"],
             "currency": quote,
             "cash": cash,
@@ -165,7 +193,7 @@ def valuation(pool, now_ms, age):
     )
     for position in pool["positions"]:
         position["valuation"] = {
-            "source": "submitted_close",
+            "source": "submitted_mark" if pool["pool_id"].startswith("forward:margin:") else "submitted_close",
             "state": state,
             "observed_ms": stamp,
             "price": position["price"] if state == "fresh" else None,
@@ -180,7 +208,7 @@ def valuation(pool, now_ms, age):
 
 def _view(row, receipt):
     tape = row["tape"]
-    closing = row["close_at"] is not None
+    closing = row["close_at"] is not None or row["result"].get("liquidated", False)
     status = "closing" if closing and _pool(row)["positions"] else "closed" if closing else "active"
     return {
         "revision_id": digest(row["pack"]),
