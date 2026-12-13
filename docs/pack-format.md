@@ -198,7 +198,8 @@ validate the pack. A block inside `risk` can look like this.
 }
 ```
 
-A rule holds new purchases on the closing fill's bar and for the next
+A protected pack always waits through a stop bar, even below a threshold.
+A triggered rule holds purchases on the closing fill's bar and for the next
 `lock_bars` closed candle intervals (1 to 1,000). With a two-bar cooldown,
 a close on bar 3 allows the next entry signal on bar 6. Pausing a run does
 not reset this clock. A skipped crossing must happen again. Exits and

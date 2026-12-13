@@ -1267,9 +1267,12 @@ def tick(
                     starting_cash=armed.starting_cash,
                     bar_ms=bar_ts,
                     stop_qty=stop_fill_qty,
+                    fills=snap.recent_fills or [],
+                    fee_bps=_fee_bps_for_venue(venue),
                 )
                 trace_extra["protections"] = protections
-                loss_refusal = loss_refusal or protections["reason"]
+                # As in backtesting, a stopped bar cannot also open a new position.
+                loss_refusal = loss_refusal or protections["reason"] or ("same_bar_stop" if stop_fill_qty else None)
             # Unresolved intents on this venue and mode (or of unknown scope),
             # or an unreadable store, hold new entries. Exits and protection
             # are not gated here.
