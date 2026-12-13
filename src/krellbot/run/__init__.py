@@ -2297,6 +2297,7 @@ _CLOSE_MESSAGES = {
     "bad_input": "The close request is not well formed.",
     "confirmation_required": "Type the pair to confirm the close.",
     "confirmation_mismatch": "The typed pair does not match this run's pair.",
+    "paper_run_changed": "The paper run changed during the close. Check the new run and confirm again.",
     "not_armed": "No strategy is armed on this venue and pair.",
     "restore_fence": (
         "This home was restored, and live runs on this venue send nothing until the kill switch is released. "
@@ -2436,7 +2437,14 @@ def close_position(
                 pending = not live_gate.check_paper_loss(home)
 
             result = _close_locked(
-                home, venue, pair, open_venue=open_venue, now=now, cleanup=cleanup, check_settlement=check_settlement
+                home,
+                venue,
+                pair,
+                open_venue=open_venue,
+                now=now,
+                cleanup=cleanup,
+                confirmed=armed,
+                check_settlement=check_settlement,
             )
             if result.mode == "paper" and result.effect == "changed":
                 check_settlement()
@@ -2471,6 +2479,16 @@ def _close_gate(
     return None
 
 
+def _paper_close_changed(confirmed: kb_config.ArmedPack, current: kb_config.ArmedPack | None) -> bool:
+    """A close can cross a pause, but cannot transfer to a replacement paper run."""
+    return confirmed.mode == "paper" and (
+        current is None
+        or not _same_run(confirmed, current)
+        or confirmed.pack_sha256 != current.pack_sha256
+        or confirmed.pack_version != current.pack_version
+    )
+
+
 def _close_locked(
     home: Path,
     venue: str,
@@ -2479,6 +2497,7 @@ def _close_locked(
     open_venue: Callable[[list[kb_config.ArmedPack]], Any] | None,
     now: float,
     cleanup: ExitStack,
+    confirmed: kb_config.ArmedPack,
     check_settlement: Callable[[], None],
 ) -> ClosePositionResult:
     """Everything after the tick lock; see ``close_position``."""
@@ -2486,6 +2505,8 @@ def _close_locked(
     armed = kb_config.find_armed(config, venue, pair)
     if armed is None:
         return ClosePositionResult(code="not_armed")
+    if _paper_close_changed(confirmed, armed):
+        return ClosePositionResult(code="paper_run_changed", mode="paper")
     mode = armed.mode
     if mode == "paper":
         cleanup.enter_context(tick_store_scope())
@@ -2518,6 +2539,10 @@ def _close_locked(
     # A missing or unreadable pack must never block a protective close.
     close_pack = {}
     if mode == "paper":
+        # The candle read can outlive a stop and a same-pair rearm. Even
+        # taking the paper snapshot can execute the current resting stop.
+        if _paper_close_changed(armed, kb_config.find_armed(kb_config.load_config(home), venue, pair)):
+            return ClosePositionResult(code="paper_run_changed", mode=mode)
         try:
             close_pack = armed_pack_dict(home, armed)
         except (OSError, ValueError, TypeError, RecursionError):
@@ -2582,8 +2607,8 @@ def _close_locked(
     with kb_config._paper_command_transaction(home) as acquired:
         if not acquired:
             return ClosePositionResult(code="config_busy", mode=mode)
-        if not _set_closed_marker(home, armed, int(now)):
-            return ClosePositionResult(code="config_busy", mode=mode)
+        if refusal := _set_closed_marker(home, armed, int(now)):
+            return ClosePositionResult(code=refusal, mode=mode)
         own = _own_order_coids(home, armed, venue, identity, candles, view)
         baseline = _stops_on(_snapshot_orders(snap), pair)
         # The stops the snapshot shows, and those the cancel's own complete
@@ -3103,21 +3128,23 @@ def _own_order_coids(
     return coids
 
 
-def _set_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> bool:
-    """Save ``closed_by_operator_at`` on the arm; False when the arm changed or config cannot be written.
+def _set_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> str | None:
+    """Save the marker or return a refusal code before cancelling a stop.
 
     The caller holds the config lock and the venue's tick lock.
     """
     config = kb_config.load_config(home)
     target = kb_config.find_armed(config, armed.venue, armed.pair)
+    if _paper_close_changed(armed, target):
+        return "paper_run_changed"
     if target is None or (target.pack_id, target.mode) != (armed.pack_id, armed.mode):
-        return False
+        return "config_busy"
     target.closed_by_operator_at = at
     try:
         kb_config.save_config(home, config)
     except OSError:
-        return False
-    return True
+        return "config_busy"
+    return None
 
 
 def _clear_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> None:

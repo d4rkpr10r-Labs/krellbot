@@ -170,6 +170,10 @@ This is what the engine does today.
   exit signals and manual close remain available.
 - **Close position** (`positions.close`, the pair typed back) runs the
   tick's exit now, under the venue's tick lock, without waiting for a bar.
+  If the run changes while the command is checking the position, the
+  workstation reports `paper_run_changed`. Inspect the current position and
+  confirm the close again. A pause or entry freeze still permits closing
+  the same paper run.
   It cancels the pair's stop, sells exactly the quantity the strategy owns
   (never other holdings of the same coin) and journals what the paper venue
   executed (reason `close`). It then holds new entries with
