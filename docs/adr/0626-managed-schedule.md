@@ -13,11 +13,13 @@ receipt wholesale would revive old instructions. Instead, at a tick with
 positive ownership and no current wallet receipt, match the latest change
 in quantity for this paper venue, strategy and pair. Require a prior numbered
 arm, the same quantity still held and agreement between its wallet receipt
-and the journal. Never search past a disputed trade, stop or flat balance.
+and the journal including JSON value types. Never search past a disputed
+trade, stop or flat balance. An empty feed heartbeat with no position or
+trade fields supplies no new evidence and leaves this check intact.
 
 Use the original anchor, allocated amount and lower of the recorded and
-current caps. This narrows [ADR 1001](1001-recurring-paper-orders.md)'s new
-budget rule to a fresh arm starting flat. Preserve the first fill time,
+current caps. A fresh arm starting flat still gets its own budget under
+[ADR 1001](1001-recurring-paper-orders.md). Preserve the first fill time,
 weighted basis and completed target count where recorded. The new revision
 supplies the interval and holding duration. An entry level outside a shorter
 ladder starts at its first level. Revalidate the resting stop independently.
