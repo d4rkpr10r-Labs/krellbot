@@ -211,7 +211,11 @@ Ten equal-width calibration bins include probability 1 in the final bin. Spread 
 
 ### Compare forecast errors in Markets
 
-Open **Forecast evaluation** to see the local declarations. For pending rows, **Check outcome** reads the named public contract. It never accepts a typed result. Check outcomes and midpoint coverage before locking. The UTC cutoff and pre-cutoff embargo freeze one split per local home. Overlapping event families and unresolved rows can reduce the sample. Later observations do not repair a frozen midpoint.
+Open **Forecast evaluation** to see the local declarations. For pending rows, **Check outcome** reads the named public contract. It never accepts a typed result. Check outcomes and midpoint coverage before locking. Enter the cutoff in UTC and the embargo before it in minutes. Choose **Lock forecast split** to preview the two groups. Check paired midpoints, unmatched forecasts, independent paired groups and the number purged. The preview shows counts alone. Each side needs at least one eligible settled forecast.
+
+Choose **Confirm permanent lock** only when you want to freeze this home’s sample. If either group falls below the comparison thresholds, first acknowledge that the affected sample will remain counts only. You can change the dates and preview again before confirming. A change to the evidence or a restart invalidates the preview. Revealing test scores requires its own later confirmation. [ADR 1208](adr/1208-preview-forecast-coverage.md) describes the review protocol.
+
+The UTC cutoff and pre-cutoff embargo freeze one split per local home. Overlapping event families and unresolved rows can reduce the sample. Later observations do not repair a frozen midpoint.
 
 Compare paired forecasts and paired midpoints on the same subset. Brier is the mean squared probability error. Lower is better. The all-forecast value also includes forecasts with missing midpoints. The interval resamples whole event groups. Empty calibration and spread cells are unknown. Keep the test set hidden while fitting. Revealing it is permanent. Simulated returns belong to the separate paper ledger and never enter these calculations.
 
@@ -253,6 +257,8 @@ Open **Forecast evaluation** in Markets before locking a split. Expand
 ID. Count only comparable cases resolved before the data time. Exclude the
 target contract. Enter the sample size from 1 to 1,000,000, YES count,
 data time in UTC and a future expiry within 30 days of the data time.
+
+Enter the actual data time to the second. Pairing needs a saved observation at or before that time. The market and book must both be at most 60 seconds old at registration. An older data time still permits a valid forecast, but the midpoint will be unmatched.
 
 Preview the probability. Local Beta-Bernoulli v1 adds one YES and one NO
 to the observed counts. Eight YES results among ten cases produce 9/12,

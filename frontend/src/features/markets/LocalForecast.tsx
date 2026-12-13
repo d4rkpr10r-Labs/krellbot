@@ -89,9 +89,11 @@ export function LocalForecast({request, refresh}: Props) {
         <label className="market-field">Market ID<input name="market" required maxLength={128} /></label>
         <label className="market-field">Resolved examples<input name="total" min="1" max="1000000" type="number" required /></label>
         <label className="market-field">YES outcomes<input name="yes" min="0" max="1000000" type="number" required /></label>
-        <label className="market-field">Data through (UTC)<input name="as_of" type="datetime-local" required /></label>
-        <label className="market-field">Forecast expires (UTC)<input name="expiry" type="datetime-local" required /></label>
+        <label className="market-field">Data through (UTC)<input name="as_of" type="datetime-local" step="1" required /></label>
+        <label className="market-field">Forecast expires (UTC)<input name="expiry" type="datetime-local" step="1" required /></label>
         <p>Data time must be in the past. Choose a future expiry within 30 days of the data time.</p>
+        <p>Pairing needs an archived market and book from at most 60 seconds before registration,
+          captured by the data time. An older data time prevents a midpoint comparison.</p>
         <button>Preview probability</button>
         {review && <>
           <p role="status">YES probability · {Number((review.probability*100).toFixed(8))}% · {MODEL}

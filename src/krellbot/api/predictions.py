@@ -331,6 +331,7 @@ def register(app: FastAPI) -> None:
 
     @app.post("/api/v1/prediction-forecasts/split")
     async def forecast_split(request: Request):
+        from krellbot.api.app import SESSION_COOKIE
         from krellbot.application.forecast_split import FrozenSplit
 
         state = request.app.state.krellbot
@@ -342,9 +343,19 @@ def register(app: FastAPI) -> None:
             return body
         try:
             holdout = FrozenSplit(state.home)
-            if set(body) == {"reveal"}:
+            actions = request.headers.getlist("X-Krellbot-Split-Action")
+            boundary = {"cutoff_ms", "embargo_ms"}
+            if actions == ["preview"] and set(body) == boundary:
+                data = await run_in_threadpool(holdout.preview, session=request.cookies[SESSION_COOKIE], **body)
+            elif actions == ["confirm"] and set(body) == boundary | {"preview_token", "acknowledge_sparse"}:
+                data = await run_in_threadpool(holdout.confirm, session=request.cookies[SESSION_COOKIE], **body)
+            elif actions:
+                return _error(PredictionReadError(400, "invalid_split", "Invalid holdout request."))
+            elif set(body) == {"reveal"}:
                 data = await run_in_threadpool(holdout.reveal, body["reveal"])
-            elif set(body) == {"cutoff_ms", "embargo_ms"}:
+            elif set(body) == boundary and "sec-fetch-site" not in request.headers:
+                # Preserve the direct API contract. A dropped browser action
+                # header must not silently turn a preview into a permanent lock.
                 data = await run_in_threadpool(holdout.lock, **body)
             else:
                 return _error(PredictionReadError(400, "invalid_split", "Invalid holdout request."))

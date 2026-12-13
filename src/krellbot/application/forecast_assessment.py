@@ -3,12 +3,16 @@
 from decimal import Decimal
 
 
+def sparse(n, pairs, groups):
+    return n < 100 or groups < 30 or 5 * pairs < 4 * n
+
+
 def _report(scores, *, held_out):
     counts = {k: scores[k] for k in ("n", "paired", "unmatched", "clusters")}
     n, pairs, groups = counts["n"], counts["paired"], counts["clusters"]
     if any(type(v) is not int or v < 0 for v in counts.values()) or n != pairs + counts["unmatched"] or groups > pairs:
         raise ValueError("Inconsistent forecast coverage.")
-    if n < 100 or groups < 30 or 5 * pairs < 4 * n:
+    if sparse(n, pairs, groups):
         return {"coverage_only": True, **counts}
     report = dict(scores)
     if held_out:

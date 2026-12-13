@@ -1,3 +1,4 @@
+import { SplitPreview } from "./SplitPreview";
 import { useState } from "react";
 import { LocalForecast, ModelEvidence } from "./LocalForecast";
 import { getCsrf } from "../../session";
@@ -177,19 +178,7 @@ export function ForecastPanel() {
         </details>
         {split.state === "unlocked" ? <>
           <LocalForecast request={request} refresh={() => void read(undefined, undefined, true)} />
-          <p>Check pending outcomes first. You need independent settled events before and after the cutoff.
-            Locking freezes this home’s training and test samples permanently, including any missing quotes.</p>
-          <form className="market-controls" onSubmit={event => {
-            event.preventDefault();
-            const values = new FormData(event.currentTarget);
-            return void read("/split", {cutoff_ms: Date.parse(String(values.get("cutoff"))+"Z"),
-              embargo_ms: Number(values.get("minutes")) * 60000});
-          }}>
-            <label className="market-field">Cutoff (UTC)<input name="cutoff" type="datetime-local" required /></label>
-            <label className="market-field">Embargo before cutoff (minutes)
-              <input name="minutes" type="number" min="0" step="1" defaultValue="0" required /></label>
-            <button disabled={data.rows.length < 2}>Lock forecast split</button>
-          </form>
+          <SplitPreview rows={data.rows.length} refresh={() => void read()} />
         </> : <>
           <p>Cutoff {new Date(split.cutoff_ms).toISOString()} · {split.embargo_ms/60000} min embargo
             {" "}· {split.purged} purged · {split.test_count} held out</p>
