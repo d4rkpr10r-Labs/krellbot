@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { getCsrf } from "../../session";
 import "./ExperimentPanel.css";
 
@@ -42,8 +42,8 @@ function download(raw: string) {
 export function ExperimentPanel() {
   const [opened, setOpened] = useState<Opened>();
   const [mode, setMode] = useState("sample");
-  const [pack, setPack] = useState<File>();
-  const [data, setData] = useState<File>();
+  const pack = useRef<HTMLInputElement>(null);
+  const data = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
   const [cash, setCash] = useState("10000");
   const [fees, setFees] = useState("40");
@@ -69,7 +69,7 @@ export function ExperimentPanel() {
     const creating = action === "export";
     if (creating || action === "inspect") setOpened(undefined);
     try {
-      const pair = async () => ({pack:await read(pack), data:await read(data)});
+      const pair = async () => ({pack:await read(pack.current?.files?.[0]), data:await read(data.current?.files?.[0])});
       const document = action === "inspect" ? await read(file) : opened?.document;
       const payload = creating
         ? mode === "sample" ? {sample:true} : {...await pair(), ...(mode === "spot"
@@ -134,9 +134,9 @@ export function ExperimentPanel() {
       </div>}
       {(mode !== "sample" || (opened && !opened.draft.embedded)) && <>
         <p>Attach the exact JSON files. Use krellbot.candles.v1 for spot or a prediction recording for contracts.</p>
-        <div className="experiment-row">
-          <label>Original pack<input type="file" accept=".json" onChange={e=>{inputChanged();setPack(e.target.files?.[0]);}}/></label>
-          <label>Original data<input type="file" accept=".json" onChange={e=>{inputChanged();setData(e.target.files?.[0]);}}/></label>
+        <div className="experiment-row" key={mode}>
+          <label>Original pack<input type="file" accept=".json" ref={pack} onChange={inputChanged}/></label>
+          <label>Original data<input type="file" accept=".json" ref={data} onChange={inputChanged}/></label>
         </div>
       </>}
       <button type="button" onClick={()=>run("export")}>Create experiment</button>

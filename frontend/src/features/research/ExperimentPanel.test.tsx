@@ -64,3 +64,17 @@ it("clears a created draft when its spot assumptions change", async () => {
   expect(screen.queryByRole("button",{name:"Download experiment"})).toBeNull();
   expect(screen.queryByRole("button",{name:"Verify experiment"})).toBeNull();
 });
+
+it("never reuses visually empty attachment controls across source changes", async () => {
+  const calls = setup(success);
+  const mode = screen.getByLabelText("Experiment source");
+  fireEvent.change(mode, {target:{value:"spot"}});
+  for (const label of ["Original pack", "Original data"]) {
+    fireEvent.change(screen.getByLabelText(label), {target:{files:[new File(["{}"], "local.json")]}});
+  }
+  fireEvent.change(mode, {target:{value:"sample"}});
+  fireEvent.change(mode, {target:{value:"spot"}});
+  fireEvent.click(screen.getByRole("button",{name:"Create experiment"}));
+  await screen.findByRole("alert");
+  expect(calls).toEqual([]);
+});
