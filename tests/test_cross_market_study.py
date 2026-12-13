@@ -171,3 +171,12 @@ def test_withheld_forecast_cannot_be_unmasked_by_an_offline_study(tmp_path, monk
     monkeypatch.setattr(ForecastRegistry, "rows", lambda _: [{**item["pack"]["market"], "outcome": "withheld"}])
     with pytest.raises(ValueError):
         study(tmp_path, [item])
+
+
+@pytest.mark.parametrize("index", [0, 1, 2])
+@pytest.mark.parametrize(("key", "value"), [("is_combination", True), ("settlement_bounds", "unsupported")])
+def test_nonbinary_or_changed_terms_never_receive_a_study_score(tmp_path, index, key, value):
+    item = case()
+    item["recording"]["observations"][index]["market"][key] = value
+    with pytest.raises(ValueError):
+        study(tmp_path, [item])

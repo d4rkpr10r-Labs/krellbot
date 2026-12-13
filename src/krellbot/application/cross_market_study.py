@@ -10,7 +10,13 @@ from krellbot.application.experiment_verifier import record
 from krellbot.application.forecast_scores import frame_baseline, score
 from krellbot.application.forecasts import ForecastRegistry
 from krellbot.data.candles import TF_MS
-from krellbot.domain.event_contract import PRODUCTION, EventContractId, SettlementPayout, settlement_payout
+from krellbot.domain.event_contract import (
+    PRODUCTION,
+    SETTLEMENT_BOUNDS_DEFAULT,
+    EventContractId,
+    SettlementPayout,
+    settlement_payout,
+)
 from krellbot.pack.event_contract import check_event
 from krellbot.predictions.replay import _check_tokens, _frame
 from krellbot.research import experiment_manifest as manifest
@@ -42,6 +48,8 @@ def _window(tape, anchor):
             or event.close_ts_ms != anchor["close_ms"]
             or event.payoff.currency != anchor["payoff_currency"]
             or event.payoff.model != "binary_unit"
+            or event.is_combination
+            or event.settlement_bounds != SETTLEMENT_BOUNDS_DEFAULT
             or manifest.digest([event.rules_primary, event.rules_secondary]) != anchor["rules_sha256"]
         ):
             raise ValueError("The recorded contract changed.")
