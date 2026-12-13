@@ -1145,7 +1145,12 @@ def tick(
                     try:
                         # The pack's own stop rule over this tick's candles, never
                         # below the stop recorded with the position's entry.
-                        repair, rule_priced = _stop_price(pack, candles, home=home, identity=identity)
+                        if rule_hold:
+                            # A pinned copy keeps exits running, but cannot
+                            # establish that the active stop rule is readable.
+                            repair, rule_priced = _recorded_entry_stop(home, identity), False
+                        else:
+                            repair, rule_priced = _stop_price(pack, candles, home=home, identity=identity)
                         if not rule_priced:
                             # The rule gives no price. Nothing is guessed and
                             # nothing is sold: the stop recorded at entry is
@@ -1766,6 +1771,8 @@ def tick(
             elif (
                 owned > Decimal(0)
                 and stop_to_raise is not None
+                # Preserve the recorded replacement on this repair tick.
+                and not (rule_hold and stop_price_unavailable)
                 and not repair_exited
                 and not stops_unexplained
                 and not attribution_held
