@@ -85,3 +85,24 @@ def test_requires_session_and_declines_incomplete_bar_comparisons(home):
     status, body = _get(app, URL, session=session)
     assert status == 200 and body["unavailable"]["code"] == "incomplete_bars"
     assert "variants" not in body
+
+
+@pytest.mark.parametrize("model", ["static_v1", "ratcheted_v1"])
+def test_reentry_at_a_higher_close_does_not_raise_a_previous_positions_stop(model, monkeypatch):
+    from krellbot.application.paper_replay_compare import ReplayInputs
+    from krellbot.application.spot_variants import _simulate
+
+    candles = [
+        Candle(i, Decimal(100), Decimal(130), Decimal(98), Decimal(close), Decimal(5))
+        for i, close in enumerate([100, 110, 120, 121])
+    ]
+    targets = [
+        Target(True, Decimal(90), "entry"),
+        Target(False, None, "exit"),
+        Target(True, Decimal(95), "entry"),
+        Target(True, Decimal(97), "entry"),
+    ]
+    monkeypatch.setattr(Backtester, "prepare_targets", lambda self: targets)
+    replay = ReplayInputs("coinbase", "ETH-USD", ETH_BREAKOUT, "p", "d", candles, 0, Decimal(1000), 0)
+    row = _simulate(replay, model, "bar_close", 0, 0)
+    assert row["raise_count"] == (1 if model == "ratcheted_v1" else 0)
