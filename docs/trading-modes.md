@@ -10,9 +10,14 @@ examples. Orders use the entry, exit and risk instructions.
 | Recurring buys | 1.1 `execution.budget_schedule` and entry weights | Scheduled paper in Run |
 | Scaled profit sales | A recurring plan with `take_profits` | Scheduled paper in Run |
 | Trailing stop | A recurring plan with `trailing_stop_bps` | Scheduled paper in Run |
-| [Grid](grid-replay.md) | 1.1 limits with `execution.grid` | Isolated replay in Strategies |
-| [Basket rebalance](basket-replay.md) | 1.1 targets and `execution.basket` | Isolated replay in Strategies |
-| Short or perpetual | 1.1 `execution.margin`, terms, marks and rates | Isolated replay in Strategies |
+| [Grid](grid-replay.md) | 1.1 limits with `execution.grid` | Strategies · forward paper or replay |
+| [Basket rebalance](basket-replay.md) | 1.1 targets and `execution.basket` | Strategies · forward paper or replay |
+| [Short or perpetual](margin-replay.md) | 1.1 `execution.margin`, terms, marks and rates | Strategies · forward paper or replay |
+
+For a continuing balance choose [Forward paper account](forward-paper.md).
+Submit each closed observation manually. Keep doing so during a freeze so protective
+exits can fill. Under Run → Spot order books, [forward quotes](forward-paper.md#maker-accounts)
+use a separate account and the newest recorded book for the selected pair.
 
 A valid document may support inspection only. Read the saved revision's
 execution summary after validation. Replay needs a recording and starts
@@ -168,7 +173,9 @@ earlier. A freeze still permits the sale.
 
 ### Grid (`kind: "grid"`)
 
-For a multi-order ladder with level P&L, see [Grid replay](grid-replay.md).
+For a multi-order ladder with level P&L, add [grid instructions](grid-replay.md)
+to a 1.1 plan and choose forward paper or replay. The v1 mode below describes
+a single position.
 
 
 Requires `mode.levels` (integer 2–50): how many long-only grid steps the pack
@@ -190,7 +197,8 @@ qualified; `levels` does not invent resting ladder orders on the venue.
 
 ### Rebalance (`kind: "rebalance"`)
 
-For target-weight orders on one wallet, see [Basket replay](basket-replay.md).
+For target-weight orders on one wallet, add [basket instructions](basket-replay.md)
+to a 1.1 plan and choose forward paper or replay.
 
 Requires:
 

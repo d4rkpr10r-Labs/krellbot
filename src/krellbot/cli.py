@@ -211,13 +211,13 @@ def _print_dsl_pack(pack):
             print("  Invalid execution plan. Cannot run. Check the file with krellbot lint.")
         elif "margin" in pack.get("execution", {}):
             print("  Isolated paper replay. Use krellbot margin with contract terms, marks and rates.")
-            print("  For continuing paper accounts, open the validated revision in Strategies.")
+            print("  In Strategies, choose Forward paper account. Submit each observation, even when closing.")
         elif "basket" in pack.get("execution", {}):
             print("  Shared-wallet paper replay. Use krellbot basket with a local recording. No orders are armed.")
-            print("  For continuing paper accounts, open the validated revision in Strategies.")
+            print("  In Strategies, choose Forward paper account. Submit each observation, even when closing.")
         elif "grid" in pack.get("execution", {}):
             print("  Spot grid replay. Use krellbot grid with a local recording. No orders are armed.")
-            print("  For continuing paper accounts, open the validated revision in Strategies.")
+            print("  In Strategies, choose Forward paper account. Submit each observation, even when closing.")
         elif recurring_plan(pack):
             execution = pack["execution"]
             budget = execution["budget_schedule"]
