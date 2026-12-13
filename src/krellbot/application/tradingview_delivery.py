@@ -67,7 +67,7 @@ def _record(path, trace, code):
 def deliver(home, route, generation, body, clock):
     try:
         alert = preview_alert(body)
-        stamp = int(datetime.fromisoformat(alert["occurred_at"]).timestamp())
+        stamp = int(datetime.fromisoformat(alert["occurred_at"].replace("Z", "+00:00")).timestamp())
     except (ValueError, OSError, ArithmeticError):
         return 400, "invalid_alert"
     if alert["signal"] != "entry" or alert["rule_id"] != route.rule:

@@ -2,7 +2,7 @@
 
 import hmac
 import json
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 import pytest
 
@@ -25,7 +25,7 @@ def alert(ts=NOW, **fields):
         "rule_id": RULE,
         "ticker": "KRAKEN:SUIUSD",
         "signal": "entry",
-        "occurred_at": datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "occurred_at": datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         **fields,
     }
 
@@ -186,3 +186,19 @@ def test_policy_refusal_is_journaled_and_consumes_the_alert(home, configured):
     policy.unlink()
     assert _post_json(app, PATH, alert(), headers=auth)[0] == 409
     assert not config.load_config(home).armed
+
+
+def test_utc_timestamp_is_accepted_with_python_310_isoformat(home, configured, monkeypatch):
+    from krellbot.application import tradingview_delivery
+
+    class LegacyDateTime(datetime):
+        @classmethod
+        def fromisoformat(cls, text):
+            if text.endswith("Z"):
+                raise ValueError
+            return super().fromisoformat(text)
+
+    monkeypatch.setattr(tradingview_delivery, "datetime", LegacyDateTime)
+    revision, app, headers = configured
+    assert _post_json(app, PATH, alert(), headers=[*headers, delivery(revision)])[0] == 200
+    assert len(config.load_config(home).armed) == 1
