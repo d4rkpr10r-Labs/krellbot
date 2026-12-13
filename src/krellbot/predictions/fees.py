@@ -29,10 +29,10 @@ whole precision steps, capped so no fill's net fee is negative.
 **Provenance and limits.** The 0.07 coefficient reproduces Kalshi's own
 worked example exactly (1 contract at $0.055 → $0.00363825). The maker shares
 come from the series ``fee_type`` definitions and the 2026-08-20 changelog.
-Kalshi's fee schedule PDF, which those definitions cite, could not be
-retrieved when this model was pinned, so the coefficients should be checked
-against it (``FEE_MODEL_VERSION`` names exactly what an estimate used). A
-market's fee waiver is not modelled: during one, estimates overstate fees.
+The July 7 schedule confirms the general and maker coefficients.
+An active market waiver suppresses the trading fee. Cash alignment still
+applies. An observation cannot authorize a fill past a known fee change.
+See ADR 0505 for the snapshots checked and model boundaries.
 """
 
 from __future__ import annotations
@@ -40,18 +40,21 @@ from __future__ import annotations
 import functools
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Context, Decimal, DivisionByZero, Inexact, InvalidOperation, Overflow, localcontext
 from typing import Any, TypeVar
 
-FEE_MODEL_VERSION = "kalshi-fees-2026-11-30"
+NO_WAIVER_MODEL = "kalshi-fees-2026-11-30"
+WAIVER_MODEL = "kalshi-fees-2026-12-13"
+FEE_MODEL_VERSION = WAIVER_MODEL
 
 SOURCES = (
     "https://docs.kalshi.com/getting_started/fee_rounding (retrieved 2026-11-30)",
     "https://docs.kalshi.com/api-reference/market/get-series (Series.fee_type, fee_multiplier; OpenAPI 3.38.0)",
     "https://docs.kalshi.com/api-reference/events/get-event-fee-changes (retrieved 2026-11-30)",
     "https://docs.kalshi.com/changelog (2026-08-20: combination maker fee multiplier 0.5)",
-    "https://kalshi.com/docs/kalshi-fee-schedule.pdf (cited by the fee_type definitions; not retrievable 2026-11-30)",
+    "https://kalshi.com/docs/kalshi-fee-schedule.pdf (2026-07-07 copy checked 2026-12-13)",
+    "https://pypi.org/project/kalshi-python-sync/3.40.0/ (Market, Series and EventFeeChange checked 2026-12-13)",
 )
 
 QUADRATIC = "quadratic"
@@ -62,7 +65,10 @@ FLAT = "flat"
 TAKER = "taker"
 MAKER = "maker"
 
-GENERAL_COEFFICIENT = Decimal("0.07")
+# These two models share the same quadratic formula and rounding grid.
+# Never source an archived coefficient from the current capture default.
+_COEFFICIENTS = {NO_WAIVER_MODEL: Decimal("0.07"), WAIVER_MODEL: Decimal("0.07")}
+GENERAL_COEFFICIENT = _COEFFICIENTS[FEE_MODEL_VERSION]
 _MAKER_SHARE = {
     QUADRATIC: Decimal(0),
     QUADRATIC_WITH_MAKER_FEES: Decimal("0.25"),
@@ -133,13 +139,38 @@ class FeeSchedule:
 
     fee_type: str
     multiplier: Decimal
+    waiver_until_ms: int | None = None
+    # The next change limits how long this quote can be used. It does not
+    # affect the price at this instant. Compare terms() for retained orders.
+    valid_until_ms: int | None = field(default=None, compare=False)
+    model_version: str = field(default_factory=lambda: FEE_MODEL_VERSION, kw_only=True)
+
+    def current(self, at_ms: int) -> bool:
+        return all(t is None or at_ms < t for t in (self.waiver_until_ms, self.valid_until_ms))
+
+    def terms(self) -> dict:
+        terms: dict[str, str | int] = {"fee_type": self.fee_type, "multiplier": format(self.multiplier, "f")}
+        if self.waiver_until_ms is not None:
+            terms["waiver_until_ms"] = self.waiver_until_ms
+        if self.valid_until_ms is not None:
+            terms["valid_until_ms"] = self.valid_until_ms
+        return terms
 
     @_exact
     def __post_init__(self) -> None:
+        if not isinstance(self.model_version, str) or self.model_version not in _COEFFICIENTS:
+            raise ValueError("fees: unknown fee model")
+        if self.model_version == NO_WAIVER_MODEL and (
+            self.waiver_until_ms is not None or self.valid_until_ms is not None
+        ):
+            raise ValueError("fees: legacy fee model has no deadlines")
         if self.fee_type not in MODELLED_FEE_TYPES:
             raise ValueError(f"fees: fee type {self.fee_type!r} is not modelled")
         if _decimal("fee multiplier", self.multiplier) < 0:
             raise ValueError("fees: fee multiplier cannot be negative")
+        for stamp in (self.waiver_until_ms, self.valid_until_ms):
+            if stamp is not None and (type(stamp) is not int or not 0 < stamp <= 253402300799999):
+                raise ValueError("fees: invalid schedule timestamp")
 
 
 @dataclass(frozen=True)
@@ -213,7 +244,9 @@ def _pending(changes: tuple[FeeChange, ...], observed_at_ms: int, at_ms: int) ->
     return sorted(due, key=lambda c: c.scheduled_ms)
 
 
-def resolve_fee_schedule(series: SeriesFees, event: EventFees | None, *, at_ms: int) -> FeeSchedule | FeeUnavailable:
+def resolve_fee_schedule(
+    series: SeriesFees, event: EventFees | None, *, at_ms: int, waiver_until_ms: int | None = None
+) -> FeeSchedule | FeeUnavailable:
     """The fee schedule in force at ``at_ms``, or why it cannot be known.
 
     ``at_ms`` must not be earlier than any observation: values observed later
@@ -224,6 +257,20 @@ def resolve_fee_schedule(series: SeriesFees, event: EventFees | None, *, at_ms: 
         raise TypeError("fees: at_ms must be epoch milliseconds")
     if at_ms < series.observed_at_ms or (event is not None and at_ms < event.observed_at_ms):
         return FeeUnavailable(reason="fee_history_unknown")
+
+    # The two scopes can change simultaneously. Within a single scope,
+    # conflicting terms at the same timestamp have no defined precedence.
+    future = []
+    for scope in (series, event):
+        if scope is None:
+            continue
+        seen = {}
+        for change in scope.changes:
+            stamp = change.scheduled_ms
+            if seen.setdefault(stamp, change) != change:
+                return FeeUnavailable(reason="ambiguous_fee_change")
+            if stamp > at_ms:
+                future.append(stamp)
 
     fee_type, multiplier = series.fee_type, series.multiplier
     for change in _pending(series.changes, series.observed_at_ms, at_ms):
@@ -245,7 +292,12 @@ def resolve_fee_schedule(series: SeriesFees, event: EventFees | None, *, at_ms: 
         return FeeUnavailable(reason="unknown_fee_type")
     if multiplier < 0:
         return FeeUnavailable(reason="malformed_multiplier")
-    return FeeSchedule(fee_type=fee_type, multiplier=multiplier)
+    if waiver_until_ms is not None:
+        if type(waiver_until_ms) is not int or not 0 <= waiver_until_ms <= 253402300799999:
+            return FeeUnavailable(reason="invalid_waiver")
+        if waiver_until_ms <= at_ms:
+            waiver_until_ms = None
+    return FeeSchedule(fee_type, multiplier, waiver_until_ms, min(future, default=None))
 
 
 # ---- the model fee ----------------------------------------------------------------------------
@@ -271,7 +323,9 @@ def model_fee(schedule: FeeSchedule, *, price: Decimal, count: Decimal, liquidit
     if count <= 0:
         raise ValueError("fees: count must be positive")
     share = _share(schedule, liquidity)
-    return GENERAL_COEFFICIENT * schedule.multiplier * share * count * price * (Decimal(1) - price)
+    if schedule.waiver_until_ms is not None:
+        return Decimal(0)
+    return _COEFFICIENTS[schedule.model_version] * schedule.multiplier * share * count * price * (Decimal(1) - price)
 
 
 # ---- rounding one fill ------------------------------------------------------------------------
@@ -369,7 +423,7 @@ def estimate_fill(
         revenue = -(price * count) if buy else price * count
     charge = charge_fill(state, revenue=revenue, model_fee=fee)
     return FeeEstimate(
-        model_version=FEE_MODEL_VERSION,
+        model_version=schedule.model_version,
         schedule=schedule,
         liquidity=liquidity,
         price=price,

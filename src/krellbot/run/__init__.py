@@ -879,6 +879,13 @@ def tick(
             candles = list(reader(venue, armed.pair) or [])
             latest = candles[-1] if candles else None
             bar_ts = int(latest.ts_ms) if latest is not None else 0
+            if armed.mode == "paper":
+                from krellbot.application import global_loss
+
+                if latest:
+                    global_loss.record_close(home, venue, armed.pair, pack, latest)
+                if global_loss.enabled(home):
+                    live_gate.check_paper_loss(home)
             if candles and _already_journaled(home, armed.pack_id, bar_ts, venue=venue, pair=armed.pair):
                 if on_pack_completed is not None:
                     on_pack_completed(armed.pack_id, armed.pair)
@@ -1308,7 +1315,7 @@ def tick(
                 now=now,
             )
             if armed.mode == "paper" and pack.get("risk", {}).get("protections"):
-                from .protections import paper_status
+                from .protections import paper_status, protection_ref
 
                 protections = paper_status(
                     home,
@@ -1321,6 +1328,7 @@ def tick(
                     fills=snap.recent_fills or [],
                     fee_bps=_fee_bps_for_venue(venue),
                 )
+                trace_extra["protection_ref"] = protection_ref(armed, pack["risk"]["protections"])
                 trace_extra["protections"] = protections
                 # As in backtesting, a stopped bar cannot also open a new position.
                 loss_refusal = loss_refusal or protections["reason"] or ("same_bar_stop" if stop_fill_qty else None)
@@ -1808,6 +1816,8 @@ def tick(
                     **entry_skipped,
                 },
             )
+            if armed.mode == "paper":
+                live_gate.check_paper_loss(home)
             # Journal first, then retire: an interruption in between keeps the
             # hold instead of losing the refusal code. Nothing is resent.
             for refused_coid, code in venue_refusals:
