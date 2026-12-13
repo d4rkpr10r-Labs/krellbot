@@ -16,6 +16,8 @@ from krellbot.data.candles import TF_MS
 from krellbot.execution.grid import _replay
 from krellbot.paths import atomic_write
 
+MAX_BARS = 100000
+
 
 class Conflict(ValueError):
     """This command has lost its right to change an account."""
@@ -145,7 +147,11 @@ def _safe_before_entries(home, candidate):
     if not global_loss.enabled(home):
         return True
     try:
-        report = global_loss.report(home, candidate=_pool(candidate))
+        pool = _pool(candidate)
+        report = global_loss.report(home, candidate=pool)
+        age_ms = time.time_ns() // 1000000 - pool["observed_ms"]
+        if pool["currency"] in report["limits"] and not 0 <= age_ms < report["max_age_seconds"] * 1000:
+            return False
         return all(item["state"] == "clear" for item in report["usage"].values())
     except (OSError, ValueError, ArithmeticError, TypeError):
         return False
@@ -193,9 +199,15 @@ def command(home, revision, body, snapshot):
                 raise Conflict
             tape = row["tape"]
             if action == "close":
-                row["close_at"] = len(_frames(tape))
+                if row["close_at"] is not None:
+                    raise Conflict
+                interval = TF_MS[tape["timeframe"]]
+                # A close request cannot trade at an opening price already in the past.
+                row["close_at"] = len(_frames(tape)) + max(0, (now - _close_ms(tape) + interval - 1) // interval)
             else:
                 _append(tape, body["observation"])
+                if len(_frames(tape)) >= MAX_BARS and row["close_at"] is None:
+                    row["close_at"] = len(_frames(tape)) - 1
                 if _close_ms(tape) > now:
                     raise ValueError
                 if (
