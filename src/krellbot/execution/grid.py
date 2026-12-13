@@ -146,7 +146,7 @@ def replay_grid(pack: dict, tape: dict) -> dict:
         return _replay(pack, tape)
 
 
-def _replay(pack: dict, tape: dict) -> dict:
+def _replay(pack: dict, tape: dict, *, blocked=(), close_at=None) -> dict:
     """Signals come from the preceding closed bar. Never touch a forward paper account."""
     if not isinstance(pack, dict) or check_document(pack) or "grid" not in pack.get("execution", {}):
         raise ValueError("expected a validated spot grid")
@@ -210,7 +210,9 @@ def _replay(pack: dict, tape: dict) -> dict:
         )
         bids = _bids(levels, signal, bars[i - 1].close, cash, fee_rate)
         for level in sellers:
-            if signal.reason == "exit":
+            if close_at is not None and i >= close_at:
+                level.pending = "manual_exit"
+            elif signal.reason == "exit":
                 level.pending = "signal_exit"
             if book is None:
                 if level.pending:
@@ -224,7 +226,7 @@ def _replay(pack: dict, tape: dict) -> dict:
                     level.pending = "stop"
                 for price, qty in _match(book["bids"], level.held, "sell", None if level.pending else level.sell):
                     fill(level, i, "sell", price, qty, level.pending or "limit")
-        if not signal.long or any(level.pending for level in levels):
+        if i in blocked or not signal.long or any(level.pending for level in levels):
             continue
         for index, wanted in bids.items():
             level = levels[index - 1]
@@ -249,11 +251,13 @@ def _replay(pack: dict, tape: dict) -> dict:
     for status, level in zip(ledger["levels"], levels, strict=True):
         status["resting"] = None
         if level.held:
-            if targets[-1].reason == "exit":
+            if close_at is not None:
+                status["pending_exit"] = "manual_exit"
+            elif targets[-1].reason == "exit":
                 status["pending_exit"] = "signal_exit"
             if not status["pending_exit"]:
                 status["resting"] = {"side": "sell", "price": _text(level.sell), "qty": _text(level.held)}
-        elif level.index in bids:
+        elif level.index in bids and close_at is None:
             status["resting"] = {"side": "buy", "price": _text(level.buy), "qty": _text(bids[level.index])}
     return {
         "version": 1,
