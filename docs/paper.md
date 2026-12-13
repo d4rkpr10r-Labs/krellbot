@@ -331,3 +331,5 @@ Hyperliquid and HollaEx paper positions support the same choice between keeping 
 Hyperliquid spot uses a separate USDC pool. HollaEx spot uses USDT. Its public tier sets the simulated fee, charged in BTC on buys and USDT on sells. The screen explains the fee basis before the public read. The ledger accounts for the BTC charge and any remaining dust when a managed exit sells less than the total wallet balance.
 
 The risk dashboard includes these paper wallets even after removal of a run. A loss limit uses only observations within its configured age. An expired bar with a residual holding makes that value stale and blocks new entries when the loss policy applies. Existing exits continue. Operations shows scheduled checks for the supported public instruments.
+
+A typed **Close now** rechecks the workstation's paper loss policy before returning. Exit fees can trigger the freeze even if there will be no more scheduled checks. When a managed sale leaves base dust, the last closed bar observed by the command can value that balance. A missing or expired observation still leaves its value unavailable. The freeze never prevents a protective sale.
