@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, type ChangeEvent, type JSX } from "react";
-import { paperPairOptions } from "../paper/marketAvailability";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type JSX } from "react";
+import { EXTRA_VENUES, publicPair, publicVenue, paperPairOptions } from "../paper/marketAvailability";
 import "./OwnedStrategyForm.signal.css";
 import {
   COMPARISONS,
@@ -98,6 +98,8 @@ const VENUE_LABELS: Record<Venue, string> = {
   coinex: "CoinEx (paper)",
   bitmart: "BitMart (paper)",
   weex: "WEEX (paper)",
+  hyperliquid: "Hyperliquid (paper)",
+  hollaex: "HollaEx (paper)",
 };
 
 const STOP_KIND_LABELS: Record<StopKind, string> = {
@@ -203,6 +205,9 @@ export function OwnedStrategyForm({
   onStateChange,
   onApply,
 }: OwnedStrategyFormProps): JSX.Element {
+  const [showPublic, setShowPublic] = useState(false);
+  const selectedPublic = publicVenue(state.venue);
+  const expanded = selectedPublic || showPublic;
   const problemList = useMemo(() => problemsFor(state), [state]);
 
   const update = (patch: Partial<OwnedStrategyFormState>): void => {
@@ -234,6 +239,14 @@ export function OwnedStrategyForm({
     <K extends keyof OwnedStrategyFormState>(field: K) =>
     (event: ChangeEvent<HTMLSelectElement>): void => {
       const raw = event.target.value;
+      if (field === "venue" && publicVenue(raw)) {
+        update({venue:raw, pair:publicPair(raw)});
+        return;
+      }
+      if (field === "venue" && selectedPublic) {
+        update({venue:raw as Venue, pair:paperPairOptions(raw)[0] ?? ""});
+        return;
+      }
       const value =
         field === "timeframe"
           ? (raw as Timeframe)
@@ -310,6 +323,16 @@ export function OwnedStrategyForm({
           {renderTextField("name")}
           {renderTextField("id")}
           <h4 className="kbot-owned-strategy-form__section">Markets</h4>
+          <label className="kbot-owned-strategy-form__field">
+            <input type="checkbox" checked={expanded} disabled={selectedPublic || hasSecondPair}
+              style={{minWidth:44,minHeight:44}} onChange={e => setShowPublic(e.target.checked)} />
+            Additional public paper markets
+          </label>
+          {hasSecondPair && <p>Clear the second pair to enable single-market registry v2.</p>}
+          {selectedPublic && <p>{state.venue === "hyperliquid"
+            ? "Registry v2 · Bridged UBTC. Simulated taker fee of 7 bps in USDC."
+            : "Registry v2 · Hosted tier one charges BTC on buys and USDT on sells. The stop protects whole lots after fees."}
+            {" "}Choose an original venue to return to the default registry.</p>}
           <label
             className="kbot-owned-strategy-form__field"
             htmlFor="kbot-owned-strategy-venue"
@@ -323,7 +346,7 @@ export function OwnedStrategyForm({
               value={state.venue}
               onChange={handleSelectChange("venue")}
             >
-              {VENUES.map((venue) => (
+              {(expanded && !hasSecondPair ? [...VENUES, ...EXTRA_VENUES] : VENUES).map((venue) => (
                 <option key={venue} value={venue}>
                   {VENUE_LABELS[venue]}
                 </option>
@@ -332,12 +355,12 @@ export function OwnedStrategyForm({
           </label>
           {renderTextField("pair")}
           <datalist id="kbot-owned-strategy-pair-options">
-            {paperPairOptions(state.venue).map((pair) => <option key={pair} value={pair} />)}
+            {paperPairOptions(state.venue, expanded ? 2 : 1).map((pair) => <option key={pair} value={pair} />)}
           </datalist>
           <datalist id="kbot-owned-strategy-secondPair-options">
-            {paperPairOptions(state.secondVenue).map((pair) => <option key={pair} value={pair} />)}
+            {paperPairOptions(state.secondVenue, expanded ? 2 : 1).map((pair) => <option key={pair} value={pair} />)}
           </datalist>
-          <details className="kbot-owned-strategy-form__optional" ref={secondMarket}>
+          <details hidden={selectedPublic} className="kbot-owned-strategy-form__optional" ref={secondMarket}>
             <summary>
               Second paper market
               {hasSecondPair ? ` · ${VENUE_LABELS[state.secondVenue]} ${state.secondPair}` : " (optional)"}

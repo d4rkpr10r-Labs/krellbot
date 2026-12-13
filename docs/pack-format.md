@@ -496,3 +496,38 @@ contract. Risk caps and order size must be positive and at most 1,000,000.
 
 Use `krellbot lint <file>` to validate this format. `krellbot list` labels
 these packs as prediction strategies. Start prediction paper runs in Markets.
+
+### Public paper market registry v2
+
+The original 24-venue registry remains the default. Two additional exact
+rows require a v1 spot pack with integer `"venue_registry_version": 2`
+and **one** market. Use `{"venue":"hyperliquid","pair":"UBTC-USDC"}`
+or `{"venue":"hollaex","pair":"BTC-USDT"}`. All other v1 fields and
+semantic checks still apply. Use the original document without this
+selector for existing venues. Execution plans in v1.1 are incompatible
+with these two additions. No key setup or live mode applies.
+
+Inspect the complete selected JSON Schema by calling
+`krellbot.pack.venue_registry.extension_schema(original)` with
+`original` read from `krellbot.pack/schema.json`. This preserves the
+previous schema and its generated tool contract. This stage adds syntax
+and accounting. See the capability registry for scheduled availability.
+
+In **Strategies**, enable **Additional public paper markets** for a
+single-market strategy. Choosing Hyperliquid or HollaEx inserts its
+verified pair and registry version. Choose an original venue to leave
+that registry. Coinbase also offers SOL-USD and LINK-USD suggestions
+when expanded. Its drafts retain the default pack format.
+Save and validate before selecting the revision in Run. Check the
+quote currency, budget and fee assumption before starting. Expand a
+fill in Paper runs to see its native fee amount and coin.
+
+### Public market orders and recurring plans
+
+The extra Hyperliquid and HollaEx contracts accept single-entry v1
+strategies. They use exact venue increments and fee assets. A recurring
+1.1 plan on either stays a draft. The paper wallet also rejects a direct
+installment buy or scaled sale on these two markets before changing any
+cash, protected quantity or recorded fills. A v1 entry still keeps its
+protective stop. The original markets retain recurring buys, scaled sales
+and timed exits where supported.
