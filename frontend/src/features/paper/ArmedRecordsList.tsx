@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import "./ArmedRecordsList.signal.css";
 import type { PaperArmedClient, PaperArmedRecord, PaperClient, PaperDailyLossLimitClient } from "./client";
 import { entriesStatusText, marketKey, useLossLimitHolds } from "./entriesHold";
@@ -1212,8 +1212,8 @@ function ArmDiffConfirm({
   const effectId = useId();
   const stopId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
-  // Start is disabled while the question is open: move focus to it.
-  useEffect(() => {
+  // Start is disabled. Move focus to the question before it first appears.
+  useLayoutEffect(() => {
     headingRef.current?.focus();
   }, []);
   const where = marketWords(plan.market);

@@ -8,6 +8,10 @@ This guide covers spot crypto packs. For Kalshi or Polymarket, choose
 **Prediction markets** and follow the [event contract guide](prediction-markets.md).
 Each forecast uses its own simulated allocation.
 
+When a new start would replace a running revision, keyboard focus moves
+to the comparison heading as the question opens. Review the changes
+before confirming or cancel to leave the current run alone.
+
 ## Check a paper market
 
 The Run picker uses the same coverage list as the local paper service.
@@ -287,3 +291,5 @@ The scheduler still visits armed packs. It discards a signal if the generation
 changed before the local paper purchase, even when the freeze was released
 during that tick. Protective stops, exits, manual close, reconciliation,
 prediction settlement and isolated research continue.
+
+When switching markets, the position chart starts the new read as soon as it displays the market’s loading state. Old responses cannot replace the new chart. A delayed read leaves the market visible with a loading message.
