@@ -16,6 +16,7 @@ function values(form: HTMLFormElement): Inputs {
 }
 
 type Details = {
+  model_review_sha256?: string;
   source?: string; input_version?: string; as_of_ms?: number; expires_at_ms?: number; probability_yes?: string;
 };
 
@@ -23,7 +24,9 @@ export function ModelEvidence({row}: {row: Details}) {
   if (row.source !== MODEL) return null;
   const stamp = (n: number | undefined) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 && n < 8.64e15
     ? new Date(n).toISOString() : "unknown";
-  return <p className="market-note">Declared source · {MODEL} · {row.input_version}
+  const reviewed = typeof row.model_review_sha256 === "string" && /^[0-9a-f]{64}$/.test(row.model_review_sha256);
+  return <p className="market-note">{reviewed ? "Reviewed local calculation" : "Model origin unverified"}
+    {" "}· Declared source · {MODEL} · {row.input_version}
     {" "}· YES {row.probability_yes} · Data through {stamp(row.as_of_ms)} · Expiry {stamp(row.expires_at_ms)}</p>;
 }
 
