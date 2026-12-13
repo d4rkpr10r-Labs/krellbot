@@ -98,3 +98,25 @@ def test_unavailable_domain_is_never_zero_and_does_not_hide_other_domain(worksta
     assert result["pools"][0]["pool_id"] == "event:kalshi:valid"
     (tmp_path / "ops.sqlite").unlink()
     assert report(app, headers)["sources"]["events"] == "unavailable"
+
+
+@pytest.mark.parametrize("damage", ["lost_run", "market_changed"])
+def test_orphaned_allocations_cannot_be_reported_as_empty(workstation, tmp_path, damage):
+    import sqlite3
+    from contextlib import closing
+
+    from krellbot.execution.event_contracts import KIND
+
+    app, headers, _ = workstation
+    fill(app, headers, "kalshi", "weather")
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db, db:
+        if damage == "lost_run":
+            db.execute("DELETE FROM prediction_runs")
+        else:
+            rows = db.execute("SELECT id,payload FROM ledger WHERE kind=?", (KIND,)).fetchall()
+            for number, raw in rows:
+                payload = json.loads(raw)
+                if "position" in payload:
+                    payload["position"]["market"] = "UNRELATED"
+                    db.execute("UPDATE ledger SET payload=? WHERE id=?", (json.dumps(payload), number))
+    assert report(app, headers)["sources"]["events"] == "unavailable"

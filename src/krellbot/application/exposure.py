@@ -9,7 +9,14 @@ from pathlib import Path
 from krellbot import secrets
 from krellbot.application import paper
 from krellbot.application.prediction_runs import _restore_run
-from krellbot.domain.event_contract import LOCAL_PAPER, SETTLEMENT_CURRENCY, AccountRef, strategy_owner
+from krellbot.domain.event_contract import (
+    LOCAL_PAPER,
+    PRODUCTION,
+    SETTLEMENT_CURRENCY,
+    AccountRef,
+    EventContractId,
+    strategy_owner,
+)
 from krellbot.execution.event_contracts import PredictionPaperLedger
 from krellbot.storage.database import OperationalStore, StoreError
 from krellbot.storage.read_only import read_sqlite_snapshot
@@ -104,24 +111,32 @@ def _events(home: Path) -> list[dict]:
     enabled = (home / "run" / "prediction-runs.enabled").is_file()
 
     def collect(db):
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='prediction_runs'").fetchone():
+        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "ledger" not in tables and "prediction_runs" not in tables:
             return None
         rows = []
         accounts = {}
+        for provider in EVENT_UNITS:
+            account = AccountRef(mode=LOCAL_PAPER, provider=provider, account="workstation")
+            accounts[provider] = PredictionPaperLedger(store, account).allocations(db)
+        if "prediction_runs" not in tables:
+            if any(accounts.values()):
+                raise ValueError("missing_run_records")
+            return None
         for run_id, payload in db.execute("SELECT id,payload FROM prediction_runs ORDER BY id"):
             run = _restore_run(payload)
             provider = run["provider"]
             if run["run_id"] != run_id:
                 raise ValueError("run_identity_mismatch")
-            if provider not in accounts:
-                account = AccountRef(mode=LOCAL_PAPER, provider=provider, account="workstation")
-                accounts[provider] = PredictionPaperLedger(store, account).allocations(db)
-            allocation = accounts[provider].get(strategy_owner(run_id))
+            allocation = accounts[provider].pop(strategy_owner(run_id), None)
             if allocation is None or _amount(allocation["funding"]) != _amount(run["capital"]):
                 raise ValueError("missing_funding")
+            market = EventContractId(provider, PRODUCTION, run["market_id"]).instrument_id
+            if any(p["market"] != market for p in allocation["positions"] + allocation["orders"]):
+                raise ValueError("allocation_market_mismatch")
             positions = [
                 {
-                    "market": p["market"],
+                    "market": run["market_id"],
                     "owner": run_id,
                     "side": p["leg"],
                     "quantity": p["quantity"],
@@ -144,6 +159,8 @@ def _events(home: Path) -> list[dict]:
                     "positions": positions,
                 }
             )
+        if any(accounts.values()):
+            raise ValueError("orphaned_allocation")
         return rows
 
     result = read_sqlite_snapshot(store.path, collect, missing=None)
