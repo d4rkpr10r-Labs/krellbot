@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from krellbot.application import live_gate
 from krellbot.application.markets import prediction_offline, prediction_providers, read_market
 from krellbot.predictions.public_http import PredictionReadError
 
@@ -28,7 +29,14 @@ _PUBLIC_MESSAGES = (
     "Supply 2 to 100 observations.",
     "Order observations by strictly increasing capture time.",
     "Invalid recording or replay strategy.",
+    "The strategy pack does not match its saved revision.",
+    "The recording does not match the strategy pack market.",
+    "Polymarket token identity unavailable. Capture a new recording.",
+    "Polymarket condition or outcome token mismatch.",
+    "Market identity changed during the recording.",
+    "Recording SHA-256 does not match. Check the selected file.",
     "Unknown paper action.",
+    "New entries are frozen. Check Operations before starting or resuming a run.",
     "Paper commands require public provider data.",
     "Supply a bounded, unique request_id for this tick.",
     "Another prediction command is still running.",
@@ -207,10 +215,12 @@ def register(app: FastAPI) -> None:
         body = await _payload(request, MAX_BYTES)
         if isinstance(body, JSONResponse):
             return body
-        if set(body) != {"recording", "strategy"}:
+        if set(body) - {"recording_sha256"} != {"recording", "strategy"} or not isinstance(
+            body.get("recording_sha256", ""), str
+        ):
             return _error(PredictionReadError(400, "invalid_replay", "Supply a recording and strategy."))
         try:
-            result = await run_in_threadpool(replay, body["recording"], body["strategy"])
+            result = await run_in_threadpool(replay, **body)
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
             return _error(PredictionReadError(400, "invalid_replay", str(exc)))
         return JSONResponse(result, headers=_NO_STORE)
@@ -269,6 +279,12 @@ def register(app: FastAPI) -> None:
             reply = await run_in_threadpool(service.command, action, body)
         except PredictionReadError as exc:
             return _error(exc)
+        except live_gate.EntryFrozen as exc:
+            return _error(
+                PredictionReadError(
+                    409, str(exc), "New entries are frozen. Check Operations before starting or resuming a run."
+                )
+            )
         except ValueError as exc:
             return _error(PredictionReadError(400, "prediction_paper_refused", str(exc)))
         return JSONResponse(reply, headers=_NO_STORE)

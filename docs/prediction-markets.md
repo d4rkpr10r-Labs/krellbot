@@ -57,6 +57,24 @@ with the workstation CSRF token. The simple strategy form still accepts its exis
 To export, read `pack` and `pack_revision` from `GET /api/v1/prediction-paper/runs/{run_id}`.
 This local read also works offline. An expired pack remains available for inspection.
 
+### Replay this pack
+
+In **Prediction paper runs**, expand **Replay this pack** on an armed, paused or
+stopped run. Check its saved revision, forecast input version, dates, order size,
+market and run limits, and maximum loss. Import observations for the same
+contract or capture them there, then select **Replay recording**. The first
+observation must fall inside the forecast window. A forecast that expired
+yesterday can still replay observations from when it was current. Each replay
+starts with the tightest saved cap and no positions. It never resumes or
+changes the saved run.
+
+An authenticated client can post the recording and
+`"strategy": {"pack": <saved pack>, "pack_revision": "<saved SHA-256>"}` to
+`/api/v1/prediction-replay` with the workstation CSRF token. The handler
+recomputes the canonical revision and checks the instrument before simulation.
+Each event identifies its pack revision. A matching digest checks consistency
+only. It does not authenticate the sender.
+
 ## Share a strategy or replay observations
 
 A version 2 event-contract pack pins one provider and one immutable market ID. It carries the forecast, input version, timestamps, minimum edge, quantity limit and separate capital and loss limits. The tightest capital or loss limit caps the simulated account. Import the pack on its contract page, review it and explicitly arm it. The Run view exports the strategy that actually funded a run. Its SHA-256 identifies the version recorded on decisions and orders. [Prediction pack format](pack-format.md)
@@ -90,3 +108,66 @@ Read the full resolution rules on both venues. Record the exact wording and sett
 For the authenticated, CSRF-protected local POST to `/api/v1/research/rule-review`, provide a `contracts` object containing `kalshi` and `polymarket`. Each contains `market_id`, `rules`, `source`, `timezone`, `cutoff_ms`, `orientation` (yes or no), `void` and `settlement`. Send null for unavailable terms. A preview returns the text and hashes, blocked fields, decision and pair digest without saving.
 
 After reviewing both sides, submit the same object with top-level `sha256` and `decision` of `approve` or `reject`. Even exact terms need approval. A rejection revokes a prior approval. The decision applies to the submitted snapshot only and never enables orders or verifies future rule changes.
+
+### Entry freeze
+
+A workstation freeze blocks arming, resuming and buying on Kalshi and Polymarket.
+The local API returns HTTP 409 with code `kill_switch_engaged` for an arm or
+resume attempt. Checks can still read resolutions and settle existing positions.
+A signal saved before a freeze is invalid even after release and restart. A check
+that loses the race after reserving cash cancels the order and releases the
+reservation without filling it. Fills committed earlier stand.
+
+## Compare and export replay evidence
+
+Under **Replay this pack**, load a recording and select **Try a variant** to
+change the YES probability, minimum edge, contracts per order or any of the
+three capital and loss limits. **Replay variant** runs an isolated copy.
+Changing decimal precision changes the effective revision. Clearing the
+checkbox restores the saved pack. The manual replay form has its own label.
+
+**Export replay evidence** downloads a local JSON manifest. Its seven SHA-256
+values cover canonical JSON, using the same encoding as pack revisions.
+
+| Name | What the digest covers |
+| --- | --- |
+| Pack | Original saved pack, or generated manual pack |
+| Effective pack | Full v2 pack used by the simulator after edits |
+| Recording | Entire recording, including observation order |
+| Scenario | Both pack digests, recording digest, input mode, model versions and validated changes |
+| Ordered decisions | Replay response's events array in recorded order |
+| Cash ledger | Final isolated account, including positions, orders, fees and funding |
+| Metadata | Provider, contract, declared data source, first and last timestamps, count and gap count |
+
+The replay API returns this manifest under `evidence`. For a variant, include
+`changes` beside the saved pack and its revision in the strategy, for example
+`{"risk.max_loss":"2.00","minimum_edge":"0.03"}`. The response's top-level
+`pack_sha256` always names the effective pack. Legacy `strategy_sha256` on
+manual requests still names the original form configuration.
+
+The manifest excludes raw recordings, forecast source text and account data.
+It identifies inputs for a separate reproduction. Compare the saved pack,
+effective pack, recording and scenario first. Compare decisions and cash
+only after matching those inputs. A matching final balance alone says
+nothing about the order of decisions.
+
+## Check a recording before relying on a replay
+
+If you have earlier evidence, paste its **Recording SHA-256** into
+**Expected recording SHA-256** before replay. The authenticated API accepts
+the same optional value as `recording_sha256` beside `recording` and
+`strategy`. A mismatch refuses the replay. With no independent digest,
+structural checks cannot prove that the observations are original.
+
+Polymarket captures keep the condition ID and both outcome token IDs with
+each market and book. A changed token, mixed event or inconsistent market
+stops replay. Older files missing those IDs cannot establish which
+token supplied each ladder. Keep the original for inspection and capture
+fresh observations for new simulations. Only locally captured recordings
+can be exported from the recording panel.
+
+Capture times must strictly increase. A forecast already expired at the
+first observation is refused. If it expires during replay, an earlier
+pending decision cannot fill. A repeated, absent or empty later book cannot
+supply fills. Check the decision list for the reason. Local replay under an
+entry freeze remains available in its own temporary ledger.
