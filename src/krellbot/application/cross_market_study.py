@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import itertools
-from decimal import Context, Decimal, localcontext
+from decimal import Decimal, localcontext
 
 from krellbot.application import btc_events
 from krellbot.application.experiment_verifier import record
@@ -17,6 +17,7 @@ from krellbot.domain.event_contract import (
     SettlementPayout,
     settlement_payout,
 )
+from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.pack.event_contract import check_event
 from krellbot.predictions.replay import _check_tokens, _frame
 from krellbot.research import experiment_manifest as manifest
@@ -35,7 +36,8 @@ def _window(tape, anchor):
         raise ValueError("Observations must be strictly ordered.")
     if provider == "polymarket":
         _check_tokens(rows, market)
-    initial = later = final = target = None
+    initial = later = final = target = resolution = None
+    invalid_clock = False
     for raw in rows:
         frame = _frame(raw, instrument)
         event = frame.market
@@ -61,14 +63,20 @@ def _window(tape, anchor):
             if event.observed_at_ms < earliest or (
                 event.settled_ts_ms is not None and not earliest <= event.settled_ts_ms <= event.observed_at_ms
             ):
-                return initial, later, None, None
+                invalid_clock = True
             if event.result in ("yes", "no") and isinstance(payout, SettlementPayout):
                 target = "1" if event.result == "yes" else "0"
             else:
                 target = None
-            if final is not None and final["market"]["result"] != event.result:
+            if resolution is not None and resolution != (event.result, payout):
                 raise ValueError("Conflicting final observations.")
+            resolution = event.result, payout
             final = raw
+    if invalid_clock:
+        # Keep a disputed final out of both the target and the simulated ledger.
+        if later["market"]["lifecycle"] == "finalized":
+            later = None
+        return initial, later, None, None
     return initial, later, final, target
 
 
@@ -191,7 +199,8 @@ def study(home, cases):
     if not isinstance(cases, list) or not 1 <= len(cases) <= 128:
         raise ValueError("Supply 1 to 128 BTC cases.")
     withheld = {(r["provider"], r["market_id"]) for r in ForecastRegistry(home).rows() if r["outcome"] == "withheld"}
-    with localcontext(Context(prec=48)):
+    with localcontext(replay_context()) as context:
+        context.prec = 48
         try:
             rows = [_case(home, item, withheld) for item in cases]
         except (TypeError, KeyError, AttributeError, RecursionError) as exc:

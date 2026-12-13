@@ -7,11 +7,12 @@ import math
 import random
 from collections import defaultdict
 from contextlib import closing
-from decimal import Context, Decimal, localcontext
+from decimal import Decimal, localcontext
 
 from krellbot.application.forecast_split import _identity, _read, past_inputs
 from krellbot.application.observation_store import ObservationStore
 from krellbot.domain.event_contract import PRODUCTION, EventContractId
+from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.replay import _check_tokens, _digest, _frame
 from krellbot.storage.read_only import read_sqlite_snapshot
@@ -23,7 +24,8 @@ def _text(value):
 
 def baseline(store, row):
     """The last recorded observation before the decision, with no fallback through a gap."""
-    with localcontext(Context(prec=48)):
+    with localcontext(replay_context()) as context:
+        context.prec = 48
         return _baseline(store, row)
 
 
@@ -52,7 +54,8 @@ def _baseline(store, row):
 
 def frame_baseline(row, raw):
     """Apply the frozen scoring rules directly to a selected observation."""
-    with localcontext(Context(prec=48)):
+    with localcontext(replay_context()) as context:
+        context.prec = 48
         return _frame_baseline(row, raw)
 
 
@@ -116,7 +119,8 @@ def _probability(raw):
 
 
 def score(rows, *, seed=4703):
-    with localcontext(Context(prec=48)):
+    with localcontext(replay_context()) as context:
+        context.prec = 48
         return _score(rows, seed)
 
 
