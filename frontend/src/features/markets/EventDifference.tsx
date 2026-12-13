@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { getCsrf } from "../../session";
+import { replayRequest } from "./replayRequest";
 import type { ReplayEvidence } from "./ReplayEvidence";
 
 const labels = {
@@ -36,7 +36,7 @@ function validSide(decision: Decision | null) {
 function validReport(data: Report) {
   if (data?.version !== 1 || typeof data.run_id !== "string" || !data.run_id.trim() ||
     ![data.total, data.paper_count, data.replay_count, data.same].every(n => Number.isSafeInteger(n) && n >= 0) ||
-    data.replay_count < 1 || data.replay_count > 100 || data.total !== Math.max(data.paper_count, data.replay_count) ||
+    data.replay_count < 1 || data.replay_count > 10000 || data.total !== Math.max(data.paper_count, data.replay_count) ||
     data.same > Math.min(data.paper_count, data.replay_count)) return false;
   const differences = data.total - data.same;
   const counts = categories.map(key => data.counts?.[key]);
@@ -76,7 +76,7 @@ function Side({title, decision}: {title: string; decision: Decision | null}) {
 }
 
 export function EventDifference({evidence, recording, strategy}: {
-  evidence: ReplayEvidence; recording: string; strategy: object;
+  evidence: ReplayEvidence; recording: string | File; strategy: object;
 }) {
   const [report, setReport] = useState<Report | null>(null);
   const [rerun, setRerun] = useState<Rerun | null>(null);
@@ -97,11 +97,7 @@ export function EventDifference({evidence, recording, strategy}: {
     try {
       const options = JSON.stringify({strategy, execution: evidence.scenario.execution, recording_sha256: evidence.recording_sha256,
         comparison: {scenario_sha256: evidence.scenario_sha256, rerun_index: selected}});
-      const response = await fetch("/api/v1/prediction-replay", {
-        method: "POST", signal: ctl.signal, credentials: "same-origin", redirect: "error",
-        headers: {"Content-Type":"application/json", "X-Krellbot-CSRF":getCsrf()},
-        body: '{"recording":' + recording + "," + options.slice(1),
-      });
+      const response = await replayRequest(recording, options, ctl.signal);
       const data = await response.json();
       if (ctl.signal.aborted) return;
       if (!response.ok) throw new Error(data?.error?.message || "Comparison unavailable.");
@@ -141,10 +137,12 @@ export function EventDifference({evidence, recording, strategy}: {
       <p className="market-note">Checks are paired in their original order from index zero. Differences can overlap.
         Missing evidence or a different pack or market counts as unmatched. Timing includes the check and book timestamps.</p>
       <div className="market-controls">
-        <label>Replay index <select value={index} disabled={busy} onChange={event => {
-          setIndex(Number(event.target.value)); setRerun(null); setError("");
-        }}>{Array.from({length:report.replay_count}, (_, i) => <option key={i} value={i}>{i}</option>)}</select></label>
-        <button type="button" disabled={busy} onClick={() => void inspect(index)}>Rerun decision {index}</button>
+        <label>Replay index <input type="number" min={0} max={report.replay_count-1} step={1}
+          value={Number.isNaN(index) ? "" : index} disabled={busy} onChange={event => {
+            setIndex(event.target.valueAsNumber); setRerun(null); setError("");
+          }} /></label>
+        <button type="button" disabled={busy || !Number.isInteger(index) || index < 0 || index >= report.replay_count}
+          onClick={() => void inspect(index)}>Rerun decision {Number.isNaN(index) ? "" : index}</button>
       </div>
       <p className="market-note">Rebuilds earlier checks in a separate simulated account and stops at the selected decision.</p>
       {rerun && <p role="status">Local rerun at index {rerun.index} · {rerun.event.status.replaceAll("_"," ")} · {rerun.event.reason.replaceAll("_"," ")}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -31,7 +32,7 @@ _PUBLIC_MESSAGES = (
     "Choose a decision in the recording.",
     "Paper history unavailable.",
     "Invalid execution scenario.",
-    "Supply 2 to 100 observations.",
+    "Supply 2 to 10000 observations.",
     "Order observations by strictly increasing capture time.",
     "Invalid recording or replay strategy.",
     "The strategy pack does not match its saved revision.",
@@ -190,11 +191,16 @@ def register(app: FastAPI) -> None:
         denied = _gate_state_change(request, request.app.state.krellbot)
         if denied is not None:
             return denied
-        from krellbot.predictions.replay import MAX_BYTES, replay
+        from krellbot.predictions.replay import MAX_BYTES
 
         body = await _payload(request, MAX_BYTES)
         if isinstance(body, JSONResponse):
             return body
+        return await run_in_threadpool(replay_response, request.app.state.krellbot.home, body)
+
+    def replay_response(home, body):
+        from krellbot.predictions.replay import replay
+
         if (
             set(body) - {"recording_sha256", "comparison", "execution"} != {"recording", "strategy"}
             or not isinstance(body.get("recording_sha256", ""), str)
@@ -203,10 +209,37 @@ def register(app: FastAPI) -> None:
         ):
             return _error(PredictionReadError(400, "invalid_replay", "Supply a recording and strategy."))
         try:
-            result = await run_in_threadpool(replay, home=request.app.state.krellbot.home, **body)
+            result = replay(home=home, **body)
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
             return _error(PredictionReadError(400, "invalid_replay", str(exc)))
         return JSONResponse(result, headers=_NO_STORE)
+
+    @app.post("/api/v1/prediction-replay/import")
+    async def prediction_import(request: Request):
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        from krellbot.predictions.recording_stream import MAX_UPLOAD, read_import
+
+        def run(stream):
+            with read_import(stream, _unique_keys) as body:
+                return replay_response(state.home, body)
+
+        try:
+            with tempfile.TemporaryFile() as upload:
+                size = 0
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > MAX_UPLOAD:
+                        return _error(PredictionReadError(413, "payload_too_large", "The submitted data is too large."))
+                    if chunk:
+                        await run_in_threadpool(upload.write, chunk)
+                return await run_in_threadpool(run, upload)
+        except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError):
+            return _error(PredictionReadError(400, "invalid_replay", "Invalid recording or replay strategy."))
+        except OSError:
+            return _error(PredictionReadError(503, "storage_error", "Recording storage unavailable."))
 
     @app.get(_PAPER + "/runs")
     def paper_status(request: Request):

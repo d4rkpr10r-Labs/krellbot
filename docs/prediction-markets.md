@@ -241,3 +241,20 @@ This is a sensitivity check. Public snapshots cannot establish actual queue
 position, cancellation priority or arrival time. The evidence manifest
 records the assumptions and `prediction-paper-queue-v1`. Disable the setting
 to reproduce the default immediate-or-cancel simulation.
+
+## Large local recordings
+
+Use **Import recording** for UTF-8 v1 files with up to 10,000 observations
+and 50 price levels on each side of each outcome. Less depth remains less
+depth. The panel checks larger files when you run replay, shows 100
+decisions per page and keeps the selected file for comparison and reruns.
+Allow room for two temporary copies and a local simulated ledger.
+
+The 2 MiB JSON API stays available. For larger recordings, use the same
+authenticated session and CSRF header with
+`POST /api/v1/prediction-replay/import`. Send a single UTF-8 JSON line
+containing the replay options without `recording`, a newline, then the
+original recording bytes. The line can use 64 KiB including its newline.
+The complete body can use 256 MiB. Each observation is limited to
+2,097,152 decoded characters. Duplicate fields, truncated files, extra
+content or invalid depth reject the whole request before the first check.
