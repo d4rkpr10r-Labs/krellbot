@@ -36,6 +36,9 @@ sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
 
 - `entries` is required. Each list contains 1–50 rows whose integer
   `weight_bps` total exactly 10,000. Rows keep their order.
+- For [grid replay](grid-replay.md), pair two or more GTC limit entries with
+  `grid.sell_limits` and choose `grid_cross` or `depth_constrained`. A grid
+  cannot combine with a schedule or independent profit and trailing rules.
 - Only limit orders specify a `limit_price`. Both order types can use
   immediate-or-cancel (`ioc`) or fill-or-kill (`fok`). Limit orders also
   accept good-till-cancelled (`gtc`) and good-till-date (`gtd`). Only
