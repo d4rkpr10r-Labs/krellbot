@@ -86,7 +86,8 @@ def capture(home, provider, market_id, transport=None, *, streams=None):
         if instrument is not None:
             frame["instrument"] = instrument
             if book is not None:
-                book["instrument"] = instrument
+                # The two flat identity records must remain independently verifiable in memory.
+                book["instrument"] = dict(instrument)
         return {
             "format": FORMAT,
             "provider": provider,
@@ -334,7 +335,13 @@ def _check_tokens(rows, market_id):
     if first is None:
         raise ValueError("Polymarket token identity unavailable. Capture a new recording.")
     if not valid_recorded_identity(first, market_id) or any(
-        not isinstance(row, dict) or row.get("instrument") != first for row in rows
+        not isinstance(row, dict)
+        or row.get("instrument") != first
+        or (
+            row.get("book") is not None
+            and (not isinstance(row["book"], dict) or row["book"].get("instrument") != first)
+        )
+        for row in rows
     ):
         raise ValueError("Polymarket condition or outcome token mismatch.")
 
