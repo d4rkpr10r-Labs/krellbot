@@ -44,3 +44,37 @@ The event pack supports six decimal places, so simulated execution rounds probab
 **Helped** means the blend had lower squared probability error than the unchanged prior. **Failed** means higher error. **Unchanged** means equal error. **Too late** identifies missed deadlines or a relevant completed bar published after the allowed boundary. Publication timing can explain a skip after the fact, but the late price never enters that prediction. Missing inputs are unavailable. A missing or unverifiable binary outcome is unknown.
 
 Read `common_scores` first. It compares all three alternatives on the same resolved cases. The broader `scores` also shows coverage by alternative. Simultaneous BTC cutoffs form one uncertainty group. Check ordered fills, fees, payouts and explicit skips separately. Favorable calibration alone cannot imply trading profit. The study hash binds the engine, ordered inputs, decisions and scores.
+
+## Joint v3 paper pack
+
+Run this synthetic example from a checkout with the CLI installed.
+
+```shell
+krellbot lint docs/examples/joint/pack.json
+krellbot joint docs/examples/joint/pack.json docs/examples/joint/inputs.json
+```
+
+The [pack](examples/joint/pack.json) names the BTC threshold blend, one
+published prior in a v2 event strategy, an explicit BTC/USD proxy and two
+UTC clocks. The [recorded inputs](examples/joint/inputs.json) travel
+separately. Use only recordings you have permission to distribute.
+The fixture blends 0.50 and 0.60 to 0.55. Look under `paper.sequence`
+for the wait, two-contract fill with a 0.035 fee and recorded payout of 2.
+The prior, probability model and data are synthetic. The blend is uncalibrated.
+
+For your own study, check the event's written settlement source, comparison,
+strike, cutoff and contract ID yourself. Set `rules_sha256` to the SHA-256
+of the JSON array of primary and secondary rules, encoded with Python's
+`json.dumps([primary, secondary], separators=(",", ":")).encode()`.
+The reference is a public label. Keep paths, account details and credentials
+out of the pack. Use a matching spot feed and include publication times for
+closed bars. A receipt with `paper.skip` records a refusal.
+Missing spot data never selects the prior-only alternative.
+
+The outer hash binds the joint document. The inner paper pack hash
+identifies the derived v2 decision. Event recording, spot history, recorded
+contract, ordered decision sequence, final paper ledger and whole receipt
+each have their own digest. Reattach inputs locally and call
+`joint_paper.verify(home, pack, inputs, receipt)` to rerun with local
+holdouts and compare the complete output. Imports arrive as drafts. This
+format has no arm, account or live-order action.

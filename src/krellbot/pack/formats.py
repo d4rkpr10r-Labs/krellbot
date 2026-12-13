@@ -4,6 +4,7 @@ from __future__ import annotations
 
 EVENT_ARM_REFUSAL = "this pack trades prediction markets; start it from Markets"
 PLAN_ARM_REFUSAL = "Spot plan 1.1 supports inspection only. The single-order engine cannot execute its orders."
+JOINT_ARM_REFUSAL = "This joint pack supports isolated paper replay only. Use krellbot joint."
 UNKNOWN_REFUSAL = "unsupported pack format"
 
 
@@ -12,6 +13,8 @@ def pack_format(pack: object) -> str:
         return "unknown"
     version = pack.get("schema_version")
     if type(version) in (int, float):
+        if version == 3 and pack.get("asset_class") == "joint":
+            return "joint"
         if version == 1:
             return "spot"
         if version == 1.1:
