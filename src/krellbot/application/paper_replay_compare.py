@@ -99,6 +99,7 @@ from krellbot.research.holdout_locks import HoldoutLockRefusal, check_holdout_lo
 # and the paper venue's slippage.
 from krellbot.run import OWNERSHIP_AMBIGUOUS, coid_for
 from krellbot.run.daily_loss import CODE_DAILY_LOSS_LIMIT, CODE_LOSS_LIMIT_UNAVAILABLE
+from krellbot.storage import paper_tick_evidence
 from krellbot.strategy_ir.v1 import strip_editor
 from krellbot.venues.paper import SLIPPAGE_BPS
 
@@ -1275,6 +1276,9 @@ def project_replay_compare(
     rows = []
     for bar_ts in sorted(set(ticks) | inside):
         paper = _paper_bar(ticks[bar_ts], armed, bar_ts, by_coid, stops) if bar_ts in ticks else None
+        if paper is not None and paper.unreadable is None:
+            supplement = paper_tick_evidence.read(home, ticks[bar_ts][0], armed.pack_sha256)
+            paper.detail = {**paper.detail, "reconcile_blocked": None, "modeled_px": None, **supplement}
         row = _classify(bar_ts, paper, replayed.get(bar_ts) if bar_ts in inside else None, tf_ms=tf_ms)
         if page is not None and paper is not None:
             detail = paper.detail if paper.unreadable is None else {}

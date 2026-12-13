@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from krellbot import journal
+from krellbot import config, journal
 from krellbot.execution.obligations import ObligationsView
+from krellbot.storage import paper_tick_evidence
 from tests.test_comparison_attribution import _read
 from tests.test_paper_vs_replay_attribution import (
     HEADER,
@@ -24,11 +25,13 @@ pytestmark = pytest.mark.usefixtures("fresh_keyring")
 
 
 def _record(home: Path, index: int) -> dict:
-    return next(
-        tick["detail"]
+    tick = next(
+        tick
         for tick in journal.read_records_lenient(home)
         if tick["kind"] == "tick" and tick["bar_ts"] == J10_BARS[index]
     )
+    (armed,) = config.load_config(home).armed
+    return {**tick["detail"], **paper_tick_evidence.read(home, tick, armed.pack_sha256)}
 
 
 def test_ticks_preserve_entry_and_sale_references_apart_from_simulated_prices(home: Path) -> None:
@@ -78,3 +81,26 @@ def test_missing_and_malformed_historical_evidence_remains_unknown(home: Path, f
     assert bar["class"] == "unknown"
     assert bar["paper"]["reconcile_blocked"] is None
     assert bar["paper"]["modeled_px"] is None
+
+
+def test_journal_is_unchanged_and_tampered_sidecars_stay_unknown(home: Path) -> None:
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    ticks = [row for row in journal.read_records_lenient(home) if row["kind"] == "tick"]
+    assert all({"modeled_px", "reconcile_blocked"}.isdisjoint(tick["detail"]) for tick in ticks)
+    files = list((home / "evidence" / "paper-ticks-v1").glob("*.json"))
+    assert len(files) == len(ticks) == 24
+    for path in files:
+        path.write_bytes(path.read_bytes().replace(b'"reconcile_blocked":false', b'"reconcile_blocked":true'))
+    bar = _read(home)["bars"][4]
+    assert bar["paper"]["reconcile_blocked"] is None
+    assert bar["paper"]["modeled_px"] is None
+
+
+def test_sidecar_write_failure_cannot_change_a_tick(home: Path) -> None:
+    (home / "evidence").write_text("not a directory", encoding="utf-8")
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    result = _read(home)
+    assert result["counts"]["match"] == 23
+    assert result["bars"][4]["paper"]["modeled_px"] is None

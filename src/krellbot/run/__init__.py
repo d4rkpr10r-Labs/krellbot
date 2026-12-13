@@ -85,7 +85,7 @@ from krellbot.run.reconcile import (
     stop_fill_explained,
     stop_fill_history,
 )
-from krellbot.storage import live_marker
+from krellbot.storage import live_marker, paper_tick_evidence
 from krellbot.storage.database import OperationalStore, StoreError, StoreFull, tick_store_scope
 from krellbot.storage.outbox import (
     ModeError,
@@ -1564,13 +1564,7 @@ def tick(
                         pass
 
             armed.owned_qty = owned
-            if armed.mode == "paper":
-                # Copy this tick's own order reference only. A replayed coid,
-                # a resting stop or an unsent entry has no new reference.
-                trace_extra["reconcile_blocked"] = reconcile_blocked
-                if modeled_px is not None:
-                    trace_extra["modeled_px"] = modeled_px
-            _record_tick(
+            recorded = _record_tick(
                 journal,
                 now=int(now),
                 venue=venue,
@@ -1610,6 +1604,10 @@ def tick(
                     **entry_skipped,
                 },
             )
+            if recorded and armed.mode == "paper" and journal is kb_journal.append:
+                paper_tick_evidence.save(
+                    home, recorded, armed.pack_sha256, blocked=reconcile_blocked, reference=modeled_px
+                )
             # Journal first, then retire: an interruption in between keeps the
             # hold instead of losing the refusal code. Nothing is resent.
             for refused_coid, code in venue_refusals:
@@ -4483,21 +4481,14 @@ def _record_tick(
     pack: str,
     bar_ts: int,
     detail: dict,
-) -> None:
+) -> dict | None:
+    record = {"ts": int(now), "kind": "tick", "venue": venue, "pack": pack, "bar_ts": int(bar_ts), "detail": detail}
     try:
-        journal(
-            {
-                "ts": int(now),
-                "kind": "tick",
-                "venue": venue,
-                "pack": pack,
-                "bar_ts": int(bar_ts),
-                "detail": detail,
-            }
-        )
+        journal(record)
     except ValueError:
-        # Test sinks may not validate required keys; that's their problem.
-        pass
+        # Test sinks may not validate required keys.
+        return None
+    return record
 
 
 def _already_journaled(home: Path, pack_id: str, bar_ts: int, *, venue: str, pair: str) -> bool:
