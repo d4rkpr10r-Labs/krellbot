@@ -7,6 +7,13 @@ _FIELDS = ("open", "high", "low", "close", "volume")
 _DECIMAL = re.compile(r"[0-9]{1,96}(?:\.[0-9]{1,96})?(?:[eE][+-]?[0-9]{1,3})?")
 
 
+def _finite(value) -> bool:
+    try:
+        return type(value) in (float, int) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _fills(raw) -> list[dict] | None:
     if not isinstance(raw, list) or len(raw) > 2:
         return None
@@ -18,8 +25,7 @@ def _fills(raw) -> list[dict] | None:
             or type(leg.get("is_stop")) is not bool
             or (leg["is_stop"] and leg["side"] != "sell")
             or not all(isinstance(leg.get(key), str) and _DECIMAL.fullmatch(leg[key]) for key in ("price", "qty"))
-            or float(leg["qty"]) <= 0
-            or float(leg["price"]) <= 0
+            or not all(0 < float(leg[key]) < math.inf for key in ("price", "qty"))
         ):
             return None
         result.append({k: leg[k] for k in ("price", "qty", "side", "is_stop")})
@@ -45,7 +51,7 @@ def recorded_bars(trace, fills, stamps: frozenset[int]) -> dict[int, dict]:
             or data.get("ts_ms") != ts
             or not isinstance(target, dict)
             or target.get("reason") not in ("warmup", "entry", "exit", "flat")
-            or any(type(data.get(k)) not in (float, int) or not math.isfinite(data[k]) for k in _FIELDS)
+            or any(not _finite(data.get(k)) for k in _FIELDS)
         ):
             continue
         output[ts] = {
