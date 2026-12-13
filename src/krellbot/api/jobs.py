@@ -1741,6 +1741,35 @@ class JobManager:
                 return None
             return internal.result_snapshot()
 
+    def comparison_bars(self, run_id: str, stamps: frozenset[int]) -> dict[int, dict]:
+        """Read only bars of the matching, completed single-run result.
+
+        Match the linked run inputs and receipt digest before selecting timestamps.
+        Terminal results are immutable. No trace, job ID or file path escapes.
+        """
+        from krellbot.application.comparison_history import recorded_bars
+
+        with self._lock:
+            source = next(
+                (
+                    item
+                    for item in reversed(self._jobs.values())
+                    if item.kind == JOB_KIND_RESEARCH_BACKTEST
+                    and item.job.state == JOB_STATE_SUCCEEDED
+                    and isinstance(item.run, dict)
+                    and item.run.get("run_id") == run_id
+                ),
+                None,
+            )
+        if source is None or not isinstance(source.result, dict):
+            return {}
+        try:
+            if not self._model_rows(source):
+                return {}
+            return recorded_bars(source.result.get("trace"), self.fills_for(source.id), stamps)
+        except (KeyError, TypeError, ValueError, RecursionError):
+            return {}
+
     def fills_for(self, job_id: str) -> dict | None:
         """Return a succeeded job's per-bar fills keyed by ``bar_ts``, or ``None``.
 

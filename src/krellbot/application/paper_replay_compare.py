@@ -79,6 +79,7 @@ from krellbot import config as kb_config
 from krellbot import journal as kb_journal
 from krellbot.api.jobs import DATASET_CATALOG_FILENAME, JOB_STATE_SUCCEEDED
 from krellbot.application.comparison_attribution import attribute
+from krellbot.application.comparison_history import attach_history
 from krellbot.application.comparison_markers import attach_markers
 from krellbot.application.paper import _PAPER_TAKER_BPS, _read_paper_wallet, _tick_mode, _wallet_decimal
 from krellbot.application.research import (
@@ -1177,6 +1178,7 @@ def project_replay_compare(
     page: ComparisonPage | None = None,
     read_runs: RunReader | None = None,
     variant: Callable[[ReplayInputs], dict] | None = None,
+    read_history: Callable[[str, frozenset[int]], dict[int, dict]] | None = None,
 ) -> dict | None:
     """Classify every bar the paper run armed on ``(venue, pair)`` evaluated since arm; ``None`` for no paper arm.
 
@@ -1341,6 +1343,7 @@ def project_replay_compare(
                 listed[candle.ts_ms]["input"] = {
                     key: _exact(getattr(candle, key)) for key in ("open", "high", "low", "close", "volume")
                 }
+        attach_history(listed, body["research_run"], read_history)
     return body
 
 

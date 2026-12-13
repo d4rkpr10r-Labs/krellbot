@@ -61,3 +61,14 @@
   font-variant-numeric: tabular-nums;
 }
 .kbot-stop-pair section { display: grid; align-content: start; gap: var(--space-2); }
+
+.kbot-sync { display: grid; gap: var(--space-2); }
+.kbot-sync > div {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-1);
+}
+.kbot-sync > div p { grid-column: 2; font-variant-numeric: tabular-nums; }
+.kbot-sync svg { width: 100%; cursor: crosshair; }
+.kbot-sync input { display: block; width: 100%; accent-color: var(--accent); }
