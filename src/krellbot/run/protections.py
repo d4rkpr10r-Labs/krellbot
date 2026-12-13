@@ -8,7 +8,7 @@ from krellbot.run import daily_loss
 from krellbot.run.reconcile import _qty
 
 
-def paper_status(home, identity, pack, *, state, starting_cash, bar_ms, stop_qty):
+def paper_status(home, identity, pack, *, state, starting_cash, bar_ms, stop_qty, fills, fee_bps):
     if not state or state.get("equity") is None or starting_cash is None:
         return unknown()
     with localcontext(Context(prec=60)):
@@ -23,10 +23,31 @@ def paper_status(home, identity, pack, *, state, starting_cash, bar_ms, stop_qty
                 stop = _qty(detail, "stop_qty")
                 sold = _qty(detail, "exit_qty") + stop
                 change = Decimal(flows[key])
-                if not change.is_finite() or (entry and sold) or sold > qty:
+                if not change.is_finite() or sold > qty:
                     return unknown()
-                qty += entry - sold
-                net += change
+                # Before opt-in, a paper stop and re-entry can share one
+                # journal row. Separate the named buy from the net cash flow.
+                next_position = Decimal(0)
+                buy = Decimal(0)
+                if sold and entry:
+                    if stop != qty:
+                        return unknown()
+                    buy = daily_loss._cash(
+                        identity.pair,
+                        "buy",
+                        entry,
+                        fills,
+                        {detail["entry_coid"]},
+                        set(),
+                        lambda _: "",
+                        Decimal(fee_bps) / 10000,
+                        whole=True,
+                    )
+                    if buy is None:
+                        return unknown()
+                    next_position = entry
+                qty += entry - sold - next_position
+                net += change - buy
                 total += change
                 stopped |= bool(stop)
                 if sold and not qty:
@@ -36,7 +57,8 @@ def paper_status(home, identity, pack, *, state, starting_cash, bar_ms, stop_qty
                     if closed and stamp < closed[-1].at_ms:
                         return unknown()
                     closed.append(Close(stamp, net, stopped))
-                    net = Decimal(0)
+                    net = buy
+                    qty = next_position
                     stopped = False
             if stop_qty:
                 # A stop attributed on this tick is in equity but not yet in the journal.

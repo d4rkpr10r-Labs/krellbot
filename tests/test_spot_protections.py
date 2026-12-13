@@ -142,3 +142,35 @@ def test_bar_close_timing_prevents_same_model_refill_on_cooldown(home):
     assert [row.t for row in records if row.fill and row.fill["side"] == "buy"] == [1, 5]
     assert len(paper.buys()) == 2
     assert fixture._bar_record(home, 3)["protections"] == engine.protections[3]
+
+
+@pytest.mark.parametrize("already_protected", [True, False])
+def test_stop_and_reentry_never_create_permanent_protection_holds(home, monkeypatch, already_protected):
+    from dataclasses import replace
+    from decimal import Decimal
+
+    data = pack(stoploss_guard={"trades": 3, "stops": 2, "lock_bars": 2})
+    arm = fixture._arm(home)
+    paper = fixture._Paper(home)
+    original = fixture._bars
+
+    def stop_bar(*closes):
+        bars = original(*closes)
+        if len(bars) > 3:
+            bars[3] = replace(bars[3], low=Decimal(4))
+        return bars
+
+    monkeypatch.setattr(fixture, "_bars", stop_bar)
+    prices = ("10", "12", "10", "12", "10", "13")
+    for i in range(1, len(prices)):
+        if i == 1 and already_protected or i == 4:
+            Path(arm.pack_path).write_text(json.dumps(data))
+        paper.tick(*prices[: i + 1], at=fixture.T0 + i * 3600)
+    stopped = fixture._bar_record(home, 3)
+    assert Decimal(stopped["stop_qty"]) > 0
+    if already_protected:
+        assert Decimal(stopped["entry_qty"]) == 0
+        assert stopped["intent_refused"] == "same_bar_stop"
+    else:
+        assert Decimal(stopped["entry_qty"]) > 0
+    assert fixture._bar_record(home, 5)["protections"]["status"] == "clear"
