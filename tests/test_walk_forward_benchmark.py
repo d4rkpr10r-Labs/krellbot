@@ -77,3 +77,14 @@ def test_windows_newline_translation_cannot_change_benchmark_input(tmp_path, mon
     monkeypatch.setattr(Path, "write_text", windows)
     workload(tmp_path, True)
     assert b"\r" not in (tmp_path / "bars.csv").read_bytes()
+
+
+def test_measured_pair_passes_all_production_gates():
+    import json
+    from pathlib import Path
+
+    from bench.walk_forward import validate
+
+    report = json.loads((Path(__file__).parents[1] / "bench" / "walk-forward.json").read_bytes())
+    assert report["format"] == "expanded-walk-forward-v1"
+    validate(report)
