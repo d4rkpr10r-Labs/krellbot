@@ -15,6 +15,13 @@ use the digest-checked copy only for exits if the active source no longer matche
 Read the same rules for clock intervals, stops and automatic exits. Keep the
 saved pause and freeze state independent of this temporary hold.
 
+Preserve the existing missing-stop recovery when an active rule cannot
+be verified. Use the price recorded on entry or leave the price unknown
+if no such evidence exists. Report the critical stop alert in either case.
+Suppress a second raise in that repair tick so the fallback price remains
+observable. Timed exits still run on the verified schedule, and later ticks
+can still raise a resting stop.
+
 ## Consequences
 
 This adds local file reads at entry. It changes neither replay formulas nor the
