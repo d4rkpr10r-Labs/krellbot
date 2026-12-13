@@ -8,6 +8,7 @@ export type Market = {
   provider: Provider;
   market_id: string;
   title: string;
+  yes_label?: string;
   status: string;
   close_time: string | null;
   category?: string;
@@ -24,7 +25,6 @@ export type Snapshot = {
 export type MarketPage = Snapshot & { markets: Market[]; next_cursor: string | null; provider_busy?: boolean };
 export type MarketDetail = Market & Snapshot & {
   rules: string;
-  yes_label?: string;
   eligible?: boolean;
   eligibility_reasons?: string[];
   settlement_sources?: { name: string; url: string }[];

@@ -141,6 +141,13 @@ export function KrellView({ onTakeTour, tourFinished = false, tourActive = false
           <h1 className="kbot-shell__heading" id={headingId}>
             Krell
           </h1>
+          {krell.status === "ready" && !started && !wizardUnderway && !skipped ? (
+            <p className="kbot-shell__pagesub">
+              {noModel
+                ? "AI is optional. Connect a model to ask about crypto strategies or prediction markets."
+                : "Ask about a crypto strategy, browse Kalshi or Polymarket, or check a paper run."}
+            </p>
+          ) : null}
         </div>
         {showTourButton ? (
           <button type="button" className="kbot-krell__btn" onClick={onTakeTour}>
@@ -149,11 +156,23 @@ export function KrellView({ onTakeTour, tourFinished = false, tourActive = false
         ) : null}
         {krell.status === "ready" && !noModel ? (
           confirmingClear ? (
-            <div className="kbot-krell__confirm" role="group" aria-label="Clear the conversation">
+            <div
+              className="kbot-krell__confirm"
+              role="group"
+              aria-label="Clear the conversation"
+              onKeyDown={(event) => {
+                if (event.key !== "Escape" || event.altKey || event.ctrlKey ||
+                    event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                event.stopPropagation();
+                afterConfirm.current = "clear";
+                setConfirmingClear(false);
+              }}
+            >
               <p className="kbot-krell__line">Clear the conversation and any open cards?</p>
               <button
                 type="button"
-                className="kbot-krell__btn"
+                className="kbot-krell__btn kbot-krell__btn--danger"
                 disabled={krell.pending}
                 onClick={() => {
                   afterConfirm.current = "composer";
@@ -193,7 +212,10 @@ export function KrellView({ onTakeTour, tourFinished = false, tourActive = false
       ) : null}
       {noModel && skipped ? (
         <div className="kbot-krell__connect" data-testid="krell-no-brain">
-          <p className="kbot-krell__line">Krell needs your AI to talk. Connect it whenever you like.</p>
+          <p className="kbot-krell__line">
+            Connect an AI model to chat with Krell. You can try crypto strategies
+            and browse Kalshi or Polymarket without an AI connection.
+          </p>
           <div className="kbot-krell__welcome-actions">
             <button
               type="button"

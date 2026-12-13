@@ -228,6 +228,8 @@ export function WorkstationShell({
   packClient,
 }: WorkstationShellProps = {}): JSX.Element {
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [starterRequested, setStarterRequested] = useState(false);
+  const [openRehearsal, setOpenRehearsal] = useState(false);
   const [searchRevision, setSearchRevision] = useState(0);
   // ``plainWorkload`` / ``workloadWithPack`` and the active view are
   // re-read from the URL whenever history changes (back/forward).
@@ -334,6 +336,9 @@ export function WorkstationShell({
   }, [krellFocus, krellPanelOpen]);
   const navigateTo = useCallback(
     (view: View, section?: SettingsSection): void => {
+      // Shell links mount a new page. Do not strand the next view at the
+      // previous page’s scroll offset. Browser history restores its own.
+      if (window.scrollY > 0) window.scrollTo(0, 0);
       setActiveState(view);
       if (view === "settings" && section) {
         setSettingsSectionState(section);
@@ -410,7 +415,9 @@ export function WorkstationShell({
     }
   }, [venue, pair, searchRevision]);
   useEffect(() => {
+    if (active !== "home") setStarterRequested(false);
     if (active !== "workstation") {
+      setOpenRehearsal(false);
       setRunVisitAdvanced(false);
       tourOpenedAdvanced.current = false;
     }
@@ -1252,10 +1259,13 @@ export function WorkstationShell({
     const onKey = (event: KeyboardEvent): void => {
       if (
         event.key.toLowerCase() === "k" &&
-        (event.ctrlKey || event.metaKey)
+        (event.ctrlKey || event.metaKey) &&
+        !event.defaultPrevented && !event.isComposing
       ) {
         event.preventDefault();
-        setPaletteOpen(true);
+        if (!document.querySelector('[aria-modal="true"]:not([hidden])')) {
+          setPaletteOpen(true);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1399,6 +1409,7 @@ export function WorkstationShell({
     (mode: RunMode): void => {
       tourOpenedAdvanced.current = false;
       setRunVisitAdvanced(false);
+      setOpenRehearsal(false);
       chooseRunMode(mode);
     },
     [chooseRunMode],
@@ -1424,15 +1435,30 @@ export function WorkstationShell({
           </button>
           <Navigation active={active} onChange={handleNavChange} />
           <div className="kbot-shell__head-utils">
-            <StatusStrip
-              live={bootstrapDone ? undefined : null}
-              onDeploymentsChange={setArmedDeployments}
-              refreshKey={operationsRefreshKey}
+            <div className="kbot-shell__market-tools">
+              <button
+                type="button"
+                className="kbot-shell__markets"
+                data-testid="kbot-shell-markets"
+                aria-current={active === "markets" ? "page" : undefined}
+                title="Browse Kalshi and Polymarket, check YES/NO prices and test a forecast"
+                onClick={() => setActive("markets")}
+              >
+                Prediction markets
+              </button>
+              <StatusStrip
+                live={bootstrapDone ? undefined : null}
+                onDeploymentsChange={setArmedDeployments}
+                refreshKey={operationsRefreshKey}
+              />
+            </div>
+            <JobsDrawer
+              onOpenResearch={() => setActive("research")}
+              onOpenResult={(id) => {
+                setOpenedResearchJob({ id, revisionKey: researchRevisionKey });
+                setActive("research");
+              }}
             />
-            <JobsDrawer onOpenResult={(id) => {
-              setOpenedResearchJob({ id, revisionKey: researchRevisionKey });
-              setActive("research");
-            }} />
             <AskKrellButton
               ref={askKrellRef}
               open={krellPanelOpen}
@@ -1461,7 +1487,7 @@ export function WorkstationShell({
           </div>
         </div>
       </header>
-      <main className="kbot-shell__main" inert={krellModal || undefined}>
+      <main className="kbot-shell__main" data-page={active} inert={krellModal || undefined}>
         {active === "krell" ? (
           <KrellView
             onTakeTour={replaySetupTour}
@@ -1471,6 +1497,8 @@ export function WorkstationShell({
         ) : null}
         {active === "home" ? (
           <AppHome
+            startWithChooser={starterRequested}
+            onStarterShown={() => setStarterRequested(false)}
             onNavigate={(view) => {
               // Home goes to Run only from "Open paper run", shown while a
               // paper run is going: watching it needs Advanced (M39.12).
@@ -1522,9 +1550,7 @@ export function WorkstationShell({
                 <h1 className="kbot-shell__heading">Run</h1>
                 {runMode === "advanced" ? (
                   <p className="kbot-shell__pagesub" data-testid="run-page-subtitle">
-                    Start a paper run with simulated funds, watch last runs, and
-                    pause or stop. Pause new buys (doesn&apos;t sell) — it does
-                    not stop the paper run.
+                    Review simulated fills and balances. Pausing new buys leaves your holdings in place.
                   </p>
                 ) : runMode === "guided" ? (
                   // M41: it follows what Guided shows, and never offers to set
@@ -1540,6 +1566,9 @@ export function WorkstationShell({
               </div>
               <RunModeSwitch mode={runMode} onChange={handleRunModeChange} />
             </div>
+            {bootstrapDone && !bootstrapFailed ? (
+              <PredictionRunsPanel onBrowseMarkets={() => setActive("markets")} />
+            ) : null}
             {runMode !== "advanced" ? (
               runMode === "guided" && bootstrapDone ? (
                 <GuidedRun
@@ -1551,7 +1580,10 @@ export function WorkstationShell({
                   onAskKrell={() => setKrellPanelOpen(true)}
                   onOpenAgentLimits={() => navigateTo("settings", "agents")}
                   onWatchInAdvanced={openRunAdvanced}
-                  onOpenRehearsal={openRunAdvanced}
+                  onOpenRehearsal={() => {
+                    setOpenRehearsal(true);
+                    openRunAdvanced();
+                  }}
                   onPaperArmed={handlePaperArmed}
                   onOpenRunInAdvanced={handleFleetOpenDetail}
                   onPhaseChange={setGuidedPhase}
@@ -1578,6 +1610,8 @@ export function WorkstationShell({
                 {bootstrapDone ? (
                   <>
                     <StatusPanel
+                      openRehearsal={openRehearsal}
+                      onOpenStrategies={() => setActive("strategies")}
                       client={paper}
                       select={statusSelect}
                       selectRequest={statusSelectRequest}
@@ -1607,7 +1641,7 @@ export function WorkstationShell({
                     />
                     <DisclosureSection
                       title="Forward paper ledger"
-                      summary="Chronological paper evidence (arms, ticks, fills, refusals) for outsider reproduction — not live P&L."
+                      summary="Review starts, market checks, simulated fills and refusals in order."
                       badge="Advanced"
                       badgeTone="advanced"
                       defaultOpen={false}
@@ -1632,7 +1666,7 @@ export function WorkstationShell({
                     />
                     <DisclosureSection
                       title="Portfolio history"
-                      summary="Journal and fill evidence across deployments — empty until there are known starting balances."
+                      summary="Compare balances and simulated fills across runs with a known starting balance."
                       badge="Advanced"
                       badgeTone="advanced"
                       defaultOpen={false}
@@ -1651,7 +1685,7 @@ export function WorkstationShell({
                         truthful unavailable state instead of crashing. */}
                     <DisclosureSection
                       title="Armed paper run records"
-                      summary="Per-run armed records for selection into the inspector."
+                      summary="Select a run to inspect its saved settings."
                       badge="Advanced"
                       badgeTone="advanced"
                       defaultOpen={false}
@@ -1692,7 +1726,6 @@ export function WorkstationShell({
               ) : null}
             </div>
             )}
-            {bootstrapDone && !bootstrapFailed ? <PredictionRunsPanel /> : null}
           </>
         ) : null}
         {active === "strategies" ? (
@@ -1701,23 +1734,20 @@ export function WorkstationShell({
               <div className="kbot-shell__pagehead-copy">
                 <h1 className="kbot-shell__heading">Strategies</h1>
                 <p className="kbot-shell__pagesub">
-                  Write or paste a strategy pack, validate it, and save a draft
-                  on this machine. Open Library to reopen or copy a saved
-                  revision.
+                  Start with a crypto strategy or reopen a saved version from your library.
                 </p>
               </div>
+              <button
+                type="button"
+                className="kbot-shell__library-toggle"
+                data-testid="library-toggle"
+                aria-pressed={libraryOpen}
+                aria-expanded={libraryOpen}
+                onClick={() => setLibraryOpen((open) => !open)}
+              >
+                Library
+              </button>
             </div>
-            <button
-              type="button"
-              className="kbot-shell__library-toggle"
-              data-testid="library-toggle"
-              aria-pressed={libraryOpen}
-              onClick={() => {
-                setLibraryOpen((open: boolean) => !open);
-              }}
-            >
-              Library
-            </button>
             {libraryOpen ? (
               <SavedStrategyLibrary
                 client={library}
@@ -1750,11 +1780,22 @@ export function WorkstationShell({
         ) : null}
         {active === "packs" ? (
           <PacksView
+            onOpenMarkets={() => setActive("markets")}
             client={packs}
             onOpenSettings={(section) => navigateTo("settings", section)}
           />
         ) : null}
-        {active === "markets" ? (bootstrapDone && !bootstrapFailed ? <MarketsView /> : <p role="status">{bootstrapFailed ? "Reconnect to open Markets." : "Connecting…"}</p>) : null}
+        {active === "markets" ? (
+          bootstrapFailed ? (
+            <section className="kbot-shell__session-help">
+              <h1 className="kbot-shell__heading">Prediction markets</h1>
+              <p role="alert">Reconnect to the local workstation to load Kalshi and Polymarket.</p>
+              <button type="button" onClick={() => setActive("home")}>Reconnect in Workspace</button>
+            </section>
+          ) : bootstrapDone ? <MarketsView /> : (
+            <p role="status">Connecting to the local workstation…</p>
+          )
+        ) : null}
         {active === "research" ? (
           <div
             ref={researchHostRef}
@@ -1771,9 +1812,7 @@ export function WorkstationShell({
                   <PreviewChip view="studio" />
                 </div>
                 <p className="kbot-shell__pagesub">
-                  Inspect a saved pack as a graph of indicators, entries and
-                  exits. Save execution only after the graph matches the pack
-                  you intend to paper-arm.
+                  Inspect how indicators connect to entry and exit rules. Review your changes before saving.
                 </p>
               </div>
             </div>
@@ -1834,6 +1873,11 @@ export function WorkstationShell({
                 showStudioControls ? handleDeleteNodes : undefined
               }
               nodeTypes={{ default: StudioNode }}
+              emptyMessage={
+                !plainWorkload && !workingPack
+                  ? "No graph yet. Open a built-in mode or a saved pack."
+                  : undefined
+              }
             />
             <p
               className="kbot-studio-debug"
@@ -1848,11 +1892,6 @@ export function WorkstationShell({
               >
                 Synthetic preview canvas — {WORKLOAD_NODE_COUNT} sample nodes
                 for load testing, not a saved strategy.
-              </p>
-            ) : null}
-            {!plainWorkload && !workingPack && studioNodes.length === 0 ? (
-              <p className="kbot-shell__hint" data-testid="studio-empty-canvas">
-                No graph yet. Open a built-in mode or a saved pack.
               </p>
             ) : null}
             {workingPack && !plainWorkload ? (
@@ -1906,8 +1945,7 @@ export function WorkstationShell({
                 >
                   <p className="kbot-studio-authoring__eyebrow">Graph authoring</p>
                   <p className="kbot-studio-authoring__hint">
-                    Add indicator nodes, connect them into Entry or Exit, then
-                    Save execution to validate the pack IR.
+                    Connect an indicator to Entry or Exit. Choose Save execution to check your rules.
                   </p>
                   <div className="kbot-studio-authoring__actions">
                     <button
@@ -2002,6 +2040,7 @@ export function WorkstationShell({
           bootstrapDone ? (
             <OperationsView
               client={operations}
+              onOpenRun={() => setActive("workstation")}
               onOpenDeploy={() => setActive("deployments")}
             />
           ) : (
@@ -2056,6 +2095,11 @@ export function WorkstationShell({
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
+        onStartStrategy={() => {
+          setStarterRequested(true);
+          setActive("home");
+        }}
+        onOpenRunControls={openRunAdvanced}
         onNavigate={(view, section) => {
           navigateTo(view, section);
           setPaletteOpen(false);
@@ -2076,6 +2120,7 @@ export function WorkstationShell({
                 client={client}
                 initial={savedRevision ?? undefined}
                 copiedDraft={copiedDraft ?? undefined}
+                onOpenResearch={() => setActive("research")}
                 onUnsavedDraftChange={setUnsavedDraft}
                 onOpenInRun={(revisionId) => {
                   setPreferredArmRevisionId(revisionId);
@@ -2099,6 +2144,8 @@ export function WorkstationShell({
         ? createPortal(
             <ResearchView
               key={researchRevisionKey}
+              onOpenStrategies={() => setActive("strategies")}
+              onOpenMarkets={() => setActive("markets")}
               openedJob={openedResearchJob?.revisionKey === researchRevisionKey ? openedResearchJob : null}
               client={research}
               revisionId={savedRevision?.revision_id ?? null}

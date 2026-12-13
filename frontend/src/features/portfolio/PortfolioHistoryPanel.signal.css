@@ -8,7 +8,7 @@
 
 .kbot-portfolio {
   display: grid;
-  gap: 14px;
+  gap: var(--space-4);
   align-content: start;
   min-width: 0;
   max-width: 100%;
@@ -30,13 +30,9 @@
 .kbot-portfolio__header {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px 14px;
-  background: color-mix(in srgb, var(--navy, #0e1c29) 45%, var(--surface, #14222e));
-  border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-panel, 8px);
-  padding: 14px 16px;
+  gap: var(--space-3) var(--space-4);
 }
 
 .kbot-portfolio__title {
@@ -48,7 +44,7 @@
 }
 
 .kbot-portfolio__source {
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   color: var(--muted, #abc4d8);
   letter-spacing: 0.3px;
   font-family: var(--font-ui, "Manrope", sans-serif);
@@ -74,10 +70,10 @@
 
 .kbot-portfolio .kbot-portfolio__refresh {
   margin: 0;
-  min-height: 34px;
-  padding: 6px 12px;
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--line, #22465d);
-  border-radius: 7px;
+  border-radius: var(--radius-pill);
   background: var(--panel, #18354a);
   color: var(--text, #e9f0f5);
   font-family: inherit;
@@ -114,12 +110,10 @@
 
 .kbot-portfolio__panel {
   display: grid;
-  gap: 10px;
+  gap: var(--space-3);
   align-content: start;
-  background: color-mix(in srgb, var(--navy, #0e1c29) 45%, var(--surface, #14222e));
-  border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-panel, 8px);
-  padding: 14px 16px 16px;
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-4);
   min-width: 0;
 }
 
@@ -132,6 +126,7 @@
 
 .kbot-portfolio__empty {
   margin: 0;
+  overflow-wrap: anywhere;
   color: var(--muted, #abc4d8);
   font-size: var(--font-size-md);
   font-family: var(--font-ui, "Manrope", sans-serif);
@@ -228,14 +223,14 @@
 
 .kbot-portfolio__cards {
   display: grid;
-  gap: 10px;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
   min-width: 0;
 }
 
 .kbot-portfolio__card {
   display: grid;
-  gap: 6px;
+  gap: var(--space-2);
   align-content: start;
   background: color-mix(in srgb, var(--panel, #18354a) 70%, var(--surface, #14222e));
   border: 1px solid var(--line, #22465d);
@@ -253,9 +248,8 @@
 }
 
 .kbot-portfolio__card-meta {
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   color: var(--muted, #abc4d8);
-  font-family: var(--font-mono, "IBM Plex Mono", monospace);
   overflow-wrap: anywhere;
 }
 
