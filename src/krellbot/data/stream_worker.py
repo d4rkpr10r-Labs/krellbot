@@ -10,6 +10,7 @@ from websockets.sync.client import connect
 
 from krellbot.application.markets import _MARKET_IDS
 from krellbot.data import spot_books
+from krellbot.data.kalshi_stream_auth import handshake
 from krellbot.data.stream_snapshots import KRAKEN
 from krellbot.predictions.polymarket import valid_recorded_identity
 from krellbot.tls import ssl_context
@@ -64,6 +65,7 @@ class SocketSnapshots:
                 open_timeout=1,
                 close_timeout=0.2,
                 ping_interval=None,
+                **handshake(provider, _URLS[provider], self.clock),
             ) as ws:
                 ws.send(json.dumps(request, separators=(",", ":")))
                 stop = time.monotonic() + 1.5
