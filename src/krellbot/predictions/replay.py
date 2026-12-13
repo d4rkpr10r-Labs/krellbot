@@ -49,11 +49,11 @@ def capture(home, provider, market_id, transport=None):
         market = client.get_paper_market(market_id)
         if market.id != EventContractId(provider, PRODUCTION, market_id):
             raise ValueError
-        fees, book = None, None
+        fees, book, schedule = None, None, None
         if market.lifecycle == "open":
             schedule = client.get_paper_fees(market_id)
             if isinstance(schedule, FeeSchedule):
-                fees = {"fee_type": schedule.fee_type, "multiplier": format(schedule.multiplier, "f")}
+                fees = {"model_version": FEE_MODEL_VERSION, **schedule.terms()}
             elif isinstance(schedule, PaperFeeRate):
                 fees = {"rate": format(schedule.rate, "f")}
             elif not isinstance(schedule, FeeUnavailable):
@@ -64,6 +64,8 @@ def capture(home, provider, market_id, transport=None):
             book = {s: rows[s][:LEVELS] for s in SIDES}
             book["observed_at_ms"] = rows["observed_at_ms"]
         now = transport.oldest_receipt_ms if offline else time.time_ns() // 1_000_000
+        if isinstance(schedule, FeeSchedule) and not schedule.current(now):
+            fees = None
         frame = {"captured_at_ms": now, "market": _clean(market.to_dict()), "fees": fees, "book": book}
         return {
             "format": FORMAT,
@@ -126,8 +128,21 @@ def _frame(raw, identity):
     fees = None
     terms = raw["fees"]
     if terms is not None:
-        if identity.provider == "kalshi" and set(terms) == {"fee_type", "multiplier"}:
-            fees = FeeSchedule(terms["fee_type"], _number("fee multiplier", terms["multiplier"]))
+        if identity.provider == "kalshi":
+            legacy = {"fee_type", "multiplier"}
+            allowed = legacy | {"model_version", "waiver_until_ms", "valid_until_ms"}
+            if not isinstance(terms, dict) or not legacy <= set(terms) <= allowed:
+                raise ValueError("Invalid Kalshi fee fields.")
+            if set(terms) != legacy and terms.get("model_version") != FEE_MODEL_VERSION:
+                raise ValueError("Unknown Kalshi fee model.")
+            fees = FeeSchedule(
+                terms["fee_type"],
+                _number("fee multiplier", terms["multiplier"]),
+                terms.get("waiver_until_ms"),
+                terms.get("valid_until_ms"),
+            )
+            if not fees.current(at):
+                raise ValueError("Expired Kalshi fee schedule.")
         elif identity.provider == "polymarket" and set(terms) == {"rate"}:
             fees = PaperFeeRate(_number("fee rate", terms["rate"]))
         else:

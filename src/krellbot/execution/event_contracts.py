@@ -338,6 +338,8 @@ class PredictionPaperLedger:
                 raise ValueError("fresh_post_intent_book_required")
             if not 0 <= now_ms - market.observed_at_ms <= max_age_ms:
                 raise ValueError("stale_market")
+            if isinstance(fees, FeeSchedule) and not fees.current(now_ms):
+                raise ValueError("fee_schedule_expired")
             if market.quantity_rule.check(quantity):
                 raise ValueError("invalid_quantity")
             buy = intent_is_buy(intent)
@@ -405,7 +407,9 @@ class PredictionPaperLedger:
                 "cash_change": "0",
                 "reservation": _text(reserve),
                 "fee_model": FEE_MODEL_VERSION if isinstance(fees, FeeSchedule) else "polymarket-usdc-taker-v1",
-                "fee_schedule": {k: str(v) for k, v in asdict(fees).items()},
+                "fee_schedule": {
+                    k: str(v) for k, v in (fees.terms() if isinstance(fees, FeeSchedule) else asdict(fees)).items()
+                },
                 "created_ms": created_ms,
                 "book_observed_ms": book_observed_ms,
                 "market_observed_ms": market.observed_at_ms,

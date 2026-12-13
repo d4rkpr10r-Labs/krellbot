@@ -71,6 +71,8 @@ def decide(pack, market, book, fees, now_ms: int, *, book_observed_ms: int, avai
     is_kalshi = config["provider"] == "kalshi"
     if not isinstance(fees, FeeSchedule if is_kalshi else PaperFeeRate):
         return {"status": "refused", "reason": "fee_schedule_unavailable"}
+    if isinstance(fees, FeeSchedule) and not fees.current(now_ms):
+        return {"status": "refused", "reason": "fee_schedule_expired"}
     if not isinstance(book, EventContractBook if is_kalshi else OutcomeBooks):
         return {"status": "refused", "reason": "native_book_required"}
     model_version = FEE_MODEL_VERSION if is_kalshi else "polymarket-usdc-taker-v1"
