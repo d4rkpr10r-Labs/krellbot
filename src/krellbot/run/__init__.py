@@ -241,7 +241,10 @@ def arm_pack(
         print("no such pack", flush=True)
         return 2
     try:
-        pack_data = json.loads(pack_path.read_text(encoding="utf-8"))
+        paper_bytes = pack_path.read_bytes() if mode == "paper" else None
+        pack_data = json.loads(
+            paper_bytes.decode("utf-8") if paper_bytes is not None else pack_path.read_text(encoding="utf-8")
+        )
     except json.JSONDecodeError:
         print("invalid JSON", flush=True)
         return 2
@@ -375,7 +378,7 @@ def arm_pack(
             return 1
 
     kb_paths.ensure_layout()
-    sha = hashlib.sha256(pack_path.read_bytes()).hexdigest()
+    sha = hashlib.sha256(paper_bytes if paper_bytes is not None else pack_path.read_bytes()).hexdigest()
     armed = kb_config.ArmedPack(
         pack_path=str(pack_path),
         pack_sha256=sha,
@@ -649,6 +652,8 @@ def _dispatch_place(
                 if (
                     current is None
                     or not _same_run(current, entry_arm)
+                    or current.pack_sha256 != entry_arm.pack_sha256
+                    or kb_config.paper_rules(home, current)[1]
                     or current.hold_generation != entry_arm.hold_generation
                     or not paper_actions.transition(paper_actions.spot_state(current), "buy")
                 ):
@@ -867,7 +872,11 @@ def tick(
         loss_updates: dict[str, dict] = {}
 
         for arm_order_index, armed in enumerate(armed_for_venue):
-            pack = armed_pack_dict(home, armed)
+            rule_hold = None
+            if armed.mode == "paper":
+                pack, rule_hold = _checked_paper_pack(home, armed)
+            else:
+                pack = armed_pack_dict(home, armed)
             schedule = None
             if armed.mode == "paper" and recurring_plan(pack) and not kb_pack_lint.check_document(pack):
                 schedule, pack = pack, signal_rules(pack)
@@ -1136,7 +1145,12 @@ def tick(
                     try:
                         # The pack's own stop rule over this tick's candles, never
                         # below the stop recorded with the position's entry.
-                        repair, rule_priced = _stop_price(pack, candles, home=home, identity=identity)
+                        if rule_hold:
+                            # A pinned copy keeps exits running, but cannot
+                            # establish that the active stop rule is readable.
+                            repair, rule_priced = _recorded_entry_stop(home, identity), False
+                        else:
+                            repair, rule_priced = _stop_price(pack, candles, home=home, identity=identity)
                         if not rule_priced:
                             # The rule gives no price. Nothing is guessed and
                             # nothing is sold: the stop recorded at entry is
@@ -1255,6 +1269,8 @@ def tick(
                     obligations_view = kb_obligations.read_obligations(home)
 
             trace_extra = _paper_model(armed.mode, pack)
+            if rule_hold:
+                trace_extra["paper_rules"] = rule_hold
             if not candles:
                 _record_tick(
                     journal,
@@ -1294,7 +1310,8 @@ def tick(
             # marker, never with ``entries_paused``: on live that flag is the
             # restore fence's mark, which would halt the whole venue's tick.
             entries_suppressed = (
-                not paper_actions.transition(paper_actions.spot_state(armed), "buy", frozen=kill_engaged)
+                bool(rule_hold)
+                or not paper_actions.transition(paper_actions.spot_state(armed), "buy", frozen=kill_engaged)
                 if armed.mode == "paper"
                 else armed.entries_paused or kill_engaged or armed.closed_by_operator_at is not None
             )
@@ -1349,7 +1366,7 @@ def tick(
                 order = installment(
                     armed,
                     schedule,
-                    previous_installment(snap.installments, kb_journal.read_records_lenient(home), armed),
+                    previous_installment(snap.installments, kb_journal.read_records_lenient(home), armed, owned=owned),
                     bar_ts=bar_ts,
                     owned=owned,
                     blocked=(
@@ -1754,6 +1771,8 @@ def tick(
             elif (
                 owned > Decimal(0)
                 and stop_to_raise is not None
+                # Preserve the recorded replacement on this repair tick.
+                and not (rule_hold and stop_price_unavailable)
                 and not repair_exited
                 and not stops_unexplained
                 and not attribution_held
@@ -4773,8 +4792,19 @@ def _already_journaled(home: Path, pack_id: str, bar_ts: int, *, venue: str, pai
     return False
 
 
+def _checked_paper_pack(home: Path, armed: kb_config.ArmedPack) -> tuple[dict, str | None]:
+    payload, reason = kb_config.paper_rules(home, armed)
+    try:
+        pack = json.loads(payload.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        return {}, "unavailable"
+    return (pack, reason) if isinstance(pack, dict) else ({}, "unavailable")
+
+
 def armed_pack_dict(home: Path, armed: kb_config.ArmedPack) -> dict:
     """Read the pack JSON bytes for the engine to evaluate."""
+    if armed.mode == "paper":
+        return _checked_paper_pack(home, armed)[0]
     path = Path(armed.pack_path)
     if not path.exists():
         return {}
