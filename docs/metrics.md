@@ -56,6 +56,8 @@ holdout reveal. Like every portfolio job, a study runs alone.
 **Inspect pool** names each pool by venue, quote currency and interval,
 with its starting and final equity in its own currency, and shows that
 pool's figures, fills, unfunded entries and fill model at its own interval.
+If the model list is missing, reordered or disagrees with a pool's run ID
+or interval, the model is unknown and the ledger figures are still readable.
 Nothing is converted, summed or moved between pools, and there is no
 combined return: compare pools side by side. Pools can cover different bar
 counts inside the window, so check each pool's bars before comparing

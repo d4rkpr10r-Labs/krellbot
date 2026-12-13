@@ -1081,6 +1081,24 @@ describe("Separately funded pools: reading the whole study and showing each pool
     expect(screen.getByTestId("spot-fill-model").textContent).toContain("4h bars");
   });
 
+  it.each(["missing", "wrong interval", "wrong run"] as const)(
+    "keeps a scored study readable without model declarations when a row is %s",
+    async (problem) => {
+      const { wire, pools } = study();
+      const first = { run_id: pools[0].run_id, receipt_canonical_sha256: null, model: MODEL };
+      const second = {
+        run_id: problem === "wrong run" ? pools[0].run_id : pools[1].run_id,
+        receipt_canonical_sha256: null,
+        model: { ...MODEL, timeframe: problem === "wrong interval" ? "1h" : "4h" },
+      };
+      const fill_models = problem === "missing" ? [first] : [first, second];
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...wire, fill_models })));
+      const read = await createHttpClient().getPortfolio!("pf-1");
+      expect(read?.pools?.map((pool) => pool.run_id)).toEqual(pools.map((pool) => pool.run_id));
+      expect(read?.pools?.map((pool) => pool.fill_models)).toEqual([undefined, undefined]);
+    },
+  );
+
   it("shows a refused study's packs pool by pool, numbered within each, and names the pool that refused", async () => {
     const { study: s } = study();
     const refused = portfolioWire("failed", {
