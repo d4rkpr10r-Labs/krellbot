@@ -74,3 +74,54 @@ Use that case index in a rerun to replay just the disputed
 decision. Compare the draft and actual local evidence side by side.
 `decision_reproduced` applies only to that case. Missing inputs, mismatches
 and unavailable holdouts prevent verification.
+/^>>>>>>> /d
+## Joint v3 paper pack
+
+Open **Markets → Joint BTC paper experiment** in the workstation. Use the
+two synthetic files linked below to try the full flow.
+
+1. Choose the joint pack JSON, up to 64 KiB. **Inspect joint pack** checks
+   the declarative fields locally without saving or running anything.
+2. Review the provider, ID, UTC clocks, threshold, source, probability,
+   risk limit and hashes. **Save as draft** stores that exact revision.
+3. Choose the matching spot and event inputs JSON, up to 64 MiB.
+   **Replay joint decision** runs an isolated simulation and reports
+   skips or individual decisions, fills, fees, cash and payout. Open
+   **Evidence hashes** for the recorded inputs and simulation digests.
+
+A draft grants no execution authority. A missing or changed saved pack,
+withheld outcome or protected window prevents a result. Selecting another
+file clears the previous evidence.
+
+For diagnostics in a source checkout, use the same pair of files.
+
+```shell
+krellbot lint docs/examples/joint/pack.json
+krellbot joint docs/examples/joint/pack.json docs/examples/joint/inputs.json
+```
+
+The [pack](examples/joint/pack.json) names the BTC threshold blend, one
+published prior in a v2 event strategy, an explicit BTC/USD proxy and two
+UTC clocks. The [recorded inputs](examples/joint/inputs.json) travel
+separately. Use only recordings you have permission to distribute.
+The fixture blends 0.50 and 0.60 to 0.55. Look under `paper.sequence`
+for the wait, two-contract fill with a 0.035 fee and recorded payout of 2.
+The prior, probability model and data are synthetic. The blend is uncalibrated.
+
+For your own study, check the event's written settlement source, comparison,
+strike, cutoff and contract ID yourself. Set `rules_sha256` to the SHA-256
+of the JSON array of primary and secondary rules, encoded with Python's
+`json.dumps([primary, secondary], separators=(",", ":")).encode()`.
+The reference is a public label. Keep paths, account details and credentials
+out of the pack. Use a matching spot feed and include publication times for
+closed bars. A receipt with `paper.skip` records a refusal.
+Missing spot data never selects the prior-only alternative.
+
+The outer hash binds the joint document. The inner paper pack hash
+identifies the derived v2 decision. Event recording, spot history, recorded
+contract, ordered decision sequence, final paper ledger and whole receipt
+each have their own digest. Reattach inputs locally and call
+`joint_paper.verify(home, pack, inputs, receipt)` to rerun with local
+holdouts and compare the complete output. Imports arrive as drafts. This
+format has no arm, account or live-order action.
+>>>>>>> n1/Q-05b-joint-workstation

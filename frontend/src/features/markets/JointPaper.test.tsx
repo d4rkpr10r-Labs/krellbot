@@ -1,0 +1,71 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { JointPaper } from "./JointPaper";
+
+vi.mock("../../session", () => ({ getCsrf: () => "csrf" }));
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+const hash = "a".repeat(64);
+const preview = {
+  status:"inspected", revision_id:hash, id:"joint", market_id:"KXBTC", provider:"kalshi", prior_yes:"0.50",
+  minimum_edge:"0.02", max_loss:"4.2", rules_sha256:hash, decision_ms:1000, as_of_ms:900, cutoff_ms:2000,
+  reference:"Synthetic index", venue:"kraken", pair:"BTCUSD", timeframe:"1h", comparison:"above", strike_usd:"100",
+};
+const skipped = {
+  format:"krellbot.joint-paper.v1", pack_sha256:hash, receipt_sha256:hash, recording_sha256:hash, spot_sha256:hash,
+  study_sha256:hash, contract_sha256:hash, probability_yes:null, paper:{skip:"no_available_close", sequence:[]},
+};
+function change(label:string, text:string) {
+  fireEvent.change(screen.getByLabelText(label), {target:{files:[{size:text.length,text:async()=>text}]}});
+}
+function setup(receipt:unknown=skipped) {
+  const calls:string[]=[];
+  vi.stubGlobal("fetch", vi.fn(async (path:string,init:RequestInit)=>{
+    expect(new Headers(init.headers).get("X-Krellbot-CSRF")).toBe("csrf");
+    expect(init.method).toBe("POST");
+    calls.push(path);
+    const payload = String(init.body);
+    if (path.endsWith("/inspect")) {
+      expect(payload).toContain('"id":"old","id":"new"');
+      return Response.json(preview);
+    }
+    expect(JSON.parse(payload).revision_id).toBe(hash);
+    if (path.endsWith("/import")) return Response.json({status:"saved", revision_id:hash});
+    return Response.json(receipt);
+  }));
+  render(<JointPaper />);
+  fireEvent.click(screen.getByText("Joint BTC paper experiment"));
+  change("Joint pack JSON",'{"id":"old","id":"new"}');
+  expect(calls).toEqual([]);
+  fireEvent.click(screen.getByText("Inspect joint pack"));
+  return calls;
+}
+
+it("requires review and explicit import, retains skips and forgets changed files", async () => {
+  const calls=setup();
+  await screen.findByText(/Synthetic index/);
+  expect(screen.queryByText("Replay joint decision")).toBeNull();
+  fireEvent.click(screen.getByText("Save as draft"));
+  await screen.findByLabelText("Spot and event inputs JSON");
+  change("Spot and event inputs JSON","{}");
+  fireEvent.click(screen.getByText("Replay joint decision"));
+  await screen.findByText(/no available close/i);
+  expect(calls).toEqual(["inspect","import","replay"].map(s=>"/api/v1/prediction-joint/"+s));
+  change("Spot and event inputs JSON",'{"different":true}');
+  expect(screen.queryByText(/no available close/i)).toBeNull();
+  change("Joint pack JSON","{}");
+  expect(screen.queryByText("Replay joint decision")).toBeNull();
+  expect(screen.queryByText(/Synthetic index/)).toBeNull();
+});
+
+it.each([{...skipped,pack_sha256:"c".repeat(64)}, {...skipped,paper:{skip:null, sequence:[]}}])(
+  "withholds malformed or mismatched replay evidence",async bad=>{
+    setup(bad);
+    fireEvent.click(await screen.findByText("Save as draft"));
+    await screen.findByLabelText("Spot and event inputs JSON");
+    change("Spot and event inputs JSON","{}");
+    fireEvent.click(screen.getByText("Replay joint decision"));
+    await waitFor(()=>expect(screen.getByRole("alert")).toBeDefined());
+    expect(screen.queryByText(/no available close/i)).toBeNull();
+  },
+);

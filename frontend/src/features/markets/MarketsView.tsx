@@ -1,3 +1,4 @@
+import { JointPaper } from "./JointPaper";
 import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
@@ -347,5 +348,6 @@ export function MarketsView() {
           filters={filters[location.provider]}
           onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
     {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
+    <JointPaper />
   </div>;
 }

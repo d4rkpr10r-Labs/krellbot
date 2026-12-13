@@ -18,7 +18,6 @@ from krellbot import secrets as kb_secrets
 # workstation's size preview reads it too (M30.5); this name stays importable.
 from krellbot.application.paper import build_paper_rules_provider as _build_paper_rules_provider
 from krellbot.journal import _EXPORT_SECRET_FIELDS
-from krellbot.pack import check_event, pack_format
 from krellbot.pack import lint as kb_pack_lint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -195,6 +194,8 @@ def _print_dsl_pack(pack):
     """Print a DSL pack summary for `list`/`show`. Label is sanitize.text'd."""
     label = kb_sanitize.text(pack.get("label") or pack.get("id") or "pack")
     print(label)
+    if pack.get("schema_version") == 1.1:
+        print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
     timeframe = pack.get("timeframe") or "?"
     author = kb_sanitize.text(pack.get("author") or "")
     markets = pack.get("markets") or []
@@ -223,7 +224,10 @@ def _is_community_path(path) -> bool:
 def _print_prediction_pack(pack):
     name = pack.get("id")
     print(" ".join(kb_sanitize.text(name).split()) if isinstance(name, str) else "pack")
-    print("  Prediction market paper strategy. Start from Markets.")
+    if pack.get("asset_class") == "joint":
+        print("  Joint BTC input and event contract. Use krellbot joint for isolated paper replay.")
+    else:
+        print("  Prediction market paper strategy. Start from Markets.")
 
 
 def _print_legacy_pack(pack, paid):
@@ -254,12 +258,12 @@ def cmd_list():
         print("Your packs. The format is open.")
         print()
         for path, kind, pack in user:
-            if kind == "dsl":
+            if kind in ("dsl", "spot_plan"):
                 _print_dsl_pack(pack)
                 if _is_community_path(path):
                     print(f"  {COMMUNITY_BANNER}")
                 print()
-            elif kind == "event_contract":
+            elif kind in ("event_contract", "joint"):
                 _print_prediction_pack(pack)
                 if _is_community_path(path):
                     print(f"  {COMMUNITY_BANNER}")
@@ -299,13 +303,13 @@ def cmd_show(key):
             break
     if found:
         _path, pack = found
-        if found_kind == "dsl":
+        if found_kind in ("dsl", "spot_plan"):
             _print_dsl_pack(pack)
             if _is_community_path(found_path):
                 print(f"  {COMMUNITY_BANNER}")
             print()
             print("No order sent. A pack file is not an order.")
-        elif found_kind == "event_contract":
+        elif found_kind in ("event_contract", "joint"):
             _print_prediction_pack(pack)
             if _is_community_path(found_path):
                 print(f"  {COMMUNITY_BANNER}")
@@ -345,7 +349,7 @@ def cmd_lint(path_arg):
     if kb_pack_lint.is_legacy(data):
         print("legacy: not runnable")
         return 0
-    errors = check_event(data) if pack_format(data) == "event_contract" else kb_pack_lint.check(data)
+    errors = kb_pack_lint.check_document(data)
     if errors:
         for err in errors:
             print(f"{err['field']}: {err['message']}", file=sys.stderr)
@@ -819,7 +823,7 @@ def cmd_backtest(args):
 
 def usage():
     print(
-        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
+        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | joint <pack.json> <inputs.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
         file=sys.stderr,
     )
     return 2
@@ -2532,6 +2536,19 @@ def main(argv):
         return 0
     if len(argv) < 2 or argv[1] in {"-h", "--help", "help"}:
         return usage()
+    if argv[1] == "joint":
+        from krellbot.application.joint_paper import from_files
+        from krellbot.research.holdout_locks import HoldoutLockRefusal
+
+        if len(argv) != 4:
+            return usage()
+        try:
+            result = from_files(kb_paths.home(), Path(argv[2]), Path(argv[3]))
+        except (ValueError, TypeError, ArithmeticError, RecursionError, OSError, HoldoutLockRefusal):
+            print("Joint replay refused. Check pack, data, clocks and holdout locks.", file=sys.stderr)
+            return 1
+        print(json.dumps(result, sort_keys=True, allow_nan=False))
+        return 0
     if argv[1] == "uninstall":
         # Thin honesty pointer only — before migrate, and never a product
         # uninstall that deletes install paths or $KRELLBOT_HOME.
