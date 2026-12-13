@@ -1,3 +1,4 @@
+import { EventContract } from "../paper/PaperContract";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
@@ -67,7 +68,8 @@ async function armRun(runId: string, body: Record<string, unknown>, started: () 
   }
 }
 
-export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh }: {
+export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh, closeTime }: {
+  closeTime?: string | null;
   provider: Provider;
   market: string;
   onStarted: () => void;
@@ -129,6 +131,7 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh 
     </div>
     <div id={id} className="market-setup" hidden={!show}>
       {draft !== "empty" && <>
+        {show && closeTime !== undefined && <EventContract provider={provider} market={market} closeTime={closeTime} />}
         <label className="market-field">Strategy setup
           <select value={setup} disabled={busy} onChange={event => setSetup(event.target.value)}>
             <option value="manual">Enter a forecast</option><option value="pack">Import a strategy pack</option>
