@@ -8,16 +8,16 @@ const market = {venue:"coinbase",pair:"ETH-USD"};
 const recent = [4,5].map(sequence=>({sequence, observed_ms:15000*sequence,source_sequence:String(sequence),gap:null}));
 const digest = "a".repeat(64);
 
-async function setup(bad=false) {
+async function setup(bad: "pair" | "private" | "nested" | null = null) {
   const post = vi.fn(async (_url:string, init:RequestInit) => {
     const plan = JSON.parse(String(init.body));
-    return Response.json({ plan:bad ? {...plan,pair:"foreign"} : plan,mode:"paper_replay",model:"maker_cross_v1",
+    return Response.json({ ...(bad==="private"?{private_note:"sensitive"}:{}), plan:bad==="pair" ? {...plan,pair:"foreign"} : plan,mode:"paper_replay",model:"maker_cross_v1",
       queue:"unknown", fee_bps:120, fill_model:{id:"depth_constrained",size:"observed_depth_only"},
       cash:"899.812", inventory:"1", pnl_at_bid:"-1.188",
       events:[{order:1,sequence:4,side:"buy",price:"99",remaining:"2",status:"open",reason:"join"},
         {order:1,sequence:5,side:"buy",price:"99",remaining:"1",status:"partial",reason:"cross"},
         {order:1,sequence:5,side:"buy",price:"99",remaining:"1",status:"cancelled",reason:"end"}],
-      fills:[{sequence:5,order:1,side:"buy",quantity:"1",price:"99",fee:"1.188",cash:"899.812"}],
+      fills:[{...(bad==="nested"?{path:"/home/secret"}:{}),sequence:5,order:1,side:"buy",quantity:"1",price:"99",fee:"1.188",cash:"899.812"}],
       ledger:[{sequence:4,frozen:false,cash:"1000",inventory:"0",reserved_cash:"200.376",reserved_units:"0"},
         {sequence:5,frozen:false,cash:"899.812",inventory:"1",reserved_cash:"0",reserved_units:"0"}],
       books_sha256:digest, ordered_events_sha256:digest, ordered_fill_sha256:digest, ledger_sha256:digest,
@@ -49,7 +49,14 @@ it("shows partial fills, expiry and reserved amounts with precise costs, and inv
 });
 
 it("never displays a ledger for another requested pair",async()=>{
-  await setup(true);
+  await setup("pair");
   expect((await screen.findByRole("alert")).textContent).toMatch(/unavailable/i);
   expect(screen.queryByText(/order events/)).toBeNull();
+});
+
+
+it.each(["private","nested"] as const)("rejects unrecognized %s metadata before any export", async bad => {
+  await setup(bad);
+  expect((await screen.findByRole("alert")).textContent).toMatch(/unavailable/i);
+  expect(screen.queryByRole("button",{name:"Download replay"})).toBeNull();
 });
