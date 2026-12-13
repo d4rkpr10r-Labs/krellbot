@@ -36,3 +36,17 @@ after sales and fees. The risk dashboard reports the separate asset holdings in 
 
 Close requests liquidate all assets at the first opening prices after the request, even during a
 freeze. A freeze by itself keeps stops and overweight sales while blocking new purchases.
+
+## Margin accounts
+
+Warm up with public instrument terms, synchronized trade and mark bars, and complete
+rates as in margin replay. Omit frozen_ms. Each subsequent observation supplies venue,
+pair, timeframe, one new trade candle in frames, one aligned mark in marks, and rates
+with the single applicable rate or an empty list between rates. Public terms, initial
+cash and fees are fixed at start. Verify the source yourself. Missing economics block
+the whole step. No order size at the venue is implied.
+
+Paper risk shows direction, absolute units and submitted mark. Open cost means current
+isolated collateral after carrying charges. Observed value includes unrealized movement.
+Free cash excludes both collateral and borrowed proceeds. Freezes still permit funding,
+stops, liquidation and buy-to-cover exits. Liquidation permanently closes this account.
