@@ -56,3 +56,21 @@ Timestamps are UTC milliseconds. Amounts preserve their decimal digits.
 Import the price, quantity and fee columns as text to keep trailing zeros.
 Empty stop fields mean unavailable. A buy and stop sale on the same bar
 have equal timestamps and zero bars held.
+
+## Compare saved revisions
+
+Open a completed backtest of a saved revision in **Research** or **Jobs**
+and choose **Compare saved revisions**. The open result and up to four
+more verified revisions appear side by side. **Choose revisions and
+inspect run identities** lets you add or hide columns and check the
+dataset, run and receipt hashes. On narrow screens, scroll inside the
+table to see more columns.
+
+Each column represents a separate simulated development run. All share
+a venue, pair, timeframe, dataset hash, requested window, holdout
+bounds, actual bar timestamps, engine, starting cash, fees and slippage.
+Only the newest eligible result for another revision appears. New
+revisions must have their own completed run before they can appear.
+A prior confirmation, an overlapping locked holdout or unavailable
+revision or equity evidence excludes a result. Repeated comparisons
+can favor a chance result. No strategy is ranked, promoted or armed.

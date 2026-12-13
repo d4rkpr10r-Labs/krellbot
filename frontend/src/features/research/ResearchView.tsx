@@ -72,6 +72,7 @@ import {
   readEquityCurve,
 } from "./EquityCurveChart";
 import { TimedEquity } from "./TimedEquity";
+import { RevisionComparison } from "./RevisionComparison";
 import { TradeCsvExport } from "./TradeCsvExport";
 import {
   PriceWithTradesChart,
@@ -2774,6 +2775,7 @@ function ResultPanel({
         canLoad={canLoadAnalytics}
         onLoad={onLoadAnalytics}
       />
+      {jobId && <RevisionComparison key={jobId} jobId={jobId} />}
       {jobId && readEquity && <TimedEquity key={jobId} jobId={jobId} trace={trace} read={readEquity} range={visible} />}
       <ResultCharts receipt={receipt} trace={trace} fills={showFills && fills.status === "ready" ? fills.byBar : undefined}
         visibleRange={visible} onVisibleRangeChange={changeRange} onSelectBar={selectMarker} />

@@ -2860,6 +2860,20 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/v1/jobs/{job_id}/revision-comparison")
+    async def revision_comparison(request: Request, job_id: str) -> Response:
+        from krellbot.api.revision_comparison import compare
+
+        state = _state(request.app)
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        headers = {"Cache-Control": "no-store"}
+        body = await asyncio.to_thread(compare, state.home, state.jobs, job_id)
+        if body is None:
+            return JSONResponse({"code": "comparison_unavailable"}, status_code=409, headers=headers)
+        return JSONResponse(body, headers=headers)
+
     @app.get("/api/v1/jobs/{job_id}/equity")
     async def get_job_equity(request: Request, job_id: str) -> Response:
         """Backtest marks and the equivalent buy-and-hold benchmark at each bar."""

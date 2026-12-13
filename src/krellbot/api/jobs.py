@@ -1723,6 +1723,29 @@ class JobManager:
             return None
         return costs if isinstance(costs, dict) else None
 
+    def revision_candidates(self) -> list[tuple[str, dict, dict]]:
+        """Newest first, compact snapshots. Never duplicate the trace for a comparison."""
+        with self._lock:
+            return [
+                (item.id, copy.deepcopy(item.run), copy.deepcopy(item.result.get("legacy_receipt")))
+                for item in reversed(self._jobs.values())
+                if item.kind == JOB_KIND_RESEARCH_BACKTEST
+                and item.job.state == JOB_STATE_SUCCEEDED
+                and isinstance(item.run, dict)
+                and isinstance(item.result, dict)
+            ]
+
+    def revision_terms(self, job_id: str) -> dict | None:
+        """Check the exact job's recorded cash and bar timestamps outside the queue lock."""
+        from krellbot.application.timed_equity import terms
+
+        with self._lock:
+            item = self._jobs.get(job_id)
+            if not item or not item.result or not item.run:
+                return None
+            run, trace = item.run, item.result.get("trace")
+        return terms(self._home, run, job_id, trace)
+
     def equity_for(self, job_id: str) -> dict | None:
         """Expose recorded time series only for the matching completed backtest."""
         from krellbot.application.timed_equity import read
