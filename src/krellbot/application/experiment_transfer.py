@@ -162,6 +162,8 @@ def inspect(raw):
         "embedded": example is not None,
         "kind": draft["input"]["kind"],
         "count": draft["input"]["count"],
+        "sequence_sha256": draft["sequence_sha256"],
+        "ledger_sha256": draft["ledger_sha256"],
         "input_sha256": draft["input"]["sha256"],
         "pack_sha256": draft["pack_sha256"],
     }
