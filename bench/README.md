@@ -99,3 +99,37 @@ values use Python Decimal strings. The fills hash includes every leg
 under its timestamp. The receipt hash covers the complete v1 receipt.
 [ADR 1102](../docs/adr/1102-public-engine-tape.md) defines when to publish
 a new reference. Any mismatch stops the report before output.
+
+## Compare the public spot tape across engines
+
+[The checked report](tapes/spot-v1/conformance.json) compares the current
+Krellbot simulator with an independently implemented standard-library
+interpreter. Reproduce it offline from the repository root.
+
+```sh
+python -I -S bench/independent_spot.py
+python -m bench.conformance
+```
+
+The first command runs without site packages. The second prints both sets
+of hashes and exits with an error on disagreement. It also checks the
+native receipt against the original public fixture. Neither command makes
+a speed comparison.
+
+The [strategy](tapes/spot-v1/strategy.json) compares the close with the
+two-close mean. A move from at or below to above buys, and a move from at
+or above to below sells. The first two bars cannot form a cross. The next
+open executes an order. Entry spends up to the cash balance including the
+10 bp fee and 5 bp adverse slippage, rounding quantity down to eight decimal
+places. A low reaching the stop 10% below the signal close sells at the
+lower of the open and stop before slippage. This includes an entry-bar
+stop and a later gap through a resting stop. A stopped bar cannot queue a
+new order. The last entry signal has no following open.
+
+For an adapter, use the exact input bytes and field layouts emitted by
+`bench.independent_spot.replay`. Compute SHA-256 over UTF-8 compact JSON
+with sorted object keys, ordered arrays and decimal money strings.
+Compare ordered events, decisions, fills, cash history, ending cash,
+quantity and equity, plus event and fill counts. A missing field or
+different workload cannot support an agreement or speed claim. See
+[ADR 1104](../docs/adr/1104-public-spot-conformance.md).
