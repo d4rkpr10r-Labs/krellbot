@@ -87,3 +87,16 @@ def test_identical_drift_in_both_interpreters_still_fails_the_public_contract(ke
     result = compare(altered, altered)
     assert result["state"] == "reference_drift"
     assert key in result["differences"]
+
+
+def test_portable_decimal_context_preserves_receipts_under_low_caller_precision(monkeypatch):
+    import decimal
+
+    # Python 3.10's localcontext accepts a context, without context attributes as keywords.
+    def compatible_context(ctx=None):
+        return decimal.localcontext(ctx)
+
+    monkeypatch.setattr(independent_spot, "localcontext", compatible_context)
+    with decimal.localcontext(decimal.Context(prec=5)):
+        assert independent_spot.replay(FIXTURES)["ledger"][-1][1] == "875.545803303446260"
+        assert decimal.getcontext().prec == 5

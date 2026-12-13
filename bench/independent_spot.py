@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-from decimal import ROUND_DOWN, Decimal, localcontext
+from decimal import ROUND_DOWN, Context, Decimal, localcontext
 from pathlib import Path
 
 
@@ -24,7 +24,7 @@ def replay(directory):
     bars = (directory / "hourly.csv").read_bytes()
     if fingerprint({"pack": spec, "scenario": terms, "csv_sha256": hashlib.sha256(bars).hexdigest()}) != WORKLOAD:
         raise ValueError("Unknown conformance workload")
-    with localcontext(prec=40):
+    with localcontext(Context(prec=40)):
         return _run(list(csv.DictReader(bars.decode().splitlines())), terms)
 
 
