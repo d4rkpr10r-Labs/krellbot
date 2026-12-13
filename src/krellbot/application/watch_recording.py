@@ -8,7 +8,7 @@ import tempfile
 from contextlib import closing
 
 from krellbot.application.capture import INTERVAL_MS, _terms
-from krellbot.application.forecasts import ForecastRegistry
+from krellbot.application.forecast_holdout import withheld_events
 from krellbot.application.markets import _MARKET_IDS
 from krellbot.application.observation_store import ObservationStore
 from krellbot.application.watchlist import saved_markets
@@ -88,13 +88,13 @@ def _range(db, key, body):
     return earliest["sequence"], latest, latest, boundary
 
 
-def _available(home, key):
+def _available(home, key, event_ticker=""):
     if not any((r["provider"], r["market_id"]) == key for r in saved_markets(home)["items"]):
         raise ValueError
-    if any(
-        (r["provider"], r["market_id"]) == key and r["outcome"] == "withheld" for r in ForecastRegistry(home).rows()
-    ):
+    blocked = withheld_events(home)
+    if blocked({"provider": key[0], "market_id": key[1], "event_ticker": event_ticker}):
         raise ValueError
+    return blocked
 
 
 def _snapshot(store, key, body, snapshots):
@@ -119,7 +119,7 @@ def _snapshot(store, key, body, snapshots):
 def prepare(home, body, stream):
     """Stage one consistent read-only snapshot before releasing any bytes."""
     key = body["provider"], body["market_id"]
-    _available(home, key)
+    blocked = _available(home, key)
     if not ObservationStore.exists(home):
         raise ValueError
     store = ObservationStore(home, read_only=True)
@@ -143,6 +143,10 @@ def prepare(home, body, stream):
             if _canonical(EventContractMarket.from_dict(raw["market"]).to_dict()) != _canonical(raw["market"]):
                 raise ValueError
             if previous is None:
+                # The revision includes the event ticker, so all remaining frames must match.
+                event_ticker = raw["market"]["event_ticker"]
+                if blocked({"provider": key[0], "market_id": key[1], "event_ticker": event_ticker}):
+                    raise ValueError
                 recording, rules = sample, revision
                 native = _digest(raw["instrument"]) if key[0] == "polymarket" else None
                 if row["gap"] not in (None, "missed_interval"):
@@ -160,7 +164,7 @@ def prepare(home, body, stream):
     size = sum(len(chunk) for chunk in frames.chunks(recording))
     if size > MAX_UPLOAD - 65536 or body.get("sha256", meta["sha256"]) != meta["sha256"]:
         raise ValueError
-    _available(home, key)
+    _available(home, key, event_ticker)
     return {
         **meta,
         "bytes": size,

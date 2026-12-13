@@ -169,7 +169,7 @@ In a prediction paper run, open **Replay this pack**. Choose **Watched recording
 
 POST the provider and market_id to `/api/v1/prediction-watchlist/recording` with session CSRF. This local review checks up to 100 recent consecutive observations ending at the latest sequence. It stops at a failed read, missed interval, gap of 30 seconds or more, or changed terms. If the latest attempt failed, select an earlier range. Include both `first_sequence` and `last_sequence` for an exact inclusive range of up to 10,000 observations. A missing row or changed source inside that range prevents export.
 
-Add the returned sequence endpoints and `sha256` to the request to download those exact frames as a v1 recording. Keep the recording digest separately. Two frames are required to replay. Frozen test outcomes stay unavailable. Public observations can carry redistribution restrictions. See [ADR 0910](adr/0910-watch-recording.md).
+Add the returned sequence endpoints and `sha256` to the request to download those exact frames as a v1 recording. Keep the recording digest separately. Two frames are required to replay. While a forecast test is locked, both review and download withhold its contracts, sibling strikes and linked events. This includes earlier links recorded at the split and current links. A digest saved before the lock cannot bypass it. See [ADR 0912](adr/0912-watch-forecast-holdout.md). Public observations can carry redistribution restrictions. See [ADR 0910](adr/0910-watch-recording.md).
 
 ## Compare and export replay evidence
 
