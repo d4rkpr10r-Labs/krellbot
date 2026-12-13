@@ -60,3 +60,20 @@ def test_comparison_refuses_incomplete_or_inconsistent_evidence():
         altered["runs"][1][key] = invalid
         with pytest.raises(ValueError):
             validate(altered)
+
+
+def test_windows_newline_translation_cannot_change_benchmark_input(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from bench.walk_forward import workload
+
+    write = Path.write_text
+
+    def windows(path, data, *args, **kwargs):
+        if kwargs.get("newline") is None:
+            data = data.replace("\n", "\r\n")
+        return write(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", windows)
+    workload(tmp_path, True)
+    assert b"\r" not in (tmp_path / "bars.csv").read_bytes()

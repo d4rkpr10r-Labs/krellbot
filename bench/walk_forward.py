@@ -51,7 +51,7 @@ def workload(home: Path, smoke: bool):
         p = (100, 97, 101, 103, 101, 102, 98, 100)[i % 8] + i // 8
         rows.append(f"{1700000000000 + i * 3600000},{p},{p + 2},{p - 2},{p},100")
     csv = home / "bars.csv"
-    csv.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    csv.write_bytes(("\n".join(rows) + "\n").encode())
     strategy = home / "pack.json"
     strategy.write_text(json.dumps(pack), encoding="utf-8")
     options = {
