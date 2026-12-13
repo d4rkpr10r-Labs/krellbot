@@ -1723,6 +1723,31 @@ class JobManager:
             return None
         return costs if isinstance(costs, dict) else None
 
+    def equity_for(self, job_id: str) -> dict | None:
+        """Expose recorded time series only for the matching completed backtest."""
+        from krellbot.application.timed_equity import read
+
+        with self._lock:
+            item = self._jobs.get(job_id)
+            if (
+                not item
+                or item.kind != JOB_KIND_RESEARCH_BACKTEST
+                or item.job.state != JOB_STATE_SUCCEEDED
+                or not item.run
+                or not item.result
+            ):
+                return None
+            run, result = item.run, item.result
+        try:
+            if (
+                compute_run_id(**run["inputs"]) != run["run_id"]
+                or receipt_canonical_sha256(result["legacy_receipt"]) != run["receipt_canonical_sha256"]
+            ):
+                return None
+            return read(self._home, run, result["trace"])
+        except (ValueError, KeyError, TypeError, RecursionError, ArithmeticError):
+            return None
+
     def analytics_for(self, job_id: str) -> dict | None:
         """Return the trade list and risk metrics side-car for ``job_id``, or ``None``.
 
@@ -2555,6 +2580,10 @@ class JobManager:
                         analytics = outcome.get("analytics")
                         if isinstance(analytics, dict):
                             self._persist_analytics(internal, analytics)
+                        if internal.kind == JOB_KIND_RESEARCH_BACKTEST and outcome.get("timed_equity"):
+                            from krellbot.application.timed_equity import write
+
+                            write(self._home, internal.run, outcome["timed_equity"])
                     else:
                         self._finalize_failed(
                             internal,
@@ -4090,6 +4119,8 @@ class JobManager:
         if isinstance(analytics, dict):
             # Side-car only, like costs: ``_extract_result`` never stores it.
             outcome["analytics"] = {**analytics, "receipt_canonical_sha256": receipt_digest}
+        if (series := getattr(result, "timed_equity", None)) is not None:
+            outcome["timed_equity"] = series
         return outcome
 
     # ---- M31.7: fetch public candle history (a data job) -------------------

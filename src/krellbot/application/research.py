@@ -91,6 +91,7 @@ from krellbot.backtest.metrics import (
     INTERVAL_MIN_ROUND_TRIPS,
     INTERVAL_Z,
     ReturnUncertainty,
+    buy_and_hold_curve,
     longest_drawdown,
     return_risk,
     round_trip_return_uncertainty,
@@ -267,6 +268,8 @@ class ResearchResult:
     # what the job layer records (`research.holdout_locks.HoldoutCheck`);
     # ``None`` otherwise. Never part of `legacy_receipt` or `detail`.
     holdout_check: HoldoutCheck | None = None
+    # Exact bar timestamps and marks for the optional research charts only.
+    timed_equity: list | None = None
 
 
 class ResearchService:
@@ -730,6 +733,18 @@ class ResearchService:
             except ArithmeticError:
                 # As for costs: the receipt stands and the analytics read unavailable.
                 analytics = None
+        timed_equity = None
+        if with_analytics and _runs_targets(bt):
+            try:
+                benchmark = buy_and_hold_curve(
+                    records, Decimal(request.starting_cash), fee_bps, slippage_bps, slippage_mult
+                )
+                timed_equity = [
+                    [r.ts_ms, format(r.equity, "f"), format(held, "f")]
+                    for r, (_, held) in zip(records, benchmark, strict=True)
+                ]
+            except (ArithmeticError, ValueError):
+                timed_equity = None
         _reach(checkpoint, PHASE_RECEIPT, resolved)
         return ResearchResult(
             ok=True,
@@ -740,6 +755,7 @@ class ResearchService:
             costs=costs,
             holdout_check=holdout_check,
             analytics=analytics,
+            timed_equity=timed_equity,
         )
 
     def run_with_cost_reruns(self, request: ResearchRequest) -> ResearchResult:
