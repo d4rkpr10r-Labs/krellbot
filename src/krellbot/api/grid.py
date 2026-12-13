@@ -1,4 +1,4 @@
-"""Authenticated, wallet-independent spot replays of saved strategy revisions."""
+"""Authenticated, wallet-independent paper replays of saved strategy revisions."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from krellbot.application.basket import replay_basket
+from krellbot.application.margin_replay import replay_margin
 from krellbot.backtest.receipt import pack_sha256
 from krellbot.execution.grid import replay_grid
 
@@ -38,6 +39,10 @@ def register(app: FastAPI):
     @app.post("/api/v1/strategies/drafts/{revision_id}/basket-replay")
     async def basket_replay(request: Request, revision_id: str):
         return await run(request, revision_id, "basket", replay_basket)
+
+    @app.post("/api/v1/strategies/drafts/{revision_id}/margin-replay")
+    async def margin_replay(request: Request, revision_id: str):
+        return await run(request, revision_id, "margin", replay_margin)
 
     async def run(request: Request, revision_id: str, kind, replay):
         state = request.app.state.krellbot
