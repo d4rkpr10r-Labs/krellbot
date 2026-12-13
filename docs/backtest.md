@@ -3,6 +3,13 @@
 Run a DSL pack against a candle series and emit a receipt. No orders are
 sent. No network is touched.
 
+## Price and signals
+
+In Research, triangles mark entry and exit signals at the bar close. A
+signal can occur without a fill. If a receipt includes dated trade rows,
+diamonds mark their bars at the closing price. Check the fill details for
+simulated execution prices.
+
 ## CLI
 
 ```
