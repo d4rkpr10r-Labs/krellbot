@@ -136,16 +136,11 @@ export function readPriceSeries(
 export function readTradeMarkers(
   receipt: Record<string, unknown>,
   trace: Array<Record<string, unknown>>,
+  series: PricePoint[] | null = readPriceSeries(trace),
 ): TradeMarker[] {
-  const series = readPriceSeries(trace);
   if (series === null) {
     return [];
   }
-  const byTs = new Map<number, PricePoint>();
-  for (const point of series) {
-    byTs.set(point.barTs, point);
-  }
-
   const markers: TradeMarker[] = [];
   const seen = new Set<string>();
 
@@ -178,7 +173,11 @@ export function readTradeMarkers(
   }
 
   const trades = receipt.trades;
-  if (Array.isArray(trades)) {
+  if (Array.isArray(trades) && trades.length) {
+    const byTs = new Map<number, PricePoint>();
+    for (const point of series) {
+      byTs.set(point.barTs, point);
+    }
     for (const raw of trades) {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
         continue;
@@ -360,9 +359,10 @@ function PriceWithTradesSvg({
           const x = xAt(point.index);
           const y = yAt(point.close);
           // Triangles: buy points up, sell points down — at the signal close.
+          // Relative edges preserve the triangle at its original tip.
           return isBuy
-            ? `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} L ${(x + 5).toFixed(2)} ${(y + 4).toFixed(2)} L ${(x - 5).toFixed(2)} ${(y + 4).toFixed(2)} Z`
-            : `M ${x.toFixed(2)} ${(y + 6).toFixed(2)} L ${(x + 5).toFixed(2)} ${(y - 4).toFixed(2)} L ${(x - 5).toFixed(2)} ${(y - 4).toFixed(2)} Z`;
+            ? `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} l5 10h-10Z`
+            : `M ${x.toFixed(2)} ${(y + 6).toFixed(2)} l5 -10h-10Z`;
         }).join(" ");
         return (
           <path

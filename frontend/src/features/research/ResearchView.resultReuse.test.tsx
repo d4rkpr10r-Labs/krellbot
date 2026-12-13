@@ -126,3 +126,25 @@ it("navigates past fills without rescanning early trace timestamps or fill legs"
   expect(legRead).not.toHaveBeenCalled();
   expect(barRead).not.toHaveBeenCalled();
 });
+
+it("reuses validated closing prices for marker placement without decoding every bar again", () => {
+  const read = vi.fn(() => "12.23");
+  const trace = [{bar_ts: 17000, input:{get close() { return read(); }}, target:{reason:"entry"}}];
+  const series = prices.readPriceSeries(trace);
+  const markers = prices.readTradeMarkers({}, trace, series);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(markers).toEqual([{barTs:17000,index:0,close:12.23,side:"buy",source:"trace.target"}]);
+});
+
+it("encodes exact triangle offsets once for every dense marker", () => {
+  const series = Array.from({length: 1000}, (_, i) => ({barTs: i+1, index:i, close:i%2 ? 8 : 10}));
+  const markers: prices.TradeMarker[] = series.map(p => ({
+    ...p,side:p.index%2 ? "buy":"sell",source:"trace.target",
+  }));
+  render(<prices.PriceWithTradesChart series={series} markers={markers} />);
+  const paths = [...screen.getByTestId("research-price-with-trades-svg").querySelectorAll("path[data-side]")];
+  for (const side of ["buy", "sell"]) {
+    const d = paths.filter(p=>p.getAttribute("data-side") === side).map(p=>p.getAttribute("d")).join(" ");
+    expect(d.match(side === "buy" ? /l5 10h-10Z/g : /l5 -10h-10Z/g)).toHaveLength(500);
+  }
+});

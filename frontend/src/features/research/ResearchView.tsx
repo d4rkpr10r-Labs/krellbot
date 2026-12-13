@@ -2413,6 +2413,7 @@ const ResultCharts = memo(function ResultCharts({
   const tradeMarkers = readTradeMarkers(
     receipt,
     trace as Array<Record<string, unknown>>,
+    priceSeries,
   );
   return (
     <>
