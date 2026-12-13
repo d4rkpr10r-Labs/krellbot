@@ -49,7 +49,7 @@ def _number(value):
     return Decimal(value)
 
 
-def _receipt(tick, stamp, armed, plan):
+def _receipt(tick, stamp, armed, plan, exit_gate):
     detail = tick["detail"]
     slot = detail["installment"]
     reason = slot["reason"]
@@ -83,6 +83,17 @@ def _receipt(tick, stamp, armed, plan):
         or (reason == "take_profit" and not sale)
     ):
         raise ValueError
+    # A held sale can occur between buy slots. An explicit exit blocker
+    # takes priority over an incidental "not_due" installment status.
+    if (
+        detail["reason"] == "exit"
+        and not sale
+        and _number(detail["owned_qty_after"]) > 0
+        and (gate := exit_gate(detail))
+    ):
+        reason = gate[1]
+        if reason not in RULES or reason in ("entry_not_funded", "stop_bar", "unknown"):
+            raise ValueError
     return {
         "bar_ts": stamp,
         "signal": signal,
@@ -98,12 +109,12 @@ def _receipt(tick, stamp, armed, plan):
     }
 
 
-def project(ticks, armed, plan, page):
+def project(ticks, armed, plan, page, *, exit_gate):
     rows = []
     for stamp, records in sorted(ticks.items()):
         try:
             (tick,) = records
-            rows.append(_receipt(tick, stamp, armed, plan))
+            rows.append(_receipt(tick, stamp, armed, plan, exit_gate))
         except (TypeError, KeyError, AttributeError, ArithmeticError, ValueError):
             continue
     unknown = len(ticks) - len(rows)

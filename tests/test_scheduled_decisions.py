@@ -149,3 +149,17 @@ def test_scheduled_projection_stays_behind_the_workstation_session(home, monkeyp
     status, body = _get(app, path, session=auth)
     assert status == 200 and body["scheduled"]["index"][0]["reason"] == "minimum_not_met"
     assert before == _tree(home)
+
+
+def test_recorded_exit_hold_is_explicit_even_between_installments(home, monkeypatch):
+    paper.arm(home, paper.plan(every=5))
+    paper.step(home, monkeypatch, "10")
+    paper.step(home, monkeypatch, "10", "10")
+    rows = deepcopy(paper.fixture._tick_records(home))
+    rows[-1]["detail"].update(reason="exit", exits_pending=["private-id"])
+    monkeypatch.setattr(journal, "read_records_lenient", lambda _: rows)
+    result = read(home)
+    last = result["index"][-1]
+    assert last["reason"] == "exits_pending" and last["blocked"]
+    assert "earlier exit" in result["rules"]["exits_pending"]
+    assert "private-id" not in json.dumps(result)

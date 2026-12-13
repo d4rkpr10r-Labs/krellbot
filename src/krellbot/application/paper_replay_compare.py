@@ -1254,7 +1254,7 @@ def project_replay_compare(
     body["window"] = {"from_bar_ms": window[0], "to_bar_ms": window[1], "paper_ticks": _tick_count(ticks)}
     if scheduled:
         if page is not None:
-            body["scheduled"] = scheduled_decisions.project(ticks, armed, pack, page)
+            body["scheduled"] = scheduled_decisions.project(ticks, armed, pack, page, exit_gate=_exit_gate)
             _explain_settings(pack.get("risk", {}).get("protections"), body["scheduled"]["rules"])
         return _unavailable(body, CODE_SCHEDULED)
     refusal = _pack_refusal(pack, armed)
