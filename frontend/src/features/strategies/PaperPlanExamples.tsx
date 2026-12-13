@@ -47,7 +47,7 @@ export function PaperPlanExamples({ editor, onPick }: {
       </label>
       <div data-testid="paper-plan-terms" aria-live="polite" className="kbot-strategy-editor__hint">
         <p>{plan.markets[0].venue} · {plan.markets.map(m=>m.pair).join(" and ")} · hourly bars.
-          {" "}A positive two-bar average enables entry. Account cap {plan.risk.max_account_pct}%.
+          {" "}The last two closes must average above zero. Account cap {plan.risk.max_account_pct}%.
           {" "}Initial stop {plan.risk.stop.pct}%.</p>
         <p>{descriptions[choice]}</p>
         {scheduled ? <p>After validation, choose Open in Run. Check fees and the scheduler.
