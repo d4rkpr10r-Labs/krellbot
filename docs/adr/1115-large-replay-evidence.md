@@ -2,7 +2,7 @@
 
 ## Context and options
 
-The authenticated 10,000-frame replay checks response size, exact fills,
+The authenticated 10,000-frame replay checks upload size, exact fills,
 balance, event count and private storage. Its console output has the
 duration and seven hashes. Historical runs provide no complete machine
 fingerprint. Inferring the host afterward could misidentify a measurement.
