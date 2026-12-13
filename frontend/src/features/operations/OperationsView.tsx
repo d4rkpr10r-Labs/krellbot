@@ -88,10 +88,11 @@ const PACK_LABEL = "Strategy";
 const MARKET_LABEL = "Market";
 const MODE_LABEL = "Mode";
 const ENTRIES_LABEL = "Entries";
-const PAGE_SUB_LIVE_IN_PLACE =
-  "Live status, entry freeze, and deployment controls first. Scheduler, notifications, journal, and live authorization stay under Advanced.";
-const PAGE_SUB_LIVE_GROUPED =
-  "Live status, entry freeze, and deployment controls first. Scheduler, notifications, and journal stay under Advanced.";
+function operationsSubtitle(liveInPlace: boolean, hasFreezeControl: boolean): string {
+  const control = hasFreezeControl ? "entry freeze" : "kill switch";
+  const advanced = liveInPlace ? "journal, and live authorization" : "and journal";
+  return `Live status, ${control}, and deployment controls first. Scheduler, notifications, ${advanced} stay under Advanced.`;
+}
 const PROMOTE_LABEL = "Promote to live candidate";
 // What the live section holds, named as the person sees it (M46.A3).
 const LIVE_SECTION_CONTENTS = "Promote to live candidate, Live authorization and the link to Deploy.";
@@ -710,7 +711,7 @@ export function OperationsView({
         <div className="kbot-shell__pagehead-copy kbot-ops__head-titles">
           <h1 className="kbot-shell__heading">Operations</h1>
           <p className="kbot-shell__pagesub kbot-ops__pagesub">
-            {liveInPlace ? PAGE_SUB_LIVE_IN_PLACE : PAGE_SUB_LIVE_GROUPED}
+            {operationsSubtitle(liveInPlace, Boolean(freeze))}
           </p>
           <p className="kbot-ops__read-age" data-testid="ops-last-read-age">
             {lastSuccessAgeMs === null
