@@ -2311,10 +2311,14 @@ class ClosePositionResult:
     requested_qty: Decimal | None = None
     sold_qty: Decimal | None = None
     gate_message: str | None = None
+    loss_check_pending: bool = False
 
     @property
     def message(self) -> str:
-        return _CLOSE_MESSAGES.get(self.code) or self.gate_message or self.code
+        message = _CLOSE_MESSAGES.get(self.code) or self.gate_message or self.code
+        if self.loss_check_pending:
+            return message + " Paper loss check pending. Check the workstation freeze before resuming buys."
+        return message
 
 
 def close_position(
@@ -2391,7 +2395,16 @@ def close_position(
     try:
         now = clock() if clock is not None else _now_seconds()
         with tick_store_scope() if armed.mode == "paper" else nullcontext():
-            return _close_locked(home, venue, pair, open_venue=open_venue, now=now)
+            pending = False
+
+            def check_settlement() -> None:
+                nonlocal pending
+                pending = not live_gate.check_paper_loss(home)
+
+            result = _close_locked(home, venue, pair, open_venue=open_venue, now=now, check_settlement=check_settlement)
+            if result.mode == "paper" and result.effect == "changed":
+                check_settlement()
+            return dataclasses.replace(result, loss_check_pending=True) if pending else result
     finally:
         lock.release()
 
@@ -2429,6 +2442,7 @@ def _close_locked(
     *,
     open_venue: Callable[[list[kb_config.ArmedPack]], Any] | None,
     now: float,
+    check_settlement: Callable[[], None],
 ) -> ClosePositionResult:
     """Everything after the tick lock; see ``close_position``."""
     config = kb_config.load_config(home)
@@ -2502,6 +2516,13 @@ def _close_locked(
     fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
     debited_rows = _stop_fill_rows(home, identity, fills)
     stop_fill_qty = sum((Decimal(row["qty"]) for row in debited_rows), Decimal(0))
+    if mode == "paper" and stop_fill_qty > 0:
+        # The snapshot itself can fill the resting stop. A subsequent
+        # nothing_to_close result must not hide that change to the wallet.
+        from krellbot.application import global_loss
+
+        global_loss.record_close(home, venue, pair, close_pack, candles[-1])
+        check_settlement()
     journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
     if journal_qty > 0 and unresolved_sells:
         # The venue could not say which pair a sell was on, so it may be this
@@ -2688,6 +2709,12 @@ def _close_locked(
             "intent_refused": intent_refused,
         },
     )
+    if mode == "paper" and sold > 0:
+        # A managed lot may leave base dust behind. Price the residual
+        # from the close command's last closed candle, never the sale.
+        from krellbot.application import global_loss
+
+        global_loss.record_close(home, venue, pair, close_pack, candles[-1])
     # Journal first, then retire the refused intent, as the tick does.
     for refused_coid, refused_code in venue_refusals:
         try:

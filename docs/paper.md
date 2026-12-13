@@ -331,6 +331,12 @@ A pause or stop accepted before the next paper purchase commits holds that purch
 
 Hyperliquid and HollaEx paper positions support the same choice between keeping managed exits and closing with a typed pair. Close uses the public candle source of the selected venue and the strategy's managed quantity. Residual base dust remains in the local wallet.
 
+### A paper close rechecks loss
+
+A typed **Close now** attempts the paper loss check after settlement. If another writer holds the entry lock or a required freeze cannot be confirmed, the receipt says **Paper loss check pending**. The sale stands. Check the freeze before resuming buys. Entry admission refuses a busy lock and checks the loss again when it acquires the lock. Exit fees can trigger the freeze even if there will be no more scheduled checks. When a managed sale leaves base dust, the last closed bar observed by the command can value that balance. A missing or expired observation still leaves its value unavailable. The freeze never prevents a protective sale.
+
+A resting stop can execute during the first wallet check. When that leaves nothing for the operator to sell, the stop still counts toward the loss limit.
+
 ### Public wallets in the risk dashboard
 
 Hyperliquid spot uses a separate USDC pool. HollaEx spot uses USDT. Its public tier sets the simulated fee, charged in BTC on buys and USDT on sells. The screen explains the fee basis before the public read. The ledger accounts for the BTC charge and any remaining dust when a managed exit sells less than the total wallet balance.
