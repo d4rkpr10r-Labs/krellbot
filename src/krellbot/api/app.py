@@ -7604,6 +7604,28 @@ def create_app(
             body.extend(chunk)
         return bytes(body)
 
+    @app.get("/api/v1/strategies/drafts/{revision_id}/download")
+    async def download_validated_pack(request: Request, revision_id: str) -> Response:
+        """Read one exact, checked revision without granting any arm or import authority."""
+
+        from krellbot.application import strategy_bundle as bundle_app
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        try:
+            body = await asyncio.to_thread(bundle_app.validated_bytes, s.home, revision_id)
+        except bundle_app.BundleRefused as refused:
+            return _bundle_refusal(refused)
+        except Exception:  # noqa: BLE001 — never echo draft content or local paths
+            return _bundle_failed("bundle_unavailable", "Krellbot could not verify this draft.")
+        return Response(
+            content=body,
+            media_type="application/json",
+            headers={"Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="pack.json"'},
+        )
+
     @app.get("/api/v1/strategies/bundles/{strategy_id}")
     async def export_strategy_bundle(request: Request, strategy_id: str) -> Response:
         """Download one owned strategy as a bundle file (schema ``"1"``); read-only."""
