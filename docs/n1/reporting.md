@@ -25,3 +25,26 @@ closure never implies completion. At a wave boundary publish the per-item report
 under `docs/n1/waves/` as required by the plan.
 
 Use one `--decision` per ADR on an open branch, with a link to the reviewed commit. The `--update-trace` option writes the individual PR states and links without changing Appendix A or roadmap acceptance. Review the diff against the published PRs before committing.
+
+## Wave evidence
+
+Check the [first](waves/0.md), [second](waves/1.md), [third](waves/2.md) and
+[fourth](waves/3.md) wave tables while work is in flight. Refresh at each wave
+boundary and before closing the program. For each item read the linked probe and
+PR results against the exact acceptance line. Update the observation and any
+remaining gap in `waves/evidence.json`. An observation describes evidence from
+the named check. A newer revision still needs its own verification.
+
+```sh
+git fetch origin 'refs/heads/n1/*:refs/remotes/origin/n1/*' refs/heads/main:refs/remotes/origin/main
+gh pr list --state all --search 'head:n1/' --limit 1000 \
+  --json number,headRefName,headRefOid,state,mergeCommit > /tmp/n1-audit.json
+python scripts/n1_waves.py /tmp/n1-audit.json --date 2026-12-13
+```
+
+Use the reporting date. Resolve missing Git objects by fetching the corresponding
+pull request refs. Check any missing primary, closure or off-main merge against
+the actual patch on main. Record the full replacement evidence if an approved
+larger PR carried the change. Check working behavior on main before certifying
+any Appendix A dimension. The report writer reads Git objects and writes the
+four Markdown tables only. It never modifies approvals, test gates or deferrals.
