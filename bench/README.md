@@ -118,3 +118,16 @@ ordered fill legs into end-of-bar positions once per loaded fill response.
 A backward selection therefore reads the last state at or before that
 bar. The selected row still shows all of its original legs, including a
 buy and stop in the same bar.
+
+### Initial candidate missed the detail target
+
+The complete [first matched measurement](history/cad0f36.json) at
+`cad0f36` ran on the same shared Cloud CPU as the control. All 60 rows
+matched the evidence and selected detail. The 30 cold runs had a
+17,382.5 ms median and 316 ms detail p95. The 30 warm runs had a
+20,653 ms median and 231 ms detail p95. The **cold p95 failed** the
+strict 250 ms threshold. This population remains separate from any
+subsequent run. Its measurements are provisional until repeated on
+fixed hardware. The next renderer shares its parsed close series,
+avoids the timestamp join table when there are no receipt trades and
+uses relative triangle edges to reduce SVG parsing.

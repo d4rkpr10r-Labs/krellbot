@@ -153,3 +153,17 @@ def test_cost_scope_keeps_public_runner_contract_and_ends_on_failure(home, monke
         service.run_with_cost_reruns(request)
     assert research._cost_scope.get() is None
     assert original(request).ok
+
+
+def test_initial_population_is_preserved_as_a_failed_attempt():
+    import json
+
+    from bench.runner import ROOT, summary, verify
+
+    initial = json.loads((ROOT / "bench/history/cad0f36.json").read_bytes())
+    control = json.loads((ROOT / "bench/baseline.json").read_bytes())
+    assert initial["revision"] == "cad0f3628edc1fb4b65af16da63750559adeaca4"
+    assert len(initial["runs"]) == 60 and initial["summary"] == summary(initial["runs"])
+    assert initial["summary"]["cold"]["p95_detail_ms"] == 316
+    with pytest.raises(ValueError, match="cold detail p95"):
+        verify(initial, control)
