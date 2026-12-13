@@ -1265,7 +1265,7 @@ def tick(
                 now=now,
             )
             if armed.mode == "paper" and pack.get("risk", {}).get("protections"):
-                from .protections import paper_status
+                from .protections import paper_status, protection_ref
 
                 protections = paper_status(
                     home,
@@ -1278,6 +1278,7 @@ def tick(
                     fills=snap.recent_fills or [],
                     fee_bps=_fee_bps_for_venue(venue),
                 )
+                trace_extra["protection_ref"] = protection_ref(armed, pack["risk"]["protections"])
                 trace_extra["protections"] = protections
                 # As in backtesting, a stopped bar cannot also open a new position.
                 loss_refusal = loss_refusal or protections["reason"] or ("same_bar_stop" if stop_fill_qty else None)
