@@ -24,7 +24,7 @@ A tighter cap applies to future spending. An allocation above a newly
 lowered cap is valid only if it equals the prior spending and the new
 budget and purchase are zero. The browser compares decimal strings at
 an exact common scale. A disputed schedule reports unknown prior
-spending. The reader cannot authorize spending or interfere with exits.
+spending even if a freeze took precedence. The reader cannot authorize spending or interfere with exits.
 
 ## Consequences
 

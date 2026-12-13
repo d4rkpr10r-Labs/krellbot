@@ -79,3 +79,31 @@ def test_receipt_cannot_restore_the_larger_cap_while_held(home, monkeypatch):
     last["detail"]["installment"]["cap"] = "100"
     monkeypatch.setattr(journal, "read_records_lenient", lambda _: rows)
     assert not read(home)["rows"]
+
+
+@pytest.mark.parametrize("disputed", [True, False])
+def test_freeze_preserves_the_hold_and_cannot_report_fake_prior_spending(home, monkeypatch, disputed):
+    from krellbot import journal
+    from krellbot.application import live_gate
+
+    doc = paper.plan(every=1)
+    paper.arm(home, doc)
+    paper.step(home, monkeypatch, "10")
+    (old,) = config.load_config(home).armed
+    rearm(home, doc)
+    if disputed:
+        change_allocation(home, old.arm_id)
+    live_gate.engage_kill(home, reason="hold", now=1)
+    slot = paper.step(home, monkeypatch, "10", "10")
+    assert slot["reason"] == "frozen"
+    row = read(home)["rows"][-1]
+    assert row["reason"] == "frozen"
+    if disputed:
+        assert row["allocated"] is None and row["allocation_unknown"]
+    else:
+        assert row["allocated"] == "25"
+        history = journal.read_records_lenient(home)
+        last = next(t for t in reversed(history) if t["kind"] == "tick")
+        last["detail"]["installment"]["allocated"] = "24"
+        monkeypatch.setattr(journal, "read_records_lenient", lambda _: history)
+        assert not read(home)["rows"]

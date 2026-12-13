@@ -96,17 +96,21 @@ def _receipt(tick, stamp, armed, plan, exit_gate, carried):
     schedule = plan["execution"]["budget_schedule"]
     configured = min(Decimal(schedule["cap_quote"]), (armed.starting_cash or Decimal(0)) * armed.cap / 100)
     transfer = {}
-    if cap != configured or allocated > cap or (carried and carried[0] != configured and reason != "schedule_unknown"):
-        if carried is None:
-            raise ValueError
+    # An earlier gate (e.g. freeze) can win over "schedule_unknown".
+    # Zero charged on this arm cannot prove zero spent on an open lot.
+    unknown = not allocated and bool(sale or _number(detail["owned_qty_after"]))
+    if carried and reason != "schedule_unknown":
         prior_cap, prior_spent = carried
         if (
             cap != min(configured, prior_cap)
-            or allocated < prior_spent
+            or allocated < prior_spent + (budget if entry else 0)
             or (allocated > cap and (allocated != prior_spent or entry or budget))
         ):
             raise ValueError
-        transfer = {"carried_cap": str(prior_cap), "carried_allocated": str(prior_spent)}
+        if prior_cap != configured or allocated > cap:
+            transfer = {"carried_cap": str(prior_cap), "carried_allocated": str(prior_spent)}
+    elif cap != configured or allocated > cap:
+        raise ValueError
     if (
         not armed.arm_id
         or slot["arm_id"] != armed.arm_id
@@ -155,7 +159,8 @@ def _receipt(tick, stamp, armed, plan, exit_gate, carried):
         "exit_qty": str(sale),
         "stop_qty": str(stop),
         "cap": str(cap),
-        "allocated": None if reason == "schedule_unknown" else str(allocated),
+        "allocated": None if unknown else str(allocated),
+        **({"allocation_unknown": True} if unknown else {}),
         **transfer,
         "missed_slots": missed,
         "deadline_ms": deadline,

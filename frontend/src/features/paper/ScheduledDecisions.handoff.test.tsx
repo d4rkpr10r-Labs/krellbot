@@ -34,3 +34,10 @@ it("keeps exact remaining spending differences below binary float resolution", (
   renderSlot("cap_reached", { carried_cap: "60", carried_allocated: "50", allocated: "50.0000000000000001" });
   expect(screen.getByRole("alert")).toBeDefined();
 });
+
+it("shows a disputed allocation beneath a higher priority refusal", () => {
+  renderSlot("frozen", { allocated: null, allocation_unknown:true });
+  expect(screen.getByText(/prior allocation unknown/i)).toBeDefined();
+  expect(screen.getByText(/wallet and journal/i)).toBeDefined();
+  expect(screen.queryByRole("alert")).toBeNull();
+});

@@ -3,7 +3,7 @@ import { useState } from "react";
 type Entry = { bar_ts:number; reason:string; blocked:boolean };
 type Receipt = Entry & {
   signal:string; entry_qty:string; exit_qty:string; stop_qty:string;
-  allocated:string|null; cap:string; carried_cap?:string; carried_allocated?:string; missed_slots:number; deadline_ms:number|null;
+  allocated:string|null; allocation_unknown?:boolean; cap:string; carried_cap?:string; carried_allocated?:string; missed_slots:number; deadline_ms:number|null;
 };
 export type Schedule = {
   version:string; identity:string; index:Entry[]; rows:Receipt[];
@@ -25,8 +25,10 @@ function amount(q:unknown) {
 }
 
 function validBudget(row:Receipt) {
-  if (row.reason === "schedule_unknown") return row.allocated === null && row.carried_cap === undefined &&
-    row.carried_allocated === undefined && amount(row.entry_qty) === 0n && amount(row.exit_qty) === 0n;
+  if (row.reason === "schedule_unknown" || row.allocation_unknown === true) {
+    return row.allocated === null && row.carried_cap === undefined &&
+      row.carried_allocated === undefined && amount(row.entry_qty) === 0n;
+  }
   const spent = amount(row.allocated), cap = amount(row.cap);
   if (spent === null || cap === null) return false;
   if (row.carried_cap === undefined && row.carried_allocated === undefined) return spent <= cap;
@@ -73,7 +75,7 @@ export function ScheduledDecisions({report, expected, start, open}:Props) {
         <p>Signal · {row.signal} · <code>{row.reason}</code></p>
         <p>{rules[row.reason]}</p>
         <p>Bought {row.entry_qty} · Sold by rule {row.exit_qty} · Stop sale {row.stop_qty}</p>
-        {row.allocated === null ? <p>Prior allocation unknown · Missed slots {row.missed_slots}</p> :
+        {row.allocated === null ? <p>Prior allocation unknown · Check the wallet and journal · Missed slots {row.missed_slots}</p> :
           row.carried_cap ? <>
             <p>Previous cap {row.carried_cap} · Prior allocation {row.carried_allocated}</p>
             <p>Effective cap {row.cap} · Allocated {row.allocated} · Missed slots {row.missed_slots}</p>
