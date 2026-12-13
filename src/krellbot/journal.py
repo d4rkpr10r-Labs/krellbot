@@ -127,6 +127,24 @@ def summarize_record(record: dict, *, mode: str | None = None) -> str:
         return f"user policy refused: {code}{suffix}"
 
     if kind == "tick":
+        slot = detail.get("installment")
+        if isinstance(slot, dict) and slot.get("reason") == "limit_waiting":
+            limit = slot.get("limit")
+            price = limit.get("price") if isinstance(limit, dict) else None
+            return f"{head} waiting for limit {price or 'unknown'}"
+        if isinstance(slot, dict) and slot.get("reason") == "time_exit":
+            return f"{head} time exit, sold {qty('exit_qty')}, remaining {qty('owned_qty_after')}"
+        if isinstance(slot, dict) and slot.get("reason") == "take_profit":
+            return f"{head} take-profit sale {qty('exit_qty')}, remaining {qty('owned_qty_after')}"
+        if isinstance(slot, dict) and slot.get("outcome") == "filled":
+            return f"{head} recurring buy {qty('entry_qty')}, spent {slot.get('debit', '?')}, allocated {slot.get('allocated', '?')} of {slot.get('cap', '?')}"
+        if (
+            isinstance(slot, dict)
+            and slot.get("outcome") == "skipped"
+            and reason != "exit"
+            and qty("stop_qty") in ("0", "0.0")
+        ):
+            return f"{head} installment skipped ({str(slot.get('reason', 'unknown')).replace('_', ' ')})"
         if reason == "entry" and qty("entry_qty") not in ("0", "0.0"):
             return f"{head} bought {qty('entry_qty')}, protective stop resting"
         if reason == "exit" and qty("exit_qty") not in ("0", "0.0"):

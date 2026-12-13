@@ -94,6 +94,8 @@ class Truth:
     balances: list[Balance] = field(default_factory=list)
     open_orders: list[OpenOrder] = field(default_factory=list)
     recent_fills: list[Fill] = field(default_factory=list)
+    # Last committed scheduled fill per paper arm. Live snapshots leave this empty.
+    installments: dict[str, dict] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

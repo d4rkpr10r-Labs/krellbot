@@ -1,3 +1,4 @@
+import { publicVenue, publicPair, type PublicVenue } from "../paper/marketAvailability.ts";
 // Owned-strategy form model.
 //
 // Guided subset of the Pack DSL (src/krellbot/pack/schema.json): close versus
@@ -49,7 +50,7 @@ export const COMPARISONS = [
 export type Comparison = (typeof COMPARISONS)[number];
 
 export const VENUES = ["kraken", "coinbase", "binance", "gate", "pionex", "okx", "bybit", "kucoin", "ourbit", "toobit", "xt", "mexc", "deepcoin", "lbank", "bitget", "htx", "btcc", "cryptocom", "binanceus", "phemex", "bingx", "coinex", "bitmart", "weex"] as const;
-export type Venue = (typeof VENUES)[number];
+export type Venue = (typeof VENUES)[number] | PublicVenue;
 
 /** Canonical Binance-class paper wave pair (concatenated BASEQUOTE). */
 export const BINANCE_PAPER_WAVE_PAIR = "BTCUSDT";
@@ -258,7 +259,7 @@ function isComparison(value: unknown): value is Comparison {
 }
 
 function isVenue(value: unknown): value is Venue {
-  return typeof value === "string" && (VENUES as readonly string[]).includes(value);
+  return publicVenue(value) || (typeof value === "string" && (VENUES as readonly string[]).includes(value));
 }
 
 function isStopKind(value: unknown): value is StopKind {
@@ -561,6 +562,12 @@ export function readOwnedStrategy(pack: Pack | null): OwnedStrategyFormState | n
     "risk",
     "markets",
   ]);
+  const market = parsedMarkets[0];
+  if (publicVenue(market.venue)) {
+    if (pack.venue_registry_version !== 2 || parsedMarkets.length !== 1 ||
+        publicPair(market.venue) !== market.pair) return null;
+    allowedKeys.add("venue_registry_version");
+  } else if (parsedMarkets.some(row => publicVenue(row.venue))) return null;
   for (const key of Object.keys(pack)) {
     if (!allowedKeys.has(key)) {
       return null;
@@ -746,6 +753,8 @@ export function buildOwnedStrategyPack(
             mult: Number(state.atrMult),
           },
         };
+  if (publicVenue(state.venue) && (state.pair !== publicPair(state.venue) || state.secondPair.trim() !== "")) return null;
+  if (publicVenue(state.secondVenue) && state.secondPair.trim()) return null;
   const markets: { venue: Venue; pair: string }[] = [
     { venue: state.venue, pair: state.pair },
   ];
@@ -761,6 +770,7 @@ export function buildOwnedStrategyPack(
     exitLeaf: LeafCondition,
   ): Pack => ({
     schema_version: 1,
+    ...(publicVenue(state.venue) ? { venue_registry_version: 2 } : {}),
     id: state.id,
     version,
     label: state.name,
