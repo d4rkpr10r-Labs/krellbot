@@ -8,7 +8,7 @@ import time
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from krellbot.application import live_gate, operations_status
+from krellbot.application import live_gate, observation_status, operations_status
 from krellbot.service import supervise
 
 _BASE = "/api/v1/operations/status"
@@ -51,7 +51,8 @@ def register(app: FastAPI):
                 now_ms = int((state.clock or time.time)() * 1000)
                 cached = operations_status.snapshot(state.home, now_ms=now_ms, scheduler=scheduler)
                 checked = time.monotonic()
-            return {**cached, "frozen": live_gate.kill_state(state.home).engaged}
+            observer = observation_status.read(state.home, now_ms=int((state.clock or time.time)() * 1000))
+            return {**cached, "frozen": live_gate.kill_state(state.home).engaged, "observer": observer}
 
     @app.get(_BASE)
     @app.get(_BASE + "/events")

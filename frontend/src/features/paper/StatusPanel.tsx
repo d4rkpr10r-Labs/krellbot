@@ -198,7 +198,7 @@ type PanelState = {
   /** Backend-confirmed raise-stop echo, mirrored verbatim from `message`. */
   raiseStopEcho: string | null;
   /** Backend-confirmed close echo, mirrored verbatim from `message`. */
-  closeEcho: string | null;
+  closeEcho: { message: string; market: string | null; pack: string | undefined; arm?: string } | null;
   /** Owned position read from `GET /api/v1/paper/position`; null = none read. */
   position: PaperPosition | null;
   /** Honest failure surface for a position read that did not decode. */
@@ -956,6 +956,13 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       return {
         ...state,
         status: next,
+        // A completed close and its pending loss warning belong to the confirmed strategy.
+        closeEcho:
+          next.armed && state.closeEcho?.market != null &&
+          state.closeEcho.market === marketIdentity(next) && state.closeEcho.pack === next.pack_id &&
+          state.closeEcho.arm === next.paperArmId
+            ? state.closeEcho
+            : null,
         unavailable: false,
         unknownOutcome: null,
         sentence: next.armed ? sentenceFor(next.entries_paused) : state.sentence,
@@ -1042,7 +1049,9 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
         status: nextStatus,
         sentence: action.sentence ?? state.sentence,
         raiseStopEcho: action.raiseStopEcho ?? state.raiseStopEcho,
-        closeEcho: action.closeEcho ?? state.closeEcho,
+        closeEcho: action.closeEcho
+          ? { message: action.closeEcho, market: marketIdentity(nextStatus), pack: nextStatus?.pack_id, arm: nextStatus?.paperArmId }
+          : null,
         position: keepPosition ? state.position : null,
         positionError: keepError ? state.positionError : null,
         restingStop: keptRestingStop(nextStatus, state.restingStop),
@@ -3081,7 +3090,7 @@ function ClientStatusPanel({
               </div>
               {state.closeEcho !== null ? (
                 <p role="status" data-testid="paper-close-position-ok">
-                  {state.closeEcho}
+                  {state.closeEcho.message}
                 </p>
               ) : null}
               <div

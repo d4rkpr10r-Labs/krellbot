@@ -185,6 +185,10 @@ def register(app: FastAPI) -> None:
             return _error(exc)
         return JSONResponse(recording, headers=_NO_STORE)
 
+    from krellbot.api import discovery as _discovery
+
+    _discovery.register(app)
+
     @app.post("/api/v1/prediction-replay")
     async def prediction_replay(request: Request):
         denied = _gate_state_change(request, request.app.state.krellbot)
@@ -398,6 +402,57 @@ def register(app: FastAPI) -> None:
             return _error(exc)
         except (OSError, sqlite3.Error):
             return _error(PredictionReadError(503, "capture_unavailable", "Capture unavailable."))
+
+    @app.post("/api/v1/observation-session")
+    async def watch_session(request: Request):
+        import sqlite3
+
+        from krellbot.api.app import SESSION_COOKIE
+        from krellbot.application.watch_session import command
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 256)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            if request.query_params:
+                raise ValueError
+            result = await run_in_threadpool(
+                command,
+                state.home,
+                request.cookies[SESSION_COOKIE],
+                body,
+                injected=state.prediction_transport is not None or state.clock is not None,
+            )
+            return JSONResponse(result, headers=_NO_STORE)
+        except BlockingIOError:
+            code = 409
+        except PermissionError:
+            code = 403
+        except (ValueError, KeyError, TypeError, RecursionError):
+            code = 400
+        except (OSError, sqlite3.Error, PredictionReadError, ArithmeticError):
+            code = 503
+        return JSONResponse({"code": "watch_session_unavailable"}, status_code=code, headers=_NO_STORE)
+
+    @app.get("/api/v1/observation-age")
+    async def measured_age(request: Request):
+        from krellbot.application.observation_measurements import report
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        if request.query_params:
+            return JSONResponse({"code": "invalid_report_request"}, status_code=400, headers=_NO_STORE)
+        try:
+            body = await run_in_threadpool(report, state.home)
+        except (ValueError, OSError, RecursionError):
+            return JSONResponse({"code": "unavailable_report"}, status_code=503, headers=_NO_STORE)
+        return JSONResponse(body, headers=_NO_STORE)
 
     @app.post("/api/v1/prediction-watchlist/capture")
     async def capture_watched(request: Request):

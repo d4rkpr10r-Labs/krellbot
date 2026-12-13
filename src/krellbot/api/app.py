@@ -3436,7 +3436,8 @@ def create_app(
         # GET /api/v1/notifications/delivery and never fails this read.
         from krellbot import notifications as kb_notifications
 
-        kb_notifications.maybe_notify(
+        await asyncio.to_thread(
+            kb_notifications.maybe_notify,
             s.home,
             body.get("alerts") or [],
             notifier=s.alert_notifier,
@@ -3508,6 +3509,16 @@ def create_app(
 
         try:
             body = kb_notifications.update_settings(s.home, payload)
+        except kb_notifications.SettingsConflict:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "settings_conflict",
+                    "ok": False,
+                    "message": "Settings changed or are busy. Refresh and review your selections before saving.",
+                },
+                status_code=409,
+            )
         except ValueError:
             # Fixed copy only — do not echo exception text (CodeQL py/stack-trace-exposure).
             return JSONResponse(
@@ -4630,7 +4641,12 @@ def create_app(
             },
             armed_count,
         )
-        return JSONResponse(body, status_code=200)
+        # Keep the v1 JSON shape closed. A repeated venue, pair and pack
+        # can belong to a different arm between two status reads.
+        headers = {"Cache-Control": "no-store"}
+        if armed.mode == "paper" and armed.arm_id and re.fullmatch(r"[1-9][0-9]{0,63}", armed.arm_id):
+            headers["X-Krellbot-Paper-Arm"] = armed.arm_id
+        return JSONResponse(body, status_code=200, headers=headers)
 
     @app.get("/api/v1/paper/health")
     async def paper_health(request: Request) -> Response:
