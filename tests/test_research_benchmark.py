@@ -100,3 +100,35 @@ def test_rejects_mismatched_machine_metadata():
     base = {"machine": {"arch": "A"}, "machine_sha256": digest({"arch": "A"}), "workload": "case", "runs": samples()}
     with pytest.raises(ValueError, match="machine"):
         verify(dict(base, machine={"arch": "B"}), base, smoke=True)
+
+
+def test_navigation_requires_exact_middle_row_and_unique_detail_in_timers():
+    from bench.runner import ROOT, document
+
+    source = (ROOT / "frontend/e2e/ns20-100k-rows.spec.ts").read_text()
+    middle = source[source.index("const middleStart") : source.index("const middleElapsed")]
+    detail = source[source.index("const detailStart") : source.index("const detailElapsed")]
+    assert "waitForTimeout" not in middle and "middleButton).toBeVisible" in middle
+    assert "middleButton.click()" in detail and "aria-pressed" in detail
+    assert "research-bar-detail" in detail and "toHaveText" in detail and "middleClose" in detail
+    rows = [dict(r, node="node", browser="chromium") for r in samples(1)]
+    with pytest.raises(ValueError, match="navigation"):
+        document(rows, "control")
+
+
+@pytest.mark.parametrize("field", ["selected_bar_ts", "detail_close"])
+def test_loaded_navigation_evidence_must_still_match(field):
+    from bench.runner import document
+
+    rows = [
+        dict(row, node="node", browser="chromium", selected_bar_ts="1880000000000", detail_close="69.6489")
+        for row in samples(1)
+    ]
+    result = document(rows, "control")
+    assert result["workload"].endswith("-v2")
+    tampered = deepcopy(result)
+    tampered["runs"][1][field] = "unknown"
+    with pytest.raises(ValueError, match="navigation"):
+        verify(result, tampered, smoke=True)
+    with pytest.raises(ValueError, match="navigation"):
+        verify(tampered, result, smoke=True)

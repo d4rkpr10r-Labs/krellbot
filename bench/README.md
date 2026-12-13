@@ -21,8 +21,13 @@ This is simulation timing only. The result omits home paths and job IDs.
 
 Read the cold and warm summaries separately. Each row contains the time to
 visible result, bottom and middle scroll checks and time from selecting
-a middle row to a visible detail. These measure the existing browser test,
-including its waits. The event hash covers the trace in order. Separate
+the middle row to its own visible detail. Workload v2 measures navigation
+through the exact destination. Bottom waits for row 99,999. Middle waits
+for the button for row 50,000 without a fixed sleep. Detail clicks that
+same button, checks its selected state and waits for the close unique to
+that row in the visible panel. The measurement records the actual selected
+timestamp and displayed close. A mismatched identity invalidates the run.
+Never compare these samples with v1. The event hash covers the trace in order. Separate
 digests cover the complete fee-bearing fill sidecar, receipt and final
 Decimal cash, quantity and equity. Missing or disagreeing evidence aborts
 comparison. Every digest uses SHA-256 over sorted-key compact JSON.
