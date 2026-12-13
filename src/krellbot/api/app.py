@@ -4304,6 +4304,10 @@ def create_app(
         )
         return JSONResponse(snap.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})
 
+    from krellbot.api import operations_status as _operations_status
+
+    _operations_status.register(app)
+
     @app.get("/api/v1/scheduler")
     async def scheduler_status_get(request: Request) -> Response:
         """Return closed-shape scheduler status (M2.7).
