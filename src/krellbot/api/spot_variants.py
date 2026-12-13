@@ -24,6 +24,41 @@ def register(app: FastAPI) -> None:
 
     headers = {"Cache-Control": "no-store"}
 
+    @app.post("/api/v1/paper/forward-maker")
+    async def forward_maker_command(request: Request):
+        from krellbot.application import forward, forward_maker, live_gate
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        snapshot = live_gate.freeze_state(state.home)
+        try:
+            if request.query_params or request.headers.getlist("content-type") != ["application/json"]:
+                raise ValueError
+            raw = bytearray()
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > 4096:
+                    raise ValueError
+                raw.extend(chunk)
+            body = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+            result = await asyncio.to_thread(forward_maker.command, state.home, body, snapshot)
+            return JSONResponse(result, headers=headers)
+        except forward.Conflict:
+            return JSONResponse({"code": "maker_account_conflict"}, status_code=409, headers=headers)
+        except (
+            ValueError,
+            TypeError,
+            ArithmeticError,
+            KeyError,
+            OSError,
+            IndexError,
+            AttributeError,
+            sqlite3.Error,
+            RecursionError,
+        ):
+            return JSONResponse({"code": "invalid_maker_command"}, status_code=400, headers=headers)
+
     @app.post("/api/v1/paper/maker-replay")
     async def maker(request: Request):
         state = request.app.state.krellbot
