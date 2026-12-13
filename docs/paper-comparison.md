@@ -190,3 +190,18 @@ and other secrets out of the reason.
 4. If you want to change the deployment, use **Pause new buys** or
    **Stop paper run** separately under **Control the run**. Read the
    consequences there before confirming a command.
+
+## Find rejected decisions
+
+Under **Why different?**, expand **Rejected decisions**. Filter the
+whole comparison by paper or replay, entry or exit, and refusal code.
+Each entry gives its UTC time, input bar and rule. Choose **Inspect
+bar** to check the original signal, trigger and available order
+evidence. The list shows up to 20 blockers per page.
+
+A blocker is an actionable decision held by a recorded rule. A missing
+fill alone cannot establish a refusal. If paper and replay both held an
+entry, each can have an entry in the list even when the headline
+classification describes just one. The same paper gate priority used
+for comparison determines the displayed rule when multiple holds apply.
+An unsupported recorded reason appears as unknown.

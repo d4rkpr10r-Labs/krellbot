@@ -4,6 +4,7 @@ import { useSnapshot } from "../markets/useSnapshot";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
 import { DecisionMarkers, type DecisionMarker } from "./DecisionMarkers";
 import { RerunDecision, type ReplayReference } from "./RerunDecision";
+import { RefusalInspector, type Refusals } from "./RefusalInspector";
 import { SynchronizedModes, type HistoricalBar } from "./SynchronizedModes";
 import "./ReplayComparePanel.signal.css";
 
@@ -39,6 +40,7 @@ type Answer = {
   research_run: { run_id: string; same_dataset: boolean } | null;
   comparison: {
     version: string;
+    refusals?: Refusals;
     first_divergence: Tag | null; first_unknown: Tag | null;
     rules: Record<string, unknown>;
     attribution: { coverage: { status: string; unobserved_rows: number; missing_both: number } };
@@ -168,6 +170,10 @@ function Window({ market, request, open, prefix }: {
       {page.previous !== null && <button type="button" onClick={() => move(page.previous!)}>Earlier bars</button>}
       {page.next !== null && <button type="button" onClick={() => move(page.next!)}>Later bars</button>}
     </div>
+    {info.refusals && <RefusalInspector data={info.refusals} open={input => {
+      if (input < page.start || input >= page.start + data.bars.length) move(input);
+      else { clearLink(prefix); select(input); }
+    }} />}
     <SynchronizedModes bars={data.bars} start={page.start} active={index}
       open={input => { clearLink(prefix); select(input); }} />
     <DecisionMarkers bars={data.bars} start={page.start} active={index} open={input => {
