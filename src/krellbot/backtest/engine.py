@@ -19,6 +19,7 @@ Locked rules:
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from decimal import ROUND_DOWN, Decimal
 
@@ -178,6 +179,17 @@ class Backtester:
         self.trade_count = state.trade_count
         return records
 
+    _cost_signals: tuple[Target, ...] | None = None
+
+    def _reuse_cost_signals(self, source: Backtester) -> None:
+        """Reuse immutable decisions once for identical packs and frozen candle objects."""
+        if (
+            len(source.targets) == len(source.candles) == len(self.candles)
+            and json.dumps(source.pack, sort_keys=True) == json.dumps(self.pack, sort_keys=True)
+            and all(a is b for a, b in zip(source.candles, self.candles, strict=True))
+        ):
+            self._cost_signals = source.targets
+
     def prepare_targets(self) -> list[Target]:
         """Evaluate every bar's Target once and keep them for ``targets``.
 
@@ -185,6 +197,9 @@ class Backtester:
         is causal (see run_series).
         """
         self.protections.clear()
+        if self._cost_signals is not None:
+            self._targets, self._cost_signals = self._cost_signals, None
+            return list(self._targets)
         targets = run_series(self.pack, self.candles)
         self._targets = tuple(targets)
         return targets
