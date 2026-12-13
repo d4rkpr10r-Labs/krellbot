@@ -208,3 +208,9 @@ entry freeze remains available in its own temporary ledger.
 GET `/api/v1/prediction-forecasts/scores` in the workstation session. Before reveal, only training scores and the size of the test set are available. The Brier score averages squared probability errors. Lower is better. Paired scores compare the same contracts with the recorded YES midpoint. Difference is midpoint error minus forecast error. Unmatched forecasts contribute to the overall forecast score only. No profit or simulated fill enters these statistics.
 
 Ten equal-width calibration bins include probability 1 in the final bin. Spread buckets are at most two cents, over two through five cents, and over five cents for unit contracts. The 95% interval resamples event groups 1,000 times with seed 4703. With fewer than two groups uncertainty is unknown. Always check paired coverage.
+
+### Compare forecast errors in Markets
+
+Open **Forecast evaluation** to see the local declarations. For pending rows, **Check outcome** reads the named public contract. It never accepts a typed result. Check outcomes and midpoint coverage before locking. The UTC cutoff and pre-cutoff embargo freeze one split per local home. Overlapping event families and unresolved rows can reduce the sample. Later observations do not repair a frozen midpoint.
+
+Compare paired forecasts and paired midpoints on the same subset. Brier is the mean squared probability error. Lower is better. The all-forecast value also includes forecasts with missing midpoints. The interval resamples whole event groups. Empty calibration and spread cells are unknown. Keep the test set hidden while fitting. Revealing it is permanent. Simulated returns belong to the separate paper ledger and never enter these calculations.
