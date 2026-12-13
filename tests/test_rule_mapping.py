@@ -95,3 +95,13 @@ def test_review_requires_session_and_explicit_action(tmp_path):
     assert post(headers, decision="approve")[0] == 400
     assert post(headers, decision="approve", sha256=first["sha256"])[2]["equivalent"]
     assert post(headers, decision="arm", sha256=first["sha256"])[0] == 400
+
+
+def test_ambiguous_local_decision_is_unverifiable(tmp_path):
+    review = RuleReview(tmp_path)
+    contracts = pair()
+    review.decide(contracts, review.inspect(contracts)["sha256"], "approve")
+    [path] = list(tmp_path.rglob("*.json"))
+    path.write_bytes(b'{"decision":"reject",' + path.read_bytes()[1:])
+    assert review.inspect(contracts)["decision"] == "unverifiable"
+    assert not review.inspect(contracts)["equivalent"]
