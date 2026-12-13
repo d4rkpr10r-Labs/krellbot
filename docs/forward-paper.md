@@ -69,7 +69,7 @@ observation to advance it, even for protective exits.
 
 Check an unknown field against the saved execution terms. The review
 does not establish eligibility or guarantee a fill. See
-[ADR 1115](adr/1115-forward-plan-review.md).
+[ADR 1116](adr/1116-forward-plan-review.md).
 
 ## Workstation
 
