@@ -41,6 +41,10 @@ def report(source, records):
         ):
             raise ValueError("Wrong or incomplete detail at index " + str(index))
         runs.append({**row, **{k: pair[1][k] for k in EVIDENCE}, "machine_sha256": source["machine_sha256"]})
+    # Ordered, trimmed closes from the NS20 seed. Two matching report fields
+    # cannot substitute for the independently pinned prices.
+    if digest([r["expected"] for r in runs]) != "efbfc9623f9067ea87ae2dc0738b3cdc55614b5f6bc55f289a1e7ea45a71a166":
+        raise ValueError("Selected closes differ from the original CSV")
     return {
         "workload": HISTORY,
         "source_workload": WORKLOAD,
