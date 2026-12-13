@@ -57,6 +57,37 @@ Reported simulated P&L marks any open quantity at the final close.
 Executable size stays unknown. No paper state changes. Compare the pack,
 candle and scenario hashes before comparing results across runs.
 
+### Compare timing and costs
+
+Under **Replay a stop rule**, select **Compare timing and costs**. The
+first row is next open with the usual paper costs. The other rows vary
+fill timing and compare zero, normal and double fees and slippage.
+Values are simulated. Each P&L change subtracts the first row’s result.
+
+A changed bar has different fills, stop execution, order funding or
+end-of-bar position direction. Price and quantity changes alone affect
+P&L without adding a changed bar. The first change counts from zero.
+Missing candles, including gaps in indicator history, block the sweep.
+The bar-close scenario uses completed bars, including the last bar.
+New protection starts after the fill, so an earlier low cannot stop
+an entry at that same close. Candle prices cannot establish tradable size.
+
+### Check a stop against a take-profit
+
+After running a stop replay, choose **Inspect a bar**. The first stop
+supplies the initial bar index and stop price when available. Set both
+hypothetical levels for a long held from the open. Paste shorter candles
+from the same market for exactly that bar, starting with the header
+`ts_ms,open,high,low,close,volume`. Use opening times in milliseconds
+and unquoted decimals. Include every interval, each a whole number
+of minutes. The candles must reproduce the complete bar, including volume.
+
+**Check order** shows the earliest touch. An opening gap can settle the
+order immediately. If a shorter candle still spans both levels with its
+open between them, order stays unknown. The local check retains no CSV,
+changes no fills and treats your input as unverified. Keep the pasted
+text and inspection hash to repeat the check.
+
 ### Workstation model receipts
 
 New research results show **Next open v1**, the timeframe, pricing rule
