@@ -64,3 +64,29 @@ it("compares the completed saved replay and reruns its first dispute locally", a
   fireEvent.click(screen.getByLabelText("Try a variant"));
   expect(screen.queryByText("First difference at index 1")).toBeNull();
 });
+
+it("refuses inconsistent coverage, malformed decisions and incomplete reruns", async () => {
+  const {EventDifference} = await import("./EventDifference");
+  const saved = {pack, pack_revision:evidence.pack_sha256};
+  const report = {
+    version:1, run_id:"demo", total:2, same:2, paper_count:0, replay_count:2,
+    counts:{data:0, timing:0, gate:0, fill:0, cost:0, settlement:0, unmatched:2}, first_difference:null,
+  };
+  const responses = [
+    report,
+    {...report, same:0, first_difference:{index:0, categories:["unmatched"], paper:null, replay:{status:42}}},
+    {...report, paper_count:2, counts:{...report.counts, unmatched:0}},
+    {index:0, scenario_sha256:evidence.scenario_sha256, event:{reason:"waiting"}, balance:{}},
+  ];
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(responses.shift())));
+  render(<EventDifference evidence={{...evidence, kind:"exact", format:"krellbot.prediction-evidence.v1"}}
+    strategy={saved} recording="{}" />);
+  for (const _ of [0,1]) {
+    fireEvent.click(screen.getByRole("button", {name:"Why different?"}));
+    expect(await screen.findByText("Comparison evidence unavailable.")).toBeDefined();
+    expect(screen.queryByText("All recorded decisions agree")).toBeNull();
+  }
+  fireEvent.click(screen.getByRole("button", {name:"Why different?"}));
+  fireEvent.click(await screen.findByRole("button", {name:"Rerun decision 0"}));
+  expect(await screen.findByText("Rerun evidence unavailable.")).toBeDefined();
+});

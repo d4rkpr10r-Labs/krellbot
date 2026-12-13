@@ -24,6 +24,44 @@ type Rerun = {
   balance: {cash: string; fees: string; realized_pnl: string};
 };
 
+function validSide(decision: Decision | null) {
+  return decision === null || (decision && [decision.provider, decision.market_id, decision.event,
+    decision.status, decision.reason].every(value => typeof value === "string" && value.length > 0) &&
+    typeof decision.pack_revision === "string" && /^[0-9a-f]{64}$/.test(decision.pack_revision) &&
+    Number.isSafeInteger(decision.at_ms) && decision.at_ms >= 0 && decision.at_ms <= 253402300799999 &&
+    [decision.native_sha256, decision.intent, decision.quantity, decision.price, decision.filled, decision.fee,
+      decision.cash_change, decision.payout].every(value => value == null || typeof value === "string"));
+}
+
+function validReport(data: Report) {
+  if (data?.version !== 1 || typeof data.run_id !== "string" || !data.run_id.trim() ||
+    ![data.total, data.paper_count, data.replay_count, data.same].every(n => Number.isSafeInteger(n) && n >= 0) ||
+    data.replay_count < 1 || data.replay_count > 100 || data.total !== Math.max(data.paper_count, data.replay_count) ||
+    data.same > Math.min(data.paper_count, data.replay_count)) return false;
+  const differences = data.total - data.same;
+  const counts = categories.map(key => data.counts?.[key]);
+  if (counts.some(n => !Number.isSafeInteger(n) || n < 0 || n > differences) ||
+    counts.reduce((sum, n) => sum + n, 0) < differences ||
+    data.counts.unmatched < Math.abs(data.paper_count - data.replay_count)) return false;
+  const first = data.first_difference;
+  if (differences === 0) return first === null;
+  return !!first && Number.isSafeInteger(first.index) && first.index >= 0 && first.index <= data.same &&
+    Array.isArray(first.categories) && first.categories.length > 0 &&
+    first.categories.every(key => categories.includes(key) && data.counts[key] > 0) &&
+    validSide(first.paper) && validSide(first.replay) &&
+    (first.paper == null || first.index < data.paper_count) &&
+    (first.replay == null || first.index < data.replay_count) &&
+    (!!first.paper && !!first.replay || first.categories.includes("unmatched"));
+}
+
+function validRerun(data: Rerun, index: number, scenario: string) {
+  return data?.index === index && data.scenario_sha256 === scenario &&
+    typeof data.event?.status === "string" && typeof data.event.reason === "string" &&
+    (!data.event.order || typeof data.event.order.filled === "string") &&
+    [data.balance?.cash, data.balance?.fees, data.balance?.realized_pnl].every(value =>
+      typeof value === "string" && /^-?[0-9]+([.][0-9]+)?$/.test(value));
+}
+
 function Side({title, decision}: {title: string; decision: Decision | null}) {
   if (!decision) return <p>{title} evidence unavailable at this index.</p>;
   return <div>
@@ -68,14 +106,11 @@ export function EventDifference({evidence, recording, strategy}: {
       if (ctl.signal.aborted) return;
       if (!response.ok) throw new Error(data?.error?.message || "Comparison unavailable.");
       if (selected !== undefined) {
-        if (data?.index !== selected || data.scenario_sha256 !== evidence.scenario_sha256 || !data.event || !data.balance)
+        if (!validRerun(data, selected, evidence.scenario_sha256))
           throw new Error("Rerun evidence unavailable.");
         setRerun(data);
       } else {
-        if (data?.version !== 1 || !Number.isSafeInteger(data.total) || data.total < 1 ||
-          !Number.isSafeInteger(data.replay_count) || data.replay_count < 1 || data.replay_count > 100 ||
-          categories.some(key => !Number.isSafeInteger(data.counts?.[key]) || data.counts[key] < 0 || data.counts[key] > data.total) ||
-          (!data.first_difference && data.same !== data.total))
+        if (!validReport(data))
           throw new Error("Comparison evidence unavailable.");
         setReport(data);
         setIndex(data.first_difference?.replay ? data.first_difference.index : 0);
