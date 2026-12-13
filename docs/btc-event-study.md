@@ -44,3 +44,37 @@ The event pack supports six decimal places, so simulated execution rounds probab
 **Helped** means the blend had lower squared probability error than the unchanged prior. **Failed** means higher error. **Unchanged** means equal error. **Too late** identifies missed deadlines or a relevant completed bar published after the allowed boundary. Publication timing can explain a skip after the fact, but the late price never enters that prediction. Missing inputs are unavailable. A missing or unverifiable binary outcome is unknown.
 
 Read `common_scores` first. It compares all three alternatives on the same resolved cases. The broader `scores` also shows coverage by alternative. Simultaneous BTC cutoffs form one uncertainty group. Check ordered fills, fees, payouts and explicit skips separately. Favorable calibration alone cannot imply trading profit. The study hash binds the engine, ordered inputs, decisions and scores.
+
+## Share and check a frozen study
+
+Prepare a UTF-8 JSON array of the original cases described above in
+`cases.json`. Keep this private file with the operator who controls the
+recordings. Use the same application version, Python major and minor
+versions and dependency lock on the checking machine.
+
+```sh
+python -m krellbot.application.study_transfer export evidence.json cases.json
+python -m krellbot.application.study_transfer inspect evidence.json
+python -m krellbot.application.study_transfer verify evidence.json cases.json
+python -m krellbot.application.study_transfer rerun evidence.json cases.json 0
+```
+
+Export computes the study and creates a new file. A file already at that
+path is left unchanged. The draft contains input hashes, effect labels,
+timestamps, simulated prices, fills, fees, positions, balances, payouts
+and explicit skip reasons. It omits original market data, names, packs
+and free text. Decide whether the financial detail is appropriate to share.
+Each JSON file is limited to 64 MiB.
+
+Inspection only lists untrusted digests and counts. The receiver selects
+matching local cases in the original order for verification. The engine
+checks receiving-home holdouts and withheld forecasts. A verified result
+means all three alternatives reproduced each decision and the full study
+digest, including its aggregate scores. This cannot establish authenticity,
+forecast quality or permission to trade.
+
+A mismatch names the zero-based case, alternative and step where available.
+Use that case index in the last command to replay just the disputed
+decision. Compare the draft and actual local evidence side by side.
+`decision_reproduced` applies only to that case. Mismatches and
+unverifiable inputs return a nonzero exit status.
