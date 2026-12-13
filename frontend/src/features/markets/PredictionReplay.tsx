@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getCsrf } from "../../session";
 import { PROVIDERS, readJson, type Provider } from "./client";
 
+import { ReplayHashes, VariantFields, type ReplayEvidence } from "./ReplayEvidence";
 import { PackFacts, type PredictionPack } from "./PredictionPack";
 
 const FORMAT = "krellbot.prediction-recording.v1";
@@ -15,9 +16,11 @@ type Recording = {
   observations: Observation[];
 };
 type ReplayResult = {
+  evidence?: ReplayEvidence;
   label: string; observation_count: number; first_ms: number; last_ms: number;
   sha256: string; strategy_sha256: string; fill_model: string; fee_model: string; gaps_over_60s: number; pending_at_end: boolean;
   account: { cash: string; fees: string; realized_pnl: string };
+  recorded_fee_model?: string | null; fee_input?: string;
   events: { at_ms: number; status: string; reason: string; order?: { filled: string } }[];
 };
 
@@ -41,8 +44,11 @@ type SavedPack = { pack: PredictionPack; pack_revision: string };
 export function PredictionReplay({ provider, market_id, saved }: {
   provider: Provider; market_id: string; saved?: SavedPack;
 }) {
+  const [changes, setChanges] = useState<Record<string, string> | null>(null);
+  const variant = !!changes && Object.keys(changes).length > 0;
   const [recording, setRecording] = useState<Recording | null>(null);
-  const [imported, setImported] = useState(false);
+  const [imported, setImported] = useState<string | null>(null);
+  const [expected, setExpected] = useState("");
   const [result, setResult] = useState<ReplayResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -83,7 +89,12 @@ export function PredictionReplay({ provider, market_id, saved }: {
       const data = recordingFrom(parsed);
       if (saved && (data.provider !== provider || data.market_id !== market_id))
         throw new Error("The recording does not match the saved pack market.");
-      if (!signal.aborted) { setRecording(data); setImported(true); setResult(null); }
+      if (!signal.aborted) {
+        setRecording(data);
+        // Preserve the submitted JSON so the server can reject duplicate properties.
+        setImported(contents);
+        setResult(null);
+      }
     });
   }
   function download() {
@@ -104,10 +115,14 @@ export function PredictionReplay({ provider, market_id, saved }: {
     }
     void act(async signal => {
       setResult(null);
+      const payload = JSON.stringify({
+        strategy: saved ? (variant ? {...saved, changes} : saved) : strategy,
+        ...(expected && {recording_sha256: expected}),
+      });
       const response = await fetch("/api/v1/prediction-replay", {
         method: "POST", signal, credentials: "same-origin", redirect: "error",
         headers: {"Content-Type":"application/json","X-Krellbot-CSRF":getCsrf()},
-        body: JSON.stringify({recording, strategy: saved ?? strategy}),
+        body: '{"recording":' + (imported ?? JSON.stringify(recording)) + "," + payload.slice(1),
       });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
@@ -127,17 +142,26 @@ export function PredictionReplay({ provider, market_id, saved }: {
     </>}
     <p className="market-note">Capture at least two observations at different times, or import a recording up to 2 MiB. Replay uses a separate simulated balance.</p>
     <div className="market-controls market-recording">
-      <button type="button" disabled={busy || imported || count >= 100} onClick={capture}>Capture observation</button>
+      <button type="button" disabled={busy || imported !== null || count >= 100} onClick={capture}>Capture observation</button>
       <label className="market-field">Import recording <input type="file" accept=".json,application/json" disabled={busy}
         onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) load(file); }} /></label>
-      {recording && <><button type="button" onClick={download} disabled={busy}>Export recording</button>
-        <button type="button" disabled={busy} onClick={() => { setRecording(null); setResult(null); setImported(false); setError(""); }}>Clear recording</button></>}
+      {recording && <>{!imported && <button type="button" onClick={download} disabled={busy}>Export recording</button>}
+        <button type="button" disabled={busy} onClick={() => { setRecording(null); setResult(null); setImported(null); setExpected(""); setError(""); }}>Clear recording</button></>}
     </div>
     {busy && <p role="status">Processing observations…</p>}
     {error && <p role="alert">{error}</p>}
     {recording && <p role="status">{imported ? "Imported file · declared source " : "Captured source "}{recording.source} · {PROVIDERS[recording.provider]} · {recording.market_id} · {count} observation{count===1?"":"s"} · {timeLabel(recording.observations[0].captured_at_ms)} – {timeLabel(recording.observations[count-1].captured_at_ms)}</p>}
     {count === 1 && <p className="market-note">{imported ? "Import a recording with at least two observations to run a replay." : "Capture a newer observation to unlock the replay form."}</p>}
     {count >= 2 && <form className="market-arm" onChange={() => setResult(null)} onSubmit={run}>
+      <label>Expected recording SHA-256 (optional)
+        <input value={expected} onChange={event => setExpected(event.target.value.trim().toLowerCase())}
+          disabled={busy} autoComplete="off" maxLength={64} pattern="[0-9a-f]{64}" />
+      </label>
+      <p className="market-note">Paste the recording hash from earlier evidence to detect changes.
+        Without it, prior contents are unknown. Polymarket recordings need condition and outcome token IDs.</p>
+      {saved && <fieldset disabled={busy}><legend>Scenario</legend>
+        <VariantFields pack={saved.pack} changes={changes} setChanges={setChanges} />
+      </fieldset>}
       {!saved && <>
       <fieldset disabled={busy}><legend>Forecast for replay</legend>
         <p className="market-note">Use a forecast available by the first observation. Enter its observation and expiry in local time.</p>
@@ -152,7 +176,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
         <label>Minimum edge per contract <input name="minimum_edge" defaultValue="0.02" type="number" min="0" max="0.999999" step="0.000001" required /></label>
       </fieldset>
       </>}
-      <button disabled={busy} type="submit">Replay recording</button>
+      <button disabled={busy} type="submit">{variant ? "Replay variant" : "Replay recording"}</button>
     </form>}
     {result && <section className="market-result" aria-label="Replay result"><h3>{result.label}</h3>
       <p>{result.observation_count} observations · {result.gaps_over_60s} gaps over 60 seconds. Fills use up to 20 recorded levels per side. Queue position and depth between observations are unknown.</p>
@@ -161,10 +185,14 @@ export function PredictionReplay({ provider, market_id, saved }: {
         <div><dt>Estimated fees</dt><dd>{result.account.fees}</dd></div>
         <div><dt>Realized P&amp;L</dt><dd>{result.account.realized_pnl}</dd></div>
       </dl>
+      {result.fee_input === "legacy_no_waiver" && <p className="market-caution">
+        No fee version was recorded. Replay assumes no waiver using {result.fee_model}.</p>}
+      {result.fee_input === "recorded" && <p>Recorded fee model · {result.recorded_fee_model}</p>}
+      {result.fee_input === "missing" && <p>Fee model unknown. No schedule was recorded.</p>}
       {result.pending_at_end && <p>An entry was waiting for a newer book when the recording ended.</p>}
       <ol className="market-events">{result.events.map(e => <li key={e.at_ms}>{timeLabel(e.at_ms)} · {e.status.replaceAll("_", " ")} · {e.reason.replaceAll("_"," ")}{e.order && " · filled " + e.order.filled}</li>)}</ol>
-      <details><summary>Model and recording details</summary><p>{result.fill_model} · {result.fee_model}</p><p>Recording SHA-256 <code>{result.sha256}</code></p>
-        <p>Strategy SHA-256 <code>{result.strategy_sha256}</code></p></details>
+      <p>{result.fill_model} · {result.fee_model}</p>
+      <ReplayHashes evidence={result.evidence} />
     </section>}
   </>;
   return saved ? content : <details className="market-panel"><summary>Record and replay observations</summary>{content}</details>;
