@@ -48,3 +48,35 @@ the actual patch on main. Record the full replacement evidence if an approved
 larger PR carried the change. Check working behavior on main before certifying
 any Appendix A dimension. The report writer reads Git objects and writes the
 four Markdown tables only. It never modifies approvals, test gates or deferrals.
+
+## Publish a single dated snapshot
+
+Run from a trusted reporting checkout. Update `observations.json` with measured
+results, corrections, blockers and actions only Joe can take. Keep historical
+misses and machine limitations visible. Check each observation in
+`waves/evidence.json` against the cited probe. The report date below is UTC.
+
+```sh
+set -eu
+report=$(mktemp -d)
+git fetch origin 'refs/heads/n1/*:refs/remotes/origin/n1/*' refs/heads/main:refs/remotes/origin/main
+gh pr list --state all --search 'head:n1/' --limit 1000 \
+  --json number,headRefName,headRefOid,isDraft,state,mergeCommit > "$report/prs.json"
+python -m scripts.n1_snapshot "$report/prs.json" --date "$(date -u +%F)" \
+  --notes docs/n1/observations.json --ref "$(git branch --show-current)" > "$report/issue.md"
+git diff --check
+git diff --stat -- docs/n1
+```
+
+Review the generated traceability, all four wave reports, release comparison,
+status and issue body together. The issue uses the reporting branch for links.
+Publish the reviewed commit before refreshing pinned issue #918. A run from
+detached HEAD must name the intended published ref explicitly. Do not reuse a
+prior output after an error. The command never edits the plan, ledger, GitHub
+state, tests or workflows.
+
+An in-flight parent may include a primary already merged. Off-main means the
+merge commit cannot yet be found in main's history. Check squash replacements
+and probe changes directly before recording delivery. The funded row only
+describes the exact revisions in the linked source comparison. No other
+Appendix A row closes automatically. See [ADR 0039](../adr/0039-daily-publication.md).
