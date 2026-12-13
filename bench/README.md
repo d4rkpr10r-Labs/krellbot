@@ -34,3 +34,26 @@ in median time to visible result fails this gate. A smoke comparison is
 insufficient for a performance claim. The full comparison requires both
 medians to fall by at least 25%, no median scroll regression, and nearest-rank
 p95 detail latency under 250 ms in each population.
+
+## Where the time went
+
+Each measured submission records `first_summary_ms` and `stages_ms`.
+The browser's click to the first visible total-return value is partitioned
+into the following elapsed milliseconds.
+
+| Stage | Boundaries |
+| --- | --- |
+| queue | First job persistence through worker dispatch |
+| load | Worker start through the nominal data checkpoint, including pack validation |
+| compute | Data checkpoint through the completed runner, including cost reruns |
+| store | Completion through persisted result |
+| poll | Stored result through the start of the response render |
+| serialization | JSON response rendering |
+| dispatch_and_transfer | Click through completed body less the server interval, including launch and browser delivery |
+| parse | Browser resource completion through resolution of the native JSON reader |
+| summary_render | JSON readiness through the first visible result metric |
+
+The durations must add up within 0.01 ms after rounding. The independent
+`run_ms` timer includes the Playwright click command and its wait for a
+visible result. [ADR 0045](../docs/adr/0045-research-stage-clocks.md) records
+the measurement definitions and limitations. No timing enters a receipt.

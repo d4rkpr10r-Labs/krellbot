@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from bench.stages import partition
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -19,6 +21,9 @@ def digest(obj):
 
 def capture(home, measurements):
     job_id = measurements.pop("job")
+
+    server = json.loads((home / f"{job_id}.stages.json").read_text())
+    measurements.update(partition(server, measurements.pop("browser_marks")))
     data = json.loads((home / "research-jobs" / f"{job_id}.json").read_text())["result"]
     fills = json.loads((home / "research-fills" / f"{job_id}.json").read_text())["fills"]
     ledger = (home / "ledger.jsonl").read_text().splitlines()

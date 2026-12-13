@@ -86,6 +86,30 @@ const bench = process.env.KRELLBOT_BENCH_RESULTS;
 
 test("100000-row inspection renders and scrolls", async ({ page, browser }, info) => {
   test.setTimeout(bench ? 420_000 : 180_000);
+  if (bench) await page.addInitScript(() => {
+    // Keep the native parser. The resource's responseEnd excludes transfer
+    // from the reported parsing interval, even if json() began before it.
+    const nativeJson = Response.prototype.json;
+    document.addEventListener("click", (event) => {
+      if ((event.target as Element).closest('[data-testid="research-run"]')) {
+        performance.mark("bench-click");
+      }
+    }, true);
+    Response.prototype.json = async function () {
+      const result = await nativeJson.call(this);
+      if (/\/api\/v1\/jobs\/[^/]+\/result$/.test(this.url)) {
+        performance.mark("bench-parsed");
+        const observer = new MutationObserver(() => {
+          const total = document.querySelector('[data-testid="research-result-total-return-pct"]');
+          if (!total?.textContent?.trim() || !total.getClientRects().length) return;
+          performance.mark("bench-visible");
+          observer.disconnect();
+        });
+        observer.observe(document, { childList:true, subtree:true });
+      }
+      return result;
+    };
+  });
   const guard = attachConsoleGuard(page);
   const baseURL = workstation!.baseURL.replace(/\/$/, "");
   await seedDismissedFirstRunWizard(page);
@@ -237,12 +261,21 @@ async function inspect(page: Page, guard: ConsoleGuard, state: string, pair: num
       `resultRouteRequests=${guard.resultRouteRequests.length}`,
   );
   if (bench) {
+    const browser_marks = await page.evaluate((path) => {
+      const latest = (name: string) => performance.getEntriesByName(name, "mark").at(-1)!.startTime;
+      const resource = performance.getEntriesByName(location.origin + path, "resource").at(-1) as PerformanceResourceTiming;
+      return {
+        click: latest("bench-click"), received: resource.responseEnd,
+        parsed: latest("bench-parsed"), visible: latest("bench-visible"),
+      };
+    }, guard.resultRouteRequests[0].path);
     const record = {
+      browser_marks,
       pair, state, browser, node: process.version,
       job: guard.resultRouteRequests[0].path.split("/")[4],
       run_ms: resultElapsed, bottom_ms: bottomElapsed, middle_ms: middleElapsed, detail_ms: detailElapsed,
     };
-    const result = execFileSync(venvPython(), ["bench/runner.py", "capture", workstation!.homeDir, JSON.stringify(record)],
+    const result = execFileSync(venvPython(), ["-m", "bench.runner", "capture", workstation!.homeDir, JSON.stringify(record)],
       {cwd: REPO_ROOT});
     appendFileSync(bench, result);
   }
