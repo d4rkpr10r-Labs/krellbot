@@ -3385,7 +3385,8 @@ def create_app(
         # GET /api/v1/notifications/delivery and never fails this read.
         from krellbot import notifications as kb_notifications
 
-        kb_notifications.maybe_notify(
+        await asyncio.to_thread(
+            kb_notifications.maybe_notify,
             s.home,
             body.get("alerts") or [],
             notifier=s.alert_notifier,
