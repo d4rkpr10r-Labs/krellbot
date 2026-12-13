@@ -506,3 +506,7 @@ when expanded. Its drafts retain the default pack format.
 Save and validate before selecting the revision in Run. Check the
 quote currency, budget and fee assumption before starting. Expand a
 fill in Paper runs to see its native fee amount and coin.
+
+In Guided Run, the additional Coinbase pairs keep the optional manual price
+history load alongside scheduled prices. Changing markets stops following
+that request. Return to the original market to check the same pending job.
