@@ -96,10 +96,19 @@ class ObservationStore:
                     payload = None
                 yield key, row[0] if row else None, payload
 
-    def history(self, provider, market_id):
+    def history(self, provider, market_id, *, limit=None, samples_only=False):
+        """Read the latest N in chronological order. Default to all observations, including gaps."""
+        if limit is not None and (type(limit) is not int or not 1 <= limit <= 100_000):
+            raise ValueError("Invalid observation window.")
+        query = "SELECT * FROM observation_v1 WHERE provider=? AND market_id=?"
+        if samples_only:
+            query += " AND sample IS NOT NULL"
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT * FROM observation_v1 WHERE provider=? AND market_id=? ORDER BY sequence",
-                (provider, market_id),
+                query + " ORDER BY sequence DESC LIMIT ?", (provider, market_id, -1 if limit is None else limit)
             )
-            return [{**row, "sample": json.loads(row["sample"]) if row["sample"] is not None else None} for row in rows]
+            parsed = [
+                {**row, "sample": json.loads(row["sample"]) if row["sample"] is not None else None} for row in rows
+            ]
+            parsed.reverse()
+            return parsed
