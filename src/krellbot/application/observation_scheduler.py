@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-from copy import copy
 import json
 import sqlite3
 import threading
 import time
+from copy import copy
 from decimal import Decimal
 from pathlib import Path
 
