@@ -76,6 +76,35 @@ class Rules(PairRules):
         with localcontext(Context(prec=80)):
             return self.size(gross * (1 - self.fee_rate) if self.venue == "hollaex" else gross)
 
+    def fundable(self, budget, close, slip):
+        with localcontext(Context(prec=80)):
+            price = self.price(close * (1 + slip))
+            if price <= 0:
+                return Decimal(0)
+            unit = price * (1 + self.fee_rate) if self.venue == "hyperliquid" else price
+            return self.size(min(budget / unit, self.max_size or budget / unit))
+
+    def entry(self, quantity, close, slip, stop):
+        with localcontext(Context(prec=80)):
+            price = self.price(close * (1 + slip))
+            protect, trigger = self.spendable(quantity), self.price(stop)
+            self.check(quantity, price)
+            self.check(protect, trigger)
+            if trigger >= price:
+                raise ValueError("stop must rest below acquisition price")
+            notional = quantity * price
+            base_fee = quantity * self.fee_rate if self.venue == "hollaex" else Decimal(0)
+            quote_fee = notional * self.fee_rate if self.venue == "hyperliquid" else Decimal(0)
+            return price, protect, trigger, base_fee, quote_fee
+
+    def sale(self, quantity, price, owned):
+        with localcontext(Context(prec=80)):
+            execution = self.price(price)
+            self.check(quantity, execution)
+            if quantity > owned:
+                raise ValueError("insufficient spendable base")
+            return execution, quantity * execution * self.fee_rate
+
     def check(self, quantity, price):
         if (
             self.size(quantity) != quantity
