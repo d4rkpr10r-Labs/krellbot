@@ -56,3 +56,8 @@ it("never fabricates expectations or reports a stale edit as saved", async () =>
   expect(screen.queryByText(/saved/i)).toBeNull();
   expect(screen.queryByRole("button", { name: "Record retire" })).toBeNull();
 });
+
+it("leaves the paper operation status clear until a review is requested", () => {
+  render(<StrategyReviewCard {...market} />);
+  expect(screen.queryByRole("status")).toBeNull();
+});
