@@ -1284,7 +1284,19 @@ def _ensure_paper_instrument_rules(home, armed_list, *, transport) -> None:
     by_venue: dict[str, list[str]] = {}
     for armed in paper:
         by_venue.setdefault(armed.venue, []).append(armed.pair)
+    from krellbot.data.expanded_spot import MARKETS, load, refresh
+
     for venue, pairs in by_venue.items():
+        if venue in MARKETS:
+            for pair in pairs:
+                try:
+                    load(home, venue, pair)
+                except ValueError:
+                    try:
+                        refresh(home, venue, pair)
+                    except (OSError, ValueError, RuntimeError):
+                        pass  # The rules provider emits the typed refusal.
+            continue
         ensure_instrument_rules(home, venue=venue, pairs=pairs, transport=transport)
 
 
