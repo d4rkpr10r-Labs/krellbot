@@ -1,0 +1,15 @@
+# 0611 · Keep MCP proposals separate from execution
+
+Writing a forecast or limit directly would change the denominator or active
+risk policy. A transient message loses experiment evidence on restart. Reuse
+the supported validators, apply the frozen holdout and keep only versioned
+proposals in a separate, private directory. Replace atomically under a digest
+derived from the complete proposal. Reject unsupported shapes even when a
+local file is resealed.
+
+No loader for strategies, declarations or risk settings reads this directory.
+A diagnosis records a review target. An experiment stores its full manifest,
+requires original data to verify and never accepts provenance on trust.
+Operators must still enter any change through the relevant local control.
+Remove the draft registrations to reverse this feature. Existing drafts
+remain local and inert.

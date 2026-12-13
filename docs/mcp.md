@@ -126,6 +126,12 @@ strategies only. Cost `heavy` work can take a while.
 | `paper_risk` | read | `paper`, `simulated` | light | Entry freeze, separate pools, family limits, loss and protections |
 | `why_different` | read | `paper`, `simulated` | heavy | Armed spot versus replay at the first divergence or a given index |
 | `event_why_different` | read | `paper`, `simulated` | heavy | Compare ordered event checks with a digest-bound replay |
+| `draft_watchlist` | research | none | light | Propose a bookmark addition or removal |
+| `draft_forecast` | research | `not_advice` | light | Propose a forecast or skip without registering it |
+| `draft_experiment` | research | `simulated` | heavy | Produce an isolated local experiment manifest |
+| `draft_paper_risk` | research | `paper`, `simulated` | light | Propose limits without changing risk controls |
+| `draft_why_different` | research | `paper`, `simulated` | heavy | Pin a diagnosis for review |
+| `workstation_draft` | read | `simulated`, `not_advice` | heavy | Read a saved proposal or verify an experiment against original inputs |
 | `catalogue` | read | `not_advice` | light | Installed packs and the cached catalogue with each pack's disclosures |
 | `explain_bar` | read | `simulated` | light | Why one bar decided what it did, for a stored backtest job or the armed paper strategy |
 | `tour_step` | read | none | light | One step of Krell's curated tour, or the list of steps |
@@ -214,3 +220,28 @@ Use the normal MCP server with either supported protocol. No tool needs
 a provider key, external service or filesystem path. A paper freeze
 preserves all six reads. As with other tools, check `truncated` and keep
 original evidence locally. A successful rerun cannot qualify live trading.
+
+## Save a proposal for review
+
+The stdio tools below return a `draft_id` and `runnable: false`. Keep the ID.
+Pass it to `workstation_draft` to inspect the proposal after restart. The ID
+is the SHA-256 of the canonical versioned draft. Matching bytes establish
+identity alone. There is no automatic promotion or MCP apply command.
+
+| Tool | Example input or procedure |
+| --- | --- |
+| draft_watchlist | `{"action":"save","provider":"kalshi","market_id":"ABC","title":"Sample"}`. For removal use `remove` and omit the title. |
+| draft_forecast | Put the normal forecast fields under `declaration`. Include provider, market_id, horizon, as_of_ms, expires_at_ms, source, input_version and probability_yes. For a skip use a null probability and skip_reason. Outcomes and expired proposals are refused on creation. |
+| draft_experiment | Supply `pack` and `data`. Spot also requires `starting_cash` and `costs` as in an experiment manifest. For event queues supply `execution`. Inspect with the same `data` for a local verification result. |
+| draft_paper_risk | `{"section":"loss","policy":{"revision":0,"limits":{"USD":"20"},"max_age_seconds":300}}`. For `families` use the current revision and family limits from paper_risk. |
+| draft_why_different | `{"tool_name":"why_different","request":{"venue":"coinbase","pair":"ETH-USD"}}`. For events use `event_why_different` with that tool's complete request. |
+
+Krellbot stores the proposal under `workstation-drafts-v1` inside the local
+home. Experiment drafts contain the full manifest. Keep the original input
+data separately. A review target records its selected index, request and
+evidence hashes so you can identify later changes. Retain the original
+comparison request. A changed policy revision marks the old draft stale.
+
+To act, review and enter the proposed settings in the workstation. Drafting
+alone does not save a bookmark, add a registry entry, arm a strategy, change
+risk controls or count as evidence of skill.
