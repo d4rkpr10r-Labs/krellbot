@@ -1249,20 +1249,23 @@ def _arm_request(ctx: ToolContext, params: dict) -> _ArmRequest | dict:
     if revision_id:
         drafts = StrategyDraftService(ctx.home, clock=ctx.clock)
         try:
+            from krellbot.application.strategy import _canonical_bytes
+
             resolved_path, _pack = drafts.pack_for_arm(str(revision_id))
+            pack_bytes = _canonical_bytes(_pack)
         except RevisionNotFound as exc:
             return invalid_request("paper_arm", f"revision not found: {exc}").to_dict()
         except DraftNotRunnable as exc:
             return invalid_request("paper_arm", str(exc)).to_dict()
     elif pack_path is not None:
         resolved_path = Path(pack_path)
+        pack_bytes = _read_pack_bytes(resolved_path)
     else:
         return invalid_request(
             "paper_arm",
             "paper_arm requires pack_path or revision_id",
         ).to_dict()
-    pack_bytes = _read_pack_bytes(resolved_path)
-    if pack_bytes is None:
+    if pack_bytes is None or len(pack_bytes) > MAX_PACK_BYTES:
         return invalid_request("paper_arm", MESSAGE_PACK_UNREADABLE).to_dict()
 
     paper_balance = params.get("paper_balance")
