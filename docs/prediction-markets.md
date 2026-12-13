@@ -220,3 +220,28 @@ Compare paired forecasts and paired midpoints on the same subset. Brier is the m
 Markets uses the assessment projection at `/api/v1/prediction-forecasts/assessment/scores`. Training and revealed test samples qualify separately. Below 100 scored forecasts, 30 paired event families or 80% midpoint coverage, only counts are available. The panel still shows how many observations are missing.
 
 A lower-error finding requires a revealed test partition, positive improvement and an interval wholly above zero. A crossing or missing interval is inconclusive. This describes the frozen sample only. The authenticated calculation route ending in `/prediction-forecasts/scores` supports manual arithmetic checks and makes no skill claim. Historical samples cannot satisfy the local assessment.
+
+## Estimate a probability from comparable outcomes
+
+Open **Forecast evaluation** in Markets before locking a split. Expand
+**Estimate from past outcomes** and choose the contract's venue and market
+ID. Count only comparable cases resolved before the data time. Exclude the
+target contract. Enter the sample size from 1 to 1,000,000, YES count,
+data time in UTC and a future expiry within 30 days of the data time.
+
+Preview the probability. Local Beta-Bernoulli v1 adds one YES and one NO
+to the observed counts. Eight YES results among ten cases produce 9/12,
+or 75%. Events may be related or unlike the target. This model cannot
+verify your inputs or establish an edge. No data is sent to a model service.
+
+Review the market, dates and estimate, then choose **Register forecast**.
+An edit clears the preview. Registration preserves the first declaration
+per market and horizon. It cannot arm a strategy or place an order.
+**Local declarations** shows the source, raw counts as
+`operator-counts-v1/yes/total`, probability and expiry. Counts describe
+operator-supplied evidence. A source label alone cannot attest to its origin.
+
+Expiry prevents a new registration with that estimate. An already declared
+forecast stays in the sample, even if the market settles later or there is
+no trade. Check its outcome using the regular event observation workflow.
+Locked samples, missing evidence and coverage thresholds apply as usual.
