@@ -193,17 +193,17 @@ token supplied each ladder. Keep the original for inspection and capture
 fresh observations for new simulations. Only locally captured recordings
 can be exported from the recording panel.
 
-Capture times must strictly increase. A forecast already expired at the
-first observation is refused. If it expires during replay, an earlier
-pending decision cannot fill. A repeated, absent or empty later book cannot
-supply fills. Check the decision list for the reason. Local replay under an
-entry freeze remains available in its own temporary ledger.
-
 ### When a result is unverifiable
 
 Check the public contract again if a paper position says **unresolved**. The provider may have reported a final settlement after the observation time, or a result while the contract was still open. Cash and any earlier payout stay unchanged until a later valid final. A preliminary result during a dispute can stay pending.
 
 Preview and replay reject a recording containing contradictory settlement evidence anywhere in the selected range. The market's own observation time matters even if the local capture finished later. Keep the original for review and record a fresh window.
+
+Capture times must strictly increase. A forecast already expired at the
+first observation is refused. If it expires during replay, an earlier
+pending decision cannot fill. A repeated, absent or empty later book cannot
+supply fills. Check the decision list for the reason. Local replay under an
+entry freeze remains available in its own temporary ledger.
 
 ## Compare paper checks with replay
 
