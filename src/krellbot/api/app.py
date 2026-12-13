@@ -2738,6 +2738,11 @@ def create_app(
             )
         return JSONResponse(snap.to_dict(), status_code=200)
 
+    async def _fill_models(request: Request, s: _AppState, job_id: str) -> dict:
+        if request.headers.get("X-Krellbot-Fill-Models") != "1":
+            return {}
+        return {"fill_models": await asyncio.to_thread(s.jobs.fill_models_for, job_id)}
+
     @app.get("/api/v1/jobs/{job_id}/result")
     async def get_job_result(request: Request, job_id: str) -> Response:
         s = _state(request.app)
@@ -2760,7 +2765,9 @@ def create_app(
                 {"code": JOB_ERROR_RESULT_UNAVAILABLE},
                 status_code=404,
             )
-        return JSONResponse(result, status_code=200)
+        return JSONResponse(
+            {**result, **await _fill_models(request, s, job_id)}, status_code=200, headers={"Cache-Control": "no-store"}
+        )
 
     @app.get("/api/v1/jobs/{job_id}/fills")
     async def get_job_fills(request: Request, job_id: str) -> Response:
@@ -3055,7 +3062,13 @@ def create_app(
                 status_code=404,
             )
         return JSONResponse(
-            {"schema_version": SCHEMA_VERSION, "job_id": snap.id, "state": batch["state"], "batch": batch["batch"]},
+            {
+                "schema_version": SCHEMA_VERSION,
+                "job_id": snap.id,
+                "state": batch["state"],
+                "batch": batch["batch"],
+                **await _fill_models(request, s, snap.id),
+            },
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
@@ -3097,7 +3110,13 @@ def create_app(
                 status_code=404,
             )
         return JSONResponse(
-            {"schema_version": SCHEMA_VERSION, "job_id": snap.id, "state": sweep["state"], "sweep": sweep["sweep"]},
+            {
+                "schema_version": SCHEMA_VERSION,
+                "job_id": snap.id,
+                "state": sweep["state"],
+                "sweep": sweep["sweep"],
+                **await _fill_models(request, s, snap.id),
+            },
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
@@ -3146,6 +3165,7 @@ def create_app(
                 "job_id": snap.id,
                 "state": walk_forward["state"],
                 "walk_forward": walk_forward["walk_forward"],
+                **await _fill_models(request, s, snap.id),
             },
             status_code=200,
             headers={"Cache-Control": "no-store"},
@@ -3201,6 +3221,7 @@ def create_app(
                 "state": portfolio["state"],
                 "label": portfolio["label"],
                 "portfolio": portfolio["portfolio"],
+                **await _fill_models(request, s, snap.id),
             },
             status_code=200,
             headers={"Cache-Control": "no-store"},
