@@ -78,3 +78,70 @@ it("never reuses visually empty attachment controls across source changes", asyn
   await screen.findByRole("alert");
   expect(calls).toEqual([]);
 });
+
+it.each(["create", "inspect"])("uses local CSV for %s, verify and diagnosis without filenames", async action => {
+  const local = {...draft, embedded:false};
+  const calls: {url:string; body:unknown}[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url:string, init:RequestInit) => {
+    calls.push({url,body:JSON.parse(String(init.body))});
+    if (url.endsWith("/inspect")) return Response.json(local);
+    if (url.endsWith("/export")) return Response.json({document:"portable",draft:local});
+    if (url.endsWith("/diagnose")) return Response.json({}, {status:400});
+    return Response.json(success);
+  }));
+  render(<ExperimentPanel/>);
+  fireEvent.click(screen.getByText("Portable experiments"));
+  const attach = (label:string, text:string) => {
+    fireEvent.change(screen.getByLabelText(label), {target:{files:[new File([text], "private-file")]}});
+  };
+  const change = (label:string, value:string) => fireEvent.change(screen.getByLabelText(label), {target:{value}});
+  if (action === "inspect") {
+    attach("Experiment file", "portable");
+    fireEvent.click(screen.getByRole("button",{name:"Inspect draft"}));
+    await screen.findByRole("button",{name:"Verify experiment"});
+  } else change("Experiment source", "spot");
+  change("Spot data format", "csv");
+  change("CSV venue", "kraken");
+  change("CSV pair", "SUIUSD");
+  const csv = "ts_ms,open,high,low,close,volume\r\n0,2,3,1,2,10\r\n";
+  attach("Original pack", "{}");
+  attach("Original data", csv);
+  const pair = {pack:"{}",data:csv,csv_market:{venue:"kraken",pair:"SUIUSD"}};
+  if (action === "create") {
+    fireEvent.click(screen.getByRole("button",{name:"Create experiment"}));
+    await screen.findByRole("button",{name:"Download experiment"});
+    expect(calls[0].body).toMatchObject(pair);
+  } else expect(calls[0].body).toEqual({document:"portable"});
+  fireEvent.click(screen.getByRole("button",{name:"Verify experiment"}));
+  await screen.findByText(/Verified 50 steps/);
+  expect(calls[1].body).toEqual({document:"portable", ...pair});
+  fireEvent.click(screen.getByRole("button",{name:"Check for future reads"}));
+  await screen.findByRole("alert");
+  expect(calls[2].body).toEqual({document:"portable", ...pair});
+  expect(JSON.stringify(calls)).not.toContain("private-file");
+  change("CSV pair", "ETHUSD");
+  expect(screen.queryByRole("button",{name:"Download experiment"})).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  change("Spot data format", "json");
+  expect((screen.getByLabelText("Original data") as HTMLInputElement).files?.length).toBe(0);
+  change("Experiment source", "event");
+  expect(screen.queryByLabelText("Spot data format")).toBeNull();
+});
+
+it("clears previous files and creation settings when an external spot draft opens", async () => {
+  const fetchDraft = vi.fn(async () => Response.json({...draft, embedded:false}));
+  vi.stubGlobal("fetch", fetchDraft);
+  render(<ExperimentPanel/>);
+  fireEvent.click(screen.getByText("Portable experiments"));
+  fireEvent.change(screen.getByLabelText("Experiment source"), {target:{value:"spot"}});
+  fireEvent.change(screen.getByLabelText("Fee (bps)"), {target:{value:"99"}});
+  for (const label of ["Original pack", "Original data", "Experiment file"]) {
+    fireEvent.change(screen.getByLabelText(label), {target:{files:[new File(["{}"], "local.json")]}});
+  }
+  fireEvent.click(screen.getByRole("button",{name:"Inspect draft"}));
+  const verify = await screen.findByRole("button",{name:"Verify experiment"});
+  expect(screen.queryByLabelText("Fee (bps)")).toBeNull();
+  fireEvent.click(verify);
+  await screen.findByRole("alert");
+  expect(fetchDraft).toHaveBeenCalledTimes(1);
+});

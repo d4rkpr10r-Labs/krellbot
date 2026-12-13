@@ -8,6 +8,7 @@ from itertools import zip_longest
 
 from krellbot.backtest.engine import MAX_MONEY, Backtester, LoopState
 from krellbot.backtest.ledger import Ledger
+from krellbot.data.cache import CSV_HEADER
 from krellbot.data.candles import TF_MS
 from krellbot.data.spot_public import validated_candle
 from krellbot.pack import lint
@@ -23,6 +24,52 @@ _PRICE = re.compile(r"(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,16})?")
 
 def _value(n):
     return None if n is None else format(n, "f")
+
+
+def _csv_decimal(value):
+    # The Research cache writes Decimal using str, e.g. 1E-8. Bound the
+    # exponent and require the writer's spelling before fixed expansion.
+    if re.fullmatch(r"(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,16})?E[+-][0-9]{1,2}", value):
+        number = Decimal(value)
+        if str(number) == value:
+            value = format(number, "f")
+    if not _PRICE.fullmatch(value):
+        raise ValueError("Invalid experiment CSV.")
+    return value
+
+
+def csv_attachment(pack, market, text):
+    """Convert one complete Research file to v1 candles, without dropping or sorting rows.
+
+    The experiment digest identifies canonical candles. No filenames, cache
+    lookups or user-supplied formulas enter the verifier. spot_inputs still
+    validates OHLC, time coverage and the receiving workstation's holdout.
+    """
+    if (
+        pack_format(pack) != "spot"
+        or not isinstance(market, dict)
+        or set(market) != {"venue", "pair"}
+        or not all(isinstance(value, str) and value for value in market.values())
+        or market not in pack["markets"]
+        or not isinstance(text, str)
+        or len(text) > manifest.MAX_BYTES
+        or not text.isascii()
+        or text.count("\n") > manifest.MAX_STEPS + 1
+    ):
+        raise ValueError("Invalid experiment CSV.")
+    newline = "\r\n" if "\r" in text else "\n"
+    header, *lines = text.removesuffix(newline).split(newline)
+    if header != CSV_HEADER or not 1 <= len(lines) <= manifest.MAX_STEPS:
+        raise ValueError("Invalid experiment CSV.")
+    candles = []
+    for line in lines:
+        if len(line) > 224:
+            raise ValueError("Invalid experiment CSV.")
+        stamp, *values = line.split(",", 6)
+        if not re.fullmatch(r"0|[1-9][0-9]{0,14}", stamp) or len(values) != len(_FIELDS):
+            raise ValueError("Invalid experiment CSV.")
+        candles.append({"ts_ms": int(stamp), **dict(zip(_FIELDS, map(_csv_decimal, values), strict=True))})
+    return {"format": "krellbot.candles.v1", **market, "timeframe": pack["timeframe"], "candles": candles}
 
 
 def spot_inputs(home, pack, source):
