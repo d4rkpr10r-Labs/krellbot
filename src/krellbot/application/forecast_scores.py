@@ -7,7 +7,7 @@ import math
 import random
 from collections import defaultdict
 from contextlib import closing
-from decimal import Decimal, localcontext
+from decimal import Context, Decimal, localcontext
 
 from krellbot.application.forecast_split import _identity, _read, past_inputs
 from krellbot.application.observation_store import ObservationStore
@@ -23,6 +23,11 @@ def _text(value):
 
 def baseline(store, row):
     """The last recorded observation before the decision, with no fallback through a gap."""
+    with localcontext(Context(prec=48)):
+        return _baseline(store, row)
+
+
+def _baseline(store, row):
     provider, market, _ = _identity(row)
     through = min(row["as_of_ms"], row["declared_ms"] - 1, row["close_ms"] - 1)
     with closing(store._connect(read_only=True)) as db:
@@ -95,8 +100,7 @@ def _probability(raw):
 
 
 def score(rows, *, seed=4703):
-    with localcontext() as ctx:
-        ctx.prec = 48
+    with localcontext(Context(prec=48)):
         return _score(rows, seed)
 
 

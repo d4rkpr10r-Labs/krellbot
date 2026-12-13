@@ -167,3 +167,28 @@ def test_no_midpoint_across_a_sequence_gap(tmp_path):
         gap="sequence_gap",
     )
     assert baseline(store, row) is None
+
+
+def test_midpoints_and_brier_ignore_the_callers_precision_and_rounding(tmp_path):
+    from decimal import ROUND_DOWN, localcontext
+
+    row = {**event("KX-0", NOW + 1000, NOW + 70_000), "as_of_ms": NOW + 500, "event_ticker": "KXTEST-26DEC"}
+    store = ObservationStore(tmp_path)
+    store.append(
+        "kalshi",
+        "KX-0",
+        sample=sample("KX-0", NOW),
+        observed_ms=NOW,
+        next_due_ms=NOW + 1,
+        expires_ms=None,
+        rules_digest=None,
+    )
+    reference = baseline(store, row)
+    assert reference is not None
+    rows = [prediction(str(i), str(i / 10), "0", "0.5", "0.02", "a") for i in range(1, 4)]
+    expected = score(rows)
+    with localcontext() as ctx:
+        ctx.prec = 1
+        ctx.rounding = ROUND_DOWN
+        assert baseline(store, row) == reference
+        assert score(rows) == expected

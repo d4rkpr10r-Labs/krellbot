@@ -9,3 +9,5 @@
 **Consequences** A missing midpoint does not remove the forecast’s own Brier score. Empty buckets are unknown. Simulated P&L does not contribute. Earlier locks without paired evidence remain unpaired. A positive difference alone cannot establish an edge.
 
 **Reversal** Keep frozen versions readable and change the scoring version before altering weights, bins or the resampling scheme.
+
+Use a private 48-digit decimal context for observations and scores. Callers may use different precision for displays or portfolio amounts. A one-digit caller context previously changed the same frozen midpoint from 0.45 to 0.4.
