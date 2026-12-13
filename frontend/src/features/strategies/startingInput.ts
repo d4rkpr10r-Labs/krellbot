@@ -68,7 +68,7 @@ export function warmup(shape:StartShape, market:Market, values:Fields, verified:
   const {kind,markets,timeframe,product}=shape;
   const interval=periods[timeframe];
   fixed(values.cash,"cash");
-  const common={venue:market.venue,timeframe,cash:values.cash,fee_bps:integer(values.fee,"fees",0,10000)};
+  const common={venue:market.venue,timeframe,cash:values.cash,fee_bps:integer(values.fee,"fees",0,kind==="grid"?10000:9999)};
   const pairs=kind==="basket"?markets:[market];
   const first=prices(values[pairs[0].pair],pairs[0].pair,interval);
   const times=first.map(row=>row.ts_ms);
