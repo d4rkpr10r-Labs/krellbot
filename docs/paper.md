@@ -210,3 +210,13 @@ above the current stop — the engine never lowers a stop.
 - Does not require a license for fixture or community packs.
 - Does not lower a stop.
 - Does not sell more base than this pack's journal says it filled.
+
+## Entry freeze generation
+
+The authenticated local read at `GET /api/v1/operations/entry-freeze` reports
+`schema_version`, `generation` and `engaged`. It omits the operator's reason.
+The generation starts at zero. It advances on every freeze and on release
+of an engaged freeze. A malformed generation reports `null` and holds
+entries. A snapshot is informational. For an entry writer the gate must
+still be clear at the same generation when the transaction commits.
+See [ADR 0031](adr/0031-entry-freeze-generation.md).
