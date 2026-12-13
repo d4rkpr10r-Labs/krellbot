@@ -1,5 +1,5 @@
 import { EventWaitGuide, WaitingCondition } from "./EventWaitGuide";
-import { forecastWindow, observationAge, rotation, type Slot } from "./predictionFreshness";
+import { forecastWindow, hasScheduledWork, observationAge, rotation, type Slot } from "./predictionFreshness";
 import coverage from "../paper/paperCoverage.json";
 import { EventContract, useCapabilities } from "../paper/PaperContract";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
@@ -197,7 +197,7 @@ function RunTiming({ run, now, slot }: { run: Run; now: number; slot?: Slot }) {
   const maxAge = coverage.events[run.provider].max_age_ms;
   const cycle = (slot?.cycleMs ?? 0) / 3600000;
   const holding = run.account.positions.length > 0;
-  const idle = run.state !== "armed" && !holding && !/[1-9]/.test(run.account.reserved);
+  const idle = !hasScheduledWork(run);
   return <div className="market-note">
     <p>Last checked · {run.last_check_ms > 0 && run.last_check_ms <= now
       ? plainTime(run.last_check_ms).text : "unknown"}</p>
@@ -301,27 +301,37 @@ function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void;
   </article>;
 }
 
+function ScheduledRuns({ runs, revision, now, refresh }: {
+  runs: Run[]; revision: number; now: number; refresh: () => void;
+}) {
+  const schedule = useCapabilities(revision)?.scheduler ?? null;
+  const slots = rotation(runs, schedule, now);
+  return <>
+    {schedule?.prediction_offline ? <p className="market-note">Public checks are offline.</p>
+      : schedule?.enabled === false ? <p className="market-note">Scheduler off. Use Check market now.</p> : null}
+    {runs.map(run => <RunCard key={run.run_id} run={run} onChange={refresh} now={now} slot={slots.get(run.run_id)} />)}
+  </>;
+}
+
 function Runs() {
   const [revision, setRevision] = useState(0);
   const runs = useSnapshot<{ runs: Run[] }>(BASE + "/runs", revision);
-  const schedule = useCapabilities(revision)?.scheduler ?? null;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const slots = rotation("value" in runs ? runs.value.runs : [], schedule, now);
   const refresh = () => setRevision(n => n + 1);
   return <>
     <button type="button" onClick={refresh} disabled={runs.loading}>Refresh runs</button>
-    {schedule?.prediction_offline ? <p className="market-note">Public checks are offline.</p>
-      : schedule?.enabled === false ? <p className="market-note">Scheduler off. Use Check market now.</p> : null}
     {runs.loading ? <p role="status">Loading paper runs…</p> : "error" in runs ? <p role="alert">{runs.error}</p>
       : runs.value.runs.length === 0 ? <div>
         <p>No prediction paper runs yet.</p>
         <p className="market-note">Open an eligible contract in Prediction markets and choose “Paper trade this market” to test a forecast.</p>
       </div>
-      : runs.value.runs.map(run => <RunCard key={run.run_id} run={run} onChange={refresh} now={now} slot={slots.get(run.run_id)} />)}
+      : runs.value.runs.some(hasScheduledWork)
+        ? <ScheduledRuns runs={runs.value.runs} revision={revision} now={now} refresh={refresh} />
+        : runs.value.runs.map(run => <RunCard key={run.run_id} run={run} onChange={refresh} now={now} />)}
   </>;
 }
 
