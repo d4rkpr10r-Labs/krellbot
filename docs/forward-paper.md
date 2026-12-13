@@ -83,3 +83,12 @@ Use `close` with the last receipt to cancel quotes immediately. Supply another c
 to sell existing inventory against observed bids. Keep advancing until the response
 shows closed. Each advance returns only that check's transitions and the current
 balance. The local maker-v1 ledger retains earlier steps and book fingerprints.
+
+In Run's advanced view, open **Spot order books**, select the venue and pair,
+then expand **Record watched pairs**. Watch and record the pair. Expand **Forward
+quotes** and enter the cash, size, cap, expiry and reprice threshold. Start the
+account once. Choose **Check newest book** after each new capture. Use **Read quote
+account** on returning to the same market, including after stopping its watch.
+Type CLOSE to cancel all quotes and request liquidation. Restore the watch if needed
+and keep recording and checking until the account is closed. The risk dashboard
+identifies the book bid separately from submitted closes and derivative marks.
