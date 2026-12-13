@@ -203,6 +203,8 @@ response from a previous load cannot populate a new session, even when
 the client returns the same result object again. The virtual scroll
 container stays mounted, so focus survives a successful reload. If two
 manual loads overlap, only the newest one can publish a result or error.
+A slower automatic read for that job cannot replace a successful manual
+refresh or clear the new selection.
 
 Run the isolation probes in `frontend` with
 `npm run test:unit -- --run ResearchView.traceIsolation ResearchView.resultReuse ResearchView.revisionIdentity`.

@@ -868,10 +868,13 @@ export function ResearchView({
     storedResult: StoredResult | null;
     loadId: number;
   }>({ storedResult: null, loadId: 0 });
+  // A successful manual read can overtake an automatic result read for
+  // the same job. Keep the generation synchronous across both producers.
+  const latestLoad = useRef(0);
   const pendingReload = useRef(0);
   const setStoredResult = useCallback((result: StoredResult | null) => {
     if (result === null) pendingReload.current++;
-    setRead(previous => ({ storedResult: result, loadId: previous.loadId + 1 }));
+    setRead({ storedResult: result, loadId: ++latestLoad.current });
   }, []);
   const [submitError, setSubmitError] = useState<string | null>(null);
   // Honest-state tracking for the result area. ``submitting`` covers only
@@ -1034,10 +1037,12 @@ export function ResearchView({
     setLoadError(null);
     setCancelError(null);
     setExportError(null);
+    const generation = latestLoad.current;
+    const stillCurrent = () => current && liveJobIdRef.current === id && latestLoad.current === generation;
     void client.getResult(id).then((result) => {
-      if (current && liveJobIdRef.current === id) setStoredResult(result);
+      if (stillCurrent()) setStoredResult(result);
     }, (err: unknown) => {
-      if (current && liveJobIdRef.current === id) {
+      if (stillCurrent()) {
         setJobError({
           code: "result_read_failed",
           message: `Reading the saved result failed (${err instanceof Error ? err.message : String(err)}) — use Load result to retry`,
@@ -1248,6 +1253,7 @@ export function ResearchView({
   };
 
   const pollForResult = async (targetJobId: string): Promise<void> => {
+    const generation = latestLoad.current;
     const intervalMs = 250;
     const deadline = Date.now() + 5 * 60 * 1000;
     while (Date.now() < deadline) {
@@ -1295,6 +1301,7 @@ export function ResearchView({
           result = await client.getResult(targetJobId);
         } catch (err) {
           if (
+            latestLoad.current !== generation ||
             jobIdRef.current !== targetJobId ||
             liveJobIdRef.current !== targetJobId
           ) {
@@ -1306,7 +1313,7 @@ export function ResearchView({
           });
           return;
         }
-        if (jobIdRef.current !== targetJobId) {
+        if (jobIdRef.current !== targetJobId || latestLoad.current !== generation) {
           return;
         }
         setStoredResult(result);

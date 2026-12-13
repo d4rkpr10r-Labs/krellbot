@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ResearchView, type ResearchClient } from "./ResearchView";
 import type { ResearchFills } from "./client";
@@ -83,4 +83,30 @@ it.each(["success", "failure"])("an earlier manual reload cannot displace a late
   await act(async () => { finish(); });
   expect(screen.queryByTestId("research-load-result-error")).toBeNull();
   expect(screen.getByTestId("research-bar-detail").getAttribute("data-bar-ts")).toBe("2000");
+});
+
+it.each(["Jobs", "Run"])("a delayed automatic %s read preserves a later manual trace selection", async (source) => {
+  let finish!: () => void;
+  const client = fixedResult(() => ({}), undefined);
+  const read = client.getResult;
+  client.getResult = vi.fn()
+    .mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ legacy_receipt: {}, trace: [] });
+    }))
+    .mockImplementationOnce(read);
+  client.submitRun = vi.fn().mockResolvedValue({ id: "trace", state: "queued" });
+  client.getJob = vi.fn().mockResolvedValue({ id: "trace", state: "succeeded" });
+  render(<ResearchView client={client} openedJob={source === "Jobs" ? { id: "trace" } : undefined} />);
+  if (source === "Run") {
+    for (const [label, value] of [[/dataset path/i, "fixture.csv"], [/fee basis points/i, "10"], [/^from$/i, "0"], [/^to$/i, "4000"]] as const) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: /^run$/i }));
+  }
+  await waitFor(() => expect(client.getResult).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole("button", { name: /^load result$/i }));
+  await screen.findByTestId("research-trace-scroll");
+  select("3000");
+  await act(async () => { finish(); });
+  expect(screen.getByTestId("research-bar-detail").getAttribute("data-bar-ts")).toBe("3000");
 });
