@@ -49,3 +49,12 @@ it("never turns unreadable evidence into an empty watchlist", async () => {
   expect((await screen.findByRole("alert")).textContent).toMatch(/unavailable/);
   expect(screen.queryByText(/No observations/)).toBeNull();
 });
+
+it("warns that continuous observation can run prediction strategies", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ schema_version: "1", items: [] })));
+  render(<SpotBooks />);
+  fireEvent.click(screen.getByText("Spot order books"));
+  fireEvent.click(await screen.findByText("Record watched pairs"));
+  const option = await screen.findByText("--spot-budget");
+  expect(option.parentElement?.textContent).toContain("prediction paper runs");
+});
