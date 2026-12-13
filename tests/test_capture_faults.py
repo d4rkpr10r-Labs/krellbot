@@ -123,3 +123,17 @@ def test_loss_of_later_book_records_refusal_without_cash_or_order(tmp_path, fixt
     assert run["last_decision"]["reason"] == "later_depth_missing"
     assert not run["account"]["orders"] and not run["account"]["positions"]
     assert run["account"]["cash"] == "10"
+
+
+@pytest.mark.parametrize("payload", [{}, {"observations": [{}]}, sample("KX-WRONG", NOW)])
+def test_corrupt_latest_sample_is_visible_as_unknown(tmp_path, payload):
+    from krellbot.application.observation_store import ObservationStore
+
+    watch(tmp_path)
+    store = ObservationStore(tmp_path)
+    assert store.append(
+        "kalshi", "KX-0", sample=payload, observed_ms=NOW, next_due_ms=NOW + 10_000, expires_ms=None, rules_digest=None
+    )
+    result = ObservationScheduler(tmp_path, clock_ms=lambda: NOW).step()
+    assert result["age"]["unknown"] == result["age"]["shortfall"] == 1
+    assert result["age"]["p95_ms"] is None

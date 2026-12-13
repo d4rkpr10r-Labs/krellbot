@@ -87,10 +87,14 @@ class ObservationStore:
         with closing(self._connect()) as conn:
             for key in keys:
                 row = conn.execute(
-                    "SELECT sample FROM observation_v1 WHERE provider=? AND market_id=? ORDER BY sequence DESC LIMIT 1",
+                    "SELECT observed_ms,sample FROM observation_v1 WHERE provider=? AND market_id=? ORDER BY sequence DESC LIMIT 1",
                     key,
                 ).fetchone()
-                yield key, json.loads(row[0]) if row and row[0] else None
+                try:
+                    payload = json.loads(row[1]) if row and row[1] else None
+                except (ValueError, RecursionError):
+                    payload = None
+                yield key, row[0] if row else None, payload
 
     def history(self, provider, market_id):
         with closing(self._connect()) as conn:

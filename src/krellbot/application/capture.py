@@ -116,8 +116,14 @@ def observation_age(home, store, now_ms):
     """Snapshot p95 for all watched contracts. No partial-denominator success."""
     keys = [(row["provider"], row["market_id"]) for row in saved_markets(home)["items"]]
     ages = []
-    for _, sample in store.latest_samples(keys):
+    for key, captured, sample in store.latest_samples(keys):
         if sample is None:
+            continue
+        try:
+            timestamp, _, _ = _terms(sample, key)
+        except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError, RecursionError):
+            continue
+        if timestamp != captured:
             continue
         raw = sample["observations"][0]
         book = raw["book"]
