@@ -832,9 +832,7 @@ _PACK_DEF_NOTES: dict[str, str] = {
 # Defs given one compact, permissive form instead of being inlined: recursive
 # ones, and ones whose inlined form would not fit the listing's byte budget.
 _PACK_COMPACT_DEFS: dict[str, str] = {
-    "all_any": (
-        'A group: {"all": [conditions]} or {"any": [conditions]}, exactly one key; groups nest at most two levels.'
-    ),
+    "all_any": 'Use {"all": [conditions]} or {"any": [conditions]} (one key). Nest at most two levels.',
     "protections": (
         "Use version=1 and one or more rule objects. Values are integers. Each rule requires lock_bars 1..1000. "
         "Except cooldown, each needs trades 1..100 plus its field. "

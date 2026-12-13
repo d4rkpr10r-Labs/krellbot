@@ -104,10 +104,16 @@ Clients that support MCP prompts offer them as slash commands, for example
 
 ## Tools
 
-The frozen smoke checks every documented tool and its input schema without
-invoking it. Its summary counts distinct names returned by the server in
-the original 22-tool set and the added workstation tools. Any extra names
-contribute to the total only and cannot replace a missing documented tool.
+The frozen smoke checks that each documented tool lists an object input
+schema without invoking the tool. Its summary counts distinct names
+returned by the server in the original 22-tool set and the added workstation
+tools. Extra names contribute to the total only and cannot replace a
+missing documented tool.
+
+Krell and MCP share a `draft` listing capped at 6,000 UTF-8 bytes. It
+includes an English example, a runnable pack example and the limits for
+all four optional entry protections. The pack validator checks explicit
+packs. An English request only creates an unvalidated draft.
 
 Effects: `read` changes nothing; `research` writes drafts or runs
 backtests in-process (no jobs, no orders); `change` acts on **paper**
