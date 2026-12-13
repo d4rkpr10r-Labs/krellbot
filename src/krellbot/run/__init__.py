@@ -407,9 +407,9 @@ def arm_pack(
             raise
     else:
         config.armed.append(armed)
+        config.entry_generation = freeze_generation
         try:
-            with live_gate.entry_commit(home, freeze_generation):
-                kb_config.save_config(home, config)
+            kb_config.save_config(home, config)
         except live_gate.EntryFrozen:
             if delegated:
                 raise

@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -437,10 +438,36 @@ def entry_commit(home: Path, expected: int | None) -> Iterator[None]:
         yield
 
 
+_entry_holders = threading.local()
+
+
+@contextmanager
+def _entry_lock(home: Path) -> Iterator[bool]:
+    """Only nested commits in the same process, thread and home may reuse a lock.
+
+    Local venue callbacks can synchronously re-arm. The outer commit still owns
+    the kernel lock throughout. Freeze and release writers always take it anew.
+    """
+    key = (os.getpid(), Path(home).resolve())
+    held = getattr(_entry_holders, "homes", frozenset())
+    if key in held:
+        yield True
+        return
+    with home_file_lock(home, _ENTRY_LOCK) as acquired:
+        if not acquired:
+            yield False
+            return
+        _entry_holders.homes = held | {key}
+        try:
+            yield True
+        finally:
+            _entry_holders.homes = held
+
+
 @contextmanager
 def entry_decision(home: Path, expected: int | None) -> Iterator[bool]:
     """Keep freeze writers out while a ledger commits a fill or releases its reservation."""
-    with home_file_lock(home, _ENTRY_LOCK) as acquired:
+    with _entry_lock(home) as acquired:
         if not acquired:
             # A timeout is a denial too. The caller can still cancel a
             # previous reservation without obtaining permission to buy.

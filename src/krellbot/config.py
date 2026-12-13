@@ -78,7 +78,7 @@ import os
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -212,6 +212,8 @@ class Config:
     unread: list = field(default_factory=list, compare=False, repr=False)
     # The file as it was loaded, so a save applies only its own changes to what is there now.
     loaded: LoadedFile | None = field(default=None, compare=False, repr=False)
+    # Transient only. A paper arm must still have permission when the save begins.
+    entry_generation: int | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -321,7 +323,13 @@ def load_config(home: Path) -> Config:
 def save_config(home: Path, config: Config) -> None:
     """Persist the config atomically, keeping what other writers saved since it was loaded."""
     path = config_path(home)
-    with _save_lock(home):
+    guard = nullcontext()
+    if config.entry_generation is not None:
+        from krellbot.application import live_gate
+
+        guard = live_gate.entry_commit(home, config.entry_generation)
+    # Keep the entry lock outside the config lock, in the same order as resume.
+    with guard, _save_lock(home):
         current = _read_file(path)
         numbered = _number_new_arms(home, config, current)
         try:
