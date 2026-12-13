@@ -11,6 +11,17 @@ diamonds mark their bars at the closing price. A hollow diamond surrounds
 a signal on the same bar. Both count in the chart summary. Check the fill details for
 simulated execution prices.
 
+**Start bar** and **End bar** zoom the price chart. Both endpoints count,
+beginning at zero. The result details repeat this range. Select a marker
+or focus it and press Enter to open the original trace row. In dense
+ranges the marker slider and **Open bar** button reach even overlapping
+events. **Reset zoom** restores the entire price series.
+
+Selecting a bar loads the run's recorded fills when available. Squares mark
+the simulated fill price on the execution bar. Outlined squares mark stop
+sales. Missing fill data stays unavailable. The chart never infers a fill
+from an entry signal or uses an array index as an execution timestamp.
+
 ## CLI
 
 ```

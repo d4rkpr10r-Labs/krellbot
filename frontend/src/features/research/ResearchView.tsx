@@ -1,5 +1,6 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -72,6 +73,7 @@ import {
 } from "./EquityCurveChart";
 import {
   PriceWithTradesChart,
+  type VisibleRange,
   readPriceSeries,
   readTradeMarkers,
 } from "./PriceWithTradesChart";
@@ -2362,19 +2364,21 @@ type ResultPanelProps = {
 // The stored result is immutable. Selecting a row, loading fills or
 // expanding provenance must not rebuild the full series and every marker.
 const ResultCharts = memo(function ResultCharts({
-  receipt,
-  trace,
-}: Pick<ResultPanelProps, "receipt" | "trace">): JSX.Element {
-  const equitySeries = readEquityCurve(receipt);
-  const priceSeries = readPriceSeries(trace as Array<Record<string, unknown>>);
-  const tradeMarkers = readTradeMarkers(
-    receipt,
-    trace as Array<Record<string, unknown>>,
-  );
+  receipt, trace, onSelectBar, fills, visibleRange, onVisibleRangeChange,
+}: Pick<ResultPanelProps, "receipt" | "trace" | "onSelectBar"> & {
+  fills?: Record<string, FillLeg[]>;
+  visibleRange: VisibleRange | null;
+  onVisibleRangeChange: (range: VisibleRange | null) => void;
+}): JSX.Element {
+  const equitySeries = useMemo(() => readEquityCurve(receipt), [receipt]);
+  const priceSeries = useMemo(() => readPriceSeries(trace), [trace]);
+  const tradeMarkers = useMemo(() => readTradeMarkers(receipt, trace), [receipt, trace]);
   return (
     <>
       <EquityCurveChart series={equitySeries} />
-      <PriceWithTradesChart series={priceSeries} markers={tradeMarkers} />
+      <PriceWithTradesChart series={priceSeries} markers={tradeMarkers} fills={fills}
+        visibleRange={visibleRange} onVisibleRangeChange={onVisibleRangeChange}
+        onSelectBar={(_, index) => onSelectBar(readBarTs(trace[index], index))} />
     </>
   );
 });
@@ -2403,6 +2407,11 @@ function ResultPanel({
   canLoadAnalytics,
   onLoadAnalytics,
 }: ResultPanelProps): JSX.Element {
+  const [zoom, setZoom] = useState<{ trace: TraceBar[]; range: VisibleRange } | null>(null);
+  const visible = zoom?.trace === trace ? zoom.range : null;
+  const changeRange = useCallback((range: VisibleRange | null) => {
+    setZoom(range ? { trace, range } : null);
+  }, [trace]);
   const fillBars = useMemo(
     () =>
       fills.status === "ready"
@@ -2526,6 +2535,12 @@ function ResultPanel({
       label: "Fee (bps)",
       value: formatMetric(receipt.fee_bps),
       testId: "research-result-context-fee",
+    },
+    {
+      label: "Price chart bars",
+      value: trace.length === 0 ? "unavailable"
+        : (visible?.startIndex ?? 0) + "–" + (visible?.endIndex ?? trace.length - 1),
+      testId: "research-result-context-zoom",
     },
     {
       label: "Historical data window",
@@ -2711,7 +2726,8 @@ function ResultPanel({
         canLoad={canLoadAnalytics}
         onLoad={onLoadAnalytics}
       />
-      <ResultCharts receipt={receipt} trace={trace} />
+      <ResultCharts receipt={receipt} trace={trace} fills={fills.status === "ready" ? fills.byBar : undefined}
+        visibleRange={visible} onVisibleRangeChange={changeRange} onSelectBar={onSelectBar} />
       <div className="kbot-research__trace" data-testid="research-trace">
         <div className="kbot-research__trace-head">
           <h2 className="kbot-research__trace-title">Trace</h2>
@@ -2722,6 +2738,7 @@ function ResultPanel({
         </div>
         <TraceList
           trace={trace}
+          selectedIndex={selectedIndex}
           selectedBarTs={selectedBarTs}
           onSelectBar={onSelectBar}
         />
@@ -3525,6 +3542,7 @@ function AnalyticsPanel({ load, canLoad, onLoad }: AnalyticsPanelProps): JSX.Ele
 
 type TraceListProps = {
   trace: TraceBar[];
+  selectedIndex: number;
   selectedBarTs: string | null;
   onSelectBar: (barTs: string) => void;
 };
@@ -3538,6 +3556,7 @@ type TraceListProps = {
  */
 function TraceList({
   trace,
+  selectedIndex,
   selectedBarTs,
   onSelectBar,
 }: TraceListProps): JSX.Element {
@@ -3570,6 +3589,16 @@ function TraceList({
     }
     return undefined;
   }, []);
+
+  useLayoutEffect(() => {
+    const node = scrollRef.current;
+    if (!node || selectedIndex < 0) return;
+    const top = selectedIndex * rowHeight;
+    if (top < node.scrollTop || top + rowHeight > node.scrollTop + viewportHeight) {
+      node.scrollTop = Math.max(0, top - Math.floor(viewportHeight / 2));
+      setScrollTop(node.scrollTop);
+    }
+  }, [selectedIndex, rowHeight, viewportHeight]);
 
   const visibleCount = Math.max(
     1,

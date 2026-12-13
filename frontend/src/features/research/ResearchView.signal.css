@@ -1197,3 +1197,21 @@
     font-size: var(--font-size-xs);
   }
 }
+
+.kbot-research__zoom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+.kbot-research__zoom label {
+  display: grid;
+  flex: 1 1 9rem;
+  gap: var(--space-1);
+}
+.kbot-research__zoom input { width: 100%; accent-color: var(--accent); }
+.kbot-research__zoom button { white-space: normal; overflow-wrap: anywhere; }
+.kbot-research__price-trades-marker { cursor: pointer; }
+.kbot-research__price-trades-marker:focus-visible { outline: 2px solid var(--focus-ring); }

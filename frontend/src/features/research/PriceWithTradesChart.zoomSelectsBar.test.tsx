@@ -1,6 +1,7 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
-import { PriceWithTradesChart, type TradeMarker } from "./PriceWithTradesChart";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { ResearchView, type ResearchClient } from "./ResearchView";
+import { PriceWithTradesChart, readPriceSeries, type TradeMarker } from "./PriceWithTradesChart";
 
 afterEach(cleanup);
 
@@ -24,4 +25,66 @@ it("batches hollow and filled diamonds separately at dense resolutions", () => {
     seen.push(...stamps);
   }
   expect(seen.sort((a, b) => a - b)).toEqual(series.map(point => point.barTs));
+});
+
+it("zooms inclusive bar indices, selects original signals and resets the chart", () => {
+  const series = Array.from({ length: 20 }, (_, index) => ({ index, barTs: 1000 + index, close: 10 + index }));
+  const markers: TradeMarker[] = [2, 11].map(i => ({ ...series[i], side: "buy", source: "trace.target" }));
+  const onSelectBar = vi.fn();
+  render(<PriceWithTradesChart series={series} markers={markers} onSelectBar={onSelectBar} />);
+  fireEvent.change(screen.getByLabelText("Start bar"), { target: { value: "10" } });
+  fireEvent.change(screen.getByLabelText("End bar"), { target: { value: "12" } });
+  const points = screen.getByTestId("research-price-with-trades-line").getAttribute("points")!.split(" ");
+  expect(points).toHaveLength(3);
+  expect(points[0]).toMatch(/^52\.00,/);
+  expect(points[2]).toMatch(/^628\.00,/);
+  const signal = screen.getByTestId("research-price-trade-marker-buy");
+  fireEvent.keyDown(signal, { key: "Enter" });
+  expect(onSelectBar).toHaveBeenLastCalledWith(1011, 11);
+  fireEvent.click(signal);
+  expect(onSelectBar).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: "Reset zoom" }));
+  expect(screen.getAllByTestId("research-price-trade-marker-buy")).toHaveLength(2);
+});
+
+it("opens an offscreen input, echoes the range and plots actual fills only on demand", async () => {
+  const getFills = vi.fn().mockResolvedValue({ fills: {
+    "1901": [
+      { side: "buy", price: "100.05", qty: "4", fee: "1", is_stop: false },
+      { side: "sell", price: "77.77", qty: "4", fee: "1", is_stop: true },
+    ],
+  } });
+  const client: ResearchClient = {
+    submitRun: vi.fn(), getJob: vi.fn(), cancelJob: vi.fn(), getResultDownload: vi.fn(), getFills,
+    getResult: async () => ({
+      legacy_receipt: {},
+      trace: Array.from({ length: 1000 }, (_, index) => ({
+        bar_ts: 1000 + index, input: { close: 100 }, target: { reason: index === 900 ? "entry" : "flat" },
+        conditions: [],
+      })),
+    }),
+  };
+  render(<ResearchView client={client} openedJob={{ id: "zoom" }} />);
+  const trace = await screen.findByTestId("research-trace-scroll");
+  fireEvent.change(screen.getByLabelText("Start bar"), { target: { value: "899" } });
+  expect(screen.getByTestId("research-result-context").textContent).toContain("899–999");
+  expect(getFills).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("research-price-trade-marker-buy"));
+  expect(trace.scrollTop).toBeGreaterThan(0);
+  expect(within(trace).getByRole("button", { name: "1900" })).toBeDefined();
+  const stop = await screen.findByTestId("research-price-fill-stop");
+  expect(stop.textContent).toContain("77.77");
+  expect(screen.getByTestId("research-price-fill-buy").textContent).toContain("100.05");
+  fireEvent.keyDown(stop, { key: "Enter" });
+  expect(screen.getByTestId("research-bar-detail").textContent).toContain("77.77");
+  fireEvent.change(screen.getByLabelText("End bar"), { target: { value: "900" } });
+  expect(screen.queryByTestId("research-price-fill-stop")).toBeNull();
+  expect(getFills).toHaveBeenCalledTimes(1);
+});
+
+it("never treats the fallback x index as an execution timestamp", () => {
+  const fills = { "1": [{ side: "buy" as const, price: "10", qty: "1", fee: "0", is_stop: false }] };
+  const series = readPriceSeries([{ input: { close: 10 } }, { input: { close: 11 } }]);
+  render(<PriceWithTradesChart series={series} markers={[]} fills={fills} />);
+  expect(screen.queryByTestId("research-price-fill-buy")).toBeNull();
 });
