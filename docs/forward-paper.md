@@ -51,6 +51,26 @@ isolated collateral after carrying charges. Observed value includes unrealized m
 Free cash excludes both collateral and borrowed proceeds. Freezes still permit funding,
 stops, liquidation and buy-to-cover exits. Liquidation permanently closes this account.
 
+## Review a forward revision
+
+In **Strategies**, open the saved revision and check **Before this paper run**.
+Review the same five rows in **Forward paper account** before entering your
+starting data. The block reasons describe a manual account. Submit a fresh
+observation to advance it, even for protective exits.
+
+- For a grid, choose one market. Read each buy → sell pair with its share
+  of the starting cash budget. Candle limits require a move through the
+  price. A depth grid instead needs eligible recorded bids and asks.
+- A basket uses one shared wallet. Check the signal pair and the target of
+  each asset, including any cash reserve. Drift is in percentage points.
+- A borrowed short needs borrow rates. A perpetual needs funding rates.
+  The stop uses the mark price. It sits above entry for a short and below
+  entry for a long. Liquidation can occur first.
+
+Check an unknown field against the saved execution terms. The review
+does not establish eligibility or guarantee a fill. See
+[ADR 1115](adr/1115-forward-plan-review.md).
+
 ## Workstation
 
 In Strategies, open the exact saved grid, basket or margin revision and validate it.

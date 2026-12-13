@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { SpotSummary } from "../paper/RunSummary";
 import { getCsrf } from "../../session";
 import type { Kind, Result } from "./GridReplay";
 import { StartingFields } from "./StartingFields";
@@ -43,6 +44,8 @@ export function ForwardAccount({ revision, kind, render, pack }: {
   revision: string; kind: Kind; render: (result: Result) => ReactNode;
 }) {
   const shape=inputShape(pack,kind);
+  const review = pack?.schema_version === 1.1 && pack.execution && typeof pack.execution === "object" &&
+    Object.hasOwn(pack.execution,kind) ? JSON.stringify(pack) : undefined;
   const [setup,setSetup]=useState(false);
   const [account, setAccount] = useState<Account | null>(null);
   const [raw, setRaw] = useState("");
@@ -109,6 +112,7 @@ export function ForwardAccount({ revision, kind, render, pack }: {
 
   return <details className="kbot-forward">
     <summary>Forward paper account</summary>
+    {!account && <SpotSummary bytes={review}/>}
     <p>This revision has its own local balance. It advances only when you submit data. Check the source yourself.
       Even protective exits need your next observation. Check holdings in Paper risk.</p>
     <button type="button" className={button} disabled={busy} onClick={() => apply("read")}>Read account</button>
