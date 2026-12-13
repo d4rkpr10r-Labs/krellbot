@@ -638,6 +638,21 @@ def _replay(
 # ---- datasets ----------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class ReplayInputs:
+    """A validated paper replay window. Earlier candles supply indicator history only."""
+
+    venue: str
+    pair: str
+    pack: dict
+    pack_sha256: str
+    data_manifest_sha256: str
+    candles: list[Candle]
+    start: int
+    starting_cash: Decimal
+    fee_bps: int
+
+
 @dataclass
 class _Dataset:
     path: Path
@@ -1076,21 +1091,6 @@ def _unavailable(body: dict, code: str, *, refusal_code: str | None = None) -> d
     body["status"] = STATUS_UNAVAILABLE
     body["unavailable"] = {"code": code, "message": UNAVAILABLE_MESSAGES[code], "refusal_code": refusal_code}
     return body
-
-
-@dataclass(frozen=True)
-class ReplayInputs:
-    """A validated paper replay window. Earlier candles supply indicator history only."""
-
-    venue: str
-    pair: str
-    pack: dict
-    pack_sha256: str
-    data_manifest_sha256: str
-    candles: list[Candle]
-    start: int
-    starting_cash: Decimal
-    fee_bps: int
 
 
 def project_replay_compare(
