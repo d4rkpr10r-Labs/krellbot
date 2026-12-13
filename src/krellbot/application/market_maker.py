@@ -92,12 +92,17 @@ def simulate(home, plan):
         return _execute(plan, _window(home, plan), _fee_bps_for(plan["venue"]))
 
 
-def _execute(plan, rows, fee_bps):
+def _execute(plan, rows, fee_bps, *, continuing=None, gap=False):
     fee_rate = Decimal(fee_bps) / 10000
     cash, inventory = Decimal(plan["cash"]), Decimal(plan["inventory"])
     cap, lot = Decimal(plan["max_inventory"]), Decimal(plan["quantity"])
     next_id = 0
     orders: dict[str, Quote] = {}
+    if continuing:
+        cash, inventory = Decimal(continuing["cash"]), Decimal(continuing["inventory"])
+        next_id = continuing["next_id"]
+        for o in continuing["orders"]:
+            orders[o["side"]] = Quote(o["number"], o["opened"], o["side"], Decimal(o["price"]), Decimal(o["left"]))
     events, fills, ledger = [], [], []
 
     def event(order, status, reason):
@@ -122,6 +127,9 @@ def _execute(plan, rows, fee_bps):
         frozen = sequence in plan["frozen"]
         book = row["sample"]
         target = {"buy": Decimal(book["bids"][0][0]), "sell": Decimal(book["asks"][0][0])}
+        if gap:
+            cancel("buy", "gap")
+            cancel("sell", "gap")
         if frozen:
             cancel("buy", "frozen")
         for side, order in list(orders.items()):
@@ -151,14 +159,14 @@ def _execute(plan, rows, fee_bps):
                     del orders[side]
         for side, order in list(orders.items()):
             moved = abs(order.price - target[side])
-            if sequence == plan["last"]:
+            if continuing is None and sequence == plan["last"]:
                 cancel(side, "end")
             elif sequence - order.opened >= plan["lifetime"]:
                 cancel(side, "expired")
             elif moved and moved * 10000 >= order.price * plan["reprice_bps"]:
                 cancel(side, "reprice")
 
-        if sequence < plan["last"]:
+        if continuing is not None or sequence < plan["last"]:
             for side, price in target.items():
                 if side in orders or (side == "buy" and frozen):
                     continue
@@ -190,6 +198,16 @@ def _execute(plan, rows, fee_bps):
                 "equity_at_bid": _text(cash + inventory * target["buy"]),
             }
         )
+    if continuing is not None:
+        return {
+            **ledger[-1],
+            "events": events,
+            "fills": fills,
+            "next_id": next_id,
+            "orders": [
+                {**vars(order), "price": _text(order.price), "left": _text(order.left)} for order in orders.values()
+            ],
+        }
     receipt = {
         "model": "maker_cross_v1",
         "mode": "paper_replay",

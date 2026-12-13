@@ -175,10 +175,13 @@ def _pool(row):
 
 
 def pools(home):
+    from krellbot.application.forward_maker import maker_pools
+
     root = _root(home)
-    if not root.exists():
-        return []
-    return [_pool(_load(path)[0]) for path in sorted(root.iterdir()) if path.suffix == ".json"]
+    accounts = maker_pools(home)
+    if root.exists():
+        accounts.extend(_pool(_load(path)[0]) for path in sorted(root.iterdir()) if path.suffix == ".json")
+    return accounts
 
 
 def valuation(pool, now_ms, age):
@@ -193,7 +196,11 @@ def valuation(pool, now_ms, age):
     )
     for position in pool["positions"]:
         position["valuation"] = {
-            "source": "submitted_mark" if pool["pool_id"].startswith("forward:margin:") else "submitted_close",
+            "source": "spot_bid"
+            if pool["pool_id"].startswith("forward:maker:")
+            else "submitted_mark"
+            if pool["pool_id"].startswith("forward:margin:")
+            else "submitted_close",
             "state": state,
             "observed_ms": stamp,
             "price": position["price"] if state == "fresh" else None,
@@ -220,11 +227,10 @@ def _view(row, receipt):
     }
 
 
-def _safe_before_entries(home, candidate):
+def safe_pool(home, pool):
     if not global_loss.enabled(home):
         return True
     try:
-        pool = _pool(candidate)
         report = global_loss.report(home, candidate=pool)
         age_ms = time.time_ns() // 1000000 - pool["observed_ms"]
         if pool["currency"] in report["limits"] and not 0 <= age_ms < report["max_age_seconds"] * 1000:
@@ -304,7 +310,7 @@ def command(home, revision, body, snapshot):
             if action == "start" and not allowed:
                 raise Conflict
             if action == "advance" and (
-                not allowed or row["close_at"] is not None or not _safe_before_entries(home, reductions)
+                not allowed or row["close_at"] is not None or not safe_pool(home, _pool(reductions))
             ):
                 row = reductions
             if action != "start" and row["result"]["fills"][: len(prior)] != prior:
