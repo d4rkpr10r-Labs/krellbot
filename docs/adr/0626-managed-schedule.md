@@ -22,8 +22,9 @@ current caps. A fresh arm starting flat still gets its own budget under
 [ADR 1001](1001-recurring-paper-orders.md). Preserve the first fill time,
 weighted basis and completed target count where recorded. The new revision
 supplies the interval and holding duration. An entry level outside a shorter
-ladder starts at its first level. Revalidate the resting stop independently.
-No waiting bid transfers.
+ladder starts at its first level. Once a partial sale has executed, the
+remaining position cannot grow even if the revised target list is shorter
+or removed. Revalidate the resting stop independently. No waiting bid transfers.
 
 ## Consequences and reversal
 
