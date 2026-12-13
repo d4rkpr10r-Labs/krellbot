@@ -35,7 +35,12 @@ def test_research_benchmark_pairs_and_quantiles():
 
 def test_research_benchmark_detects_changed_or_reordered_results():
     assert digest([1, 2]) != digest([2, 1])
-    baseline = {"machine_sha256": "a", "workload": "case", "runs": samples()}
+    baseline = {
+        "machine": {"arch": "A"},
+        "machine_sha256": digest({"arch": "A"}),
+        "workload": "case",
+        "runs": samples(),
+    }
     for field in ("ordered_event_sha256", "final_ledger_sha256", "receipt_sha256", "fills_sha256"):
         changed = deepcopy(baseline)
         changed["runs"][0][field] = "0" * 64
@@ -53,10 +58,10 @@ def test_research_benchmark_detects_changed_or_reordered_results():
 
 
 def test_full_research_gate_both_populations_scroll_and_detail():
-    base = {"machine_sha256": "a", "workload": "case", "runs": samples()}
+    base = {"machine": {"arch": "A"}, "machine_sha256": digest({"arch": "A"}), "workload": "case", "runs": samples()}
     fast = deepcopy(base)
     for row in fast["runs"]:
-        row["run_ms"] *= 0.75
+        row["run_ms"] = int(row["run_ms"] * 0.75)
     verify(fast, base)
     for key, message in (
         ("run_ms", "25%"),
@@ -81,3 +86,17 @@ def test_research_smoke_same_runner_both_sides():
     assert "github.event.pull_request.base.sha" in source
     assert source.count("python -m bench.runner") == 2
     assert '--against "$RUNNER_TEMP/control.json"' in source
+
+
+@pytest.mark.parametrize("invalid", [-1, float("nan"), float("inf"), True])
+def test_invalid_timing_cannot_appear_faster(invalid):
+    bad = samples()
+    bad[4]["run_ms"] = invalid
+    with pytest.raises(ValueError, match="Invalid run_ms"):
+        summary(bad)
+
+
+def test_rejects_mismatched_machine_metadata():
+    base = {"machine": {"arch": "A"}, "machine_sha256": digest({"arch": "A"}), "workload": "case", "runs": samples()}
+    with pytest.raises(ValueError, match="machine"):
+        verify(dict(base, machine={"arch": "B"}), base, smoke=True)

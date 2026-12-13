@@ -42,6 +42,10 @@ def summary(runs):
     from math import ceil
     from statistics import median
 
+    for row in runs:
+        for key in ("run_ms", "bottom_ms", "middle_ms", "detail_ms"):
+            if type(row[key]) is not int or row[key] < 0:
+                raise ValueError(f"Invalid {key}")
     n = len(runs) // 2
     if not n or [(row["pair"], row["state"]) for row in runs] != [
         (i, state) for i in range(n) for state in ("cold", "warm")
@@ -73,6 +77,9 @@ def matching_evidence(runs):
 
 
 def verify(candidate, baseline, *, smoke=False):
+    for result in (candidate, baseline):
+        if not result.get("machine") or digest(result["machine"]) != result["machine_sha256"]:
+            raise ValueError("Invalid machine fingerprint")
     for key in ("workload", "machine_sha256"):
         if not baseline[key] or candidate[key] != baseline[key]:
             raise ValueError(f"Cannot compare different {key}")

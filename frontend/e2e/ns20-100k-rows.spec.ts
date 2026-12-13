@@ -161,7 +161,7 @@ async function inspect(page: Page, guard: ConsoleGuard, state: string, pair: num
 
   const scrollContainer = page.getByTestId("research-trace-scroll");
   // The first bar's button is mounted initially.
-  const firstLabel = page
+  const firstLabel = await page
     .locator('[data-testid="research-trace-scroll"] button')
     .first()
     .innerText();
@@ -211,6 +211,13 @@ async function inspect(page: Page, guard: ConsoleGuard, state: string, pair: num
   expect(middleButtons.length).toBeGreaterThan(0);
   const middleElapsed = Date.now() - middleStart;
   console.log(`[ns20-100k-rows] middle elapsed_ms=${middleElapsed}`);
+
+  // Check the actual rows, outside the timers. A stale window can contain
+  // buttons even if its scroll position has changed.
+  const barLabel = (index: number) => String(1_700_000_000_000 + 3_600_000 * index);
+  expect(firstLabel).toBe(barLabel(0));
+  expect(lastLabel).toBe(barLabel(99_999));
+  expect(middleButtons).toContain(barLabel(50_000));
 
   const detailStart = Date.now();
   // Click the first middle button and assert the detail appears.
