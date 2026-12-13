@@ -19,6 +19,21 @@ uses 30 cold starts and 30 warm repeats. The input is the NS20 seed,
 100,000 synthetic hourly bars, SMA(2), Kraken SUIUSD and 10 basis points.
 This is simulation timing only. The result omits home paths and job IDs.
 
+## Recorded control
+
+[Baseline](baseline.json) contains every serial v2 observation on the
+shared Cloud computer. The application under test was 19cf7ca. Each
+population has 30 samples. The raw records include the machine fingerprint.
+These timings describe this machine under shared load. They cannot
+establish the fixed self-hosted runner's release gate.
+
+| Submission | Median visible | Median bottom | Median middle | p95 detail |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 41,418.0 ms | 832.0 ms | 419.0 ms | 4,368 ms |
+| Warm | 40,706.0 ms | 502.5 ms | 432.0 ms | 4,568 ms |
+
+## Interpreting the results
+
 Read the cold and warm summaries separately. Each row contains the time to
 visible result, bottom and middle scroll checks and time from selecting
 the middle row to its own visible detail. Workload v2 measures navigation
