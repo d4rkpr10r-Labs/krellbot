@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ResearchView, type ResearchClient } from "./ResearchView";
 import { PriceWithTradesChart, readPriceSeries, type TradeMarker } from "./PriceWithTradesChart";
@@ -107,4 +107,34 @@ it("keeps an undated decision separate from the same numeric timestamp", async (
   expect(screen.getByTestId("research-bar-detail").textContent).toContain("close: 77");
   const scroll = screen.getByTestId("research-trace-scroll");
   expect(within(scroll).getAllByRole("button", { pressed: true })).toHaveLength(1);
+});
+
+it("keeps a trace selection stable when delayed fill markers arrive, until the overlay is requested", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const getFills = vi.fn(async () => {
+    await pending;
+    return { fills: { "3000": [
+      { side: "buy" as const, price: "100.05", qty: "1", fee: "0", is_stop: false },
+    ] } };
+  });
+  const client: ResearchClient = {
+    submitRun: vi.fn(), getJob: vi.fn(), cancelJob: vi.fn(), getResultDownload: vi.fn(), getFills,
+    getResult: async () => ({
+      legacy_receipt: {},
+      trace: [1000, 2000, 3000].map(bar_ts => ({
+        bar_ts, input: { close: 100 }, target: { reason: bar_ts === 2000 ? "entry" : "flat" }, conditions: [],
+      })),
+    }),
+  };
+  render(<ResearchView client={client} openedJob={{ id: "delayed" }} />);
+  const trace = await screen.findByTestId("research-trace-scroll");
+  fireEvent.click(within(trace).getByRole("button", { name: "1000" }));
+  const before = screen.getByTestId("research-result").textContent;
+  expect(getFills).toHaveBeenCalledTimes(1);
+  await act(async () => { release(); await pending; });
+  expect(screen.getByTestId("research-result").textContent).toBe(before);
+  fireEvent.click(screen.getByRole("button", { name: "Show fill markers" }));
+  expect(screen.getByTestId("research-price-fill-buy").textContent).toContain("100.05");
+  expect(getFills).toHaveBeenCalledTimes(1);
 });

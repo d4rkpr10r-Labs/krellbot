@@ -17,7 +17,10 @@ or focus it and press Enter to open the original trace row. In dense
 ranges the marker slider and **Open bar** button reach even overlapping
 events. **Reset zoom** restores the entire price series.
 
-Selecting a bar loads the run's recorded fills when available. Squares mark
+Selecting a trace bar loads the run's recorded fills for bar detail.
+Choose **Show fill markers** to plot them. Opening a marker in the chart
+also enables this overlay. **Hide fill markers** restores the signal and
+receipt view without changing the selected bar. Squares mark
 the simulated fill price on the execution bar. Outlined squares mark stop
 sales. Missing fill data stays unavailable. The chart never infers a fill
 from an entry signal or uses an array index as an execution timestamp.

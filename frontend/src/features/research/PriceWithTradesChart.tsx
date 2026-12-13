@@ -347,7 +347,7 @@ export function PriceWithTradesChart({
           {onSelectBar && <MarkerNavigator key={startIndex + "-" + endIndex} markers={events} open={onSelectBar} />}
           <p className="kbot-research__price-trades-source">
             {fills ? "Squares mark simulated fills at their recorded prices. Outlined squares mark stops."
-              : "Fill markers unavailable. Select a bar to check this run for fills."}
+              : "Open a chart marker or select a trace bar and choose Show fill markers to check simulated fills."}
           </p>
         </>
       )}
