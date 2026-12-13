@@ -101,3 +101,9 @@ def test_boolean_is_not_a_sample_ordinal():
     output["runs"][0]["sample"] = False
     with pytest.raises(ValueError, match="sample order"):
         validate(output)
+
+
+def test_measured_spot_tape_report_matches_published_workload():
+    measured = json.loads((FIXTURES / "report.json").read_bytes())
+    validate(measured)
+    assert len(measured["revision"]) == 40
