@@ -48,6 +48,23 @@ class Installment:
         }
 
 
+def previous_installment(wallet: dict, records: list[dict], arm_id: str) -> dict:
+    """The wallet owns committed spending. The journal advances the clock on skipped slots."""
+    previous = dict(wallet.get(arm_id, {}))
+    for tick in reversed(records):
+        detail = tick.get("detail")
+        if tick.get("kind") != "tick" or not isinstance(detail, dict) or detail.get("mode") != "paper":
+            continue
+        slot = detail.get("installment")
+        if not isinstance(slot, dict) or slot.get("arm_id") != arm_id:
+            continue
+        if slot["bar_ms"] > previous.get("bar_ms", -1):
+            previous.setdefault("anchor_ms", slot["anchor_ms"])
+            previous["bar_ms"] = slot["bar_ms"]
+        break
+    return previous
+
+
 def installment(armed, pack: dict, prior: dict, *, bar_ts: int, owned: Decimal, blocked: str | None) -> Installment:
     schedule = pack["execution"]["budget_schedule"]
     period = schedule["every_bars"] * TF_MS[pack["timeframe"]]

@@ -237,7 +237,6 @@ class PaperVenue:
         self._validate_transport = validate_transport
         self._clock = clock
         self._timeframe_for_pair = timeframe_for_pair
-        self._installment: Installment | None = None
         self._state = self._load_state()
         self._cursor_migration_pending = False
         cursors = self._state.setdefault("last_applied_ts_by_pair", {})
@@ -268,21 +267,6 @@ class PaperVenue:
         self._apply_triggered_stops()
         return _to_truth(self._state)
 
-    def last_installment(self, arm_id: str) -> dict:
-        return dict(self._state.get("installments", {}).get(arm_id, {}))
-
-    def prepare_installment(self, order: Installment, coid: str) -> None:
-        order.coid = coid
-        self._installment = order
-
-    def finish_installment(self, order: Installment, refusal: str | None) -> dict:
-        self._installment = None
-        receipt = order.finish(refusal)
-        if order.reason not in {"already_processed", "filled"}:
-            self._state.setdefault("installments", {})[order.arm_id] = receipt
-            self._persist()
-        return receipt
-
     def place_entry_with_stop(
         self,
         coid: str,
@@ -290,6 +274,7 @@ class PaperVenue:
         stop: Decimal,
         *,
         pair: str,
+        order: Installment | None = None,
     ) -> OrderRef:
         existing = self.order_by_coid(coid)
         if existing is not None:
@@ -338,7 +323,6 @@ class PaperVenue:
         available = self._state["balances"].get(quote, Decimal(0))
         if notional + fee > available:
             raise InsufficientQuoteCash("paper: insufficient quote cash for execution price and fee")
-        order = self._installment
         protected = qty
         if order is not None:
             if (coid, pair) != (order.coid, order.pair) or not order.ready or notional + fee > order.budget:
@@ -855,7 +839,12 @@ def _to_truth(state: dict) -> Truth:
                 order_coid=(str(f["order_coid"]) if f.get("order_coid") else None),
             )
         )
-    return Truth(balances=balances, open_orders=orders, recent_fills=fills)
+    return Truth(
+        balances=balances,
+        open_orders=orders,
+        recent_fills=fills,
+        installments={key: dict(value) for key, value in state.get("installments", {}).items()},
+    )
 
 
 def _now_seconds() -> float:

@@ -75,7 +75,7 @@ from krellbot.application import live_gate
 from krellbot.data.instruments import InstrumentMetadataError
 from krellbot.domain import trace as kb_trace
 from krellbot.execution import obligations as kb_obligations
-from krellbot.execution.recurring import installment
+from krellbot.execution.recurring import Installment, installment, previous_installment
 from krellbot.pack import evaluate as kb_evaluate
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle as Candle
@@ -535,6 +535,7 @@ def _dispatch_place(
     venue_obj: Any,
     identity: dict | None = None,
     track: bool = False,
+    scheduled: Installment | None = None,
 ) -> tuple[str, OrderRef | None]:
     """Commit-before-send dispatch for every ``place_*`` call.
 
@@ -551,6 +552,8 @@ def _dispatch_place(
     about what executed. It is then an obligation until ``order_outcome`` (or
     the operator) settles it, wherever the process stops after the send.
     """
+    if scheduled is not None and mode != "paper":
+        raise ModeError("scheduled orders are paper-only")
     captured: list[OrderRef | None] = [None]
     store = OperationalStore(home / "ops.sqlite")
 
@@ -559,12 +562,15 @@ def _dispatch_place(
             audit_needs_reconcile(store, coid=c)
         payload = json.loads(b)
         kind = str(payload.get("kind", ""))
+        if scheduled is not None:
+            scheduled.coid = c
         if kind == "entry":
             captured[0] = venue_obj.place_entry_with_stop(
                 c,
                 Decimal(str(payload["qty"])),
                 Decimal(str(payload["stop"])),
                 pair=str(payload["pair"]),
+                **({"order": scheduled} if scheduled is not None else {}),
             )
         elif kind == "exit":
             captured[0] = venue_obj.place_exit(c, Decimal(str(payload["qty"])), pair=str(payload["pair"]))
@@ -1249,7 +1255,7 @@ def tick(
                 order = installment(
                     armed,
                     schedule,
-                    venue_obj.last_installment(armed.arm_id),
+                    previous_installment(snap.installments, kb_journal.read_records_lenient(home), armed.arm_id),
                     bar_ts=bar_ts,
                     owned=owned,
                     blocked=(
@@ -1329,8 +1335,6 @@ def tick(
                                 separators=(",", ":"),
                                 sort_keys=True,
                             )
-                            if order is not None:
-                                venue_obj.prepare_installment(order, entry_coid_for_signal)
                             try:
                                 entry_state, entry_ref = _dispatch_place(
                                     home=home,
@@ -1340,6 +1344,7 @@ def tick(
                                     coid=entry_coid_for_signal,
                                     body=entry_body,
                                     venue_obj=venue_obj,
+                                    scheduled=order,
                                 )
                                 if entry_state == "sent":
                                     ref_filled = getattr(entry_ref, "filled_qty", None)
@@ -1604,7 +1609,7 @@ def tick(
 
             if order is not None:
                 refusal = pack_intent_refused.get(armed.pack_id) or entry_skipped.get(ENTRY_SKIPPED_KEY)
-                trace_extra["installment"] = venue_obj.finish_installment(order, refusal)
+                trace_extra["installment"] = order.finish(refusal)
             armed.owned_qty = owned
             _record_tick(
                 journal,

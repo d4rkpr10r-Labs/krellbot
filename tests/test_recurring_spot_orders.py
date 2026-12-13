@@ -145,3 +145,26 @@ def test_paper_cli_accepts_supported_schedules_only(home):
     path.write_text(json.dumps(pack))
     assert cmd_arm(args) == 0
     assert config.load_config(home).armed[0].mode == "paper"
+
+
+def test_dispatch_rejects_scheduled_context_outside_paper(home):
+    from krellbot.run import _dispatch_place
+    from krellbot.storage.outbox import ModeError
+
+    with pytest.raises(ModeError, match="paper-only"):
+        _dispatch_place(
+            home=home, mode="live", venue="kraken", coid="never-send", body="{}", venue_obj=None, scheduled=object()
+        )
+    assert not (home / "ops.sqlite").exists()
+
+
+def test_skipped_bars_only_advance_the_clock_in_the_journal(home, monkeypatch):
+    arm(home, plan(every=2))
+    skipped = step(home, monkeypatch, "8")
+    assert skipped["reason"] == "flat"
+    assert not fixture._wallet(home, "kraken").get("installments")
+    assert step(home, monkeypatch, "8", "10")["reason"] == "not_due"
+    filled = step(home, monkeypatch, "8", "10", "10")
+    assert filled["outcome"] == "filled"
+    assert filled["anchor_ms"] == skipped["anchor_ms"]
+    assert next(iter(fixture._wallet(home, "kraken")["installments"].values())) == filled
