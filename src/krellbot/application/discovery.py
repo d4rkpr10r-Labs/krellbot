@@ -235,6 +235,8 @@ def scan(home, body, *, clock_ms, transport):
 
 def record_move(home, key, now, saved_at):
     from krellbot.application.watch_activity import record_watch_activity
+    from krellbot.predictions.public_http import PredictionReadError
+    from krellbot.run.lock import TickLock
 
     try:
         with _archive(home) as db, localcontext(_discovery_context()):
@@ -242,6 +244,12 @@ def record_move(home, key, now, saved_at):
             if tape is None or row["from_ms"] < saved_at or tape["source"] != PROVIDERS[key[0]] + " public data":
                 return
             books = [{**r["book"], "market_id": key[1], "provider": key[0]} for r in tape["observations"]]
-            record_watch_activity(home, *key, *books)
-    except (sqlite3.Error, OSError, *_MALFORMED):
+            # A watch can be removed or replaced while the provider read is pending.
+            with TickLock(home, "prediction-watchlist") as locked:
+                if locked and any(
+                    watchlist._identity(item) == key and item["saved_at_ms"] == saved_at
+                    for item in watchlist.saved_markets(home)["items"]
+                ):
+                    record_watch_activity(home, *key, *books)
+    except (sqlite3.Error, OSError, PredictionReadError, *_MALFORMED):
         return

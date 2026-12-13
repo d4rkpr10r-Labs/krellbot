@@ -74,7 +74,19 @@ def test_poly_uses_native_book_time_and_never_sends_from_capture(tmp_path, monke
 
 
 @pytest.mark.parametrize(
-    "case", ["scan_only", "resaved", "gap", "terms", "small", "fixture", "identical", "unavailable"]
+    "case",
+    [
+        "scan_only",
+        "resaved",
+        "removed_during_read",
+        "replaced_during_read",
+        "gap",
+        "terms",
+        "small",
+        "fixture",
+        "identical",
+        "unavailable",
+    ],
 )
 def test_only_adjacent_comparable_watched_quotes_count(tmp_path, monkeypatch, case):
     clock = NOW
@@ -84,6 +96,10 @@ def test_only_adjacent_comparable_watched_quotes_count(tmp_path, monkeypatch, ca
         watch(tmp_path)
 
     def read(home, provider, key):
+        if case in ("removed_during_read", "replaced_during_read") and clock > NOW:
+            change_watchlist(home, {"action": "remove", "provider": provider, "market_id": key})
+            if case == "replaced_during_read":
+                watch(home)
         changed = case == "terms" and clock > NOW
         data = kalshi(
             key,
