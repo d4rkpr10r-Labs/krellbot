@@ -105,6 +105,15 @@ function loadPricesFor(params: Params, none: string): string {
   return `Load prices for ${pair}${venue ? ` from ${venue}` : ""}`;
 }
 
+function workstationPhrase(action: string, doing: string, completed: string, subject: string): Phrase {
+  return {
+    doing: doing + " " + subject,
+    done: () => completed + " " + subject,
+    refused: "Couldn't " + action.toLowerCase() + " " + subject,
+    ask: always(action + " " + subject),
+  };
+}
+
 const PHRASES = new Map<string, Phrase>([
   [
     "set_profile",
@@ -261,6 +270,12 @@ const PHRASES = new Map<string, Phrase>([
       refused: "Couldn't read prediction paper runs",
     },
   ],
+  ["watchlist", workstationPhrase("Read", "reading", "Read", "the watchlist")],
+  ["forecasts", workstationPhrase("Read", "reading", "Read", "local forecasts")],
+  ["experiment", workstationPhrase("Inspect", "inspecting", "Inspected", "the experiment record")],
+  ["paper_risk", workstationPhrase("Read", "reading", "Read", "paper risk controls")],
+  ["why_different", workstationPhrase("Compare", "comparing", "Compared", "spot replay and paper results")],
+  ["event_why_different", workstationPhrase("Compare", "comparing", "Compared", "event replay and paper results")],
   [
     "prediction_pack_schema",
     {
@@ -414,6 +429,15 @@ const PARAM_LABELS = new Map<string, string>([
   ["job_id", "Backtest job"],
   ["bar_ts", "Bar time (ms)"],
   ["step_id", "Tour step"],
+  ["manifest", "Experiment record"],
+  ["data", "Original inputs"],
+  ["index", "Bar number starting at zero"],
+  ["recording", "Market recording"],
+  ["strategy", "Event strategy"],
+  ["execution", "Execution model"],
+  ["recording_sha256", "Recording fingerprint"],
+  ["scenario_sha256", "Scenario fingerprint"],
+  ["comparison", "Comparison settings"],
 ]);
 
 /** The heading over a paper-arm card's strategy risk (M39.26). */
