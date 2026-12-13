@@ -155,3 +155,22 @@ def test_freeze_race_after_confirmation(home, fresh_keyring, monkeypatch, action
     response = core.call(tickets.KRELL, action, params, confirm_token=ticket)
     assert not response["ok"] and response["code"] == live_gate.CODE_KILL_SWITCH
     assert not [a for a in config.load_config(home).armed if not a.entries_paused]
+
+
+def test_nested_commit_rechecks_generation_and_preserves_exclusive_lock(home, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    lock = live_gate.home_file_lock
+    monkeypatch.setattr(live_gate, "home_file_lock", lambda *args: lock(*args, timeout=0.1))
+
+    def try_entry():
+        with live_gate.entry_decision(home, 0) as allowed:
+            return allowed
+
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        with live_gate.entry_commit(home, 0):
+            assert try_entry()
+            with pytest.raises(live_gate.EntryFrozen), live_gate.entry_commit(home, 1):
+                pytest.fail("a nested stale generation acquired permission")
+            assert not workers.submit(try_entry).result(timeout=2)
+        assert workers.submit(try_entry).result(timeout=2)
