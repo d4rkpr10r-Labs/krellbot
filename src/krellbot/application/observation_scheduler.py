@@ -175,7 +175,7 @@ class ObservationScheduler:
         with TickLock(self.home, "observation-worker") as locked:
             if not locked:
                 raise BlockingIOError("An observation worker is already active.")
-            report = {"runs": self._check(checks)}
+            report = {"runs": self._check(checks) if checks else []}
             available = {p: min(n, self.windows[p].remaining()) for p, n in captures.items()}
             service = CaptureService(self.home, reader=self._capture, clock_ms=self.clock)
             report["capture"] = service.run_once(available)
