@@ -624,7 +624,7 @@ export function Editor({
   const execution = lastSummary?.pack.execution;
   const replayKind = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
     execution && typeof execution === "object"
-      ? "basket" in execution ? "basket" : "grid" in execution ? "grid" : null
+      ? "margin" in execution ? "margin" : "basket" in execution ? "basket" : "grid" in execution ? "grid" : null
       : null;
   const hasDraft = rawJson.trim() !== "";
   const nextStep = !hasDraft && !lastSummary ? "create"
@@ -981,7 +981,9 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <p className="kbot-strategy-editor__hint">
-                {replayKind === "basket"
+                {replayKind === "margin"
+                  ? "Review isolated margin, carrying costs and liquidation using recorded marks."
+                  : replayKind === "basket"
                   ? "Compare the target weights to the allocation in a shared simulated wallet."
                   : replayKind === "grid"
                   ? "Replay this saved grid against closed bars or a recorded book."
