@@ -19,9 +19,11 @@ Locked rules:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_DOWN, Decimal
 
+from krellbot.data.candles import TF_MS
+from krellbot.domain.protections import Close, assess
 from krellbot.pack.evaluate import run_series
 from krellbot.pack.model import Candle, Target
 
@@ -85,6 +87,8 @@ class LoopState:
     pending: PendingFill | None = None
     trade_count: int = 0
     round_trip_open_qty: Decimal | None = None
+    closed: list[Close] = field(default_factory=list)
+    round_trip_cash: Decimal = ZERO
 
 
 class Backtester:
@@ -107,6 +111,7 @@ class Backtester:
         self.slippage_mult = Decimal(str(slippage_mult))
         self.slip = (Decimal(self.slippage_bps) / TEN_THOUSAND) * self.slippage_mult
         self._targets: tuple[Target, ...] = ()
+        self.protections: list[dict] = []
 
     @property
     def targets(self) -> tuple[Target, ...]:
@@ -164,6 +169,7 @@ class Backtester:
         Bit-identical to per-prefix evaluation because every pack indicator
         is causal (see run_series).
         """
+        self.protections.clear()
         targets = run_series(self.pack, self.candles)
         self._targets = tuple(targets)
         return targets
@@ -223,6 +229,30 @@ class Backtester:
                 state.pending = PendingFill(side="buy", base_price=self.candles[t + 1].open)
             elif target.reason == "exit" and ledger.qty > ZERO and t + 1 < len(self.candles):
                 state.pending = PendingFill(side="sell", base_price=self.candles[t + 1].open, is_stop=False)
+
+        if rules := self.pack.get("risk", {}).get("protections"):
+            for leg in legs:
+                if not leg["qty"]:
+                    continue
+                amount = leg["price"] * leg["qty"]
+                if leg["side"] == "buy":
+                    state.round_trip_cash -= amount + leg["fee"]
+                else:
+                    net = state.round_trip_cash + amount - leg["fee"]
+                    state.closed.append(Close(candle.ts_ms, net, leg["is_stop"]))
+                    state.closed = state.closed[-100:]
+                    state.round_trip_cash = ZERO
+            report = assess(
+                rules,
+                state.closed,
+                bar_ms=candle.ts_ms,
+                period_ms=TF_MS[self.pack["timeframe"]],
+                capital=self.starting_cash,
+            )
+            self.protections.append(report)
+            if report["status"] != "clear" and state.pending and state.pending.side == "buy":
+                state.pending = None
+                state.stop_price = None
         return legs
 
     def _stop_out(self, state: LoopState, ledger: Ledger, candle: Candle) -> dict:

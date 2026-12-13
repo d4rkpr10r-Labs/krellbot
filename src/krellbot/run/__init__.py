@@ -1253,6 +1253,20 @@ def tick(
                 venue=venue,
                 now=now,
             )
+            if armed.mode == "paper" and pack.get("risk", {}).get("protections"):
+                from .protections import paper_status
+
+                protections = paper_status(
+                    home,
+                    identity,
+                    pack,
+                    state=loss_updates.get(kb_daily_loss.arm_key(identity)) if loss_states is not None else None,
+                    starting_cash=armed.starting_cash,
+                    bar_ms=bar_ts,
+                    stop_qty=stop_fill_qty,
+                )
+                trace_extra["protections"] = protections
+                loss_refusal = loss_refusal or protections["reason"]
             # Unresolved intents on this venue and mode (or of unknown scope),
             # or an unreadable store, hold new entries. Exits and protection
             # are not gated here.
