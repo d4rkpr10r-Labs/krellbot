@@ -57,3 +57,16 @@
 }
 /* The status region stays mounted so a change of its text is announced. Empty, it leaves the grid and adds no gap. */
 .kbot-grid-replay > [role="status"]:empty { position: absolute; }
+
+.kbot-observation {
+  min-width: 0;
+  border: 1px solid var(--line);
+  margin-inline: 0;
+}
+.kbot-observation legend { max-width: 100%; }
+.kbot-observation__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: 8px;
+}
+.kbot-observation input { padding-inline: 8px; }

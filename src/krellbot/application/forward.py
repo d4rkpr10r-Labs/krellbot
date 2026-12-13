@@ -477,14 +477,32 @@ def _status(body, pool) -> str:
     return "closing" if pool["positions"] else "closed"
 
 
+def _next_input(tape, stamp):
+    """The next bar opens at the previous close. The request cannot choose this schedule."""
+    due = None
+    if terms := tape.get("instrument"):
+        period = terms["rate_period_bars"] * TF_MS[tape["timeframe"]]
+        due = stamp >= terms["first_rate_ms"] and (stamp - terms["first_rate_ms"]) % period == 0
+    return {
+        "venue": tape["venue"],
+        "pairs": sorted(tape["series"]) if "series" in tape else [tape["pair"]],
+        "timeframe": tape["timeframe"],
+        "open_ms": stamp,
+        "rate_due": due,
+    }
+
+
 def _view(head, body, result):
     tape = body["tape"]
     last = _last(tape)
+    period = TF_MS[tape["timeframe"]]
+    status = _status(body, head["pool"])
     return {
         "revision_id": head["revision_id"],
-        "status": _status(body, head["pool"]),
+        "status": status,
         "receipt": head["receipt"],
-        "next_close_ms": last + 2 * TF_MS[tape["timeframe"]],
+        "next_close_ms": last + 2 * period,
+        "next_input": None if status == "closed" else _next_input(tape, last + period),
         "blocked": bool(body["frozen_ms"]) and body["frozen_ms"][-1] == last,
         "result": {**result, "mode": "forward_paper"},
     }
