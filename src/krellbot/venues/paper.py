@@ -292,6 +292,8 @@ class PaperVenue:
         pair: str,
         order: Installment | None = None,
     ) -> OrderRef:
+        if order is not None and self.venue in PUBLIC_MARKETS:
+            raise ValueError("paper: single-entry spot terms only")
         existing = self.order_by_coid(coid)
         if existing is not None:
             return OrderRef(
@@ -438,6 +440,8 @@ class PaperVenue:
         return _quantize(last_close * (Decimal(1) - self._slip), self.rules(pair).price_decimals)
 
     def place_exit(self, coid: str, qty: Decimal, *, pair: str, order: Installment | None = None) -> OrderRef:
+        if order is not None and self.venue in PUBLIC_MARKETS:
+            raise ValueError("paper: single-entry spot terms only")
         rules = self.rules(pair)
         last_close = self._last_close_for(pair)
         if last_close is None:
