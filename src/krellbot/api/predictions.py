@@ -446,6 +446,7 @@ def register(app: FastAPI) -> None:
         except (ValueError, ArithmeticError):
             return _error(PredictionReadError(409, "unverified_holdout", "Unverified holdout."))
 
-    from krellbot.api import joint
+    from krellbot.api import joint, studies
 
     joint.register(app)
+    studies.register(app)

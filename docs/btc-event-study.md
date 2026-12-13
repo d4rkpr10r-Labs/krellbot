@@ -52,9 +52,17 @@ Prepare a UTF-8 JSON array of the original cases described above in
 recordings. Use the same application version, Python major and minor
 versions and dependency lock on the checking machine.
 
-The study transfer service accepts four explicit operations. Export takes
-the bytes of the cases. Inspect takes a draft alone. Verify and rerun
-each take both files. Rerun also takes a zero-based case index.
+Open **Markets → Frozen BTC studies**.
+
+1. To share a study, select **Local study cases JSON**, choose
+   **Create study draft**, then **Download study**.
+2. To read a received draft, select **Study evidence JSON** and choose
+   **Inspect study draft**. This step leaves the study unverified.
+3. Attach the original cases to **Local study cases JSON** and choose
+   **Verify full study**. Keep the original order.
+4. To investigate a disputed result, choose the indicated **Study
+   decision** and **Replay selected decision**. Review the draft and
+   local replay for each alternative, including skips and fees.
 
 Export computes the study and returns a new draft. The draft contains input hashes, effect labels,
 timestamps, simulated prices, fills, fees, positions, balances, payouts
@@ -69,11 +77,17 @@ means all three alternatives reproduced each decision and the full study
 digest, including its aggregate scores. This cannot establish authenticity,
 forecast quality or permission to trade.
 
-A mismatch names the zero-based case, alternative and step where available.
-Use that case index in a rerun to replay just the disputed
-decision. Compare the draft and actual local evidence side by side.
-`decision_reproduced` applies only to that case. Missing inputs, mismatches
+The workstation numbers decisions and steps from one. A mismatch
+identifies the first affected case, alternative and step where available.
+A reproduced decision applies only to that case. Missing inputs, mismatches
 and unavailable holdouts prevent verification.
+
+For integrations, POST to `/api/v1/prediction-study/` followed by
+`export`, `inspect`, `verify` or `rerun` with the workstation session and
+CSRF header. Send one UTF-8 JSON header line up to 1,024 bytes with
+`draft_size` and, only for rerun, zero-based `index`. After a newline send
+that many draft bytes followed by the cases file. Export uses no draft.
+Inspection uses no cases. Verification and rerun require both files.
 
 ## Joint v3 paper pack
 
