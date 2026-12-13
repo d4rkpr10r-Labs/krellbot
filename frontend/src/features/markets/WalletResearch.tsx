@@ -1,5 +1,4 @@
 import { useState, type ReactNode } from "react";
-import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import "./WalletResearch.css";
 
@@ -52,7 +51,7 @@ const hash = (v:string) => typeof v==="string" && /^[a-f0-9]{64}$/.test(v);
 const amount = (v:string) => typeof v==="string" && /^\d+(\.\d+)?$/.test(v);
 const validAddress = (v:string) => typeof v==="string" && /^0x[0-9a-fA-F]{40}$/.test(v);
 const moment = (v:number) => Number.isSafeInteger(v) && v>0 && v<=253402300799999;
-const stamp = (ms:number) => plainTime(ms).text;
+const stamp = (ms:number) => new Date(ms).toISOString();
 
 function validWallet(w:Wallet) {
   return validAddress(w.address) && hash(w.history_sha256) && Number.isInteger(w.received)
@@ -74,7 +73,9 @@ function validReport(r:Report, settings:Settings, wallet:Wallet) {
     && Array.isArray(r.receipts) && r.receipts.length===expected.size
     && r.receipts.every(row=>{
       const trade=expected.get(row.trade_sha256);
-      return trade && expected.delete(row.trade_sha256) && trade.side===row.side
+      if (!trade) return false;
+      const earliest = Math.max(trade.timestamp*1000+999,settings.timing==="observed" ? trade.first_seen_ms : 0);
+      return row.eligible_ms===earliest+settings.delay_seconds*1000 && expected.delete(row.trade_sha256) && trade.side===row.side
         && trade.price===row.source_price && trade.size===row.source_quantity && trade.timestamp*1000===row.source_ms
         && ["yes","no",null].includes(row.leg) && moment(row.eligible_ms)
         && (row.book_ms===null || moment(row.book_ms)) && amount(row.filled) && amount(row.fee)

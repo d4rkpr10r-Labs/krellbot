@@ -12,7 +12,7 @@ const observed = Date.now() - 5000;
 const leg = {sha256:hash, asset:"789", side:"BUY", timestamp:Math.floor(observed/1000)-5, first_seen_ms:observed,
   transactionHash:"0x"+hash, conditionId:"0x"+history, price:"0.62",size:"5"};
 
-async function open(wrong = false) {
+async function open(wrong = false, premature = false) {
   const calls: {action:string; address:string}[] = [];
   vi.stubGlobal("fetch",vi.fn(async (path:string, init:RequestInit) => {
     if (!path.includes("prediction-wallets")) return Response.json({items:[], markets:[]});
@@ -25,7 +25,9 @@ async function open(wrong = false) {
     if(path.endsWith("/copy")) return Response.json({basis:"paper_copy_v1",cash_currency:"pUSD",cash:"100",
       fees:"0",position:null, ...body, history_sha256: wrong ? hash : history,recording_sha256:hash,result_sha256:hash,
       receipts:[{trade_sha256:hash,status:"skipped",reason:"no_history",side:"BUY",leg:null,source_ms:leg.timestamp*1000,
-        eligible_ms:observed+1000,book_ms:null,filled:"0",fee:"0",source_price:"0.62",source_quantity:"5"}]});
+        eligible_ms:observed+1000,book_ms:null,filled:"0",fee:"0",source_price:"0.62",source_quantity:"5",
+        ...(premature && {eligible_ms:observed-2000,book_ms:observed-1500,status:"filled",reason:null,leg:"yes",
+          filled:"5",fee:"0.05",fills:[{quantity:"5",price:"0.62",fee:"0.05"}]})}]});
     const refreshed = !body.action || body.action==="refresh";
     return Response.json({version:1,wallets:body.action==="remove" ? [] : [{address,history_sha256:history,
       last_read_ms:refreshed ? observed : null,received:refreshed ? 1 : 0,trades:refreshed ? [leg] : []}]});
@@ -68,8 +70,17 @@ for(const wrong of [false,true]){
       expect(panel.queryByText(/No earlier recording/)).toBeNull();
     } else {
       await panel.findByText(/No earlier recording/);
+      expect(panel.getByText(new RegExp(new Date(observed+1000).toISOString()))).toBeDefined();
       fireEvent.change(panel.getByLabelText("Numeric market ID"),{target:{value:"124"}});
       expect(panel.queryByText(/No earlier recording/)).toBeNull();
     }
   });
 }
+
+it("refuses an otherwise matching fill before first local visibility",async()=>{
+  const {panel}=await open(false,true);
+  fireEvent.change(panel.getByLabelText("Numeric market ID"),{target:{value:"123"}});
+  fireEvent.click(panel.getByRole("button",{name:"Run paper copy"}));
+  await panel.findByText(/Experiment unavailable/);
+  expect(panel.queryByRole("region",{name:"Paper copy results"})).toBeNull();
+});
