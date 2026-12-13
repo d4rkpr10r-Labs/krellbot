@@ -3,7 +3,7 @@ import { useState } from "react";
 type Entry = { bar_ts:number; reason:string; blocked:boolean };
 type Receipt = Entry & {
   signal:string; entry_qty:string; exit_qty:string; stop_qty:string;
-  allocated:string; cap:string; missed_slots:number; deadline_ms:number|null;
+  allocated:string|null; cap:string; carried_cap?:string; carried_allocated?:string; missed_slots:number; deadline_ms:number|null;
 };
 export type Schedule = {
   version:string; identity:string; index:Entry[]; rows:Receipt[];
@@ -15,7 +15,25 @@ type Props = {
 };
 const count = (n:number) => Number.isSafeInteger(n) && n >= 0;
 const stamp = (t:number) => count(t) && t > 0 && t <= 8.64e15;
-const value = (q:string) => typeof q === "string" && /^\d+(\.\d+)?([Ee][+-]?\d{1,2})?$/.test(q) && Number.isFinite(Number(q));
+// Match the receipt reader's 64 fractional digits and two-digit exponent.
+function amount(q:unknown) {
+  const parts = typeof q === "string" && /^(\d{1,64})(?:\.(\d{1,64}))?(?:[Ee]([+-]?\d{1,2}))?$/.exec(q);
+  if (!parts) return null;
+  const decimals = parts[2] ?? "";
+  const scale = 64 + 99 + Number(parts[3] ?? 0) - decimals.length;
+  return BigInt(parts[1]+decimals) * 10n ** BigInt(scale);
+}
+
+function validBudget(row:Receipt) {
+  if (row.reason === "schedule_unknown") return row.allocated === null && row.carried_cap === undefined &&
+    row.carried_allocated === undefined && amount(row.entry_qty) === 0n && amount(row.exit_qty) === 0n;
+  const spent = amount(row.allocated), cap = amount(row.cap);
+  if (spent === null || cap === null) return false;
+  if (row.carried_cap === undefined && row.carried_allocated === undefined) return spent <= cap;
+  const prior = amount(row.carried_allocated), priorCap = amount(row.carried_cap);
+  return prior !== null && priorCap !== null && cap <= priorCap && prior > 0n && prior <= spent &&
+    (spent <= cap || (spent === prior && amount(row.entry_qty) === 0n));
+}
 
 function valid(report:Schedule) {
   return report.version === "1" && /^[a-f0-9]{64}$/.test(report.identity) && count(report.unknown) &&
@@ -26,7 +44,7 @@ function valid(report:Schedule) {
     report.rows.every((r,i) => {
       const point = report.index[report.start+i];
       return r && point && r.bar_ts === point.bar_ts && r.reason === point.reason && r.blocked === point.blocked &&
-        [r.entry_qty,r.exit_qty,r.stop_qty,r.allocated,r.cap].every(value) && Number(r.allocated) <= Number(r.cap) &&
+        [r.entry_qty,r.exit_qty,r.stop_qty,r.cap].every(q => amount(q) !== null) && validBudget(r) &&
         ["entry","exit","warmup","flat"].includes(r.signal) && count(r.missed_slots) &&
         (r.deadline_ms === null || stamp(r.deadline_ms));
     });
@@ -55,7 +73,12 @@ export function ScheduledDecisions({report, expected, start, open}:Props) {
         <p>Signal · {row.signal} · <code>{row.reason}</code></p>
         <p>{rules[row.reason]}</p>
         <p>Bought {row.entry_qty} · Sold by rule {row.exit_qty} · Stop sale {row.stop_qty}</p>
-        <p>Quote budget allocated · {row.allocated} of {row.cap} · Missed slots {row.missed_slots}</p>
+        {row.allocated === null ? <p>Prior allocation unknown · Missed slots {row.missed_slots}</p> :
+          row.carried_cap ? <>
+            <p>Previous cap {row.carried_cap} · Prior allocation {row.carried_allocated}</p>
+            <p>Effective cap {row.cap} · Allocated {row.allocated} · Missed slots {row.missed_slots}</p>
+            <p>The tighter cap applies to new buys. Prior spending is retained and exits remain available.</p>
+          </> : <p>Quote budget allocated · {row.allocated} of {row.cap} · Missed slots {row.missed_slots}</p>}
         {row.deadline_ms !== null && <p>Limit deadline · {new Date(row.deadline_ms).toISOString()}</p>}
       </div>
       <label>Scheduled decision rule

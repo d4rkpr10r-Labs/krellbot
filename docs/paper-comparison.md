@@ -206,6 +206,13 @@ classification describes just one. The same paper gate priority used
 for comparison determines the displayed rule when multiple holds apply.
 An unsupported recorded reason appears as unknown.
 
+Select a refusal marker to see its rule and what to check on that bar,
+even when different positions explain the comparison. If a buy was
+held because the armed file was missing or changed, check the original
+revision. The comparison requires the exact original bytes. Once the
+file can be verified again, `pinned_exits_only` identifies a historical
+hold where the run retained verified exit rules.
+
 For a pack with entry protections, look for **cooldown**,
 **stoploss_guard**, **drawdown_lock** or **low_profit_lock**. The
 inspector names the primary recorded blocker on each side. If both
@@ -228,6 +235,13 @@ A scheduled buy can be blocked while a stop or profit exit sells units.
 If a sale was explicitly held, its blocker takes priority over a buy
 that was not due on the same bar.
 A waiting limit has no fill yet. An expired limit cannot fill later.
+After a restart with a held position, the tighter of the prior and
+current caps can limit new buys. Spending already allocated can exceed
+a newly lowered cap. The schedule preserves that history and does not
+force a sale. If `schedule_unknown` appears, compare the wallet with
+the journal before relying on any prior allocation. The check does
+not authorize a buy. See [ADR 0826](adr/0826-inspecting-carried-refusals.md).
+
 The amounts are paper quantities and quote allocations. They cannot
 establish available market depth.
 

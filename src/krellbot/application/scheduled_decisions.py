@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from krellbot.application.comparison_refusals import PAPER_RULE_HOLDS, RULES, paper_rule_hold
 from krellbot.data import TF_MS
+from krellbot.execution.recurring import previous_installment
 
 _DESCRIPTIONS = {
     **RULES,
@@ -25,6 +26,7 @@ _DESCRIPTIONS = {
     "reconciliation": "Outstanding orders or uncertain ownership prevented this buy. Check open orders and holdings attribution.",
     "protection": "An existing stop or a protection repair prevented a new buy. Check the resting stop and any repair receipts.",
     "protection_mismatch": "The resting stop could not be matched to the owned quantity. Check the stop size against attributed holdings.",
+    "schedule_unknown": "Prior spending could not be verified. Check the wallet and journal receipts for the held position.",
     "cap_reached": "No allocation remained under the schedule or arm cap. Check cumulative allocation against both caps.",
     "budget_exceeded": "The price and fees would exceed the installment budget. Check the installment amount against price and fees.",
     "already_processed": "This installment was already processed. Check the prior receipt for this slot.",
@@ -35,7 +37,7 @@ _DESCRIPTIONS = {
     "limit_expired": "The limit reached its deadline without a fill. Check the limit deadline against observed bars.",
     "limit_price_exceeded": "The execution quote exceeded the buy limit. Check the modeled purchase price against the limit.",
     "basis_unknown": "The cost basis for the profit target was unavailable. Check the original buys and their costs.",
-    "scaling_out": "The remaining position is reserved for later profit exits. Check the remaining quantity and later targets.",
+    "scaling_out": "A partial sale held additions until the position is flat. Check the remaining quantity and exit rules.",
     "profit_price_not_met": "The execution price did not meet the profit target. Check the modeled sale price against the target.",
     "profit_below_minimum": "The scaled sale or remaining quantity fell below the venue minimum. Check both portions against the instrument minimum.",
     "profit_pending": "The profit exit is awaiting a confirmed fill. Check the outstanding sale receipt.",
@@ -49,7 +51,38 @@ def _number(value):
     return Decimal(value)
 
 
-def _receipt(tick, stamp, armed, plan, exit_gate):
+def _carried_budget(history, wallet, armed):
+    """Replay the handoff check exactly once, before the first receipt of this arm."""
+    if not isinstance(wallet, dict):
+        return None
+    for i, record in enumerate(history):
+        detail = record.get("detail")
+        slot = detail.get("installment") if isinstance(detail, dict) else None
+        if not isinstance(slot, dict) or slot.get("arm_id") != armed.arm_id:
+            continue
+        if (
+            record.get("kind") != "tick"
+            or record.get("venue") != armed.venue
+            or record.get("pack") != armed.pack_id
+            or detail.get("pair") != armed.pair
+            or detail.get("mode") != "paper"
+        ):
+            continue
+        try:
+            # A later buy on this arm may already have its own wallet slot.
+            # That slot did not exist when the position was transferred.
+            held = _number(detail["owned_qty_after"]) + _number(detail["exit_qty"]) - _number(detail["entry_qty"])
+            if held <= 0 or _number(detail["stop_qty"]):
+                return None
+            earlier = {key: value for key, value in wallet.items() if key != armed.arm_id}
+            prior = previous_installment(earlier, history[:i], armed, owned=held)
+            return _number(prior["cap"]), _number(prior["allocated"])
+        except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError, RecursionError):
+            return None
+    return None
+
+
+def _receipt(tick, stamp, armed, plan, exit_gate, carried):
     detail = tick["detail"]
     slot = detail["installment"]
     reason = slot["reason"]
@@ -61,6 +94,19 @@ def _receipt(tick, stamp, armed, plan, exit_gate):
     debit, budget = _number(slot["debit"]), _number(slot["budget"])
     entry, sale, stop = (_number(detail[k]) for k in ("entry_qty", "exit_qty", "stop_qty"))
     schedule = plan["execution"]["budget_schedule"]
+    configured = min(Decimal(schedule["cap_quote"]), (armed.starting_cash or Decimal(0)) * armed.cap / 100)
+    transfer = {}
+    if cap != configured or allocated > cap or (carried and carried[0] != configured and reason != "schedule_unknown"):
+        if carried is None:
+            raise ValueError
+        prior_cap, prior_spent = carried
+        if (
+            cap != min(configured, prior_cap)
+            or allocated < prior_spent
+            or (allocated > cap and (allocated != prior_spent or entry or budget))
+        ):
+            raise ValueError
+        transfer = {"carried_cap": str(prior_cap), "carried_allocated": str(prior_spent)}
     if (
         not armed.arm_id
         or slot["arm_id"] != armed.arm_id
@@ -79,8 +125,7 @@ def _receipt(tick, stamp, armed, plan, exit_gate):
         or reason not in _DESCRIPTIONS
         or reason in ("entry_not_funded", "stop_bar", "unknown")
         or slot["outcome"] != outcome
-        or cap != min(Decimal(schedule["cap_quote"]), (armed.starting_cash or Decimal(0)) * armed.cap / 100)
-        or allocated > cap
+        or (reason == "schedule_unknown" and (allocated or sale or not _number(detail["owned_qty_after"])))
         or (reason == "filled" and not 0 < debit <= budget <= allocated)
         or (reason != "filled" and debit != 0)
         or (reason == "limit_expired" and (deadline is None or deadline > stamp))
@@ -110,18 +155,28 @@ def _receipt(tick, stamp, armed, plan, exit_gate):
         "exit_qty": str(sale),
         "stop_qty": str(stop),
         "cap": str(cap),
-        "allocated": str(allocated),
+        "allocated": None if reason == "schedule_unknown" else str(allocated),
+        **transfer,
         "missed_slots": missed,
         "deadline_ms": deadline,
     }
 
 
-def project(ticks, armed, plan, page, *, exit_gate):
+def project(ticks, armed, plan, page, *, exit_gate, history, wallet):
+    carried = _carried_budget(history, wallet, armed)
     rows = []
+    committed = False
     for stamp, records in sorted(ticks.items()):
         try:
             (tick,) = records
-            rows.append(_receipt(tick, stamp, armed, plan, exit_gate))
+            row = _receipt(tick, stamp, armed, plan, exit_gate, carried)
+            if carried:
+                # Only a new buy or a partial sale commits the inherited
+                # budget to this arm. Otherwise it ends with the old lot.
+                committed = committed or row["reason"] in ("filled", "take_profit")
+                if not committed and not _number(tick["detail"]["owned_qty_after"]):
+                    carried = None
+            rows.append(row)
         except (TypeError, KeyError, AttributeError, ArithmeticError, ValueError):
             continue
     unknown = len(ticks) - len(rows)

@@ -1246,7 +1246,8 @@ def project_replay_compare(
     tf = pack.get("timeframe")
     body["timeframe"] = tf if isinstance(tf, str) else None
 
-    ticks = _evaluation_ticks(kb_journal.read_records_lenient(home), armed)
+    records = kb_journal.read_records_lenient(home)
+    ticks = _evaluation_ticks(records, armed)
     if not ticks:
         return _unavailable(body, CODE_NO_TICKS)
     if not isinstance(tf, str) or tf not in TF_MS:
@@ -1257,7 +1258,15 @@ def project_replay_compare(
     body["window"] = {"from_bar_ms": window[0], "to_bar_ms": window[1], "paper_ticks": _tick_count(ticks)}
     if scheduled:
         if page is not None:
-            body["scheduled"] = scheduled_decisions.project(ticks, armed, pack, page, exit_gate=_exit_gate)
+            body["scheduled"] = scheduled_decisions.project(
+                ticks,
+                armed,
+                pack,
+                page,
+                exit_gate=_exit_gate,
+                history=records,
+                wallet=_read_paper_wallet(home, venue).get("installments"),
+            )
             _explain_settings(pack.get("risk", {}).get("protections"), body["scheduled"]["rules"])
         return _unavailable(body, CODE_SCHEDULED)
     refusal = _pack_refusal(pack, armed)
