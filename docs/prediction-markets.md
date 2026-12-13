@@ -220,3 +220,24 @@ Compare paired forecasts and paired midpoints on the same subset. Brier is the m
 Markets uses the assessment projection at `/api/v1/prediction-forecasts/assessment/scores`. Training and revealed test samples qualify separately. Below 100 scored forecasts, 30 paired event families or 80% midpoint coverage, only counts are available. The panel still shows how many observations are missing.
 
 A lower-error finding requires a revealed test partition, positive improvement and an interval wholly above zero. A crossing or missing interval is inconclusive. This describes the frozen sample only. The authenticated calculation route ending in `/prediction-forecasts/scores` supports manual arithmetic checks and makes no skill claim. Historical samples cannot satisfy the local assessment.
+
+### Check an archived forecast sample
+
+Send a local session and CSRF protected JSON POST to `/api/v1/prediction-forecasts/history`. The limit is 2 MiB and 2,000 rows. Here is a complete synthetic example.
+
+```json
+{
+  "format": "forecast-history/v1",
+  "rows": [{
+    "provider": "kalshi", "market_id": "KX-DEMO", "family": "demo",
+    "source": "offline", "input_version": "demo-1", "horizon": "resolution",
+    "as_of_ms": 1000, "declared_ms": 1100, "expires_at_ms": 1500,
+    "probability_yes": "0.8", "close_ms": 2000, "outcome_ms": 3000,
+    "result": "yes", "quote": {"at_ms": 900, "yes_bid": "0.49", "yes_ask": "0.51"}
+  }]
+}
+```
+
+The forecast error is 0.04 and the midpoint error is 0.25. A YES or NO outcome uses lowercase `yes` or `no`. For a closed market awaiting resolution, send `pending` with a null outcome time. Use `void` for a void with a known observation time. A skipped forecast has a null probability and a short `skip_reason` code. These rows count as excluded. A null quote preserves scoring without a midpoint. Related events must share a family code. For each provider and contract, use one record per horizon and consistent outcome evidence.
+
+The response identifies the parsed input by digest. **Unverified history** remains independent of local declarations and frozen scores. It confers no qualification. Importing never submits a trade, executes a strategy or stores the document.
