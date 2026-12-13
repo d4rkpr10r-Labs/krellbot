@@ -63,7 +63,10 @@ can still settle.
 
 New recordings identify the model and the deadlines used. Older Kalshi
 recordings lack waiver information and keep their original assumption of
-no waiver. [Dated schedule and assumptions](adr/0505-kalshi-waivers.md)
+no waiver. Replay shows the recorded model when available. For older
+recordings it labels the November 2026 model as an assumption. Unknown
+versions and mixed fee models cannot be replayed.
+[Dated schedule and assumptions](adr/0505-kalshi-waivers.md)
 
 ## Kalshi trade and candle history
 

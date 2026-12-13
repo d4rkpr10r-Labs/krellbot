@@ -44,3 +44,15 @@ preserve their original no-waiver assumption. Replays use local estimates.
 Past ledger rows remain unchanged. A different provider contract requires
 another model version and fixtures. To revert, retain these receipts and
 reject unsupported new captures instead of dropping their waiver fields.
+
+## Replay identity
+
+Read a versioned recording using the reader registered for its captured
+version. Preserve that version through the decision, fee estimate, retained
+signal check and ledger receipt. Unversioned two-field inputs select the
+pinned November rules. Their report names the applied model as
+`kalshi-fees-2026-11-30`, sets `recorded_fee_model` to null and exposes
+`fee_input` as `legacy_no_waiver`. A wholly absent schedule is reported as
+unknown and remains ineligible for entry. Reject unknown versions and
+mixed-model recordings because a single replay report cannot represent
+multiple applied models. Keep both offline fixtures when adding a reader.

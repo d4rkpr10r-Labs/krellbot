@@ -44,7 +44,9 @@ from dataclasses import dataclass, field
 from decimal import Context, Decimal, DivisionByZero, Inexact, InvalidOperation, Overflow, localcontext
 from typing import Any, TypeVar
 
-FEE_MODEL_VERSION = "kalshi-fees-2026-12-13"
+NO_WAIVER_MODEL = "kalshi-fees-2026-11-30"
+WAIVER_MODEL = "kalshi-fees-2026-12-13"
+FEE_MODEL_VERSION = WAIVER_MODEL
 
 SOURCES = (
     "https://docs.kalshi.com/getting_started/fee_rounding (retrieved 2026-11-30)",
@@ -63,7 +65,10 @@ FLAT = "flat"
 TAKER = "taker"
 MAKER = "maker"
 
-GENERAL_COEFFICIENT = Decimal("0.07")
+# These two models share the same quadratic formula and rounding grid.
+# Never source an archived coefficient from the current capture default.
+_COEFFICIENTS = {NO_WAIVER_MODEL: Decimal("0.07"), WAIVER_MODEL: Decimal("0.07")}
+GENERAL_COEFFICIENT = _COEFFICIENTS[FEE_MODEL_VERSION]
 _MAKER_SHARE = {
     QUADRATIC: Decimal(0),
     QUADRATIC_WITH_MAKER_FEES: Decimal("0.25"),
@@ -138,6 +143,7 @@ class FeeSchedule:
     # The next change limits how long this quote can be used. It does not
     # affect the price at this instant. Compare terms() for retained orders.
     valid_until_ms: int | None = field(default=None, compare=False)
+    model_version: str = field(default_factory=lambda: FEE_MODEL_VERSION, kw_only=True)
 
     def current(self, at_ms: int) -> bool:
         return all(t is None or at_ms < t for t in (self.waiver_until_ms, self.valid_until_ms))
@@ -152,6 +158,12 @@ class FeeSchedule:
 
     @_exact
     def __post_init__(self) -> None:
+        if not isinstance(self.model_version, str) or self.model_version not in _COEFFICIENTS:
+            raise ValueError("fees: unknown fee model")
+        if self.model_version == NO_WAIVER_MODEL and (
+            self.waiver_until_ms is not None or self.valid_until_ms is not None
+        ):
+            raise ValueError("fees: legacy fee model has no deadlines")
         if self.fee_type not in MODELLED_FEE_TYPES:
             raise ValueError(f"fees: fee type {self.fee_type!r} is not modelled")
         if _decimal("fee multiplier", self.multiplier) < 0:
@@ -313,7 +325,7 @@ def model_fee(schedule: FeeSchedule, *, price: Decimal, count: Decimal, liquidit
     share = _share(schedule, liquidity)
     if schedule.waiver_until_ms is not None:
         return Decimal(0)
-    return GENERAL_COEFFICIENT * schedule.multiplier * share * count * price * (Decimal(1) - price)
+    return _COEFFICIENTS[schedule.model_version] * schedule.multiplier * share * count * price * (Decimal(1) - price)
 
 
 # ---- rounding one fill ------------------------------------------------------------------------
@@ -411,7 +423,7 @@ def estimate_fill(
         revenue = -(price * count) if buy else price * count
     charge = charge_fill(state, revenue=revenue, model_fee=fee)
     return FeeEstimate(
-        model_version=FEE_MODEL_VERSION,
+        model_version=schedule.model_version,
         schedule=schedule,
         liquidity=liquidity,
         price=price,

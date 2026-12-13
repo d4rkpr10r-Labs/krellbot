@@ -9,7 +9,7 @@ from typing import Any
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
 from krellbot.domain.event_prices import BUY_NO, BUY_YES, EventContractBook, exact
 from krellbot.pack.event_contract import pack_from_run, run_from_pack
-from krellbot.predictions.fees import FEE_MODEL_VERSION, FeeSchedule
+from krellbot.predictions.fees import FeeSchedule
 from krellbot.predictions.polymarket_fees import PaperFeeRate
 
 MAX_AGE_MS = 60_000
@@ -75,7 +75,7 @@ def decide(pack, market, book, fees, now_ms: int, *, book_observed_ms: int, avai
         return {"status": "refused", "reason": "fee_schedule_expired"}
     if not isinstance(book, EventContractBook if is_kalshi else OutcomeBooks):
         return {"status": "refused", "reason": "native_book_required"}
-    model_version = FEE_MODEL_VERSION if is_kalshi else "polymarket-usdc-taker-v1"
+    model_version = fees.model_version if is_kalshi else "polymarket-usdc-taker-v1"
     available = min(available, Decimal(config["capital"]))
 
     if not config["as_of_ms"] <= now_ms < config["expires_at_ms"]:

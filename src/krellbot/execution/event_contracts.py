@@ -45,7 +45,6 @@ from krellbot.domain.event_prices import (
     require_decimal,
 )
 from krellbot.predictions.fees import (
-    FEE_MODEL_VERSION,
     TAKER,
     FeeSchedule,
     OrderFeeState,
@@ -406,7 +405,7 @@ class PredictionPaperLedger:
                 "fee": "0",
                 "cash_change": "0",
                 "reservation": _text(reserve),
-                "fee_model": FEE_MODEL_VERSION if isinstance(fees, FeeSchedule) else "polymarket-usdc-taker-v1",
+                "fee_model": fees.model_version if isinstance(fees, FeeSchedule) else "polymarket-usdc-taker-v1",
                 "fee_schedule": {
                     k: str(v) for k, v in (fees.terms() if isinstance(fees, FeeSchedule) else asdict(fees)).items()
                 },
