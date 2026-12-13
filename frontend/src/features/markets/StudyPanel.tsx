@@ -191,7 +191,11 @@ const fill = keyed({ side: v => ["buy", "sell", "buy_yes", "buy_no"].includes(v 
 const step = keyed({ at_ms: time, status: code, reason: code, intent: maybe(code), limit: maybe(amount),
   requested: maybe(amount), stop: maybe(amount), fills: list(fill, 20), cash: amount, quantity: amount,
   fees: amount, payout: amount });
-const costs = keyed({ fill_model: name, fee_model: name, execution: maybe(keyed({
+const costs = keyed({
+  fill_model: v => v === "prediction-paper-ioc-v1" || v === "prediction-paper-queue-v1",
+  fee_model: v => ["kalshi-fees-2026-11-30", "kalshi-fees-2026-12-13", "polymarket-usdc-taker-v1", "unknown"]
+    .includes(v as string),
+  execution: maybe(keyed({
   queue_ahead: v => typeof v === "string" && /^(0|[1-9][0-9]{0,6})(\.[0-9]{1,2})?$/.test(v),
   latency_ms: v => count(v) && v <= 60000,
 })) });
@@ -279,6 +283,17 @@ function readSides(v: Record<string, unknown>, input: string): Sides | null {
   return draft && local ? { draft, local } : null;
 }
 
+/** A selected replay's dispute must describe the same evidence as its two decisions. */
+function matchesSide(difference: Difference, side: Decision, value: unknown) {
+  const { group, alternative, step: at } = difference;
+  if (alternative && group === "forecast") return same(side.probabilities[alternative], value);
+  const execution = alternative ? side.executions[alternative] : null;
+  if (execution && at !== null) return same(execution.sequence[at] ?? null, value);
+  const record: Record<string, unknown> = { ...(execution ?? side) };
+  return isObject(value) && Object.entries(value).every(([key, field]) =>
+    Object.hasOwn(record, key) && same(record[key], field));
+}
+
 /** A check's answer, or null when any part of it is unreadable or belongs to another file or decision. */
 function readVerdict(v: unknown, claims: Claims, index?: number): Verdict | null {
   if (!isObject(v)) return null;
@@ -310,7 +325,7 @@ function readVerdict(v: unknown, claims: Claims, index?: number): Verdict | null
   }
   if (v.status === "decision_reproduced") {
     const sides = replay && shaped(SIDE_KEYS) && plain && at === index ? readSides(v, claims.inputs[index]) : null;
-    return sides && { status: "decision_reproduced", sides };
+    return sides && same(sides.draft, sides.local) ? { status: "decision_reproduced", sides } : null;
   }
   if (v.status !== "mismatch") return null;
   const difference = readDifference(v, claims, index);
@@ -318,7 +333,8 @@ function readVerdict(v: unknown, claims: Claims, index?: number): Verdict | null
   // Once the inputs check out, a replay shows both sides of its decision. Nothing else shows either.
   if (replay && DECISION_GROUPS.includes(difference.group)) {
     const sides = shaped(SIDE_KEYS) ? readSides(v, claims.inputs[index]) : null;
-    return sides && { status: "mismatch", difference, sides };
+    return sides && matchesSide(difference, sides.draft, difference.expected)
+      && matchesSide(difference, sides.local, difference.actual) ? { status: "mismatch", difference, sides } : null;
   }
   return shaped([]) ? { status: "mismatch", difference, sides: null } : null;
 }
