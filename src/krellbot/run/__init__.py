@@ -75,6 +75,7 @@ from krellbot.application import entitlements as kb_entitlements
 from krellbot.application import live_gate
 from krellbot.data.instruments import InstrumentMetadataError
 from krellbot.domain import trace as kb_trace
+from krellbot.domain.paper_actions import spot_state, transition
 from krellbot.execution import obligations as kb_obligations
 from krellbot.pack import evaluate as kb_evaluate
 from krellbot.pack import lint as kb_pack_lint
@@ -448,8 +449,10 @@ def disarm_pack(
             return 1
     from krellbot.run import transient
 
-    if found.mode == "paper" and not transient.bound(home, found):
-        config.retiring = found
+    if found.mode == "paper":
+        config.holding_entries = True
+        if not transient.bound(home, found):
+            config.retiring = found
     config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
     try:
         kb_config.save_config(home, config)
@@ -539,6 +542,10 @@ def _paper_dispatch_place(
     )
 
 
+class _RunHeld(Exception):
+    """A local pause, stop or replacement preceded this buy."""
+
+
 def _dispatch_place(
     *,
     home: Path,
@@ -550,6 +557,7 @@ def _dispatch_place(
     identity: dict | None = None,
     track: bool = False,
     entry_generation: int | None = None,
+    entry_arm: kb_config.ArmedPack | None = None,
 ) -> tuple[str, OrderRef | None]:
     """Commit-before-send dispatch for every ``place_*`` call.
 
@@ -615,6 +623,16 @@ def _dispatch_place(
         guard = live_gate.entry_commit(home, entry_generation)
     try:
         with guard:
+            if mode == "paper" and entry_arm is not None:
+                # The generation lock also orders a local pause or stop.
+                current = kb_config.find_armed(kb_config.load_config(home), entry_arm.venue, entry_arm.pair)
+                if (
+                    current is None
+                    or not _same_run(current, entry_arm)
+                    or current.hold_generation != entry_arm.hold_generation
+                    or not transition(spot_state(current), "buy")
+                ):
+                    raise _RunHeld
             state = Outbox(store).dispatch(coid, body, _send, mode=mode, venue=venue)
     except ProtectiveStopRejectedError:
         audit_needs_reconcile(store, coid=coid)
@@ -1242,7 +1260,11 @@ def tick(
             # An operator close (``close_position``) holds entries with its own
             # marker, never with ``entries_paused``: on live that flag is the
             # restore fence's mark, which would halt the whole venue's tick.
-            entries_suppressed = armed.entries_paused or kill_engaged or armed.closed_by_operator_at is not None
+            entries_suppressed = (
+                not transition(spot_state(armed), "buy", frozen=kill_engaged)
+                if armed.mode == "paper"
+                else armed.entries_paused or kill_engaged or armed.closed_by_operator_at is not None
+            )
             # The daily-loss gate holds new entries only: it is checked last,
             # below, and the exit and stop paths never read it.
             loss_refusal = _daily_loss_refusal(
@@ -1333,6 +1355,7 @@ def tick(
                                     coid=entry_coid_for_signal,
                                     body=entry_body,
                                     entry_generation=initial_freeze.generation,
+                                    entry_arm=armed,
                                     venue_obj=venue_obj,
                                 )
                                 if entry_state == "sent":
@@ -1381,6 +1404,9 @@ def tick(
                                     if dedup_fill is not None:
                                         owned = Decimal(str(dedup_fill.qty))
                                         entry_qty = Decimal(str(dedup_fill.qty))
+                            except _RunHeld:
+                                entries_suppressed = True
+                                entry_coid_for_signal = ""
                             except live_gate.EntryFrozen:
                                 kill_engaged = entries_suppressed = True
                                 entry_coid_for_signal = ""

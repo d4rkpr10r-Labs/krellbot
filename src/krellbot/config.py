@@ -190,6 +190,7 @@ class ArmedPack:
     closed_by_operator_at: int | None = None
     daily_loss_limit_pct: Decimal | None = None
     arm_id: str | None = None
+    hold_generation: int = 0
     # The record as stored, and as this build serialized it when it loaded it.
     stored: StoredRecord | None = field(default=None, compare=False, repr=False)
 
@@ -214,6 +215,8 @@ class Config:
     loaded: LoadedFile | None = field(default=None, compare=False, repr=False)
     # Transient only. A paper arm must still have permission when the save begins.
     entry_generation: int | None = field(default=None, compare=False, repr=False)
+    # Entry holds and stops have to serialize with buys, even during a freeze.
+    holding_entries: bool = field(default=False, compare=False, repr=False)
     # One paper stop transferred atomically with its removal from the fleet.
     retiring: ArmedPack | None = field(default=None, compare=False, repr=False)
 
@@ -289,6 +292,8 @@ def _decode_config(raw: dict) -> Config:
                 unread.append(entry)
                 continue
             try:
+                generation = entry.get("hold_generation", 0)
+                corrupt = type(generation) is not int or generation < 0
                 record = ArmedPack(
                     pack_path=str(entry.get("pack_path", "")),
                     pack_sha256=str(entry.get("pack_sha256", "")),
@@ -308,7 +313,9 @@ def _decode_config(raw: dict) -> Config:
                     pending_version=(
                         str(entry["pending_version"]) if entry.get("pending_version") is not None else None
                     ),
-                    entries_paused=bool(entry.get("entries_paused", False)),
+                    entries_paused=bool(entry.get("entries_paused", False))
+                    or (entry.get("mode", "paper") == "paper" and corrupt),
+                    hold_generation=0 if corrupt else generation,
                     closed_by_operator_at=_stored_closed_at(entry),
                     daily_loss_limit_pct=_stored_loss_limit(entry),
                     arm_id=_stored_arm_id(entry),
@@ -334,8 +341,14 @@ def save_config(home: Path, config: Config) -> None:
         from krellbot.application import live_gate
 
         guard = live_gate.entry_commit(home, config.entry_generation)
+    elif config.holding_entries or config.retiring is not None:
+        from krellbot.application import live_gate
+
+        guard = live_gate._entry_lock(home)
     # Keep the entry lock outside the config lock, in the same order as resume.
-    with guard, _save_lock(home):
+    with guard as acquired, _save_lock(home):
+        if acquired is False:
+            raise ConfigConflict("", "", "could not acquire paper entry lock")
         current = _read_file(path)
         numbered = _number_new_arms(home, config, current)
         try:
@@ -358,6 +371,7 @@ def save_config(home: Path, config: Config) -> None:
                 record.arm_id = NEW_ARM_ID  # the numbers stay used: a gap, never a repeat
             raise
         config.retiring = None
+        config.holding_entries = False
         _now_loaded(config, payload, exact=exact)
 
 
@@ -729,6 +743,8 @@ def _serialize_fields(a: ArmedPack) -> dict:
     # Absent on arms saved before it existed, so they keep their exact bytes.
     if a.arm_id is None:
         del out["arm_id"]
+    if not a.hold_generation:
+        del out["hold_generation"]
     return out
 
 
