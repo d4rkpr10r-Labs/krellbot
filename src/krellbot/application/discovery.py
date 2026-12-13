@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from contextlib import closing, nullcontext
 from decimal import Context, Decimal, localcontext
 
@@ -29,14 +30,14 @@ def _text(value):
     return format(value.normalize(), "f")
 
 
-def _rows(db, key):
+def _rows(db, key, limit):
     if db is None:
         return []
     return list(
         db.execute(
             """SELECT sequence, observed_ms, sample, gap, rules_digest FROM observation_v1
         WHERE provider=? AND market_id=? ORDER BY sequence DESC LIMIT ?""",
-            (*key, WINDOW),
+            (*key, limit),
         )
     )
 
@@ -78,7 +79,7 @@ def _midpoint(frame):
     return mid
 
 
-def _project(db, key, now):
+def _project(db, key, now, *, limit=WINDOW):
     provider, market = key
     item = {
         "provider": provider,
@@ -95,7 +96,7 @@ def _project(db, key, now):
         "open_ms": None,
         "close_ms": None,
     }
-    rows = _rows(db, key)
+    rows = _rows(db, key, limit)
     if not rows:
         return item, None
     if rows[0]["gap"]:
@@ -230,3 +231,17 @@ def scan(home, body, *, clock_ms, transport):
     service = capture.CaptureService(home, reader=reader, clock_ms=clock_ms)
     result = service.run_once({body["provider"]: len(keys)}, keys=keys)
     return {**feed(home, clock_ms(), items=items), **result}
+
+
+def record_move(home, key, now, saved_at):
+    from krellbot.application.watch_activity import record_watch_activity
+
+    try:
+        with _archive(home) as db, localcontext(_discovery_context()):
+            row, tape = _project(db, key, now, limit=2)
+            if tape is None or row["from_ms"] < saved_at or tape["source"] != PROVIDERS[key[0]] + " public data":
+                return
+            books = [{**r["book"], "market_id": key[1], "provider": key[0]} for r in tape["observations"]]
+            record_watch_activity(home, *key, *books)
+    except (sqlite3.Error, OSError, *_MALFORMED):
+        return
