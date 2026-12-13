@@ -40,3 +40,10 @@ def test_each_default_has_an_architecture_decision():
         assert label in record
         for heading in ("Context", "Options", "Decision", "Consequences", "Reversal"):
             assert f"**{heading}**" in record
+
+
+def test_owner_workflow_precedence_preserves_the_release_boundary():
+    policy = (ROOT / "AGENTS.md").read_text(encoding="utf-8").split("## Where work comes from")[0]
+    assert "stacked PRs" in policy and "three-PR cap" in policy
+    assert "paper-only public beta" in policy and "M46.E13" in policy
+    assert "owner" in policy and "live qualification" in policy
