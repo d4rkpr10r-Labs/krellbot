@@ -6,11 +6,12 @@ from dataclasses import replace
 import pytest
 
 from krellbot.application.forecasts import ForecastRegistry
+from tests import test_prediction_run_recovery as recovery
 from tests.test_event_paper_ledger import NOW
 from tests.test_markets_read_api import HOST, call, session
 from tests.test_ns06_api import _build_app
 
-pytest_plugins = ["tests.test_prediction_run_recovery"]
+fixture = recovery.fixture
 
 
 def declared(**change):
@@ -167,3 +168,15 @@ def test_registry_write_failure_rolls_back_new_arm(tmp_path, fixture, monkeypatc
     with pytest.raises(ValueError, match="invalid declaration"):
         svc.command("arm", config)
     assert not svc.status()["runs"]
+
+
+def test_early_finalization_without_provider_settlement_time_cannot_create_lead_time(tmp_path, fixture):
+    _, clock, client, _ = fixture
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    registry.declare(declared(horizon="1h"))
+    clock.ms += 100
+    client.final = True
+    row = replace(client.get_paper_market("BINARY"), settled_ts_ms=None, close_ts_ms=clock.ms + 7_200_000)
+    registry.observe(row)
+    (only,) = registry.rows()
+    assert only["outcome"] == "late" and only["target_yes"] is None
