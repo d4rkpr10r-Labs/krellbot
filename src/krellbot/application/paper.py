@@ -4411,7 +4411,7 @@ class PaperService:
         new_stop: Decimal,
         correlation_id: str = "",
     ) -> CommandResultV1:
-        with kb_config._paper_command_transaction(self._home) as acquired:
+        with kb_config._paper_stop_transaction(self._home) as acquired:
             if not acquired:
                 self._command_receipt(
                     COMMAND_RAISE_STOP,
