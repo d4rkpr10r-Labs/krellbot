@@ -58,3 +58,12 @@ it("creating a new draft drops the previous imported file",async()=>{
   expect(screen.getByText("Inspect study draft").hasAttribute("disabled")).toBe(true);
   expect((screen.getByLabelText("Study evidence JSON") as HTMLInputElement).files?.length).toBe(0);
 });
+
+it.each(["pack_sha256","ledger_sha256","sequence_sha256","decision_sha256","study_sha256"])(
+  "names the mismatched digest %s",async reason=>{
+    setup({status:"mismatch",reason,index:null,step:null,alternative:null});
+    await screen.findByText("Unverified draft · 1 decision");
+    select("Local study cases JSON");
+    fireEvent.click(screen.getByText("Verify full study"));
+    await screen.findByText("Mismatch · "+reason.replaceAll("_"," "));
+  });

@@ -14,6 +14,8 @@ type Outcome = {
   index:number|null; alternative:string|null; step:number|null; actual?:Decision; draft?:Decision;
 };
 const modes = ["market","spot","removed"];
+const discrepancies = new Set(["engine","count","input","skip","fill","step","costs","effect","pack_sha256",
+  "ledger_sha256","sequence_sha256","decision_sha256","study_sha256"]);
 const hash = (v:unknown)=>typeof v==="string" && /^[0-9a-f]{64}$/.test(v);
 const amount = (v:unknown)=>typeof v==="string" && /^\d+(\.\d+)?$/.test(v);
 const integer = (v:number)=>Number.isSafeInteger(v) && v>=0;
@@ -50,7 +52,7 @@ function explain(result:Outcome,draft:Draft,index?:number) {
   }
   if (result.status==="decision_reproduced" && result.index===index && index!==undefined)
     return "Decision "+(index+1)+" reproduced";
-  if (result.status==="mismatch" && code(result.reason)
+  if (result.status==="mismatch" && discrepancies.has(result.reason)
     && (result.index===null || (integer(result.index) && result.index<draft.count))
     && (result.alternative===null || modes.includes(result.alternative))
     && (result.step===null || (integer(result.step) && result.step<3)))
