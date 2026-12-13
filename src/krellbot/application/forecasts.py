@@ -96,15 +96,10 @@ class ForecastRegistry:
             return _insert(db, item, now)
 
     def rows(self):
+        from krellbot.application.forecast_split import _snapshot, mask
+
         def read(db):
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
-                return []
-            return [
-                {**json.loads(declaration), **json.loads(outcome)}
-                for declaration, outcome in db.execute(
-                    "SELECT declaration,outcome FROM forecast_v1 ORDER BY provider,market,horizon"
-                )
-            ]
+            return mask(db, _snapshot(db))
 
         return read_sqlite_snapshot(self.path, read, missing=[])
 

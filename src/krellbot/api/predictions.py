@@ -296,3 +296,35 @@ def register(app: FastAPI) -> None:
             return _error(exc)
         except ValueError:
             return _error(PredictionReadError(400, "invalid_observation", "Invalid observation."))
+
+    @app.post("/api/v1/prediction-forecasts/split")
+    async def forecast_split(request: Request):
+        from krellbot.application.forecast_split import FrozenSplit
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            holdout = FrozenSplit(state.home)
+            if set(body) == {"reveal"}:
+                data = await run_in_threadpool(holdout.reveal, body["reveal"])
+            elif set(body) == {"cutoff_ms", "embargo_ms"}:
+                data = await run_in_threadpool(holdout.lock, **body)
+            else:
+                return _error(PredictionReadError(400, "invalid_split", "Invalid holdout request."))
+            return JSONResponse(data, headers=_NO_STORE)
+        except ValueError:
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "holdout_unavailable",
+                        "message": "Check the frozen split or eligible event coverage.",
+                    }
+                },
+                status_code=409,
+                headers=_NO_STORE,
+            )
