@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -97,7 +97,7 @@ def summarize(rows: list, tf: str) -> dict:
         peak = equity if peak is None else max(peak, equity)
         loss = format((peak - equity) / peak * 100, "f") if peak > 0 else None
         points.append([ts, value, baseline, loss])
-        date = datetime.fromtimestamp(ts / 1000, UTC)
+        date = datetime.fromtimestamp(ts / 1000, timezone.utc)
         month = date.strftime("%Y-%m")
         gap = previous_ms is not None and ts - previous_ms != interval
         if not months or months[-1]["month"] != month:
@@ -108,7 +108,9 @@ def summarize(rows: list, tf: str) -> dict:
             months.append({"month": month, "gap": False})
         current = months[-1]
         current["gap"] |= gap
-        current["partial"] = partial_start or datetime.fromtimestamp((ts + interval) / 1000, UTC).month == date.month
+        current["partial"] = (
+            partial_start or datetime.fromtimestamp((ts + interval) / 1000, timezone.utc).month == date.month
+        )
         current["return_pct"] = format((equity / start - 1) * 100, "f") if start > 0 and not current["gap"] else None
         previous_ms, previous = ts, equity
     return {"rows": points, "months": months}
