@@ -112,6 +112,20 @@ snapshot. The previous period stays unknown. **Stop watching** removes
 the pair from later passes and keeps its history. Watching the pair again
 continues the sequence.
 
+### Continuous spot collection
+
+The [foreground observation worker](prediction-markets.md#run-continuous-observation)
+can also capture due spot pairs. It checks existing prediction paper runs
+and can simulate new purchases under their current permissions. Freeze
+new entries before starting if you want observation only.
+
+Run `python -m krellbot.application.observation_scheduler --spot-budget 2`
+in the intended home. Use `--once` for a single pass. The spot budget
+allows 0 to 10 attempts per exchange per pass, independent of prediction
+request budgets. It defaults to zero. The same local sequence and due
+times apply after a restart. The worker skips public reads in prediction
+offline mode.
+
 ### Workstation model receipts
 
 New research results show **Next open v1**, the timeframe, pricing rule
