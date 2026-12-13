@@ -1,0 +1,26 @@
+.kbot-freeze {
+  background: #352611;
+  color: #ffe4a6;
+  border-block-end: 1px solid #9f773e;
+  font: 500 0.875rem/1.5 var(--font-ui);
+  max-height: 42dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.kbot-freeze details {
+  max-width: 78rem;
+  margin: auto;
+  padding-inline: 1rem;
+}
+.kbot-freeze summary {
+  cursor: pointer;
+  padding-block: 0.65rem;
+}
+.kbot-freeze p, .kbot-freeze ul {
+  margin: 0 0 0.65rem;
+}
+.kbot-first-run-wizard .kbot-freeze {
+  flex: none;
+  text-align: left;
+  max-height: 30dvh;
+}

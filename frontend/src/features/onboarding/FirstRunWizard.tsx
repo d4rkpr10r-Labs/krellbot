@@ -64,6 +64,7 @@ import {
   useState,
   type JSX,
 } from "react";
+import { EntryFreezeBanner } from "../operations/EntryFreeze";
 import { releaseCopy } from "../../release/releaseCopy";
 import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import { getCsrf } from "../../session";
@@ -1424,6 +1425,7 @@ export function FirstRunWizard({
       aria-labelledby="kbot-first-run-wizard-sentence"
     >
       <div className="kbot-first-run-wizard__chrome" data-testid="first-run-wizard-card">
+        <EntryFreezeBanner />
         <div
           className="kbot-first-run-wizard__progress"
           data-testid="first-run-wizard-progress"
