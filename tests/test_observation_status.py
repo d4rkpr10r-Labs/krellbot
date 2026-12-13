@@ -108,3 +108,15 @@ def test_failed_and_offline_worker_replace_prior_observations(observe, monkeypat
     report = read()
     assert report["status"] == ("offline" if offline else "error")
     assert report["once"] is False and "checked" not in report and "watched" not in report
+
+
+@pytest.mark.parametrize(
+    ("p95", "shortfall", "trusted"), [(30000, 1, False), (29999, 2, False), (30000, 2, True), (29999, 1, True)]
+)
+def test_complete_age_nearest_rank_must_match_the_reported_shortfall(observe, p95, shortfall, trusted):
+    read, _, _, path = observe
+    assert observer.main(["--once"]) == 0
+    report = json.loads(path.read_bytes())
+    report.update(watched=20, unknown=0, p95_ms=p95, shortfall=shortfall)
+    path.write_text(json.dumps(report), encoding="utf-8")
+    assert (read() is not None) is trusted

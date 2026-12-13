@@ -44,7 +44,11 @@ def _valid(row):
         return False
     if row["unknown"] or not row["watched"]:
         return row["p95_ms"] is None
-    return _count(row["p95_ms"], row["at_ms"])
+    # Complete coverage uses the nearest rank. At most floor(N / 20)
+    # observations can miss the strict target while p95 is below 30 seconds.
+    return _count(row["p95_ms"], row["at_ms"]) and (row["p95_ms"] >= 30_000) == (
+        row["shortfall"] > row["watched"] // 20
+    )
 
 
 def _path(home):
