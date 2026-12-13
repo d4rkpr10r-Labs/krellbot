@@ -62,6 +62,7 @@ def _spot(home: Path) -> list[dict]:
             wallet = wallets.get(quote, {})
             cash = wallet.get("actual")
             positions = []
+            after_fees = Decimal(0)
             checks = {wallet.get("status", "unchecked")}
             assets = set()
             for run in ledger["runs"]:
@@ -73,6 +74,10 @@ def _spot(home: Path) -> list[dict]:
                     run["figures"]["status"] == "complete"
                     and run["wallet_check"]["status"] == run["quantity_check"]["status"] == "matches"
                 )
+                if not verified or run["fees"] is None or run["realized_pnl"] is None:
+                    after_fees = None
+                elif after_fees is not None:
+                    after_fees += Decimal(run["realized_pnl"]) - _amount(run["fees"])
                 if verified and not _amount(run["owned_qty"]):
                     continue
                 positions.append(
@@ -99,6 +104,7 @@ def _spot(home: Path) -> list[dict]:
                     "reserved": None,
                     "available": cash,
                     "open_cost": cost,
+                    "realized_after_fees": None if after_fees is None else format(after_fees, "f"),
                     "status": "mismatch" if "mismatch" in checks else check,
                     "positions": positions,
                 }
@@ -155,7 +161,12 @@ def _events(home: Path) -> list[dict]:
                     "reserved": allocation["reserved"],
                     "available": allocation["available"],
                     "open_cost": _basis(positions),
-                    "status": "unresolved" if any(p["status"] == "unresolved" for p in positions) else "recorded",
+                    "realized_after_fees": format(
+                        Decimal(allocation["realized_pnl"]) - _amount(allocation["fees"]), "f"
+                    ),
+                    "status": "unresolved"
+                    if any(p["status"] == "unresolved" for p in allocation["positions"])
+                    else "recorded",
                     "positions": positions,
                 }
             )
@@ -169,7 +180,7 @@ def _events(home: Path) -> list[dict]:
     return result or []
 
 
-def paper_exposure(home: Path) -> dict:
+def paper_exposure(home: Path, *, observed: bool = True) -> dict:
     """Read independent paper ledgers without a cross-wallet total or synthetic price."""
     pools = []
     sources = {}
@@ -179,4 +190,8 @@ def paper_exposure(home: Path) -> dict:
             sources[source] = "available"
         except (KeyError, OSError, ValueError, ArithmeticError, TypeError, AttributeError, sqlite3.Error, StoreError):
             sources[source] = "unavailable"
+    if observed:
+        from krellbot.application.global_loss import value_pools
+
+        value_pools(home, pools)
     return {"schema_version": "1", "mode": "paper", "sources": sources, "pools": pools}

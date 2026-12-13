@@ -474,7 +474,45 @@ def entry_decision(home: Path, expected: int | None) -> Iterator[bool]:
             yield False
             return
         state = freeze_state(home)
-        yield not state.engaged and type(expected) is int and state.generation == expected
+        permitted = not state.engaged and type(expected) is int and state.generation == expected
+        yield permitted and not _paper_loss_hold(home)
+
+
+def _paper_loss_hold(home: Path) -> bool:
+    """Evaluate local paper limits under the entry lock. No provider reads here."""
+    from krellbot.application import global_loss
+
+    if not global_loss.enabled(home):
+        return False
+    try:
+        reason = global_loss.refusal(home)
+    except (OSError, ValueError, TypeError, ArithmeticError):
+        reason = "paper_loss_unknown"
+    if reason is None:
+        return False
+    try:
+        _engage_locked(home, reason, int(time.time()))
+    except (OSError, EntryFrozen):
+        # Admission must still refuse so a pending reservation can be cancelled.
+        pass
+    return True
+
+
+def check_paper_loss(home: Path, *, update: dict | None = None) -> None:
+    """Run after a paper observation or settlement, even if nobody tries to enter."""
+    from krellbot.application import global_loss
+
+    if update is None and not global_loss.enabled(home):
+        return
+    with _entry_lock(home) as acquired:
+        if not acquired:
+            if update is not None:
+                raise EntryFrozen("freeze_lock_busy")
+            return
+        if update is not None:
+            global_loss.save(home, update)
+        if not freeze_state(home).engaged:
+            _paper_loss_hold(home)
 
 
 def _advance(home: Path, *, engaged: bool) -> None:
@@ -528,6 +566,11 @@ def engage_kill(home: Path, *, reason: str, now: int) -> KillState:
     """Write the kill switch file and return the new state."""
     clean_reason = _validate_engage_reason(reason)
     clean_now = _validate_engage_now(now)
+    with _freeze_lock(home):
+        return _engage_locked(home, clean_reason, clean_now)
+
+
+def _engage_locked(home: Path, clean_reason: str, clean_now: int) -> KillState:
     path = kill_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(
@@ -535,10 +578,9 @@ def engage_kill(home: Path, *, reason: str, now: int) -> KillState:
         sort_keys=True,
         separators=(",", ":"),
     )
-    with _freeze_lock(home):
-        # A crash between writes must leave at least one engaged record.
-        atomic_write(path, payload.encode("utf-8"), mode=0o600)
-        _advance(home, engaged=True)
+    # A crash between writes must leave at least one engaged record.
+    atomic_write(path, payload.encode("utf-8"), mode=0o600)
+    _advance(home, engaged=True)
     return KillState(True, clean_reason, clean_now)
 
 
