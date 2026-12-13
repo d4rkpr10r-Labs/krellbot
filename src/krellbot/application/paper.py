@@ -81,6 +81,7 @@ from krellbot.data.instruments import (
     InstrumentRulesSnapshot,
     pairrules_from_instrument,
 )
+from krellbot.data.market_identity import base_quote
 from krellbot.execution import reservations
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.venue_registry import PUBLIC_MARKETS, paper_venues
@@ -201,30 +202,6 @@ def read_paper_state(home: Path, venue: str) -> dict:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {"venue": venue, "balances": {}, "open_orders": [], "recent_fills": []}
-
-
-def base_quote(pair: str) -> tuple[str, str]:
-    """Split a venue pair into ``(base, quote)``.
-
-    Mirrors the paper venue's pair split so the owned-position projection
-    and the engine agree on which balance is this market's holding.
-    Coinbase product ids use ``BASE-QUOTE`` (wave paper arm: ``BTC-USD``);
-    Binance-class compact symbols strip longer stablecoin suffixes first
-    (``BTCUSDT`` → BTC/USDT); Kraken-style compact pairs like ``SUIUSD``
-    strip a trailing ``USD``.
-    """
-    if not pair:
-        return ("", "")
-    if "-" in pair:
-        base, _, quote = pair.partition("-")
-        if base and quote and "-" not in quote:
-            return base, quote
-    for quote in ("USDT", "USDC", "USD"):
-        if pair.endswith(quote) and len(pair) > len(quote):
-            return pair[: -len(quote)], quote
-    if len(pair) >= 6:
-        return pair[:-3], pair[-3:]
-    return pair, ""
 
 
 def project_owned_position(
