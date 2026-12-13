@@ -132,3 +132,24 @@ def test_loaded_navigation_evidence_must_still_match(field):
         verify(result, tampered, smoke=True)
     with pytest.raises(ValueError, match="navigation"):
         verify(tampered, result, smoke=True)
+
+
+def test_committed_baseline_contains_all_sixty_submissions():
+    import json
+
+    from bench.runner import ROOT, matching_evidence, matching_navigation
+
+    base = json.loads((ROOT / "bench/baseline.json").read_text())
+    first_pair = json.loads((ROOT / "bench/smoke.json").read_text())
+    for key in ("revision", "workload", "machine_sha256"):
+        assert base[key] == first_pair[key]
+    assert base["machine_sha256"] == digest(base["machine"])
+    assert base["runs"][:2] == first_pair["runs"]
+    assert len(base["runs"]) == 60
+    assert base["summary"] == summary(base["runs"])
+    matching_evidence(base["runs"])
+    matching_navigation(base["runs"])
+    for row in base["runs"]:
+        assert row["node"] == base["machine"]["node"]
+        assert row["browser"] == base["machine"]["chromium"]
+        assert set(row) == set(first_pair["runs"][0])
