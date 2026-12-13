@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
+import { WatchSession } from "./WatchSession";
 import { readJson } from "./client";
 
 type Stats = { attempts: number; unknown: number; p95_ms: number | null };
@@ -144,8 +145,8 @@ export function ProviderAge() {
   const [open, setOpen] = useState(false);
   return (
     <details className="market-panel" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>Local book age</summary>
-      {open && <Report />}
+      <summary><span>Local book age</span> · Continuous capture</summary>
+      {open && <><WatchSession /><Report /></>}
     </details>
   );
 }

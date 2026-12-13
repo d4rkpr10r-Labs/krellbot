@@ -84,7 +84,8 @@ function Recording({ venue, pair }: Market) {
         seconds. Stopping keeps the recording.
       </p>
       <p>
-        For continuous capture, the observation worker accepts <code>--spot-budget</code> from 0 to 10 per
+        For watch-only capture, open Markets → Local book age and include watched pairs.
+        The separate command-line observation worker accepts <code>--spot-budget</code> from 0 to 10 per
         exchange. It also checks existing prediction paper runs. Freeze new entries to prevent simulated buys.
       </p>
       <button type="button" disabled={busy} className="kbot-paper-runs__action" onClick={() => request()}>
