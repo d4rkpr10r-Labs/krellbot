@@ -217,3 +217,23 @@ simulations block the same entry for the same rule, the decision can
 match while both refusal markers remain visible. A same-bar stop or
 unavailable protection history has its own explanation. See
 [ADR 0816](adr/0816-protection-inspection.md).
+
+## Inspect scheduled buys and exits
+
+For a recurring v1.1 paper plan, open **Run → Why different?**. The
+single-entry replay cannot reproduce the schedule. **Scheduled paper
+decisions** uses the current run's recorded receipts. It opens the first
+recorded blocker, or the latest receipt when no blocker is known.
+
+Filter **Scheduled decision rule** across the whole interval and choose
+**Open receipt**. Check the UTC bar, signal, quantities bought and sold,
+stop quantity, missed installments, limit deadline and allocated budget.
+A scheduled buy can be blocked while a stop or profit exit sells units.
+A waiting limit has no fill yet. An expired limit cannot fill later.
+The amounts are paper quantities and quote allocations. They cannot
+establish available market depth.
+
+Unknown or ambiguous evidence stays outside the list. A changed arm or
+new receipt invalidates earlier page selections. Close and reopen the
+view for a fresh read. Detailed evidence requires a windowed request.
+See [ADR 0821](adr/0821-scheduled-decision-evidence.md).
