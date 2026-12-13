@@ -333,3 +333,5 @@ Hyperliquid spot uses a separate USDC pool. HollaEx spot uses USDT. Its public t
 The risk dashboard includes these paper wallets even after removal of a run. A loss limit uses only observations within its configured age. An expired bar with a residual holding makes that value stale and blocks new entries when the loss policy applies. Existing exits continue. Operations shows scheduled checks for the supported public instruments.
 
 A typed **Close now** rechecks the workstation's paper loss policy before returning. Exit fees can trigger the freeze even if there will be no more scheduled checks. When a managed sale leaves base dust, the last closed bar observed by the command can value that balance. A missing or expired observation still leaves its value unavailable. The freeze never prevents a protective sale.
+
+A resting stop can execute during the first wallet check. When that leaves nothing for the operator to sell, the stop still counts toward the loss limit.

@@ -67,3 +67,30 @@ def test_typed_close_expires_old_mark_and_prices_remaining_dust_at_new_closed_ba
     assert Decimal(dust["valuation"]["price"]) == 92000
     assert global_loss.report(home)["usage"]["USDT"]["state"] == "clear"
     assert not live_gate.freeze_state(home).engaged
+
+
+@pytest.mark.parametrize("venue", public.MARKETS)
+def test_snapshot_stop_crossing_during_close_marks_before_returning_flat(home, workstation, monkeypatch, venue):
+    from krellbot.run import close_position
+
+    pair = public.MARKETS[venue]
+    unit = pair.split("-")[1]
+    public.wire(monkeypatch, "1h")
+    public.prepare(workstation, venue, "1h")
+    assert public.cli.cmd_tick(["--venue", venue]) == 0
+    live_gate.check_paper_loss(home, update={"revision": 0, "limits": {unit: "3"}, "max_age_seconds": 300})
+    assert not live_gate.freeze_state(home).engaged
+    public.wire(monkeypatch, "1h", stop=True)
+    result = close_position(home=home, venue=venue, pair=pair, confirmation=pair)
+    assert result.code == "nothing_to_close"
+    wallet = json.loads((home / "run" / f"paper-{venue}.json").read_bytes())
+    buy, sale = wallet["recent_fills"]
+    assert sale["side"] == "sell" and not wallet["open_orders"]
+    assert live_gate.freeze_state(home).engaged
+    assert global_loss.report(home)["usage"][unit]["state"] == "breach"
+    assert live_gate.kill_state(home).reason == "paper_loss_breach"
+    [pool] = exposure.paper_exposure(home)["pools"]
+    if venue == "hollaex":
+        [dust] = pool["positions"]
+        assert dust["valuation"]["observed_ms"] == public.NOW + public.TF_MS["1h"]
+        assert Decimal(dust["valuation"]["price"]) == 85000
