@@ -50,7 +50,13 @@ def grouped_split(rows, *, cutoff_ms, embargo_ms, links=()):
         grouped.setdefault(group, []).append({**row, "group": group or None})
     result = {"train": [], "test": [], "purged": []}
     for group, members in sorted(grouped.items()):
-        held = any(r["declared_ms"] >= cutoff_ms for r in members)
+        held = any(
+            r["declared_ms"] >= cutoff_ms
+            or type(r.get("close_ms")) is not int
+            or type(r.get("outcome_ms")) is not int
+            or max(r["close_ms"], r["outcome_ms"]) >= cutoff_ms - embargo_ms
+            for r in members
+        )
         for row in sorted(members, key=_identity):
             end = row.get("outcome_ms")
             if not group or row["outcome"] != "settled" or row["probability_yes"] is None or type(end) is not int:
@@ -92,6 +98,8 @@ def _read(db):
     if not record:
         raise ValueError("Incomplete holdout.")
     payload, digest, revealed = record
+    if type(revealed) is not int or revealed not in (0, 1):
+        raise ValueError("Invalid holdout state.")
     if hashlib.sha256(payload.encode()).hexdigest() != digest:
         raise ValueError("Inconsistent holdout.")
     return json.loads(payload), digest, bool(revealed)
