@@ -298,3 +298,9 @@ during that tick. Protective stops, exits, manual close, reconciliation,
 prediction settlement and isolated research continue.
 
 When switching markets, the position chart starts the new read as soon as it displays the market’s loading state. Old responses cannot replace the new chart. A delayed read leaves the market visible with a loading message.
+
+### Stops and a pending installment
+
+A pause or stop accepted before the next paper purchase commits holds that purchase. Look for a skipped installment marked paused. Its budget remains unspent. The existing protective sale can still run. This applies to both locally armed and signed alert strategies.
+
+Hyperliquid and HollaEx paper positions support the same choice between keeping managed exits and closing with a typed pair. Close uses the public candle source of the selected venue and the strategy's managed quantity. Residual base dust remains in the local wallet.
