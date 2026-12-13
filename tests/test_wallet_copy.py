@@ -172,3 +172,15 @@ def test_same_second_legs_have_no_assumed_execution_order(tmp_path, setup, monke
     query = data(tmp_path, setup, monkeypatch, actions=[{}, {"side": "SELL"}])
     rows = request(setup, query)[2]["receipts"]
     assert [row["reason"] for row in rows] == ["ambiguous_sequence", "ambiguous_sequence"]
+
+
+@pytest.mark.parametrize("needs", ["inventory", "cash"])
+def test_earlier_fills_cannot_fund_an_intent_before_book_arrival(tmp_path, setup, monkeypatch, needs):
+    actions = [{}, {"side": "SELL", "price": 0.55, "timestamp": NOW // 1000 + (4 if needs == "inventory" else 17)}]
+    if needs == "cash":
+        actions.append({"timestamp": NOW // 1000 + 20})
+    query = data(tmp_path, setup, monkeypatch, actions=actions, start=50, depth="10")
+    rows = request(setup, {**query, "timing": "historical", "capital": 5})[2]["receipts"]
+    assert all(row["status"] == "filled" for row in rows[:-1])
+    assert rows[-1]["eligible_ms"] < rows[-2]["book_ms"]
+    assert rows[-1]["status"] == "skipped" and rows[-1]["reason"] == "pending_fill"

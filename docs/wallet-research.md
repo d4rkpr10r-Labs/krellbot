@@ -23,3 +23,5 @@ Use the numeric ID of one Polymarket contract with a local watchlist or discover
 Each experiment reads up to 500 recent local captures for that contract. The first later book must have a current quote and an adjacent earlier observation. A missing, ambiguous or unsuitable observation produces a skip with a trade fingerprint. Changed rules, mismatched tokens and insufficient owned inventory also produce skips. The ledger charges recorded fees, tracks consumed liquidity and reports partial fills. Open positions have no implied sale value or settlement. The result, recording and wallet history each have a digest. New evidence can change the result.
 
 The simulation cannot arm a strategy or place a real order. It makes no public requests and cannot change operational balances, even during an entry freeze.
+
+When several intents reach the same later book, earlier buys reserve their full maximum debit and earlier sales reserve their requested inventory. Their proceeds and new positions cannot fund another intent until the recorded capture arrives. A dependent intent gets a pending-fill skip. Independent intents still share the available depth.

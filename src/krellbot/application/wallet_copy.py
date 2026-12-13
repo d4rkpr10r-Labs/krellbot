@@ -12,7 +12,7 @@ from krellbot.application.markets import _MARKET_IDS
 from krellbot.application.wallet_research import Conflict, address, digest, snapshot
 from krellbot.domain.event_contract import LOCAL_PAPER, AccountRef, OrderProvenance, strategy_owner, trading_eligibility
 from krellbot.domain.event_prices import EventContractBook
-from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
+from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger, estimate_buy_reserve
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.storage.database import OperationalStore
 
@@ -87,7 +87,27 @@ def _native(frame):
     return OutcomeBooks(leg("yes"), leg("no"))
 
 
-def _attempt(trade, query, records, times, account, revision, ambiguous, accepted):
+def _depends_on_pending(fills, ready, capital, buy, leg, reserve, quantity):
+    if not fills or fills[-1][0] <= ready:
+        return False
+    cash = Decimal(capital)
+    owned = {"yes": Decimal(0), "no": Decimal(0)}
+    for at, previous_leg, was_buy, held, order in fills:
+        if at <= ready:
+            cash += Decimal(order["cash_change"])
+            owned[previous_leg] += Decimal(order["filled"]) * (1 if was_buy else -1)
+        elif was_buy:
+            cash -= held
+            if previous_leg != leg:
+                return True
+        elif previous_leg != leg:
+            return True
+        else:
+            owned[previous_leg] -= Decimal(order["requested"])
+    return cash < reserve if buy else owned[leg] < quantity
+
+
+def _attempt(trade, query, records, times, account, revision, ambiguous, accepted, fills):
     ready = _time(trade, query)
     result = {
         "trade_sha256": trade["sha256"],
@@ -174,6 +194,10 @@ def _attempt(trade, query, records, times, account, revision, ambiguous, accepte
         if limit is None or (levels[0].price > limit if buy else levels[0].price < limit):
             return skip("limit_exceeded")
         result["limit_price"] = discovery._text(limit)
+        levels_count = sum(level.price <= limit for level in levels)
+        reserve = estimate_buy_reserve(frame.fees, limit, quantity, levels_count) if buy else Decimal(0)
+        if _depends_on_pending(fills, ready, query["capital"], buy, leg, reserve, quantity):
+            return skip("pending_fill")
         order = account.execute(
             market=market,
             book=books,
@@ -189,6 +213,7 @@ def _attempt(trade, query, records, times, account, revision, ambiguous, accepte
         )
     except discovery._MALFORMED as exc:
         return skip(str(exc) if str(exc) in _KNOWN else "invalid_book")
+    fills.append((frame.at_ms, leg, buy, reserve, order))
     if order["status"] == "cancelled":
         return skip("depth_exhausted")
     if order["status"] not in {"filled", "partial"}:
@@ -213,12 +238,21 @@ def experiment(home, query, now):
         trades.sort(key=lambda t: (_time(t, query), t["timestamp"], t["sha256"]))
         store = OperationalStore(Path(folder) / "ops.sqlite")
         accepted = set()
+        fills = []
         with closing(store.connect()):
             account = PredictionPaperLedger(store, AccountRef(LOCAL_PAPER, "polymarket", "wallet-research"))
             account.fund(_OWNER, Decimal(query["capital"]))
             events = [
                 _attempt(
-                    t, query, records, times, account, revision, counts[t["timestamp"], t["conditionId"]] > 1, accepted
+                    t,
+                    query,
+                    records,
+                    times,
+                    account,
+                    revision,
+                    counts[t["timestamp"], t["conditionId"]] > 1,
+                    accepted,
+                    fills,
                 )
                 for t in trades
             ]
