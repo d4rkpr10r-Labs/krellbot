@@ -86,6 +86,7 @@ def test_snapshot_stop_crossing_during_close_marks_before_returning_flat(home, w
     wallet = json.loads((home / "run" / f"paper-{venue}.json").read_bytes())
     buy, sale = wallet["recent_fills"]
     assert sale["side"] == "sell" and not wallet["open_orders"]
+    assert Decimal(sale["qty"]) == Decimal(buy["managed_qty"])
     assert live_gate.freeze_state(home).engaged
     assert global_loss.report(home)["usage"][unit]["state"] == "breach"
     assert live_gate.kill_state(home).reason == "paper_loss_breach"
