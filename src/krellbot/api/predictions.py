@@ -29,6 +29,8 @@ _PUBLIC_MESSAGES = (
     "Supply 2 to 100 observations.",
     "Order observations by strictly increasing capture time.",
     "Invalid recording or replay strategy.",
+    "The strategy pack does not match its saved revision.",
+    "The recording does not match the strategy pack market.",
     "Unknown paper action.",
     "New entries are frozen. Check Operations before starting or resuming a run.",
     "Paper commands require public provider data.",

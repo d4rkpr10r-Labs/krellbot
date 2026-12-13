@@ -33,6 +33,24 @@ with the workstation CSRF token. The simple strategy form still accepts its exis
 To export, read `pack` and `pack_revision` from `GET /api/v1/prediction-paper/runs/{run_id}`.
 This local read also works offline. An expired pack remains available for inspection.
 
+### Replay this pack
+
+In **Prediction paper runs**, expand **Replay this pack** on an armed, paused or
+stopped run. Check its saved revision, forecast input version, dates, order size,
+market and run limits, and maximum loss. Import observations for the same
+contract or capture them there, then select **Replay recording**. The first
+observation must fall inside the forecast window. A forecast that expired
+yesterday can still replay observations from when it was current. Each replay
+starts with the tightest saved cap and no positions. It never resumes or
+changes the saved run.
+
+An authenticated client can post the recording and
+`"strategy": {"pack": <saved pack>, "pack_revision": "<saved SHA-256>"}` to
+`/api/v1/prediction-replay` with the workstation CSRF token. The handler
+recomputes the canonical revision and checks the instrument before simulation.
+Each event identifies its pack revision. A matching digest checks consistency
+only. It does not authenticate the sender.
+
 ## Share a strategy or replay observations
 
 A version 2 event-contract pack pins one provider and one immutable market ID. It carries the forecast, input version, timestamps, minimum edge, quantity limit and separate capital and loss limits. The tightest capital or loss limit caps the simulated account. Import the pack on its contract page, review it and explicitly arm it. The Run view exports the strategy that actually funded a run. Its SHA-256 identifies the version recorded on decisions and orders. [Prediction pack format](pack-format.md)
