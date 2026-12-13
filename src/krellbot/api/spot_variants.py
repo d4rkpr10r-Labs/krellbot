@@ -10,7 +10,7 @@ from functools import partial
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from krellbot.application import spot_depth
+from krellbot.application import market_maker, spot_depth
 from krellbot.application.intrabar_detail import NUMBER, inspect_bar
 from krellbot.application.paper_replay_compare import REPLAY_VENUES, project_replay_compare
 from krellbot.application.spot_capture import PROVIDERS, SpotCaptureService
@@ -23,6 +23,31 @@ def register(app: FastAPI) -> None:
     from krellbot.api.app import _PAPER_FILLS_PAIR, _gate_get, _gate_state_change
 
     headers = {"Cache-Control": "no-store"}
+
+    @app.post("/api/v1/paper/maker-replay")
+    async def maker(request: Request):
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        invalid = JSONResponse({"code": "invalid_maker_scenario"}, status_code=400, headers=headers)
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 4096:
+                return invalid
+            raw.extend(chunk)
+        try:
+            if request.query_params or request.headers.getlist("content-type") != ["application/json"]:
+                return invalid
+            plan = json.loads(raw, object_pairs_hook=_unique)
+            market_maker.validate(plan)
+        except (ValueError, TypeError, RecursionError):
+            return invalid
+        try:
+            result = await asyncio.to_thread(market_maker.simulate, state.home, plan)
+            return JSONResponse(result, headers=headers)
+        except (ValueError, TypeError, ArithmeticError, KeyError, OSError, sqlite3.Error, RecursionError):
+            return JSONResponse({"code": "maker_books_unavailable"}, status_code=409, headers=headers)
 
     @app.post("/api/v1/paper/depth-fill")
     async def depth_fill(request: Request):
