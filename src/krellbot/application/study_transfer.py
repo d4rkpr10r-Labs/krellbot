@@ -7,6 +7,7 @@ from copy import deepcopy
 from itertools import pairwise, zip_longest
 
 from krellbot.application.cross_market_study import study
+from krellbot.application.forecast_assessment import sparse
 from krellbot.research import experiment_manifest as manifest
 
 FORMAT = "krellbot.btc-study-transfer.v1"
@@ -210,11 +211,45 @@ def rerun(home, raw, cases, index):
     return {**result, "draft": before, "actual": actual}
 
 
+def _summary(report):
+    """Project local score evidence without private source labels or market data."""
+    common = report["common_scores"]
+    n, groups = common["market"]["n"], common["market"]["clusters"]
+    # Every resolved case has a prior. A missing midpoint or spot input
+    # cannot shrink the denominator for the pairing requirement.
+    coverage = sparse(n, n, groups) or sparse(report["scores"]["removed"]["n"], n, groups)
+    metrics = () if coverage else ("brier", "difference", "interval")
+    return {
+        "status": "compared",
+        "study_sha256": report["study_sha256"],
+        "common": n,
+        "clusters": groups,
+        "coverage_only": coverage,
+        "scores": {
+            mode: {
+                "available": report["scores"][mode]["n"],
+                **{name: common[mode][name] for name in metrics},
+            }
+            for mode in _MODES
+        },
+        "decisions": [
+            {
+                **{name: row[name] for name in ("input_sha256", "effect", "target_yes", "probabilities")},
+                "cutoff_ms": row["contract"]["cutoff_ms"],
+                "skips": {mode: row["executions"][mode]["skip"] for mode in _MODES},
+            }
+            for row in report["decisions"]
+        ],
+    }
+
+
 def operate(home, action, *, draft=None, cases=None, index=None):
     """Byte boundary for explicit workstation actions. Never accept a path or infer verification."""
     if action == "inspect" and cases is None and index is None:
         return inspect(draft)
     items = _parse(cases)
+    if action == "compare" and draft is None and index is None:
+        return _summary(study(home, items))
     if action == "export" and draft is None and index is None:
         raw = export(home, items)
         return {**inspect(raw), "document": raw.decode("utf-8")}

@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
 import { getCsrf } from "../../session";
+import { StudySummary, validSummary, type Summary } from "./StudySummary";
 
 type Draft = { status:"draft"; study_sha256:string; inputs:string[]; count:number; document?:string };
-type Action = "export" | "inspect" | "verify" | "rerun";
+type Action = "compare" | "export" | "inspect" | "verify" | "rerun";
 type Fill = { side:string; quantity:string; price:string; fee:string };
 type Step = { status:string; cash:string; fees:string; payout:string; fills:Fill[] };
 type Decision = {
@@ -101,13 +102,14 @@ export function StudyPanel() {
   const [file,setFile]=useState<File>();
   const [selection,resetFile]=useState(0);
   const [draft,setDraft]=useState<Draft>();
+  const [summary,setSummary]=useState<Summary>();
   const [index,setIndex]=useState(0);
   const [report,setReport]=useState<{note:string;pair?:[Decision,Decision]}>();
   const [error,setError]=useState(false);
   const [busy,setBusy]=useState(false);
   const pending=useRef(false);
   function clear(reset:boolean){
-    setReport(undefined); setError(false);
+    setReport(undefined); setSummary(undefined); setError(false);
     if(reset){setDraft(undefined);setIndex(0);}
   }
   async function run(action:Action){
@@ -116,7 +118,11 @@ export function StudyPanel() {
     const create=action==="export";
     clear(create || action==="inspect");
     try{
-      if(create || action==="inspect"){
+      if(action==="compare"){
+        const result:Summary=await request("compare",undefined,cases);
+        if(!validSummary(result)) throw new Error();
+        setSummary(result);
+      }else if(create || action==="inspect"){
         const info=await request(action,create?undefined:file,create?cases:undefined);
         checkDraft(info,create);
         if(create){setFile(undefined);resetFile(n=>n+1);}
@@ -148,7 +154,11 @@ export function StudyPanel() {
       <label>Local study cases JSON<input type="file" accept=".json" disabled={busy} onChange={e=>{
         clear(Boolean(draft?.document));setCases(e.currentTarget.files?.[0]);
       }} /></label>
-      <button type="button" disabled={busy||!cases} onClick={()=>void run("export")}>Create study draft</button>
+      <div className="market-controls">
+        <button type="button" disabled={busy||!cases} onClick={()=>void run("compare")}>Compare local cases</button>
+        <button type="button" disabled={busy||!cases} onClick={()=>void run("export")}>Create study draft</button>
+      </div>
+      {summary && <StudySummary result={summary}/>}
       <label>Study evidence JSON<input key={selection} type="file" accept=".json" disabled={busy} onChange={e=>{
         clear(true);setFile(e.currentTarget.files?.[0]);
       }} /></label>

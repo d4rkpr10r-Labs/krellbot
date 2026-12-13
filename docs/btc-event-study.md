@@ -45,6 +45,38 @@ The event pack supports six decimal places, so simulated execution rounds probab
 
 Read `common_scores` first. It compares all three alternatives on the same resolved cases. The broader `scores` also shows coverage by alternative. Simultaneous BTC cutoffs form one uncertainty group. Check ordered fills, fees, payouts and explicit skips separately. Favorable calibration alone cannot imply trading profit. The study hash binds the engine, ordered inputs, decisions and scores.
 
+## Compare local cases
+
+Open **Markets → Frozen BTC studies**. Select the local UTF-8 JSON array
+under **Local study cases JSON** and choose **Compare local cases**.
+This runs an isolated comparison without creating a draft. Imported
+drafts cannot supply scores or substitute for missing inputs.
+
+Read the number of common resolved cases first. The workstation reports
+aggregate scores only with 100 or more common resolved cases across at
+least 30 BTC cutoff groups. The common cases must cover at least 80% of
+the resolved prior forecasts. Below any threshold the report shows
+coverage instead. Individual inputs, outcomes, effects and reasons for
+skips remain available for checking each decision. Neither an effect nor
+the scores establish forecast skill or prove a trading edge.
+
+For samples with sufficient coverage, compare Brier scores.
+Brier is the mean squared error of a probability against a binary outcome.
+Lower is better. The difference subtracts each alternative's error from
+the midpoint's error on exactly those common cases. A positive value
+favors the alternative. Each column also shows how many resolved forecasts
+were available before restricting to the common cases. A missing score
+stays unknown. The 95% interval for each difference uses 1,000 seeded
+bootstrap samples of BTC cutoff groups. User-selected cases may
+reflect hindsight even when their timestamps are consistent.
+
+Expand a decision to see all three YES probabilities, the recorded
+outcome and any reason to skip simulation. **Helped** and **failed**
+compare the blend against the prior without spot. A prediction can be
+scored even if no later depth was available to simulate a fill. A replay
+can evaluate the evidence and choose no trade. Create the draft and replay
+the decision to inspect fills and costs separately.
+
 ## Share and check a frozen study
 
 Prepare a UTF-8 JSON array of the original cases described above in
@@ -83,10 +115,10 @@ A reproduced decision applies only to that case. Missing inputs, mismatches
 and unavailable holdouts prevent verification.
 
 For integrations, POST to `/api/v1/prediction-study/` followed by
-`export`, `inspect`, `verify` or `rerun` with the workstation session and
+`compare`, `export`, `inspect`, `verify` or `rerun` with the workstation session and
 CSRF header. Send one UTF-8 JSON header line up to 1,024 bytes with
 `draft_size` and, only for rerun, zero-based `index`. After a newline send
-that many draft bytes followed by the cases file. Export uses no draft.
+that many draft bytes followed by the cases file. Comparison and export use no draft.
 Inspection uses no cases. Verification and rerun require both files.
 
 ## Joint v3 paper pack
