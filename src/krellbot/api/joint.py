@@ -74,7 +74,7 @@ def _operate(home, action, body):
     ):
         return _response({"code": "revision_changed"}, 409)
     if action == "import":
-        return _response({"revision_id": revision, "status": "saved"})
+        return _response({"revision_id": revision, "status": "saved", "state": owned["state"]})
     return _response(joint_paper.replay(home, pack, body["inputs"]))
 
 

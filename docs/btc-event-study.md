@@ -53,7 +53,8 @@ two synthetic files linked below to try the full flow.
 1. Choose the joint pack JSON, up to 64 KiB. **Inspect joint pack** checks
    the declarative fields locally without saving or running anything.
 2. Review the provider, ID, UTC clocks, threshold, source, probability,
-   risk limit and hashes. **Save as draft** stores that exact revision.
+   risk limit and hashes. **Save as draft** stores that exact revision. An identical
+   previously validated revision keeps its state and stays unarmed.
 3. Choose the matching spot and event inputs JSON, up to 64 MiB.
    **Replay joint decision** runs an isolated simulation and reports
    skips or individual decisions, fills, fees, cash and payout. Open
