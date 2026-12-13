@@ -57,7 +57,9 @@ function download(evidence: ReplayEvidence) {
   try { link.click(); } finally { window.setTimeout(() => URL.revokeObjectURL(url), 1000); }
 }
 
-export function ReplayHashes({ evidence }: { evidence?: ReplayEvidence }) {
+export function ReplayHashes({ evidence, compare }: {
+  evidence?: ReplayEvidence; compare?: (manifest: ReplayEvidence) => React.ReactNode;
+}) {
   if (evidence?.format !== "krellbot.prediction-evidence.v1" ||
     !["exact", "manual", "variant"].includes(evidence.kind) ||
     ![evidence.pack_sha256, evidence.effective_pack_sha256, evidence.recording_sha256, evidence.scenario_sha256,
@@ -80,6 +82,7 @@ export function ReplayHashes({ evidence }: { evidence?: ReplayEvidence }) {
       evidence.kind === "manual" ? "Manual forecast" : "Exact saved pack"}</h4>
     {evidence.kind === "variant" && <p>Changed fields · {Object.entries(evidence.scenario.changes)
       .map(([field, value]) => field.replaceAll("_", " ") + " = " + value).join(" · ")}</p>}
+    {compare?.(evidence)}
     <p className="market-note">Compare the pack, observations and scenario before comparing outcomes.
       A digest alone cannot verify the origin of a file.</p>
     <dl className="market-facts">
