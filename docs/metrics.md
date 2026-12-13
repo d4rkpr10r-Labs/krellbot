@@ -404,7 +404,7 @@ simulated backtest, never market performance.
   the in-sample and out-of-sample windows hold different numbers of bars,
   their figures are not like for like (a total return over 6 bars against
   one over 4), and Research says so beside the gap.
-- **Caps.** At most 8 folds and at least one; each fold's grid is a sweep's
+- **Default caps.** At most 8 folds and at least one; each fold's grid is a sweep's
   (at most 64 trials and 9 cost scenarios); so at most 512 in-sample trials
   and 8 out-of-sample runs. One run at a time inside the one job, and 15
   minutes of wall time for the whole walk-forward, checked before each
@@ -412,6 +412,23 @@ simulated backtest, never market performance.
   before any job exists, with the arithmetic. The grid's size is checked
   before the pack is linted; a pack that then fails lint, or nests too deep
   to lint, is refused `invalid_pack` before any job exists.
+- **Expanded walk-forward.** Select the checkbox or submit
+  `profile: "expanded_v1"` to allow up to 16 folds and 256 trials each
+  in the same 15-minute window. The pack still declares at most 64
+  variants. A trial combines one variant and one cost scenario. For
+  example, 64 variants at four fee/slippage pairs in basis points
+  (`10/5, 10/10, 20/5, 20/10`) make 256 trials. The first scenario
+  selects the variant for the next unseen bars. Leave the list blank
+  to use the setup costs. Each completed trial updates a bounded
+  checkpoint. A full fold save absorbs those checkpoints. A restart
+  reads recorded trials and leaves an interrupted job stopped.
+- **Trial workers.** For an expanded walk-forward, configure two to four
+  workers as described below. They can score independent trials within
+  each fold. The parent records results in declaration order and scores
+  the chosen variant alone. Declaring holdout bounds requires serial
+  scoring. An existing lock still applies to every trial. After a cancel
+  or timeout, already dispatched work can finish but uncommitted results
+  beyond the stop point are discarded.
 - **The locked holdout.** No fold may touch it. A request with a fold window
   over the strategy's locked holdout, or over the holdout bounds it
   declares, is refused before any job exists (`holdout_overlap`), and so are
@@ -429,3 +446,21 @@ simulated backtest, never market performance.
   out-of-sample, since it classes a run out-of-sample only when its holdout
   reveal is in the lock file. `GET /api/v1/jobs/{job_id}/walk-forward`
   serves every fold, the aggregate and the ledger.
+
+## Parallel research jobs
+
+The workstation runs one job and keeps up to four waiting by default.
+Set `KRELLBOT_RESEARCH_WORKERS=2` (or 3 or 4) before launch to overlap
+ordinary backtests. Each worker adds four waiting slots. Other values use
+the default. At capacity, a new submission receives HTTP 429 and creates
+no job. In **Research → Research workers**, choose **Check job capacity**
+for a snapshot of running and queued jobs. The authenticated
+`GET /api/v1/research/capacity` reports these counts and limits.
+
+A window pin, holdout declaration or confirmation requires exclusive use
+of the pool. Multi-run jobs and public data downloads do too. Later jobs
+wait behind an exclusive job even if a worker looks free. This prevents
+one job from scoring while another publishes a new lock or dataset.
+An active cancellation releases its slot only when the worker stops.
+Workers are local threads. Overlap can increase memory use and offers
+no guaranteed CPU speedup.

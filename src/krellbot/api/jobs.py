@@ -34,6 +34,7 @@ import datetime as _dt
 import hashlib
 import json
 import math
+import os
 import re
 import secrets
 import threading
@@ -43,7 +44,10 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from fastapi.responses import JSONResponse
 
 from krellbot.application.research_batch import (
     BATCH_PROGRESS_UNIT,
@@ -310,7 +314,7 @@ CODE_INVALID_STARTING_CASH = "invalid_starting_cash"
 # (``research_sweep.SWEEP_WALL_TIME_LIMIT_S``) on; read at each check.
 _sweep_clock = time.monotonic
 
-# Allowed concurrency per the brief: one running + up to four queued.
+# Default capacity per workstation. An explicit local setting can add workers.
 MAX_RUNNING_JOBS = 1
 MAX_QUEUED_JOBS = 4
 
@@ -1145,7 +1149,7 @@ class _InternalJob:
 
 
 class JobManager:
-    """Owns the bounded queue and the worker thread for one FastAPI app.
+    """Owns the bounded queue and workers for one FastAPI app.
 
     The default runner delegates to ``ResearchService(home=home).run(request)``
     and gets the job's ``JobControl``; tests inject their own one-argument
@@ -1165,12 +1169,15 @@ class JobManager:
         self._runner = runner
         self._jobs: dict[str, _InternalJob] = {}
         self._queue_order: list[str] = []
-        self._running_id: str | None = None
+        workers = os.environ.get("KRELLBOT_RESEARCH_WORKERS", "")
+        self._limit = int(workers) if workers in {"1", "2", "3", "4"} else MAX_RUNNING_JOBS
+        self._queue_limit = MAX_QUEUED_JOBS * self._limit
+        self._running: dict[str, None] = {}
+        self._ready: list[str] = []  # synchronously reserved, not yet acquired by a worker
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
-        self._worker: threading.Thread | None = None
-        self._worker_started = False
+        self._workers: list[threading.Thread] = []
         self._restore_jobs()
 
     def _persist_job(self, internal: _InternalJob) -> None:
@@ -1469,6 +1476,13 @@ class JobManager:
             if not isinstance(document, dict) or document.get("job_id") != job_id:
                 return None
             documents.append(document)
+        if documents[1].get("profile") == "expanded_v1" and not documents[1].get("complete"):
+            from krellbot.api.fold_progress import recover
+
+            try:
+                recover(directory, *documents)
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                return None
         return documents[0], documents[1]
 
     def _walk_forward_runs(self, job_id: str) -> list:
@@ -1629,14 +1643,51 @@ class JobManager:
 
     # ---- public ----------------------------------------------------------
 
+    @property
+    def _running_id(self) -> str | None:
+        """First reservation for callers observing whether the manager is idle."""
+        return next(iter(self._running), None)
+
+    @property
+    def _worker(self) -> threading.Thread | None:
+        return self._workers[0] if self._workers else None
+
+    @staticmethod
+    def _exclusive(internal: _InternalJob) -> bool:
+        # Other kinds may declare/reveal a holdout, write data or mutate a
+        # shared ledger. Treat new kinds as exclusive until audited.
+        request = internal.request
+        return (
+            internal.kind != JOB_KIND_RESEARCH_BACKTEST
+            or request.get("confirmation") is True
+            or any(request.get(field) is not None for field in ("holdout_from_ms", "holdout_to_ms", "pin_id"))
+        )
+
+    def _can_run(self, internal: _InternalJob) -> bool:
+        return not self._running or (
+            len(self._running) < self._limit
+            and not self._exclusive(internal)
+            and not any(self._exclusive(self._jobs[j]) for j in self._running)
+        )
+
+    def capacity(self) -> dict:
+        with self._lock:
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "workers": self._limit,
+                "queue_limit": self._queue_limit,
+                "running": len(self._running),
+                "queued": len(self._queue_order),
+                "exclusive": any(self._exclusive(self._jobs[j]) for j in self._running),
+            }
+
     def event_buffer(self) -> EventBuffer:
         return self._events
 
     def submit(self, *, kind: str, correlation_id: str, request: dict | None = None) -> JobV1:
         """Create a new job, enqueue it, and return its JobV1.
 
-        Raises :class:`QueueFull` if one job is already running and four
-        are queued. The exception path creates no job and emits no event.
+        Raises :class:`QueueFull` when the waiting queue is full. The exception path creates no job and emits no event.
 
         When no other job is running, the freshly submitted job is
         transitioned to ``running`` synchronously inside this call so the
@@ -1645,7 +1696,7 @@ class JobManager:
         """
 
         with self._lock:
-            if self._running_id is not None and len(self._queue_order) >= MAX_QUEUED_JOBS:
+            if len(self._queue_order) >= self._queue_limit:
                 raise QueueFull()
             job_id = _new_job_id()
             created_at = _now_iso()
@@ -1665,11 +1716,12 @@ class JobManager:
             )
             self._jobs[job_id] = internal
 
-            if self._running_id is None:
+            if not self._queue_order and self._can_run(internal):
                 # Claim the running slot synchronously so the response
                 # already reflects ``running`` instead of a transient
                 # ``queued``. The worker thread will invoke the runner.
-                self._running_id = job_id
+                self._running[job_id] = None
+                self._ready.append(job_id)
                 internal.job.state = JOB_STATE_RUNNING
                 internal.job.started_at = _now_iso()
                 self._events.append(
@@ -1682,13 +1734,11 @@ class JobManager:
                     subject_id=job_id,
                     payload={"state": JOB_STATE_RUNNING, "kind": kind},
                 )
-                if self._worker is None:
-                    self._worker = threading.Thread(
-                        target=self._worker_loop,
-                        name="krellbot-jobs",
-                        daemon=True,
-                    )
-                    self._worker.start()
+                if not self._workers:
+                    for slot in range(self._limit):
+                        worker = threading.Thread(target=self._worker_loop, name=f"krellbot-jobs-{slot}", daemon=True)
+                        self._workers.append(worker)
+                        worker.start()
             else:
                 self._queue_order.append(job_id)
                 self._events.append(
@@ -1740,6 +1790,23 @@ class JobManager:
             if internal is None:
                 return None
             return internal.result_snapshot()
+
+    def result_response_for(self, job_id: str, *, models: dict | None = None) -> JSONResponse | None:
+        """Render directly into response bytes, without copying all trace dictionaries.
+
+        Completion publishes a new result object under the queue lock. It is never
+        mutated in place. Keep a reference while rendering outside the lock.
+        Python consumers still use result_for() to get their own mutable copies.
+        """
+        from fastapi.responses import JSONResponse
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            result = internal.result if internal else None
+        if result is None:
+            return None
+        body = {**result, "fill_models": models["fill_models"]} if models else result
+        return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
     def fills_for(self, job_id: str) -> dict | None:
         """Return a succeeded job's per-bar fills keyed by ``bar_ts``, or ``None``.
@@ -2155,6 +2222,7 @@ class JobManager:
             stamps,
             in_sample_bars=request_payload["in_sample_bars"],
             out_of_sample_bars=request_payload["out_of_sample_bars"],
+            expanded=request_payload.get("profile") == "expanded_v1",
         )
         refusal = fold_plan_refusal(plan)
         if refusal is not None:
@@ -2472,11 +2540,8 @@ class JobManager:
         with self._lock:
             if self._stop.is_set():
                 return None
-            if self._running_id is None and not self._queue_order:
-                return None
-
-            if self._running_id is not None:
-                return self._running_id
+            if self._ready:
+                return self._ready.pop(0)
 
             # Skip already-cancelled queued entries; finalize them and
             # return None so the loop waits for the next live job.
@@ -2498,6 +2563,9 @@ class JobManager:
                         payload={"state": JOB_STATE_CANCELLED, "kind": internal.job.kind},
                     )
                     continue
+                # Never jump over an exclusive job, even with a free slot.
+                if not self._can_run(internal):
+                    return None
                 break
 
             if not self._queue_order:
@@ -2507,7 +2575,7 @@ class JobManager:
             internal = self._jobs.get(next_id)
             if internal is None:
                 return None
-            self._running_id = next_id
+            self._running[next_id] = None
             internal.job.state = JOB_STATE_RUNNING
             internal.job.started_at = _now_iso()
             self._persist_job(internal)
@@ -2522,7 +2590,7 @@ class JobManager:
         with self._lock:
             internal = self._jobs.get(job_id)
             if internal is None:
-                self._running_id = None
+                self._running.pop(job_id, None)
                 self._wake.set()
                 return
             cancel_event = internal.cancel_event
@@ -2647,8 +2715,7 @@ class JobManager:
                 if self._runner is None:
                     self._model_receipt(internal, record=True)
 
-                if self._running_id == internal.id:
-                    self._running_id = None
+                self._running.pop(internal.id, None)
 
         # Outside the lock: wake any waiters so the next queued job gets
         # its turn on the worker thread.
@@ -3412,6 +3479,32 @@ class JobManager:
         reached: dict,
         scored: dict[str, tuple[int, int] | None],
     ) -> TrialOutcome:
+        return self._score_trial(
+            trial,
+            base_request,
+            base_identity,
+            base_payload,
+            sweep_digest,
+            service,
+            control,
+            reached,
+            scored,
+            self._keep_scored_run,
+        )
+
+    @staticmethod
+    def _score_trial(
+        trial: SweepTrial,
+        base_request: Any,
+        base_identity: dict,
+        base_payload: dict,
+        sweep_digest: str,
+        service: Any,
+        control: JobControl | None,
+        reached: dict,
+        scored: dict[str, tuple[int, int] | None],
+        keep: Callable | None,
+    ) -> TrialOutcome:
         """Run one sweep trial through ``ResearchService`` and keep it, or not, as a batch member is kept.
 
         A variant's trial at the first cost scenario is an ordinary run of
@@ -3435,8 +3528,8 @@ class JobManager:
         bytes no trial was tied to.
         """
 
-        identity = self._trial_identity(base_identity, trial)
-        request = self._trial_request(base_request, trial)
+        identity = JobManager._trial_identity(base_identity, trial)
+        request = JobManager._trial_request(base_request, trial)
         reached.clear()
 
         def record(state: str, receipt: dict | None = None, digest: str | None = None) -> dict:
@@ -3492,7 +3585,7 @@ class JobManager:
                 state=TRIAL_FAILED, code=CODE_DATASET_CHANGED, run=record(JOB_STATE_FAILED), coverage=kept_coverage
             )
         outcome = {"ok": True, "legacy_receipt": receipt, "holdout_check": result.holdout_check}
-        code, _reveal = self._keep_scored_run(base_payload, outcome, identity, control)
+        code, _reveal = keep(base_payload, outcome, identity, control) if keep else (None, None)
         if code == CODE_MEMBER_CANCELLED:
             # Like a cancelled job: the inputs its receipt states, no digest, no result.
             return TrialOutcome(
@@ -3675,6 +3768,10 @@ class JobManager:
         return {"ok": False, "code": code, "message": walk_forward_message(code)}
 
     def _run_walk_forward(self, request_payload: dict, control: JobControl | None) -> dict:
+        with ExitStack() as resources:
+            return self._evaluate_walk_forward(request_payload, control, resources)
+
+    def _evaluate_walk_forward(self, request_payload: dict, control: JobControl | None, resources: ExitStack) -> dict:
         """Run a research.walk_forward job's folds in order (``application/research_walk_forward``).
 
         The shared inputs are resolved once, as for a sweep (``_grid_setup``),
@@ -3728,6 +3825,7 @@ class JobManager:
             stamps,
             in_sample_bars=request_payload["in_sample_bars"],
             out_of_sample_bars=request_payload["out_of_sample_bars"],
+            expanded=request_payload.get("profile") == "expanded_v1",
         )
         refusal = fold_plan_refusal(plan)
         if refusal is not None:
@@ -3741,6 +3839,18 @@ class JobManager:
         if refusal is not None:
             return {"ok": False, **refusal}
 
+        from functools import partial
+
+        from krellbot.api import trial_workers
+
+        pool = None
+        if (
+            request_payload.get("profile") == "expanded_v1"
+            and self._limit > 1
+            and setup.request.holdout_from_ms is None
+            and setup.request.holdout_to_ms is None
+        ):
+            pool = trial_workers.open_pool(resources, self._limit)
         trials_by_fold = [fold_trials(setup.pack, request_payload, fold) for fold in plan.folds]
         ledger = new_ledger_document(job_id)
         document = new_walk_forward_document(job_id, setup.pack, request_payload, plan, trials_by_fold)
@@ -3760,6 +3870,8 @@ class JobManager:
 
         service = ResearchService(home=self._home, checkpoint=checkpoint)
 
+        active_blocks: set[Path] = set()
+
         def record() -> None:
             if control is None:
                 return
@@ -3769,6 +3881,34 @@ class JobManager:
                 if internal is not None:
                     internal.member_runs = copy.deepcopy(runs)
             saved["last"] = self._persist_walk_forward(job_id, ledger, document)
+            if saved["last"]:
+                for path in active_blocks:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass  # a full fold supersedes its blocks
+                active_blocks.clear()
+
+        def record_trial(sweep) -> None:
+            if control is None:
+                return
+            if "profile" not in document or sweep.stopped is not None:
+                record()
+                return
+            from krellbot.api.fold_progress import checkpoint as save_block
+
+            directory = self._sweep_dir(job_id)
+            try:
+                active_blocks.add(save_block(directory, ledger, sweep.results, fold.fold))
+            except (OSError, TypeError, ValueError):
+                record()
+                return
+            trial = sweep.results["trials"][ledger["records"][-1]["trial_id"]]
+            if trial.get("run") is not None:
+                with self._lock:
+                    internal = self._jobs.get(job_id)
+                    if internal is not None:
+                        internal.member_runs.append(copy.deepcopy(trial["run"]))
 
         total = document["trial_count"]
         done_before = {"trials": 0}
@@ -3819,18 +3959,42 @@ class JobManager:
                 continue
 
             started_windows[f"f{fold.fold:02d}-in-sample"] = (fold.in_sample_from_ms, fold.in_sample_to_ms)
+
+            def run_trial(trial, request=fold_request, identity=fold_identity):
+                return self._run_sweep_trial(
+                    trial, request, identity, setup.payload, setup.digest, service, control, reached, coverage_windows
+                )
+
+            if pool is not None:
+                evaluate = partial(
+                    trial_workers.score,
+                    home=self._home,
+                    request=fold_request,
+                    identity=fold_identity,
+                    payload=setup.payload,
+                    digest=setup.digest,
+                )
+                run_trial = trial_workers.ordered(
+                    pool,
+                    self._limit,
+                    trials,
+                    evaluate,
+                    control.cancel_requested if control is not None else lambda: False,
+                    deadline_passed,
+                    lambda trial: TrialOutcome(
+                        state=TRIAL_CANCELLED, code=CODE_TRIAL_CANCELLED, run=not_reached(trial)
+                    ),
+                )
             sweep = run_sweep(
                 trials,
                 ledger=ledger,
                 results=results,
-                run_trial=lambda trial, request=fold_request, identity=fold_identity: self._run_sweep_trial(
-                    trial, request, identity, setup.payload, setup.digest, service, control, reached, coverage_windows
-                ),
+                run_trial=run_trial,
                 not_reached=not_reached,
                 stop_requested=control.cancel_requested if control is not None else None,
                 deadline_passed=deadline_passed,
                 report=report,
-                on_trial=lambda _sweep: record(),
+                on_trial=record_trial,
             )
             done_before["trials"] += len(trials)
             if sweep.stopped is not None:
