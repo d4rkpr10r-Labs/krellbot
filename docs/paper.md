@@ -186,6 +186,11 @@ krellbot journal --tail 10
 record has the canonical keys: `ts`, `kind`, `venue`, `pack`, `bar_ts`,
 `detail`.
 
+In **Run** under Advanced, switching to another paper market starts its
+chart request as soon as the confirmed run appears. The chart area shows
+“Reading paper chart…” while it loads. A late response for the previous
+market cannot replace the selected market's simulated P&L or position.
+
 ## Disarm
 
 ```
@@ -243,3 +248,7 @@ reason, forecasts and paths. A changed generation invalidates the read.
 **Release entry freeze** in Operations allows fresh decisions. It does not
 resume paused runs. A busy or damaged gate reports a control error separately
 from an invalid reason. Check the current state before retrying.
+
+### Reading the current pause state
+
+On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
