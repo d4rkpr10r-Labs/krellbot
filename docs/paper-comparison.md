@@ -53,3 +53,18 @@ counterpart or an absent price stays unknown. Coverage also counts
 intervals with no bar on either side, outside the list of observed rows.
 Coverage describes the recorded comparisons. It cannot establish equal
 market inputs, execution quality or performance.
+
+## Paper order references and reconciliation
+
+On new paper evaluations, the journal preserves whether unresolved order
+state blocked new entries at that time. Resolving an order later does not
+remove the recorded hold. An earlier tick without an explanation remains
+unknown. A recorded hold describes entry eligibility only. It never
+suppresses the comparison of a protective exit.
+
+For a newly sent market entry or exit, `paper.modeled_px` shows the
+decision's price reference from the order telemetry. The simulated fill
+can use a forming close and incur slippage and rounding. The replay fill
+uses a different model. Compare each value separately. An older entry,
+a duplicate order or a stop fill without a new market order can have no
+reference. The workstation never substitutes the wallet fill for it.

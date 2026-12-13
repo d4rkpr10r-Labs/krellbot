@@ -1019,6 +1019,7 @@ def tick(
             stop_price_unavailable = False
             ensure_stop_entry = ""
             exit_qty = Decimal(0)
+            modeled_px: str | None = None
             # Stop holds this tick's exit committed (``_commit_unlisted_stop_holds``).
             unlisted_held: list[str] = []
             # The stop cancel marker this tick's exit left (``_commit_stop_cancel``).
@@ -1149,6 +1150,7 @@ def tick(
                                 "fee_bps": _fee_bps_for_venue(venue),
                                 "kind": "exit",
                             }
+                            modeled_px = fill_context[exit_coid]["modeled_px"]
                         if exit_state in ("sent", "already_sent"):
                             sold = _executed_exit_qty(armed.mode, exit_ref, requested=owned)
                             if sold is None:
@@ -1335,6 +1337,7 @@ def tick(
                                         "fee_bps": _fee_bps_for_venue(venue),
                                         "kind": "entry",
                                     }
+                                    modeled_px = fill_context[entry_coid_for_signal]["modeled_px"]
                                 elif entry_state == "already_sent":
                                     snap_dedup = venue_obj.snapshot()
                                     dedup_fill = next(
@@ -1528,6 +1531,7 @@ def tick(
                                 "fee_bps": _fee_bps_for_venue(venue),
                                 "kind": "exit",
                             }
+                            modeled_px = fill_context[exit_coid]["modeled_px"]
                     except StoreError as exc:
                         pack_intent_refused[armed.pack_id] = exc.code
                         any_refused = True
@@ -1560,6 +1564,12 @@ def tick(
                         pass
 
             armed.owned_qty = owned
+            if armed.mode == "paper":
+                # Copy this tick's own order reference only. A replayed coid,
+                # a resting stop or an unsent entry has no new reference.
+                trace_extra["reconcile_blocked"] = reconcile_blocked
+                if modeled_px is not None:
+                    trace_extra["modeled_px"] = modeled_px
             _record_tick(
                 journal,
                 now=int(now),
