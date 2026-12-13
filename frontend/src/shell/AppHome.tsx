@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type JSX } from "react";
+import { GuidedSpot } from "../features/onboarding/GuidedSpot";
 import { BrandMark } from "../components/brand/BrandMark";
 import type { DeploymentRow } from "../features/operations/client";
 import { PaperStarterChooser } from "../features/onboarding/PaperStarterChooser";
@@ -98,6 +99,7 @@ export function AppHome({
   onReplaySetupTour,
 }: AppHomeProps): JSX.Element {
   const releaseText = useReleaseCopy();
+  const [showStop, setShowStop] = useState(false);
   const [chooserOpen, setChooserOpen] = useState(startWithChooser);
   useEffect(() => {
     if (startWithChooser) {
@@ -408,6 +410,10 @@ export function AppHome({
               >
                 I already have a pack
               </button>
+              <button type="button" className="app-home__cta-link" aria-expanded={showStop}
+                aria-controls={showStop ? "guided-spot-example" : undefined} onClick={() => setShowStop(!showStop)}>
+                {showStop ? "Close ETH example" : "Try an ETH stop example"}
+              </button>
               {onReplaySetupTour ? (
                 <button
                   type="button"
@@ -419,6 +425,7 @@ export function AppHome({
                 </button>
               ) : null}
             </div>
+            {showStop && <GuidedSpot />}
           </>
         )}
       </header>
