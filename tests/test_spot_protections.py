@@ -124,3 +124,21 @@ def test_rolling_trade_windows_count_only_stops_and_include_fee_losses():
     assert locks(("0.1", False), ("-0.11", True)) == ["low_profit_lock"]
     assert locks(("1", True), ("-1", True)) == ["stoploss_guard", "drawdown_lock"]
     assert locks(("-100", True), ("3", False), ("4", False)) == []
+
+
+def test_bar_close_timing_prevents_same_model_refill_on_cooldown(home):
+    data = pack(cooldown={"lock_bars": 2})
+    data["exit"] = ["sma2", "<", 11]
+    arm = fixture._arm(home)
+    Path(arm.pack_path).write_text(json.dumps(data))
+    prices = ("10", "13", "8", "15", "10", "14")
+    paper = fixture._Paper(home)
+    for i in range(1, len(prices)):
+        paper.tick(*prices[: i + 1], at=fixture.T0 + i * 3600)
+    engine = Backtester(
+        data, fixture._bars(*prices), starting_cash=fixture.STARTING_CASH, fee_bps=40, fill_model="bar_close"
+    )
+    records = engine.run()
+    assert [row.t for row in records if row.fill and row.fill["side"] == "buy"] == [1, 5]
+    assert len(paper.buys()) == 2
+    assert fixture._bar_record(home, 3)["protections"] == engine.protections[3]
