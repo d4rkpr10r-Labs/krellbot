@@ -1,5 +1,5 @@
-import expanded from "./expandedCoverage.json";
-import coverage from "./paperCoverage.json";
+import expanded from "./expandedCoverage.json" with { type: "json" };
+import coverage from "./paperCoverage.json" with { type: "json" };
 
 // This offline copy is pinned to application.venue_capabilities.coverage()
 // by test_paper_capabilities. It contains no scheduler state or last checks.

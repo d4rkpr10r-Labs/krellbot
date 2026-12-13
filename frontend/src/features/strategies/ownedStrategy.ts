@@ -1,4 +1,4 @@
-import { publicVenue, publicPair, type PublicVenue } from "../paper/marketAvailability";
+import { publicVenue, publicPair, type PublicVenue } from "../paper/marketAvailability.ts";
 // Owned-strategy form model.
 //
 // Guided subset of the Pack DSL (src/krellbot/pack/schema.json): close versus
