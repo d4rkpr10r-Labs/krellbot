@@ -716,6 +716,10 @@ export function explainPack(bytes: string, revisionId: string | null): ExplainRe
   const allocation = isRecord(pack.risk)
     ? describeAllocation(pack.risk.max_account_pct)
     : { supported: false, text: `an unsupported risk block (${safelyStringify(pack.risk)})` };
+  if (allocation.supported && pack.schema_version === 1.1 && isRecord(pack.risk) &&
+      isRecord(pack.execution) && "budget_schedule" in pack.execution) {
+    allocation.text = "at most " + pack.risk.max_account_pct + "% of starting cash across all buys";
+  }
   const stop: StopExplanation = isRecord(pack.risk)
     ? describeStop(pack.risk.stop)
     : {

@@ -5,6 +5,7 @@ import type { PredictionPack } from "../markets/PredictionPack";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
 import type { OwnedRevisionBytes } from "../strategies/libraryClient";
 import { paperCoverage } from "./marketAvailability";
+import { scheduledSummary } from "./scheduledSummary";
 import "./RunSummary.css";
 
 type Market = { venue: string; pair: string };
@@ -32,7 +33,7 @@ export function spotSummary(bytes: string, market?: Market): Summary {
   const rules = explainPack(bytes, null);
   if (!rules.parsed) return unavailable;
   const pack = JSON.parse(bytes);
-  if (pack.schema_version !== 1) return unavailable;
+  if (pack.schema_version !== 1 && pack.schema_version !== 1.1) return unavailable;
   const markets = rules.markets.filter(m => m.supported &&
     (!market || (m.venue === market.venue && m.pair === market.pair)));
   if (market && !markets.length) return { ...unavailable, blocks: "The revision does not name this market." };
@@ -49,6 +50,15 @@ export function spotSummary(bytes: string, market?: Market): Summary {
   const stop = rules.stop.supported
     ? rules.stop.text.replace(/^a/, "A").replace("entry price", "signal bar’s close")
     : "An unknown stop";
+  if (pack.schema_version === 1.1) {
+    if (rules.hasUnknowns || !labels || "venue_registry_version" in pack) return unavailable;
+    const marketLabel = labels + " · " + rules.timeframe.text;
+    if (pack.execution?.budget_schedule !== undefined) {
+      return scheduledSummary(pack.execution, marketLabel, words(rules.entry), words(rules.exit),
+        rules.allocation.text, stop, source, pack.risk?.protections) ?? unavailable;
+    }
+    return unavailable;
+  }
   return {
     market: labels && rules.timeframe.supported ? labels + " · " + rules.timeframe.text : "Unknown",
     trigger: rules.hasUnknowns ? "Unknown" : "Buy when " + words(rules.entry) + " Sell when " + words(rules.exit),
