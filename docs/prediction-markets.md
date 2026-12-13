@@ -2,7 +2,31 @@
 
 Choose **Browse markets** on the welcome screen, **Browse prediction markets** in Workspace, or **Prediction markets** in the header. You can also use **More → Markets** or search for either provider with Ctrl+K (⌘K on Mac). No crypto strategy or exchange key is needed.
 
-Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. Search filters the page you have loaded. Use the page controls to fetch more markets. The URL identifies both the provider and market, so a saved link reopens that contract.
+Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. The URL identifies both the provider and market, so a saved link reopens that contract.
+
+## Search across pages
+
+Type a question fragment, outcome, group or ID to preview the loaded page.
+Choose a category, series or event where available. You can also limit the
+list to contracts closing within an hour, a day or a week. Press Enter
+or choose **Search across pages** to apply the filters from the start
+of the selected provider's list. **Next page** continues that search.
+**Clear filters** leaves search. Each provider keeps its own filters when
+you open a contract and return.
+
+Each request searches up to eight provider pages and returns up to 20
+matches in the workstation. The status shows how many contracts and pages
+were checked. Missing close times are excluded from time filters and
+counted separately. Results cover only the fields in public list data.
+For example, Kalshi may supply the YES outcome and event ticker without
+the full question. Opening a contract still fetches its details and book.
+The list can change while you page. A busy provider can leave a partial,
+dated list on screen while the workstation retries.
+
+The authenticated list endpoint accepts `q` (case-insensitive substring),
+`group` (case-insensitive exact match) and `closes` (`1h`, `24h` or `7d`).
+The local server applies the filters. Providers receive only ordinary
+public list requests. [Search bounds and evidence](adr/0401-market-search.md)
 
 ## Read the book
 

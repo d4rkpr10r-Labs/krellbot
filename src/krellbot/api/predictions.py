@@ -100,7 +100,7 @@ def register(app: FastAPI) -> None:
         if denied is not None:
             return denied
         query = request.query_params
-        allowed = {"provider", "limit", "cursor"} if market_id is None else {"provider"}
+        allowed = {"provider", "limit", "cursor", "q", "group", "closes"} if market_id is None else {"provider"}
         if any(k not in allowed or len(query.getlist(k)) != 1 for k in query):
             return _error(PredictionReadError(400, "invalid_market_request", "Unknown or repeated query parameter."))
         try:
@@ -111,6 +111,9 @@ def register(app: FastAPI) -> None:
                 book=book,
                 limit=query.get("limit", "20"),
                 cursor=query.get("cursor"),
+                q=query.get("q", ""),
+                group=query.get("group", ""),
+                closes=query.get("closes", ""),
                 transport=state.prediction_transport,
             )
         except PredictionReadError as exc:

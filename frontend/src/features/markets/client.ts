@@ -22,7 +22,13 @@ export type Snapshot = {
   stale: boolean;
 };
 /** `provider_busy`: the server answered with the last list a busy provider left. */
-export type MarketPage = Snapshot & { markets: Market[]; next_cursor: string | null; provider_busy?: boolean };
+export type MarketSearch = { search: string; group: string; closes: string };
+export type MarketPage = Snapshot & {
+  markets: Market[];
+  next_cursor: string | null;
+  provider_busy?: boolean;
+  search?: { pages_checked: number; contracts_checked: number; complete: boolean; missing_close: number; groups: string[] };
+};
 export type MarketDetail = Market & Snapshot & {
   rules: string;
   eligible?: boolean;
@@ -40,7 +46,7 @@ export type Book = Snapshot & {
   no_asks: Level[];
 };
 
-export function marketPath(provider: Provider, market?: string, book = false, cursor?: string): string {
+export function marketPath(provider: Provider, market?: string, book = false, cursor?: string, filter?: MarketSearch): string {
   const query = new URLSearchParams({ provider });
   let path = "/api/v1/markets/prediction";
   if (market !== undefined) {
@@ -49,6 +55,9 @@ export function marketPath(provider: Provider, market?: string, book = false, cu
   } else {
     query.set("limit", "20");
     if (cursor) query.set("cursor", cursor);
+    if (filter?.search.trim()) query.set("q", filter.search.trim());
+    if (filter?.group) query.set("group", filter.group);
+    if (filter?.closes) query.set("closes", filter.closes);
   }
   return path + "?" + query.toString();
 }
