@@ -153,11 +153,17 @@ Keep the digest. Submitting `{"reveal":"<digest>"}` to this route opens that exa
 
 ### Capture watched observations
 
+Open the watchlist and choose **Capture due Kalshi watches** or **Capture due Polymarket watches**. This checks up to five due contracts on that venue once. Wait 15 seconds or longer before the next capture. Each attempt can read several public endpoints. Opening the watchlist and reviewing its archive do not start capture.
+
 From an authenticated workstation session, POST a JSON object such as `{"kalshi":5,"polymarket":5}` to `/api/v1/prediction-watchlist/capture` with the session CSRF header. This makes a single pass over due contracts, even during an entry freeze. Omit a provider or set its budget to zero to leave it untouched. Each provider accepts up to ten **capture attempts** per pass. An attempt can require several public requests for terms, fees and depth. A failed read spends an attempt.
 
 GET the same route to see each contract’s latest sequence, capture time, gap, rule digest, close and next due time. An empty history is unknown. A pass prioritizes the oldest due time and breaks ties by earlier close. The next observation is due after 15 seconds. The remaining count is due work beyond the budget. A gap is a missing observation. Never treat it as evidence of a fill or an unchanged book. The home-local archive is separate from paper orders. Reopening the workstation resumes the same sequence.
 
 ### Check a range for offline replay
+
+Under **Watched recording**, select **Check local coverage** to see the latest attempt and due time. Use **Review range** to check recent observations or enter the first and last sequence numbers. Check the UTC times, source and book coverage. A changed contract or a gap can shorten the default range. Use **Download recording** to keep the checked JSON file.
+
+In a prediction paper run, open **Replay this pack**. Choose **Watched recording** → **Review range** → **Use in replay**, or use **Import recording** to load a download. Check the recording digest from the review against the file preview. The forecast must have been current at the first observation. Choose **Replay recording** to run the original pack with a separate simulated balance. See [ADR 0911](adr/0911-watch-replay-controls.md).
 
 POST the provider and market_id to `/api/v1/prediction-watchlist/recording` with session CSRF. This local review checks up to 100 recent consecutive observations ending at the latest sequence. It stops at a failed read, missed interval, gap of 30 seconds or more, or changed terms. If the latest attempt failed, select an earlier range. Include both `first_sequence` and `last_sequence` for an exact inclusive range of up to 10,000 observations. A missing row or changed source inside that range prevents export.
 

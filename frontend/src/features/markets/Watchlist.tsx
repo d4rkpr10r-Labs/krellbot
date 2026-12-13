@@ -1,3 +1,4 @@
+import { WatchCapture, WatchRecording } from "./WatchRecording";
 import { useState } from "react";
 import { getCsrf } from "../../session";
 import { plainTime } from "../../components/format/timeFormat";
@@ -64,6 +65,7 @@ export function Watchlist({ watch, url }: { watch: Watch; url: (item: Item) => s
       <p className="market-note">{list.items.length
         ? "Saved contracts across all pages. Open a contract to check current rules, prices and book coverage."
         : "Watch a contract to keep it here across pages and restarts."} Saving a contract does not arm a run.</p>
+      {list.items.length>0 && <WatchCapture coverage={list.coverage}/>}
       <ul className="market-list">{list.items.map(item => (
         <li className="market-watch-row" key={item.provider + ":" + item.market_id}>
           <div>
@@ -72,6 +74,7 @@ export function Watchlist({ watch, url }: { watch: Watch; url: (item: Item) => s
           </div>
           <button type="button" disabled={busy} aria-label={"Remove " + item.title}
             onClick={() => update({ action: "remove", provider: item.provider, market_id: item.market_id })}>Remove</button>
+          <WatchRecording provider={item.provider} market_id={item.market_id}/>
         </li>
       ))}</ul>
     </>}
