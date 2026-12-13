@@ -57,3 +57,30 @@ def register(app):
             return _failure(403)
         except OSError:
             return _failure(503)
+
+    @app.post(_PATH + "/copy")
+    async def copy(request: Request):
+        import sqlite3
+
+        from krellbot.application.wallet_copy import experiment
+        from krellbot.storage.database import StoreError
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        if request.query_params:
+            return _failure(400)
+        try:
+            now = int((state.clock or time.time)() * 1000)
+            panel = await run_in_threadpool(experiment, state.home, body, now)
+            return JSONResponse(panel, headers=_HEADERS)
+        except research.Conflict:
+            return _failure(409)
+        except (TypeError, ValueError, ArithmeticError):
+            return _failure(400)
+        except (StoreError, OSError, sqlite3.Error):
+            return _failure(503)
