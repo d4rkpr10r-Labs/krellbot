@@ -58,3 +58,40 @@ on that runner. This report covers the tested source snapshot only. Keep the
 earlier missed cold p95, the warm-history probe and the combined measurement
 separate. No provider, competitor, human trial or financial performance claim
 follows from this result.
+
+## Reopening a tested tree
+
+The [Appendix A cross-check](acceptance-f74e605b.md) names the checks on a
+later 212-PR snapshot. Both snapshots include integration resolutions.
+Merging the same set of open PRs in a different order may produce different
+source files.
+
+The shared execution workspace retains two local Git bundles under
+`n1/verified-checkouts/`. They are outside the tracked source and require
+the original control commit. Each was fetched into a separate bare repository
+with that control. The resulting commit and tree matched its inventory and
+passed strict Git object verification.
+
+| Bundle | SHA-256 | Tree |
+| --- | --- | --- |
+| `check-bed95bbb.bundle` | `874c415f2ddc1e9eb68fc7e8113dee11569cce56500ebc76da31def81a47a45b` | `ec38b378ee4a843dde11b22254d7fb7fa2a3be40` |
+| `check-f74e605b.bundle` | `61bb08d64979dec8115a3d6163af45f3dc43b908a16f8d69f0c3159d0f014511` | `c555012ff8334426a26846d3aefb3eef7611a390` |
+
+From a local clone containing the control, point `BUNDLE_DIR` to those
+files. Check the SHA-256 against this table before fetching. Use the
+corresponding inventory to check the full commit and tree. This example
+makes a new detached worktree, leaving the current branch alone.
+
+```bash
+name=check-bed95bbb
+bundle="$BUNDLE_DIR/$name.bundle"
+sha256sum "$bundle"
+git bundle verify "$bundle"
+git fetch --no-tags "$bundle" "refs/heads/$name"
+git show --no-patch --format='%H %T' FETCH_HEAD
+git worktree add --detach "../$name" FETCH_HEAD
+```
+
+These are historical test inputs. Do not submit the rehearsal merges to
+the release queue. Run the release checks against the actual integrated
+revision and retain its own source and machine identifiers.
