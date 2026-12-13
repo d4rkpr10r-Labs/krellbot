@@ -1699,9 +1699,11 @@ def create_app(
     from krellbot.api import predictions as _predictions
     from krellbot.api import spot_variants as _spot_variants
     from krellbot.api import static as _static
+    from krellbot.api import strategy_review as _strategy_review
 
     _predictions.register(app)
     _spot_variants.register(app)
+    _strategy_review.register(app)
 
     _static.register(
         app,
