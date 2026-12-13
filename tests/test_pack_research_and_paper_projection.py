@@ -128,3 +128,48 @@ def test_overlapping_paper_claims_leave_ledger_unavailable(home):
     app = _build_app(home)
     record = _read(app, *_bootstrap_session(app))
     assert record["results"]["forward_paper"]["summary"]["runs"][0]["ledger"] is None
+
+
+def test_complete_paper_calculation_cannot_hide_a_wallet_shortfall(home):
+    from krellbot.application import paper
+
+    _install_pack(home, _fixture_pack())
+    _seed_journal(
+        home, [_tick(ts=T0_S, pack=PACK_ID, pair="SUIUSD", entry_coid="entry", entry_qty="10", owned_qty_after="10")]
+    )
+    _seed_wallet(home, "kraken", [_fill("entry", "SUIUSD", "buy", T0_MS, fee="0.05")])
+    run = paper.project_paper_pnl_ledger(home, venue="kraken", include_fill_prices=True)["runs"][0]
+    assert run["figures"]["status"] == "complete" and run["net_pnl"] is not None
+    assert run["quantity_check"]["status"] == "matches"
+    assert run["wallet_check"]["status"] == "mismatch"
+    app = _build_app(home)
+    record = _read(app, *_bootstrap_session(app))
+    figures = record["results"]["forward_paper"]["summary"]["runs"][0]["ledger"]
+    assert figures["net_pnl"] is None
+    assert figures["status"] == "partial" and figures["checks"] == "mismatch"
+
+
+def test_shared_wallet_shortfall_cannot_verify_two_individually_covered_claims(home):
+    from krellbot.application import paper
+
+    _install_pack(home, _fixture_pack())
+    _seed_journal(
+        home,
+        [
+            _tick(ts=T0_S, pack=name, pair="SUIUSD", entry_coid=name, entry_qty="10", owned_qty_after="10")
+            for name in [PACK_ID, "other"]
+        ],
+    )
+    _seed_wallet(home, "kraken", [_fill(name, "SUIUSD", "buy", T0_MS, fee="0.05") for name in [PACK_ID, "other"]])
+    path = home / "run" / "paper-kraken.json"
+    wallet = json.loads(path.read_text())
+    wallet["balances"]["SUI"] = "15"
+    path.write_text(json.dumps(wallet))
+    ledger = paper.project_paper_pnl_ledger(home, venue="kraken", include_fill_prices=True)
+    assert len(ledger["runs"]) == 2
+    assert all(row["wallet_check"]["status"] == "matches" for row in ledger["runs"])
+    app = _build_app(home)
+    record = _read(app, *_bootstrap_session(app))
+    figures = record["results"]["forward_paper"]["summary"]["runs"][0]["ledger"]
+    assert figures["net_pnl"] is None
+    assert figures["checks"] == "mismatch"

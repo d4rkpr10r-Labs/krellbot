@@ -38,6 +38,7 @@ function record(paper: boolean) {
                   pair: "SUIUSD",
                   ledger: {
                     status: "complete",
+                    checks: "matches",
                     bought_qty: "10",
                     sold_qty: "10",
                     owned_qty: "0",
@@ -76,4 +77,17 @@ it.each([true, false])("links all research kinds independently of paper availabi
       expect(text).toContain(label);
     }
   }
+});
+
+it.each(["mismatch", "unchecked", null])("withholds computed net when reconciliation is %s", async checks => {
+  const data = record(true);
+  const summary = data.results.forward_paper.summary;
+  if (typeof summary === "string") throw new Error("Expected paper fixture");
+  Object.assign(summary.runs[0].ledger, { checks });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => data }));
+  render(<PackEvidencePanel packId="demo" loadEvidence={fetchPackEvidence} />);
+  fireEvent.click(screen.getByRole("button", { name: "Show evidence" }));
+  const row = await screen.findByTestId("pack-evidence-paper-run");
+  expect(row.textContent).not.toContain("4.88 USD");
+  expect(row.textContent).toContain("Net unavailable until quantities reconcile");
 });

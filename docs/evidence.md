@@ -100,3 +100,11 @@ provide no assurance of market performance.
 
 The workstation requests v2 with the `X-Krellbot-Evidence: 2` header on
 `GET /api/v1/packs/{pack_id}/evidence`. Omitting the header preserves v1.
+
+### When net paper P&L is unavailable
+
+A run can have enough recorded prices to calculate a number even if its wallet
+shows less of the asset than the fills imply. Pack Evidence shows net only
+when the run's attributed fills agree with the journal, the shared wallet covers all claims on the
+holding and the figures are complete. Mismatched or unchecked quantities keep
+net unavailable. The fill quantities and prices remain visible for diagnosis.

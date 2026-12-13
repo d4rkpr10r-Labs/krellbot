@@ -483,7 +483,9 @@ function PaperFigures({ ledger }: Pick<PackEvidencePaperRun, "ledger">): JSX.Ele
       </Fact>
       <Fact term="Fees" testId="paper-fees">{amount(ledger.fees)} · {ledger.fee_source ?? UNAVAILABLE}</Fact>
       <Fact term="Net paper P&L" testId="paper-net-pnl">
-        {ledger.status === "complete" ? amount(ledger.net_pnl) : UNAVAILABLE}
+        {ledger.checks === "matches"
+          ? (ledger.status === "complete" ? amount(ledger.net_pnl) : UNAVAILABLE)
+          : "Net unavailable until quantities reconcile"}
       </Fact>
     </>
   );

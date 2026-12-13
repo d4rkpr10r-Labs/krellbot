@@ -723,7 +723,21 @@ def _attach_paper_figures(home: Path, strategy_id: str, forward: dict) -> None:
         run = next((r for r in ledger["runs"] if r["pack_id"] == strategy_id and r["pair"] == row["pair"]), None)
         if not run or not run["fills"] or run["quantity_check"]["status"] == "ambiguous":
             continue
-        status = run["figures"]["status"]
+        # A computable net is not proof that the venue still holds the quantity.
+        coin = next(
+            (item for item in ledger["wallet"]["rows"] if item["kind"] == "coin" and item["asset"] == run["base"]), None
+        )
+        checks = [
+            run["quantity_check"]["status"],
+            run["wallet_check"]["status"],
+            coin["status"] if coin else "unchecked",
+        ]
+        reconciliation = (
+            "mismatch"
+            if "mismatch" in checks
+            else ("matches" if all(check == "matches" for check in checks) else "unchecked")
+        )
+        status = run["figures"]["status"] if reconciliation == "matches" else "partial"
         figures = {
             key: run[key]
             for key in (
@@ -744,7 +758,7 @@ def _attach_paper_figures(home: Path, strategy_id: str, forward: dict) -> None:
         row["ledger"] = {
             **figures,
             "status": status,
-            "checks": ledger["status"],
+            "checks": reconciliation,
             "mark_price": run["mark"]["price"] if run["mark"] else None,
             "mark_source": ledger["mark_source"],
             "net_pnl": run["net_pnl"] if status == "complete" else None,
