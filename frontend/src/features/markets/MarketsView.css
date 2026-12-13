@@ -92,7 +92,7 @@
 .market-list li:last-child { border-bottom: 1px solid var(--line); }
 .market-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
   gap: var(--space-4);
   align-items: center;
   padding: var(--space-4) var(--space-2);
@@ -102,11 +102,40 @@
 .market-question { display: grid; gap: var(--space-1); font-weight: var(--font-weight-label); }
 .market-row-summary {
   display: grid;
-  grid-template-columns: auto minmax(14rem, auto);
-  align-items: center;
-  gap: var(--space-3);
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
 }
-.market-row-summary .market-note { text-align: right; }
+
+.market-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.market-row-meta > :last-child { margin-left: auto; }
+.market-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.market-stats strong {
+  display: block;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label);
+  color: var(--text);
+}
+
+.market-advanced { border-block: 1px solid var(--line); }
+.market-advanced .market-filters {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+}
+.market-advanced .market-filters:has([aria-invalid="true"]) { align-items: start; }
+.market-view .market-field :is(select, input) { min-width: 0; }
 .market-list a:hover, .market-list a:focus-visible {
   text-decoration: none;
   background-color: color-mix(in srgb, var(--panel) 50%, transparent);
@@ -273,7 +302,7 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
     gap: var(--space-2);
     padding-inline: 0;
   }
-  .market-row-summary { grid-template-columns: auto 1fr; }
+  .market-row-meta > :last-child { margin-left: 0; }
   .market-count { gap: var(--space-1); }
   .market-summary .market-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .market-provider { flex: 1 1 100%; display: flex; align-items: center; }
@@ -284,6 +313,10 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
   .market-panel .market-pagination { gap: var(--space-2); }
   .market-pagination span { order: -1; width: 100%; text-align: center; }
   .market-view .market-quotes :is(td, th) { padding-inline: var(--space-1); }
+}
+
+@media (max-width: 410px) {
+  .market-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (prefers-reduced-motion: no-preference) {

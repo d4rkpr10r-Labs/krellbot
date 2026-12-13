@@ -135,9 +135,12 @@ def register(app: FastAPI) -> None:
         denied = _gate_get(request, state)
         if denied is not None:
             return denied
-        from krellbot.data.kalshi_history import read_history
-
         query = request.query_params
+        if query.get("provider") == "polymarket":
+            from krellbot.data.polymarket_history import read_history
+        else:
+            from krellbot.data.kalshi_history import read_history
+
         if any(len(query.getlist(key)) != 1 for key in query):
             return _error(PredictionReadError(400, "invalid_history_request", "Use each history parameter once."))
         try:

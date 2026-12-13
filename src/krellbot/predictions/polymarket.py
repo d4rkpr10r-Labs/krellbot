@@ -37,6 +37,7 @@ from krellbot.domain.event_prices import (
     decimal_text,
     parse_fixed_point,
 )
+from krellbot.predictions.discovery import activity, category_label
 from krellbot.predictions.fees import FeeUnavailable
 from krellbot.predictions.polymarket_fees import PaperFeeRate
 
@@ -143,6 +144,41 @@ def _signal(row: dict) -> str:
     return "not_accepting_orders" if row.get("acceptingOrders") is False else "unknown"
 
 
+def _event(row: dict) -> dict:
+    events = row.get("events")
+    if isinstance(events, list) and len(events) == 1 and isinstance(events[0], dict):
+        return events[0]
+    return {}
+
+
+def _statistics(row: dict) -> dict:
+    # Gamma quotes refer to the first outcome. Never present a NO quote as
+    # YES or infer the other token's prices from these market-level numbers.
+    yes_first = _array(row["outcomes"])[0].casefold() == "yes"
+    stats = activity(
+        volume=row.get("volume") if row.get("volume") is not None else row.get("volumeNum"),
+        volume_24h=row.get("volume24hr"),
+        liquidity=row.get("liquidity") if row.get("liquidity") is not None else row.get("liquidityNum"),
+        last=row.get("lastTradePrice") if yes_first else None,
+        bid=row.get("bestBid") if yes_first else None,
+        ask=row.get("bestAsk") if yes_first else None,
+    )
+    event = _event(row)
+    label = category_label(row.get("category")) or category_label(event.get("category"))
+    if label:
+        stats["category"] = label
+    event_id = event.get("id")
+    if isinstance(event_id, str) and _MARKET_ID.fullmatch(event_id):
+        stats["event_ticker"] = event_id
+    for key, name in (("startDate", "open_time"), ("createdAt", "created_time")):
+        try:
+            if row.get(key):
+                stats[name] = _date(row[key]).isoformat().replace("+00:00", "Z")
+        except (ValueError, OverflowError):
+            continue  # Optional for discovery. Paper still validates the trading window.
+    return stats
+
+
 def _summary(row: dict) -> dict:
     title = _text(row.get("question"), "question")
     if not title.strip():
@@ -150,6 +186,7 @@ def _summary(row: dict) -> dict:
     end = row.get("endDate")
     return {
         **_identity(row),
+        **_statistics(row),
         "title": title,
         "status": lifecycle_from_polymarket(_signal(row)),
         "close_time": None if end is None else _date(end).isoformat().replace("+00:00", "Z"),
@@ -227,6 +264,11 @@ class PolymarketPublic:
             "rules": _text(row.get("description") or "", "rules"),
             "resolution_source": _text(row.get("resolutionSource") or "", "resolution source"),
             "fees_enabled": row.get("feesEnabled") if type(row.get("feesEnabled")) is bool else None,
+            **(
+                {"eligible": False, "eligibility_reasons": ["negative_risk_market"]}
+                if row.get("negRisk") is True
+                else {}
+            ),
         }
 
     def get_book(self, market_id: str) -> dict:
@@ -301,6 +343,7 @@ class PolymarketPublic:
         return EventContractMarket(
             id=EventContractId(POLYMARKET, PRODUCTION, market_id),
             event_ticker=event,
+            category=market.get("category"),
             series_ticker=None,
             title=market["title"],
             yes_label="Yes",
