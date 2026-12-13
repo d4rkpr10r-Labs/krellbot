@@ -84,3 +84,20 @@ def test_conflicting_trace_and_unexpected_leg_fields_are_not_displayed(home):
     assert "/private" not in str(body)
     trace[6]["bar_ts"] = trace[7]["bar_ts"]
     assert _get(app, URL, session=session)[1]["bars"][7]["backtest"] is None
+
+
+def test_oversized_archived_values_never_break_other_comparison_rows(home):
+    import json
+
+    app, session, job = _with_backtest(home)
+    jobs = app.state.krellbot.jobs
+    path = jobs._fills_path(job)
+    data = json.loads(path.read_text())
+    data["fills"][str(J10_BARS[5])][0]["price"] = "1e999"
+    path.write_text(json.dumps(data))
+    jobs._jobs[job].result["trace"][4]["input"]["open"] = 10**400
+    status, body = _get(app, URL, session=session)
+    assert status == 200
+    assert body["bars"][4]["backtest"] is None
+    assert body["bars"][5]["backtest"]["fills"] is None
+    assert body["bars"][11]["backtest"]["fills"][0]["is_stop"]
