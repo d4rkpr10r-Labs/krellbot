@@ -1,5 +1,11 @@
 # Paper trading event contracts
 
+In **Markets**, choose a provider and search immediately. Use **Watchlist**,
+**Feed**, **Paper runs** or **Wallets** to move to that section without
+changing your search or leaving the current contract. The shortcut moves
+keyboard focus. Use the controls in the section when you want to read
+saved information or request an update.
+
 Choose **Browse markets** on the welcome screen, **Browse prediction markets** in Workspace, or **Prediction markets** in the header. You can also use **More → Markets** or search for either provider with Ctrl+K (⌘K on Mac). No crypto strategy or exchange key is needed.
 
 Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. The URL identifies both the provider and market, so a saved link reopens that contract.

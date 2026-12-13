@@ -212,7 +212,7 @@ export function WalletResearch({market}:{market:string}){
         : "Wallet request failed. Previous readings may be stale. Check offline mode and reload.");
     } finally {wait(false);}
   }
-  return <section className="market-panel wallet-research" aria-label="Wallet research" aria-busy={busy}>
+  return <section className="market-panel wallet-research" aria-label="Wallet research" data-market-tool="wallets" tabIndex={-1} aria-busy={busy}>
     <div className="market-heading">
       <h2>Polymarket wallet research</h2>
       <button type="button" disabled={busy} onClick={()=>update()}>

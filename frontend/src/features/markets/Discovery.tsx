@@ -151,7 +151,7 @@ export function DiscoveryFeed({discovery, url}:{
     return ()=>window.clearInterval(interval);
   },[feed]);
   const items = feed?.items.filter(item=> filter==="all" || item.matches.includes(filter));
-  return <section className="market-panel discovery-feed" aria-label="Discovery feed" aria-busy={busy}>
+  return <section className="market-panel discovery-feed" aria-label="Discovery feed" data-market-tool="feed" tabIndex={-1} aria-busy={busy}>
     <div className="market-heading">
       <h2 tabIndex={-1} ref={heading}>Discovery feed</h2>
       <div className="market-controls">

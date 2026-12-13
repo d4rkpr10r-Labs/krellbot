@@ -305,6 +305,7 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
 }
 
 export function MarketsView() {
+  const providerField = useId();
   const discovery = useDiscovery();
   const watch = useWatchlist();
   const [started, setStarted] = useState(0);
@@ -334,16 +335,22 @@ export function MarketsView() {
     <div className="kbot-shell__pagehead">
       <div className="kbot-shell__pagehead-copy"><h1 className="kbot-shell__heading">Markets</h1>
         <p className="kbot-shell__pagesub">Browse prediction markets on Kalshi and Polymarket. Compare YES/NO prices and test forecasts with simulated capital.</p></div>
-      <label className="market-field market-provider">Provider
-        <select value={location.provider} onChange={e => navigate({ provider: e.target.value as Provider, market: null }, false)}>
+      <div className="market-field market-provider">
+        <label htmlFor={providerField}>Provider</label>
+        <select id={providerField} value={location.provider} onChange={e => navigate({ provider: e.target.value as Provider, market: null }, false)}>
           {Object.entries(PROVIDERS).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
-      </label>
+      </div>
     </div>
-    <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
-    <WalletResearch market={location.provider==="polymarket" ? location.market ?? "" : ""} />
-    <DiscoveryFeed discovery={discovery} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
-    <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
+    <nav className="market-shortcuts" aria-label="Market shortcuts">
+      {([["watch", "Watchlist"], ["feed", "Feed"], ["runs", "Paper runs"], ["wallets", "Wallets"]] as const).map(([tool, label]) =>
+        <button key={tool} type="button" onClick={() => {
+          const panel = view.current?.querySelector<HTMLElement>(`[data-market-tool="${tool}"]`);
+          panel?.focus({ preventScroll: true });
+          panel?.scrollIntoView?.({ block: "start" });
+        }}>{label}</button>
+      )}
+    </nav>
     {location.invalid
       ? <section className="market-panel"><p role="alert">This link has an unknown provider or contract ID.</p>
         <MarketLink to={{ provider: location.provider, market: null }} navigate={navigate}>Browse {PROVIDERS[location.provider]} contracts</MarketLink>
@@ -353,6 +360,10 @@ export function MarketsView() {
       : <Browse discovery={discovery} watch={watch} key={location.provider} provider={location.provider} navigate={navigate}
           filters={filters[location.provider]}
           onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
+    <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
+    <WalletResearch market={location.provider==="polymarket" ? location.market ?? "" : ""} />
+    <DiscoveryFeed discovery={discovery} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
+    <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
   </div>;
 }

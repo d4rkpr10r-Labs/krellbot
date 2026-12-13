@@ -314,3 +314,26 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
 }
 .kbot-shell .market-arm .market-replay-variant input[type="checkbox"] { width: auto; }
 .market-result code { overflow-wrap: anywhere; }
+
+/* Keep the contract and its search controls in front of long local results. */
+.market-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  border-block: 1px solid var(--line);
+}
+.kbot-shell .market-shortcuts > button {
+  min-height: 44px;
+  padding: var(--space-1) var(--space-2);
+  background: transparent;
+  border-color: transparent;
+  color: var(--accent);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label);
+}
+.kbot-shell .market-shortcuts > button:hover { text-decoration: underline; }
+.market-view [data-market-tool] { scroll-margin-top: var(--space-5); }
+.market-view [data-market-tool]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
