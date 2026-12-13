@@ -32,6 +32,11 @@ _store_dataset(home, J10_ROWS)
   await page.reload();
   await journey.waitForSessionReady(page);
   await expect(panel.getByRole("heading", { name: "Bar 10 · Decisions differ" })).toBeVisible();
+  await panel.getByRole("link", { name: "Journal", exact: true }).click();
+  await panel.getByRole("link", { name: "Rule", exact: true }).click();
+  await panel.getByLabel("Inspect bar").selectOption("11");
+  await page.goBack();
+  await expect(panel.getByRole("heading", { name: "Bar 10 · Decisions differ" })).toBeVisible({ timeout: 5000 });
   await panel.getByRole("button", { name: "First difference" }).click();
   await panel.getByLabel("Inspect bar").selectOption("4");
   expect(new URL(page.url()).hash).toBe("");

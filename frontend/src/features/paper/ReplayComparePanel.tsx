@@ -199,11 +199,17 @@ export function ReplayComparePanel(market: Market) {
     const index = Number(parts[1]);
     return { start: index, link: { index, stamp: Number(parts[2]), fingerprint: parts[3] } };
   }
+  const [navigation, increment] = useState(0);
   const [request, setRequest] = useState<Request | null>(fromHash);
   useEffect(() => {
     const back = () => {
       const link = fromHash();
-      if (link && !document.getElementById(window.location.hash.slice(1))) setRequest(link);
+      if (link && !document.getElementById(window.location.hash.slice(1))) {
+        // A history traversal can stay on this page but target a different bar.
+        // Clear local selection so the target digest is checked again.
+        increment(value => value + 1);
+        setRequest(link);
+      }
     };
     window.addEventListener("hashchange", back);
     return () => window.removeEventListener("hashchange", back);
@@ -211,6 +217,6 @@ export function ReplayComparePanel(market: Market) {
   return <div>
     <button type="button" className="kbot-paper-status__action" aria-expanded={request !== null}
       onClick={() => { clearLink(prefix); setRequest(request ? null : { start: "first" }); }}>Why different?</button>
-    {request && <Window key={request.start} market={market} request={request} open={setRequest} prefix={prefix} />}
+    {request && <Window key={navigation + "-" + request.start} market={market} request={request} open={setRequest} prefix={prefix} />}
   </div>;
 }
