@@ -167,3 +167,14 @@ def test_portable_schema_validates_without_python_regex_extensions():
     body = sample()
     body["sequence"][0]["status"] += "\n"
     assert not Draft202012Validator(manifest.SCHEMA).is_valid(body)
+
+
+@pytest.mark.parametrize(("event", "side"), [(True, "sell"), (False, "buy_yes")])
+def test_fill_side_belongs_to_market_class(event, side):
+    body = sample(event)
+    body["sequence"][1]["fills"] = [{"side": side, "quantity": "1", "price": "0.5", "fee": "0", "is_stop": False}]
+    body["sequence_sha256"] = manifest.digest(body["sequence"])
+    del body["manifest_sha256"]
+    body["manifest_sha256"] = manifest.digest(body)
+    with pytest.raises(ValueError):
+        manifest.decode(json.dumps(body).encode())

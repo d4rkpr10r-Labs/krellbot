@@ -117,6 +117,9 @@ def digest(value):
 def _check_model(body):
     pack, window, model = body["pack"], body["input"], body["costs"]
     kind = window["kind"]
+    sides = {"buy", "sell"} if kind == "spot" else {"buy_yes", "buy_no"}
+    if any(fill["side"] not in sides for row in body["sequence"] for fill in row["fills"]):
+        raise ValueError("Invalid experiment fill side.")
     if type(pack.get("schema_version")) is not int or pack_format(pack) != kind or len(canonical(pack)) > 256 * 1024:
         raise ValueError("Invalid experiment pack.")
     if kind == "spot":
