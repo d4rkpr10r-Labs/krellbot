@@ -26,3 +26,21 @@ A synthetic mapping and matching spot stream look like this.
 Use integer UTC milliseconds. Each row records bar start, actual receipt time and a decimal USD close. Multiple revisions keep their separate receipt times. Only closed bars received by source time and strictly before the decision qualify. A provisional row never becomes a final close by waiting. Equal receipt timestamps for the same bar are ambiguous. Supported proxies are Kraken BTCUSD or XBTUSD and Coinbase BTC-USD at 1h, 4h or 1d.
 
 For a decision at 1796256000101 and an as-of time of 1796256000100, the example close was available. A later revision has no effect on that decision. The v1 probe assigns 60% YES for the favorable side of the strike, 40% on the other side and 50% on equality. These are fixed research assumptions with no claim of forecast skill. Stale or missing closes and decisions at or beyond contract close or reference cutoff have no probability.
+
+## Frozen comparison
+
+Call `krellbot.application.cross_market_study.study(home, cases)` with one to 128 distinct contracts. Each case contains `recording`, `mapping`, `spot`, `pack`, `decision_ms` and `as_of_ms`. The prediction pack supplies a time-valid prior forecast, cash, size, risk and minimum edge. The receiving home's spot holdout and withheld event forecasts remain protected.
+
+Each decision has three alternatives.
+
+| Alternative | YES probability |
+|---|---|
+| Market | The latest eligible two-sided pre-decision YES midpoint |
+| Spot | The mean of the prior and the BTC threshold probe |
+| Removed | The original prior, with spot input removed |
+
+The event pack supports six decimal places, so simulated execution rounds probabilities to that precision. Midpoint scoring retains the original decimal estimate. Each alternative starts in its own isolated ledger. The initial observation retains its true book time while the simulation clock advances to the declared decision. Only the first later observation is considered for a fill. Missing depth, a repeated timestamp or a missed deadline cannot produce an execution. A final result must come from a matching recorded contract. The spot signal can never settle it.
+
+**Helped** means the blend had lower squared probability error than the unchanged prior. **Failed** means higher error. **Unchanged** means equal error. **Too late** identifies missed deadlines or a relevant completed bar published after the allowed boundary. Publication timing can explain a skip after the fact, but the late price never enters that prediction. Missing inputs are unavailable. A missing or unverifiable binary outcome is unknown.
+
+Read `common_scores` first. It compares all three alternatives on the same resolved cases. The broader `scores` also shows coverage by alternative. Simultaneous BTC cutoffs form one uncertainty group. Check ordered fills, fees, payouts and explicit skips separately. Favorable calibration alone cannot imply trading profit. The study hash binds the engine, ordered inputs, decisions and scores.

@@ -43,7 +43,23 @@ def _baseline(store, row):
         if (data["provider"], data["market_id"]) != (provider, market):
             return None
         (raw,) = data["observations"]
-        if found[0] != raw["captured_at_ms"] or not list(past_inputs(row, [raw])):
+        if found[0] != raw["captured_at_ms"]:
+            return None
+        return frame_baseline(row, raw)
+    except (ValueError, KeyError, ArithmeticError, TypeError, RecursionError, AttributeError):
+        return None
+
+
+def frame_baseline(row, raw):
+    """Apply the frozen scoring rules directly to a selected observation."""
+    with localcontext(Context(prec=48)):
+        return _frame_baseline(row, raw)
+
+
+def _frame_baseline(row, raw):
+    provider, market, _ = _identity(row)
+    try:
+        if not list(past_inputs(row, [raw])):
             return None
         if provider == "polymarket":
             _check_tokens([raw], market)
