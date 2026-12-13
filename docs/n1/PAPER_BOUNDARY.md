@@ -208,7 +208,7 @@ The shared live_gate.py also contains paper freeze logic. Every original class a
 | [#1084 · fe0219876f](https://github.com/d4rkpr10r-Labs/krellbot/commit/fe0219876ff288e2a8a067b230aae218565f9e1e) | 605aa46fbddc |
 | [#1085 · 252da9e5af](https://github.com/d4rkpr10r-Labs/krellbot/commit/252da9e5afe040cd69fed84f0f1d908bd7cb2276) | 9b21d5f9a2d4 |
 | [#1086 · f9a5a9ba38](https://github.com/d4rkpr10r-Labs/krellbot/commit/f9a5a9ba385ae899383f4270b8bc2a44bb2fffa5) | 9b21d5f9a2d4 |
-| [#1087 · fcca033a17](https://github.com/d4rkpr10r-Labs/krellbot/commit/fcca033a17816819e64fc0113818968a5e3dfa7a) | 3c3b87ba2c99 |
+| [#1087 · ad65fd16b4](https://github.com/d4rkpr10r-Labs/krellbot/commit/ad65fd16b4c1e1bc3a62efef8c826026afff5928) | 3c3b87ba2c99 |
 | [#1088 · fd327b5dd0](https://github.com/d4rkpr10r-Labs/krellbot/commit/fd327b5dd0a86f034d99d1582f9515f7962f5e73) | f73668fbfd74 |
 | [#1089 · ebaf927eee](https://github.com/d4rkpr10r-Labs/krellbot/commit/ebaf927eee2094bb0b7267bee7b13bac3a4a717a) | 9b21d5f9a2d4 |
 | [#1090 · 1edc2a337c](https://github.com/d4rkpr10r-Labs/krellbot/commit/1edc2a337cb58f5061d06022d7cd5d6125298aea) | 605aa46fbddc |

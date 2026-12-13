@@ -4,7 +4,7 @@
 
 ## Pull requests
 
-221 PRs opened · 0 merged · 200 in review · 21 drafts.
+221 PRs opened · 0 merged · 221 in review · 0 drafts.
 
 107 in flight across 107 plan items. Landing alone does not establish acceptance.
 
@@ -209,30 +209,30 @@
 | R-11a | [#1091](https://github.com/d4rkpr10r-Labs/krellbot/pull/1091) | In review |
 | Q-06f | [#1092](https://github.com/d4rkpr10r-Labs/krellbot/pull/1092) | In review |
 | Q-06g | [#1093](https://github.com/d4rkpr10r-Labs/krellbot/pull/1093) | In review |
-| Q-06h | [#1094](https://github.com/d4rkpr10r-Labs/krellbot/pull/1094) | Draft |
-| T-10g | [#1095](https://github.com/d4rkpr10r-Labs/krellbot/pull/1095) | Draft |
+| Q-06h | [#1094](https://github.com/d4rkpr10r-Labs/krellbot/pull/1094) | In review |
+| T-10g | [#1095](https://github.com/d4rkpr10r-Labs/krellbot/pull/1095) | In review |
 | C-08b | [#1096](https://github.com/d4rkpr10r-Labs/krellbot/pull/1096) | In review |
-| T-10h | [#1097](https://github.com/d4rkpr10r-Labs/krellbot/pull/1097) | Draft |
-| C-08d | [#1098](https://github.com/d4rkpr10r-Labs/krellbot/pull/1098) | Draft |
-| C-08c | [#1099](https://github.com/d4rkpr10r-Labs/krellbot/pull/1099) | Draft |
-| D-06d | [#1100](https://github.com/d4rkpr10r-Labs/krellbot/pull/1100) | Draft |
+| T-10h | [#1097](https://github.com/d4rkpr10r-Labs/krellbot/pull/1097) | In review |
+| C-08d | [#1098](https://github.com/d4rkpr10r-Labs/krellbot/pull/1098) | In review |
+| C-08c | [#1099](https://github.com/d4rkpr10r-Labs/krellbot/pull/1099) | In review |
+| D-06d | [#1100](https://github.com/d4rkpr10r-Labs/krellbot/pull/1100) | In review |
 | P-06a | [#1101](https://github.com/d4rkpr10r-Labs/krellbot/pull/1101) | In review |
-| T-10i | [#1102](https://github.com/d4rkpr10r-Labs/krellbot/pull/1102) | Draft |
-| C-05a | [#1103](https://github.com/d4rkpr10r-Labs/krellbot/pull/1103) | Draft |
+| T-10i | [#1102](https://github.com/d4rkpr10r-Labs/krellbot/pull/1102) | In review |
+| C-05a | [#1103](https://github.com/d4rkpr10r-Labs/krellbot/pull/1103) | In review |
 | E-07d | [#1104](https://github.com/d4rkpr10r-Labs/krellbot/pull/1104) | In review |
-| D-06e | [#1105](https://github.com/d4rkpr10r-Labs/krellbot/pull/1105) | Draft |
-| C-05b | [#1106](https://github.com/d4rkpr10r-Labs/krellbot/pull/1106) | Draft |
-| R-05a | [#1107](https://github.com/d4rkpr10r-Labs/krellbot/pull/1107) | Draft |
-| C-05c | [#1108](https://github.com/d4rkpr10r-Labs/krellbot/pull/1108) | Draft |
-| Q-07c | [#1109](https://github.com/d4rkpr10r-Labs/krellbot/pull/1109) | Draft |
-| R-05b | [#1110](https://github.com/d4rkpr10r-Labs/krellbot/pull/1110) | Draft |
-| P-06b | [#1111](https://github.com/d4rkpr10r-Labs/krellbot/pull/1111) | Draft |
-| P-04b | [#1112](https://github.com/d4rkpr10r-Labs/krellbot/pull/1112) | Draft |
-| V-10c | [#1113](https://github.com/d4rkpr10r-Labs/krellbot/pull/1113) | Draft |
-| C-05d | [#1114](https://github.com/d4rkpr10r-Labs/krellbot/pull/1114) | Draft |
-| Q-07d | [#1115](https://github.com/d4rkpr10r-Labs/krellbot/pull/1115) | Draft |
-| D-06f | [#1116](https://github.com/d4rkpr10r-Labs/krellbot/pull/1116) | Draft |
-| R-05c | [#1117](https://github.com/d4rkpr10r-Labs/krellbot/pull/1117) | Draft |
+| D-06e | [#1105](https://github.com/d4rkpr10r-Labs/krellbot/pull/1105) | In review |
+| C-05b | [#1106](https://github.com/d4rkpr10r-Labs/krellbot/pull/1106) | In review |
+| R-05a | [#1107](https://github.com/d4rkpr10r-Labs/krellbot/pull/1107) | In review |
+| C-05c | [#1108](https://github.com/d4rkpr10r-Labs/krellbot/pull/1108) | In review |
+| Q-07c | [#1109](https://github.com/d4rkpr10r-Labs/krellbot/pull/1109) | In review |
+| R-05b | [#1110](https://github.com/d4rkpr10r-Labs/krellbot/pull/1110) | In review |
+| P-06b | [#1111](https://github.com/d4rkpr10r-Labs/krellbot/pull/1111) | In review |
+| P-04b | [#1112](https://github.com/d4rkpr10r-Labs/krellbot/pull/1112) | In review |
+| V-10c | [#1113](https://github.com/d4rkpr10r-Labs/krellbot/pull/1113) | In review |
+| C-05d | [#1114](https://github.com/d4rkpr10r-Labs/krellbot/pull/1114) | In review |
+| Q-07d | [#1115](https://github.com/d4rkpr10r-Labs/krellbot/pull/1115) | In review |
+| D-06f | [#1116](https://github.com/d4rkpr10r-Labs/krellbot/pull/1116) | In review |
+| R-05c | [#1117](https://github.com/d4rkpr10r-Labs/krellbot/pull/1117) | In review |
 
 ## Appendix A
 
@@ -468,6 +468,7 @@ No entries awaiting Joe.
 
 19cf7ca · 29.428 s visible result, 591/313 ms bottom/middle. ETH index 10, two erroneous frozen fills. 335 Python and seven browser checks passed.
 
+- [All 60 trials on 10f154fd](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04c-snapshot/docs/n1/measurements/regression-10f154fd.md) used the unchanged 19cf7cae v2 control and the same shared host. Cold median 15.7215 s, down 62.04%. Warm median 18.506 s, down 54.54%. Detail p95 was 123 and 223 ms. No scroll regression. All four hashes matched. The fixed runner remains unverified.
 - The #900 v2 control has 30 cold and 30 warm trials. Medians are 41.418 s cold and 40.706 s warm. Detail p95 is 4.368 s and 4.568 s on this shared Cloud machine. The designated fixed-runner check remains open.
 - The ETH check retains one difference at index 10. The new V-01 test finds it beyond the most recent 1,000 bars. Both R-02 prediction probes refuse the arm and create no fills.
 - D-05 recorded 14.250 s p95 age over 810 measurements across 10 mocked contracts, and 37.250 s at 40 with explicit shortfalls. P-05 with simulated entries measured 15.249 s. Live provider observations remain separate.
@@ -486,15 +487,19 @@ No entries awaiting Joe.
 
 ## Blockers and parallel work
 
-- The [221-PR rehearsal](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04c-snapshot/docs/n1/measurements/511052f2-inventory.json) at 511052f2 contains every captured head through #1117 and no deleted baseline paths. Its independent Git restore matched the source commit and tree. Lint, formatting, TypeScript and build passed. Full suites are running. Branch results are distinct from shipped work.
+- At 21:43 UTC the [221 captured PR heads](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04c-snapshot/docs/n1/measurements/10f154fd-inventory.json) had 2,063 successful CI workflow checks and zero drafts. The separate frozen release workflow withheld publication. The Windows job on #1117 reached 89% before timing out. Its unchanged-head retry passed 10,219 tests. This snapshot predates the report-only update to #1087. None of these checks is merge approval.
+- [Combined rehearsal](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04c-snapshot/docs/n1/measurements/regression-10f154fd.md) at 511052f2 passed the original 335 Python and seven browser checks, 5,888 UI cases, 222 Chromium checks and all 52 journeys. The full Linux run had 11,051 passes, two existing Windows exclusions and two proxy HTTP 403 installer setup errors. The retired demo remains skipped. The fixture checks passed separately. The real download checks passed on #1117. The combined Linux run still needs permitted installer access.
+- The independent coverage check found 20, 23, 27 and 37 original rows across Waves 0–3. All 107 primary PRs, 114 supplements and 107 probe citations were checked against Git. Every linked probe exists at its cited revision. No original test file was removed. All 73 original fixture files were unchanged.
+- Hosted job 151230150449 exposed a stale position age request on #1087. A Profiler check reproduced it. At ad65fd16, frontend job 151233684889 passed 5,348 unit and 165 browser checks. On 10f154fd the 280 panel tests and TypeScript passed. The later reply from the previous market cannot replace the new run’s age.
+- The corrected 10f154fd rehearsal contains all 221 captured heads. The independently restored tree matched. Search and watchlists, forecast precision and the research scheduler were rechecked together with earlier parent corrections. All 64 Python tests, 34 UI cases and 37 reporting checks passed. This checkout includes both sides of the outstanding branch dependencies.
 - On 21f19af4 the ten original Python files passed all 335 checks in 39.47 seconds. The five original browser files passed seven scenarios in 48.9 seconds with an isolated home. The guarded 100,000-bar case used one result request and had no bad responses or console errors.
 - #1107 and #1110 corrected the four hosted stop-repair failures and two independently reproduced scheduled cases. The prior stop and critical alert survive an unreadable strategy. At 10b7a8ca all 139 integrated checks passed, including the upgrade fixture, stop repair, release wording and changed-file confirmation checks.
 - #1117 refused three same-pair replacement races before recording a close, removing the stop or selling. The identity check starts when the backend reads the command. It cannot identify a previously replaced run using a historical browser view.
 - Job 151225471644 failed the original Krell highlight case on #1112. With the previously verified first-frame observer it reproduced a missing outline. The C-07 hook and its new regression now match byte for byte. All 45 checks passed before pushing 6c3e3a73.
-- Windows 3.10 job 151218281167 completed #1086 successfully at the original f9a5a9ba. Job 151216589358 on #1094 reached 96% with 9,432 passes before the 35-minute cutoff and was requeued on the same head. No timeout changes.
+- Windows jobs on #1086 and #1094 reached the 35-minute limit before passing at their original heads. Job 151228938098 on #1094 recorded 9,775 passes. #1097 reached 87% with 8,823 passes, then job 151233706719 recorded 10,045 passes at 38feb239. All retries kept existing test conditions and timeouts.
 - On Ubuntu 3.13 job 151221702260 passed all five installer cases, including both live download checks, on e25b7c3a. That hosted job passed 10,138 tests. Its front-end environment is independent of that backend result.
 - All 52 workstation journeys passed on 65726879. Zero unexpected passes, expected failures, failures or skips. J5.4, J7.3 and J10.2 are included. Neither this result nor a branch test is a human study.
-- The #1108 frontend worker reported a system package read error before installing Chromium. The same-SHA retry requires the running matrix to finish. The combined application passed the focused summary tests in the meantime.
+- The #1108 frontend worker failed reading a system package. Job 151231833905 passed 5,564 unit and 181 browser checks on e25b7c3a. The #1116 checkout stalled before setup. Job 151237142655 passed on the same commit with its existing J7.3 expected failure. On the combined tree J7.3 passed without an exception.
 - #1105 reproduced a lingering SQLite write-ahead log after a simulated lost reply. Explicit closure in the upgrade fixture kept every original test function and assertion. The new forced-collection case and 28 related tests passed. Hosted checks restarted on 0fe93060.
 - The status and traceability reports use merge commits present on main. No PR head has been submitted as a substitute for an approved squash. The rehearsal trees and measurement inputs are preserved separately.
 - [Appendix A evidence](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04c-snapshot/docs/n1/measurements/acceptance-f74e605b.md) separates the 212-PR branch check at f74e605b from main. It passed 147 Python tests, 110 UI cases, nine Chromium checks and J10.8. The five installer fixture checks, Ruff, format, TypeScript and build passed. Both exact rehearsal trees were restored independently from the local bundles.

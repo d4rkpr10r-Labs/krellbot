@@ -1,5 +1,7 @@
 # Workstation checks on 13 December 2026
 
+See the [combined regression results](regression-10f154fd.md) for the 221-PR checks.
+
 ## The original 335 checks and seven browser scenarios
 
 The local integration at `321fc2fc` included the 185 PR heads through #1081.
@@ -63,11 +65,13 @@ follows from this result.
 
 The [Appendix A cross-check](acceptance-f74e605b.md) names the checks on a
 later 212-PR snapshot. The [221-PR inventory](511052f2-inventory.json)
-adds the revisions through #1117. All three snapshots include integration resolutions.
+adds the revisions through #1117. The [corrected tree](10f154fd-inventory.json)
+includes the position age change from #1087. All four snapshots include
+integration resolutions.
 Merging the same set of open PRs in a different order may produce different
 source files.
 
-The shared execution workspace retains three local Git bundles under
+The shared execution workspace retains four local Git bundles under
 `n1/verified-checkouts/`. They are outside the tracked source and require
 the original control commit. Each was fetched into a separate bare repository
 with that control. The resulting commit and tree matched its inventory and
@@ -78,6 +82,7 @@ passed strict Git object verification.
 | `check-bed95bbb.bundle` | `874c415f2ddc1e9eb68fc7e8113dee11569cce56500ebc76da31def81a47a45b` | `ec38b378ee4a843dde11b22254d7fb7fa2a3be40` |
 | `check-f74e605b.bundle` | `61bb08d64979dec8115a3d6163af45f3dc43b908a16f8d69f0c3159d0f014511` | `c555012ff8334426a26846d3aefb3eef7611a390` |
 | `check-511052f2.bundle` | `97655d3b10ea37b67e1d0d41ecdfaeec11e9c3c203fc32b6e80c4994f886f626` | `8f55c95d2adafb3c846979c4cbcdd5d5f53dfeb6` |
+| `check-10f154fd.bundle` | `c086eeeb96923b3533c60118881669ea542b1ffc82916d2472616ffefb49677f` | `e9d58d576dd5df01bc54646c638082e0998a3f2e` |
 
 From a local clone containing the control, point `BUNDLE_DIR` to those
 files. Check the SHA-256 against this table before fetching. Use the
