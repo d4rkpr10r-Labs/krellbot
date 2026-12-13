@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type JSX } from "react";
 import "./Editor.signal.css";
 import "./Editor.saveKeyboard.signal.css";
+import { parsePackJson } from "./packJson";
 import { PlanBehavior } from "./PlanBehavior";
 import { GridReplay } from "./GridReplay";
 import { checkedDownload, plainSpot, publicDraft, publicText } from "./packDownload";
@@ -99,7 +100,7 @@ type DraftOpScope = {
 
 function parsePack(text: string): Pack | null {
   try {
-    const value = JSON.parse(text);
+    const value = parsePackJson(text);
     if (value && typeof value === "object" && !Array.isArray(value)) {
       return value as Pack;
     }
@@ -829,7 +830,7 @@ export function Editor({
             <div className="kbot-strategy-editor__technical-body">
               <p className="kbot-strategy-editor__hint">
                 Edit the JSON directly for rules the form cannot display.
-                Export pack downloads public v1 text. For 1.1 plans, v2 events and v3 joint packs,
+                Use each JSON field once per object. Export pack downloads public v1 text. For 1.1 plans, v2 events and v3 joint packs,
                 save and validate first to download the exact saved file.
                 Remove credentials, private notes and local paths before sharing.
               </p>

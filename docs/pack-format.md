@@ -574,6 +574,15 @@ In Guided Run, the additional Coinbase pairs keep the optional manual price
 history load alongside scheduled prices. Changing markets stops following
 that request. Return to the original market to check the same pending job.
 
+### Check a file before importing
+
+Give each field one value per object. For example, use one maximum loss
+in a risk section. Separate orders can each name their own price.
+The Strategies editor and Markets reject JSON that repeats a field,
+including escaped spellings of the same name. Correct the original file
+before selecting it again. Opening a file never starts a paper run.
+See [ADR 0720](adr/0720-unambiguous-pack-input.md).
+
 ### Choosing the right workflow and sharing a revision
 
 | Validated document | Where to use it |

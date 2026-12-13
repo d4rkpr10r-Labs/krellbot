@@ -7298,15 +7298,17 @@ def create_app(
 
     # ---- strategy drafts (NS08a) --------------------------------------
 
-    def _resolve_pack_field(payload: dict) -> tuple[dict | None, Response | None]:
-        """Return ``(pack, None)`` or ``(None, bad_request)``."""
+    async def _resolve_pack_field(request: Request) -> tuple[dict | None, Response | None]:
+        """Parse once, preserving the same unambiguous field rules as a bundle."""
+        from krellbot.application.strategy_bundle import _is_unicode, _strict_loads
 
-        if not isinstance(payload, dict):
-            return None, JSONResponse({"detail": "invalid body"}, status_code=400)
-        raw = payload.get("pack")
-        if not isinstance(raw, dict):
-            return None, JSONResponse({"detail": "invalid body"}, status_code=400)
-        return raw, None
+        try:
+            payload = _strict_loads((await request.body()).decode("utf-8-sig"))
+            if isinstance(payload, dict) and isinstance(payload.get("pack"), dict) and _is_unicode(payload["pack"]):
+                return payload["pack"], None
+        except (ValueError, RecursionError):
+            pass
+        return None, JSONResponse({"detail": "invalid body"}, status_code=400)
 
     @app.post("/api/v1/strategies/drafts")
     async def create_draft(request: Request) -> Response:
@@ -7315,11 +7317,7 @@ def create_app(
         if denied is not None:
             return denied
 
-        try:
-            payload = await request.json()
-        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
-            return JSONResponse({"detail": "invalid body"}, status_code=400)
-        pack, err = _resolve_pack_field(payload)
+        pack, err = await _resolve_pack_field(request)
         if err is not None:
             return err
 
@@ -7336,11 +7334,7 @@ def create_app(
         if denied is not None:
             return denied
 
-        try:
-            payload = await request.json()
-        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
-            return JSONResponse({"detail": "invalid body"}, status_code=400)
-        pack, err = _resolve_pack_field(payload)
+        pack, err = await _resolve_pack_field(request)
         if err is not None:
             return err
 
