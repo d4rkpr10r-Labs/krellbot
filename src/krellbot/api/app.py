@@ -2769,7 +2769,7 @@ def create_app(
                 {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
                 status_code=404,
             )
-        result = s.jobs.result_for(job_id)
+        result = s.jobs.result_response_for(job_id, models=await _fill_models(request, s, job_id))
         if result is None:
             # The job is known and not succeeded: running, cancelling,
             # cancelled, queued, or failed. Per the contract the result
@@ -2778,9 +2778,7 @@ def create_app(
                 {"code": JOB_ERROR_RESULT_UNAVAILABLE},
                 status_code=404,
             )
-        return JSONResponse(
-            {**result, **await _fill_models(request, s, job_id)}, status_code=200, headers={"Cache-Control": "no-store"}
-        )
+        return result
 
     @app.get("/api/v1/jobs/{job_id}/fills")
     async def get_job_fills(request: Request, job_id: str) -> Response:
