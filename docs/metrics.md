@@ -44,7 +44,9 @@ example, nine hourly Kraken USD packs can compete for one USD balance
 while a Coinbase four-hour USDC pack spends its own allocation.
 
 Use **Inspect pool** to see the separate balances, fills and unfunded
-requests. Check each group’s actual bars before comparing percentages.
+requests. Its fill assumptions name that ledger’s own bar interval.
+A missing, reordered or unmatched declaration leaves the model unknown.
+Check each group’s actual bars before comparing percentages.
 There is no conversion between quotes or consolidated equity series.
 A holdout overlap in any group blocks the entire study.
 

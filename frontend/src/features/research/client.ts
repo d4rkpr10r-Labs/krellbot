@@ -2951,7 +2951,16 @@ export function createHttpClient(): ResearchClient {
       const raw = await getJson(
         `/api/v1/jobs/${encodeURIComponent(jobId)}/portfolio`, true,
       );
-      return scoredModels(readResearchPortfolio(raw), raw);
+      const result = readResearchPortfolio(raw);
+      if (!result?.pools) return scoredModels(result, raw);
+      const rows = isRecord(raw) ? raw.fill_models : null;
+      if (!Array.isArray(rows) || rows.length !== result.pools.length ||
+          result.pools.some((pool, i) => rows[i]?.run_id !== pool.run_id ||
+            rows[i]?.model?.timeframe !== pool.result?.timeframe)) return result;
+      return {
+        ...result,
+        pools: result.pools.map((pool, i) => ({ ...pool, fill_models: [rows[i].model] })),
+      };
     },
     async getResultDownload(jobId: string): Promise<Response> {
       const response = await fetch(

@@ -1239,12 +1239,14 @@ class JobManager:
             inputs = doc["run_inputs"]
             if compute_portfolio_run_id(inputs) != doc["run_id"]:
                 return []
+            ledgers = doc["result"]["pools"] if doc.get("profile") == POOL_PROFILE else [doc]
             return [
                 {
-                    "run_id": doc["run_id"],
+                    "run_id": ledger["run_id"],
                     "receipt_canonical_sha256": None,
-                    "model": fill_model("next_open", inputs["packs"][0]["tf"]),
+                    "model": fill_model("next_open", ledger["run_inputs"]["packs"][0]["tf"]),
                 }
+                for ledger in ledgers
             ]
 
         if internal.kind == JOB_KIND_RESEARCH_BATCH:
