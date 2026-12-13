@@ -1620,10 +1620,14 @@ class JobManager:
         path = self._fills_path(job_id)
         if path is None:
             return
+        from krellbot.application.comparison_history import fill_inventory_digest
+
         payload = {"schema_version": SCHEMA_VERSION, "job_id": job_id, "fills": fills}
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             atomic_write(path, json.dumps(payload).encode("utf-8"))
+            # Comparison-only evidence. A failed witness write leaves the fills route intact.
+            atomic_write(path.with_suffix(".comparison.sha256"), fill_inventory_digest(job_id, fills))
         except OSError:
             return
 
@@ -1747,7 +1751,8 @@ class JobManager:
         Match the linked run inputs and receipt digest before selecting timestamps.
         Terminal results are immutable. No trace, job ID or file path escapes.
         """
-        from krellbot.application.comparison_history import recorded_bars
+        from krellbot.application.comparison_history import fill_inventory_digest, recorded_bars
+        from krellbot.application.strategy import _read_regular_file
 
         with self._lock:
             source = next(
@@ -1766,7 +1771,15 @@ class JobManager:
         try:
             if not self._model_rows(source):
                 return {}
-            return recorded_bars(source.result.get("trace"), self.fills_for(source.id), stamps)
+            fills = self.fills_for(source.id)
+            path = self._fills_path(source.id)
+            complete = (
+                fills is not None
+                and path is not None
+                and _read_regular_file(path.with_suffix(".comparison.sha256"), 64)
+                == fill_inventory_digest(source.id, fills)
+            )
+            return recorded_bars(source.result.get("trace"), fills, stamps, complete=complete)
         except (KeyError, TypeError, ValueError, RecursionError):
             return {}
 

@@ -143,7 +143,11 @@ recorded execution. A dot marks a different signal such as warmup.
 
 - **Backtest** reads a completed research job for the same pack and data.
   A missing or ambiguous trace row, or a conflicting candle, leaves the
-  bar unavailable. An older job can also lack its separate fill file.
+  bar unavailable. A bar with no listed fills shows zero fills only when
+  the stored fill map matches the comparison checksum saved with that job.
+  Missing, damaged or older archives without that checksum leave empty bars
+  unknown. Valid recorded fills remain visible. This local integrity check
+  does not authenticate imported data or change the replay.
 - **Paper** shows the accounting tick, even when a stop fired on a
   different candle.
 - **Replay** reconstructs the armed window using the paper starting
