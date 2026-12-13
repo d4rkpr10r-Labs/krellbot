@@ -223,7 +223,11 @@ A lower-error finding requires a revealed test partition, positive improvement a
 
 ### Check an archived forecast sample
 
-Send a local session and CSRF protected JSON POST to `/api/v1/prediction-forecasts/history`. The limit is 2 MiB and 2,000 rows. Here is a complete synthetic example.
+In **Markets → Historical forecast research**, select a **Forecast history JSON** file and choose **Score historical file**. The workstation scores it in memory only after you click. A new selection clears the previous result. **Unverified history** reports excluded rows and a digest of the parsed document. Formatting and whitespace can differ between files with the same digest.
+
+The panel shows counts alone below any of the three comparison thresholds. A larger sample can show Brier scores, calibration and spread tables, but its provenance is unknown. It cannot establish a held-out result or change local evaluation. [ADR 1207](adr/1207-history-workstation.md) describes these checks.
+
+For direct calculation checks, send a local session and CSRF protected JSON POST to `/api/v1/prediction-forecasts/history`. The limit is 2 MiB and 2,000 rows. Here is a complete synthetic example.
 
 ```json
 {
