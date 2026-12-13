@@ -31,7 +31,7 @@ function validScores(s: Scores) {
     (s.clusters === 0) === (s.paired === 0) && metric(s.brier, s.n) &&
     metric(s.paired_brier, s.paired) && metric(s.midpoint_brier, s.paired) &&
     metric(s.difference, s.paired, -1) &&
-    (s.interval === null || (Array.isArray(s.interval) && s.interval.length === 2 &&
+    (s.interval === null || (s.clusters >= 2 && Array.isArray(s.interval) && s.interval.length === 2 &&
       s.interval.every(x => decimal(x, -1)) && Number(s.interval[0]) <= Number(s.interval[1]))) &&
     Array.isArray(s.deciles) && s.deciles.length === 10 &&
     s.deciles.every(d => count(d.n) && metric(d.forecast, d.n) && metric(d.observed, d.n)) &&

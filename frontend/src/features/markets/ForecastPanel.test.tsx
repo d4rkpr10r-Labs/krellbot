@@ -11,7 +11,7 @@ const scores = {
   spreads: [{n:2,brier:"0.065",midpoint_brier:"0.25"},...Array(2).fill({n:0,brier:null,midpoint_brier:null})],
   pnl:"9000.1234",
 };
-function setup(bad=false) {
+function setup(bad=false, clusters=2) {
   const posts:unknown[]=[];
   const sha256="e".repeat(64);
   let state="locked";
@@ -23,7 +23,7 @@ function setup(bad=false) {
       return Response.json({});
     }
     if(url.endsWith("/scores"))return Response.json({state,sha256,
-      train:bad?{}:scores,test:scores,purged:4,test_count:3,cutoff_ms:1700000000000,embargo_ms:0});
+      train:bad?{}:{...scores,clusters},test:scores,purged:4,test_count:3,cutoff_ms:1700000000000,embargo_ms:0});
     return Response.json({forecasts:[{provider:"kalshi",market_id:"KX-1",horizon:"resolution",outcome:"pending"}]});
   });
   vi.stubGlobal("fetch",request);
@@ -87,4 +87,10 @@ it("checks only a named outcome and sends an explicit UTC lock boundary", async 
     [base+"/observe", {provider:"kalshi",market_id:"KX-1"}],
     [base+"/split", {cutoff_ms:Date.UTC(2026,2,5,11),embargo_ms:900000}],
   ]);
+});
+
+it("refuses a confidence interval with a single event group",async ()=>{
+  setup(false, 1);
+  expect((await screen.findByRole("alert")).textContent).toContain("unavailable");
+  expect(screen.queryByRole("button",{name:"Reveal test scores"})).toBeNull();
 });
