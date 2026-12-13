@@ -102,4 +102,10 @@ marker nodes. Above 640 markers it combines paths by side and source
 within four SVG units. Each timestamp and triangle remains present at
 its original close. Within each dense column the color on top can change
 where triangles overlap. This bounds the number of elements touched during
-selection without changing the trace, the displayed line or the timer.
+selection without changing the trace or timer. On a dense line the
+display retains the first, minimum, maximum and last value per plot column
+in chronological order. Pinned inputs, raw export and source data remain
+complete. The gross and stressed runs each reread the CSV. Identical
+bytes, pack and ordered bar objects allow reuse of their parsed values
+and immutable decisions within this one submission. Each simulation
+executes its own ledger and cost checks.
