@@ -5561,7 +5561,7 @@ def create_app(
         message, never its text.
         """
 
-        from krellbot.application.paper_replay_compare import project_replay_compare
+        from krellbot.application.paper_replay_compare import comparison_page, project_replay_compare
         from krellbot.pack.venue_registry import paper_venues
 
         s = _state(request.app)
@@ -5582,11 +5582,17 @@ def create_app(
             return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
         if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
             return refused(400, "invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
+        try:
+            page = comparison_page(request.query_params.getlist("start"), request.query_params.getlist("limit"))
+        except ValueError:
+            return refused(400, "invalid_comparison_page", "Use first or a zero-based start and a limit of 1 to 1000.")
         jobs = getattr(s, "jobs", None)
         read_runs = jobs.run_evidence if jobs is not None else None
         try:
             # It reads the journal, the wallet, datasets and stored research runs, and replays a backtest.
-            body = await asyncio.to_thread(project_replay_compare, s.home, venue=venue, pair=pair, read_runs=read_runs)
+            body = await asyncio.to_thread(
+                project_replay_compare, s.home, venue=venue, pair=pair, page=page, read_runs=read_runs
+            )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             return refused(500, "replay_compare_unavailable", "Krellbot could not compare this paper run.")
         if body is None:
