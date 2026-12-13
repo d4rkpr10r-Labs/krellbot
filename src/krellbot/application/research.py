@@ -80,6 +80,7 @@ import math
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, DecimalException
 from pathlib import Path
@@ -286,6 +287,11 @@ class _CostReuse:
         return self.parsed if self.body == body else parse_csv_with_counts(body)
 
 
+# Cost scenarios share only one nominal invocation. Keep the public
+# run(request) contract and isolate concurrent calls on the same service.
+_cost_scope: ContextVar[tuple[object, ResearchRequest, _CostReuse] | None] = ContextVar("cost_scope", default=None)
+
+
 class ResearchService:
     """Callable v1 research boundary.
 
@@ -329,9 +335,7 @@ class ResearchService:
 
     # ---- public ----------------------------------------------------------
 
-    def run(
-        self, request: ResearchRequest, *, with_analytics: bool | None = None, _reuse: _CostReuse | None = None
-    ) -> ResearchResult:
+    def run(self, request: ResearchRequest, *, with_analytics: bool | None = None) -> ResearchResult:
         """Run a research request and return a typed result.
 
         The return is always a `ResearchResult`; refusals come back with
@@ -348,7 +352,12 @@ class ResearchService:
         if with_analytics is None:
             with_analytics = self._analytics
         resolved: dict = {}
-        result = self._run(request, resolved, with_analytics=with_analytics, checkpoint=self._checkpoint, _reuse=_reuse)
+        scope = _cost_scope.get()
+        reuse = None
+        if scope is not None and scope[0] is self and scope[1] is request:
+            reuse = scope[2]
+            _cost_scope.set(None)  # The nominal run owns it, never a nested call.
+        result = self._run(request, resolved, with_analytics=with_analytics, checkpoint=self._checkpoint, _reuse=reuse)
         coverage = resolved.get("coverage")
         return result if coverage is None else replace(result, coverage=coverage)
 
@@ -788,7 +797,11 @@ class ResearchService:
         # Only the nominal run builds the trade list and risk metrics (when
         # this service builds them at all); the reruns need only their return.
         reuse = _CostReuse() if request.dataset_csv is not None else None
-        result = self.run(request, _reuse=reuse)
+        token = _cost_scope.set((self, request, reuse) if reuse is not None else None)
+        try:
+            result = self.run(request)
+        finally:
+            _cost_scope.reset(token)
         if not result.ok or result.costs is None:
             return result
         fee_bps = int(result.costs["fee_bps"])

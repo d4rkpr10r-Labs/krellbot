@@ -134,3 +134,22 @@ def test_a_mid_run_dataset_change_invalidates_costs_and_cannot_reuse_decisions(h
     result = ResearchService(home, checkpoint=change).run_with_cost_reruns(request)
     assert result.ok and result.costs["gross_return_pct"] is None and result.costs["stressed"]["return_pct"] is None
     assert evaluations[1] == evaluations[0] - 1
+
+
+def test_cost_scope_keeps_public_runner_contract_and_ends_on_failure(home, monkeypatch):
+    from krellbot.application import research
+
+    service = ResearchService(home)
+    request = _request(home, ENTRY_CANDLE_STOP_BARS, starting_cash=Decimal("10030.02"), fee_bps=10, slippage_bps=20)
+    original = service.run
+
+    def wrapped(received):
+        assert received is request
+        assert original(received).ok
+        raise RuntimeError("cancelled")
+
+    monkeypatch.setattr(service, "run", wrapped)
+    with pytest.raises(RuntimeError, match="cancelled"):
+        service.run_with_cost_reruns(request)
+    assert research._cost_scope.get() is None
+    assert original(request).ok
