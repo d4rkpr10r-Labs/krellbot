@@ -198,6 +198,10 @@ validate the pack. A block inside `risk` can look like this.
 }
 ```
 
+Krell and MCP describe these four objects in the draft tool. The draft
+service checks the complete pack schema, including all integer bounds
+and the relationship between `stops` and `trades`, before a pack can run.
+
 A protected pack always waits through a stop bar, even below a threshold.
 A triggered rule holds purchases on the closing fill's bar and for the next
 `lock_bars` closed candle intervals (1 to 1,000). With a two-bar cooldown,
