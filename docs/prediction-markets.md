@@ -207,3 +207,11 @@ Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
 in an isolated temporary account and return only index 1 and its balance.
 The entire recording and scenario are validated before simulation. The
 engine sees only one observation at a time and stops at that index.
+
+### See why a paper run waits
+
+In **Prediction paper runs**, expand **Why is the paper run waiting?**. Select Kalshi or Polymarket and replay the repeated book. The synthetic forecast estimates 90% YES. The example requests five YES contracts at 0.50 each, starting with 100 units of paper cash. Both captured books have the same observation time, so the decision is waiting and the balance stays unchanged.
+
+Choose **Replay a later book**. This time the recorded offer still has enough size at the limit two seconds later. The isolated replay shows a fill, remaining cash and fees. The position is still open and settlement is unknown. Both steps use bundled synthetic observations and the actual local replay engine. There are no provider calls, scheduled entries or changes to existing holdings.
+
+A waiting card identifies the missing observation and the next estimated check when available. The estimate depends on the scheduler, provider availability and run rotation. An unknown estimate stays unknown. A later book can also have worse prices or insufficient depth. The retained decision can expire before the next check.

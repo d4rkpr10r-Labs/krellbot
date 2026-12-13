@@ -1,3 +1,4 @@
+import { EventWaitGuide, WaitingCondition } from "./EventWaitGuide";
 import { forecastWindow, observationAge, rotation, type Slot } from "./predictionFreshness";
 import coverage from "../paper/paperCoverage.json";
 import { EventContract, useCapabilities } from "../paper/PaperContract";
@@ -244,6 +245,8 @@ function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void;
     <p>{run.last_decision
       ? <>Last decision · {run.last_decision.status.replaceAll("_", " ")}{run.last_decision.reason && " · " + run.last_decision.reason.replaceAll("_", " ")}</>
       : "Waiting for the first paper check."}</p>
+    <WaitingCondition provider={run.provider} state={run.state} status={run.last_decision?.status}
+      reason={run.last_decision?.reason} expired={now >= run.expires_at_ms} />
     <RunTiming run={run} now={now} slot={slot} />
     <dl className="market-facts market-balance">
       {[["Paper cash", run.account.cash], ["Available", run.account.available], ["Reserved", run.account.reserved], ["Fees", run.account.fees], ["Realized P&L", run.account.realized_pnl]].map(([label, amount]) =>
@@ -335,6 +338,6 @@ export function PredictionRunsPanel({ initiallyOpen = false, onBrowseMarkets }: 
       <h2><button type="button" aria-controls={bodyId} aria-expanded={open} onClick={() => setOpen(!open)}>Prediction paper runs</button></h2>
       {onBrowseMarkets && <button type="button" onClick={onBrowseMarkets}>Browse markets</button>}
     </div>
-    <div id={bodyId} className="market-paper-body" hidden={!open}>{open && <Runs />}</div>
+    <div id={bodyId} className="market-paper-body" hidden={!open}>{open && <><EventWaitGuide /><Runs /></>}</div>
   </section>;
 }
