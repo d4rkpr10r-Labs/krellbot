@@ -33,9 +33,9 @@
 | R-06 | [#921](https://github.com/d4rkpr10r-Labs/krellbot/pull/921) | In review |
 | E-02 | [#922](https://github.com/d4rkpr10r-Labs/krellbot/pull/922) | In review |
 | V-03 | [#923](https://github.com/d4rkpr10r-Labs/krellbot/pull/923) | Draft |
-| E-03 | [#924](https://github.com/d4rkpr10r-Labs/krellbot/pull/924) | Draft |
+| E-03 | [#924](https://github.com/d4rkpr10r-Labs/krellbot/pull/924) | In review |
 | T-02 | [#925](https://github.com/d4rkpr10r-Labs/krellbot/pull/925) | Draft |
-| M-04a | [#926](https://github.com/d4rkpr10r-Labs/krellbot/pull/926) | Draft |
+| M-04a | [#926](https://github.com/d4rkpr10r-Labs/krellbot/pull/926) | In review |
 | P-02 | [#927](https://github.com/d4rkpr10r-Labs/krellbot/pull/927) | Draft |
 | P-03 | [#928](https://github.com/d4rkpr10r-Labs/krellbot/pull/928) | Draft |
 | R-07 | [#929](https://github.com/d4rkpr10r-Labs/krellbot/pull/929) | Draft |
@@ -60,6 +60,10 @@
 | P-06 | [#948](https://github.com/d4rkpr10r-Labs/krellbot/pull/948) | Draft |
 | T-03b | [#949](https://github.com/d4rkpr10r-Labs/krellbot/pull/949) | Draft |
 | R-09 | [#950](https://github.com/d4rkpr10r-Labs/krellbot/pull/950) | Draft |
+| D-05 | [#951](https://github.com/d4rkpr10r-Labs/krellbot/pull/951) | Draft |
+| V-05a | [#952](https://github.com/d4rkpr10r-Labs/krellbot/pull/952) | Draft |
+| M-03 | [#953](https://github.com/d4rkpr10r-Labs/krellbot/pull/953) | Draft |
+| P-05 | [#954](https://github.com/d4rkpr10r-Labs/krellbot/pull/954) | Draft |
 
 ## Appendix A
 
@@ -139,7 +143,7 @@
 - [0403-observation-archive](https://github.com/d4rkpr10r-Labs/krellbot/blob/12907e7905cc3499690ffcee66c945f165c7dcf9/docs/adr/0403-observation-archive.md) · #936
 - [0704-public-spot-books](https://github.com/d4rkpr10r-Labs/krellbot/blob/bf5ff2f4f08ec97220b07246fe4bf012d804e378/docs/adr/0704-public-spot-books.md) · #937
 - [0805-decision-markers](https://github.com/d4rkpr10r-Labs/krellbot/blob/760b9d1d0c879c08246e32d23bab548c1d8ad095/docs/adr/0805-decision-markers.md) · #938
-- [0603-closed-trade-protections](https://github.com/d4rkpr10r-Labs/krellbot/blob/bbc4b23abc47a1493d8525cc0715f6352f231650/docs/adr/0603-closed-trade-protections.md) · #941
+- [0603-closed-trade-protections](https://github.com/d4rkpr10r-Labs/krellbot/blob/d57029ce2a6056e4834eb028dcaf85f557b8db24/docs/adr/0603-closed-trade-protections.md) · #941
 - [0705-spot-capture](https://github.com/d4rkpr10r-Labs/krellbot/blob/7126cebddb0ba6e58b1066d6bd745bf11fede413/docs/adr/0705-spot-capture.md) · #942
 - [1103-paper-run-summaries](https://github.com/d4rkpr10r-Labs/krellbot/blob/eca42b001dd1789306c1cd0fdca9a7687d0b9498/docs/adr/1103-paper-run-summaries.md) · #943
 - [0404-provider-request-budgets](https://github.com/d4rkpr10r-Labs/krellbot/blob/1cc29bae681ecd8544df99bbbab39a815e86bfc2/docs/adr/0404-provider-request-budgets.md) · #944
@@ -147,6 +151,10 @@
 - [0906-event-queue](https://github.com/d4rkpr10r-Labs/krellbot/blob/345673f3c85e28b88ae3ad3fec288a4e42822a1c/docs/adr/0906-event-queue.md) · #947
 - [1104-public-spot-conformance](https://github.com/d4rkpr10r-Labs/krellbot/blob/39a5e3314d1a194ef1402197de911d7f8885f73e/docs/adr/1104-public-spot-conformance.md) · #948
 - [0604-global-paper-loss](https://github.com/d4rkpr10r-Labs/krellbot/blob/673d6ed30bc9262d4b0ae8ce3ba864cf69236c16/docs/adr/0604-global-paper-loss.md) · #950
+- [0405-observation-age](https://github.com/d4rkpr10r-Labs/krellbot/blob/a243b8f17d30300177e83d64ca0e41f98df1c6cf/docs/adr/0405-observation-age.md) · #951
+- [0812-research-chart-window](https://github.com/d4rkpr10r-Labs/krellbot/blob/02fc80d36c71074d0e78b84ee796f2967bd78e25/docs/adr/0812-research-chart-window.md) · #952
+- [0706-depth-constrained-fills](https://github.com/d4rkpr10r-Labs/krellbot/blob/bed792792c9606c3314ffaa67b5b5ba0b1ec6fab/docs/adr/0706-depth-constrained-fills.md) · #953
+- [1105-prediction-workloads](https://github.com/d4rkpr10r-Labs/krellbot/blob/353127ce5cf397d84392648e76f3192b756c602b/docs/adr/1105-prediction-workloads.md) · #954
 
 ## Waiting on Joe
 
