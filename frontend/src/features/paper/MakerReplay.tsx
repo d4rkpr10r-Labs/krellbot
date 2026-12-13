@@ -13,19 +13,30 @@ const keys = Object.keys(labels) as Array<keyof Inputs>;
 type Order = {sequence:number;order:number;side:string;price:string};
 type Receipt = {
   mode:string;model:string;queue:string;fee_bps:number;plan:Record<string,unknown>;
-  fill_model:{id:string;size:string};cash:string;inventory:string;pnl_at_bid:string;
+  fill_model:{id:string;size:string;version?:number;resolution?:string;timeframe?:string;assumptions?:string};cash:string;inventory:string;pnl_at_bid:string;
   events:(Order & {status:string;remaining:string;reason:string})[];
   fills:(Order & {quantity:string;fee:string;cash:string})[];
-  ledger:{sequence:number;frozen:boolean;cash:string;reserved_cash:string;inventory:string;reserved_units:string}[];
+  ledger:{sequence:number;observed_ms?:number;equity_at_bid?:string;frozen:boolean;cash:string;reserved_cash:string;inventory:string;reserved_units:string}[];
   receipt_sha256:string;books_sha256:string;ordered_events_sha256:string;ordered_fill_sha256:string;ledger_sha256:string;
 };
 
 const n = (value:unknown) => typeof value === "string" && /^[0-9]+(?:\.[0-9]+)?$/.test(value);
+function known(value:object, fields:string) {
+  const allowed = fields.split(" ");
+  return Object.keys(value).every(key=>allowed.includes(key));
+}
 function verified(r:Receipt,plan:Record<string,unknown>) {
   const first = Number(plan.first), last = Number(plan.last);
   const order = (row:Order) => Number.isInteger(row.sequence) && row.sequence >= first && row.sequence <= last &&
     Number.isInteger(row.order) && ["buy","sell"].includes(row.side) && n(row.price);
-  return r.mode==="paper_replay" && r.model==="maker_cross_v1" && r.queue==="unknown" &&
+  return known(r,"mode model queue fee_bps plan fill_model cash inventory pnl_at_bid events fills ledger receipt_sha256 books_sha256 ordered_events_sha256 ordered_fill_sha256 ledger_sha256") &&
+    known(r.fill_model,"id version resolution timeframe size assumptions") &&
+    (r.fill_model.version === undefined || r.fill_model.version === 1) &&
+    (r.fill_model.resolution === undefined || r.fill_model.resolution === "order_book") &&
+    (r.fill_model.timeframe === undefined || r.fill_model.timeframe === "unknown") &&
+    (r.fill_model.assumptions === undefined || r.fill_model.assumptions ===
+      "Requires a recorded book. Only observed opposing levels can support a simulated fill. A bar supplies no executable quantity or queue position.") &&
+    r.mode==="paper_replay" && r.model==="maker_cross_v1" && r.queue==="unknown" &&
     r.fill_model.id==="depth_constrained" && r.fill_model.size==="observed_depth_only" &&
     Object.keys(r.plan).length===Object.keys(plan).length &&
     Object.keys(plan).every(key=>JSON.stringify(r.plan[key])===JSON.stringify(plan[key])) &&
@@ -33,12 +44,14 @@ function verified(r:Receipt,plan:Record<string,unknown>) {
     typeof r.pnl_at_bid==="string" && n(r.pnl_at_bid.replace(/^-/,"")) &&
     [r.receipt_sha256,r.books_sha256,r.ordered_events_sha256,r.ordered_fill_sha256,r.ledger_sha256]
       .every(hash=>/^[a-f0-9]{64}$/.test(hash)) &&
-    Array.isArray(r.events) && r.events.every(e=>order(e) && n(e.remaining) &&
+    Array.isArray(r.events) && r.events.every(e=>known(e,"order sequence side price remaining status reason") && order(e) && n(e.remaining) &&
       ["open","filled","partial","cancelled"].includes(e.status) &&
       ["join","cross","end","frozen","reprice","expired"].includes(e.reason)) &&
-    Array.isArray(r.fills) && r.fills.every(f=>order(f) && [f.fee,f.cash,f.quantity].every(n)) &&
+    Array.isArray(r.fills) && r.fills.every(f=>known(f,"order sequence side price quantity fee cash") && order(f) && [f.fee,f.cash,f.quantity].every(n)) &&
     Array.isArray(r.ledger) && r.ledger.length===last-first+1 && r.ledger.every((v,i)=>
-      v.sequence===first+i && typeof v.frozen==="boolean" && [v.cash,v.reserved_cash,v.inventory,v.reserved_units].every(n));
+      (v.observed_ms === undefined || Number.isSafeInteger(v.observed_ms)) &&
+      (v.equity_at_bid === undefined || n(v.equity_at_bid)) &&
+      known(v,"sequence frozen observed_ms cash inventory reserved_cash reserved_units equity_at_bid") && v.sequence===first+i && typeof v.frozen==="boolean" && [v.cash,v.reserved_cash,v.inventory,v.reserved_units].every(n));
 }
 
 function Summary({receipt:r}:{receipt:Receipt}) {
