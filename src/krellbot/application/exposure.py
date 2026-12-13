@@ -191,6 +191,12 @@ def paper_exposure(home: Path, *, observed: bool = True) -> dict:
             sources[source] = "available"
         except (KeyError, OSError, ValueError, ArithmeticError, TypeError, AttributeError, sqlite3.Error, StoreError):
             sources[source] = "unavailable"
+    from krellbot.application.forward import pools as forward_pools
+
+    try:
+        pools.extend(forward_pools(Path(home)))
+    except (KeyError, OSError, ValueError, ArithmeticError, TypeError, AttributeError, IndexError, RecursionError):
+        sources["spot"] = "unavailable"
     if observed:
         from krellbot.application.global_loss import value_pools
 
