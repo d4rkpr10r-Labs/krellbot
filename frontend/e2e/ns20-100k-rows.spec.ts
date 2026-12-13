@@ -1,3 +1,6 @@
+import { appendFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { REPO_ROOT, createSharedCommandLog, spawnGuardedPython, venvPython } from "./journey-harness/spawn-layer";
 import { test, expect, type Page, type Response } from "@playwright/test";
 import {
   startWorkstationForSpec,
@@ -79,8 +82,10 @@ function attachConsoleGuard(page: Page): ConsoleGuard {
   return guard;
 }
 
-test("100000-row inspection renders and scrolls", async ({ page }) => {
-  test.setTimeout(180_000);
+const bench = process.env.KRELLBOT_BENCH_RESULTS;
+
+test("100000-row inspection renders and scrolls", async ({ page, browser }, info) => {
+  test.setTimeout(bench ? 420_000 : 180_000);
   const guard = attachConsoleGuard(page);
   const baseURL = workstation!.baseURL.replace(/\/$/, "");
   await seedDismissedFirstRunWizard(page);
@@ -130,6 +135,14 @@ test("100000-row inspection renders and scrolls", async ({ page }) => {
   await page.getByLabel(/fee basis points/i).fill("10");
   await page.getByLabel(/^from$/i).fill("0");
   await page.getByLabel(/^to$/i).fill("9999999999999");
+  await inspect(page, guard, "cold", info.repeatEachIndex, browser.version());
+  if (bench) {
+    guard.resultRouteRequests.length = 0;
+    await inspect(page, guard, "warm", info.repeatEachIndex, browser.version());
+  }
+});
+
+async function inspect(page: Page, guard: ConsoleGuard, state: string, pair: number, browser: string) {
   const runStart = Date.now();
   await page.getByTestId("research-run").click();
   const job = page.getByTestId("research-job-id");
@@ -196,11 +209,15 @@ test("100000-row inspection renders and scrolls", async ({ page }) => {
     .locator('[data-testid="research-trace-scroll"] button')
     .allInnerTexts();
   expect(middleButtons.length).toBeGreaterThan(0);
-  console.log(`[ns20-100k-rows] middle elapsed_ms=${Date.now() - middleStart}`);
+  const middleElapsed = Date.now() - middleStart;
+  console.log(`[ns20-100k-rows] middle elapsed_ms=${middleElapsed}`);
 
+  const detailStart = Date.now();
   // Click the first middle button and assert the detail appears.
   await page.locator('[data-testid="research-trace-scroll"] button').first().click();
   await expect(page.getByTestId("research-bar-detail")).toBeVisible();
+
+  const detailElapsed = Date.now() - detailStart;
 
   // Console guard: zero errors, zero >=400 responses, exactly one
   // result-route request per completed run.
@@ -212,12 +229,27 @@ test("100000-row inspection renders and scrolls", async ({ page }) => {
       `badResponses=${guard.badResponses.length} ` +
       `resultRouteRequests=${guard.resultRouteRequests.length}`,
   );
-});
+  if (bench) {
+    const record = {
+      pair, state, browser, node: process.version,
+      job: guard.resultRouteRequests[0].path.split("/")[4],
+      run_ms: resultElapsed, bottom_ms: bottomElapsed, middle_ms: middleElapsed, detail_ms: detailElapsed,
+    };
+    const result = execFileSync(venvPython(), ["bench/runner.py", "capture", workstation!.homeDir, JSON.stringify(record)],
+      {cwd: REPO_ROOT});
+    appendFileSync(bench, result);
+  }
+}
 
 let workstation: WorkstationHandle | null = null;
 
 test.beforeAll(async () => {
-  workstation = await startWorkstationForSpec();
+  workstation = await startWorkstationForSpec(bench ? {
+    spawnProcess: (home, port, dist) => spawnGuardedPython(
+      ["-m", "bench.workstation", "workstation", "--port", String(port), "--dist", dist],
+      { home, commandLog: createSharedCommandLog(home) },
+    ),
+  } : {});
 });
 
 test.afterAll(async () => {
