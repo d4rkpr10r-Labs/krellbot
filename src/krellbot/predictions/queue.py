@@ -5,9 +5,9 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal
 
-from krellbot.application.prediction_runs import PredictionRuns
 from krellbot.domain.event_prices import BUY_NO, BUY_YES, exact, parse_fixed_point
 from krellbot.execution.event_contracts import OutcomeBooks
+from krellbot.predictions.private_replay import PrivateReplay
 
 MODEL = "prediction-paper-queue-v1"
 
@@ -38,7 +38,7 @@ def _remaining(leg, side, ahead, grid):
     return replace(leg, **{side: tuple(remaining)})
 
 
-class QueueReplay(PredictionRuns):
+class QueueReplay(PrivateReplay):
     """Apply assumptions only to the post-intent match in an isolated replay."""
 
     def __init__(self, *args, execution, **kwargs):
