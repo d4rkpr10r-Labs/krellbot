@@ -213,6 +213,22 @@ def valuation(pool, now_ms, age):
     return {"state": state, "open_value": value, "net_after_fees": format(pnl, "f")}
 
 
+def _next_input(tape):
+    """The next bar opens at the previous close. The request cannot choose this schedule."""
+    stamp = _close_ms(tape)
+    due = None
+    if terms := tape.get("instrument"):
+        period = terms["rate_period_bars"] * TF_MS[tape["timeframe"]]
+        due = stamp >= terms["first_rate_ms"] and (stamp - terms["first_rate_ms"]) % period == 0
+    return {
+        "venue": tape["venue"],
+        "pairs": sorted(tape["series"]) if "series" in tape else [tape["pair"]],
+        "timeframe": tape["timeframe"],
+        "open_ms": stamp,
+        "rate_due": due,
+    }
+
+
 def _view(row, receipt):
     tape = row["tape"]
     closing = row["close_at"] is not None or row["result"].get("liquidated", False)
@@ -222,6 +238,7 @@ def _view(row, receipt):
         "status": status,
         "receipt": receipt,
         "next_close_ms": _close_ms(tape) + TF_MS[tape["timeframe"]],
+        "next_input": None if status == "closed" else _next_input(tape),
         "result": row["result"],
         "blocked": len(_frames(tape)) - 1 in row["blocked"],
     }
