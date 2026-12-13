@@ -93,7 +93,12 @@ export function PairStudy() {
         return v;
       });
       if (!Array.isArray(response.candidates) || !sources.every(p => Array.isArray(batch[p])) ||
-        !response.candidates.every(c => sources.every(p => batch[p].some(r => r.terms.market_id === c[p])))) {
+        !response.candidates.every(c => typeof c.equivalent==="boolean" &&
+          (c.equivalent ? c.review==="approve" : true) &&
+          Array.isArray(c.blocked) && c.blocked.every(code=>typeof code==="string") &&
+          Array.isArray(c.shared_words) && c.shared_words.every(word=>typeof word==="string") &&
+          typeof c.orientation==="string" && /^[a-f0-9]{64}$/.test(c.review_sha256) &&
+          sources.every(p => batch[p].some(r => r.terms.market_id === c[p])))) {
         throw new Error();
       }
       setData({batch, items:response.candidates, synthetic:!file});
@@ -120,7 +125,8 @@ export function PairStudy() {
           sha256:active.review_sha256,decision,
         }));
       if (review.decision!==decision || review.sha256!==active.review_sha256 ||
-        (decision==="approve" && (!review.equivalent || review.blocked.length))) throw new Error();
+        !Array.isArray(review.blocked) || review.equivalent !== (decision==="approve") ||
+        (decision==="approve" && review.blocked.length)) throw new Error();
       const next = {...active, equivalent:review.equivalent, review:decision};
       setData({...data, items:decision==="reject" ? data.items.filter(i=>i!==active)
         : data.items.map(i=>i===active ? next : i)});
@@ -145,8 +151,14 @@ export function PairStudy() {
         observations:{kalshi:selected("kalshi").frame,polymarket:selected("polymarket").frame},
         at_ms:data.batch.at_ms,quantity:form.get("quantity"),kalshi_side:form.get("direction"),
       }));
-      if (report.review_sha256 !== active.review_sha256 || !sources.every(p =>
-        typeof report.unmatched[p]==="string" && typeof report.legs[p]?.filled==="string")) throw new Error();
+      if (report.review_sha256 !== active.review_sha256 || typeof report.basis!=="string" ||
+        typeof report.matched!=="string" || !/^[a-f0-9]{64}$/.test(report.result_sha256) ||
+        report.legs.kalshi.side!==form.get("direction") || !sources.every(p => {
+          const leg=report.legs[p];
+          return typeof report.unmatched[p]==="string" && typeof leg.filled==="string" &&
+            (leg.side==="yes" || leg.side==="no") && typeof leg.status==="string" &&
+            [leg.fee,leg.debit,leg.currency].every(v=>v==null || typeof v==="string");
+        })) throw new Error();
       setResult(report);
     } catch {
       setError(true);
@@ -156,7 +168,7 @@ export function PairStudy() {
   }
 
   return <section className="market-panel pair-study" aria-label="Cross-venue research" aria-busy={busy}>
-    <button type="button" aria-expanded={open} disabled={busy} onClick={()=>setOpen(!open)}>Compare two venues</button>
+    <button type="button" aria-expanded={open} disabled={busy} onClick={()=>{setResult(undefined);setOpen(!open);}}>Compare two venues</button>
     {open && <>
       <p>Find related Kalshi and Polymarket questions in two sets of snapshots.
         A title match only starts the review. This study never places orders.</p>
