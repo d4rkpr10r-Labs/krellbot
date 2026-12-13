@@ -11,7 +11,7 @@ export type ReplayEvidence = {
   cash_sha256: string;
   metadata_sha256: string;
   metadata: Record<string, unknown>;
-  scenario: {changes: Record<string, string>};
+  scenario: {changes: Record<string, string>; execution?: {queue_ahead: string; latency_ms: number}};
 };
 
 function fields(pack: PredictionPack) {
@@ -82,6 +82,7 @@ export function ReplayHashes({ evidence, compare }: {
       evidence.kind === "manual" ? "Manual forecast" : "Exact saved pack"}</h4>
     {evidence.kind === "variant" && <p>Changed fields · {Object.entries(evidence.scenario.changes)
       .map(([field, value]) => field.replaceAll("_", " ") + " = " + value).join(" · ")}</p>}
+    {evidence.scenario.execution && <p>Simulated execution · {evidence.scenario.execution.queue_ahead} contracts ahead · {evidence.scenario.execution.latency_ms} ms latency</p>}
     {compare?.(evidence)}
     <p className="market-note">Compare the pack, observations and scenario before comparing outcomes.
       A digest alone cannot verify the origin of a file.</p>

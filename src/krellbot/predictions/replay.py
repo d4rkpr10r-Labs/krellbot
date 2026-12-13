@@ -24,6 +24,7 @@ from krellbot.domain.event_contract import (
     EventContractMarket,
 )
 from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
+from krellbot.predictions import queue
 from krellbot.predictions.comparison import compare
 from krellbot.predictions.edge import prepare_arm
 from krellbot.predictions.fees import NO_WAIVER_MODEL, WAIVER_MODEL, FeeSchedule, FeeUnavailable
@@ -291,6 +292,8 @@ def _scenario(report, saved, changes):
         "fee_model": report["fee_model"],
         "changes": changes,
     }
+    if "execution" in report:
+        scenario["execution"] = report["execution"]
     return scenario, identity, kind
 
 
@@ -347,7 +350,9 @@ def _check_tokens(rows, market_id):
         raise ValueError("Polymarket condition or outcome token mismatch.")
 
 
-def replay(recording: dict, strategy: dict, *, recording_sha256: str | None = None, comparison=None, home=None) -> dict:
+def replay(
+    recording: dict, strategy: dict, *, recording_sha256: str | None = None, comparison=None, home=None, execution=None
+) -> dict:
     if not isinstance(recording, dict) or set(recording) != {
         "format",
         "provider",
@@ -388,6 +393,8 @@ def replay(recording: dict, strategy: dict, *, recording_sha256: str | None = No
         raise ValueError("Order observations by strictly increasing capture time.")
     config, revision, changes = _strategy(strategy, identity)
     model = {"fill_model": "prediction-paper-ioc-v1", **fee_identity}
+    if execution is not None:
+        model.update(fill_model=queue.MODEL, execution=queue.validate(execution))
     selected = None
     if comparison is not None:
         if (
@@ -412,7 +419,12 @@ def replay(recording: dict, strategy: dict, *, recording_sha256: str | None = No
         # A replay tick can see only its own frame, including on repeated reads.
         current = frames[0]
         providers = {provider: current}
-        service = PredictionRuns(Path(folder), providers, clock_ms=lambda: current.at_ms, wait=lambda _: None)
+        clocks = {"clock_ms": lambda: current.at_ms, "wait": lambda _: None}
+        service = (
+            PredictionRuns(Path(folder), providers, **clocks)
+            if execution is None
+            else queue.QueueReplay(Path(folder), providers, execution=model["execution"], **clocks)
+        )
         armed = service.command("arm", config)
         events = []
         decisions = []
