@@ -11,9 +11,11 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 
+from krellbot.application import live_gate
 from krellbot.domain.event_contract import (
     EXTERNAL_OWNER,
     FINALIZED,
@@ -261,6 +263,18 @@ class PredictionPaperLedger:
     def snapshot(self, owner: str) -> dict:
         _owner(owner)
         state = read_sqlite_snapshot(self.store.path, self._read, missing=_State())
+        return self._owner_snapshot(state, owner)
+
+    @exact
+    def allocations(self, conn: sqlite3.Connection) -> dict[str, dict]:
+        """Read each strategy's independently funded allocation at one SQLite snapshot."""
+        state = self._read(conn)
+        owners = {key[0] for key in state.positions} | {order["owner"] for order in state.orders.values()}
+        if owners.difference(state.funding, {EXTERNAL_OWNER}):
+            raise ValueError("unfunded_owner")
+        return {owner: self._owner_snapshot(state, _owner(owner)) for owner in state.funding}
+
+    def _owner_snapshot(self, state: _State, owner: str) -> dict:
         positions = [_public(p) for (who, _), p in state.positions.items() if who == owner]
         cash = state.cash.get(owner, ZERO)
         reserved = sum((Decimal(o["reservation"]) for o in state.pending(owner)), ZERO)
@@ -302,7 +316,12 @@ class PredictionPaperLedger:
         quantity: Decimal,
         limit_price: Decimal,
         fees: FeeSchedule | PaperFeeRate,
+        freeze_generation: int | None = None,
     ) -> dict:
+        home = self.store.path.parent
+        buy = intent_is_buy(intent)
+        if buy and freeze_generation is None:
+            freeze_generation = live_gate.freeze_state(home).generation
         key = PositionKey(self.account, market.id, provenance.owner)
         if provenance.provider_order_id is not None:
             raise ValueError("provider_order_not_allowed")
@@ -322,13 +341,19 @@ class PredictionPaperLedger:
                 created_ms,
             ]
         )
-        with self.store.transaction() as conn:
+
+        def gate():
+            return live_gate.entry_decision(home, freeze_generation) if buy else nullcontext(True)
+
+        with gate() as permitted, self.store.transaction() as conn:
             state = self._read(conn)
             previous = state.orders.get(coid)
             if previous is not None:
                 if previous["request_key"] != request_key:
                     raise ValueError("intent_id_conflict")
                 return self._receipt(previous)
+            if not permitted:
+                raise live_gate.EntryFrozen(live_gate.CODE_KILL_SWITCH)
             if state.blocks_open(market_id, market.observed_at_ms):
                 raise ValueError("market_observation_superseded")
             eligible = trading_eligibility(market, now_ms=now_ms)
@@ -340,7 +365,6 @@ class PredictionPaperLedger:
                 raise ValueError("stale_market")
             if market.quantity_rule.check(quantity):
                 raise ValueError("invalid_quantity")
-            buy = intent_is_buy(intent)
             leg = intent_outcome(intent)
             # Polymarket's tick grid applies to each native token.
             grid_intent = (BUY_YES if buy else SELL_YES) if self.account.provider == "polymarket" else intent
@@ -415,9 +439,12 @@ class PredictionPaperLedger:
             self._append(conn, owner, order=order)
 
         def simulate(_coid, _body):
-            with self.store.transaction() as conn:
+            with gate() as permitted, self.store.transaction() as conn:
                 state = self._read(conn)
                 if state.orders[coid]["status"] != "reserved":
+                    return
+                if not permitted:
+                    self._cancel(conn, {**order, "cancel_reason": live_gate.CODE_KILL_SWITCH})
                     return
                 p = state.positions.get((owner, market_id), _position(market_id, leg))
                 if (

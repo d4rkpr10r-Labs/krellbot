@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type JSX } from "react";
 import "./Editor.signal.css";
 import "./Editor.saveKeyboard.signal.css";
+import { GridReplay } from "./GridReplay";
 import { EditorCsvExport } from "./EditorCsvExport";
 import { summarizeDraftState } from "./draftStateLabel";
 import type {
@@ -614,14 +615,21 @@ export function Editor({
     document.body.removeChild(anchor);
   };
 
-  const planOnly = lastSummary?.pack.schema_version === 1.1;
+  const isPlan = lastSummary?.pack.schema_version === 1.1;
+  const timing = lastSummary?.pack.execution as {limit_model?: unknown; time_exit_bars?: unknown} | undefined;
+  const planOnly = isPlan && !lastSummary?.runnable;
   const canOpenInRun =
     lastSummary !== null && lastSummary.state === "validated" && !planOnly;
   const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
+  const execution = lastSummary?.pack.execution;
+  const replayKind = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
+    execution && typeof execution === "object"
+      ? "basket" in execution ? "basket" : "grid" in execution ? "grid" : null
+      : null;
   const hasDraft = rawJson.trim() !== "";
   const nextStep = !hasDraft && !lastSummary ? "create"
     : !lastSummary || editedSinceSave ? "save"
-    : canOpenInRun ? "run" : "validate";
+    : replayKind ? "replay" : canOpenInRun ? "run" : "validate";
 
   const handleOpenInRun = (): void => {
     if (!canOpenInRun || !lastSummary) {
@@ -973,12 +981,31 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <p className="kbot-strategy-editor__hint">
-                {planOnly
-                  ? "Spot plan 1.1 supports inspection and sharing. Its orders cannot run in the single-order simulator."
+                {replayKind === "basket"
+                  ? "Compare the target weights to the allocation in a shared simulated wallet."
+                  : replayKind === "grid"
+                  ? "Replay this saved grid against closed bars or a recorded book."
+                  : planOnly
+                  ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
+                  : isPlan && canOpenInRun
+                  ? "Recurring paper buys can add to a position. Entry weights split each cycle. Take-profit sales keep the remaining units protected. See Operations for each fill or skip. Backtesting is unavailable for this plan."
                   : canOpenInRun
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}
               </p>
+              {canOpenInRun && timing?.limit_model === "close_confirmed_v1" && (
+                <p className="kbot-strategy-editor__hint">
+                  Limits check closed bars and the simulated fill price. Pausing or freezing entries cancels waiting orders on the next tick.
+                </p>
+              )}
+              {canOpenInRun && typeof timing?.time_exit_bars === "number" && (
+                <p className="kbot-strategy-editor__hint">
+                  Time exit after {timing.time_exit_bars} {timing.time_exit_bars === 1 ? "bar" : "bars"} from the first fill.
+                </p>
+              )}
+              {replayKind && lastSummary && (
+                <GridReplay key={lastSummary.revision_id} revision={lastSummary.revision_id} kind={replayKind} />
+              )}
               <div className="kbot-strategy-editor__actions">
                 <button
                   type="button"
@@ -989,7 +1016,7 @@ export function Editor({
                 >
                   Open in Run →
                 </button>
-                {onOpenResearch && canOpenInRun ? (
+                {onOpenResearch && canOpenInRun && !isPlan ? (
                   <button
                     type="button"
                     className="kbot-strategy-editor__action"

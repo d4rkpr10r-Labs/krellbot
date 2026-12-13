@@ -8,6 +8,10 @@ This guide covers spot crypto packs. For Kalshi or Polymarket, choose
 **Prediction markets** and follow the [event contract guide](prediction-markets.md).
 Each forecast uses its own simulated allocation.
 
+When a new start would replace a running revision, keyboard focus moves
+to the comparison heading as the question opens. Review the changes
+before confirming or cancel to leave the current run alone.
+
 ## Check a paper market
 
 The Run picker uses the same coverage list as the local paper service.
@@ -163,6 +167,19 @@ only the last closed close); otherwise it is the latest closed close. A
 stop fill lands at `min(stop, open) * (1 - sell_slip)` before any signal
 fill on the same bar. Strategy evaluation still acts on closed bars only.
 
+### Reading a paper tick
+
+The forward paper ledger shows **Bar close v1**, the pack timeframe and
+the pricing assumptions on newly recorded ticks. The model describes a
+pricing rule even when no order filled. **Executable size unknown** means
+bars cannot tell you whether the simulated quantity was available at that
+price. The monthly model evidence is stored separately under
+`$KRELLBOT_HOME/paper-fill-models/`. The original journal and daily-loss
+cash-flow keys stay unchanged. Missing or mismatched declarations show
+an unknown model, including on older ticks.
+Compare the [backtest fill rules](backtest.md#fill-rules) before comparing
+the two sets of fills.
+
 ## State file
 
 The paper venue's state lives at
@@ -207,6 +224,11 @@ krellbot journal --tail 10
 record has the canonical keys: `ts`, `kind`, `venue`, `pack`, `bar_ts`,
 `detail`.
 
+In **Run** under Advanced, switching to another paper market starts its
+chart request as soon as the confirmed run appears. The chart area shows
+“Reading paper chart…” while it loads. A late response for the previous
+market cannot replace the selected market's simulated P&L or position.
+
 ## Disarm
 
 ```
@@ -235,3 +257,39 @@ above the current stop — the engine never lowers a stop.
 ### Reading the current pause state
 
 On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
+
+## Paper exposure by capital pool
+
+Open **Run → Advanced → Paper exposure by capital pool** to compare available
+cash and the cost of open holdings. Refresh pools after a check or settlement.
+A spot venue shares one wallet across runs. USD and USDT on that wallet have
+separate rows. Each prediction run has a separate allocation. Kalshi uses USD
+and Polymarket uses pUSD. Even two USD allocations remain separate.
+
+Open cost is the original cost of the remaining quantity before fees. A closed
+position contributes no open cost. An event order can reserve cash before a
+fill. Its reservation reduces available cash only in the order's allocation.
+Unknown holdings stay unknown. A mismatch means recorded cash or holdings
+disagree with ledger evidence. Review the affected pool before relying on it.
+The authenticated local read is `GET /api/v1/paper/exposure`. It reports any
+unavailable source independently. No conversion rate or current price is implied.
+
+## Entry freeze generation
+
+The authenticated local read at `GET /api/v1/operations/entry-freeze` reports
+`schema_version`, `generation` and `engaged`. It omits the operator's reason.
+The generation starts at zero. It advances on every freeze and on release
+of an engaged freeze. A malformed generation reports `null` and holds
+entries. A snapshot is informational. For an entry writer the gate must
+still be clear at the same generation when the transaction commits.
+See [ADR 0031](adr/0031-entry-freeze-generation.md).
+
+An entry freeze also prevents the direct paper arm command, a resume from
+Operations, and entry requests from MCP clients and Krell. A Krell confirmation
+for an arm or resume made before a freeze needs a fresh request after release.
+The scheduler still visits armed packs. It discards a signal if the generation
+changed before the local paper purchase, even when the freeze was released
+during that tick. Protective stops, exits, manual close, reconciliation,
+prediction settlement and isolated research continue.
+
+When switching markets, the position chart starts the new read as soon as it displays the market’s loading state. Old responses cannot replace the new chart. A delayed read leaves the market visible with a loading message.
