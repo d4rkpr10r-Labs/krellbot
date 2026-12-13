@@ -124,3 +124,41 @@ Keep logs local and check them for paths or private data before sharing.
 Retain the evidence directory. Remove only the copied harness from the
 temporary control, restore its browser spec, and remove each temporary
 worktree with `git worktree remove` from the original checkout.
+
+## Check a log against a saved measurement
+
+Choose a new output path for each run. The NS20 runner refuses an existing
+path before building and writes exclusively at the end. A different
+process cannot lose its result by choosing the same filename.
+
+Look for `[bench-evidence]` in the log. The JSON after that prefix records
+the source revision, workload, row count, machine fingerprint, ordered
+events, fills, receipt, final ledger and the SHA-256 of the complete
+result file. For the public spot tape, the workload value is the public
+specification digest. The original summary is still the last line of a
+successful runner command. A comparison can fail after evidence is saved.
+Check the command's exit status before reporting a pass.
+
+For NS20 smoke the one cold and one warm row also appear in `document`.
+The two smoke commands in CI have distinct evidence lines. Keep each
+line with its step and revision. To recover a smoke file, copy only the
+JSON after the prefix for that run into `line.json`, then use a fresh path.
+
+```bash
+.venv/bin/python - <<'PY'
+import hashlib
+import json
+from pathlib import Path
+
+link = json.loads(Path("line.json").read_bytes())
+data = (json.dumps(link["document"], indent=2) + "\n").encode()
+if hashlib.sha256(data).hexdigest() != link["artifact_sha256"]:
+    raise ValueError("Smoke file differs from the recorded hash")
+with Path("recovered-smoke.json").open("xb") as stream:
+    stream.write(data)
+PY
+```
+
+This recovers the reported bytes. It cannot authenticate someone else's
+log or establish a full performance result. Preserve the original JSON
+files for all other measurements.

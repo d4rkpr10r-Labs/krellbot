@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import subprocess
 from pathlib import Path
 
 from bench import conformance, tape
+from bench.evidence_output import publish
 from bench.runner import ROOT, digest, fingerprint
 
 FORMAT = "krellbot.spot-execution.v1"
@@ -65,9 +65,7 @@ def report():
 
 
 def write(output):
-    value = report()
-    with output.open("x", encoding="utf-8") as stream:
-        stream.write(json.dumps(value, indent=2) + "\n")
+    publish(output, report())
 
 
 if __name__ == "__main__":
