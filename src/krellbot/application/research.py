@@ -99,7 +99,7 @@ from krellbot.backtest.metrics import (
 from krellbot.backtest.receipt import build_receipt
 from krellbot.backtest.trades import legs_by_bar_ts, record_legs, round_trips, trade_list_to_json
 from krellbot.data import TF_MS, GapError, check_gaps
-from krellbot.data.cache import dataset_version_path, parse_csv_with_counts, sha256_bytes
+from krellbot.data.cache import CsvParse, dataset_version_path, parse_csv_with_counts, sha256_bytes
 from krellbot.domain.trace import shared_decision_trace
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle
@@ -269,6 +269,23 @@ class ResearchResult:
     holdout_check: HoldoutCheck | None = None
 
 
+@dataclass
+class _CostReuse:
+    """One nominal run and its two cost variants. No state survives this call."""
+
+    body: bytes | None = None
+    parsed: CsvParse | None = None
+    nominal: Backtester | None = None
+
+    def read(self, body: bytes) -> CsvParse:
+        # Read and compare every byte again. Any change takes the normal
+        # independent parse path and must also pass the receipt digest check.
+        if self.parsed is None:
+            self.parsed = parse_csv_with_counts(body)
+            self.body = body
+        return self.parsed if self.body == body else parse_csv_with_counts(body)
+
+
 class ResearchService:
     """Callable v1 research boundary.
 
@@ -312,7 +329,9 @@ class ResearchService:
 
     # ---- public ----------------------------------------------------------
 
-    def run(self, request: ResearchRequest, *, with_analytics: bool | None = None) -> ResearchResult:
+    def run(
+        self, request: ResearchRequest, *, with_analytics: bool | None = None, _reuse: _CostReuse | None = None
+    ) -> ResearchResult:
         """Run a research request and return a typed result.
 
         The return is always a `ResearchResult`; refusals come back with
@@ -329,7 +348,7 @@ class ResearchService:
         if with_analytics is None:
             with_analytics = self._analytics
         resolved: dict = {}
-        result = self._run(request, resolved, with_analytics=with_analytics, checkpoint=self._checkpoint)
+        result = self._run(request, resolved, with_analytics=with_analytics, checkpoint=self._checkpoint, _reuse=_reuse)
         coverage = resolved.get("coverage")
         return result if coverage is None else replace(result, coverage=coverage)
 
@@ -338,6 +357,7 @@ class ResearchService:
         request: ResearchRequest,
         resolved: dict,
         *,
+        _reuse: _CostReuse | None = None,
         with_coverage: bool = True,
         with_trace: bool = True,
         with_analytics: bool = False,
@@ -440,7 +460,7 @@ class ResearchService:
         slippage_mult = float(request.slippage_mult) if request.slippage_mult is not None else 1.0
 
         candles, manifest_sha, dropped_at, refusal = self._resolve_candles(
-            request, venue=request.venue, pair=pair, tf=timeframe
+            request, venue=request.venue, pair=pair, tf=timeframe, _reuse=_reuse
         )
         if refusal is not None:
             return ResearchResult(
@@ -606,6 +626,11 @@ class ResearchService:
                 slippage_bps=slippage_bps,
                 slippage_mult=slippage_mult,
             )
+            if _reuse is not None:
+                if _reuse.nominal is None:
+                    _reuse.nominal = runner
+                else:
+                    runner._reuse_cost_signals(_reuse.nominal)
             runners.append(runner)
             return runner.run()
 
@@ -762,7 +787,8 @@ class ResearchService:
 
         # Only the nominal run builds the trade list and risk metrics (when
         # this service builds them at all); the reruns need only their return.
-        result = self.run(request)
+        reuse = _CostReuse() if request.dataset_csv is not None else None
+        result = self.run(request, _reuse=reuse)
         if not result.ok or result.costs is None:
             return result
         fee_bps = int(result.costs["fee_bps"])
@@ -773,13 +799,16 @@ class ResearchService:
         data_sha = receipt.get("data_manifest_sha256")
         data_sha = data_sha if isinstance(data_sha, str) else None
         nominal = _nominal_resolved(result)
-        gross = self.cost_rerun_return_pct(request, fee_bps=0, slippage_bps=0, data_manifest_sha256=data_sha)
+        gross = self.cost_rerun_return_pct(
+            request, fee_bps=0, slippage_bps=0, data_manifest_sha256=data_sha, _reuse=reuse
+        )
         _reach(self._checkpoint, PHASE_GROSS_RERUN, nominal)
         stressed = self.cost_rerun_return_pct(
             request,
             fee_bps=stressed_fee_bps,
             slippage_bps=stressed_slippage_bps,
             data_manifest_sha256=data_sha,
+            _reuse=reuse,
         )
         _reach(self._checkpoint, PHASE_STRESSED_RERUN, nominal)
         costs = {
@@ -802,6 +831,7 @@ class ResearchService:
         fee_bps: int,
         slippage_bps: int,
         data_manifest_sha256: str | None = None,
+        _reuse: _CostReuse | None = None,
     ) -> Decimal | None:
         """Rerun ``request`` at another fee and slippage; its exact return in percent.
 
@@ -820,6 +850,7 @@ class ResearchService:
             slippage_bps=slippage_bps,
             data_manifest_sha256=data_manifest_sha256,
             with_trace=False,
+            _reuse=_reuse,
         )
         if rerun is None or not rerun.ok or rerun.costs is None:
             return None
@@ -834,6 +865,7 @@ class ResearchService:
         slippage_bps: int,
         data_manifest_sha256: str | None = None,
         with_trace: bool = True,
+        _reuse: _CostReuse | None = None,
     ) -> ResearchResult | None:
         """Rerun ``request`` at another fee and slippage; the rerun's whole result.
 
@@ -850,7 +882,9 @@ class ResearchService:
         """
 
         rerun_request = replace(request, fee_bps=int(fee_bps), slippage_bps=int(slippage_bps), pin_id=None)
-        rerun = self._run(rerun_request, {}, with_coverage=False, with_analytics=False, with_trace=with_trace)
+        rerun = self._run(
+            rerun_request, {}, with_coverage=False, with_analytics=False, with_trace=with_trace, _reuse=_reuse
+        )
         if (
             rerun.ok
             and data_manifest_sha256 is not None
@@ -922,6 +956,7 @@ class ResearchService:
         venue: str,
         pair: str,
         tf: str,
+        _reuse: _CostReuse | None = None,
     ) -> tuple[list[Candle] | None, str | None, tuple[int, ...] | None, dict | None]:
         """Return (candles, manifest_sha, dropped_at, refusal).
 
@@ -940,7 +975,7 @@ class ResearchService:
                 return None, None, None, refusal
             try:
                 body = csv_path.read_bytes()
-                parsed = parse_csv_with_counts(body)
+                parsed = _reuse.read(body) if _reuse is not None else parse_csv_with_counts(body)
                 candles = parsed.candles
                 dropped_at = parsed.dropped_at
                 digest = sha256_bytes(body)

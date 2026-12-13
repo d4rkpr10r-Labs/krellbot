@@ -10,6 +10,9 @@ afterEach(() => {
 
 it("selecting a different trace row preserves the price chart until the result changes", async () => {
   const markerRead = vi.spyOn(prices, "readTradeMarkers");
+  const serialize = vi.spyOn(JSON, "stringify");
+  const storedCalls = () => serialize.mock.calls.filter(([value]) =>
+    value && typeof value === "object" && "legacy_receipt" in value && "trace" in value).length;
   let revision = 1;
   const client: ResearchClient = {
     submitRun: async () => ({ id: "simulated", state: "queued" }),
@@ -32,16 +35,20 @@ it("selecting a different trace row preserves the price chart until the result c
   fireEvent.click(screen.getByRole("button", { name: /^run$/i }));
   const trace = await screen.findByTestId("research-trace-scroll");
   const before = markerRead.mock.calls.length;
+  const rawBefore = storedCalls();
+  expect(rawBefore).toBeGreaterThan(0);
   expect(before).toBeGreaterThan(0);
   for (const index of [0, 2]) {
     fireEvent.click(within(trace).getByRole("button", { name: String(10000 + index) }));
     expect(screen.getByTestId("research-bar-detail").textContent).toContain("close: " + (10 + index));
     expect(markerRead).toHaveBeenCalledTimes(before);
+    expect(storedCalls()).toBe(rawBefore);
   }
   revision++;
   fireEvent.click(screen.getByRole("button", { name: /load result/i }));
   await screen.findByRole("button", { name: "20000" });
   expect(markerRead.mock.calls.length).toBeGreaterThan(before);
+  expect(storedCalls()).toBeGreaterThan(rawBefore);
 });
 
 it("keeps every dense signal path and timestamp while bounding SVG nodes", () => {

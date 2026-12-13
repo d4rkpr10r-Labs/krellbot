@@ -74,3 +74,63 @@ def test_authorized_get_serializes_published_result_without_deep_copy(home, monk
     first["trace"].clear()
     assert _get(app, route, headers) == (200, stored)
     assert snapshots == []
+
+
+def test_cost_scenarios_reread_csv_but_do_not_reparse_or_reevaluate_identical_inputs(home, monkeypatch):
+    from pathlib import Path
+
+    from krellbot.application import research
+    from krellbot.backtest import engine
+
+    request = _request(home, ENTRY_CANDLE_STOP_BARS, starting_cash=Decimal("10030.02"), fee_bps=10, slippage_bps=20)
+    service = ResearchService(home)
+    reads = []
+    parses = []
+    evaluations = []
+    original = (Path.read_bytes, research.parse_csv_with_counts, engine.run_series)
+
+    def read(path):
+        if path == request.dataset_csv:
+            reads.append(path)
+        return original[0](path)
+
+    def parse(body):
+        parses.append(body)
+        return original[1](body)
+
+    def evaluate(pack, bars):
+        evaluations.append(pack)
+        return original[2](pack, bars)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(research, "parse_csv_with_counts", parse)
+    monkeypatch.setattr(engine, "run_series", evaluate)
+    first = service.run_with_cost_reruns(request)
+    assert first.ok
+    assert len(reads) == 3 and len(parses) == len(evaluations) == 1
+    second = service.run_with_cost_reruns(request)
+    assert second == first
+    assert len(reads) == 6 and len(parses) == len(evaluations) == 2
+
+
+def test_a_mid_run_dataset_change_invalidates_costs_and_cannot_reuse_decisions(home, monkeypatch):
+    from krellbot.application.research import PHASE_BACKTEST
+    from krellbot.backtest import engine
+
+    request = _request(home, ENTRY_CANDLE_STOP_BARS, starting_cash=Decimal("10030.02"), fee_bps=10, slippage_bps=20)
+    evaluations = []
+    build = engine.run_series
+
+    def evaluate(pack, bars):
+        evaluations.append(len(bars))
+        return build(pack, bars)
+
+    def change(phase, _):
+        if phase == PHASE_BACKTEST:
+            raw = request.dataset_csv.read_bytes()
+            request.dataset_csv.write_bytes(b"\n".join(raw.splitlines()[:-1]) + b"\n")
+
+    monkeypatch.setattr(engine, "run_series", evaluate)
+    result = ResearchService(home, checkpoint=change).run_with_cost_reruns(request)
+    assert result.ok and result.costs["gross_return_pct"] is None and result.costs["stressed"]["return_pct"] is None
+    assert evaluations[1] == evaluations[0] - 1
