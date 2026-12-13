@@ -8,6 +8,7 @@ import { useSnapshot } from "./useSnapshot";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import { PredictionReplay } from "./PredictionReplay";
 import { KalshiHistory } from "./KalshiHistory";
+import { ProviderAge } from "./ProviderAge";
 import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
 import { DiscoveryFeed, ScanGroups, useDiscovery } from "./Discovery";
 import type { MarketSearch } from "./client";
@@ -331,6 +332,7 @@ export function MarketsView() {
         </select>
       </label>
     </div>
+    <ProviderAge />
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
     <DiscoveryFeed discovery={discovery} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />

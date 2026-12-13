@@ -15,9 +15,11 @@ from pathlib import Path
 from krellbot import paths
 from krellbot.application.capture import CaptureService, observation_age
 from krellbot.application.markets import PROVIDERS, _provider, prediction_offline
+from krellbot.application.observation_measurements import MeasuredBooks
 from krellbot.application.prediction_runs import PredictionRuns, _RunBusy
 from krellbot.application.spot_capture import PROVIDERS as SPOT_PROVIDERS
 from krellbot.application.spot_capture import SpotCaptureService
+from krellbot.data import spot_books
 from krellbot.data.stream_snapshots import StreamBooks
 from krellbot.data.stream_worker import SocketSnapshots
 from krellbot.predictions.public_http import PredictionReadError, PublicPredictionTransport
@@ -96,7 +98,9 @@ class RequestWindow:
 class ObservationScheduler:
     """Service eligible runs, including paused/stopped holdings, then use remaining requests for research."""
 
-    def __init__(self, home, *, limits=None, providers=None, clock_ms=None, spot=None, book_mode="rest"):
+    def __init__(
+        self, home, *, limits=None, providers=None, clock_ms=None, spot=None, book_mode="rest", measure_books=False
+    ):
         self.home = Path(home)
         self.clock = clock_ms or (lambda: time.time_ns() // 1_000_000)
         self.spot = spot
@@ -115,9 +119,19 @@ class ObservationScheduler:
                 self.windows[provider]._reserve()
 
         self.streams = StreamBooks(
-            SocketSnapshots(clock_ms=self.clock, reserve=reserve), clock_ms=self.clock, mode=book_mode
+            SocketSnapshots(clock_ms=self.clock, reserve=reserve),
+            clock_ms=self.clock,
+            mode="stream" if measure_books else book_mode,
         )
-        if isinstance(self.spot, SpotCaptureService) and book_mode == "stream":
+        if measure_books:
+            injected = (
+                providers is not None
+                or clock_ms is not None
+                or self.spot is not None
+                and (not isinstance(self.spot, SpotCaptureService) or self.spot.reader is not spot_books.observe)
+            )
+            self.streams = MeasuredBooks(self.home, book_mode, self.streams, fixture=injected)
+        if isinstance(self.spot, SpotCaptureService) and (measure_books or book_mode == "stream"):
             self.spot = copy(self.spot)
             rest = self.spot.reader
             self.spot.reader = lambda venue, pair: self.streams.read(venue, pair, lambda: rest(venue, pair))
@@ -146,7 +160,7 @@ class ObservationScheduler:
         return visited
 
     def _capture(self, home, provider, market):
-        if self.streams.mode == "stream":
+        if self.streams.mode == "stream" or isinstance(self.streams, MeasuredBooks):
             return capture(home, provider, market, transport=self.windows[provider], streams=self.streams)
         return capture(home, provider, market, transport=self.windows[provider])
 
@@ -168,7 +182,7 @@ class ObservationScheduler:
             report["age"] = observation_age(self.home, service.store, self.clock())
             if self.spot is not None and spot_budgets:
                 report["spot"] = self.spot.run_once(spot_budgets)
-            if self.streams.mode == "stream":
+            if self.streams.mode != "rest":
                 report["transport"] = self.streams.counts.copy()
             return report
 
@@ -206,9 +220,9 @@ def main(argv=None):
         )
     parser.add_argument(
         "--book-mode",
-        choices=("rest", "stream"),
+        choices=("rest", "stream", "compare", "auto"),
         default="rest",
-        help="source for watched public depth, with REST fallback",
+        help="compare probes both transports, auto uses measured pairs, rest is the default",
     )
     args = parser.parse_args(argv)
     home = paths.home()
@@ -216,6 +230,7 @@ def main(argv=None):
         home,
         limits={p: getattr(args, p + "_reads") for p in PROVIDERS},
         book_mode=args.book_mode,
+        measure_books=True,
         spot=SpotCaptureService(home) if args.spot_budget else None,
     )
     spot_budgets = dict.fromkeys(SPOT_PROVIDERS, args.spot_budget) if args.spot_budget else None
