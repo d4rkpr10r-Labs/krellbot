@@ -37,6 +37,8 @@
         ]
       }
     },
+    "limit_model": {"const": "close_confirmed_v1"},
+    "time_exit_bars": {"$ref": "#/$defs/bars"},
     "grid": {
       "type": "object",
       "additionalProperties": false,

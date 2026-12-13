@@ -1277,11 +1277,21 @@ def tick(
                         if reconcile_blocked or ambiguous or exits_held
                         else "protection"
                         if ensure_stop_failed or repair_exited or stop_fill_qty > 0
-                        else target.reason
-                        if not target.long
-                        else metadata_refusal or loss_refusal
+                        else metadata_refusal or loss_refusal or (target.reason if not target.long else None)
                     ),
                 )
+                if order.clock:
+                    target = order.clock.evaluate(
+                        order,
+                        schedule["execution"]["entries"][order.ladder.level if order.ladder else 0],
+                        target,
+                        (Decimal(str(latest.close)) * (10000 + SLIPPAGE_BPS) / 10000).quantize(
+                            Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
+                        )
+                        if rules is not None
+                        else None,
+                        target.stop_price if target.long else kb_evaluate.stop_price(pack, candles),
+                    )
                 if ensure_stop_entry:
                     order.stop_coid = ensure_stop_entry
                 elif owned and not order.stop_coid and resting is not None:
