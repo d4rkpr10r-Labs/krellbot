@@ -78,6 +78,7 @@ from krellbot import __version__ as ENGINE_VERSION
 from krellbot import config as kb_config
 from krellbot import journal as kb_journal
 from krellbot.api.jobs import DATASET_CATALOG_FILENAME, JOB_STATE_SUCCEEDED
+from krellbot.application import scheduled_decisions
 from krellbot.application.comparison_attribution import attribute
 from krellbot.application.comparison_history import attach_history
 from krellbot.application.comparison_markers import attach_markers
@@ -96,6 +97,7 @@ from krellbot.data import TF_MS
 from krellbot.data.cache import dataset_version_path, parse_csv_with_counts, sha256_bytes
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle
+from krellbot.pack.spot_plan import recurring_plan
 from krellbot.research.holdout_locks import HoldoutLockRefusal, check_holdout_lock
 
 # Read-only imports from risk paths: the coid the tick gives an intent, its journaled codes,
@@ -153,6 +155,7 @@ CODE_PACK_CHANGED = "pack_changed_since_arm"
 CODE_NO_TICKS = "no_ticks_since_arm"
 CODE_NO_COVERING_DATASET = "no_covering_dataset"
 CODE_REPLAY_REFUSED = "replay_refused"
+CODE_SCHEDULED = "scheduled_paper_only"
 CODE_HOLDOUT_LOCKED = "holdout_locked"
 UNAVAILABLE_MESSAGES: dict[str, str] = {
     CODE_VENUE_NOT_SUPPORTED: "venue not supported for replay",
@@ -165,6 +168,7 @@ UNAVAILABLE_MESSAGES: dict[str, str] = {
         "No dataset covers every bar this paper run was due to evaluate. Import or fetch this market's candles "
         "from the first of those bars to its last evaluated bar."
     ),
+    CODE_SCHEDULED: "The single-entry replay cannot model scheduled paper orders.",
     CODE_REPLAY_REFUSED: "The backtest cannot replay this pack on these bars; refusal_code says why.",
     CODE_HOLDOUT_LOCKED: (
         "This strategy's locked holdout covers bars this replay would trade, and replaying them would reveal it, "
@@ -1178,6 +1182,20 @@ def _publish_rows(body: dict, rows: list[dict], page: ComparisonPage | None) -> 
     body["bars_omitted"] = total - len(body["bars"])
 
 
+def _explain_settings(protections, descriptions):
+    if protections:
+        for code, text in descriptions.items():
+            if code in PROTECTIONS and code in protections:
+                rule = protections[code]
+                # Only validated integer fields leave the pack.
+                settings = ", ".join(
+                    f"{key.replace('_', ' ')} {rule[key]}"
+                    for key in ("lock_bars", "trades", "stops", "max_drawdown_bps", "min_profit_bps")
+                    if type(rule.get(key)) is int
+                )
+                descriptions[code] = f"{text} Configured {settings}."
+
+
 def project_replay_compare(
     home: Path,
     *,
@@ -1200,7 +1218,7 @@ def project_replay_compare(
     if armed is None:
         return None
     body = _skeleton(armed)
-    if armed.venue not in REPLAY_VENUES:
+    if armed.venue not in REPLAY_VENUES and page is None:
         return _unavailable(body, CODE_VENUE_NOT_SUPPORTED)
 
     try:
@@ -1215,6 +1233,13 @@ def project_replay_compare(
         pack = None
     if not isinstance(pack, dict):
         return _unavailable(body, CODE_PACK_UNREADABLE)
+    scheduled = (
+        recurring_plan(pack)
+        and not kb_pack_lint.check_document(pack)
+        and any(market.get("venue") == armed.venue and market.get("pair") == armed.pair for market in pack["markets"])
+    )
+    if armed.venue not in REPLAY_VENUES and not scheduled:
+        return _unavailable(body, CODE_VENUE_NOT_SUPPORTED)
     tf = pack.get("timeframe")
     body["timeframe"] = tf if isinstance(tf, str) else None
 
@@ -1227,6 +1252,11 @@ def project_replay_compare(
     tf_ms = TF_MS[tf]
     window = (_first_bar(armed, min(ticks), tf_ms), max(ticks))
     body["window"] = {"from_bar_ms": window[0], "to_bar_ms": window[1], "paper_ticks": _tick_count(ticks)}
+    if scheduled:
+        if page is not None:
+            body["scheduled"] = scheduled_decisions.project(ticks, armed, pack, page)
+            _explain_settings(pack.get("risk", {}).get("protections"), body["scheduled"]["rules"])
+        return _unavailable(body, CODE_SCHEDULED)
     refusal = _pack_refusal(pack, armed)
     if refusal is not None:
         return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code=refusal)
@@ -1348,17 +1378,7 @@ def project_replay_compare(
         rows.append(row)
     _publish_rows(body, rows, page)
     if page is not None:
-        if protections:
-            for code, text in refusals["rules"].items():
-                if code in PROTECTIONS and code in protections:
-                    rule = protections[code]
-                    # Only validated integer fields leave the pack.
-                    settings = ", ".join(
-                        f"{key.replace('_', ' ')} {rule[key]}"
-                        for key in ("lock_bars", "trades", "stops", "max_drawdown_bps", "min_profit_bps")
-                        if type(rule.get(key)) is int
-                    )
-                    refusals["rules"][code] = f"{text} Configured {settings}."
+        _explain_settings(protections, refusals["rules"])
         body["comparison"]["refusals"] = refusals
         # Only expose the rules and evidence for the listed bars. No
         # descriptions, operator notes, pack paths or raw journal payloads.
