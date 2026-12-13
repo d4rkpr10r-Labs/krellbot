@@ -11,6 +11,8 @@ from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.fees import FeeSchedule
 from krellbot.predictions.replay import _check_tokens, _digest, _frame, _number
 
+CURRENCIES = {"kalshi": "USD", "polymarket": "pUSD"}
+
 
 def _text(value):
     return format(value.normalize(), "f")
@@ -41,6 +43,8 @@ def _leg(provider, terms, raw, side, at, quantity):
         _check_tokens([raw], key)
     frame = _frame(raw, EventContractId(provider, PRODUCTION, key))
     market = frame.market
+    if market.payoff.currency != CURRENCIES[provider]:
+        return unfilled("unsupported_currency")
     rules = market.rules_primary
     if provider == "kalshi":
         rules = "\n\n".join(filter(None, (rules, market.rules_secondary)))
@@ -102,7 +106,7 @@ def _leg(provider, terms, raw, side, at, quantity):
         "fee": _text(debit - notional),
         "debit": _text(debit),
         "levels": levels,
-        "currency": "USD" if provider == "kalshi" else "pUSD",
+        "currency": market.payoff.currency,
         "depth_ms": frame.book["observed_at_ms"],
     }
 

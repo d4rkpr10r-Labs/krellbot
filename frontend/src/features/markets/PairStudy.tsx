@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { getCsrf } from "../../session";
 import example from "./pairExample.json";
+import { consistent, type Simulation } from "./pairEvidence";
 import "./PairStudy.css";
 
 const sources = ["kalshi", "polymarket"] as const;
@@ -11,13 +12,12 @@ type Batch = Both<Snapshot[]> & { at_ms:number };
 type Quote = { ask:string; size:string; fee:string|null; cost:string|null; currency:string };
 type Candidate = Both<string> & {
   shared_words:string[]; orientation:string; review_sha256:string; review:string;
-  equivalent:boolean; blocked:string[]; quotes: Both<Record<"yes"|"no",Quote|null>|null>;
+  equivalent:boolean; opposing_asks?:boolean; blocked:string[]; quotes: Both<Record<"yes"|"no",Quote|null>|null>;
 };
-type Leg = { side:string; filled:string; fee:string|null; debit:string|null; status:string; currency?:string };
-type Simulation = {
-  review_sha256:string; result_sha256:string; basis:string; matched:string;
-  legs: Both<Leg>; unmatched: Both<string>;
-};
+function reviewed(item:Candidate) {
+  return item.review === "approve" && item.orientation === "same" && !item.blocked.length &&
+    (item.equivalent || item.opposing_asks === false);
+}
 
 const fields = [
   ["rules","Rule text"], ["source","Settlement source"], ["timezone","Time zone"],
@@ -94,7 +94,7 @@ export function PairStudy() {
       });
       if (!Array.isArray(response.candidates) || !sources.every(p => Array.isArray(batch[p])) ||
         !response.candidates.every(c => typeof c.equivalent==="boolean" &&
-          (c.equivalent ? c.review==="approve" : true) &&
+          (!c.equivalent || (c.review==="approve" && c.opposing_asks!==false)) &&
           Array.isArray(c.blocked) && c.blocked.every(code=>typeof code==="string") &&
           Array.isArray(c.shared_words) && c.shared_words.every(word=>typeof word==="string") &&
           typeof c.orientation==="string" && /^[a-f0-9]{64}$/.test(c.review_sha256) &&
@@ -127,7 +127,7 @@ export function PairStudy() {
       if (review.decision!==decision || review.sha256!==active.review_sha256 ||
         !Array.isArray(review.blocked) || review.equivalent !== (decision==="approve") ||
         (decision==="approve" && review.blocked.length)) throw new Error();
-      const next = {...active, equivalent:review.equivalent, review:decision};
+      const next = {...active, equivalent:review.equivalent && active.opposing_asks!==false, review:decision};
       setData({...data, items:decision==="reject" ? data.items.filter(i=>i!==active)
         : data.items.map(i=>i===active ? next : i)});
       change(decision==="reject" ? undefined : next);
@@ -141,7 +141,7 @@ export function PairStudy() {
   }
 
   async function simulate(form:FormData) {
-    if (!data || !active?.equivalent || active.blocked.length) return;
+    if (!data || !active || !reviewed(active)) return;
     setBusy(true);
     setError(false);
     setResult(undefined);
@@ -151,15 +151,7 @@ export function PairStudy() {
         observations:{kalshi:selected("kalshi").frame,polymarket:selected("polymarket").frame},
         at_ms:data.batch.at_ms,quantity:form.get("quantity"),kalshi_side:form.get("direction"),
       }));
-      if (report.review_sha256 !== active.review_sha256 || typeof report.basis!=="string" ||
-        typeof report.matched!=="string" || !/^[a-f0-9]{64}$/.test(report.result_sha256) ||
-        report.legs.kalshi.side!==form.get("direction") || report.legs.polymarket.side===report.legs.kalshi.side ||
-        !sources.every(p => {
-          const leg=report.legs[p];
-          return typeof report.unmatched[p]==="string" && typeof leg.filled==="string" &&
-            (leg.side==="yes" || leg.side==="no") && typeof leg.status==="string" &&
-            [leg.fee,leg.debit,leg.currency].every(v=>v==null || typeof v==="string");
-        })) throw new Error();
+      if (!consistent(report,form,active.review_sha256)) throw new Error();
       setResult(report);
     } catch {
       setError(true);
@@ -207,9 +199,12 @@ export function PairStudy() {
           <Offer side="NO" quote={active.quotes[p]?.no ?? null}/>
         </section>)}</div>
         <p className="market-note">Pair digest <code>{active.review_sha256}</code></p>
+        {!active.blocked.length && active.opposing_asks === false &&
+          <p className="market-caution">No opposing asks. Reviewing settlement terms cannot supply missing prices.
+            A simulation can still show unmatched exposure.</p>}
         {active.blocked.length>0
           ? <p className="market-caution">Blocked by {active.blocked.join(", ")}. Check the original sources.</p>
-          : active.equivalent ? <form className="market-controls" onSubmit={event=>{
+          : reviewed(active) ? <form className="market-controls" onSubmit={event=>{
               event.preventDefault();
               void simulate(new FormData(event.currentTarget));
             }} onChange={()=>setResult(undefined)}>

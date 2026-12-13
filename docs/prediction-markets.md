@@ -215,3 +215,11 @@ is still fresh. At that instant the ask may remain visible, but the fee
 and cost are unknown. The simulated Kalshi leg remains unfilled and any
 other fill stays unmatched. Supply a new fee observation before trying
 a later comparison. The settlement review remains separate.
+
+**No opposing asks** means neither direction has two usable prices. The
+shortlist keeps a local review of the rules separate from the missing
+quote pair. A reviewed simulation can still show one-sided exposure.
+Kalshi requires USD and Polymarket requires pUSD. A recording with a
+different or absent currency cannot supply a quote or fill for that leg.
+Both unmatched amounts must agree with the recorded fills before the
+workstation displays the result.

@@ -83,7 +83,7 @@
           "settlement_bounds": "default",
           "settlement_value": null,
           "title": "Synthetic BTC above 90,000 at cutoff?",
-          "yes_label": "42 degrees or higher"
+          "yes_label": "Synthetic BTC above 90,000"
         }
       },
       "terms": {
