@@ -64,6 +64,9 @@
 | V-05a | [#952](https://github.com/d4rkpr10r-Labs/krellbot/pull/952) | Draft |
 | M-03 | [#953](https://github.com/d4rkpr10r-Labs/krellbot/pull/953) | Draft |
 | P-05 | [#954](https://github.com/d4rkpr10r-Labs/krellbot/pull/954) | Draft |
+| M-07 | [#955](https://github.com/d4rkpr10r-Labs/krellbot/pull/955) | Draft |
+| S-01 | [#956](https://github.com/d4rkpr10r-Labs/krellbot/pull/956) | Draft |
+| T-11 | [#957](https://github.com/d4rkpr10r-Labs/krellbot/pull/957) | Draft |
 
 ## Appendix A
 
@@ -78,7 +81,7 @@
 | Binary execution evidence | in progress |
 | PM discovery and cadence | in progress |
 | Risk and portfolio | in progress |
-| Forecast validity | not started |
+| Forecast validity | in progress |
 | Access to both markets | not started |
 | Funded operations | not started |
 | Speed | in progress |
@@ -155,6 +158,9 @@
 - [0812-research-chart-window](https://github.com/d4rkpr10r-Labs/krellbot/blob/02fc80d36c71074d0e78b84ee796f2967bd78e25/docs/adr/0812-research-chart-window.md) · #952
 - [0706-depth-constrained-fills](https://github.com/d4rkpr10r-Labs/krellbot/blob/bed792792c9606c3314ffaa67b5b5ba0b1ec6fab/docs/adr/0706-depth-constrained-fills.md) · #953
 - [1105-prediction-workloads](https://github.com/d4rkpr10r-Labs/krellbot/blob/353127ce5cf397d84392648e76f3192b756c602b/docs/adr/1105-prediction-workloads.md) · #954
+- [0707-spot-fifo-consumption](https://github.com/d4rkpr10r-Labs/krellbot/blob/80b6adc1648e55e3165f6b981f574d03179e090d/docs/adr/0707-spot-fifo-consumption.md) · #955
+- [1201-forecast-denominator](https://github.com/d4rkpr10r-Labs/krellbot/blob/20c36d7b0105a41f283b63e63f5b4ec6b3315bf4/docs/adr/1201-forecast-denominator.md) · #956
+- [1004-timed-paper-orders](https://github.com/d4rkpr10r-Labs/krellbot/blob/3520e53d788044f5617b410c16715810b372b54f/docs/adr/1004-timed-paper-orders.md) · #957
 
 ## Waiting on Joe
 

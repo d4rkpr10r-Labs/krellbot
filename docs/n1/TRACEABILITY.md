@@ -102,7 +102,7 @@
 | X-03 | Safe import | X-01 | Open | [Acceptance](PLAN.md#L258) |
 | X-05 | Change-the-past checks | X-02 | Open | [Acceptance](PLAN.md#L259) |
 | X-10 | Experiment UI | X-02, X-03 | Open | [Acceptance](PLAN.md#L260) |
-| S-01 | Forecast registry | R-02 | Open | [Acceptance](PLAN.md#L261) |
+| S-01 | Forecast registry | R-02 | Draft | [Acceptance](PLAN.md#L261) · [#956](https://github.com/d4rkpr10r-Labs/krellbot/pull/956) |
 | R-07 | Event-family risk | R-06 | Draft | [Acceptance](PLAN.md#L262) · [#929](https://github.com/d4rkpr10r-Labs/krellbot/pull/929) · [R-07a #939](https://github.com/d4rkpr10r-Labs/krellbot/pull/939) |
 | S-02 | Grouped purged split | S-01, R-07 | Open | [Acceptance](PLAN.md#L263) |
 | S-03 | Scoring engine | S-02, D-03 | Open | [Acceptance](PLAN.md#L264) |
@@ -115,7 +115,7 @@
 | M-01 | Spot book recorder | D-03 | Draft | [Acceptance](PLAN.md#L271) · [#937](https://github.com/d4rkpr10r-Labs/krellbot/pull/937) · [M-01b #942](https://github.com/d4rkpr10r-Labs/krellbot/pull/942) · [M-01c #946](https://github.com/d4rkpr10r-Labs/krellbot/pull/946) |
 | M-03 | Depth-constrained fills | M-01, M-02 | Draft | [Acceptance](PLAN.md#L272) · [#953](https://github.com/d4rkpr10r-Labs/krellbot/pull/953) |
 | M-05 | Intrabar detail | M-02 | Draft | [Acceptance](PLAN.md#L273) · [#932](https://github.com/d4rkpr10r-Labs/krellbot/pull/932) |
-| M-07 | Spot queue and liquidity consumption | M-03 | Open | [Acceptance](PLAN.md#L274) |
+| M-07 | Spot queue and liquidity consumption | M-03 | Draft | [Acceptance](PLAN.md#L274) · [#955](https://github.com/d4rkpr10r-Labs/krellbot/pull/955) |
 | P-02 | Profile and fix | P-01 | Draft | [Acceptance](PLAN.md#L275) · [#927](https://github.com/d4rkpr10r-Labs/krellbot/pull/927) |
 | P-03 | Correctness fingerprint | P-01 | Draft | [Acceptance](PLAN.md#L276) · [#928](https://github.com/d4rkpr10r-Labs/krellbot/pull/928) |
 
@@ -130,7 +130,7 @@
 | T-07 | Inbound TradingView to paper | T-01, R-03 | Open | [Acceptance](PLAN.md#L286) |
 | T-08 | Order-lifecycle executor | M-03 | Open | [Acceptance](PLAN.md#L287) |
 | T-09 | Pair and venue breadth | C-01 | Open | [Acceptance](PLAN.md#L288) |
-| T-11 | Limit orders and time exits | T-01, M-02 | Open | [Acceptance](PLAN.md#L289) |
+| T-11 | Limit orders and time exits | T-01, M-02 | Draft | [Acceptance](PLAN.md#L289) · [#957](https://github.com/d4rkpr10r-Labs/krellbot/pull/957) |
 | T-10 | Relabel to real behaviors | T-02, T-03, T-04, T-05 | Open | [Acceptance](PLAN.md#L290) |
 | M-04 | Book-level sensitivity | M-04a, M-03, X-07 | Open | [Acceptance](PLAN.md#L291) |
 | E-06 | PM queue scenarios | E-03 | Draft | [Acceptance](PLAN.md#L292) · [#947](https://github.com/d4rkpr10r-Labs/krellbot/pull/947) |
