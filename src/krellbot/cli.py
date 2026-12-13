@@ -1343,11 +1343,18 @@ def _ensure_paper_instrument_rules(home, armed_list, *, transport) -> None:
         ensure_instrument_rules(home, venue=venue, pairs=pairs, transport=transport)
 
 
-def _pack_timeframe(armed) -> str | None:
+def _candle_rules(armed, home):
+    if home is not None and armed.mode == "paper":
+        from krellbot.run import armed_pack_dict
+
+        return armed_pack_dict(home, armed)
+    return json.loads(Path(armed.pack_path).read_text(encoding="utf-8"))
+
+
+def _pack_timeframe(armed, *, home=None) -> str | None:
     """Read the pack timeframe for an armed record, or None on refusal."""
     try:
-        raw = Path(armed.pack_path).read_text(encoding="utf-8")
-        data = json.loads(raw)
+        data = _candle_rules(armed, home)
     except (OSError, json.JSONDecodeError):
         return None
     if not isinstance(data, dict):
@@ -1356,7 +1363,7 @@ def _pack_timeframe(armed) -> str | None:
     return str(tf) if tf else None
 
 
-def _build_fetch_reader(armed_list, *, fetch, transport):
+def _build_fetch_reader(armed_list, *, fetch, transport, home=None):
     """Load the pack whose pair is being read, then call `fetch`.
 
     The exception type name is the only text that escapes. The exception
@@ -1369,8 +1376,7 @@ def _build_fetch_reader(armed_list, *, fetch, transport):
         if armed is None:
             raise CandleFetchError("ValueError", pair=pair)
         try:
-            raw = Path(armed.pack_path).read_text(encoding="utf-8")
-            data = json.loads(raw)
+            data = _candle_rules(armed, home)
         except (OSError, json.JSONDecodeError) as exc:
             raise CandleFetchError(type(exc).__name__, pair=pair) from exc
         if not isinstance(data, dict) or not data.get("timeframe"):
@@ -1386,7 +1392,7 @@ def _build_fetch_reader(armed_list, *, fetch, transport):
     return reader
 
 
-def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None):
+def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None, home=None):
     """Wrap a price reader so strategy evaluation sees only closed bars.
 
     When ``keeps_forming`` is provided and returns False (fetch did not retain
@@ -1404,7 +1410,7 @@ def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None
         armed = by_pair.get(pair)
         if armed is None:
             return candles
-        tf = _pack_timeframe(armed)
+        tf = _pack_timeframe(armed, home=home)
         if tf not in TF_MS:
             return candles
         now_ms = int(clock() * 1000)
@@ -1413,7 +1419,7 @@ def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None
     return reader
 
 
-def _timeframe_for_armed(armed_list):
+def _timeframe_for_armed(armed_list, *, home=None):
     """Build pair -> timeframe lookup from armed packs."""
     by_pair = {a.pair: a for a in armed_list}
 
@@ -1421,7 +1427,7 @@ def _timeframe_for_armed(armed_list):
         armed = by_pair.get(pair)
         if armed is None:
             return "1h"
-        return _pack_timeframe(armed) or "1h"
+        return _pack_timeframe(armed, home=home) or "1h"
 
     return timeframe_for_pair
 
@@ -1482,12 +1488,13 @@ def venue_for_tick(home, armed_list, *, transport, fetch):
         # Paper venue keeps forming bars for fill/mark pricing; the tick
         # signal reader drops them so strategy evaluation stays closed-only.
         price_fetch = _PaperPriceFetch(fetch)
-        price_reader = _build_fetch_reader(armed_list, fetch=price_fetch, transport=transport)
+        price_reader = _build_fetch_reader(armed_list, fetch=price_fetch, transport=transport, home=home)
         reader = _closed_signal_reader(
             price_reader,
             armed_list,
             clock=_run_now_seconds,
             keeps_forming=lambda: price_fetch.keeps_forming,
+            home=home,
         )
         _ensure_paper_instrument_rules(home, armed_list, transport=transport)
         venue_obj = PaperVenue(
@@ -1497,7 +1504,7 @@ def venue_for_tick(home, armed_list, *, transport, fetch):
             home=home,
             starting_cash=armed.starting_cash,
             clock=_run_now_seconds,
-            timeframe_for_pair=_timeframe_for_armed(armed_list),
+            timeframe_for_pair=_timeframe_for_armed(armed_list, home=home),
         )
         return (venue_obj, reader)
 
@@ -1788,7 +1795,7 @@ def _tick_one_venue(
                 # back to labeled `default_rules`. Online ticks (no offline CSV)
                 # call `_ensure_paper_instrument_rules` via `venue_for_tick`.
                 # Offline CSVs may include a forming tail; signal path drops it.
-                reader = _closed_signal_reader(price_reader, armed_list, clock=_run_now_seconds)
+                reader = _closed_signal_reader(price_reader, armed_list, clock=_run_now_seconds, home=home)
                 venue_obj = PaperVenue(
                     armed.venue,
                     rules_provider=_build_paper_rules_provider(home, armed.venue),
@@ -1796,7 +1803,7 @@ def _tick_one_venue(
                     home=home,
                     starting_cash=armed.starting_cash,
                     clock=_run_now_seconds,
-                    timeframe_for_pair=_timeframe_for_armed(armed_list),
+                    timeframe_for_pair=_timeframe_for_armed(armed_list, home=home),
                 )
                 return _tick_and_summarize(home, venue, venue_obj, reader, armed.mode, tick_lock=tick_lock)
             reader = price_reader
