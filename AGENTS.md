@@ -1,5 +1,6 @@
 # Krellbot development
 
+docs/n1/PLAN.md is binding for all Krellbot work. Every agent and sub-agent must read it before starting.
 Krellbot is an open-source local crypto workstation: a Python engine plus a local React/TypeScript web app. Product requirements live in `docs/product-direction.md`. The web workstation is the only user surface. The CLI is plumbing (launcher, scheduler entry, diagnostics): do not add user features to it.
 
 ## Where work comes from
