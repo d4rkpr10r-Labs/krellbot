@@ -1,0 +1,32 @@
+.discovery-feed .discovery-item {
+  display: grid;
+  gap: var(--space-2);
+  padding-block: var(--space-4);
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  min-width: 0;
+  grid-template-columns: minmax(0,1fr);
+}
+
+.discovery-item > button {
+  justify-self: start;
+}
+
+.discovery-item a {
+  font-weight: var(--font-weight-title);
+  color: var(--accent);
+}
+
+.discovery-feed button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+}
+
+.discovery-item code {
+  white-space: normal;
+}
+
+.discovery-scan > summary {
+  cursor: pointer;
+}
