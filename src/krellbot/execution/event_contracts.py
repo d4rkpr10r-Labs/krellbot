@@ -46,6 +46,7 @@ from krellbot.domain.event_prices import (
     limit_order,
     require_decimal,
 )
+from krellbot.execution import family_risk
 from krellbot.predictions.fees import (
     FEE_MODEL_VERSION,
     TAKER,
@@ -147,6 +148,7 @@ def estimate_buy_cost(fees: FeeSchedule | PaperFeeRate, price: Decimal, quantity
 
 @dataclass
 class _State:
+    families: dict[str, str] = field(default_factory=dict)
     funding: dict = field(default_factory=dict)
     cash: dict = field(default_factory=dict)
     positions: dict = field(default_factory=dict)
@@ -169,6 +171,8 @@ class _State:
         self.cash[owner] = self.cash.get(owner, ZERO) + Decimal(row.get("cash_change", "0"))
         if "funding" in row:
             self.funding[owner] = row["funding"]
+        if "family" in row:
+            self.families[row["family"]["market"]] = row["family"]["key"]
         if "market_state" in row:
             event = row["market_state"]
             self.track_lifecycle(event["market"], event["lifecycle"], event["observed_ms"])
@@ -263,6 +267,18 @@ class PredictionPaperLedger:
     def snapshot(self, owner: str) -> dict:
         _owner(owner)
         state = read_sqlite_snapshot(self.store.path, self._read, missing=_State())
+        return self._owner_snapshot(state, owner)
+
+    @exact
+    def allocations(self, conn: sqlite3.Connection) -> dict[str, dict]:
+        """Read each strategy's independently funded allocation at one SQLite snapshot."""
+        state = self._read(conn)
+        owners = {key[0] for key in state.positions} | {order["owner"] for order in state.orders.values()}
+        if owners.difference(state.funding, {EXTERNAL_OWNER}):
+            raise ValueError("unfunded_owner")
+        return {owner: self._owner_snapshot(state, _owner(owner)) for owner in state.funding}
+
+    def _owner_snapshot(self, state: _State, owner: str) -> dict:
         positions = [_public(p) for (who, _), p in state.positions.items() if who == owner]
         cash = state.cash.get(owner, ZERO)
         reserved = sum((Decimal(o["reservation"]) for o in state.pending(owner)), ZERO)
@@ -329,6 +345,14 @@ class PredictionPaperLedger:
                 created_ms,
             ]
         )
+
+        family = family_risk.family_key(market) if buy and self.account.account == "workstation" else None
+
+        def check_family(conn, state):
+            if family:
+                if state.families.setdefault(market_id, family) != family:
+                    raise family_risk.FamilyRefused("family_identity_changed")
+                family_risk.check(conn, workstation_states(self.store, conn, self.account.provider, state), family)
 
         def gate():
             return live_gate.entry_decision(home, freeze_generation) if buy else nullcontext(True)
@@ -424,7 +448,12 @@ class PredictionPaperLedger:
                 "depth_key": depth_key,
                 "book_digest": book_digest,
             }
-            self._append(conn, owner, order=order)
+            if family:
+                state.orders[coid] = order
+                check_family(conn, state)
+                self._append(conn, owner, order=order, family={"market": market_id, "key": family})
+            else:
+                self._append(conn, owner, order=order)
 
         def simulate(_coid, _body):
             with gate() as permitted, self.store.transaction() as conn:
@@ -433,6 +462,11 @@ class PredictionPaperLedger:
                     return
                 if not permitted:
                     self._cancel(conn, {**order, "cancel_reason": live_gate.CODE_KILL_SWITCH})
+                    return
+                try:
+                    check_family(conn, state)
+                except family_risk.FamilyRefused as exc:
+                    self._cancel(conn, {**order, "cancel_reason": str(exc)})
                     return
                 p = state.positions.get((owner, market_id), _position(market_id, leg))
                 if (
@@ -643,6 +677,8 @@ class PredictionPaperLedger:
                         and state.blocks_open(market_id, order.get("market_observed_ms", 0))
                     ):
                         self._cancel(conn, order)
+            if p is not None and self.account.account == "workstation" and market_id not in state.families:
+                self._append(conn, owner, family={"market": market_id, "key": family_risk.family_key(market)})
             if p is None or not (Decimal(p["quantity"]) or Decimal(p["settled_quantity"])):
                 return {"status": "no_position", "market": market_id}
             result = settlement_payout(market.payoff, market.settlement_observation())
@@ -683,3 +719,13 @@ class PredictionPaperLedger:
                 )
             self._append(conn, owner, position=p, cash_change=_text(delta), settlement=evidence)
             return _public(p)
+
+
+def workstation_states(store, conn, current=None, state=None):
+    """Include all run owners on both providers at this admission or reporting snapshot."""
+    for provider in family_risk.UNITS:
+        if provider == current:
+            yield provider, state
+        else:
+            ledger = PredictionPaperLedger(store, AccountRef(LOCAL_PAPER, provider, "workstation"))
+            yield provider, ledger._read(conn)

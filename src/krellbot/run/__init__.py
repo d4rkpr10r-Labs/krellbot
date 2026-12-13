@@ -60,6 +60,7 @@ import json
 import os
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from pathlib import Path
@@ -205,6 +206,7 @@ def arm_pack(
     key_check: Callable[[str], Any] | None = None,
     home: Path | None = None,
     skip_confirm: bool = False,
+    freeze_generation: int | None = None,
 ) -> int:
     """Arm a pack on a venue. Returns 0 on success, 1 on refusal, 2 on bad input.
 
@@ -221,6 +223,13 @@ def arm_pack(
     from krellbot.venues.base import WithdrawCapableError
 
     home = Path(home) if home is not None else kb_paths.home()
+    delegated = freeze_generation is not None
+    if mode == "paper" and not delegated:
+        start = live_gate.freeze_state(home)
+        if start.engaged:
+            print("paper refused: kill_switch_engaged", flush=True)
+            return 1
+        freeze_generation = start.generation
     pack_path = Path(pack_path)
     if not pack_path.exists():
         # Do not interpolate pack_path: CodeQL treats path args reachable
@@ -398,8 +407,14 @@ def arm_pack(
             raise
     else:
         config.armed.append(armed)
+        config.entry_generation = freeze_generation
         try:
             kb_config.save_config(home, config)
+        except live_gate.EntryFrozen:
+            if delegated:
+                raise
+            print("paper refused: kill_switch_engaged", flush=True)
+            return 1
         except kb_config.ConfigConflict:
             print(f"already armed: {venue} {pair}", flush=True)
             return 1
@@ -530,6 +545,7 @@ def _dispatch_place(
     venue_obj: Any,
     identity: dict | None = None,
     track: bool = False,
+    entry_generation: int | None = None,
 ) -> tuple[str, OrderRef | None]:
     """Commit-before-send dispatch for every ``place_*`` call.
 
@@ -585,8 +601,17 @@ def _dispatch_place(
             if json.loads(body).get("kind") == "entry":
                 raise
             print(f"live-state marker not updated: {exc.code}", flush=True)
+    # Only the local paper buy holds the entry lock. Cover the durable
+    # intent, simulated fill and sent marker together. Stops and exits can
+    # still run under a freeze, including after an interrupted entry.
+    guard = nullcontext()
+    if mode == "paper" and json.loads(body).get("kind") == "entry":
+        if entry_generation is None:
+            entry_generation = live_gate.freeze_state(home).generation
+        guard = live_gate.entry_commit(home, entry_generation)
     try:
-        state = Outbox(store).dispatch(coid, body, _send, mode=mode, venue=venue)
+        with guard:
+            state = Outbox(store).dispatch(coid, body, _send, mode=mode, venue=venue)
     except ProtectiveStopRejectedError:
         audit_needs_reconcile(store, coid=coid)
         raise
@@ -664,6 +689,7 @@ def tick(
          ``RuntimeError``, so a commit failure refuses without a place.
     """
     home = Path(home) if home is not None else kb_paths.home()
+    initial_freeze = live_gate.freeze_state(home)
     journal = journal_sink if journal_sink is not None else kb_journal.append
     now = clock() if clock is not None else _now_seconds()
 
@@ -1203,7 +1229,10 @@ def tick(
             # Why a paper entry signal bought nothing at the sizing gates (M30.6);
             # journaled with the tick, never read by any decision below.
             entry_skipped: dict = {}
-            kill_engaged = live_gate.kill_state(home).engaged
+            current_freeze = live_gate.freeze_state(home)
+            kill_engaged = current_freeze.engaged or (
+                armed.mode == "paper" and (initial_freeze.engaged or current_freeze != initial_freeze)
+            )
             # An operator close (``close_position``) holds entries with its own
             # marker, never with ``entries_paused``: on live that flag is the
             # restore fence's mark, which would halt the whole venue's tick.
@@ -1297,6 +1326,7 @@ def tick(
                                     identity=_intent_identity(armed, bar_ts),
                                     coid=entry_coid_for_signal,
                                     body=entry_body,
+                                    entry_generation=initial_freeze.generation,
                                     venue_obj=venue_obj,
                                 )
                                 if entry_state == "sent":
@@ -1345,6 +1375,9 @@ def tick(
                                     if dedup_fill is not None:
                                         owned = Decimal(str(dedup_fill.qty))
                                         entry_qty = Decimal(str(dedup_fill.qty))
+                            except live_gate.EntryFrozen:
+                                kill_engaged = entries_suppressed = True
+                                entry_coid_for_signal = ""
                             except StoreError as exc:
                                 pack_intent_refused[armed.pack_id] = exc.code
                                 any_refused = True
