@@ -20,6 +20,27 @@ Check the timestamp alongside the source. A stale snapshot or an empty side offe
 
 The normal unfiltered scheduler tick checks up to two prediction runs per invocation, starting with the least recently checked. You can also check a run from the workstation. An expired forecast must be replaced by a new run before opening new exposure.
 
+## Read the timing estimate
+
+A quote’s age starts at its book observation. A run’s last check is when
+the workstation finished checking, even if that check failed. When a
+decision has no book timestamp, its age stays unknown.
+
+**Prediction paper runs** estimates each run’s next turn from the current
+schedule and queue. For example, six eligible runs across both providers
+share two checks per hour. The first two get the next slot, the next two
+get the following hour, and a full rotation takes three hours. Paused or
+stopped runs with a position or reservation still use slots. The order can
+change after a manual check, a new run or a busy provider. Refresh the runs
+after a slot passes to see what actually happened.
+
+One check can request two books. An entry requires a fresh observation
+later than the decision and before the forecast expires. If a retained
+signal ages past its limit, the simulator requires a new decision. Even
+when time remains, the contract may close first or lack executable depth.
+An open setup with a known close rechecks the local schedule when the
+earliest slot passes. It does not order or fetch new quotes.
+
 ## Reuse a paper strategy
 
 The workstation preserves each run's [version 2 strategy pack](pack-format.md#prediction-market-paper-packs).
