@@ -242,3 +242,22 @@ def test_interrupted_feed_does_not_erase_the_prior_holding_clock(home, monkeypat
     assert last(home)["first_buy_ms"] == opened
     assert last(home)["reason"] == "time_exit"
     assert not Decimal(state["balances"]["SUI"]) and not state["open_orders"]
+
+
+@pytest.mark.parametrize("revision", ["shorter", "no_targets", "same"])
+def test_rearm_after_a_partial_sale_never_reopens_an_entry(home, monkeypatch, revision):
+    plan = examples()["scaled"]
+    paper.arm(home, plan)
+    step(home, monkeypatch, "10")
+    state = step(home, monkeypatch, "10", "10.6")
+    assert last(home)["ladder"]["targets_filled"] == [1]
+    assert [f["side"] for f in state["recent_fills"]] == ["buy", "sell"]
+    old = Decimal(state["balances"]["SUI"])
+    if revision == "shorter":
+        plan["execution"]["take_profits"] = [{"gain_bps": 1000, "weight_bps": 10000}]
+    elif revision == "no_targets":
+        plan["execution"].pop("take_profits")
+    rearm(home, plan)
+    state = step(home, monkeypatch, "10", "10.6", "10.7")
+    assert Decimal(state["balances"]["SUI"]) == old
+    assert last(home)["reason"] == "scaling_out"
