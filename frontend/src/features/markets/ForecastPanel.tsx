@@ -6,7 +6,7 @@ type Value = string | null;
 type Coverage = {
   n: number; paired: number; unmatched: number; clusters: number;
 };
-type Scores = Coverage & ({coverage_only: true} | {
+export type Scores = Coverage & ({coverage_only: true} | {
   coverage_only?: false;
   comparison?: "inconclusive" | "lower_error";
   brier: Value; paired_brier: Value; midpoint_brier: Value; difference: Value;
@@ -29,7 +29,7 @@ function decimal(x: Value, min = 0) {
   return typeof x === "string" && /^-?\d+(\.\d+)?$/.test(x) && Number(x) >= min && Number(x) <= 1;
 }
 
-function validScores(s: Scores, test = false) {
+export function validScores(s: Scores, test = false) {
   const metric = (x: Value, n: number, min = 0) => n ? decimal(x, min) : x === null;
   const coverage = s && [s.n, s.paired, s.clusters, s.unmatched].every(count) &&
     s.paired + s.unmatched === s.n && s.clusters <= s.paired &&
@@ -67,7 +67,7 @@ function format(x: Value, percent = false) {
     (percent ? "%" : "");
 }
 
-function Report({ scores: s, label, test = false }: { scores: Scores; label: string; test?: boolean }) {
+export function Report({ scores: s, label, test = false }: { scores: Scores; label: string; test?: boolean }) {
   if (s.coverage_only) return <section aria-label={label} className="forecast-report">
     <h3>{label}</h3>
     <p>Coverage only · {s.paired} of {s.n} scored forecasts matched a midpoint

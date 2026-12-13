@@ -443,6 +443,22 @@ def register(app: FastAPI) -> None:
         except (OSError, sqlite3.Error):
             return _error(PredictionReadError(503, "capture_unavailable", "Capture unavailable."))
 
+    @app.post("/api/v1/prediction-forecasts/history")
+    async def historical_forecasts(request: Request):
+        from krellbot.application.historical_forecasts import historical_scores
+
+        denied = _gate_state_change(request, request.app.state.krellbot)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 2 * 1024 * 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            report = await run_in_threadpool(historical_scores, body)
+            return JSONResponse(report, headers=_NO_STORE)
+        except ValueError:
+            return _error(PredictionReadError(400, "invalid_history", "Invalid historical forecasts."))
+
     @app.get("/api/v1/prediction-forecasts/scores")
     def forecast_scores(request: Request):
         from krellbot.application.forecast_scores import frozen_scores
