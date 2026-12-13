@@ -339,6 +339,7 @@ class ResearchService:
         resolved: dict,
         *,
         with_coverage: bool = True,
+        with_trace: bool = True,
         with_analytics: bool = False,
         checkpoint: Checkpoint | None = None,
     ) -> ResearchResult:
@@ -675,7 +676,9 @@ class ResearchService:
                 refusal=refusal,
             )
 
-        trace = self._build_trace(receipt_pack, candles)
+        # Score-only cost reruns keep all ledger and refusal checks. Their
+        # explanations would repeat the nominal run and are never displayed.
+        trace = self._build_trace(receipt_pack, candles) if with_trace else []
         detail = {
             "schema_version": SCHEMA_VERSION,
             "venue": request.venue,
@@ -812,7 +815,11 @@ class ResearchService:
         """
 
         rerun = self.cost_rerun(
-            request, fee_bps=fee_bps, slippage_bps=slippage_bps, data_manifest_sha256=data_manifest_sha256
+            request,
+            fee_bps=fee_bps,
+            slippage_bps=slippage_bps,
+            data_manifest_sha256=data_manifest_sha256,
+            with_trace=False,
         )
         if rerun is None or not rerun.ok or rerun.costs is None:
             return None
@@ -826,6 +833,7 @@ class ResearchService:
         fee_bps: int,
         slippage_bps: int,
         data_manifest_sha256: str | None = None,
+        with_trace: bool = True,
     ) -> ResearchResult | None:
         """Rerun ``request`` at another fee and slippage; the rerun's whole result.
 
@@ -837,11 +845,12 @@ class ResearchService:
         window pin and reaches no checkpoint. A refusal comes back as the
         refused result. ``None`` only when ``data_manifest_sha256`` is given
         and the rerun scored other dataset bytes than that digest names, so
-        no figure is ever read from other data.
+        no figure is ever read from other data. A caller reading only the
+        return may omit the explanation by passing with_trace=False.
         """
 
         rerun_request = replace(request, fee_bps=int(fee_bps), slippage_bps=int(slippage_bps), pin_id=None)
-        rerun = self._run(rerun_request, {}, with_coverage=False, with_analytics=False)
+        rerun = self._run(rerun_request, {}, with_coverage=False, with_analytics=False, with_trace=with_trace)
         if (
             rerun.ok
             and data_manifest_sha256 is not None

@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -2358,6 +2359,26 @@ type ResultPanelProps = {
   onLoadAnalytics: () => void;
 };
 
+// The stored result is immutable. Selecting a row, loading fills or
+// expanding provenance must not rebuild the full series and every marker.
+const ResultCharts = memo(function ResultCharts({
+  receipt,
+  trace,
+}: Pick<ResultPanelProps, "receipt" | "trace">): JSX.Element {
+  const equitySeries = readEquityCurve(receipt);
+  const priceSeries = readPriceSeries(trace as Array<Record<string, unknown>>);
+  const tradeMarkers = readTradeMarkers(
+    receipt,
+    trace as Array<Record<string, unknown>>,
+  );
+  return (
+    <>
+      <EquityCurveChart series={equitySeries} />
+      <PriceWithTradesChart series={priceSeries} markers={tradeMarkers} />
+    </>
+  );
+});
+
 function ResultPanel({
   receipt,
   trace,
@@ -2403,12 +2424,6 @@ function ResultPanel({
     [trace],
   );
   const metrics = buildMetricCells(receipt);
-  const equitySeries = readEquityCurve(receipt);
-  const priceSeries = readPriceSeries(trace as Array<Record<string, unknown>>);
-  const tradeMarkers = readTradeMarkers(
-    receipt,
-    trace as Array<Record<string, unknown>>,
-  );
   // Result provenance: only what the stored receipt itself carries plus the
   // job identity it was loaded under and that job's run record — never the
   // (editable) setup fields.
@@ -2696,8 +2711,7 @@ function ResultPanel({
         canLoad={canLoadAnalytics}
         onLoad={onLoadAnalytics}
       />
-      <EquityCurveChart series={equitySeries} />
-      <PriceWithTradesChart series={priceSeries} markers={tradeMarkers} />
+      <ResultCharts receipt={receipt} trace={trace} />
       <div className="kbot-research__trace" data-testid="research-trace">
         <div className="kbot-research__trace-head">
           <h2 className="kbot-research__trace-title">Trace</h2>

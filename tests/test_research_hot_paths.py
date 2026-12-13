@@ -1,0 +1,76 @@
+"""Visible research outputs need only one explanation and independent rerun scores."""
+
+from decimal import Decimal
+
+import pytest
+
+from krellbot.application.research import ResearchService
+from tests.test_research_cost_assumptions import ENTRY_CANDLE_STOP_BARS, _request
+
+
+@pytest.mark.parametrize("fee,slippage", [(10, 20), (0, 0), (35, 5)])
+def test_only_the_nominal_result_builds_a_trace_without_changing_costs(home, monkeypatch, fee, slippage):
+    service = ResearchService(home)
+    request = _request(
+        home, ENTRY_CANDLE_STOP_BARS, starting_cash=Decimal("10030.02"), fee_bps=fee, slippage_bps=slippage
+    )
+    nominal = service.run(request)
+    gross = service.cost_rerun(request, fee_bps=0, slippage_bps=0)
+    stressed = service.cost_rerun(request, fee_bps=2 * fee, slippage_bps=2 * slippage)
+    assert nominal.detail["trace"] == gross.detail["trace"] == stressed.detail["trace"]
+    assert nominal.detail["trace"]
+
+    traces = []
+    build = service._build_trace
+
+    def count(*args):
+        traces.append(len(args[1]))
+        return build(*args)
+
+    monkeypatch.setattr(service, "_build_trace", count)
+    result = service.run_with_cost_reruns(request)
+    assert result.detail == nominal.detail
+    assert result.legacy_receipt == nominal.legacy_receipt
+    assert result.fills == nominal.fills
+    assert result.costs["gross_return_pct"] == gross.costs["net_return_pct"]
+    assert result.costs["stressed"]["return_pct"] == stressed.costs["net_return_pct"]
+    assert traces == [len(ENTRY_CANDLE_STOP_BARS)]
+
+
+def test_authorized_get_serializes_published_result_without_deep_copy(home, monkeypatch):
+    from krellbot.api.jobs import _InternalJob
+    from tests.test_ns06_jobs import _bootstrap_session, _build_app, _submit_job
+    from tests.test_research_run_identity import (
+        _get,
+        _job_file,
+        _pack,
+        _read_headers,
+        _wait_terminal,
+        _write_csv,
+        _write_pack,
+    )
+    from tests.test_research_run_identity import _request as job_request
+
+    request = job_request(_write_pack(home, "pack.json", _pack()), _write_csv(home, "series.csv"))
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    status, job = _submit_job(app, csrf, session, request)
+    assert status == 200, job
+    job_id = job["id"]
+    assert _wait_terminal(app, csrf, session, job_id)["state"] == "succeeded"
+    stored = _job_file(home, job_id)["result"]
+    snapshots = []
+    original = _InternalJob.result_snapshot
+
+    def spy(self):
+        snapshots.append(self.job.id)
+        return original(self)
+
+    monkeypatch.setattr(_InternalJob, "result_snapshot", spy)
+    route = f"/api/v1/jobs/{job_id}/result"
+    headers = _read_headers(csrf, session)
+    status, first = _get(app, route, headers)
+    assert status == 200 and first == stored
+    first["trace"].clear()
+    assert _get(app, route, headers) == (200, stored)
+    assert snapshots == []

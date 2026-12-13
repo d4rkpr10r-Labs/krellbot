@@ -62,3 +62,22 @@ The durations must add up within 0.01 ms after rounding. The independent
 `run_ms` timer includes the Playwright click command and its wait for a
 visible result. [ADR 0045](../docs/adr/0045-research-stage-clocks.md) records
 the measurement definitions and limitations. No timing enters a receipt.
+
+## Profiling the 100,000-bar case
+
+Read the compute, poll and summary-render entries together. Compute
+contains the nominal backtest and the zero-cost and stressed runs. Each
+backtest retains its own ledger. Only the nominal run builds the visible
+explanation. The poll interval includes the server's retrieval of the
+published result before JSON rendering. Python consumers continue to
+receive independent editable copies. A new result rebuilds its charts.
+Selecting a bar retains them and loads its own detail and simulated fills.
+
+The profile identified three avoidable operations. In the same 5,000-bar
+prefix of the synthetic CSV, instrumenting the shared builder counted
+three full traces before the change and one afterward. Receipt, fill,
+ordered trace and cost hashes matched. Two HTTP reads previously requested
+two mutable snapshots and now request zero. A row selection no longer
+recomputes price markers. [ADR 1101](../docs/adr/1101-research-hot-paths.md)
+records the lifetime rules. These checks measure work removed. The full
+matched benchmark is required to establish latency.
