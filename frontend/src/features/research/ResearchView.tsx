@@ -862,8 +862,17 @@ export function ResearchView({
   // to recognize a cancelled job as stale without touching any other
   // guard.
   const liveJobIdRef = useRef<string | null>(null);
-  const [storedResult, setStoredResult] = useState<StoredResult | null>(null);
-  const [selectedBarTs, setSelectedBarTs] = useState<string | null>(null);
+  // A successful load starts a new trace session, even when the client
+  // returns the same immutable result object again.
+  const [{ storedResult, loadId }, setRead] = useState<{
+    storedResult: StoredResult | null;
+    loadId: number;
+  }>({ storedResult: null, loadId: 0 });
+  const pendingReload = useRef(0);
+  const setStoredResult = useCallback((result: StoredResult | null) => {
+    if (result === null) pendingReload.current++;
+    setRead(previous => ({ storedResult: result, loadId: previous.loadId + 1 }));
+  }, []);
   const [submitError, setSubmitError] = useState<string | null>(null);
   // Honest-state tracking for the result area. ``submitting`` covers only
   // the in-flight client.submitRun call; ``submitFailed`` is set only when
@@ -893,18 +902,6 @@ export function ResearchView({
     setCostsResult(storedResult);
     setCostsLoad(null);
   }
-  // A fills read belongs to the exact stored result and job it was made
-  // for; any other pairing reads as loading until its own read settles.
-  const [fillsRead, setFillsRead] = useState<{
-    result: StoredResult;
-    jobId: string;
-    state: FillsState;
-  } | null>(null);
-  const fillsRequested = useRef<{
-    client: ResearchClient;
-    result: StoredResult;
-    jobId: string;
-  } | null>(null);
   // The run record names the job behind the result on screen; like the cost
   // figures it is read on request, and any change of that result drops it.
   const [runLoad, setRunLoad] = useState<
@@ -1021,43 +1018,6 @@ export function ResearchView({
     };
   }, [client, strategyId, locksVersion]);
 
-  // Bar detail and the optional fill overlay share one read
-  // per loaded result, when a bar is first selected. A run never selected
-  // costs no extra request.
-  useEffect(() => {
-    const readFills = client.getFills;
-    if (
-      selectedBarTs === null ||
-      storedResult === null ||
-      jobId === null ||
-      readFills === undefined
-    ) {
-      return;
-    }
-    const requested = fillsRequested.current;
-    if (
-      requested !== null &&
-      requested.client === client &&
-      requested.result === storedResult &&
-      requested.jobId === jobId
-    ) {
-      return;
-    }
-    const key = { client, result: storedResult, jobId };
-    fillsRequested.current = key;
-    const settle = (state: FillsState): void => {
-      if (fillsRequested.current === key) {
-        setFillsRead({ result: storedResult, jobId, state });
-      }
-    };
-    readFills.call(client, jobId).then(
-      (body) =>
-        settle(body === null ? { status: "unavailable" } : { status: "ready", byBar: body.fills }),
-      (err: unknown) =>
-        settle({ status: "error", message: err instanceof Error ? err.message : String(err) }),
-    );
-  }, [client, storedResult, jobId, selectedBarTs]);
-
   // Explicit Jobs selection replaces the visible result, not the saved
   // strategy or the form. Never submit a new run to reopen stored evidence.
   useEffect(() => {
@@ -1068,7 +1028,6 @@ export function ResearchView({
     liveJobIdRef.current = id;
     setJobId(id);
     setStoredResult(null);
-    setSelectedBarTs(null);
     setJobError(null);
     setSubmitError(null);
     setSubmitFailed(false);
@@ -1228,7 +1187,6 @@ export function ResearchView({
     setJobError(null);
     setExportError(null);
     setStoredResult(null);
-    setSelectedBarTs(null);
     try {
       const request: Parameters<ResearchClient["submitRun"]>[0] = {
         datasetPath: readStringField(datasetPath),
@@ -1411,11 +1369,13 @@ export function ResearchView({
     if (!jobId) {
       return;
     }
+    const request = ++pendingReload.current;
+    const current = () => request === pendingReload.current && liveJobIdRef.current === jobId;
     try {
       const result = await client.getResult(jobId);
-      setStoredResult(result);
-      setSelectedBarTs(null);
+      if (current()) setStoredResult(result);
     } catch (err) {
+      if (!current()) return;
       setLoadError(
         `Load result failed: ${err instanceof Error ? err.message : String(err)} — outcome unknown: the command may not have been sent or applied — check state before retrying`,
       );
@@ -1565,19 +1525,6 @@ export function ResearchView({
   // The raw disclosure must always match the immutable loaded result.
   // A bar selection or fills response must not serialize its entire trace.
   const rawReceipt = useMemo(() => storedResult ? JSON.stringify(storedResult) : "", [storedResult]);
-  const trace: TraceBar[] = storedResult
-    ? (storedResult.trace as TraceBar[])
-    : [];
-  const findBar = useMemo(() => barLookup(trace), [trace]);
-  const selectedIndex = selectedBarTs === null ? -1 : findBar(selectedBarTs);
-  const selectedBar: TraceBar | null = selectedIndex >= 0 ? trace[selectedIndex] : null;
-  const fills: FillsState =
-    storedResult === null || jobId === null || client.getFills === undefined
-      ? { status: "unavailable" }
-      : fillsRead !== null && fillsRead.result === storedResult && fillsRead.jobId === jobId
-        ? fillsRead.state
-        : { status: "loading" };
-
   // In-use strip: a truthful echo of what the NEXT Run submits — the exact
   // current field texts, never a reformatted or inferred configuration.
   const inUseStrategy = revisionId
@@ -2204,16 +2151,10 @@ export function ResearchView({
       ) : null}
       {storedResult ? (
         <ResultPanel
-          readEquity={client.getTimedEquity}
-          receipt={storedResult.legacy_receipt}
-          trace={trace}
+          client={client}
+          storedResult={storedResult}
+          loadId={loadId}
           jobId={jobId}
-          selectedBarTs={selectedBarTs}
-          onSelectBar={setSelectedBarTs}
-          selectedBar={selectedBar}
-          selectedIndex={selectedIndex}
-          findBar={findBar}
-          fills={fills}
           runLoad={runLoad?.load ?? null}
           canLoadRun={client.getRun !== undefined}
           onLoadRun={() => {
@@ -2383,16 +2324,10 @@ export function ResearchView({
 }
 
 type ResultPanelProps = {
-  readEquity?: ResearchClient["getTimedEquity"];
-  receipt: Record<string, unknown>;
-  trace: TraceBar[];
+  client: ResearchClient;
+  storedResult: StoredResult;
+  loadId: number;
   jobId: string | null;
-  selectedBarTs: string | null;
-  onSelectBar: (barTs: string) => void;
-  selectedBar: TraceBar | null;
-  selectedIndex: number;
-  findBar: ReturnType<typeof barLookup>;
-  fills: FillsState;
   runLoad: RunIdentityLoad | null;
   canLoadRun: boolean;
   onLoadRun: () => void;
@@ -2413,7 +2348,10 @@ type ResultPanelProps = {
 // expanding provenance must not rebuild the full series and every marker.
 const ResultCharts = memo(function ResultCharts({
   receipt, trace, onSelectBar, fills, visibleRange, onVisibleRangeChange,
-}: Pick<ResultPanelProps, "receipt" | "trace" | "onSelectBar"> & {
+}: {
+  receipt: Record<string, unknown>;
+  trace: TraceBar[];
+  onSelectBar: (barTs: string) => void;
   fills?: Record<string, FillLeg[]>;
   visibleRange: VisibleRange | null;
   onVisibleRangeChange: (range: VisibleRange | null) => void;
@@ -2432,16 +2370,10 @@ const ResultCharts = memo(function ResultCharts({
 });
 
 function ResultPanel({
-  readEquity,
-  receipt,
-  trace,
+  client,
+  storedResult,
+  loadId,
   jobId,
-  selectedBarTs,
-  onSelectBar,
-  selectedBar,
-  selectedIndex,
-  findBar,
-  fills,
   runLoad,
   canLoadRun,
   onLoadRun,
@@ -2457,30 +2389,15 @@ function ResultPanel({
   canLoadAnalytics,
   onLoadAnalytics,
 }: ResultPanelProps): JSX.Element {
-  const [zoom, setZoom] = useState<{ trace: TraceBar[]; range: VisibleRange } | null>(null);
-  const visible = zoom?.trace === trace ? zoom.range : null;
+  const receipt = storedResult.legacy_receipt;
+  // Provenance and charts share the range. Ordinary row navigation
+  // leaves this state alone.
+  const trace = storedResult.trace;
+  const [zoom, setZoom] = useState<{ loadId: number; range: VisibleRange } | null>(null);
+  const visible = zoom?.loadId === loadId ? zoom.range : null;
   const changeRange = useCallback((range: VisibleRange | null) => {
-    setZoom(range ? { trace, range } : null);
-  }, [trace]);
-  // A delayed fill read for bar detail must not change the selected
-  // chart marker, axes or legend. Chart navigation opts into the overlay.
-  const [overlayTrace, setOverlayTrace] = useState<TraceBar[] | null>(null);
-  const showFills = overlayTrace === trace;
-  const selectMarker = useCallback((stamp: string) => {
-    setOverlayTrace(trace);
-    onSelectBar(stamp);
-  }, [trace, onSelectBar]);
-  const positions = useMemo(() => fillHistory(fills), [fills]);
-  // The first bar whose target could have opened a position: an entry
-  // signal, or a reason the view cannot read.
-  const firstEntryIndex = useMemo(
-    () =>
-      trace.findIndex((row) => {
-        const reason = row.target?.reason;
-        return reason !== "warmup" && reason !== "flat" && reason !== "exit";
-      }),
-    [trace],
-  );
+    setZoom(range ? { loadId, range } : null);
+  }, [loadId]);
   const metrics = buildMetricCells(receipt);
   // Result provenance: only what the stored receipt itself carries plus the
   // job identity it was loaded under and that job's run record — never the
@@ -2776,12 +2693,86 @@ function ResultPanel({
         onLoad={onLoadAnalytics}
       />
       {jobId && <RevisionComparison key={"revision-" + jobId} jobId={jobId} />}
+      <TraceExplorer loadId={loadId} client={client} storedResult={storedResult}
+        jobId={jobId} visible={visible} changeRange={changeRange} />
+    </div>
+  );
+}
+
+// Keep selection and delayed fills below the setup form, provenance and
+// trade tables. Navigating a bar needs only this result's charts and trace.
+const TraceExplorer = memo(function TraceExplorer({
+  client, storedResult, jobId, loadId, visible, changeRange,
+}: Pick<ResultPanelProps, "client" | "storedResult" | "jobId" | "loadId"> & {
+  visible: VisibleRange | null;
+  changeRange: (range: VisibleRange | null) => void;
+}): JSX.Element {
+  const receipt = storedResult.legacy_receipt;
+  const trace = storedResult.trace as TraceBar[];
+  const readEquity = client.getTimedEquity;
+  // Keep the virtual scroller mounted so a reload can preserve keyboard
+  // focus. A selection always belongs to exactly one successful read.
+  const [selection, setSelection] = useState<{ loadId: number; stamp: string } | null>(null);
+  const selectedBarTs = selection?.loadId === loadId ? selection.stamp : null;
+  const onSelectBar = useCallback((stamp: string) => setSelection({ loadId, stamp }), [loadId]);
+  const findBar = useMemo(() => barLookup(trace), [trace]);
+  const selectedIndex = selectedBarTs === null ? -1 : findBar(selectedBarTs);
+  const selectedBar = selectedIndex >= 0 ? trace[selectedIndex] : null;
+
+  // Detail and marker overlay share a single read on first selection.
+  // A new load invalidates both the pending listener and the saved fills.
+  const [fillsRead, setFillsRead] = useState<{
+    loadId: number;
+    client: ResearchClient;
+    jobId: string;
+    state: FillsState;
+  } | null>(null);
+  const selected = selectedBarTs !== null;
+  useEffect(() => {
+    if (!selected || jobId === null || !client.getFills) return;
+    let current = true;
+    const settle = (state: FillsState) => {
+      if (current) setFillsRead({ client, jobId, loadId, state });
+    };
+    client.getFills(jobId).then(
+      body => settle(body === null ? { status: "unavailable" } : { status: "ready", byBar: body.fills }),
+      (err: unknown) => settle({ status: "error", message: err instanceof Error ? err.message : String(err) }),
+    );
+    return () => { current = false; };
+  }, [client, jobId, loadId, selected]);
+  const fills: FillsState =
+    jobId === null || !client.getFills
+      ? { status: "unavailable" }
+      : fillsRead?.loadId === loadId && fillsRead.client === client && fillsRead.jobId === jobId
+        ? fillsRead.state
+        : { status: "loading" };
+  // A delayed fill read for bar detail must not change the selected
+  // chart marker, axes or legend. Chart navigation opts into the overlay.
+  const [overlayLoad, setOverlayLoad] = useState<number | null>(null);
+  const showFills = overlayLoad === loadId;
+  const selectMarker = useCallback((stamp: string) => {
+    setOverlayLoad(loadId);
+    onSelectBar(stamp);
+  }, [loadId, onSelectBar]);
+  const positions = useMemo(() => fillHistory(fills), [fills]);
+  // The first bar whose target could have opened a position: an entry
+  // signal, or a reason the view cannot read.
+  const firstEntryIndex = useMemo(
+    () =>
+      trace.findIndex((row) => {
+        const reason = row.target?.reason;
+        return reason !== "warmup" && reason !== "flat" && reason !== "exit";
+      }),
+    [trace],
+  );
+  return (
+    <>
       {jobId && readEquity && <TimedEquity key={"equity-" + jobId} jobId={jobId} trace={trace} read={readEquity} range={visible} />}
       <ResultCharts receipt={receipt} trace={trace} fills={showFills && fills.status === "ready" ? fills.byBar : undefined}
         visibleRange={visible} onVisibleRangeChange={changeRange} onSelectBar={selectMarker} />
       {selectedBar && (
         <div className="kbot-research__zoom">
-          <button type="button" onClick={() => setOverlayTrace(showFills ? null : trace)}>
+          <button type="button" onClick={() => setOverlayLoad(showFills ? null : loadId)}>
             {showFills ? "Hide fill markers" : "Show fill markers"}
           </button>
           {showFills && fills.status !== "ready" && (
@@ -2822,9 +2813,9 @@ function ResultPanel({
           />
         ) : null}
       </div>
-    </div>
+    </>
   );
-}
+});
 
 type SelectedBarDetailProps = {
   bar: TraceBar;

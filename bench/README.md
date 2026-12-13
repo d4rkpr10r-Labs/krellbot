@@ -191,3 +191,22 @@ passed the median, scroll and p95 checks on this computer. The shared CPU
 also ran intermittent low-priority work. These measurements are provisional.
 The fixed self-hosted runner must repeat the full comparison before a
 release claim.
+
+### Integrated trace and equity views
+
+The workstation now keeps selection and fill reads inside the loaded
+trace. A row change updates its pressed state and detail without rendering
+the research form, result metrics, loaded trade table or revision panel.
+The provenance and linked charts still update together when zoom changes.
+Each successful result load creates a fresh trace session. A late fill
+response from a previous load cannot populate a new session, even when
+the client returns the same result object again. The virtual scroll
+container stays mounted, so focus survives a successful reload. If two
+manual loads overlap, only the newest one can publish a result or error.
+
+Run the isolation probes in `frontend` with
+`npm run test:unit -- --run ResearchView.traceIsolation ResearchView.resultReuse ResearchView.revisionIdentity`.
+Check latency separately with the guarded NS20 pair and large-history
+workload above. The warm history p95 covers 30 selections on one loaded
+result. The full NS20 comparison still needs 30 cold and 30 warm
+submissions on each revision.
