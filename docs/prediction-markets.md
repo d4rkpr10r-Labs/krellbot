@@ -171,3 +171,9 @@ first observation is refused. If it expires during replay, an earlier
 pending decision cannot fill. A repeated, absent or empty later book cannot
 supply fills. Check the decision list for the reason. Local replay under an
 entry freeze remains available in its own temporary ledger.
+
+### Simulate two legs independently
+
+After approving the two exact snapshots, use the local authenticated POST `/api/v1/research/paired-simulation` with `contracts` from that review, UTC millisecond `at_ms`, decimal-string `quantity`, `kalshi_side` of `yes` or `no` and an `observations` object. Name both `kalshi` and `polymarket`. Each value is a captured frame, null for absent evidence, or a quote object with `quote` and `observed_ms`. The second side is the opposite of the first.
+
+The study checks rules, close time, Polymarket source and native token identity. Kalshi settlement-source review relies on the operator’s declaration. Each price level estimates a separate immediate purchase. Recorded size caps every fill. A quote never supplies size. Check **unmatched** even when both books filled something. Seven simulated contracts on one leg and two on the other would leave five unmatched on the first. USD and pUSD charges stay separate. No account, order or settlement is created.
