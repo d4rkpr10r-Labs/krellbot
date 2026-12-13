@@ -13,7 +13,10 @@ Use inclusive, zero-based trace indices throughout. Keep the full result
 immutable and reset the range on a new trace. Preserve source-specific
 shapes inside each dense path. A keyboard marker slider reaches individual
 events even when several share a pixel. Use only the run's fill records
-loaded after selection for square markers at execution prices. Keep the
+loaded after selection for square markers at execution prices. A trace
+row can load fills for its own detail without moving the active marker
+or changing the plot when the read finishes. Enabling fill markers or
+opening a chart marker requests that overlay explicitly. Keep the
 untimed receipt curve separate from the price window.
 
 ## Consequences and reversal

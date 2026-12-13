@@ -978,7 +978,7 @@ export function ResearchView({
     };
   }, [client, strategyId, locksVersion]);
 
-  // Fills are only shown in the selected-bar detail, so they are read once
+  // Bar detail and the optional fill overlay share one read
   // per loaded result, when a bar is first selected. A run never selected
   // costs no extra request.
   useEffect(() => {
@@ -2412,6 +2412,14 @@ function ResultPanel({
   const changeRange = useCallback((range: VisibleRange | null) => {
     setZoom(range ? { trace, range } : null);
   }, [trace]);
+  // A delayed fill read for bar detail must not change the selected
+  // chart marker, axes or legend. Chart navigation opts into the overlay.
+  const [overlayTrace, setOverlayTrace] = useState<TraceBar[] | null>(null);
+  const showFills = overlayTrace === trace;
+  const selectMarker = useCallback((stamp: string) => {
+    setOverlayTrace(trace);
+    onSelectBar(stamp);
+  }, [trace, onSelectBar]);
   const fillBars = useMemo(
     () =>
       fills.status === "ready"
@@ -2726,8 +2734,18 @@ function ResultPanel({
         canLoad={canLoadAnalytics}
         onLoad={onLoadAnalytics}
       />
-      <ResultCharts receipt={receipt} trace={trace} fills={fills.status === "ready" ? fills.byBar : undefined}
-        visibleRange={visible} onVisibleRangeChange={changeRange} onSelectBar={onSelectBar} />
+      <ResultCharts receipt={receipt} trace={trace} fills={showFills && fills.status === "ready" ? fills.byBar : undefined}
+        visibleRange={visible} onVisibleRangeChange={changeRange} onSelectBar={selectMarker} />
+      {selectedBar && (
+        <div className="kbot-research__zoom">
+          <button type="button" onClick={() => setOverlayTrace(showFills ? null : trace)}>
+            {showFills ? "Hide fill markers" : "Show fill markers"}
+          </button>
+          {showFills && fills.status !== "ready" && (
+            <span role="status">{fills.status === "loading" ? "Reading fills…" : "Fill markers unavailable."}</span>
+          )}
+        </div>
+      )}
       <div className="kbot-research__trace" data-testid="research-trace">
         <div className="kbot-research__trace-head">
           <h2 className="kbot-research__trace-title">Trace</h2>
