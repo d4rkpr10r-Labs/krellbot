@@ -296,6 +296,17 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
   }
 }
 
+.market-watch-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.market-watch-row button { min-height: 44px; }
+
 .market-arm label.market-replay-variant {
   display: flex;
   align-items: center;
@@ -303,3 +314,15 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
 }
 .kbot-shell .market-arm .market-replay-variant input[type="checkbox"] { width: auto; }
 .market-result code { overflow-wrap: anywhere; }
+
+.forecast-report { margin-block: 1rem; }
+.forecast-grids {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: 1rem;
+  align-items: start;
+  overflow-x: auto;
+  font-variant-numeric: tabular-nums;
+}
+.forecast-grids th { white-space: normal; }
+.market-note code { overflow-wrap: anywhere; }

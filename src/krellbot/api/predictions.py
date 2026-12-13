@@ -112,7 +112,9 @@ def register(app: FastAPI) -> None:
         if denied is not None:
             return denied
         query = request.query_params
-        allowed = {"provider", "limit", "cursor"} if market_id is None else {"provider"}
+        allowed = (
+            {"provider", "limit", "cursor", "q", "group", "closes", "prior"} if market_id is None else {"provider"}
+        )
         if any(k not in allowed or len(query.getlist(k)) != 1 for k in query):
             return _error(PredictionReadError(400, "invalid_market_request", "Unknown or repeated query parameter."))
         try:
@@ -123,6 +125,10 @@ def register(app: FastAPI) -> None:
                 book=book,
                 limit=query.get("limit", "20"),
                 cursor=query.get("cursor"),
+                q=query.get("q", ""),
+                group=query.get("group", ""),
+                closes=query.get("closes", ""),
+                prior=query.get("prior", ""),
                 transport=state.prediction_transport,
             )
         except PredictionReadError as exc:
@@ -263,3 +269,191 @@ def register(app: FastAPI) -> None:
         except ValueError as exc:
             return _error(PredictionReadError(400, "prediction_paper_refused", str(exc)))
         return JSONResponse(reply, headers=_NO_STORE)
+
+    @app.get("/api/v1/prediction-forecasts")
+    def forecast_registry(request: Request):
+        from krellbot.application.forecasts import ForecastRegistry
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        return JSONResponse({"forecasts": ForecastRegistry(state.home).rows()}, headers=_NO_STORE)
+
+    @app.post("/api/v1/prediction-forecasts")
+    async def declare_forecast(request: Request):
+        from krellbot.application.forecasts import ForecastRegistry
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 8192)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            saved = await run_in_threadpool(ForecastRegistry(state.home).declare, body)
+            return JSONResponse({"registered": saved}, headers=_NO_STORE)
+        except ValueError:
+            return _error(PredictionReadError(400, "invalid_forecast", "Invalid forecast declaration."))
+
+    @app.post("/api/v1/prediction-forecasts/observe")
+    async def observe_forecast(request: Request):
+        from krellbot.application.forecasts import ForecastRegistry
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            providers = prediction_providers(transport=state.prediction_transport)
+            await run_in_threadpool(ForecastRegistry(state.home).refresh, providers, body)
+            return JSONResponse({"checked": True}, headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+        except ValueError:
+            return _error(PredictionReadError(400, "invalid_observation", "Invalid observation."))
+
+    @app.post("/api/v1/prediction-forecasts/split")
+    async def forecast_split(request: Request):
+        from krellbot.application.forecast_split import FrozenSplit
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            holdout = FrozenSplit(state.home)
+            if set(body) == {"reveal"}:
+                data = await run_in_threadpool(holdout.reveal, body["reveal"])
+            elif set(body) == {"cutoff_ms", "embargo_ms"}:
+                data = await run_in_threadpool(holdout.lock, **body)
+            else:
+                return _error(PredictionReadError(400, "invalid_split", "Invalid holdout request."))
+            return JSONResponse(data, headers=_NO_STORE)
+        except ValueError:
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "holdout_unavailable",
+                        "message": "Check the frozen split or eligible event coverage.",
+                    }
+                },
+                status_code=409,
+                headers=_NO_STORE,
+            )
+
+    @app.get("/api/v1/prediction-watchlist")
+    def watchlist(request: Request):
+        from krellbot.application.watchlist import saved_markets
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(saved_markets(state.home), headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+
+    @app.post("/api/v1/prediction-watchlist")
+    async def update_watchlist(request: Request):
+        from krellbot.application.watchlist import change_watchlist
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 8192)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            return JSONResponse(await run_in_threadpool(change_watchlist, state.home, body), headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+        except OSError:
+            return _error(PredictionReadError(503, "watchlist_write_error", "Cannot save watchlist."))
+
+    @app.get("/api/v1/prediction-watchlist/capture")
+    def capture_status(request: Request):
+        import sqlite3
+
+        from krellbot.application.capture import capture_coverage
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(capture_coverage(state.home), headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+        except (OSError, sqlite3.Error):
+            return _error(PredictionReadError(503, "capture_unavailable", "Capture unavailable."))
+
+    @app.post("/api/v1/prediction-watchlist/capture")
+    async def capture_watched(request: Request):
+        import sqlite3
+
+        from krellbot.application.capture import CaptureService
+        from krellbot.predictions.replay import capture
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 256)
+        if isinstance(body, JSONResponse):
+            return body
+        if not body or any(
+            k not in ("kalshi", "polymarket") or type(n) is not int or not 0 <= n <= 10 for k, n in body.items()
+        ):
+            return _error(PredictionReadError(400, "invalid_capture_budget", "Invalid capture budget."))
+
+        def run():
+            def read(home, provider, market):
+                return capture(home, provider, market, transport=state.prediction_transport)
+
+            return CaptureService(state.home, reader=read).run_once(body)
+
+        try:
+            return JSONResponse(await run_in_threadpool(run), headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+        except BlockingIOError:
+            return _error(PredictionReadError(409, "capture_busy", "Capture busy."))
+        except (OSError, sqlite3.Error):
+            return _error(PredictionReadError(503, "capture_unavailable", "Capture unavailable."))
+
+    @app.get("/api/v1/prediction-forecasts/scores")
+    def forecast_scores(request: Request):
+        from krellbot.application.forecast_scores import frozen_scores
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(frozen_scores(state.home), headers=_NO_STORE)
+        except (ValueError, ArithmeticError):
+            return _error(PredictionReadError(409, "unverified_holdout", "Unverified holdout."))
+
+    @app.get("/api/v1/prediction-forecasts/assessment/scores")
+    def forecast_assessment(request: Request):
+        from krellbot.application.forecast_assessment import assess
+        from krellbot.application.forecast_scores import frozen_scores
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(assess(frozen_scores(state.home)), headers=_NO_STORE)
+        except (ValueError, ArithmeticError):
+            return _error(PredictionReadError(409, "unverified_holdout", "Unverified holdout."))
