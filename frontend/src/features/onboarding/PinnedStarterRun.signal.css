@@ -12,3 +12,8 @@
 .kbot-pinned-run summary { cursor: pointer; color: var(--seafoam); }
 .kbot-pinned-run label { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
 .kbot-pinned-run [role="status"] { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 719px), (pointer: coarse) {
+  .kbot-pinned-run :is(summary, select) { min-height: 44px; }
+  .kbot-pinned-run summary { box-sizing: border-box; padding-block: var(--space-3); }
+}
