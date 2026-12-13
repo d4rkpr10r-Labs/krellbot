@@ -78,8 +78,12 @@ def _spot_checks(home: Path, now: int) -> list[dict]:
     records = journal.read_records_lenient(home) if armed else []
     out = []
     for record in armed:
-        ticks = alerts.current_arm_ticks(records, record)
-        if ticks and ticks[-1]["ts"] <= now and ticks[-1]["detail"].get("mode") == "paper":
+        ticks = [
+            tick
+            for tick in alerts.current_arm_ticks(records, record)
+            if tick["ts"] <= now and tick["detail"].get("mode") == "paper"
+        ]
+        if ticks:
             out.append(
                 {
                     "venue": record.venue,

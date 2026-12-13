@@ -115,6 +115,8 @@ def test_spot_check_comes_from_the_matching_paper_arm_only(tmp_path, monkeypatch
             {**tick, "ts": 12},
             {**tick, "ts": 13, "pack": "other"},
             {**tick, "ts": 14, "venue": "coinbase"},
+            {**tick, "ts": 15, "detail": {"pair": arm.pair, "mode": "live"}},
+            {**tick, "ts": 16},
         ],
     )
     doc = registry.capabilities(tmp_path, now=15, scheduler=None)
