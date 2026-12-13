@@ -2,13 +2,17 @@ import { useState } from "react";
 import { getCsrf } from "../../session";
 
 type Value = string | null;
-type Scores = {
+type Coverage = {
   n: number; paired: number; unmatched: number; clusters: number;
+};
+type Scores = Coverage & ({coverage_only: true} | {
+  coverage_only?: false;
+  comparison?: "inconclusive" | "lower_error";
   brier: Value; paired_brier: Value; midpoint_brier: Value; difference: Value;
   interval: [string, string] | null;
   deciles: { n: number; forecast: Value; observed: Value }[];
   spreads: { n: number; brier: Value; midpoint_brier: Value }[];
-};
+});
 type Split = { state: "unlocked" } | ({
   sha256: string; test_count: number; purged: number; cutoff_ms: number; embargo_ms: number;
   train: Scores;
@@ -26,9 +30,11 @@ function decimal(x: Value, min = 0) {
 
 function validScores(s: Scores) {
   const metric = (x: Value, n: number, min = 0) => n ? decimal(x, min) : x === null;
-  return s && [s.n, s.paired, s.clusters, s.unmatched].every(count) &&
+  const coverage = s && [s.n, s.paired, s.clusters, s.unmatched].every(count) &&
     s.paired + s.unmatched === s.n && s.clusters <= s.paired &&
-    (s.clusters === 0) === (s.paired === 0) && metric(s.brier, s.n) &&
+    (s.clusters === 0) === (s.paired === 0);
+  if (!coverage || s.coverage_only === true) return coverage;
+  return metric(s.brier, s.n) &&
     metric(s.paired_brier, s.paired) && metric(s.midpoint_brier, s.paired) &&
     metric(s.difference, s.paired, -1) &&
     (s.interval === null || (s.clusters >= 2 && Array.isArray(s.interval) && s.interval.length === 2 &&
@@ -54,9 +60,19 @@ function format(x: Value, percent = false) {
     (percent ? "%" : "");
 }
 
-function Report({ scores: s, label }: { scores: Scores; label: string }) {
+function Report({ scores: s, label, test = false }: { scores: Scores; label: string; test?: boolean }) {
+  if (s.coverage_only) return <section aria-label={label} className="forecast-report">
+    <h3>{label}</h3>
+    <p>Coverage only · {s.paired} of {s.n} scored forecasts matched a midpoint
+      across {s.clusters} event groups. {s.unmatched} unmatched.</p>
+    <p className="market-note">Comparison requires at least 100 scored forecasts,
+      30 paired event groups and a matching midpoint for at least 80% of forecasts.</p>
+  </section>;
   return <section aria-label={label} className="forecast-report">
     <h3>{label}</h3>
+    {test && s.comparison && <p>{s.comparison === "lower_error"
+      ? "Forecasts had lower error than the midpoint on this held-out sample. This does not predict returns."
+      : "The held-out evidence does not establish lower forecast error."}</p>}
     <p>{s.paired} of {s.n} scored forecasts had a matching midpoint in {s.clusters} event groups.
       {" "}{s.unmatched} unmatched. Lower Brier scores mean smaller probability errors.</p>
     <dl className="market-facts">
@@ -111,7 +127,7 @@ export function ForecastPanel() {
     setData(undefined);
     try {
       if (path) await request(path, body);
-      const split: Split = await request("/scores");
+      const split: Split = await request("/assessment/scores");
       if (!validSplit(split)) throw new Error();
       const rows: Forecast[] = (await request("")).forecasts;
       if (!Array.isArray(rows) || !rows.every(row => [row.provider, row.market_id, row.horizon, row.outcome]
@@ -164,7 +180,7 @@ export function ForecastPanel() {
             {" "}· {split.purged} purged · {split.test_count} held out</p>
           <p className="market-note">Frozen sample <code>{split.sha256}</code></p>
           <Report label="Training forecasts" scores={split.train} />
-          {split.state === "revealed" ? <Report label="Test forecasts" scores={split.test} /> :
+          {split.state === "revealed" ? <Report test label="Test forecasts" scores={split.test} /> :
             <div className="market-controls">
               <label><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} />
                 I have finished fitting. Revealing the test sample is permanent.</label>
