@@ -216,6 +216,22 @@ above the current stop — the engine never lowers a stop.
 - Does not lower a stop.
 - Does not sell more base than this pack's journal says it filled.
 
+## Paper exposure by capital pool
+
+Open **Run → Advanced → Paper exposure by capital pool** to compare available
+cash and the cost of open holdings. Refresh pools after a check or settlement.
+A spot venue shares one wallet across runs. USD and USDT on that wallet have
+separate rows. Each prediction run has a separate allocation. Kalshi uses USD
+and Polymarket uses pUSD. Even two USD allocations remain separate.
+
+Open cost is the original cost of the remaining quantity before fees. A closed
+position contributes no open cost. An event order can reserve cash before a
+fill. Its reservation reduces available cash only in the order's allocation.
+Unknown holdings stay unknown. A mismatch means recorded cash or holdings
+disagree with ledger evidence. Review the affected pool before relying on it.
+The authenticated local read is `GET /api/v1/paper/exposure`. It reports any
+unavailable source independently. No conversion rate or current price is implied.
+
 ## Entry freeze generation
 
 The authenticated local read at `GET /api/v1/operations/entry-freeze` reports

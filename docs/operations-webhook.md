@@ -79,3 +79,7 @@ If the reply is lost, refused or uncertain, check status before acting.
 403 indicates a denied request, 409 a conflicting freeze state or busy lock,
 429 a rate limit and 503 an unavailable service or write. A partial write
 can still leave a freeze engaged. Never automatically repeat a command.
+
+The signed freeze and a local paper loss check share the entry lock. If a
+loss freezes entries while a remote request is waiting, that request returns
+409. The original loss reason and generation stay in place.
