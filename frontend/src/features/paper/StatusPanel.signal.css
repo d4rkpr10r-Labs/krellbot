@@ -441,6 +441,14 @@
 }
 
 @media (max-width: 640px) {
+  /* The native radio itself must meet the touch target, even when a label wraps. */
+  .kbot-paper-status__stop-choice input[type="radio"] {
+    flex: 0 0 var(--control-height);
+    width: var(--control-height);
+    height: var(--control-height);
+    cursor: pointer;
+  }
+
   .kbot-paper-status__arm-row {
     grid-template-columns: minmax(0, 1fr);
   }
