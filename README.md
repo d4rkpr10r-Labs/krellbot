@@ -1,6 +1,9 @@
 # Krellbot
 
-Krellbot is a free, open-source workstation for testing spot crypto strategies and binary prediction markets on your computer. Load a strategy pack, replay candles to inspect its decisions, or arm the strategy with a simulated balance. The public release is paper-only. You can start with an included strategy and no exchange account.
+Krellbot is a free, open-source workstation for testing spot crypto strategies and binary prediction markets on your computer. The public release is paper-only. Both paths use simulated capital and need no exchange account or API key.
+
+- **[Crypto strategies](docs/getting-started.md#your-first-run)** — Start with a free strategy, replay candles to inspect its decisions, or arm it with a paper balance.
+- **[Prediction markets](docs/prediction-markets.md)** — Browse Kalshi or Polymarket, inspect YES/NO quotes and test your own forecast against available size and estimated fees.
 
 Site: https://krellbot.dev
 Docs: https://krellbot.dev/docs/
@@ -56,7 +59,7 @@ The site installer downloads a per-user, one-directory frozen release
 `%LOCALAPPDATA%\Krellbot\bin\krellbot.cmd` (Windows). Running `krellbot`
 with no arguments (or `krellbot ui --open` / `krellbot workstation --open`)
 starts the workstation on loopback and opens it in your default browser.
-Then [arm your first paper strategy](#arm-your-first-paper-strategy).
+Then [arm your first paper strategy](#arm-your-first-paper-strategy) or [try an event contract](#try-an-event-contract).
 
 **Signing status (this release):** HTTPS-pinned SHA-256 before extract.
 Published cuts stay an **unsigned prerelease** until owner signing
@@ -109,7 +112,9 @@ A research run is optional before arming. If you want an offline demonstration,
 [paper trading](docs/paper.md) documents the public repository pack/candle
 fixtures; demonstration fixture results are not market performance.
 
-You can also browse Kalshi and Polymarket from **More → Markets**, inspect executable YES and NO prices, and test a forecast with simulated capital. See [prediction markets](docs/prediction-markets.md).
+## Try an event contract
+
+Choose **Browse markets** on the welcome screen or **Prediction markets** in the header. The **More → Markets** route also works in earlier builds. Select a provider and contract, read the resolution rules, then choose **Paper trade this market** on an eligible contract. Follow the [prediction markets walkthrough](docs/prediction-markets.md) to review decisions, simulated fills and settlement.
 
 ## Private access from your Tailscale devices
 

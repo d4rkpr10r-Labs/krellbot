@@ -354,28 +354,46 @@
 /* ============ command form ============ */
 
 .kbot-rehearsal .kbot-rehearsal__commands {
-  gap: 12px;
+  gap: var(--space-3);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* Completion is announced to assistive technology. The state chip carries
+   the actual result, so "Settled" never looks like a trading outcome. */
+.kbot-rehearsal__command-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .kbot-rehearsal .kbot-rehearsal__actions {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
   min-width: 0;
 }
 
 .kbot-rehearsal .kbot-rehearsal__action {
-  min-height: 34px;
-  padding: 7px 13px;
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--panel, #18354a) 40%, var(--surface, #14222e));
+  background: transparent;
   border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-control, 7px);
+  border-radius: var(--radius-pill);
   color: var(--text, #e9f0f5);
   font-weight: 600;
-  font-size: var(--font-size-sm);
+  font-size: var(--control-font-size);
+}
+
+.kbot-rehearsal .kbot-rehearsal__action[data-tone="danger"] {
+  border-color: var(--danger-border);
+  color: var(--danger-text);
 }
 
 .kbot-rehearsal .kbot-rehearsal__action:hover:not(:disabled) {
@@ -430,7 +448,7 @@
   }
 
   .kbot-rehearsal .kbot-rehearsal__facts {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   /* Ordinary controls keep 44px touch targets on narrow screens. Same
@@ -442,11 +460,17 @@
 
   /* The command set stacks instead of overflowing. */
   .kbot-rehearsal .kbot-rehearsal__actions {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   /* Dense tables keep their internal scroll width on mobile. */
   .kbot-rehearsal .kbot-rehearsal__fills {
     min-width: 420px;
+  }
+}
+
+@media (max-width: 360px) {
+  .kbot-rehearsal .kbot-rehearsal__actions {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -196,13 +196,9 @@ export function ResearchDateWindow({
       className="kbot-research__date-window"
       data-testid="research-date-window"
     >
-      <h2 className="kbot-research__date-window-title">
-        UTC date/time window
-      </h2>
       <p className="kbot-research__date-window-note">
-        All fields are UTC. From and To are the inclusive bounds of the scored
-        window; the exact millisecond instants below are what the engine
-        receives. Holdout bounds are optional but must be set as a pair.
+        From and To are inclusive. To reserve a holdout, fill in both optional
+        UTC bounds. The first successful run locks them for this strategy and market.
       </p>
       <DateBoundField
         id="kbot-research-utc-from"

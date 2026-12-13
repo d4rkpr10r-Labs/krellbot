@@ -39,7 +39,7 @@
 
 .kbot-research__portfolio-heading {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--text);
 }
@@ -63,19 +63,19 @@
 }
 
 .kbot-research__portfolio-figures dt {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
 }
 
 .kbot-research__portfolio-figures dd {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   color: var(--text);
   overflow-wrap: anywhere;
 }
 
 .kbot-research__portfolio-attempts {
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text);
 }
 

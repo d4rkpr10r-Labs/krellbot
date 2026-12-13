@@ -24,7 +24,7 @@ export type View =
   | "operations"
   | "deployments";
 
-type NavItem = { id: View; label: string };
+type NavItem = { id: View; label: string; description?: string };
 
 /**
  * Primary strip — Krell (M38.16) first, then core destinations plus
@@ -41,11 +41,11 @@ export const PRIMARY_VIEWS: ReadonlyArray<NavItem> = [
 
 /** Overflow under More — power destinations; route ids unchanged. */
 export const MORE_VIEWS: ReadonlyArray<NavItem> = [
-  { id: "research", label: "Research" },
-  { id: "markets", label: "Markets" },
-  { id: "studio", label: "Strategy studio" },
-  { id: "operations", label: "Operations" },
-  { id: "deployments", label: "Deploy" },
+  { id: "research", label: "Research", description: "Backtest crypto strategies and replay candles" },
+  { id: "markets", label: "Markets", description: "Prediction markets on Kalshi and Polymarket" },
+  { id: "studio", label: "Strategy studio", description: "Edit strategy rules as a graph" },
+  { id: "operations", label: "Operations", description: "Manage alerts, the scheduler and running strategies" },
+  { id: "deployments", label: "Deploy", description: "Check deployment requirements and limits" },
 ];
 
 const INDICATOR_HEIGHT = 2;
@@ -305,18 +305,14 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
     const update = (): void => markStripEdges(strip);
     update();
     strip.addEventListener("scroll", update, { passive: true });
-    const observer =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
-    observer?.observe(strip);
     return () => {
       strip.removeEventListener("scroll", update);
-      observer?.disconnect();
     };
   }, []);
 
   // The current tab shows in full in a sideways-scrolling strip, however
   // the view was reached (a click, a link, the palette), and again once the
-  // bundled fonts have set the tabs' final widths.
+  // bundled fonts have set the tabs' final widths or the strip resizes.
   useEffect(() => {
     let cancelled = false;
     const reveal = (): void => {
@@ -332,12 +328,16 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
       }
     };
     reveal();
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
+    if (stripRef.current) observer?.observe(stripRef.current);
     const fonts = typeof document === "undefined" ? undefined : document.fonts;
     if (fonts && typeof fonts.ready?.then === "function") {
       void fonts.ready.then(reveal);
     }
     return () => {
       cancelled = true;
+      observer?.disconnect();
     };
   }, [active, activeInMore]);
 
@@ -369,6 +369,25 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
     target: FocusTarget,
   ): void => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return;
+    }
+    // A vertical menu supports conventional Up/Down traversal without
+    // activating a view (or starting a data read) until Enter or Space.
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const direction = event.key === "ArrowDown" ? 1 : -1;
+      const count = MORE_VIEWS.length;
+      const index = target.kind === "more"
+        ? (direction === 1 ? 0 : count - 1)
+        : MORE_VIEWS.findIndex((view) => view.id === target.id);
+      if (index < 0) return;
+      event.preventDefault();
+      const next = MORE_VIEWS[target.kind === "more" ? index : (index + direction + count) % count];
+      if (!moreOpen) {
+        focusOnOpenRef.current = next.id;
+        setMoreOpen(true);
+      } else {
+        focusNavTarget(navRef.current, { kind: "view", id: next.id });
+      }
       return;
     }
     const index = focusOrder.findIndex((entry) =>
@@ -421,6 +440,8 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
         key={view.id}
         type="button"
         data-view={view.id}
+        title={view.description}
+        aria-description={view.description}
         className={
           "kbot-nav__item kbot-shell__nav-item" +
           (isActive
@@ -483,6 +504,7 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
             (activeInMore ? " kbot-nav__more-toggle--current" : "")
           }
           aria-expanded={moreOpen}
+          aria-description="Use the up and down arrows to explore more destinations"
           aria-controls={moreBodyId}
           aria-current={activeInMore ? "true" : undefined}
           data-testid="kbot-nav-more-toggle"
@@ -511,7 +533,9 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
             handleMoreBlur(event);
           }}
         >
-          More
+          More<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.7" />
+          </svg>
         </button>
       </div>
       <div

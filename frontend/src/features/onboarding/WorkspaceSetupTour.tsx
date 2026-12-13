@@ -71,38 +71,41 @@ type Copy = {
 
 const COPY: Record<WorkspaceSetupTourStepId, Copy> = {
   workspace: {
-    title: "Paper mode on this computer",
+    title: "Paper mode for crypto and prediction markets",
     // The paper-only build's words; the card shows the release copy's.
     body: releaseCopy(true).tourWorkspaceBody,
   },
   keys: {
-    title: "Exchange keys, if you want them",
-    body: "Trade-only keys live in Settings and stay in the local keyring on this computer. Paper simulation does not need keys.",
+    title: "Exchange keys are optional",
+    body: "Try crypto strategies or browse Kalshi and Polymarket without a key. Settings stores any keys you add in this computer’s keyring.",
   },
   strategy: {
-    title: "Strategy and pretend balance",
-    body: "Pick or swap a free starter and set the pretend paper balance. That cash never leaves this computer.",
+    title: "Strategy and simulated balance",
+    body: "Choose a free crypto strategy and set its starting balance. This money exists only in the simulation.",
   },
   run: {
-    title: "Check the paper simulation",
-    body: "Start the paper run if it is not going yet. When it is running, free pretend cash and pause or stop sit on this control.",
+    title: "Start your paper run",
+    body: "Review the strategy and balance before you start. Run shows market checks, available cash and simulated fills.",
   },
 };
 
 const RUNNING_STRATEGY_COPY: Copy = {
-  title: "Active strategy and pretend balance",
-  body: "Your paper strategy and pretend balance sit here in Run. That cash never leaves this computer.",
+  title: "Your strategy and simulated balance",
+  body: "Run shows which strategy is armed and how much simulated cash is available.",
 };
 
 const RUNNING_COPY: Copy = {
-  title: "Your paper simulation is running",
-  body: "This active paper run is simulating on your computer. Free pretend cash sits with the position. Pause new buys or stop the run from here.",
+  title: "Follow your paper run",
+  body: "Check the run status to see whether automatic checks are on. You can pause new buys or stop the run here.",
 };
 
 function targetIds(stepId: WorkspaceSetupTourStepId): readonly string[] {
   if (stepId === "workspace") {
     return [
-      "app-home-active-paper",
+      // On a phone the full pair can exceed the space above the sheet.
+      ...(viewportSize().width <= SETUP_TOUR_SHEET_MAX_WIDTH
+        ? ["app-home-active-paper", "app-home-paths"]
+        : ["app-home-paths", "app-home-active-paper"]),
       "app-home-first-viewport",
       "kbot-status-strip",
     ];
@@ -116,6 +119,7 @@ function targetIds(stepId: WorkspaceSetupTourStepId): readonly string[] {
       "paper-arm-revision",
       "paper-arm-empty",
       "paper-status-empty",
+      "paper-status-identity",
       "paper-status-pack",
       "paper-position",
       "paper-arm-form",
@@ -284,6 +288,10 @@ function placementSignature(
     round(placement.card.width),
     round(placement.card.height),
     placement.mode,
+    // Scrolling a docked page moves the target but leaves the card fixed.
+    placement.spotlight
+      ? Object.values(placement.spotlight).map(round).join(",")
+      : "",
     placement.arrow
       ? [
           round(placement.arrow.x1),
@@ -310,6 +318,7 @@ export function WorkspaceSetupTour({
   const titleId = useId();
   const markerId = useId().replace(/:/g, "");
   const cardRef = useRef<HTMLElement | null>(null);
+  const floatingSize = useRef<{ step: WorkspaceSetupTourStepId; height: number } | null>(null);
   const scrolledFor = useRef<string | null>(null);
   const [anchorId, setAnchorId] = useState<string | null>(null);
   const [running, setRunning] = useState(paperArmed);
@@ -397,10 +406,19 @@ export function WorkspaceSetupTour({
       const fresh = findAnchor(stepId);
       const measured = cardRef.current?.getBoundingClientRect().height ?? 0;
       const height = measured > 40 ? measured : 220;
+      // Checking a floating position with the shorter, full-width sheet's
+      // height can cause the two layouts to alternate indefinitely.
+      if (!sheetRoom && measured > 40) {
+        floatingSize.current = { step: stepId, height };
+      }
+      const floatingHeight = floatingSize.current?.step === stepId
+        ? floatingSize.current.height
+        : 220;
       const next = placeSetupTourCallout({
         viewport,
         target: fresh?.box ?? null,
-        card: { width, height },
+        card: { width, height: floatingHeight },
+        sheetHeight: height,
         blocked: blockedBoxes(fresh?.element ?? null),
         avoid: avoidBoxes(fresh?.element ?? null),
         forbidden: forbiddenBoxes(fresh?.element ?? null, cardRef.current),

@@ -1,8 +1,9 @@
 # Getting started
 
 Krellbot is free and runs on your computer. It does not hold your money. The
-public release is paper-only: it places no live orders. You can start with an
-included strategy and no exchange account.
+public release is paper-only and places no live orders. Try a free crypto
+strategy or test a forecast on Kalshi or Polymarket.
+Neither path requires an exchange account or API key.
 
 ## Install
 
@@ -62,7 +63,12 @@ unchanged and save the exact error message for a [bug report](#report-a-bug).
 
 ## Your first run
 
-On a fresh install the first-run wizard opens. It has five short steps:
+On a fresh install, choose where to start. **Browse markets** takes you
+straight to [prediction markets](#try-a-prediction-market). It saves no
+crypto strategy and starts no run. You can always choose **Workspace** to
+start a crypto strategy later.
+
+The **Crypto strategies** path takes five steps.
 
 1. **Welcome.** Press **Let's go**. If you want Krell now, choose **Meet Krell
    (connect your AI)** instead. You can also do that later.
@@ -73,6 +79,7 @@ On a fresh install the first-run wizard opens. It has five short steps:
 4. **Check the status.** An armed run means the setup was saved. Press
    **Looks good**.
 5. **You're set.** Press **Open Krellbot** to reach your workspace.
+   **Show me around** starts an optional tour.
 
 You need no exchange account, key or license for any of this.
 
@@ -116,7 +123,20 @@ Guided uses the same paper engine as Advanced. Your choice is remembered.
 
 ## Try a prediction market
 
-Choose **More → Markets** to browse Kalshi or Polymarket without an exchange account. Open a contract to see its rules, prices and available size. You can enter a dated forecast and test it with simulated capital, or replay a recording locally. [Prediction markets walkthrough](prediction-markets.md)
+1. Choose **Browse markets** on first launch or **Prediction markets** in
+   the workstation header. **More → Markets** also works. In older builds,
+   use **Let’s go → Skip setup** to reach the workstation first.
+2. Choose **Kalshi** or **Polymarket**. Open a contract and read its
+   resolution rules. Compare the YES and NO quotes, available size and
+   time of the last update.
+3. On an eligible open contract choose **Paper trade this market → Enter a
+   forecast**. Enter your probability of YES as a decimal, its source and
+   timing. Set the paper balance, order limit and minimum edge.
+4. Choose **Start paper run**. Expand **Prediction paper runs** here or
+   under **Run** to check the decision, simulated fills and settlement.
+
+See the [prediction markets walkthrough](prediction-markets.md) for
+examples of when a run waits for more data and how to replay a recording.
 
 ## Arm a paper strategy
 
