@@ -84,6 +84,8 @@ class RuleReview:
             if len(raw) > 1024:
                 raise ValueError
             item = json.loads(raw)
+            if raw != _canonical(item):
+                raise ValueError
             if not isinstance(item, dict) or set(item) != {"decision", "sha256", "reviewed_ms", "check"}:
                 raise ValueError
             check = item.pop("check")
