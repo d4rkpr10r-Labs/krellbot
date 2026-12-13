@@ -100,7 +100,7 @@ def validate(output):
         raise ValueError("Incomplete public tape report")
     machine_hash = digest(output["machine"])
     for sample, row in enumerate(runs):
-        if row.get("sample") != sample:
+        if type(row.get("sample")) is not int or row["sample"] != sample:
             raise ValueError("Unexpected sample order")
         if type(row.get("engine_ns")) is not int or row["engine_ns"] < 0:
             raise ValueError("Invalid engine_ns")

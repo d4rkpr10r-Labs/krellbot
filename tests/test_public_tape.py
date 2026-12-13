@@ -94,3 +94,10 @@ def test_unversioned_or_unidentified_tape_result_is_not_evidence():
     for key, value in (("format", "unknown"), ("revision", ""), ("machine", {})):
         with pytest.raises(ValueError):
             validate(dict(output, **{key: value}))
+
+
+def test_boolean_is_not_a_sample_ordinal():
+    output = report("fixture", clock=iter(range(60)).__next__)
+    output["runs"][0]["sample"] = False
+    with pytest.raises(ValueError, match="sample order"):
+        validate(output)
