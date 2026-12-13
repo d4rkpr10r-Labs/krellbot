@@ -74,3 +74,118 @@ def test_authorized_get_serializes_published_result_without_deep_copy(home, monk
     first["trace"].clear()
     assert _get(app, route, headers) == (200, stored)
     assert snapshots == []
+
+
+def test_cost_scenarios_reread_csv_but_do_not_reparse_or_reevaluate_identical_inputs(home, monkeypatch):
+    from pathlib import Path
+
+    from krellbot.application import research
+    from krellbot.backtest import engine
+
+    request = _request(home, ENTRY_CANDLE_STOP_BARS, starting_cash=Decimal("10030.02"), fee_bps=10, slippage_bps=20)
+    service = ResearchService(home)
+    reads = []
+    parses = []
+    evaluations = []
+    original = (Path.read_bytes, research.parse_csv_with_counts, engine.run_series)
+
+    def read(path):
+        if path == request.dataset_csv:
+            reads.append(path)
+        return original[0](path)
+
+    def parse(body):
+        parses.append(body)
+        return original[1](body)
+
+    def evaluate(pack, bars):
+        evaluations.append(pack)
+        return original[2](pack, bars)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.setattr(research, "parse_csv_with_counts", parse)
+    monkeypatch.setattr(engine, "run_series", evaluate)
+    first = service.run_with_cost_reruns(request)
+    assert first.ok
+    assert len(reads) == 3 and len(parses) == len(evaluations) == 1
+    second = service.run_with_cost_reruns(request)
+    assert second == first
+    assert len(reads) == 6 and len(parses) == len(evaluations) == 2
+
+
+def test_a_mid_run_dataset_change_invalidates_costs_and_cannot_reuse_decisions(home, monkeypatch):
+    from krellbot.application.research import PHASE_BACKTEST
+    from krellbot.backtest import engine
+
+    request = _request(home, ENTRY_CANDLE_STOP_BARS, starting_cash=Decimal("10030.02"), fee_bps=10, slippage_bps=20)
+    evaluations = []
+    build = engine.run_series
+
+    def evaluate(pack, bars):
+        evaluations.append(len(bars))
+        return build(pack, bars)
+
+    def change(phase, _):
+        if phase == PHASE_BACKTEST:
+            raw = request.dataset_csv.read_bytes()
+            request.dataset_csv.write_bytes(b"\n".join(raw.splitlines()[:-1]) + b"\n")
+
+    monkeypatch.setattr(engine, "run_series", evaluate)
+    result = ResearchService(home, checkpoint=change).run_with_cost_reruns(request)
+    assert result.ok and result.costs["gross_return_pct"] is None and result.costs["stressed"]["return_pct"] is None
+    assert evaluations[1] == evaluations[0] - 1
+
+
+def test_cost_scope_keeps_public_runner_contract_and_ends_on_failure(home, monkeypatch):
+    from krellbot.application import research
+
+    service = ResearchService(home)
+    request = _request(home, ENTRY_CANDLE_STOP_BARS, starting_cash=Decimal("10030.02"), fee_bps=10, slippage_bps=20)
+    original = service.run
+
+    def wrapped(received):
+        assert received is request
+        assert original(received).ok
+        raise RuntimeError("cancelled")
+
+    monkeypatch.setattr(service, "run", wrapped)
+    with pytest.raises(RuntimeError, match="cancelled"):
+        service.run_with_cost_reruns(request)
+    assert research._cost_scope.get() is None
+    assert original(request).ok
+
+
+def test_initial_population_is_preserved_as_a_failed_attempt():
+    import json
+
+    from bench.runner import ROOT, summary, verify
+
+    initial = json.loads((ROOT / "bench/history/cad0f36.json").read_bytes())
+    control = json.loads((ROOT / "bench/baseline.json").read_bytes())
+    assert initial["revision"] == "cad0f3628edc1fb4b65af16da63750559adeaca4"
+    assert len(initial["runs"]) == 60 and initial["summary"] == summary(initial["runs"])
+    assert initial["summary"]["cold"]["p95_detail_ms"] == 316
+    with pytest.raises(ValueError, match="cold detail p95"):
+        verify(initial, control)
+
+
+def test_measured_indexed_workstation_matches_control_and_beats_both_targets():
+    import json
+    from math import isfinite
+
+    from bench.runner import ROOT, summary, verify
+
+    control = json.loads((ROOT / "bench/baseline.json").read_bytes())
+    candidate = json.loads((ROOT / "bench/candidate.json").read_bytes())
+    stages = json.loads((ROOT / "bench/stages-smoke.json").read_bytes())["runs"][0]["stages_ms"]
+    assert candidate["revision"] == "2f5530cf0b73108e38ff507c97cfc76dd83073fe"
+    assert candidate["summary"] == summary(candidate["runs"])
+    assert len(candidate["runs"]) == 60
+    for run in candidate["runs"]:
+        assert run["node"] == candidate["machine"]["node"]
+        assert run["browser"] == candidate["machine"]["chromium"]
+        assert run["stages_ms"].keys() == stages.keys()
+        assert all(type(d) in (int, float) and isfinite(d) and d >= 0 for d in run["stages_ms"].values())
+        assert abs(sum(run["stages_ms"].values()) - run["first_summary_ms"]) <= 0.01
+        assert 0 < run["first_summary_ms"] <= run["run_ms"]
+    verify(candidate, control)
