@@ -28,12 +28,18 @@ function decimal(x: Value, min = 0) {
   return typeof x === "string" && /^-?\d+(\.\d+)?$/.test(x) && Number(x) >= min && Number(x) <= 1;
 }
 
-function validScores(s: Scores) {
+function validScores(s: Scores, test = false) {
   const metric = (x: Value, n: number, min = 0) => n ? decimal(x, min) : x === null;
   const coverage = s && [s.n, s.paired, s.clusters, s.unmatched].every(count) &&
     s.paired + s.unmatched === s.n && s.clusters <= s.paired &&
     (s.clusters === 0) === (s.paired === 0);
   if (!coverage || s.coverage_only === true) return coverage;
+  if (s.comparison !== undefined) {
+    if (!test || s.n < 100 || s.clusters < 30 || 5 * s.paired < 4 * s.n) return false;
+    if (s.comparison !== "inconclusive" && !(s.comparison === "lower_error" &&
+      Number(s.interval?.[0]) > 0 && Number(s.difference) > 0 &&
+      Number(s.midpoint_brier) > Number(s.paired_brier))) return false;
+  }
   return metric(s.brier, s.n) &&
     metric(s.paired_brier, s.paired) && metric(s.midpoint_brier, s.paired) &&
     metric(s.difference, s.paired, -1) &&
@@ -51,7 +57,7 @@ function validSplit(s: Split) {
   return s.state === "unlocked" || ((s.state === "locked" || s.state === "revealed") &&
     /^[0-9a-f]{64}$/.test(s.sha256) && [s.test_count, s.purged, s.cutoff_ms, s.embargo_ms].every(count) &&
     s.cutoff_ms > s.embargo_ms && s.cutoff_ms <= 8.64e15 && validScores(s.train) &&
-    (s.state === "locked" || (validScores(s.test) && s.test.n === s.test_count)));
+    (s.state === "locked" || (validScores(s.test, true) && s.test.n === s.test_count)));
 }
 
 const number = new Intl.NumberFormat("en", { maximumSignificantDigits: 5 });

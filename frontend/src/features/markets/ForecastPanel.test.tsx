@@ -109,3 +109,13 @@ it("requests coverage-gated reports and shows no skill metrics for sparse events
   expect(region.textContent).not.toMatch(/Brier|0\.065|0\.185|skill|advantage|lower error|interval/i);
   expect(screen.queryByRole("table")).toBeNull();
 });
+
+it("rejects a claimed improvement on insufficient or inconclusive held-out evidence", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url:string) => Response.json(url.endsWith("/scores")
+    ? {state:"revealed", sha256:"e".repeat(64), test_count:3, purged:4, cutoff_ms:1000, embargo_ms:0,
+        train:scores, test:{...scores, comparison:"lower_error"}} : {forecasts:[]})));
+  render(<ForecastPanel />);
+  fireEvent.click(screen.getByRole("button",{name:"Forecast evaluation"}));
+  expect((await screen.findByRole("alert")).textContent).toContain("unavailable");
+  expect(document.body.textContent).not.toContain("had lower error");
+});
