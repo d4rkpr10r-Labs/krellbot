@@ -17,6 +17,8 @@ def test_operations_summary_and_stream_require_a_session_and_matching_origin(tmp
 
 def test_last_checks_and_two_slot_rotation_match_scheduler_without_remote_reads(tmp_path, monkeypatch):
     import json
+    import sqlite3
+    from contextlib import closing
 
     from krellbot.application import prediction_runs
     from krellbot.service import supervise
@@ -43,6 +45,13 @@ def test_last_checks_and_two_slot_rotation_match_scheduler_without_remote_reads(
     assert [r["next_ms"] for r in data["events"]] == [3660000, 3660000, 7260000, None]
     assert all(r["last_ms"] is None for r in data["events"])
     assert data["events"][-1]["health"] == "paused"
+    app.state.krellbot.clock = lambda: 3610.456
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
+        db.execute("UPDATE prediction_runs SET payload=json_set(payload, '$.last_check_ms', 3610123)")
+        db.commit()
+    fresh = call(app, BASE, headers)[2]
+    assert fresh["events"][0]["last_ms"] == 3610123
+    assert fresh["events"][0]["next_ms"] == 3660000
     (tmp_path / "run" / "prediction-runs.enabled").unlink()
     assert call(app, BASE, headers)[2]["events"] is None
     text = json.dumps(data)

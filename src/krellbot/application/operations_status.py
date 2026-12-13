@@ -135,15 +135,15 @@ def _events(home, now_ms, first, period, capacity):
     return read_sqlite_snapshot(store.path, project, missing=None)
 
 
-def snapshot(home, *, now, scheduler):
+def snapshot(home, *, now_ms, scheduler):
     enabled = (scheduler or {}).get("enabled")
-    first = venue_capabilities._next_tick(now, scheduler) * 1000 if enabled is True else None
+    first = venue_capabilities._next_tick(now_ms // 1000, scheduler) * 1000 if enabled is True else None
     period = TICK_PERIOD_SECONDS * 1000
     capacity = prediction_runs.MAX_SCHEDULED_RUNS
     offline = markets.prediction_offline()
     result = {
         "schema_version": 1,
-        "as_of_ms": now * 1000,
+        "as_of_ms": now_ms,
         "schedule": {
             "enabled": enabled,
             "installed": (scheduler or {}).get("installed"),
@@ -155,8 +155,8 @@ def snapshot(home, *, now, scheduler):
         },
     }
     for domain, project in (
-        ("spot", lambda: _spots(home, now, first)),
-        ("events", lambda: _events(home, now * 1000, None if offline else first, period, capacity)),
+        ("spot", lambda: _spots(home, now_ms / 1000, first)),
+        ("events", lambda: _events(home, now_ms, None if offline else first, period, capacity)),
     ):
         try:
             result[domain] = project()

@@ -48,7 +48,8 @@ def register(app: FastAPI):
                     )
                 except (ValueError, RuntimeError, OSError):
                     scheduler = None
-                cached = operations_status.snapshot(state.home, now=now, scheduler=scheduler)
+                now_ms = int((state.clock or time.time)() * 1000)
+                cached = operations_status.snapshot(state.home, now_ms=now_ms, scheduler=scheduler)
                 checked = time.monotonic()
             return {**cached, "frozen": live_gate.kill_state(state.home).engaged}
 
