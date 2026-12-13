@@ -212,7 +212,7 @@ contracts and failures before book lookup are outside this report.
 
 REST remains the default. With `--book-mode compare` each due book also
 probes streaming under the configured budgets and archives only the REST
-result. A probe adds a subscription. Missing readings count as unknown.
+result. A spot probe adds one subscription per budgeted watch. Missing readings count as unknown.
 Use `--book-mode auto` to follow the displayed choice. Stream qualification
 requires 30 fresh paired readings within one day and lower streaming p95.
 The paired p95 columns use only the qualifying sample. A fallback resets
