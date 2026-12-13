@@ -10,7 +10,7 @@ import { scheduledSummary } from "./scheduledSummary";
 import "./RunSummary.css";
 
 type Market = { venue: string; pair: string };
-type Summary = { market: string; trigger: string; size: string; loss: string; blocks: string };
+type Summary = { market: string; trigger: string; size: string; loss: string; blocks: string; scheduled?: boolean };
 const unavailable: Summary = {
   market: "Unknown", trigger: "Unknown", size: "Unknown", loss: "Unknown",
   blocks: "The rules could not be verified. Check this saved revision and its market before starting.",
@@ -26,6 +26,17 @@ function SummaryRows({ summary }: { summary: Summary }) {
       <div><dt>Maximum loss</dt><dd>{summary.loss}</dd></div>
       <div><dt>What can block a trade</dt><dd>{summary.blocks}</dd></div>
     </dl>
+    {summary.scheduled && (
+      <details>
+        <summary>What changes if I keep an open position?</summary>
+        <p>The new interval uses the original schedule start. The first fill still starts the exit clock.
+          The average buy price and completed sales carry over when the records agree.
+          After a partial sale, you cannot add to that position until it is closed.
+          Any waiting bid is cancelled.</p>
+        <p>Missing or conflicting records can block buys and any timed or profit exit that needs them.
+          Review the recorded fills and protection before continuing.</p>
+      </details>
+    )}
   </section>;
 }
 

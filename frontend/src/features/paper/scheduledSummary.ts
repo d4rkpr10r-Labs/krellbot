@@ -95,11 +95,13 @@ export function scheduledSummary(plan: unknown, market: string, entryRule: strin
     orders.length > 1 ? "Split across successive buys, " + split : "One market buy per cycle.";
   return {
     market,
+    scheduled: true,
     trigger: "Check " + cadence + " for a buy when " + entryRule + (hasLimit ? " The order sequence is " + split : "") +
       (resting ? " A resting limit can fill on later closes between scheduled checks, even if the buy signal fades." : "") +
       " Sell when " + exitRule + salesText + (age ? " Seek an exit " + bars(age) + " after the first fill." : ""),
     size: "Up to " + budget.installment_quote + " quote units per cycle, including fees. " + sizing +
-      " Total budget " + budget.cap_quote + " quote units, " + allocation + ".",
+      " Total budget " + budget.cap_quote + " quote units, " + allocation + "." +
+      " Starting flat gives you a fresh budget. If you keep an open position, earlier purchases count against the lower of the old and new caps.",
     loss: "You can lose all the money spent on new buys, including fees. " +
       "That can reach the whole paper balance only if both caps allow it. " + stop +
       " cannot guarantee the sale price." +

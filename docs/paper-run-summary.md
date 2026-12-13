@@ -37,6 +37,20 @@ still fill on a later close at a modeled price of 10 or less, through the
 second bar after placement. An unfilled bid then expires. The six-bar exit
 clock begins at the first fill, independently of the bid deadline.
 
+### Keeping an open position
+
+Open **What changes if I keep an open position?** before starting a revised
+schedule. If 50 has already been allocated against a cap of 60, raising
+the cap to 100 leaves at most 10 for the same position. Lowering it to 30
+leaves no budget for buys. Starting a new schedule when flat gives it a
+fresh budget.
+
+A new duration counts from the verified first fill. A partial profit sale
+prevents further additions until the position closes. A waiting bid does
+not transfer. If the original timing or purchase evidence is missing, the
+workstation holds actions that need those facts. Look at the recorded
+fills, protective stop and any refusal reasons before continuing.
+
 ## Kalshi and Polymarket
 
 Edit the forecast, minimum edge or order limit to see the manual preview
