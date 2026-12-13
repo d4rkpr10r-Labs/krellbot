@@ -1,3 +1,4 @@
+import { SpotRecorder } from "./SpotRecorder";
 import { useEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { readJson } from "../markets/client";
@@ -157,6 +158,7 @@ function SpotBookPreview() {
           </p>
         </div>
       )}
+      <SpotRecorder venue={venue} pair={pair} />
     </>
   );
 }
