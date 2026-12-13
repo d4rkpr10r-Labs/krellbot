@@ -1212,7 +1212,8 @@ function ArmDiffConfirm({
   const effectId = useId();
   const stopId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
-  // Start is disabled. Move focus to the question before it first appears.
+  // Move focus before paint so the newly disabled Start never leaves
+  // keyboard users on the document body while the question is visible.
   useLayoutEffect(() => {
     headingRef.current?.focus();
   }, []);
