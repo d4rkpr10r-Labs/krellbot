@@ -381,9 +381,15 @@ export function WorkspaceSetupTour({
         const clearance = Math.ceil(headerBottom + 72);
         const scrollKey = `${stepId}:${anchor.id}`;
         const rect = anchor.element.getBoundingClientRect();
+        // The empty strategy prompt and its action are separate siblings.
+        // Keep both above the sheet even when the prompt alone would fit.
+        const action = anchor.id === "paper-arm-empty" ? anchor.element.nextElementSibling : null;
+        const bottom = action?.matches("button")
+          ? Math.max(rect.bottom, action.getBoundingClientRect().bottom)
+          : rect.bottom;
         const inBand =
           rect.top >= clearance - 4 &&
-          rect.bottom <= viewport.height - sheetRoom - 16 &&
+          bottom <= viewport.height - sheetRoom - 16 &&
           rect.left >= -1 &&
           rect.right <= viewport.width + 1;
         anchor.element.style.scrollMarginTop = `${clearance}px`;
