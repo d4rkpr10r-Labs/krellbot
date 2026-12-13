@@ -13,8 +13,15 @@ class ObservationStore:
     def exists(home: Path) -> bool:
         return (home / "markets" / "observations-v1.sqlite3").is_file()
 
-    def __init__(self, home: Path):
+    def __init__(self, home: Path, *, read_only=False):
         self.path = home / "markets" / "observations-v1.sqlite3"
+        self.read_only = read_only
+        if self.path.exists() or read_only:
+            with closing(self._connect(read_only=True)) as conn:
+                conn.execute(
+                    "SELECT sequence, observed_ms, next_due_ms, expires_ms, rules_digest, gap, sample FROM observation_v1 LIMIT 0"
+                )
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS observation_v1 (
@@ -25,8 +32,11 @@ class ObservationStore:
                 UNIQUE(provider,market_id,observed_ms)
             ) WITHOUT ROWID""")
 
-    def _connect(self):
-        conn = sqlite3.connect(self.path)
+    def _connect(self, *, read_only=False):
+        if read_only or self.read_only:
+            conn = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)
+        else:
+            conn = sqlite3.connect(self.path)
         conn.row_factory = sqlite3.Row
         return conn
 
