@@ -7,7 +7,7 @@ import re
 import time
 from decimal import Context, Decimal, localcontext
 
-from krellbot.application import global_loss, live_gate
+from krellbot.application import basket, global_loss, live_gate
 from krellbot.application.research_portfolio import market_identity
 from krellbot.application.strategy import StrategyDraftService
 from krellbot.backtest.receipt import pack_sha256 as digest
@@ -36,6 +36,8 @@ def _load(path):
 
 
 def _frames(tape):
+    if "series" in tape:
+        return next(iter(tape["series"].values()), [])
     return tape["frames"]
 
 
@@ -47,23 +49,69 @@ def _append(tape, obs):
     if not isinstance(obs, dict) or set(obs) != set(tape) - {"cash", "fee_bps"}:
         raise ValueError("one new observation required")
     for key in ("venue", "timeframe", "pair"):
-        if tape[key] != obs[key]:
+        if tape.get(key) != obs.get(key):
             raise ValueError("market changed")
-    if not isinstance(obs["frames"], list) or len(obs["frames"]) != 1:
+    if "series" in tape:
+        if not isinstance(obs["series"], dict) or set(tape["series"]) != set(obs["series"]):
+            raise ValueError("basket changed")
+        for pair, bars in tape["series"].items():
+            _extend(bars, obs["series"][pair])
+    else:
+        _extend(tape["frames"], obs["frames"])
+
+
+def _extend(rows, new):
+    if not isinstance(new, list) or len(new) != 1:
         raise ValueError("single bar required")
-    tape["frames"].extend(obs["frames"])
+    rows.extend(new)
 
 
 def _run(row):
     tape = row["tape"]
     with localcontext(Context(prec=60)):
-        result = _replay(row["pack"], tape, blocked=set(row["blocked"]), close_at=row["close_at"])
+        run = basket._simulate if "basket" in row["pack"]["execution"] else _replay
+        result = run(row["pack"], tape, blocked=set(row["blocked"]), close_at=row["close_at"])
     result["mode"] = "forward_paper"
     return result
 
 
+def _basket_account(tape, result):
+    # Average execution cost excludes fees. Net cash accounts for them once.
+    bases = {}
+    quantities = {}
+    for fill in result["fills"]:
+        symbol, qty = fill["symbol"], Decimal(fill["qty"])
+        if fill["side"] == "buy":
+            bases[symbol] = bases.get(symbol, 0) + qty * Decimal(fill["price"])
+            quantities[symbol] = quantities.get(symbol, 0) + qty
+        else:
+            remaining = quantities[symbol] - qty
+            bases[symbol] = bases[symbol] * remaining / quantities[symbol]
+            quantities[symbol] = remaining
+    positions = []
+    for pair, rows in sorted(tape["series"].items()):
+        base, _ = market_identity(tape["venue"], pair)
+        if qty := quantities.get(base):
+            positions.append(
+                {
+                    "market": pair,
+                    "side": base,
+                    "quantity": format(qty, "f"),
+                    "price": rows[-1]["close"],
+                    "cost_basis": format(bases[base], "f"),
+                }
+            )
+    # Bound recurring average prices before addition in the exact loss projection.
+    with localcontext(Context(prec=60)):
+        basis = sum(bases.values(), Decimal(0))
+    cash = Decimal(result["cash"])
+    return result["quote"], positions, basis, cash + basis - Decimal(tape["cash"]), Decimal(result["equity"]) - cash
+
+
 def _account(row):
     tape, result = row["tape"], row["result"]
+    if "weights" in result:
+        return _basket_account(tape, result)
     base, quote = market_identity(tape["venue"], tape["pair"])
     qty = sum(Decimal(level["held"]) for level in result["levels"])
     realized = sum(Decimal(level["realized"]) for level in result["levels"])
@@ -79,10 +127,11 @@ def _pool(row):
     with localcontext(Context(prec=128)):
         quote, positions, cost, realized, value = _account(row)
         for position in positions:
-            position.update(owner=row["pack"]["id"], status="open", cost_basis=None)
+            position.update(owner=row["pack"]["id"], status="open")
+            position.setdefault("cost_basis", format(cost, "f"))
         cash = row["result"]["cash"]
         return {
-            "pool_id": "forward:grid:" + revision,
+            "pool_id": "forward:" + ("basket" if "series" in tape else "grid") + ":" + revision,
             "venue": tape["venue"],
             "currency": quote,
             "cash": cash,
@@ -177,6 +226,7 @@ def command(home, revision, body, snapshot):
             tape = body["observation"]
             if (
                 not isinstance(tape, dict)
+                or "frozen_ms" in tape
                 or len(_frames(tape)) > 2048
                 or not _close_ms(tape) <= now < _close_ms(tape) + TF_MS[tape["timeframe"]]
             ):
