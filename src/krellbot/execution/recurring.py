@@ -59,22 +59,41 @@ class Installment:
         }
 
 
-def previous_installment(wallet: dict, records: list[dict], arm_id: str) -> dict:
+def previous_installment(wallet: dict, records: list[dict], armed) -> dict:
     """The wallet owns committed spending. The journal advances the clock on skipped slots."""
-    previous = dict(wallet.get(arm_id, {}))
+    previous = dict(wallet.get(armed.arm_id, {}))
+    committed = previous.get("bar_ms", -1)
     for tick in reversed(records):
         detail = tick.get("detail")
         if tick.get("kind") != "tick" or not isinstance(detail, dict) or detail.get("mode") != "paper":
             continue
         slot = detail.get("installment")
-        if not isinstance(slot, dict) or slot.get("arm_id") != arm_id:
+        if (
+            not isinstance(slot, dict)
+            or slot.get("arm_id") != armed.arm_id
+            or tick.get("venue") != armed.venue
+            or tick.get("pack") != armed.pack_id
+            or detail.get("pair") != armed.pair
+        ):
             continue
+        if slot["bar_ms"] <= committed:
+            break
         if slot["bar_ms"] > previous.get("bar_ms", -1):
             previous.setdefault("anchor_ms", slot["anchor_ms"])
             previous["bar_ms"] = slot["bar_ms"]
             if "ladder" in previous and "ladder" in slot:
                 previous["ladder"] = {**previous["ladder"], "peak": slot["ladder"]["peak"]}
-        break
+        # A protective repair can occur between buys. Trust its journaled
+        # identity only when the repair and its own receipt agree.
+        if (
+            detail.get("no_double_order") is True
+            and detail.get("entry_coid")
+            and detail["entry_coid"] == slot.get("stop_coid")
+        ):
+            previous["stop_coid"] = detail["entry_coid"]
+            break
+        if slot.get("stop_coid") == previous.get("stop_coid"):
+            break
     return previous
 
 

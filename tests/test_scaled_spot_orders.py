@@ -154,3 +154,21 @@ def test_unrelated_protection_is_never_resized_or_raised(home, monkeypatch, fiel
     assert after["balances"] == wallet["balances"]
     assert after["recent_fills"] == wallet["recent_fills"]
     assert receipt["reason"] == "protection_mismatch"
+
+
+def test_profit_sale_after_a_repair_and_a_later_non_due_bar(home, monkeypatch):
+    import json
+
+    arm(home, ladder(every=5))
+    step(home, monkeypatch, "10")
+    wallet = fixture._wallet(home, "kraken")
+    wallet["open_orders"] = []
+    (home / "run" / "paper-kraken.json").write_text(json.dumps(wallet))
+    fixed = step(home, monkeypatch, "10", "10.1")
+    assert fixed["stop_coid"] == fixture._wallet(home, "kraken")["open_orders"][0]["coid"]
+    waiting = step(home, monkeypatch, "10", "10.1", "10.2")
+    assert waiting["stop_coid"] == fixed["stop_coid"]
+    resumed = step(home, monkeypatch, "10", "10.1", "10.2", "10.6")
+    assert resumed["reason"] == "take_profit"
+    (stop,) = fixture._wallet(home, "kraken")["open_orders"]
+    assert stop["coid"] == fixed["stop_coid"]
