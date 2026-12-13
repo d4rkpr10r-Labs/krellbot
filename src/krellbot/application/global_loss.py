@@ -194,7 +194,7 @@ def report(home):
         with localcontext() as ctx:
             ctx.prec = 128
             ctx.traps[Inexact] = True
-            snapshot = paper_exposure(home)
+            snapshot = paper_exposure(home, observed=False)
             now_ms = time.time_ns() // 1_000_000
             for unit, limit in policy["limits"].items():
                 if "unavailable" in snapshot["sources"].values():

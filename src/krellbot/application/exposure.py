@@ -180,7 +180,7 @@ def _events(home: Path) -> list[dict]:
     return result or []
 
 
-def paper_exposure(home: Path, *, observed: bool = False) -> dict:
+def paper_exposure(home: Path, *, observed: bool = True) -> dict:
     """Read independent paper ledgers without a cross-wallet total or synthetic price."""
     pools = []
     sources = {}
