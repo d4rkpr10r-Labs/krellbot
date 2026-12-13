@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import time
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 
 from krellbot.application.forecast_scores import _text, score
 from krellbot.application.forecasts import HORIZONS, _valid
@@ -31,7 +31,8 @@ def _quote(quote, as_of, declared):
     bid, ask = map(Decimal, prices)
     if bid >= ask or at > as_of or not 0 < declared - at <= MAX_AGE_MS:
         return None
-    return {"midpoint": _text((bid + ask) / 2), "spread": _text(ask - bid)}
+    with localcontext(Context(prec=48)):
+        return {"midpoint": _text((bid + ask) / 2), "spread": _text(ask - bid)}
 
 
 def _row(item, now):

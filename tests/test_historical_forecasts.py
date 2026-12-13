@@ -99,3 +99,13 @@ def test_late_or_crossed_quote_cannot_supply_a_midpoint():
     )
     assert result["scores"]["unmatched"] == result["scores"]["n"] == 3
     assert result["scores"]["midpoint_brier"] is None
+
+
+def test_digest_and_imported_errors_ignore_the_callers_decimal_context():
+    from decimal import localcontext
+
+    data = batch(row(quote={"at_ms": 900, "yes_bid": "0.4236", "yes_ask": "0.5299"}))
+    expected = historical_scores(data)
+    with localcontext() as ctx:
+        ctx.prec = 3
+        assert historical_scores(data) == expected
