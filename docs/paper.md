@@ -142,6 +142,19 @@ only the last closed close); otherwise it is the latest closed close. A
 stop fill lands at `min(stop, open) * (1 - sell_slip)` before any signal
 fill on the same bar. Strategy evaluation still acts on closed bars only.
 
+### Reading a paper tick
+
+The forward paper ledger shows **Bar close v1**, the pack timeframe and
+the pricing assumptions on newly recorded ticks. The model describes a
+pricing rule even when no order filled. **Executable size unknown** means
+bars cannot tell you whether the simulated quantity was available at that
+price. The monthly model evidence is stored separately under
+`$KRELLBOT_HOME/paper-fill-models/`. The original journal and daily-loss
+cash-flow keys stay unchanged. Missing or mismatched declarations show
+an unknown model, including on older ticks.
+Compare the [backtest fill rules](backtest.md#fill-rules) before comparing
+the two sets of fills.
+
 ## State file
 
 The paper venue's state lives at
@@ -186,6 +199,11 @@ krellbot journal --tail 10
 record has the canonical keys: `ts`, `kind`, `venue`, `pack`, `bar_ts`,
 `detail`.
 
+In **Run** under Advanced, switching to another paper market starts its
+chart request as soon as the confirmed run appears. The chart area shows
+“Reading paper chart…” while it loads. A late response for the previous
+market cannot replace the selected market's simulated P&L or position.
+
 ## Disarm
 
 ```
@@ -210,3 +228,7 @@ above the current stop — the engine never lowers a stop.
 - Does not require a license for fixture or community packs.
 - Does not lower a stop.
 - Does not sell more base than this pack's journal says it filled.
+
+### Reading the current pause state
+
+On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.

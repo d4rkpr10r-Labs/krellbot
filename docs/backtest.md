@@ -39,6 +39,23 @@ return_to_dd, per_year, trade_count, exposure_pct, buy_and_hold`. The
 * A flat-price, zero-cost round trip changes equity by exactly 0.
 * `cash` stays `>= 0` on every bar; `equity == cash + qty * close`.
 
+### Workstation model receipts
+
+New research results show **Next open v1**, the timeframe, pricing rule
+and **Executable size unknown**. Candle volume does not establish offered
+quantity. Batch, sweep, walk-forward and shared portfolio views group the
+distinct declarations from scored runs. A missing declaration appears as
+unknown. The depth-constrained model requires a recorded order book. A
+bar-only run never uses it.
+
+For an authenticated read, send `X-Krellbot-Fill-Models: 1` to
+`GET /api/v1/jobs/{job_id}/` followed by `result`, `batch`, `sweep`,
+`walk-forward` or `portfolio`. The response adds `fill_models` in scoring
+order, each with `run_id`, `receipt_canonical_sha256` and `model`.
+The shared portfolio uses its run ID alone and a null receipt digest.
+Missing or inconsistent local model evidence returns `fill_models: null`.
+Legacy receipt downloads retain their exact contents.
+
 ## Cache
 
 `krellbot data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF`
