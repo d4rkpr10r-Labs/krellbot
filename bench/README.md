@@ -144,6 +144,12 @@ This diagnostic has its own workload ID and does not replace the cold/warm
 comparison. [ADR 1106](../docs/adr/1106-large-history-lines.md) describes
 how dense price and equity lines preserve extrema and restore detail.
 
+The [measured 30-click series](navigation.json) on `c7f1159e` had a
+69 ms median, 95 ms p95 and 185 ms maximum. Each selected close and
+timestamp matched the seeded CSV. The paired simulation digests matched
+the control. The shared Cloud CPU makes these observations provisional
+until repeated on fixed hardware.
+
 The first matched candidate also exposed repeated scans during detail
 navigation. The workstation now checks once that bar timestamps are
 numeric and strictly ordered. It uses binary search on that trace, with

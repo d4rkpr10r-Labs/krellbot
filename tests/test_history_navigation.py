@@ -80,3 +80,20 @@ def test_history_p95_carries_every_proof_and_rejects_mistargeted_clicks():
     control["runs"][1]["fills_sha256"] = "0" * 64
     with pytest.raises(ValueError):
         report(control, records)
+
+
+def test_measured_history_navigation_is_complete_and_within_target():
+    from bench.navigation import EVIDENCE
+
+    measured = json.loads((ROOT / "bench/navigation.json").read_bytes())
+    control = json.loads((ROOT / "bench/smoke.json").read_bytes())
+    assert measured["machine_sha256"] == control["machine_sha256"]
+    assert measured["machine"] == control["machine"]
+    assert measured["source_workload"] == control["workload"]
+    assert len(measured["revision"]) == 40
+    control["revision"] = measured["revision"]
+    readings = [
+        {k: v for k, v in row.items() if k not in EVIDENCE and k != "machine_sha256"} for row in measured["runs"]
+    ]
+    assert measured == report(control, readings)
+    assert measured["p95_detail_ms"] < 250
