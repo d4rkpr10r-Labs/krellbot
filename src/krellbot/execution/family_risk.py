@@ -49,16 +49,32 @@ def _validate(limits):
             raise ValueError("invalid_count")
 
 
+def _limits(payload):
+    try:
+        limits = json.loads(payload)
+        _validate(limits)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise FamilyRefused("family_risk_unknown") from exc
+    return limits
+
+
 def policy(conn):
     row = conn.execute("SELECT id,payload FROM ledger WHERE kind=? ORDER BY id DESC LIMIT 1", (_KIND,)).fetchone()
     if not row:
         return 0, []
-    try:
-        limits = json.loads(row[1])
-        _validate(limits)
-    except (ValueError, TypeError, RecursionError) as exc:
-        raise FamilyRefused("family_risk_unknown") from exc
-    return row[0], limits
+    return row[0], _limits(row[1])
+
+
+def archived_limits(conn, revision):
+    """Resolve the exact historical family links used by a frozen forecast split."""
+    if type(revision) is not int or not 0 <= revision < 2**63:
+        raise FamilyRefused("family_risk_unknown")
+    if revision == 0:
+        return []
+    row = conn.execute("SELECT payload FROM ledger WHERE kind=? AND id=?", (_KIND, revision)).fetchone()
+    if not row:
+        raise FamilyRefused("family_risk_unknown")
+    return _limits(row[0])
 
 
 def change(conn, body):
