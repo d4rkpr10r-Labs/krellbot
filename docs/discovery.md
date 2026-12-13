@@ -35,3 +35,18 @@ A decision needs a later book to fill. Review waiting or refusal reasons,
 fees and the ordered decision digest. Simulated cash excludes any held
 contract's future payout. No strategy is armed and no own forecast is
 registered. Gaps and no-trade decisions remain visible.
+
+## Use the discovery feed
+
+Open **Markets → Discovery feed → Read watchlist feed** to inspect existing
+observations on both venues. To discover other markets, search in **Browse
+contracts**, expand **Scan browser results for discovery** and choose the
+numbered group you want to check. **Scan group again** rechecks the exact
+same IDs even if the list has changed. Allow at least 15 seconds between
+checks. If only part of a group returns, check the coverage warning.
+
+Filter by **Movers**, **New** or **Closing soon**. A single market can meet
+more than one filter. Open the linked title to inspect the contract's rules.
+**Try on paper** runs the neutral scenario immediately. Review the ordered
+decisions, fees and cash alongside the decision digest. If another capture
+changed the evidence, recheck the interval before starting another trial.
