@@ -44,14 +44,14 @@
 | F-04 | PR template and status script | F-01 | Draft | [Acceptance](PLAN.md#L200) · [#903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903) |
 | R-01 | Authoritative freeze gate | F-01 | In review | [Acceptance](PLAN.md#L201) · [#897](https://github.com/d4rkpr10r-Labs/krellbot/pull/897) |
 | R-02 | Freeze in prediction paths | R-01, F-03 | Draft | [Acceptance](PLAN.md#L202) · [#907](https://github.com/d4rkpr10r-Labs/krellbot/pull/907) |
-| R-03 | Freeze everywhere | R-02 | Draft | [Acceptance](PLAN.md#L203) · [#910](https://github.com/d4rkpr10r-Labs/krellbot/pull/910) |
+| R-03 | Freeze everywhere | R-02 | In review | [Acceptance](PLAN.md#L203) · [#910](https://github.com/d4rkpr10r-Labs/krellbot/pull/910) |
 | R-04 | Freeze UI | R-03 | Draft | [Acceptance](PLAN.md#L204) · [#914](https://github.com/d4rkpr10r-Labs/krellbot/pull/914) |
 | R-05 | No orphaned positions | R-03 | Draft | [Acceptance](PLAN.md#L205) · [#915](https://github.com/d4rkpr10r-Labs/krellbot/pull/915) |
 | C-01 | Capability registry | F-01 | In review | [Acceptance](PLAN.md#L206) · [#904](https://github.com/d4rkpr10r-Labs/krellbot/pull/904) |
-| C-02 | Start explains the contract | C-01 | Draft | [Acceptance](PLAN.md#L207) · [#911](https://github.com/d4rkpr10r-Labs/krellbot/pull/911) |
+| C-02 | Start explains the contract | C-01 | In review | [Acceptance](PLAN.md#L207) · [#911](https://github.com/d4rkpr10r-Labs/krellbot/pull/911) |
 | C-03 | Truthful labels | none | In review | [Acceptance](PLAN.md#L208) · [#898](https://github.com/d4rkpr10r-Labs/krellbot/pull/898) |
-| C-04 | PM freshness display | C-01 | Draft | [Acceptance](PLAN.md#L209) · [#913](https://github.com/d4rkpr10r-Labs/krellbot/pull/913) |
-| E-05 | Kalshi fee revalidation | none | Draft | [Acceptance](PLAN.md#L210) · [#901](https://github.com/d4rkpr10r-Labs/krellbot/pull/901) |
+| C-04 | PM freshness display | C-01 | In review | [Acceptance](PLAN.md#L209) · [#913](https://github.com/d4rkpr10r-Labs/krellbot/pull/913) |
+| E-05 | Kalshi fee revalidation | none | In review | [Acceptance](PLAN.md#L210) · [#901](https://github.com/d4rkpr10r-Labs/krellbot/pull/901) |
 | X-04 | Complete projections | none | In review | [Acceptance](PLAN.md#L211) · [#905](https://github.com/d4rkpr10r-Labs/krellbot/pull/905) |
 | T-01 | Pack v1.1 schema | F-01 | In review | [Acceptance](PLAN.md#L212) · [#909](https://github.com/d4rkpr10r-Labs/krellbot/pull/909) |
 | M-02 | Fill-model registry | F-01 | Draft | [Acceptance](PLAN.md#L213) · [#912](https://github.com/d4rkpr10r-Labs/krellbot/pull/912) |
@@ -64,8 +64,8 @@
 | ID | Title | Depends | Status | Evidence |
 | --- | --- | --- | --- | --- |
 | V-01 | Full-interval divergence | F-01 | Draft | [Acceptance](PLAN.md#L222) · [#916](https://github.com/d4rkpr10r-Labs/krellbot/pull/916) |
-| V-02 | Attribution categories | V-01 | Open | [Acceptance](PLAN.md#L223) |
-| V-03 | Evidence on future ticks | V-02 | Open | [Acceptance](PLAN.md#L224) |
+| V-02 | Attribution categories | V-01 | Draft | [Acceptance](PLAN.md#L223) · [#919](https://github.com/d4rkpr10r-Labs/krellbot/pull/919) |
+| V-03 | Evidence on future ticks | V-02 | Draft | [Acceptance](PLAN.md#L224) · [#923](https://github.com/d4rkpr10r-Labs/krellbot/pull/923) |
 | V-04 | Run → Why different? | V-02 | Open | [Acceptance](PLAN.md#L225) |
 | V-05 | Decision markers | V-02 | Open | [Acceptance](PLAN.md#L226) |
 | V-06 | Rerun the other rule | V-04, M-06 | Open | [Acceptance](PLAN.md#L227) |
@@ -74,18 +74,18 @@
 | V-09 | Batch compare | V-08, X-04 | Open | [Acceptance](PLAN.md#L230) |
 | V-10 | Rejected-decision inspector | V-05 | Open | [Acceptance](PLAN.md#L231) |
 | E-01 | Replay this pack | R-02 | Draft | [Acceptance](PLAN.md#L232) · [#917](https://github.com/d4rkpr10r-Labs/krellbot/pull/917) |
-| E-02 | Named hash domains | E-01 | Open | [Acceptance](PLAN.md#L233) |
-| E-03 | Replay refusal matrix | E-01 | Open | [Acceptance](PLAN.md#L234) |
+| E-02 | Named hash domains | E-01 | Draft | [Acceptance](PLAN.md#L233) · [#922](https://github.com/d4rkpr10r-Labs/krellbot/pull/922) |
+| E-03 | Replay refusal matrix | E-01 | Draft | [Acceptance](PLAN.md#L234) · [#924](https://github.com/d4rkpr10r-Labs/krellbot/pull/924) |
 | E-04 | Event Why different? | E-02, V-02 | Open | [Acceptance](PLAN.md#L235) |
 | C-05 | Plain-language pack summary | C-01 | Open | [Acceptance](PLAN.md#L236) |
 | C-06 | Guided example: spot stop | V-04, C-02, M-06 | Open | [Acceptance](PLAN.md#L237) |
 | C-07 | Guided example: event wait | E-04, C-04 | Open | [Acceptance](PLAN.md#L238) |
 | C-08 | Pinned starter runs | C-06 | Open | [Acceptance](PLAN.md#L239) |
 | C-09 | Comprehension kit | C-06, C-07 | Open | [Acceptance](PLAN.md#L240) |
-| T-02 | Recurring DCA engine | T-01 | Open | [Acceptance](PLAN.md#L241) |
-| M-06 | Selectable stop models | M-02 | Open | [Acceptance](PLAN.md#L242) |
-| M-04a | Bar-level sensitivity | M-02 | Open | [Acceptance](PLAN.md#L243) |
-| R-06 | Unified exposure | R-03 | Open | [Acceptance](PLAN.md#L244) |
+| T-02 | Recurring DCA engine | T-01 | Draft | [Acceptance](PLAN.md#L241) · [#925](https://github.com/d4rkpr10r-Labs/krellbot/pull/925) |
+| M-06 | Selectable stop models | M-02 | Draft | [Acceptance](PLAN.md#L242) · [#920](https://github.com/d4rkpr10r-Labs/krellbot/pull/920) |
+| M-04a | Bar-level sensitivity | M-02 | Draft | [Acceptance](PLAN.md#L243) · [#926](https://github.com/d4rkpr10r-Labs/krellbot/pull/926) |
+| R-06 | Unified exposure | R-03 | Draft | [Acceptance](PLAN.md#L244) · [#921](https://github.com/d4rkpr10r-Labs/krellbot/pull/921) |
 
 ## Wave 2: evidence a second person can verify
 
@@ -103,7 +103,7 @@
 | X-05 | Change-the-past checks | X-02 | Open | [Acceptance](PLAN.md#L259) |
 | X-10 | Experiment UI | X-02, X-03 | Open | [Acceptance](PLAN.md#L260) |
 | S-01 | Forecast registry | R-02 | Open | [Acceptance](PLAN.md#L261) |
-| R-07 | Event-family risk | R-06 | Open | [Acceptance](PLAN.md#L262) |
+| R-07 | Event-family risk | R-06 | Draft | [Acceptance](PLAN.md#L262) · [#929](https://github.com/d4rkpr10r-Labs/krellbot/pull/929) |
 | S-02 | Grouped purged split | S-01, R-07 | Open | [Acceptance](PLAN.md#L263) |
 | S-03 | Scoring engine | S-02, D-03 | Open | [Acceptance](PLAN.md#L264) |
 | S-04 | Forecast panel | S-03 | Open | [Acceptance](PLAN.md#L265) |
@@ -116,8 +116,8 @@
 | M-03 | Depth-constrained fills | M-01, M-02 | Open | [Acceptance](PLAN.md#L272) |
 | M-05 | Intrabar detail | M-02 | Open | [Acceptance](PLAN.md#L273) |
 | M-07 | Spot queue and liquidity consumption | M-03 | Open | [Acceptance](PLAN.md#L274) |
-| P-02 | Profile and fix | P-01 | Open | [Acceptance](PLAN.md#L275) |
-| P-03 | Correctness fingerprint | P-01 | Open | [Acceptance](PLAN.md#L276) |
+| P-02 | Profile and fix | P-01 | Draft | [Acceptance](PLAN.md#L275) · [#927](https://github.com/d4rkpr10r-Labs/krellbot/pull/927) |
+| P-03 | Correctness fingerprint | P-01 | Draft | [Acceptance](PLAN.md#L276) · [#928](https://github.com/d4rkpr10r-Labs/krellbot/pull/928) |
 
 ## Wave 3: breadth and the cross-market differentiator
 
