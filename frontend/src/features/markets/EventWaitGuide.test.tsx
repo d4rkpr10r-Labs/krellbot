@@ -16,13 +16,15 @@ it.each(["kalshi","polymarket"])("explains the missing %s book with the actual s
   };
   const scheduler = {enabled:true, prediction_offline:false, next_tick_ms:now+20000,
     tick_interval_ms:3600000, max_prediction_runs:2};
-  vi.stubGlobal("fetch", vi.fn(async (url:string)=> Response.json(url.endsWith("/runs")
-    ? {runs:[run]} : {schema_version:"1",scheduler})));
+  const read = vi.fn(async (url:string)=> Response.json(url.endsWith("/runs")
+    ? {runs:[run]} : {schema_version:"1",scheduler}));
+  vi.stubGlobal("fetch", read);
   render(<PredictionRunsPanel initiallyOpen />);
   const card = within(await screen.findByRole("article",{name:"example"}));
   expect(card.getByText(/book observed after the decision/).textContent)
     .toContain(provider === "kalshi" ? "Kalshi YES" : "Polymarket token");
-  expect(card.getByText(/Estimated next check/)).toBeDefined();
+  expect(await card.findByText(/Estimated next check/)).toBeDefined();
+  expect(read.mock.calls.map(([path]) => path)).toEqual(["/api/v1/prediction-paper/runs","/api/v1/paper/capabilities"]);
   expect(card.getByText(/still needs enough size/)).toBeDefined();
 });
 
