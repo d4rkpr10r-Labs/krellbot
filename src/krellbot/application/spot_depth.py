@@ -49,7 +49,7 @@ def _match(book, inputs, quantity, queue):
     return fill
 
 
-def _delayed(rows, start, delay_ms, inputs):
+def _delayed(rows, start, target_ms, inputs):
     """Only the first observed book at or after the target can be used. Never cross a hole."""
     previous = start
     for current in rows[rows.index(start) + 1 :]:
@@ -65,18 +65,18 @@ def _delayed(rows, start, delay_ms, inputs):
             walk(book, **inputs)
         except (ValueError, KeyError, TypeError):
             return None, "invalid_book"
-        if current["observed_ms"] >= start["observed_ms"] + delay_ms:
+        if current["observed_ms"] >= target_ms:
             return current, None
         previous = current
     return None, "not_recorded"
 
 
-def _study(options, baseline, rows, start, inputs, quantity, queue):
+def _study(options, baseline, rows, start, inputs, quantity, queue, origin):
     if not valid_study(options):
         raise ValueError
     variants = []
     delay = options["delay_ms"]
-    delayed, reason = _delayed(rows, start, delay, inputs)
+    delayed, reason = _delayed(rows, start, origin + delay, inputs)
     for requested, row in ((0, start), (delay, delayed)):
         for depth in (1, DEPTH):
             scenario = {"delay_ms": requested, "levels": depth}
@@ -90,7 +90,7 @@ def _study(options, baseline, rows, start, inputs, quantity, queue):
                 {
                     **scenario,
                     "sequence": row["sequence"],
-                    "effective_delay_ms": row["observed_ms"] - start["observed_ms"],
+                    "effective_delay_ms": row["observed_ms"] - origin if requested else 0,
                     "book_sha256": _digest(book),
                     "ordered_fill_sha256": _digest(fill["legs"]),
                     "ledger_delta_sha256": _digest([fill["cash_delta"], fill["quantity_delta"]]),
@@ -101,17 +101,28 @@ def _study(options, baseline, rows, start, inputs, quantity, queue):
     return {**study, "study_sha256": _digest(study)}
 
 
-def simulate(home, *, venue, pair, sequence, side, quantity, limit, queue=None, sensitivity=None):
-    rows = ObservationStore(home, read_only=True).history(f"spot-{venue}", pair, limit=64)
-    row = next((r for r in rows if r["sequence"] == sequence), None)
-    if row is None:
+def simulate(home, *, venue, pair, sequence, side, quantity, limit, queue=None, sensitivity=None, research=None):
+    rows = ObservationStore(home, read_only=True).from_sequence(
+        f"spot-{venue}", pair, sequence, limit=64 if sensitivity else 1
+    )
+    if not rows or rows[0]["sequence"] != sequence:
         raise ValueError
+    row = rows[0]
     book = recorded_book(row)
+    origin = row["observed_ms"]
+    if research is not None:
+        origin = research["bar_ts"]
+        if (
+            row["gap"] is not None
+            or _digest(book) != research["book_sha256"]
+            or origin - row["observed_ms"] != research["age_ms"]
+        ):
+            raise ValueError
     inputs = {
         "side": side,
         "quantity": Decimal(quantity),
         "limit": None if limit is None else Decimal(limit),
-        "fee_bps": _fee_bps_for(venue),
+        "fee_bps": research["fee_bps"] if research is not None else _fee_bps_for(venue),
     }
     fill = _match(book, inputs, quantity, queue)
     model = {**declaration("depth_constrained", None), "size": "observed_depth_only"}
@@ -129,7 +140,13 @@ def simulate(home, *, venue, pair, sequence, side, quantity, limit, queue=None, 
         **fill,
         "limit": limit,
     }
+    if research is not None:
+        receipt["research"] = {
+            k: research[k] for k in ("job_id", "bar_ts", "study_sha256", "run_id", "receipt_sha256", "original")
+        }
     result = {**receipt, "receipt_sha256": _digest(receipt)}
     if sensitivity is not None:
-        result["sensitivity"] = _study(sensitivity, result["receipt_sha256"], rows, row, inputs, quantity, queue)
+        result["sensitivity"] = _study(
+            sensitivity, result["receipt_sha256"], rows, row, inputs, quantity, queue, origin
+        )
     return result

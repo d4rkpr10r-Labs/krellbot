@@ -12,7 +12,7 @@ from krellbot.domain.spot_fill_models import declaration
 from krellbot.execution.spot_depth import walk
 
 
-def compare(home, stamp, model, receipt, legs):
+def compare(home, stamp, model, receipt, legs, *, job_id):
     """Use only the first non-stop leg at the open. Intrabar stop times are unknown."""
     venue, pair = receipt["venue"], receipt["pair"]
     market = market_identity(venue, pair)
@@ -21,6 +21,7 @@ def compare(home, stamp, model, receipt, legs):
     original = legs[0]
     report = {
         "schema_version": "1",
+        "job_id": job_id,
         "venue": venue,
         "pair": pair,
         "base": market[0],
@@ -62,3 +63,21 @@ def compare(home, stamp, model, receipt, legs):
         truncated=book["truncated"],
     )
     return {**report, "study_sha256": _digest(report)}
+
+
+def replay_selection(state, order):
+    """Recompute the original comparison before the trial. A new as-of book changes its identity."""
+    from krellbot.application.spot_depth import simulate
+
+    reference = order["research"]
+    job, stamp = reference["job_id"], reference["bar_ts"]
+    report = compare(state.home, stamp, *state.jobs.depth_source(job, stamp), job_id=job)
+    if (
+        report["status"] == "unknown"
+        or report["study_sha256"] != reference["study_sha256"]
+        or any(report[k] != order[k] for k in ("venue", "pair", "sequence", "side"))
+        or report["original"]["qty"] != order["quantity"]
+        or order["limit"] is not None
+    ):
+        raise ValueError
+    return simulate(state.home, **{**order, "research": report})
