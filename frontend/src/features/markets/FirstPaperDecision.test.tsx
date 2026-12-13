@@ -42,7 +42,7 @@ function recorded(provider: Provider) {
   const run_id = "paper-decision";
   return {
     provider, run_id, market_id:"123", state:"armed", source:"fixture", last_check_ms:1234,
-    expires_at_ms:2000, as_of_ms:10, capital:"100", probability_yes:"0.90", minimum_edge:"0.02",
+    expires_at_ms:2000, as_of_ms:10, capital:"100", probability_yes:provider === "kalshi" ? "0.90" : "0.10", minimum_edge:"0.02",
     pack_revision:revision,
     account:{cash:"97", available:"97", reserved:"0", positions:[], orders:[], fees:"0.12", realized_pnl:"0"},
     last_decision:{
@@ -76,4 +76,28 @@ it.each(["book","revision","edge","request","side"])("leaves fill reasoning unkn
   render(<PredictionRunsPanel initiallyOpen/>);
   await screen.findByText(/Fill explanation unknown/);
   expect(screen.queryByText(/estimated advantage/)).toBeNull();
+});
+
+it.each(["kalshi","polymarket"] as const)("rejects an inconsistent %s fee in a pinned loss example", async provider => {
+  vi.stubGlobal("fetch", vi.fn(async (_url:string, init:RequestInit) => {
+    const {recording} = JSON.parse(String(init.body));
+    const observations = recording.observations;
+    const pending = observations.length === 2;
+    return Response.json({
+      provider, market_id:recording.market_id, source:"Fixture", observation_count:observations.length,
+      pending_at_end:pending, account:pending ? {cash:"100", fees:"0"} : {cash:"97", fees:"0.5"},
+      events:observations.map((frame:{captured_at_ms:number}, i:number)=>({
+        at_ms:frame.captured_at_ms,
+        ...(i < 2 ? {status:"waiting", reason:"awaiting_post_intent_book"} :
+          {status:"filled", order:{filled:"5", intent:"buy_yes", fee:"0.5"}}),
+      })),
+    });
+  }));
+  render(<ArmPredictionRun provider={provider} market="other-market" canArm onStarted={vi.fn()} closeTime={null}/>);
+  fireEvent.click(screen.getByText("Paper trade this market"));
+  fireEvent.click(screen.getByText(/Try the pinned/));
+  fireEvent.click(screen.getByRole("button",{name:"Replay the repeated book"}));
+  fireEvent.click(await screen.findByRole("button",{name:"Replay a later book"}));
+  await screen.findByText(/Example unavailable/);
+  expect(screen.queryByText(/YES contracts filled/)).toBeNull();
 });

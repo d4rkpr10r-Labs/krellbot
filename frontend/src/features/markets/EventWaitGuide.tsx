@@ -6,6 +6,12 @@ import examples from "./waitExamples.json";
 type Phase = "ready" | "waiting" | "filled";
 type Balance = { cash: string; fees: string };
 
+// Only these exact synthetic outcomes support the amounts quoted before Start.
+const pinned = {
+  kalshi: { cash: "97.4125", fees: "0.0875", total: "2.5875" },
+  polymarket: { cash: "97.4375", fees: "0.0625", total: "2.5625" },
+};
+
 export function WaitingCondition({provider, state, status, reason, expired}: {
   provider: Provider; state: string; status?: string; reason?: string; expired: boolean;
 }) {
@@ -68,6 +74,8 @@ export function EventWaitGuide({ pinnedProvider }: { pinnedProvider?: Provider }
             order.fee !== account?.fees || ![account.cash, account.fees].every(v =>
               typeof v === "string" && /^\d+(\.\d+)?$/.test(v) && Number(v) > 0) ||
             Number(account.cash) + Number(account.fees) !== 97.5) throw new Error();
+        if (pinnedProvider && (account.cash !== pinned[provider].cash || account.fees !== pinned[provider].fees))
+          throw new Error();
         setPhase("filled");
       }
       setBalance({cash:account.cash, fees:account.fees});
@@ -90,8 +98,9 @@ export function EventWaitGuide({ pinnedProvider }: { pinnedProvider?: Provider }
       of YES and asks for {strategy.quantity} contracts at {price} each.</p>
     <p>Buy the side with the highest positive advantage after fees, at least {strategy.minimum_edge} per contract.
       A fill needs a later book with enough size before the forecast expires.</p>
-    <p>If YES pays zero, the maximum loss on this example purchase including fees is{" "}
-      {provider === "kalshi" ? "2.5875 USD" : "2.5625 pUSD"}.</p>
+    <p>If YES pays zero, the maximum loss is the purchase price plus fees.
+      {pinnedProvider && <> This pinned purchase would cost {pinned[provider].total} {unit},
+        including {pinned[provider].fees} {unit} in fees.</>}</p>
     <div role="status">
       {phase === "ready" && <p>First, see what happens when the second check returns the original book.</p>}
       {phase === "waiting" && <p>Both books have the same timestamp. The decision is waiting. No cash was spent.
