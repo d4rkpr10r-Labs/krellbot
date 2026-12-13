@@ -3218,7 +3218,7 @@ export function StatusPanel({
         <DisclosureSection
           bare
           title="TradingView alert"
-          summary="Preview only · Validate an alert without placing an order"
+          summary="Preview only · No orders"
           badge="Advanced"
           badgeTone="advanced"
           defaultOpen={false}
