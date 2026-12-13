@@ -39,7 +39,8 @@ def test_session_origin_and_csrf_are_required_and_decisions_do_not_control_the_a
     assert all(item["run_id"] == first["run_id"] and item["recorded_ms"] > 0 for item in history)
     assert all(item["reason"] == "Inspect the gap." for item in history)
     after = _tree(home)
-    assert {name for name in after if before.get(name) != after[name]} == {
+    assert before.keys() <= after.keys()
+    assert {Path(name).as_posix() for name in after if before.get(name) != after[name]} == {
         "strategy-reviews",
         "strategy-reviews/" + first["pack_sha256"],
         "strategy-reviews/" + first["pack_sha256"] + "/coinbase-ETH-USD.json",
