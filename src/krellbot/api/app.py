@@ -1696,9 +1696,11 @@ def create_app(
     )
     app.state.krellbot = state
 
+    from krellbot.api import grid as _grid
     from krellbot.api import predictions as _predictions
     from krellbot.api import static as _static
 
+    _grid.register(app)
     _predictions.register(app)
 
     _static.register(
@@ -1722,6 +1724,10 @@ def create_app(
             dist_dir=_resolve_dist_dir(dist_dir),
             home=state.home,
         )
+    else:
+        from krellbot.api import tradingview
+
+        tradingview.register(app)
 
     @app.post("/api/v1/session/bootstrap")
     async def bootstrap(request: Request) -> Response:
@@ -2046,7 +2052,18 @@ def create_app(
                 status_code=200,
             )
         if command == "operations.release_kill":
-            state = live_gate.release_kill(s.home)
+            try:
+                state = live_gate.release_kill(s.home)
+            except live_gate.EntryFrozen as exc:
+                return JSONResponse(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "code": str(exc),
+                        "ok": False,
+                        "effect": "refused",
+                        "message": "Cannot safely release the freeze. Check the workstation state.",
+                    }
+                )
             return JSONResponse(
                 {
                     "schema_version": SCHEMA_VERSION,
@@ -2738,6 +2755,11 @@ def create_app(
             )
         return JSONResponse(snap.to_dict(), status_code=200)
 
+    async def _fill_models(request: Request, s: _AppState, job_id: str) -> dict:
+        if request.headers.get("X-Krellbot-Fill-Models") != "1":
+            return {}
+        return {"fill_models": await asyncio.to_thread(s.jobs.fill_models_for, job_id)}
+
     @app.get("/api/v1/jobs/{job_id}/result")
     async def get_job_result(request: Request, job_id: str) -> Response:
         s = _state(request.app)
@@ -2760,7 +2782,9 @@ def create_app(
                 {"code": JOB_ERROR_RESULT_UNAVAILABLE},
                 status_code=404,
             )
-        return JSONResponse(result, status_code=200)
+        return JSONResponse(
+            {**result, **await _fill_models(request, s, job_id)}, status_code=200, headers={"Cache-Control": "no-store"}
+        )
 
     @app.get("/api/v1/jobs/{job_id}/fills")
     async def get_job_fills(request: Request, job_id: str) -> Response:
@@ -3055,7 +3079,13 @@ def create_app(
                 status_code=404,
             )
         return JSONResponse(
-            {"schema_version": SCHEMA_VERSION, "job_id": snap.id, "state": batch["state"], "batch": batch["batch"]},
+            {
+                "schema_version": SCHEMA_VERSION,
+                "job_id": snap.id,
+                "state": batch["state"],
+                "batch": batch["batch"],
+                **await _fill_models(request, s, snap.id),
+            },
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
@@ -3097,7 +3127,13 @@ def create_app(
                 status_code=404,
             )
         return JSONResponse(
-            {"schema_version": SCHEMA_VERSION, "job_id": snap.id, "state": sweep["state"], "sweep": sweep["sweep"]},
+            {
+                "schema_version": SCHEMA_VERSION,
+                "job_id": snap.id,
+                "state": sweep["state"],
+                "sweep": sweep["sweep"],
+                **await _fill_models(request, s, snap.id),
+            },
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
@@ -3146,6 +3182,7 @@ def create_app(
                 "job_id": snap.id,
                 "state": walk_forward["state"],
                 "walk_forward": walk_forward["walk_forward"],
+                **await _fill_models(request, s, snap.id),
             },
             status_code=200,
             headers={"Cache-Control": "no-store"},
@@ -3201,6 +3238,7 @@ def create_app(
                 "state": portfolio["state"],
                 "label": portfolio["label"],
                 "portfolio": portfolio["portfolio"],
+                **await _fill_models(request, s, snap.id),
             },
             status_code=200,
             headers={"Cache-Control": "no-store"},
@@ -3357,6 +3395,19 @@ def create_app(
 
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         return StreamingResponse(_emit(), media_type="text/event-stream", headers=headers)
+
+    @app.get("/api/v1/operations/entry-freeze")
+    def entry_freeze(request: Request) -> Response:
+        """Report the local freeze without disclosing the operator's private reason."""
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        snapshot = live_gate.freeze_state(s.home)
+        return JSONResponse(
+            {"schema_version": "1", "generation": snapshot.generation, "engaged": snapshot.engaged},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/v1/operations")
     async def operations(request: Request) -> Response:
@@ -5428,6 +5479,10 @@ def create_app(
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
+
+    from krellbot.api import risk as _risk
+
+    _risk.register(app)
 
     # ---- M30.9: account-wide exposure by asset (read-only) ----
 

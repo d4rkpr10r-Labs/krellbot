@@ -195,7 +195,18 @@ def _print_dsl_pack(pack):
     label = kb_sanitize.text(pack.get("label") or pack.get("id") or "pack")
     print(label)
     if pack.get("schema_version") == 1.1:
-        print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
+        from krellbot.pack.spot_plan import recurring_plan
+
+        if "margin" in pack.get("execution", {}):
+            print("  Isolated paper replay. Use krellbot margin with contract terms, marks and rates.")
+        elif "basket" in pack.get("execution", {}):
+            print("  Shared-wallet paper replay. Use krellbot basket with a local recording. No orders are armed.")
+        elif "grid" in pack.get("execution", {}):
+            print("  Spot grid replay only. Use krellbot grid with a local recording. No orders are armed.")
+        elif recurring_plan(pack):
+            print("  Spot execution plan 1.1. Recurring paper buys. See Operations for installment receipts.")
+        else:
+            print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
     timeframe = pack.get("timeframe") or "?"
     author = kb_sanitize.text(pack.get("author") or "")
     markets = pack.get("markets") or []
@@ -820,7 +831,7 @@ def cmd_backtest(args):
 
 def usage():
     print(
-        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
+        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | tradingview-send | margin <pack.json> <recording.json> | basket <pack.json> <recording.json> | grid <pack.json> <recording.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
         file=sys.stderr,
     )
     return 2
@@ -996,7 +1007,9 @@ def cmd_arm(args):
         if kb_pack_lint.is_legacy(pack_data):
             print("legacy: not runnable", flush=True)
             return 2
-        errors = kb_pack_lint.check(pack_data)
+        from krellbot.pack.spot_plan import recurring_plan
+
+        errors = kb_pack_lint.check_document(pack_data) if recurring_plan(pack_data) else kb_pack_lint.check(pack_data)
         if errors:
             for err in errors:
                 print(f"{err['field']}: {err['message']}", flush=True)
@@ -2545,6 +2558,30 @@ def main(argv):
         return 0
     if len(argv) < 2 or argv[1] in {"-h", "--help", "help"}:
         return usage()
+    if argv[1] == "tradingview-send":
+        from krellbot.tradingview_sender import run
+
+        return run() if len(argv) == 2 else usage()
+    if argv[1] in {"grid", "basket", "margin"}:
+        if argv[1] == "margin":
+            from krellbot.application.margin_replay import replay_margin as replay
+        elif argv[1] == "basket":
+            from krellbot.application.basket import replay_basket as replay
+        else:
+            from krellbot.execution.grid import replay_grid as replay
+        if len(argv) != 4:
+            print(f"Usage: krellbot {argv[1]} <pack.json> <recording.json>", file=sys.stderr)
+            return 2
+        try:
+            result = replay(*(json.loads(Path(name).read_bytes()) for name in argv[2:]))
+        except (OSError, ValueError, ArithmeticError, RecursionError) as exc:
+            print(
+                f"{argv[1].title()} replay refused ({type(exc).__name__}). Check the plan and recording.",
+                file=sys.stderr,
+            )
+            return 1
+        print(json.dumps(result, separators=(",", ":")))
+        return 0
     if argv[1] == "uninstall":
         # Thin honesty pointer only — before migrate, and never a product
         # uninstall that deletes install paths or $KRELLBOT_HOME.
