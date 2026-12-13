@@ -127,3 +127,36 @@ def test_timed_position_starts_its_horizon_at_the_fill(home, monkeypatch):
     assert fill["time_exit_ms"] - fill["first_buy_ms"] == 3600000
     assert step(home, monkeypatch, "11", "10.2", "9.9", "10")["reason"] == "time_exit"
     assert Decimal(fixture._wallet(home, "kraken")["balances"]["SUI"]) == 0
+
+
+def test_freeze_release_before_next_tick_invalidates_the_pending_bid(home, monkeypatch):
+    arm(home, scheduled("gtc"))
+    first = step(home, monkeypatch, "11")
+    repeated = step(home, monkeypatch, "11")
+    assert repeated == first
+    assert len(fixture._tick_records(home)) == 1
+    live_gate.engage_kill(home, reason="between ticks", now=fixture.NOW_S)
+    live_gate.release_kill(home)
+    result = step(home, monkeypatch, "11", "9.9")
+    assert result["reason"] == "freeze_changed"
+    assert result["limit"]["state"] == "cancelled"
+    assert not fixture._wallet(home, "kraken")["recent_fills"]
+
+
+def test_intervening_local_pause_invalidates_waiting_limit(home, monkeypatch):
+    from krellbot import config
+
+    arm(home, scheduled("gtc"))
+    step(home, monkeypatch, "11")
+    load = config.load_config
+
+    def after_resume(*args, **kwargs):
+        result = load(*args, **kwargs)
+        result.armed[0].hold_generation = 1
+        return result
+
+    monkeypatch.setattr(config, "load_config", after_resume)
+    result = step(home, monkeypatch, "11", "9.9")
+    assert result["reason"] == "pause_changed"
+    assert result["limit"]["state"] == "cancelled"
+    assert not fixture._wallet(home, "kraken")["recent_fills"]
